@@ -209,6 +209,19 @@ channel, or `✉ 5 to read` for both. Read them with `cordelia msg log`.
   ```bash
   omarchy plugin add https://github.com/seed-drill/omarchy-cordelia.git --enable
   ```
+- **On macOS:** a [SwiftBar](https://swiftbar.app) plugin,
+  [`contrib/swiftbar/cordelia.30s.py`](contrib/swiftbar/cordelia.30s.py),
+  puts an icon in the menu bar, with a count when a message or a decision
+  waits for you. Its menu says what needs you, the messages unread, the
+  folders that sync, each team channel with its members, and the
+  connection. A click opens the command behind a line in Terminal. The
+  plugin reads `cordelia status --json` every 30 seconds, and needs only
+  the Python that macOS has.
+  ```bash
+  brew install --cask swiftbar
+  cp contrib/swiftbar/cordelia.30s.py "$(defaults read com.ameba.SwiftBar PluginDirectory)/"
+  ```
+  Start SwiftBar once first, and choose its plugin folder when it asks.
 - **On Waybar or another bar:** `cordelia status --waybar` prints an icon, a
   tooltip and a class, as JSON.
 - **For a widget or a script:** `cordelia status --json`. A widget needs
