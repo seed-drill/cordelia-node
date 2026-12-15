@@ -111,7 +111,7 @@ pub(crate) fn open_the_nodes_database(
     let secure_delete = keeps_secure_delete(role);
     match cordelia_storage::db::open_as(db_path, secure_delete) {
         Ok(conn) => {
-            if relay_entries::kept_by(role) {
+            if relay_entries::kept_by(p2p::Role::of(role)) {
                 cordelia_storage::db::automatic_checkpoint_off(&conn)?;
                 // What a stop that was not clean left in the log is written
                 // back now: the timer counts only the pages this connection

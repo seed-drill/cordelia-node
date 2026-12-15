@@ -455,8 +455,8 @@ async fn open_bi(
 /// a person's relays are theirs, and a device is never the way that one
 /// relay learns of another (decision 2026-10-14). It still answers, as
 /// Peer-Sharing runs on every warm and hot peer.
-fn shares_peers(node_role: &str) -> bool {
-    node_role != "personal"
+fn shares_peers(node_role: Role) -> bool {
+    node_role != Role::Personal
 }
 
 /// Canonical post-connection sequence (connection-lifecycle.md §1.2).
@@ -468,7 +468,7 @@ pub fn post_connect(
     governor: &mut cordelia_network::governor::Governor,
     shared_peers: &std::sync::Arc<std::sync::RwLock<Vec<cordelia_network::messages::PeerAddress>>>,
     state: &web::Data<cordelia_api::state::AppState>,
-    node_role: &str,
+    node_role: Role,
     peer_rates: &std::sync::Arc<std::sync::Mutex<Rates>>,
     peer_states: &std::sync::Arc<std::sync::RwLock<std::collections::HashMap<NodeId, u8>>>,
     peer_relays: &std::sync::Arc<std::sync::RwLock<std::collections::HashSet<NodeId>>>,
@@ -588,7 +588,7 @@ pub fn post_connect(
             .unwrap_or_else(|| conn.remote_address().ip());
         let db_state = state.clone();
         let peers_ref = shared_peers.clone();
-        let role = node_role.to_string();
+        let role = node_role;
         let rates = peer_rates.clone();
         let states = peer_states.clone();
         let relays = peer_relays.clone();
@@ -605,27 +605,81 @@ pub fn post_connect(
     }
 }
 
+/// What a node is on the network (`[network] role`). The configuration
+/// refuses any other role when it is loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// A person's device: it dials out, and shares no peers.
+    Personal,
+    /// A relay: it keeps the entries of the channels it carries.
+    Relay,
+    /// A bootnode: it shares peers, and keeps nothing.
+    Bootnode,
+}
+
+impl Role {
+    /// The role named `role` in the configuration. Where it is none of the
+    /// three, which the configuration refuses, a personal node's, which
+    /// dials out and shares nothing.
+    pub fn of(role: &str) -> Self {
+        match role {
+            "relay" => Self::Relay,
+            "bootnode" => Self::Bootnode,
+            _ => Self::Personal,
+        }
+    }
+
+    /// The role's name, as the configuration says it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Personal => "personal",
+            Self::Relay => "relay",
+            Self::Bootnode => "bootnode",
+        }
+    }
+}
+
+impl std::fmt::Display for Role {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What [`p2p_loop`] runs with, from the configuration and the node's
+/// start.
+pub struct LoopConfig {
+    pub allow_private_addresses: bool,
+    pub role: Role,
+    pub gov_config: cordelia_core::config::GovernorConfig,
+    pub relays_set_up: Vec<cordelia_network::bootstrap::Relay>,
+    pub relay_addrs: RelayAddrs,
+    pub max_storage_bytes: u64,
+    pub relay_ask_again: std::time::Duration,
+    pub most_proved: usize,
+    pub reach: Option<std::sync::Arc<cordelia_node::device_entries::Reach>>,
+    pub members_read: std::time::Duration,
+}
+
 /// Background task that accepts incoming QUIC connections, runs a
 /// device's and a relay's passes, and manages peer lifecycle.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "config args move into a struct when the relay work reshapes this loop"
-)]
 pub async fn p2p_loop(
     mut conn_mgr: cordelia_network::connection::ConnectionManager,
     state: web::Data<cordelia_api::state::AppState>,
     shutdown: &mut tokio::sync::watch::Receiver<bool>,
-    allow_private_addresses: bool,
-    node_role: String,
-    gov_config: cordelia_core::config::GovernorConfig,
-    relays_set_up: Vec<cordelia_network::bootstrap::Relay>,
-    relay_addrs: RelayAddrs,
-    max_storage_bytes: u64,
-    relay_ask_again: std::time::Duration,
-    most_proved: usize,
-    reach: Option<std::sync::Arc<cordelia_node::device_entries::Reach>>,
-    members_read: std::time::Duration,
+    config: LoopConfig,
 ) {
+    let LoopConfig {
+        allow_private_addresses,
+        role: node_role,
+        gov_config,
+        relays_set_up,
+        relay_addrs,
+        max_storage_bytes,
+        relay_ask_again,
+        most_proved,
+        reach,
+        members_read,
+    } = config;
     tracing::info!(role = %node_role, "P2P loop started (accept + passes + peer-sharing)");
 
     // Shared peer list
@@ -642,7 +696,7 @@ pub async fn p2p_loop(
     for key in relays_set_up.iter().filter_map(|relay| relay.key) {
         state.load.connections.counts_relay(&key);
     }
-    let mut governor = governor_for(&node_role, &gov_config).counting(state.load.governor.clone());
+    let mut governor = governor_for(node_role, &gov_config).counting(state.load.governor.clone());
 
     // Connection tracker (§3.1): per-IP, per-subnet, global limits
 
@@ -676,7 +730,7 @@ pub async fn p2p_loop(
     // the size of the older kind's, and the relays it works with. A node
     // of any other role has none, and answers none of their streams.
     let relay_entries: Option<std::sync::Arc<crate::relay_entries::RelayEntries>> =
-        crate::relay_entries::kept_by(&node_role).then(|| {
+        crate::relay_entries::kept_by(node_role).then(|| {
             std::sync::Arc::new(
                 crate::relay_entries::RelayEntries::new(
                     max_storage_bytes,
@@ -718,7 +772,7 @@ pub async fn p2p_loop(
     // (decision 2026-10-04 §4.6): the show, the leave it gives, and the
     // passes that prove, pull and push. Only a personal node has one, and
     // it does nothing on a device that follows no phrase.
-    let device_entries = (node_role == "personal").then(|| {
+    let device_entries = (node_role == Role::Personal).then(|| {
         let clock = cordelia_node::device_entries::Clock::system();
         let reach = reach
             .clone()
@@ -743,7 +797,7 @@ pub async fn p2p_loop(
             &mut governor,
             &shared_peers,
             &state,
-            &node_role,
+            node_role,
             &peer_rates,
             &peer_states,
             &peer_relays,
@@ -1029,7 +1083,7 @@ pub async fn p2p_loop(
                         }
 
                         // Personal nodes are outbound-only (§8.2).
-                        if direction == Direction::Inbound && node_role == "personal" {
+                        if direction == Direction::Inbound && node_role == Role::Personal {
                             tracing::debug!(peer = %outcome.node_id, "rejecting inbound: personal nodes are outbound-only");
                             outcome.conn.close(0u32.into(), b"outbound-only");
                             continue;
@@ -1069,7 +1123,7 @@ pub async fn p2p_loop(
                                 publish_relays_now(&state, &relays_set_up, &relay_addrs, &relay_tries, &conn_mgr);
                                 post_connect(
                                     &node_id, &conn_mgr, &mut governor, &shared_peers,
-                                    &state, &node_role, &peer_rates, &peer_states, &peer_relays, &gov_tx,
+                                    &state, node_role, &peer_rates, &peer_states, &peer_relays, &gov_tx,
                                     &relay_addrs, &relay_entries, &large_permits,
                                 );
                             }
@@ -1184,7 +1238,7 @@ pub async fn p2p_loop(
             // Not for a personal node or a relay: their network is the
             // relays they were configured with, and they dial no address a
             // peer hands them.
-            _ = peer_share_interval.tick(), if node_role != "personal" && node_role != "relay" => {
+            _ = peer_share_interval.tick(), if node_role != Role::Personal && node_role != Role::Relay => {
                 let peers = conn_mgr.connected_peers();
                 if peers.is_empty() { continue; }
 
@@ -1443,7 +1497,7 @@ pub async fn p2p_loop(
             // answer gives it leave. That is all a node fetches (decision
             // 2026-11-10 (older kind), rule 7).
             _ = sync_interval.tick() => {
-                if node_role == "bootnode" { continue; }
+                if node_role == Role::Bootnode { continue; }
                 device_pass(&device_entries, &relays_set_up, &relay_addrs, &conn_mgr, &state.own_channels, cordelia_node::device_entries::Pass::Whole);
             }
 
@@ -2418,11 +2472,11 @@ fn forget_tries(
 ///   every relay it is set up with is one the person chose, and churn
 ///   closes none of them. A relay and a bootnode churn as before.
 fn governor_for(
-    role: &str,
+    role: Role,
     gov_config: &cordelia_core::config::GovernorConfig,
 ) -> cordelia_network::governor::Governor {
     use cordelia_network::governor::{DialPolicy, Governor, GovernorTargets, GovernorTimeouts};
-    let personal = role == "personal";
+    let personal = role == Role::Personal;
     let dial_policy = if personal {
         DialPolicy::RelaysOnly
     } else {
@@ -3254,7 +3308,7 @@ pub async fn handle_peer_streams(
     made_from: std::net::IpAddr,
     state: web::Data<cordelia_api::state::AppState>,
     shared_peers: std::sync::Arc<std::sync::RwLock<Vec<cordelia_network::messages::PeerAddress>>>,
-    node_role: String,
+    node_role: Role,
     peer_rates: std::sync::Arc<std::sync::Mutex<Rates>>,
     peer_states: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<NodeId, u8>>>,
     peer_relays: std::sync::Arc<std::sync::RwLock<std::collections::HashSet<NodeId>>>,
@@ -3332,7 +3386,7 @@ pub async fn handle_peer_streams(
             .read()
             .ok()
             .is_some_and(|relays| relays.contains(&peer_id));
-        let unlimited = own_relay && node_role == "relay";
+        let unlimited = own_relay && node_role == Role::Relay;
         // Whether the peer is a relay this node lists by key, which is
         // outside rule 2 (rule 7). Only a relay keeps `relay_entries`, so
         // on a bootnode or a personal node this is always false and
@@ -3393,14 +3447,8 @@ pub async fn handle_peer_streams(
             }
             cordelia_network::messages::Protocol::PeerSharing => {
                 // Allowed on Warm + Hot (§2.1)
-                handle_inbound_peer_share(
-                    &mut send,
-                    &mut recv,
-                    &peer_id,
-                    &shared_peers,
-                    &node_role,
-                )
-                .await;
+                handle_inbound_peer_share(&mut send, &mut recv, &peer_id, &shared_peers, node_role)
+                    .await;
             }
             // The streams of entries of channels from their secrets
             // (decision 2026-10-04 §2.4), which a relay serves. A node of
@@ -3603,7 +3651,7 @@ async fn handle_inbound_peer_share<W, R>(
     recv: &mut R,
     peer_id: &NodeId,
     shared_peers: &std::sync::Arc<std::sync::RwLock<Vec<cordelia_network::messages::PeerAddress>>>,
-    node_role: &str,
+    node_role: Role,
 ) where
     W: tokio::io::AsyncWrite + Unpin + cordelia_network::codec::GiveUp,
     R: tokio::io::AsyncRead + Unpin,
@@ -3970,7 +4018,7 @@ mod tests {
         // What a governor closes over `intervals` churn intervals, with
         // three relays connected and a fourth gone.
         let closes = |role: &str, intervals: usize| -> Vec<NodeId> {
-            let mut governor = governor_for(role, &config);
+            let mut governor = governor_for(Role::of(role), &config);
             for n in 1..=4u8 {
                 let id = NodeId([n; 32]);
                 governor.add_peer(id.clone(), vec![]);
@@ -4671,8 +4719,14 @@ mod tests {
             match which {
                 Handler::PeerShare => {
                     let shared = std::sync::Arc::new(std::sync::RwLock::new(Vec::new()));
-                    handle_inbound_peer_share(&mut node_w, &mut node_r, &peer, &shared, "relay")
-                        .await;
+                    handle_inbound_peer_share(
+                        &mut node_w,
+                        &mut node_r,
+                        &peer,
+                        &shared,
+                        Role::Relay,
+                    )
+                    .await;
                 }
                 Handler::SyncNothing => {
                     answer_sync_with_nothing(&mut node_w, &mut node_r, &peer).await;
@@ -4826,7 +4880,7 @@ mod tests {
             "127.0.0.1".parse().unwrap(),
             state,
             shared_peers,
-            "relay".into(),
+            Role::Relay,
             peer_rates,
             peer_states,
             peer_relays,
@@ -5144,7 +5198,7 @@ mod tests {
         let (mut client_w, mut node_r) = tokio::io::duplex(64 * 1024);
         let (mut node_w, client_r) = tokio::io::duplex(64 * 1024);
         let peer = NodeId([7; 32]);
-        let node = handle_inbound_peer_share(&mut node_w, &mut node_r, &peer, &shared, "relay");
+        let node = handle_inbound_peer_share(&mut node_w, &mut node_r, &peer, &shared, Role::Relay);
         tokio::pin!(node);
 
         let client = async {
@@ -7332,7 +7386,8 @@ mod tests {
                 let (mut out, mut into) = node_side.accept_bi().await.unwrap();
                 let protocol = codec::read_protocol_byte(&mut into).await.unwrap();
                 assert_eq!(protocol, Protocol::PeerSharing);
-                handle_inbound_peer_share(&mut out, &mut into, &asker_id, &shared, role).await;
+                handle_inbound_peer_share(&mut out, &mut into, &asker_id, &shared, Role::of(role))
+                    .await;
                 let _ = out.finish();
                 match codec::read_frame(&mut recv, Protocol::PeerSharing).await {
                     Ok(WireMessage::PeerShareResponse(answer)) => {
