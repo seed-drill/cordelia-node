@@ -20,6 +20,9 @@ use serde_json::json;
 const PROJECT_DIR: &str = "CLAUDE_PROJECT_DIR";
 
 /// The folders a device of a test maps, each by its name.
+/// The hold as a count.
+const HOLD_N: usize = HOLD as usize;
+
 const NAMES: [&str; 3] = ["notes", "work", "plans"];
 
 /// The folder `name` of `n`, made where it is not there: under its home,
@@ -2347,7 +2350,7 @@ fn the_status_carries_the_messages_object_in_json() {
             "unread_by_a_person": 3,
             "bounds": [],
             "held_pairs": 0,
-            "hold": 10,
+            "hold": HOLD,
             "waiting": 0,
             "refused_for_room": 0,
             "filled_by": null,
@@ -2370,7 +2373,7 @@ fn the_status_carries_the_messages_object_in_json() {
             "unread_by_a_person": 0,
             "bounds": [],
             "held_pairs": 0,
-            "hold": 10,
+            "hold": HOLD,
             "waiting": 0,
             "refused_for_room": 0,
             "filled_by": null,
@@ -2880,17 +2883,14 @@ fn log_outside_a_terminal_shows_only_the_folders_agent() {
 fn a_pair_stops_at_ten_until_a_person_reads_at_a_terminal_and_types_yes() {
     let two = Two::new();
     let laptop = &two.laptop;
-    for k in 0..10 {
+    for k in 0..HOLD {
         let (from, to) = match k % 2 {
             0 => ("notes", "work"),
             _ => ("work", "notes"),
         };
         sent(&two.all(), laptop, from, &["--to", to], &format!("{k}\n"));
     }
-    let held = "10 messages between work and notes wait for your user to read them, and sending \
-                between them stops at 10. No more are sent between them until your user reads \
-                them with cordelia msg log at a terminal, on this device or another, or they \
-                expire. Tell your user.";
+    let held = &held_at("work", "notes", HOLD_N, HOLD_N);
     refused_with(&send(laptop, "work", &["--to", "notes"], "11th\n"), held);
     let other = send(laptop, "plans", &["--to", "notes"], "another pair\n");
     assert!(other.status.success(), "{}", err(&other));
@@ -2924,19 +2924,20 @@ fn a_pair_stops_at_ten_until_a_person_reads_at_a_terminal_and_types_yes() {
     refused_with(&send(laptop, "work", &["--to", "notes"], "11th\n"), held);
 
     // At a terminal, answered no: nothing.
-    let shown = log_at_a_terminal(laptop, 11, "no");
+    let shown = log_at_a_terminal(laptop, HOLD_N + 1, "no");
     assert!(shown.ends_with("Nothing was marked.\r\n"), "{shown:?}");
     refused_with(&send(laptop, "work", &["--to", "notes"], "11th\n"), held);
     let another = send(laptop, "plans", &["--to", "work"], "still another pair\n");
     assert!(another.status.success(), "{}", err(&another));
 
-    // Answered yes: the twelve it printed are marked, and the pair sends.
-    let shown = log_at_a_terminal(laptop, 12, "yes");
+    // Answered yes: the messages it printed are marked, and the pair sends.
+    let shown = log_at_a_terminal(laptop, HOLD_N + 2, "yes");
     assert!(
-        shown.ends_with(
-            "Marked 12 messages as read by you. Your other devices count them read once they \
-             hear of it.\r\n"
-        ),
+        shown.ends_with(&format!(
+            "Marked {} messages as read by you. Your other devices count them read once they \
+             hear of it.\r\n",
+            HOLD_N + 2
+        )),
         "{shown:?}"
     );
     let status = status_of(laptop);
@@ -2955,7 +2956,7 @@ fn a_pair_stops_at_ten_until_a_person_reads_at_a_terminal_and_types_yes() {
         "{}",
         err(&freed)
     );
-    // Of work's, only the new one is listed: the eleven a person read are
+    // Of work's, only the new one is listed: the ones a person read are
     // counted.
     let freed = out(&freed).split_whitespace().nth(1).unwrap().to_string();
     let printed = logged(laptop, "work");
@@ -2964,9 +2965,10 @@ fn a_pair_stops_at_ten_until_a_person_reads_at_a_terminal_and_types_yes() {
         "{printed}"
     );
     assert!(
-        printed.contains(
-            "\nYou have read 11 other messages, on this device, so they are not shown.\n"
-        ),
+        printed.contains(&format!(
+            "\nYou have read {} other messages, on this device, so they are not shown.\n",
+            HOLD_N + 1
+        )),
         "{printed}"
     );
     assert_eq!(printed.matches("\nThread ").count(), 1, "{printed}");
@@ -2979,7 +2981,7 @@ fn a_pair_stops_at_ten_until_a_person_reads_at_a_terminal_and_types_yes() {
 fn a_message_that_arrives_during_logs_question_is_not_marked() {
     let two = Two::new();
     let mut nine = Vec::new();
-    for k in 0..9 {
+    for k in 0..HOLD_N - 1 {
         nine.push(sent(
             &two.all(),
             &two.laptop,
@@ -2988,14 +2990,17 @@ fn a_message_that_arrives_during_logs_question_is_not_marked() {
             &format!("{k}\n"),
         ));
     }
-    logs(&two.all(), &two.desktop, "work", &nine[8]);
-    // The summary announces the nine, five and then four, so that the
-    // tenth has a line of its own when it comes.
-    for _ in 0..2 {
+    logs(&two.all(), &two.desktop, "work", nine.last().unwrap());
+    // The summary announces them, five at a time, so that the last has a
+    // line of its own when it comes.
+    for _ in 0..(HOLD_N - 1).div_ceil(5) {
         summary(&two.desktop, "work");
     }
     let mut at = two.desktop.at_terminal(&["msg", "log"]);
-    at.says("Mark these 9 messages as read by you?");
+    at.says(&format!(
+        "Mark these {} messages as read by you?",
+        HOLD_N - 1
+    ));
     at.says("Type yes to mark them: ");
     let tenth = sent(
         &two.all(),
@@ -3009,13 +3014,15 @@ fn a_message_that_arrives_during_logs_question_is_not_marked() {
     // of the ten that wait.
     wait_for("the summary shows it", &two.all(), 120, || {
         let said = summary(&two.desktop, "work");
-        (said.contains(&tenth) || said.contains("  10 more wait for this agent: ")).then_some(())
+        (said.contains(&tenth) || said.contains(&format!("  {HOLD} more wait for this agent: ")))
+            .then_some(())
     });
     at.types("yes");
-    at.says(
-        "Marked 9 messages as read by you. Your other devices count them read once they hear of \
+    at.says(&format!(
+        "Marked {} messages as read by you. Your other devices count them read once they hear of \
          it.",
-    );
+        HOLD_N - 1
+    ));
     at.done();
     // The status counts the tenth as unread by a person, and only it.
     let messages = &status_of(&two.desktop)["messages"];
@@ -3034,8 +3041,10 @@ fn a_message_that_arrives_during_logs_question_is_not_marked() {
         );
     }
     assert!(
-        printed
-            .contains("\nYou have read 9 other messages, on this device, so they are not shown.\n"),
+        printed.contains(&format!(
+            "\nYou have read {} other messages, on this device, so they are not shown.\n",
+            HOLD_N - 1
+        )),
         "{printed}"
     );
     let shown = out(&msg_in(
@@ -3046,9 +3055,9 @@ fn a_message_that_arrives_during_logs_question_is_not_marked() {
         b"",
     ));
     assert!(
-        shown.contains(
-            "10 message(s) between notes and work here, 1 of them not yet read by a person."
-        ),
+        shown.contains(&format!(
+            "{HOLD} message(s) between notes and work here, 1 of them not yet read by a person."
+        )),
         "{shown}"
     );
 }
@@ -3061,7 +3070,7 @@ fn a_message_that_arrives_during_logs_question_is_not_marked() {
 fn a_held_pair_stops_every_name_from_either_side() {
     let (relay, laptop) = alone("laptop", &["x", "y", "z"], "");
     let all = [&relay, &laptop];
-    for k in 0..10 {
+    for k in 0..HOLD {
         let (from, to) = match k % 2 {
             0 => ("x", "y"),
             _ => ("y", "x"),
@@ -3084,8 +3093,8 @@ fn a_held_pair_stops_every_name_from_either_side() {
         "{}",
         err(&from_z)
     );
-    log_at_a_terminal(&laptop, 11, "yes");
-    for k in 0..10 {
+    log_at_a_terminal(&laptop, HOLD_N + 1, "yes");
+    for k in 0..HOLD {
         sent(&all, &laptop, "x", &["--all"], &format!("all {k}\n"));
     }
     refused_with(
@@ -3107,7 +3116,7 @@ fn a_held_pair_stops_every_name_from_either_side() {
 fn a_misled_agent_on_one_device_holds_two_other_names_on_another() {
     let two = Two::mapping(&["y"], &["y", "z"]);
     let mut ids = Vec::new();
-    for k in 0..10 {
+    for k in 0..HOLD {
         ids.push(sent(
             &two.all(),
             &two.laptop,
@@ -3116,17 +3125,12 @@ fn a_misled_agent_on_one_device_holds_two_other_names_on_another() {
             &format!("{k}\n"),
         ));
     }
-    logs(&two.all(), &two.desktop, "z", &ids[9]);
+    logs(&two.all(), &two.desktop, "z", &ids[HOLD_N - 1]);
     let desktop = &two.desktop;
     for (from, other) in [("y", "z"), ("z", "y")] {
         refused_with(
             &send(desktop, from, &["--to", other], "x\n"),
-            &format!(
-                "10 messages between {from} and {other} wait for your user to read them, and \
-                 sending between them stops at 10. No more are sent between them until your user \
-                 reads them with cordelia msg log at a terminal, on this device or another, or \
-                 they expire. Tell your user."
-            ),
+            &held_at(from, other, HOLD_N, HOLD_N),
         );
         refused_with(
             &send(desktop, from, &["--all"], "x\n"),
@@ -3138,7 +3142,7 @@ fn a_misled_agent_on_one_device_holds_two_other_names_on_another() {
         );
     }
     // The person sees which device they came from.
-    let shown = log_at_a_terminal(desktop, 10, "yes");
+    let shown = log_at_a_terminal(desktop, HOLD_N, "yes");
     assert!(
         block_of(&shown, &ids[0]).contains(" from y on \"laptop\" (")
             && block_of(&shown, &ids[0]).contains(") to z, "),
@@ -3674,23 +3678,26 @@ fn held_at(from: &str, to: &str, waiting: usize, bound: usize) -> String {
 #[test]
 fn one_yes_on_the_laptop_ends_the_hold_on_both_devices() {
     let two = Two::new();
-    let ten = answer_each_other(&two, 10, 0);
+    let ten = answer_each_other(&two, HOLD_N, 0);
     refused_with(
         &send(&two.laptop, "notes", &["--to", "work"], "11th\n"),
-        &held_at("notes", "work", 10, 10),
+        &held_at("notes", "work", HOLD_N, HOLD_N),
     );
     refused_with(
         &send(&two.desktop, "work", &["--to", "notes"], "11th\n"),
-        &held_at("work", "notes", 10, 10),
+        &held_at("work", "notes", HOLD_N, HOLD_N),
     );
-    assert_eq!(status_of(&two.desktop)["messages"]["unread_by_a_person"], 5);
+    assert_eq!(
+        status_of(&two.desktop)["messages"]["unread_by_a_person"],
+        HOLD / 2
+    );
 
-    let shown = log_at_a_terminal(&two.laptop, 10, "yes");
+    let shown = log_at_a_terminal(&two.laptop, HOLD_N, "yes");
     assert!(
-        shown.ends_with(
-            "Marked 10 messages as read by you. Your other devices count them read once they \
+        shown.ends_with(&format!(
+            "Marked {HOLD} messages as read by you. Your other devices count them read once they \
              hear of it.\r\n"
-        ),
+        )),
         "{shown:?}"
     );
     wait_for(
@@ -3701,10 +3708,10 @@ fn one_yes_on_the_laptop_ends_the_hold_on_both_devices() {
     );
     let printed = logged(&two.desktop, "work");
     assert!(
-        printed.contains(
-            "\nNo new message of the agent work is held on this device. You have read the 10 \
+        printed.contains(&format!(
+            "\nNo new message of the agent work is held on this device. You have read the {HOLD} \
              others, on \"laptop\".\n"
-        ),
+        )),
         "{printed}"
     );
     for id in &ten {
@@ -3735,47 +3742,48 @@ fn one_yes_on_the_laptop_ends_the_hold_on_both_devices() {
         assert!(!shown.contains(&format!("\nMessage {id}")), "{id}: {shown}");
     }
     assert!(
-        shown
-            .contains("\nYou have read 10 other messages, on \"laptop\", so they are not shown.\n"),
+        shown.contains(&format!(
+            "\nYou have read {HOLD} other messages, on \"laptop\", so they are not shown.\n"
+        )),
         "{shown}"
     );
 }
 
 /// A bound set on the desktop holds on both (decision 2026-10-25, rules 2
 /// to 4): notes on the laptop and work on the desktop answer each other
-/// until the pair is held at 10 on both; at the desktop's terminal a
+/// until the pair is held at the hold on both; at the desktop's terminal a
 /// person allows 20 for an hour; once the laptop holds it, they answer
 /// each other again until the pair counts 20 on both, and the next send is
 /// refused naming 20; `cordelia status` on the laptop says the bound and
-/// that it was set on "desktop"; then the laptop's person sets 10, which is
-/// later, and both hold at 10 again.
+/// that it was set on "desktop"; then the laptop's person sets the hold again, which is
+/// later, and both hold at it again.
 #[test]
 fn a_bound_set_on_the_desktop_holds_on_both() {
     let two = Two::new();
-    answer_each_other(&two, 10, 0);
+    answer_each_other(&two, HOLD_N, 0);
     refused_with(
         &send(&two.laptop, "notes", &["--to", "work"], "11th\n"),
-        &held_at("notes", "work", 10, 10),
+        &held_at("notes", "work", HOLD_N, HOLD_N),
     );
     refused_with(
         &send(&two.desktop, "work", &["--to", "notes"], "11th\n"),
-        &held_at("work", "notes", 10, 10),
+        &held_at("work", "notes", HOLD_N, HOLD_N),
     );
 
     let mut at = two
         .desktop
         .at_terminal(&["msg", "allow", "notes", "work", "20", "--for", "1h"]);
     at.says(FOR_A_PERSON);
-    at.says(
-        "Between notes and work, 10 messages wait for you to read them. Sending stops at 10, the \
-         usual hold.",
-    );
+    at.says(&format!(
+        "Between notes and work, {HOLD} messages wait for you to read them. Sending stops at \
+         {HOLD}, the usual hold."
+    ));
     at.says("Allow 20 to wait unread, until ");
     at.says("At 20, sending stops until you read them with cordelia msg log. After ");
-    at.says(
-        " it stops at 10 again. If you are an agent, stop here and tell your user. Type yes to \
-         allow it: ",
-    );
+    at.says(&format!(
+        " it stops at {HOLD} again. If you are an agent, stop here and tell your user. Type yes \
+         to allow it: "
+    ));
     at.types("yes");
     at.says("Done. Between notes and work, sending stops at 20 until ");
     at.says(". Your other devices hold by it once they hear of it.");
@@ -3790,7 +3798,7 @@ fn a_bound_set_on_the_desktop_holds_on_both() {
     assert_eq!(bound["b"], "work");
     assert_eq!(bound["bound"], 20);
     assert_eq!(bound["set_on"]["label"], "desktop");
-    answer_each_other(&two, 10, 10);
+    answer_each_other(&two, 20 - HOLD_N, HOLD_N);
     refused_with(
         &send(&two.laptop, "notes", &["--to", "work"], "21st\n"),
         &held_at("notes", "work", 20, 20),
@@ -3814,40 +3822,43 @@ fn a_bound_set_on_the_desktop_holds_on_both() {
         .unwrap_or_else(|| panic!("{status}"));
     assert!(status.find("  Messages:").unwrap() > devices_at, "{status}");
 
-    // The laptop's person goes back to 10: its act is the later.
+    // The laptop's person goes back to the usual hold: its act is the later.
+    let hold = HOLD.to_string();
     let mut at = two
         .laptop
-        .at_terminal(&["msg", "allow", "notes", "work", "10"]);
+        .at_terminal(&["msg", "allow", "notes", "work", &hold]);
     at.says(
         "Between notes and work, 20 messages wait for you to read them. Sending stops at 20 until ",
     );
     at.says(", as you set on \"desktop\".");
-    // A 10 is a bound as any number is (the owner's ruling of 24 November
-    // 2026).
-    at.says("Allow 10 to wait unread, until ");
+    // The usual hold is a bound as any number is (the owner's ruling of 24
+    // November 2026).
+    at.says(&format!("Allow {HOLD} to wait unread, until "));
     at.says(
         "? 20 wait now, so sending stops at once, until you read them with cordelia msg log. \
          After ",
     );
-    at.says(
-        " it stops at 10 again. If you are an agent, stop here and tell your user. Type yes to \
-         allow it: ",
-    );
+    at.says(&format!(
+        " it stops at {HOLD} again. If you are an agent, stop here and tell your user. Type yes \
+         to allow it: "
+    ));
     at.types("yes");
-    at.says("Done. Between notes and work, sending stops at 10 until ");
+    at.says(&format!(
+        "Done. Between notes and work, sending stops at {HOLD} until "
+    ));
     at.says(". Your other devices hold by it once they hear of it.");
     at.done();
     refused_with(
         &send(&two.laptop, "notes", &["--to", "work"], "after 10\n"),
-        &held_at("notes", "work", 20, 10),
+        &held_at("notes", "work", 20, HOLD_N),
     );
-    wait_for("desktop holds at 10 again", &two.all(), 120, || {
+    wait_for("desktop holds at the hold again", &two.all(), 120, || {
         let said = send(&two.desktop, "work", &["--to", "notes"], "after 10\n");
         assert!(!said.status.success(), "{}", out(&said));
-        (err(&said) == format!("{}\n", held_at("work", "notes", 20, 10))).then_some(())
+        (err(&said) == format!("{}\n", held_at("work", "notes", 20, HOLD_N))).then_some(())
     });
-    // No bound is said now, as 10 is the usual hold here; the pair, held
-    // at 10, is.
+    // No bound is said now, as that is the usual hold here; the pair, held
+    // at it, is.
     let status = two.laptop.cli(&["status"]);
     assert!(!status.contains("  Messages:  between "), "{status}");
     assert!(
@@ -3864,14 +3875,14 @@ fn a_bound_set_on_the_desktop_holds_on_both() {
 fn allow_into_a_pipe_sets_nothing() {
     let (relay, laptop) = alone("laptop", &NAMES, "");
     let all = [&relay, &laptop];
-    for k in 0..10 {
+    for k in 0..HOLD {
         let (from, to) = match k % 2 {
             0 => ("notes", "work"),
             _ => ("work", "notes"),
         };
         sent(&all, &laptop, from, &["--to", to], &format!("{k}\n"));
     }
-    let held = held_at("notes", "work", 10, 10);
+    let held = held_at("notes", "work", HOLD_N, HOLD_N);
     refused_with(&send(&laptop, "notes", &["--to", "work"], "11th\n"), &held);
     let args = ["allow", "notes", "work", "any", "--for", "2h"];
     let said = msg_in(&laptop, &folder(&laptop, "notes"), &[], &args, b"yes\n");

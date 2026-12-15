@@ -1667,8 +1667,10 @@ mod tests {
         let s = devices(2);
         let t = s.now + DAY;
         let conn = &s[0].conn;
-        // The pair of notes and work is held by ten from work here.
-        for number in 1..=10 {
+        // The pair of notes and work is held by the hold's worth from work
+        // here.
+        let hold = i64::try_from(crate::bounds::usual()).unwrap();
+        for number in 1..=hold {
             let request = says("work", "notes", &format!("{number}"));
             sent(&s, 0, &request, t - 2 * DAY + number * 4 * 60);
         }
@@ -1684,8 +1686,8 @@ mod tests {
         let ahead_at = t + 60;
         held::record_send(conn, ahead_at, Some("home"), false).unwrap();
         conn.execute(
-            "UPDATE message_index SET sent = ?1 WHERE from_name = 'work' AND body = '10'",
-            [ahead_at],
+            "UPDATE message_index SET sent = ?1 WHERE from_name = 'work' AND body = ?2",
+            rusqlite::params![ahead_at, hold.to_string()],
         )
         .unwrap();
         let max = AGENT_MESSAGE_NUMBER_MAX;
@@ -2033,7 +2035,7 @@ mod tests {
             now
         };
         let mut ids = Vec::new();
-        for k in 0..10 {
+        for k in 0..crate::bounds::usual() {
             let (from, to) = if k % 2 == 0 {
                 ("notes", "work")
             } else {
@@ -2048,8 +2050,8 @@ mod tests {
                     from: from.into(),
                     other: Some(to.into()),
                     every: false,
-                    waiting: 10,
-                    bound: 10,
+                    waiting: crate::bounds::usual(),
+                    bound: crate::bounds::usual(),
                 }
             );
         }
@@ -2061,15 +2063,15 @@ mod tests {
                     from: from.into(),
                     other: Some(other.into()),
                     every: true,
-                    waiting: 10,
-                    bound: 10,
+                    waiting: crate::bounds::usual(),
+                    bound: crate::bounds::usual(),
                 }
             );
         }
         sent(&s, 0, &says("notes", "plans", "another pair"), step());
         sent(&s, 0, &says("plans", "*", "a third to all"), step());
 
-        // A person reads one here: nine are left, and the pair sends.
+        // A person reads one here: the rest are left, and the pair sends.
         let at = step();
         assert_eq!(log_at(&s, 0, &ids[..1], at).marked, 1);
         sent(&s, 0, &says("notes", "work", "freed"), at);
@@ -2078,8 +2080,8 @@ mod tests {
             Refused::PairHeld { .. }
         ));
 
-        // Ten to every name from home: the pair of home and all.
-        for k in 0..10 {
+        // The hold's worth to every name from home: the pair of home and all.
+        for k in 0..crate::bounds::usual() {
             sent(
                 &s,
                 0,
@@ -2094,8 +2096,8 @@ mod tests {
                 from: "home".into(),
                 other: None,
                 every: true,
-                waiting: 10,
-                bound: 10,
+                waiting: crate::bounds::usual(),
+                bound: crate::bounds::usual(),
             }
         );
         sent(&s, 0, &says("home", "notes", "to a name"), later);
@@ -2183,14 +2185,14 @@ mod tests {
         for run in ["expire", "not live", "H above"] {
             let s = devices(2);
             let t = s.now;
-            for number in 1..=10u64 {
+            for number in 1..=crate::bounds::usual() {
                 let request = says("work", "notes", &format!("{number}"));
                 sent(&s, 0, &request, t + i64::try_from(number).unwrap() * 4 * 60);
             }
             let mut s = s;
             s.pass(0, 1);
             let t = t + HOUR;
-            assert_eq!(shown_on(&s, 1, t).len(), 10);
+            assert_eq!(shown_on(&s, 1, t).len() as u64, crate::bounds::usual());
             assert!(matches!(
                 refused(&s, 1, &says("notes", "work", "held"), t),
                 Refused::PairHeld { .. }

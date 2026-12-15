@@ -2704,6 +2704,7 @@ mod tests {
     /// 2026-10-09 §13).
     #[test]
     fn the_frame_the_summary_and_the_refusals_say_what_this_record_says() {
+        let hold = cordelia_api::bounds::usual();
         let m = "a1b2c3d4e5f6";
         let read = readout_says(&answered("notes", "the body\n", Some("owner/repo#7")), m);
         let lines: Vec<&str> = read.lines().collect();
@@ -2953,20 +2954,22 @@ mod tests {
         assert_eq!(
             line(
                 "pair_held",
-                json!({ "from": "notes", "other": "work", "every": false, "waiting": 10,
-                        "bound": 10 }),
+                json!({ "from": "notes", "other": "work", "every": false, "waiting": hold,
+                        "bound": hold }),
                 Does::Send
             ),
-            "10 messages between notes and work wait for your user to read them, and sending \
-             between them stops at 10. No more are sent between them until your user reads them \
-             with cordelia msg log at a terminal, on this device or another, or they expire. \
-             Tell your user."
+            format!(
+                "{hold} messages between notes and work wait for your user to read them, and \
+                 sending between them stops at {hold}. No more are sent between them until your \
+                 user reads them with cordelia msg log at a terminal, on this device or another, \
+                 or they expire. Tell your user."
+            )
         );
         assert_eq!(
             line(
                 "pair_held",
-                json!({ "from": "notes", "other": "work", "every": true, "waiting": 12,
-                        "bound": 10 }),
+                json!({ "from": "notes", "other": "work", "every": true, "waiting": hold + 2,
+                        "bound": hold }),
                 Does::Send
             ),
             "Messages between notes and work wait for your user to read them, so notes sends \
@@ -2976,8 +2979,8 @@ mod tests {
         assert_eq!(
             line(
                 "pair_held",
-                json!({ "from": "notes", "other": null, "every": true, "waiting": 10,
-                        "bound": 10 }),
+                json!({ "from": "notes", "other": null, "every": true, "waiting": hold,
+                        "bound": hold }),
                 Does::Send
             ),
             "Messages between notes and every agent wait for your user to read them, so notes \
@@ -4767,8 +4770,8 @@ mod tests {
 
     /// The refusal of a send by the hold names the count and the bound in
     /// force, and does not name `cordelia msg allow` (decision 2026-10-25,
-    /// rule 4): 10 of 10, 12 of 5, 1 of 1, and the line for every agent,
-    /// each word for word.
+    /// rule 4): the hold of the hold, 12 of 5, 1 of 1, and the line for every
+    /// agent, each word for word.
     #[test]
     fn the_held_line_names_the_bound_and_the_count() {
         let line = |said: Value| refusal_line("pair_held", &said, "/x", Does::Send).unwrap();
@@ -4776,12 +4779,15 @@ mod tests {
             line(json!({ "from": "notes", "other": "work", "every": false,
                          "waiting": waiting, "bound": bound }))
         };
+        let hold = cordelia_api::bounds::usual();
         assert_eq!(
-            held(10, 10),
-            "10 messages between notes and work wait for your user to read them, and sending \
-             between them stops at 10. No more are sent between them until your user reads them \
-             with cordelia msg log at a terminal, on this device or another, or they expire. \
-             Tell your user."
+            held(hold, hold),
+            format!(
+                "{hold} messages between notes and work wait for your user to read them, and \
+                 sending between them stops at {hold}. No more are sent between them until your \
+                 user reads them with cordelia msg log at a terminal, on this device or \
+                 another, or they expire. Tell your user."
+            )
         );
         assert_eq!(
             held(12, 5),
@@ -4805,7 +4811,7 @@ mod tests {
              nothing to every agent until your user reads them with cordelia msg log at a \
              terminal, on this device or another, or they expire. Tell your user."
         );
-        for said in [held(10, 10), held(1, 1), every] {
+        for said in [held(hold, hold), held(1, 1), every] {
             assert!(!said.contains("allow"), "{said}");
         }
     }
@@ -4921,14 +4927,17 @@ mod tests {
             Ok(3_600)
         );
         assert!(asked(&["notes", "work", "10"], false, Some("8d")).is_err());
+        let hold = cordelia_api::bounds::usual();
         let ten = json!({ "a": "notes", "b": "work", "bound": 10, "waiting": 3,
                           "until": 1_800_000_000 + 3_600, "in_force": null, "set": false,
-                          "usual": 10 });
+                          "usual": hold });
         assert_eq!(
             allow_question(&ten, 1_800_000_000),
-            "Allow 10 to wait unread, until 09:00 UTC? At 10, sending stops until you read them \
-             with cordelia msg log. After 09:00 UTC it stops at 10 again. If you are an agent, \
-             stop here and tell your user. Type yes to allow it:"
+            format!(
+                "Allow 10 to wait unread, until 09:00 UTC? At 10, sending stops until you read \
+                 them with cordelia msg log. After 09:00 UTC it stops at {hold} again. If you \
+                 are an agent, stop here and tell your user. Type yes to allow it:"
+            )
         );
     }
 
@@ -4946,24 +4955,31 @@ mod tests {
         let at = |until: i64| cordelia_api::look::when(until, now);
         assert_eq!(at(today), "09:00 UTC");
         assert_eq!(at(later), "08:00 UTC on 2027-01-18");
+        let hold = cordelia_api::bounds::usual();
         let look = |b: Option<&str>, waiting: u64, bound: Option<u64>, in_force: Value| {
             json!({ "a": "notes", "b": b, "bound": bound, "waiting": waiting, "until": today,
-                    "in_force": in_force, "set": false, "usual": 10 })
+                    "in_force": in_force, "set": false, "usual": hold })
         };
         assert_eq!(
             allow_look_says(&look(Some("work"), 3, Some(20), Value::Null), now),
-            "Between notes and work, 3 messages wait for you to read them. Sending stops at 10, \
-             the usual hold."
+            format!(
+                "Between notes and work, 3 messages wait for you to read them. Sending stops at {hold}, \
+                 the usual hold."
+            )
         );
         assert_eq!(
             allow_look_says(&look(Some("work"), 1, Some(20), Value::Null), now),
-            "Between notes and work, 1 message waits for you to read it. Sending stops at 10, \
-             the usual hold."
+            format!(
+                "Between notes and work, 1 message waits for you to read it. Sending stops at {hold}, \
+                 the usual hold."
+            )
         );
         assert_eq!(
             allow_look_says(&look(None, 0, Some(20), Value::Null), now),
-            "From notes to every agent, no message waits for you to read. Sending stops at 10, \
-             the usual hold."
+            format!(
+                "From notes to every agent, no message waits for you to read. Sending stops at {hold}, \
+                 the usual hold."
+            )
         );
         let set_here = json!({ "bound": 30, "until": later, "set_on": "this" });
         assert_eq!(
@@ -4983,14 +4999,14 @@ mod tests {
             allow_question(&look(Some("work"), 3, Some(20), Value::Null), now),
             format!(
                 "Allow 20 to wait unread, until 09:00 UTC? At 20, sending stops until you read \
-                 them with cordelia msg log. After 09:00 UTC it stops at 10 again. {ask}"
+                 them with cordelia msg log. After 09:00 UTC it stops at {hold} again. {ask}"
             )
         );
         assert_eq!(
             allow_question(&look(Some("work"), 12, Some(5), Value::Null), now),
             format!(
                 "Allow 5 to wait unread, until 09:00 UTC? 12 wait now, so sending stops at once, \
-                 until you read them with cordelia msg log. After 09:00 UTC it stops at 10 again. \
+                 until you read them with cordelia msg log. After 09:00 UTC it stops at {hold} again. \
                  {ask}"
             )
         );
@@ -4998,7 +5014,7 @@ mod tests {
             allow_question(&look(Some("work"), 1, Some(1), Value::Null), now),
             format!(
                 "Allow 1 to wait unread, until 09:00 UTC? 1 waits now, so sending stops at once, \
-                 until you read them with cordelia msg log. After 09:00 UTC it stops at 10 again. \
+                 until you read them with cordelia msg log. After 09:00 UTC it stops at {hold} again. \
                  {ask}"
             )
         );
@@ -5006,7 +5022,7 @@ mod tests {
             allow_question(&look(Some("work"), 5, Some(5), Value::Null), now),
             format!(
                 "Allow 5 to wait unread, until 09:00 UTC? 5 wait now, so sending stops at once, \
-                 until you read them with cordelia msg log. After 09:00 UTC it stops at 10 again. \
+                 until you read them with cordelia msg log. After 09:00 UTC it stops at {hold} again. \
                  {ask}"
             )
         );
@@ -5014,14 +5030,14 @@ mod tests {
             allow_question(&look(Some("work"), 3, None, Value::Null), now),
             format!(
                 "Allow any number to wait unread, until 09:00 UTC? Until then only the hourly \
-                 limits stop sending. After 09:00 UTC it stops at 10 again. {ask}"
+                 limits stop sending. After 09:00 UTC it stops at {hold} again. {ask}"
             )
         );
         assert_eq!(
             allow_question(&look(None, 3, None, Value::Null), now),
             format!(
                 "Allow any number to wait unread, until 09:00 UTC? Until then only the hourly \
-                 limits stop sending. After 09:00 UTC it stops at 10 again. notes still sends \
+                 limits stop sending. After 09:00 UTC it stops at {hold} again. notes still sends \
                  nothing to every agent while a pair with notes on one side is held. {ask}"
             )
         );
@@ -5044,8 +5060,8 @@ mod tests {
         );
         assert_eq!(
             done(Some("work"), Some(10)),
-            "Done. Between notes and work, sending stops at 10 until 09:00 UTC. Your other devices hold by \
-             it once they hear of it.\n"
+            "Done. Between notes and work, sending stops at 10 until 09:00 UTC. Your other devices hold \
+             by it once they hear of it.\n"
         );
         assert_eq!(NOT_SET, "Nothing was set: this was not run at a terminal.");
         // The node's refusals, as `allow` says them.

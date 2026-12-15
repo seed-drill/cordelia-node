@@ -15,6 +15,11 @@ use cordelia_crypto::entry::Entry;
 use cordelia_crypto::identity::NodeIdentity;
 use cordelia_network::messages::{Protocol, WireMessage};
 
+/// The usual hold written into each node's configuration: how many messages
+/// between two agents, unread by a person, stop sending. The tests take
+/// it from here, so a change here keeps them green.
+pub const HOLD: u64 = 10;
+
 pub const BIN: &str = env!("CARGO_BIN_EXE_cordelia");
 
 pub struct Node {
@@ -1025,7 +1030,7 @@ bind_address = "127.0.0.1"
 level = "debug"
 
 [messages]
-hold = 10
+hold = {HOLD}
 "#,
         data = dir.path().join("data").display(),
     );

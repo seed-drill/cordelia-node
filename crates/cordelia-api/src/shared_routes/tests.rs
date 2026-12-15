@@ -449,9 +449,9 @@ fn shared_marks_have_a_list_of_their_own_and_cross_a_statement() {
 }
 
 /// The hold of a shared channel is the loop the agent is in (decision
-/// 2026-10-10 §6.4): ten messages that others write among themselves hold
-/// nothing; ten that answer its message, or are in a thread it wrote in,
-/// hold it, until a person here reads them.
+/// 2026-10-10 §6.4): as many messages as the hold that others write among
+/// themselves hold nothing; as many that answer its message, or are in a
+/// thread it wrote in, hold it, until a person here reads them.
 #[test]
 fn the_hold_counts_only_the_loop_this_agent_is_in() {
     let (s, channel) = devices(1);
@@ -460,12 +460,13 @@ fn the_hold_counts_only_the_loop_this_agent_is_in() {
     // message here.
     subscribes(&s, 0, &channel, "notes", true, t);
     subscribes(&s, 0, &channel, "work", true, t);
-    for n in 1..=10 {
+    let hold = crate::bounds::usual();
+    for n in 1..=hold {
         id_given(&s, 0, &channel, n, &format!("among themselves {n}"), t + 1);
     }
     let (mine, _, _) = sends(&s, 0, &asking("notes", "review", "mine"), t + 2).unwrap();
     let mine: [u8; 16] = hex::decode(&mine).unwrap().try_into().unwrap();
-    for n in 11..=19 {
+    for n in hold + 1..2 * hold {
         let mut answer = says(&format!("answer {n}"), t + 3);
         answer.answers = mine;
         answer.thread = mine;
@@ -480,7 +481,7 @@ fn the_hold_counts_only_the_loop_this_agent_is_in() {
         );
         given(&s, 0, &entry, t + 3);
     }
-    // Its own and nine answers: ten.
+    // Its own and the answers: the hold.
     assert_eq!(
         refused(&s, 0, &asking("notes", "review", "more"), t + 4),
         "pair_held"
