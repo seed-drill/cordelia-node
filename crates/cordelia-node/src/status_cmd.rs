@@ -1,0 +1,855 @@
+//! `cordelia status`: how sync stands, gathered from the node and said.
+//! Moved out of `main.rs` whole.
+
+use super::*;
+
+/// What the plain status says under `Memory:`, worked out from `facts`
+/// without the holds of shared channels and without the hold of agents
+/// held for their person, and the holds of a removed device that holds a
+/// shared channel, one for each channel, where they hold (decision
+/// 2026-10-10 §9; decision 2026-11-11 (plain words), rule 2). The ambers of
+/// the repositories this device follows are said under each repository
+/// (decision 2026-11-06 (joining), rule 7), and the hold of agents by
+/// [`messages_held`].
+pub(crate) fn memory_and_shared(
+    facts: &indicator::Facts,
+) -> (indicator::Shown, Vec<indicator::Holds>) {
+    let shared = indicator::shown(facts)
+        .holds
+        .into_iter()
+        .filter(indicator::is_shared)
+        .collect();
+    let mut without = facts.clone();
+    without.devices.removed_holds_shared.clear();
+    without.devices.repository_ambers.clear();
+    without.held_pairs = 0;
+    (indicator::shown(&without), shared)
+}
+
+/// The hold of agents held for their person, where it holds: said on a
+/// line of its own, `Messages:`, and not under `Memory:` (decision
+/// 2026-10-25, rule 4).
+pub(crate) fn messages_held(facts: &indicator::Facts) -> Option<indicator::Holds> {
+    indicator::shown(facts)
+        .holds
+        .into_iter()
+        .find(indicator::is_messages_held)
+}
+
+pub(crate) fn cmd_status(
+    config_path: &str,
+    line: bool,
+    json: bool,
+    waybar: bool,
+    verbose: bool,
+) -> anyhow::Result<()> {
+    let status = gather_status(config_path);
+    // The state, the level, and what the line says: the level is worked
+    // out here, in the command, and nowhere else (decision 2026-10-04
+    // §10.1).
+    let shown = indicator::shown(&status.facts);
+    let (state, level, summary) = (shown.state, shown.level, shown.summary.clone());
+    // Everything that holds beside what the line says: a tooltip and the
+    // plain status list it all.
+    let also: Vec<String> = shown
+        .holds
+        .iter()
+        .filter(|holds| holds.says != summary)
+        .map(indicator::Holds::detail)
+        .collect();
+
+    if waybar {
+        let mut details = also.clone();
+        if let Some(why) = &status.not_asked {
+            details.push(format!("Not asked: {why}"));
+        }
+        if let Some(why) = status.held() {
+            details.push(format!("Cannot go on: {why}"));
+        }
+        if status.facts.running {
+            // Every relay the device is connected to, as the node lists
+            // them: not its hot peers, of which there are at most
+            // `HOT_MAX`. A relay node is set up with no relay: its line
+            // counts its hot peers, as it did.
+            let relays = match status.facts.role.as_str() {
+                "personal" => relays_connected(config_path),
+                _ => Some(status.facts.peers_hot as usize),
+            };
+            if let Some(relays) = relays {
+                details.push(match relays {
+                    0 => "Relays: none connected".to_string(),
+                    n => format!("Relays: {n} connected"),
+                });
+            }
+            if status.facts.outbox_waiting > 0 {
+                details.push(format!("Waiting to send: {}", status.facts.outbox_waiting));
+            }
+        }
+        if let Some(sync) = &status.sync {
+            let folders = folders_that_sync(&sync["report"]).count();
+            if folders > 0 {
+                details.push(format!("Folders syncing: {folders}"));
+            }
+            if let Some(at) = sync["last_change_at"]
+                .as_str()
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            {
+                let secs = (chrono::Utc::now() - at.with_timezone(&chrono::Utc)).num_seconds();
+                details.push(format!("Last change: {}", indicator::ago(secs)));
+            }
+        }
+        for c in &status.facts.conflicts {
+            details.push(format!("Conflict: {c}"));
+        }
+        for file in &status.facts.too_large {
+            details.push(format!("Too large to sync: {file}"));
+        }
+        for e in &status.facts.errors {
+            details.push(format!("Error: {e}"));
+        }
+        let text = indicator::bar(state, level, &summary, &details);
+        if !text.is_empty() {
+            println!("{text}");
+        }
+        return Ok(());
+    }
+
+    if line {
+        let color = std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+        let unread = status.live.as_ref().and_then(indicator::unread_says);
+        let summary = indicator::with_unread(&summary, unread.as_deref());
+        let text = indicator::line(state, level, &summary, color);
+        if !text.is_empty() {
+            println!("{text}");
+        }
+        return Ok(());
+    }
+    if json {
+        let holds: Vec<serde_json::Value> = shown
+            .holds
+            .iter()
+            .map(|holds| {
+                serde_json::json!({
+                    "level": holds.level.as_str(),
+                    "what": holds.what,
+                    "says": holds.says,
+                })
+            })
+            .collect();
+        let mut out = serde_json::json!({
+            "state": state.as_str(),
+            // The level: `red`, `amber`, or null where none holds. A
+            // panel draws it, and works nothing out itself.
+            "level": level.map(indicator::Level::as_str),
+            // The first thing of that level; with no level, what the
+            // state says.
+            "summary": summary,
+            // Everything that holds, red first, each with its level.
+            "holds": holds,
+            "version": env!("CARGO_PKG_VERSION"),
+            "running": status.facts.running,
+        });
+        if let Some(device) = &status.device {
+            out["device"] = device.clone().into();
+            out["role"] = status.facts.role.clone().into();
+        }
+        // A node that was not asked is not known to be stopped, or to be
+        // running: `running` says neither, and `not_asked` says why.
+        if let Some(why) = &status.not_asked {
+            out["running"] = serde_json::Value::Null;
+            out["not_asked"] = why.clone().into();
+        }
+        if let Some(live) = &status.live {
+            // Why the node is held up, where it is: by what, and why.
+            if !live["held"].is_null() {
+                out["held"] = live["held"].clone();
+            }
+            // The node's own version: `version` above is this command's.
+            out["node_version"] = live["version"].clone();
+            out["uptime_secs"] = live["uptime_secs"].clone();
+            // For how long no relay has been connected, by the node's
+            // own clock: null while one is (decision 2026-10-04 §10.1).
+            out["no_relay_secs"] = live["no_relay_secs"].clone();
+            out["peers"] = serde_json::json!({
+                "hot": live["peers_hot"],
+                "warm": live["peers_warm"],
+            });
+            out["outbox_waiting"] = live["outbox_waiting"].clone();
+            // What the node says of messages between its person's agents,
+            // as it gave it, where it gives it (decision 2026-10-09 §8):
+            // here alone, and in nothing the level is worked out from.
+            if live["messages"].is_object() {
+                out["messages"] = live["messages"].clone();
+            }
+            // What the node says of the shared channels, as it gave it,
+            // where it gives it (decision 2026-10-10 §9): apart from
+            // `messages`, never mixed in one count. The level reads two
+            // facts of it alone: a removed device that holds a channel, and
+            // each amber line of a repository followed (decision 2026-11-06
+            // (joining), rule 7; [`indicator::shared`]).
+            if live["shared"].is_object() {
+                out["shared"] = live["shared"].clone();
+            }
+        }
+        if let Some(sync) = &status.sync {
+            let report = &sync["report"];
+            // One entry per synced folder: what a panel lists and toggles
+            // ([`folders_that_sync`]).
+            let projects: Vec<serde_json::Value> = folders_that_sync(report)
+                .map(|f| {
+                    serde_json::json!({
+                        "project": f["project"],
+                        "folder": f["folder"],
+                        "cwd": f["cwd"],
+                        "mapped": f["mapped"],
+                        "channel": f["channel_id"],
+                        "waiting": f["waiting"],
+                        "last_pulled_at": f["last_pulled_at"],
+                        "last_published_at": f["last_published_at"],
+                        "error": f["error"],
+                        "conflicts": f["conflict_files"],
+                        "too_large": f["too_large"],
+                        // Files that could not be synced in the last
+                        // cycle, each with why: always a list. Past the
+                        // first hundred they are only counted.
+                        "failed": f["failed"].as_array().cloned().unwrap_or_default(),
+                        "failed_more": f["failed_more"].as_u64().unwrap_or(0),
+                    })
+                })
+                .collect();
+            out["sync"] = serde_json::json!({
+                "enabled": sync["enabled"],
+                "dir": sync["dir"],
+                "all": sync["all"],
+                "mappings": sync["mappings"],
+                "home": sync["home"],
+                "home_name": sync["home_name"],
+                "exclude": sync["exclude"],
+                "unmapped": report["unmapped"],
+                "available": report["available"],
+                "last_cycle_at": report["at"],
+                "last_change_at": sync["last_change_at"],
+                "folders": folders_that_sync(report).count(),
+                "projects": projects,
+                "projects_waiting": status.facts.projects_waiting,
+                "conflicts": status.facts.conflicts,
+                // Why nothing is published from this device, where
+                // nothing is, and where it stands under a phrase.
+                "publishes_nothing": report["publishes_nothing"],
+                "stands": sync["stands"],
+                "unsynced": report["unsynced"],
+                "excluded": report["excluded"],
+                "errors": status.facts.errors,
+            });
+        }
+        // The connected peers and this person's devices, for panels.
+        if status.facts.running
+            && let Ok(config) = Config::load(&config::expand_tilde(config_path)).map(|mut c| {
+                c.apply_env_overrides();
+                c
+            })
+        {
+            let timeout = std::time::Duration::from_secs(1);
+            if let Ok(peers) = local_api(&config, false, "/api/v1/peers", timeout) {
+                out["peers"]["list"] = peers["peers"].clone();
+                out["peers"]["relays"] = peers["relays"].clone();
+            }
+        }
+        // What this device holds of its person, under a recovery phrase
+        // (decision 2026-10-04 §8): where it stands, what it says in
+        // words, and what it is to tell a person.
+        if let Some(person) = &status.person {
+            out["person"] = person.clone();
+        }
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
+
+    let config_file = config::expand_tilde(config_path);
+    let mut config = Config::load(&config_file)?;
+    config.apply_env_overrides();
+    let data_dir = config.data_dir();
+
+    let identity_path = data_dir.join("identity.key");
+    if !identity_path.exists() {
+        println!("Node not initialised. Run `cordelia init` first.");
+        return Ok(());
+    }
+
+    let identity = NodeIdentity::from_file(&identity_path)?;
+    let pk = identity.public_key();
+    let pk_bech32 = encode_public_key(&pk)?;
+
+    // The plain status says one line for each area when all is well: the
+    // node, memory, the devices and each repository followed. What waits
+    // or is wrong shows in full; `-v` shows the rest (issue #338).
+    if verbose {
+        println!("Cordelia v{}", env!("CARGO_PKG_VERSION"));
+        println!();
+        println!("Identity:");
+        println!("  Entity ID:  {}", config.identity.entity_id);
+        println!("  Device ID:  {pk_bech32}");
+        println!("  Data dir:   {}", data_dir.display());
+    }
+
+    // DB stats
+    let db_path = data_dir.join("cordelia.db");
+    // A database from a later version is not opened: the status says so,
+    // and goes on to what the node says of itself (decision 2026-10-04
+    // §10.1). Where a node holds the data directory's lock, it is read
+    // without the schema's steps, and not at all beside a node of
+    // another version (rule 6, [`open_to_read`]). What the node answered
+    // the status is used again, where the lock tells nothing: it is not
+    // asked twice.
+    let known = match (&status.live, &status.not_asked) {
+        (Some(live), _) => Known::Answered(live),
+        (None, Some(_)) => Known::NotAsked,
+        (None, None) => Known::Ask,
+    };
+    let opened = db_path
+        .exists()
+        .then(|| open_to_read_knowing(&config, known));
+    // A database not read is said in the plain status too.
+    let not_read = matches!(&opened, Some(Err(_)));
+    if let Some(Err(why)) = &opened {
+        if verbose {
+            println!();
+        }
+        println!("Storage:");
+        println!("  Not read:  {why}");
+    }
+    if verbose && let Some(Ok(conn)) = opened {
+        let db_size = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+
+        println!();
+        println!("Storage:");
+        // A personal node holds names, each with its channel from the
+        // person's secret. A relay holds channels (decision 2026-11-10
+        // (older kind), rule 3).
+        if config.network.role == "personal" {
+            let names = cordelia_storage::person::names(&conn)?;
+            println!("  Names:     {}", names.len());
+        } else {
+            let channels = cordelia_storage::relay::count_held(&conn)?;
+            println!("  Channels:  {channels}");
+        }
+        println!("  DB size:   {} KB", db_size / 1024);
+    }
+
+    if verbose {
+        println!();
+        println!("Config:");
+        println!("  HTTP port: {}", config.node.http_port);
+        if config.network.accepts_inbound() {
+            println!("  P2P port:  {}", config.node.p2p_port);
+        } else {
+            println!("  P2P:       outbound only (no listening port)");
+        }
+        println!("  Role:      {}", config.network.role);
+    }
+
+    // The node's lines are headed where another section shows above them.
+    if verbose || not_read {
+        println!();
+        println!("Node:");
+    }
+    match &status.live {
+        Some(live) => {
+            // What this device says of itself and its person's devices
+            // (decision 2026-10-04 §5.1, §5.2, §8).
+            let person = match config.network.role == "personal" {
+                true => {
+                    let timeout = std::time::Duration::from_secs(3);
+                    let asked_again =
+                        || local_api(&config, true, "/api/v1/devices/list", timeout).ok();
+                    status.person.clone().or_else(asked_again)
+                }
+                false => None,
+            };
+            let now = chrono::Utc::now().timestamp();
+            let lines = node_lines(
+                &status,
+                live,
+                &config.network.role,
+                person.as_ref(),
+                verbose,
+                now,
+            );
+            for line in lines {
+                println!("{line}");
+            }
+        }
+        // A node whose address is refused is not asked, and is not known
+        // to be stopped.
+        None => match &status.not_asked {
+            None => println!("{}", not_running_line(std::env::consts::OS)),
+            Some(why) => println!("  Running:   not asked: {why}"),
+        },
+    }
+
+    Ok(())
+}
+
+/// The lines of `cordelia status` of a node that runs, as it answered
+/// (`live`), with what this device holds of its person, at `now`. With
+/// `verbose`, every line. Plain, one line for each area when all is well
+/// (issue #338): whether it runs, memory, the devices, and each repository
+/// followed in one line where it is in step. What waits or is wrong shows
+/// in full: another version, no peer, a hold, memory's other holds, a
+/// shared channel's, conflicts and errors, what is said of the devices, of
+/// messages, and each repository not in step. A relay keeps its peers.
+pub(crate) fn node_lines(
+    status: &GatheredStatus,
+    live: &serde_json::Value,
+    role: &str,
+    person: Option<&serde_json::Value>,
+    verbose: bool,
+    now: i64,
+) -> Vec<String> {
+    let n = |k: &str| live[k].as_u64().unwrap_or(0);
+    let mut lines = vec![format!(
+        "  Running:   yes, up {}",
+        format_uptime(n("uptime_secs"))
+    )];
+    if let Some(note) = version_note(live["version"].as_str(), env!("CARGO_PKG_VERSION")) {
+        lines.push(format!("  Version:   {note}"));
+    }
+    // A relay's peers are its work; a device with none is reached by no
+    // relay, which the level does not say where nothing is mapped.
+    if verbose || role != "personal" || n("peers_hot") == 0 {
+        lines.push(format!(
+            "  Peers:     {} hot, {} warm",
+            n("peers_hot"),
+            n("peers_warm")
+        ));
+    }
+    // Nothing counts sync errors in this version: always 0.
+    if verbose {
+        lines.push(format!("  Sync errors: {}", n("sync_errors")));
+    }
+    // A node that is held up says why (decision 2026-10-04 §10.1).
+    if let Some(why) = status.held() {
+        lines.push(format!(
+            "  Problem:   the node cannot go on: {}",
+            mid_line(why)
+        ));
+    }
+    if role != "personal" {
+        return lines;
+    }
+    // The hold of a shared channel is said on a line of its own,
+    // `Shared:`, and not under `Memory:` (decision 2026-10-10 §9; the
+    // words of a change, rule 5): what `Memory:` says is worked out
+    // without it.
+    let (memory, shared) = memory_and_shared(&status.facts);
+    lines.push(memory_line(&memory.summary));
+    for more in memory
+        .holds
+        .iter()
+        .filter(|holds| holds.says != memory.summary)
+        .map(indicator::Holds::detail)
+    {
+        lines.push(format!("    also:     {more}"));
+    }
+    // Each is the node's notice of its channel, word for word, which is
+    // then said here once (decision 2026-11-11 (plain words)).
+    let said_shared: Vec<String> = shared
+        .iter()
+        .map(|holds| history_cmd::printable(indicator::without_shared(&holds.says)))
+        .collect();
+    for shared in &shared {
+        lines.push(shared_line(&shared.says));
+    }
+    for c in &status.facts.conflicts {
+        lines.push(format!("    conflict: {c}"));
+    }
+    for e in &status.facts.errors {
+        lines.push(format!("    error:    {e}"));
+    }
+    // What this device says of itself and its person's devices (decision
+    // 2026-10-04 §5.1, §5.2, §8).
+    if let Some(person) = person {
+        let (short, says) = person_cmd::status_lines(person, verbose);
+        lines.push(format!("  Devices:   {short}"));
+        for line in says.iter().filter(|line| !said_shared.contains(line)) {
+            lines.push(format!("    {line}"));
+        }
+    }
+    // What is said of messages, together: agents held for their person,
+    // then each bound a person set for a pair that is in force, and is not
+    // the usual hold (decision 2026-10-25, rule 4).
+    if let Some(held) = messages_held(&status.facts) {
+        lines.push(messages_line(&held.says));
+    }
+    lines.extend(msg_cmd::status_bound_lines(&live["messages"], now));
+    // Last, each repository this device follows, with its lines, its
+    // ambers among them (decision 2026-11-06 (joining), rule 7): one line
+    // where it is in step.
+    for repository in person_cmd::list(&live["shared"], "repositories") {
+        let said = shared_cmd::repository_lines(repository, verbose, false, now);
+        for (n, line) in said.iter().enumerate() {
+            let line = history_cmd::printable(line);
+            match n {
+                0 => lines.push(format!("  Following: {line}")),
+                _ => lines.push(format!("  {line}")),
+            }
+        }
+    }
+    lines
+}
+
+/// `why` put after a colon in a line: a sentence that starts with a
+/// capital, as "This database ...", starts small there.
+pub(crate) fn mid_line(why: &str) -> String {
+    let mut chars = why.chars();
+    match (chars.next(), chars.next()) {
+        (Some(first), Some(second)) if first.is_uppercase() && second.is_lowercase() => first
+            .to_lowercase()
+            .chain(why[first.len_utf8()..].chars())
+            .collect(),
+        _ => why.to_string(),
+    }
+}
+
+/// The line of `cordelia status` where the node is not running, on the
+/// system named: how it is started there
+/// ([`cordelia_api::commands::start_says`]).
+pub(crate) fn not_running_line(os: &str) -> String {
+    format!(
+        "  Running:   no. {}",
+        cordelia_api::commands::start_says(os)
+    )
+}
+
+/// What the folders of a sync report say, for the level: how many sync,
+/// what conflicts and what is too large in them, and how many wait.
+pub(crate) fn folder_facts(facts: &mut indicator::Facts, report: &serde_json::Value) {
+    let Some(folders) = report["folders"].as_array() else {
+        return;
+    };
+    facts.folders = folders_that_sync(report).count();
+    for f in folders {
+        facts.conflicts.extend(strings(&f["conflict_files"]));
+        let folder = f["folder"].as_str().unwrap_or_default();
+        facts.too_large.extend(
+            strings(&f["too_large"])
+                .into_iter()
+                .map(|name| format!("{folder}/memory/{name}")),
+        );
+        // A folder that does not sync waits for nothing.
+        if f["waiting"].as_bool().unwrap_or(false) && syncs(f) {
+            facts.projects_waiting += 1;
+        }
+    }
+}
+
+/// The strings of a list, where it is one.
+pub(crate) fn strings(v: &serde_json::Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The folders of a sync report that sync. Only a mapped folder syncs. A
+/// report that an earlier version stored, which a node held at its first
+/// start goes on giving, can list folders that synced there when every
+/// folder found did: those are left out.
+pub(crate) fn folders_that_sync(
+    report: &serde_json::Value,
+) -> impl Iterator<Item = &serde_json::Value> {
+    report["folders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| syncs(f))
+}
+
+/// Whether a folder of a sync report syncs: it is mapped. A report of a
+/// version before a folder said whether it was mapped listed only folders
+/// that synced, so a folder that does not say is taken to be mapped.
+pub(crate) fn syncs(folder: &serde_json::Value) -> bool {
+    folder["mapped"].as_bool() != Some(false)
+}
+
+/// How many of the relays the node is set up with are connected, as it
+/// lists them (`GET /api/v1/peers`). `None` where it did not answer.
+pub(crate) fn relays_connected(config_path: &str) -> Option<usize> {
+    let mut config = Config::load(&config::expand_tilde(config_path)).ok()?;
+    config.apply_env_overrides();
+    let timeout = std::time::Duration::from_secs(1);
+    let peers = local_api(&config, false, "/api/v1/peers", timeout).ok()?;
+    let relays = peers["relays"].as_array()?;
+    Some(
+        relays
+            .iter()
+            .filter(|relay| relay["state"] == "connected")
+            .count(),
+    )
+}
+
+/// What `cordelia status` knows about this device and its running node.
+pub(crate) struct GatheredStatus {
+    pub(crate) facts: indicator::Facts,
+    /// This device's public key (bech32), once initialised.
+    pub(crate) device: Option<String>,
+    /// `GET /api/v1/status` from the running node.
+    pub(crate) live: Option<serde_json::Value>,
+    /// `POST /api/v1/sync/status` from the running node.
+    pub(crate) sync: Option<serde_json::Value>,
+    /// Why the node was not asked, where its API address is not one a
+    /// command asks ([`api_host`]).
+    pub(crate) not_asked: Option<String>,
+    /// `POST /api/v1/devices/list` from the running node, where it is a
+    /// personal one: what it holds of its person.
+    pub(crate) person: Option<serde_json::Value>,
+}
+
+impl GatheredStatus {
+    /// Why the running node is held up, in its own words, where it is
+    /// (decision 2026-10-04 §10.1).
+    fn held(&self) -> Option<&str> {
+        self.live.as_ref()?["held"]["why"].as_str()
+    }
+}
+
+/// Collect the facts for [`indicator::derive`] without failing: a missing
+/// config, an uninitialised device or a stopped node are states to report,
+/// not errors. Status bars call this often, so the node gets a short
+/// timeout.
+pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
+    let mut out = GatheredStatus {
+        facts: indicator::Facts::default(),
+        device: None,
+        live: None,
+        sync: None,
+        not_asked: None,
+        person: None,
+    };
+    let Ok(mut config) = Config::load(&config::expand_tilde(config_path)) else {
+        return out;
+    };
+    config.apply_env_overrides();
+    out.facts.role = config.network.role.clone();
+    let Ok(identity) = NodeIdentity::from_file(&config.data_dir().join("identity.key")) else {
+        return out;
+    };
+    out.facts.initialised = true;
+    out.device = encode_public_key(&identity.public_key()).ok();
+
+    let address = &config.api.bind_address;
+    if api_host(address).is_none() {
+        out.facts.not_asked = true;
+        out.not_asked = Some(not_the_nodes_own(address));
+        return out;
+    }
+    let timeout = std::time::Duration::from_secs(1);
+    let Ok(live) = local_api(&config, false, "/api/v1/status", timeout) else {
+        return out;
+    };
+    indicator::running(&mut out.facts, &live);
+    out.live = Some(live);
+
+    if let Ok(sync) = local_api(&config, true, "/api/v1/sync/status", timeout) {
+        let report = &sync["report"];
+        out.facts.sync_enabled = sync["enabled"].as_bool().unwrap_or(false);
+        out.facts.mapped = sync["mappings"].as_array().map_or(0, Vec::len);
+        out.facts.stands = sync["stands"].as_str().unwrap_or_default().to_string();
+        out.facts.report_age_secs = report["at"]
+            .as_str()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| (chrono::Utc::now() - at.with_timezone(&chrono::Utc)).num_seconds());
+        // For how long the node has stored none, by its own clock.
+        out.facts.no_report_secs = sync["no_report_secs"].as_u64();
+        out.facts.errors = strings(&report["errors"]);
+        folder_facts(&mut out.facts, report);
+        out.sync = Some(sync);
+    }
+    // What the node holds of this person's devices (decision 2026-10-04
+    // §8): a level goes by it. It is asked with a body that asks for
+    // nothing more: how much the device has sent to no relay is worked
+    // out by the node only where a request asks for it, and a status is
+    // run every few seconds (§16).
+    if out.facts.role == "personal"
+        && let Ok(person) = local_api(&config, true, "/api/v1/devices/list", timeout)
+    {
+        out.facts.devices = devices_facts(&person, chrono::Utc::now().timestamp());
+        out.person = Some(person);
+    }
+    // The one fact of the shared channels that sets a level: a removed
+    // device that still holds one (decision 2026-10-10 §9, property 16).
+    if let Some(live) = &out.live {
+        let now = chrono::Utc::now().timestamp();
+        indicator::shared(&mut out.facts.devices, &live["shared"], now);
+    }
+    if let Some(sync) = &out.sync {
+        let person = out.person.as_ref().unwrap_or(&serde_json::Value::Null);
+        out.facts.channel = channel_facts(&sync["report"], person, out.device.as_deref());
+    }
+    out
+}
+
+/// What the personal channel holds, from the last cycle's report, with
+/// each key that signed part of it named as the node's look at the
+/// person's devices names it (decision 2026-10-19 §2, rules 3 to 5).
+/// `this_device` is this device's key. `None` where the report holds
+/// none: nothing is summed here.
+pub(crate) fn channel_facts(
+    report: &serde_json::Value,
+    person: &serde_json::Value,
+    this_device: Option<&str>,
+) -> Option<indicator::Channel> {
+    let read = report.get("personal_channel")?;
+    let named = |key: &str| {
+        let listed = person["devices"].as_array().into_iter().flatten();
+        let added = person["added"].as_array().into_iter().flatten();
+        listed
+            .chain(added)
+            .find(|device| device["key"] == key)
+            .and_then(|device| device["label"].as_str())
+            .map(history_cmd::printable)
+            .unwrap_or_default()
+    };
+    let by = read["by"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|signed| {
+            let key = signed["key"].as_str()?;
+            let words_of_key = cordelia_crypto::bech32::decode_public_key(key)
+                .ok()
+                .map(|key| cordelia_crypto::fingerprint::shown(&key))?;
+            Some(indicator::Signer {
+                key: key.to_string(),
+                this_device: Some(key) == this_device,
+                label: named(key),
+                words_of_key,
+                words: signed["words"].as_u64().unwrap_or(0),
+                not_words: signed["not_words"].as_u64().unwrap_or(0),
+            })
+        })
+        .collect();
+    Some(indicator::Channel {
+        total: read["total"].as_u64()?,
+        words: read["words"].as_u64().unwrap_or(0),
+        by,
+    })
+}
+
+/// What a status goes by of a person's devices, from the node's look at
+/// them (`POST /api/v1/devices/list`) at `now`, in seconds
+/// ([`indicator::Devices`]).
+pub(crate) fn devices_facts(person: &serde_json::Value, now: i64) -> indicator::Devices {
+    let list = |key: &str| person[key].as_array().into_iter().flatten();
+    // A device as a line names it: the name you gave it, or its words.
+    let named = |device: &serde_json::Value| {
+        indicator::device_named(
+            device["label"].as_str().unwrap_or_default(),
+            device["words"].as_str().unwrap_or_default(),
+        )
+    };
+    let ago = |at: &serde_json::Value| at.as_i64().map(|at| now.saturating_sub(at).max(0) as u64);
+    let change = person["change"].as_u64();
+    let applied_secs = ago(&person["applied_at"]);
+    // A removal stands where the change that this device applied removed
+    // a key that the statement before had not, as the node kept it then:
+    // a renewal removes nobody, though it lists every key removed so
+    // far. It is not applied by a device that does not say it has
+    // applied that statement.
+    let removal = person["removed_a_key"] == true;
+    let not_by_all = list("devices").any(|device| device["applied"].as_u64() != change);
+    let said_left = list("devices").chain(list("added"));
+    indicator::Devices {
+        not_applied: person["state"] == "applied" && person["cannot_go_on"].is_string(),
+        removal_not_applied_secs: applied_secs.filter(|_| removal && not_by_all),
+        // Each device it removed, by name (decision 2026-11-11 (plain
+        // words), rule 2).
+        removed_named: list("newly_removed").map(named).collect(),
+        // A head set aside on a device that goes on (decision 2026-10-24
+        // (removal), rule 11): from the newest.
+        set_aside_secs: match person["state"] == "applied" {
+            true => list("set_aside")
+                .filter_map(|head| ago(&head["set_aside_at"]))
+                .min(),
+            false => None,
+        },
+        added_not_cleared: list("notices")
+            .filter(|notice| notice["kind"] == "added")
+            .count(),
+        // But this device, where a notice is of its own addition: the line
+        // says that from this device's view.
+        added_named: list("notices")
+            .filter(|notice| notice["kind"] == "added" && notice["device"].is_object())
+            .filter(|notice| notice["device"]["key"] != person["this_device"])
+            .map(|notice| named(&notice["device"]))
+            .collect(),
+        added_this_device: list("notices").any(|notice| {
+            notice["kind"] == "added" && notice["device"]["key"] == person["this_device"]
+        }),
+        short: person["short"].as_str().unwrap_or_default().to_string(),
+        said_left: said_left.filter(|device| device["left"] == true).count(),
+        // What is known of each relay's reach, as the node put it
+        // (decision 2026-10-19 §1, rule 11): nothing of it is worked out
+        // again here.
+        not_known_to_hold: list("relays")
+            .filter(|relay| relay["reach"]["holds"] == "lacks")
+            .filter_map(|relay| {
+                Some(indicator::NotKnown {
+                    lacking_secs: relay["reach"]["lacking_secs"].as_u64()?,
+                    said_secs: ago(&relay["reach"]["answered_at"]),
+                    // The line says so (decision 2026-10-24, rule 7).
+                    out_of_reach: relay["reach"]["class"] == "out_lacking",
+                })
+            })
+            .collect(),
+        known_since_secs: ago(&person["relays_known_since"]),
+        out_of_reach_secs: list("relays")
+            .filter(|relay| relay["reach"]["class"] == "out_holding")
+            .filter_map(|relay| ago(&relay["reach"]["out_of_reach_since"]))
+            .collect(),
+        one_reached: list("relays").any(|relay| relay["reach"]["reached"] == true),
+        no_room_secs: list("relays")
+            .filter_map(|relay| ago(&relay["no_room_at"]))
+            .collect(),
+        // Only a name that a device which still counts had listed: one
+        // that only a device which counts no longer had listed is in
+        // `cordelia devices`, and in no level.
+        names_not_listed: list("names_not_listed")
+            .filter(|name| name["by"].as_array().is_some_and(|by| !by.is_empty()))
+            .count(),
+        applied_secs,
+        names_to_go: person["names"]["to_go"].as_array().map_or(0, Vec::len),
+        to_go_secs: ago(&person["names"]["to_go_since"]),
+        carried_to_go: person["names"]["carried_to_go"]
+            .as_array()
+            .map_or(0, Vec::len),
+        carried_to_go_secs: ago(&person["names"]["carried_to_go_since"]),
+        carried_named: person["names"]["carried_to_go"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.as_str())
+            .map(cordelia_api::messages::cleaned)
+            .collect(),
+        // From the status's `shared` object, not from the look
+        // ([`indicator::shared`]).
+        removed_holds_shared_secs: None,
+        removed_holds_shared: Vec::new(),
+        repository_ambers: Vec::new(),
+    }
+}
+
+/// `3h 12m`, `4m 05s`, `40s`.
+pub(crate) fn format_uptime(secs: u64) -> String {
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 {
+        format!("{h}h {m:02}m")
+    } else if m > 0 {
+        format!("{m}m {s:02}s")
+    } else {
+        format!("{s}s")
+    }
+}
