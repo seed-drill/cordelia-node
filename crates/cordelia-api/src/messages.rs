@@ -2218,6 +2218,11 @@ mod tests {
 
     const MINUTE: i64 = 60;
 
+    /// The usual hold, as a bound a person allows.
+    fn hold() -> u8 {
+        u8::try_from(crate::bounds::usual()).unwrap()
+    }
+
     /// The names each device of a test syncs, each mapped from a folder of
     /// its own.
     const NAMES: [&str; 3] = ["notes", "work", "plans"];
@@ -3767,12 +3772,13 @@ mod tests {
             from: "a".into(),
             other: None,
             every: false,
-            waiting: 10,
-            bound: 10,
+            waiting: crate::bounds::usual(),
+            bound: crate::bounds::usual(),
         };
         assert_eq!(
             said(held),
-            json!({ "from": "a", "other": null, "every": false, "waiting": 10, "bound": 10 })
+            json!({ "from": "a", "other": null, "every": false,
+                    "waiting": crate::bounds::usual(), "bound": crate::bounds::usual() })
         );
         for (why, word) in [
             (Refused::NoSuchMessage("0123abcd".into()), "no_such_message"),
@@ -5783,7 +5789,10 @@ mod tests {
         .unwrap();
         assert_eq!(said.allowed.list, Some(1));
         let pair = crate::bounds::Pair::of("notes", Some("work"));
-        assert_eq!(in_force_on(&s, 1, &pair, now + 1).stops_at(), Some(10));
+        assert_eq!(
+            in_force_on(&s, 1, &pair, now + 1).stops_at(),
+            Some(crate::bounds::usual())
+        );
         takes(&s, 1, &bounds_list_of(&s, 0).unwrap(), now + 1);
         assert_eq!(in_force_on(&s, 1, &pair, now + 1).stops_at(), Some(20));
         let bounds = counts_on(&s, 1, now + 1).bounds;
@@ -5892,7 +5901,7 @@ mod tests {
             takes(&s, 1, &bounds_entry(&s, 0, 2, bad), now);
             assert_eq!(
                 in_force_on(&s, 1, &pair, now).stops_at(),
-                Some(10),
+                Some(crate::bounds::usual()),
                 "{case}"
             );
             assert!(held::bounds(&s[1].conn).unwrap().is_empty(), "{case}");
@@ -5960,7 +5969,10 @@ mod tests {
         );
         // Set before this start, and lacked by the later list: it goes.
         let before = crate::bounds::Pair::of("work", None);
-        assert_eq!(in_force_on(&s, 0, &before, now + 10).stops_at(), Some(10));
+        assert_eq!(
+            in_force_on(&s, 0, &before, now + 10).stops_at(),
+            Some(crate::bounds::usual())
+        );
         // Set since this start: it stays.
         let since = crate::bounds::Pair::of("plans", Some("work"));
         assert_eq!(in_force_on(&s, 0, &since, now + 10).stops_at(), Some(4));
@@ -6006,7 +6018,7 @@ mod tests {
                 bounds: vec![cordelia_crypto::message::PairBound {
                     a: "notes".into(),
                     b: Some("work".into()),
-                    bound: Some(10),
+                    bound: Some(hold()),
                     set: backup_set + 1,
                     at: (now + 60) as u64,
                     for_secs: 604_800,
@@ -6050,13 +6062,19 @@ mod tests {
             .unwrap();
             match answered_another {
                 true => {
-                    assert_eq!(in_force_on(&s, 0, &pair, now + 123).stops_at(), Some(10));
+                    assert_eq!(
+                        in_force_on(&s, 0, &pair, now + 123).stops_at(),
+                        Some(crate::bounds::usual())
+                    );
                     assert_eq!(bounds_list_of(&s, 0).unwrap().rev, pushed.rev + 1);
                 }
                 false => {
                     assert_eq!(in_force_on(&s, 0, &pair, now + 123).stops_at(), None);
                     takes(&s, 0, &later, now + 124);
-                    assert_eq!(in_force_on(&s, 0, &pair, now + 125).stops_at(), Some(10));
+                    assert_eq!(
+                        in_force_on(&s, 0, &pair, now + 125).stops_at(),
+                        Some(crate::bounds::usual())
+                    );
                 }
             }
             assert_eq!(in_force_on(&s, 0, &since, now + 125).stops_at(), Some(4));
@@ -6087,7 +6105,7 @@ mod tests {
         crate::bounds::started(&s[1].conn).unwrap();
         asks(0, "notes", Some("work"), None, now);
         takes(&s, 1, &bounds_list_of(&s, 0).unwrap(), now + 1);
-        asks(1, "notes", Some("work"), Some(10), now + 2);
+        asks(1, "notes", Some("work"), Some(hold()), now + 2);
         asks(1, "notes", None, None, now + 3);
         asks(0, "plans", Some("work"), None, now + 4);
         takes(&s, 1, &bounds_list_of(&s, 0).unwrap(), now + 5);
@@ -6123,10 +6141,10 @@ mod tests {
         assert_eq!(bounds_list_of(&s, 1).unwrap().rev, held.rev);
         // To the list it holds.
         another(&held, now + 8);
-        assert_eq!(stops(1, &pair), Some(10));
+        assert_eq!(stops(1, &pair), Some(crate::bounds::usual()));
         assert_eq!(
             stops(1, &to_all),
-            Some(10),
+            Some(crate::bounds::usual()),
             "its own any of before the start goes"
         );
         assert_eq!(stops(1, &since), Some(5));
@@ -6137,7 +6155,7 @@ mod tests {
         // The laptop hears it, and holds at 10.
         assert_eq!(stops(0, &pair), None);
         takes(&s, 0, &written, now + 9);
-        assert_eq!(stops(0, &pair), Some(10));
+        assert_eq!(stops(0, &pair), Some(crate::bounds::usual()));
         // Three in a row are written again, and no fourth.
         for k in 0..3 {
             let newest = bounds_list_of(&s, 1).unwrap().into_entry();
@@ -6147,7 +6165,7 @@ mod tests {
         assert_eq!(capped, held.rev + 3);
         another(&bounds_list_of(&s, 1).unwrap().into_entry(), now + 20);
         assert_eq!(bounds_list_of(&s, 1).unwrap().rev, capped);
-        assert_eq!(stops(1, &pair), Some(10));
+        assert_eq!(stops(1, &pair), Some(crate::bounds::usual()));
     }
 
     /// The known limit (decision 2026-10-25, rule 5, T22): the route of
@@ -6192,7 +6210,7 @@ mod tests {
         allows_on(
             &s,
             1,
-            &allow_asked("notes", Some("plans"), Some(10), 3600, true),
+            &allow_asked("notes", Some("plans"), Some(hold()), 3600, true),
             now,
         )
         .unwrap();
@@ -6201,7 +6219,7 @@ mod tests {
         let bounds = said["bounds"].as_array().unwrap();
         assert_eq!(bounds.len(), 3, "{said}");
         assert_eq!(bounds[0]["b"], "plans");
-        assert_eq!(bounds[0]["bound"], 10);
+        assert_eq!(bounds[0]["bound"], crate::bounds::usual());
         assert_eq!(bounds[0]["set_on"], "this");
         let bounds = &bounds[1..];
         assert_eq!(

@@ -675,6 +675,11 @@ mod tests {
     const HOUR: i64 = 60 * MINUTE;
     const DAY: i64 = 24 * HOUR;
 
+    /// The usual hold, as a bound a person allows.
+    fn hold() -> u8 {
+        u8::try_from(usual()).unwrap()
+    }
+
     /// `count` devices of one person, each with sync on, saying that it
     /// syncs `notes`, `work` and `plans`, each mapping a folder to each,
     /// each having been given what every other holds.
@@ -820,11 +825,11 @@ mod tests {
         hears(&s, 0, 1, t + 3);
         for n in [0, 1] {
             assert_eq!(stops_on(&s, n, t + 10), None, "device {n}");
-            assert_eq!(stops_on(&s, n, t + 2 + HOUR), Some(10), "device {n}");
+            assert_eq!(stops_on(&s, n, t + 2 + HOUR), Some(usual()), "device {n}");
         }
         // The desktop's 30 would run another seven hours: it holds nothing.
         assert!(t + 8 * HOUR > t + 2 + HOUR);
-        assert_eq!(stops_on(&s, 1, t + 4 * HOUR), Some(10));
+        assert_eq!(stops_on(&s, 1, t + 4 * HOUR), Some(usual()));
     }
 
     /// A later act decides whatever the clocks say (decision 2026-10-25,
@@ -840,25 +845,22 @@ mod tests {
             allows(&s, 1, None, 3600, t + 9 * MINUTE);
             hears(&s, 1, 0, t + 1 - behind);
             assert_eq!(stops_on(&s, 0, t + 1 - behind), None);
-            allows(&s, 0, Some(10), 3600, t + 2 - behind);
+            allows(&s, 0, Some(hold()), 3600, t + 2 - behind);
             let any = listed(&s, 1)[0].set;
             let ten = listed(&s, 0)[0].clone();
             assert_eq!(ten.set, any + 1, "behind {behind}");
             assert_eq!(ten.at, (t + 2 - behind) as u64);
             assert_eq!(ten.for_secs, 3600);
             hears(&s, 0, 1, t + 3 + 9 * MINUTE);
-            assert_eq!(stops_on(&s, 0, t + 3 - behind), Some(10));
-            assert_eq!(stops_on(&s, 1, t + 3 + 9 * MINUTE), Some(10));
+            assert_eq!(stops_on(&s, 0, t + 3 - behind), Some(usual()));
+            assert_eq!(stops_on(&s, 1, t + 3 + 9 * MINUTE), Some(usual()));
             // A listed 10 is a bound of 10, as any number is (the owner's
             // ruling of 24 November 2026), while it runs.
             assert!(
                 behind > 0
                     || matches!(
                         in_force_on(&s, 1, t + 3 + 9 * MINUTE),
-                        InForce::Set {
-                            bound: Some(10),
-                            ..
-                        }
+                        InForce::Set { bound: Some(b), .. } if u64::from(b) == usual()
                     )
             );
         }
@@ -873,16 +875,16 @@ mod tests {
         let s = devices(2);
         let t = s.now + MINUTE;
         allows(&s, 1, None, 8 * 3600, t);
-        allows(&s, 0, Some(10), 3600, t + HOUR);
+        allows(&s, 0, Some(hold()), 3600, t + HOUR);
         hears(&s, 1, 0, t + HOUR + 1);
         hears(&s, 0, 1, t + HOUR + 1);
-        assert_eq!(stops_on(&s, 0, t + HOUR + 2), Some(10));
-        assert_eq!(stops_on(&s, 1, t + HOUR + 2), Some(10));
+        assert_eq!(stops_on(&s, 0, t + HOUR + 2), Some(usual()));
+        assert_eq!(stops_on(&s, 1, t + HOUR + 2), Some(usual()));
         assert_eq!(listed(&s, 1).len(), 1);
         assert_eq!(lists(&s, 1, t + HOUR + 2), Some(2));
         assert!(listed(&s, 1).is_empty());
         assert_eq!(listed(&s, 0).len(), 1);
-        assert_eq!(stops_on(&s, 1, t + HOUR + 3), Some(10));
+        assert_eq!(stops_on(&s, 1, t + HOUR + 3), Some(usual()));
     }
 
     /// An older bound does not come back from a relay that is behind
@@ -930,8 +932,8 @@ mod tests {
                 }
             }
             assert_eq!(stops_on(&s, 2, t + 5), Some(20), "case {case}");
-            assert_eq!(stops_on(&s, 2, t + 2 + HOUR), Some(10), "case {case}");
-            assert_eq!(stops_on(&s, 2, t + 10 * HOUR), Some(10), "case {case}");
+            assert_eq!(stops_on(&s, 2, t + 2 + HOUR), Some(usual()), "case {case}");
+            assert_eq!(stops_on(&s, 2, t + 10 * HOUR), Some(usual()), "case {case}");
         }
     }
 
@@ -1060,14 +1062,14 @@ mod tests {
         hears(&s, 1, 0, t + 10);
         assert_eq!(stops_on(&s, 0, t + 10), Some(20));
         assert_eq!(stops_on(&s, 0, t + 10 + HOUR - 1), Some(20));
-        assert_eq!(stops_on(&s, 0, t + 10 + HOUR), Some(10));
+        assert_eq!(stops_on(&s, 0, t + 10 + HOUR), Some(usual()));
         // The desktop sets another pair: its list is written again, and
         // the laptop keeps when it first held the first.
         let other = Pair::of("plans", Some("work"));
         allows_pair(&s, 1, &other, Some(5), 3600, t + HOUR + 20);
         hears(&s, 1, 0, t + 30 * MINUTE);
         assert_eq!(listed(&s, 1).len(), 2);
-        assert_eq!(stops_on(&s, 0, t + 10 + HOUR), Some(10));
+        assert_eq!(stops_on(&s, 0, t + 10 + HOUR), Some(usual()));
         assert_eq!(stops_on(&s, 0, t + 10 + HOUR - 1), Some(20));
     }
 
@@ -1101,7 +1103,7 @@ mod tests {
         // The third device comes back after three weeks: neither holds.
         hears(&s, 0, 2, t + 21 * DAY);
         hears(&s, 1, 2, t + 21 * DAY);
-        assert_eq!(stops_on(&s, 2, t + 21 * DAY), Some(10));
+        assert_eq!(stops_on(&s, 2, t + 21 * DAY), Some(usual()));
         assert!(kept(held::bounds(&s[2].conn)).unwrap().is_empty());
     }
 
@@ -1134,20 +1136,21 @@ mod tests {
         .unwrap();
         take(&s[0].conn, &s[0].identity, &entry, t).unwrap();
         assert_eq!(stops_on(&s, 0, t + 1), None);
-        allows(&s, 0, Some(10), 3600, t + 2);
+        allows(&s, 0, Some(hold()), 3600, t + 2);
         assert_eq!(listed(&s, 0)[0].set, u64::MAX);
-        assert_eq!(stops_on(&s, 0, t + 3), Some(10));
+        assert_eq!(stops_on(&s, 0, t + 3), Some(usual()));
     }
 
-    /// A bound that ends holds a pair over 10 at once (decision 2026-10-25,
-    /// rule 3.4): under 20, twelve wait unread and a send goes; once the
+    /// A bound that ends holds a pair over the hold at once (decision
+    /// 2026-10-25, rule 3.4): under 20, two over the hold wait unread and a send goes; once the
     /// 20 has ended, the next send is refused at once.
     #[test]
-    fn a_bound_that_ends_holds_a_pair_over_10_at_once() {
+    fn a_bound_that_ends_holds_a_pair_over_the_hold_at_once() {
         let s = devices(2);
         let t = s.now + MINUTE;
+        let over = usual() as i64 + 2;
         allows(&s, 0, Some(20), 3600, t);
-        for k in 0..12 {
+        for k in 0..over {
             sends(&s, 0, "notes", "work", t + k).unwrap();
         }
         assert_eq!(
@@ -1158,12 +1161,12 @@ mod tests {
                 &who_counts(&s[0].conn).unwrap()
             )
             .unwrap(),
-            12
+            over as u64
         );
         sends(&s, 0, "work", "notes", t + 20).unwrap();
         match sends(&s, 0, "work", "notes", t + HOUR) {
             Err(NotSent::Refused(Refused::PairHeld { waiting, bound, .. })) => {
-                assert_eq!((waiting, bound), (13, 10));
+                assert_eq!((waiting, bound), (usual() + 3, usual()));
             }
             other => panic!("{other:?}"),
         }
@@ -1176,17 +1179,18 @@ mod tests {
     fn a_bound_set_while_a_pair_is_held() {
         let s = devices(2);
         let t = s.now + MINUTE;
-        for k in 0..10 {
+        let h = usual() as i64;
+        for k in 0..h {
             sends(&s, 0, "notes", "work", t + k).unwrap();
         }
         assert!(matches!(
-            sends(&s, 0, "notes", "work", t + 10),
+            sends(&s, 0, "notes", "work", t + h),
             Err(NotSent::Refused(Refused::PairHeld { .. }))
         ));
-        let allowed = allows(&s, 0, Some(20), 3600, t + 11);
-        assert_eq!(allowed.waiting, 10);
+        let allowed = allows(&s, 0, Some(20), 3600, t + h + 1);
+        assert_eq!(allowed.waiting, usual());
         assert_eq!(allowed.was, InForce::Usual);
-        sends(&s, 0, "notes", "work", t + 12).unwrap();
+        sends(&s, 0, "notes", "work", t + h + 2).unwrap();
         let read: i64 = s[0]
             .conn
             .query_row("SELECT COUNT(*) FROM message_read_by_a_person", [], |row| {
@@ -1194,10 +1198,10 @@ mod tests {
             })
             .unwrap();
         assert_eq!(read, 0);
-        allows(&s, 0, Some(11), 3600, t + 13);
-        match sends(&s, 0, "notes", "work", t + 14) {
+        allows(&s, 0, Some(hold() + 1), 3600, t + h + 3);
+        match sends(&s, 0, "notes", "work", t + h + 4) {
             Err(NotSent::Refused(Refused::PairHeld { waiting, bound, .. })) => {
-                assert_eq!((waiting, bound), (11, 11));
+                assert_eq!((waiting, bound), (usual() + 1, usual() + 1));
             }
             other => panic!("{other:?}"),
         }
@@ -1208,12 +1212,13 @@ mod tests {
     /// person reach its bound, in either direction, whatever another pair
     /// below its bound holds; none for a pair raised above its count or set
     /// to any; 1 again back at 10; and 0 once the person has read them.
-    /// Then an agent sends ten to every agent: its pair with every agent
+    /// Then an agent sends the hold to every agent: its pair with every agent
     /// is held, 1, and its next send to every agent is refused.
     #[test]
     fn the_status_counts_the_pairs_a_send_holds() {
         let s = devices(2);
         let t = s.now + MINUTE;
+        let h = usual() as i64;
         let held_now = |at: i64| held_pairs_on(&s, 0, at);
         let status_now = |at: i64| {
             let channels = crate::state::OwnChannels::default();
@@ -1229,30 +1234,30 @@ mod tests {
         };
         assert_eq!(held_now(t), 0);
         assert_eq!(status_now(t).held_pairs, 0);
-        for k in 0..9 {
+        for k in 0..h - 1 {
             sends(&s, 0, "notes", "work", t + k).unwrap();
         }
-        sends(&s, 0, "plans", "work", t + 9).unwrap();
-        assert_eq!(held_now(t + 10), 0);
-        // The tenth, the other way.
-        sends(&s, 0, "work", "notes", t + 10).unwrap();
-        assert_eq!(held_now(t + 11), 1);
-        assert!(held_send(t + 11));
-        let counts = status_now(t + 12);
+        sends(&s, 0, "plans", "work", t + h - 1).unwrap();
+        assert_eq!(held_now(t + h), 0);
+        // The last that the hold takes, the other way.
+        sends(&s, 0, "work", "notes", t + h).unwrap();
+        assert_eq!(held_now(t + h + 1), 1);
+        assert!(held_send(t + h + 1));
+        let counts = status_now(t + h + 2);
         assert_eq!(counts.held_pairs, 1);
         assert_eq!(counts.answered()["held_pairs"], 1);
         // Raised above the count, the pair is not held, and a send goes.
-        allows(&s, 0, Some(20), 3600, t + 13);
-        assert_eq!(held_now(t + 14), 0);
-        assert!(!held_send(t + 14));
+        allows(&s, 0, Some(20), 3600, t + h + 3);
+        assert_eq!(held_now(t + h + 4), 0);
+        assert!(!held_send(t + h + 4));
         // Any never holds.
-        allows(&s, 0, None, 3600, t + 15);
-        assert_eq!(held_now(t + 16), 0);
-        assert_eq!(status_now(t + 16).held_pairs, 0);
+        allows(&s, 0, None, 3600, t + h + 5);
+        assert_eq!(held_now(t + h + 6), 0);
+        assert_eq!(status_now(t + h + 6).held_pairs, 0);
         // Back at the usual hold, held again.
-        allows(&s, 0, Some(10), 3600, t + 17);
-        assert_eq!(held_now(t + 18), 1);
-        assert!(held_send(t + 18));
+        allows(&s, 0, Some(hold()), 3600, t + h + 7);
+        assert_eq!(held_now(t + h + 8), 1);
+        assert!(held_send(t + h + 8));
         // The person reads them (the person's mark): none is held.
         let ids: Vec<Vec<u8>> = s[0]
             .conn
@@ -1262,24 +1267,24 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(ids.len(), 12);
+        assert_eq!(ids.len() as i64, h + 2);
         for id in ids {
             let id: held::Id = id.try_into().unwrap();
             held::mark_read_by_a_person(&s[0].conn, &id).unwrap();
         }
-        assert_eq!(held_now(t + 20), 0);
-        assert_eq!(status_now(t + 20).held_pairs, 0);
-        assert!(!held_send(t + 20));
+        assert_eq!(held_now(t + h + 10), 0);
+        assert_eq!(status_now(t + h + 10).held_pairs, 0);
+        assert!(!held_send(t + h + 10));
 
-        // To every agent: plans sends ten, and its pair with every agent
+        // To every agent: plans sends the hold, and its pair with every agent
         // is held.
-        for k in 0..10 {
-            sends_to(&s, 0, "plans", To::All, t + 21 + k).unwrap();
+        for k in 0..h {
+            sends_to(&s, 0, "plans", To::All, t + h + 11 + k).unwrap();
         }
-        assert_eq!(held_now(t + 31), 1);
-        assert_eq!(status_now(t + 31).held_pairs, 1);
+        assert_eq!(held_now(t + 2 * h + 11), 1);
+        assert_eq!(status_now(t + 2 * h + 11).held_pairs, 1);
         assert!(matches!(
-            sends_to(&s, 0, "plans", To::All, t + 31),
+            sends_to(&s, 0, "plans", To::All, t + 2 * h + 11),
             Err(NotSent::Refused(Refused::PairHeld { every: true, .. }))
         ));
     }
@@ -1323,7 +1328,7 @@ mod tests {
 
     /// The count in one read of the index is the count by each name, on a
     /// status with several names, pairs and kinds of message: two pairs
-    /// held at 10, one in either direction; one raised to 20 below it; an
+    /// held at the hold, one in either direction; one raised to 20 below it; an
     /// agent's pair with every agent held, beside its pairs with names
     /// that are not; and after a bound and a person's reads. Each send is
     /// 200 seconds apart, under a folder's rate.
@@ -1349,7 +1354,7 @@ mod tests {
             assert_eq!(held_pairs_by_name(&s, 0, at), held, "at {at}");
         };
         both(t, 0);
-        for k in 0..10 {
+        for k in 0..usual() {
             let (from, to) = if k % 2 == 0 {
                 ("notes", "work")
             } else {
@@ -1358,29 +1363,29 @@ mod tests {
             sends(&s, 0, from, to, next()).unwrap();
         }
         both(next(), 1);
-        for _ in 0..12 {
+        for _ in 0..usual() + 2 {
             sends(&s, 0, "notes", "plans", next()).unwrap();
         }
         for _ in 0..3 {
             sends(&s, 0, "plans", "work", next()).unwrap();
         }
         both(next(), 1);
-        for _ in 0..10 {
+        for _ in 0..usual() {
             sends_to(&s, 0, "plans", To::All, next()).unwrap();
         }
         both(next(), 2);
-        // Seven more of plans and work: with the three, ten.
-        for _ in 0..7 {
+        // The rest of plans and work: with the three, the hold.
+        for _ in 0..usual() - 3 {
             sends(&s, 0, "work", "plans", next()).unwrap();
         }
         let now = next();
         both(now, 3);
-        // Lowered to 12, the pair of notes and plans is held too.
+        // Lowered to what it holds, the pair of notes and plans is held too.
         allows_pair(
             &s,
             0,
             &Pair::of("notes", Some("plans")),
-            Some(12),
+            Some(hold() + 2),
             3600,
             now,
         );
@@ -1397,7 +1402,7 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(ids.len(), 10);
+        assert_eq!(ids.len() as u64, usual());
         for id in ids {
             let id: held::Id = id.try_into().unwrap();
             held::mark_read_by_a_person(&s[0].conn, &id).unwrap();
@@ -1447,7 +1452,7 @@ mod tests {
             for n in [0, 1] {
                 assert_eq!(s[n].number(), 2);
                 assert!(kept(held::bounds(&s[n].conn)).unwrap().is_empty(), "{n}");
-                assert_eq!(stops_on(&s, n, t + 2), Some(10));
+                assert_eq!(stops_on(&s, n, t + 2), Some(usual()));
                 assert_eq!(lists(&s, n, t + 2), None);
                 assert!(list_of(&s, n).is_none());
             }
@@ -1473,7 +1478,7 @@ mod tests {
             start: None,
         };
         held::put_bound(&s[0].conn, &row).unwrap();
-        assert_eq!(stops_on(&s, 0, t + 1), Some(10));
+        assert_eq!(stops_on(&s, 0, t + 1), Some(usual()));
         // The control: under a key that counts, it holds.
         held::put_bound(
             &s[0].conn,

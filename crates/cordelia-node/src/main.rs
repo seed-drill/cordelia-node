@@ -4525,12 +4525,12 @@ mod tests {
                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
         };
         let laptop = serde_json::json!({ "label": "laptop", "fingerprint": "a b c d" });
-        let messages = serde_json::json!({ "hold": 10, "bounds": [
+        let messages = serde_json::json!({ "hold": cordelia_api::bounds::usual(), "bounds": [
             { "a": "notes", "b": "work", "bound": 20, "until": at(now + 3_600),
               "set_on": "this" },
             { "a": "plans", "b": null, "bound": null, "until": at(now + 3 * 86_400),
               "set_on": laptop },
-            { "a": "notes", "b": "plans", "bound": 10, "until": at(now + 3_600),
+            { "a": "notes", "b": "plans", "bound": cordelia_api::bounds::usual(), "until": at(now + 3_600),
               "set_on": "this" },
             { "a": "work", "b": "work", "bound": 5, "until": at(now), "set_on": "this" },
         ]});
