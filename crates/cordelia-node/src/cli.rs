@@ -1,0 +1,926 @@
+//! The command line: what `cordelia` takes and says in its help, as clap
+//! reads it. Moved out of `main.rs` whole; `main.rs` acts on it.
+
+use clap::Parser;
+
+use crate::{msg_cmd, recover_cmd};
+
+/// What the program is, in one line: the head of `cordelia --help`, and
+/// what `cordelia` with no command prints.
+pub(crate) const ABOUT: &str =
+    "Keeps your AI agent's memory in step across your machines, end to end encrypted";
+
+#[derive(Parser)]
+#[command(name = "cordelia", version, about = ABOUT)]
+pub(crate) struct Cli {
+    /// Path to config file (accepted before or after the subcommand)
+    #[arg(
+        long,
+        global = true,
+        env = "CORDELIA_CONFIG",
+        default_value = "~/.cordelia/config.toml"
+    )]
+    pub(crate) config: String,
+
+    #[command(subcommand)]
+    pub(crate) command: Option<Commands>,
+}
+
+#[derive(clap::Subcommand)]
+pub(crate) enum Commands {
+    /// Create this device's key and database
+    ///
+    /// Run it once on each machine. The install script does this for you.
+    /// If you run it again, it keeps the key and the database that are
+    /// there.
+    ///
+    /// Then start the node with `cordelia start`.
+    Init {
+        /// The name at the start of this device's entity ID (default: your
+        /// user name)
+        #[arg(long)]
+        name: Option<String>,
+
+        /// For a script that starts the node itself, such as the install
+        /// script. Print nothing when it works, unless asked for the token
+        /// with --show-secrets
+        #[arg(long)]
+        non_interactive: bool,
+
+        /// Make a new node token and write the configuration file again.
+        /// Keeps this device's key and its database
+        #[arg(long)]
+        force: bool,
+
+        /// Print the node token
+        #[arg(long)]
+        show_secrets: bool,
+
+        /// Give this device a new key
+        ///
+        /// The device leaves your other devices and then has no recovery
+        /// phrase. It keeps its memory folders and their mappings. You
+        /// then add it as a new device.
+        ///
+        /// Run it in a terminal: it asks you to type yes.
+        #[arg(long, conflicts_with_all = ["name", "force", "show_secrets"])]
+        new_key: bool,
+    },
+    /// Show this device and the state of its memory sync
+    ///
+    /// With no flag it prints one line for each area when all is well:
+    /// whether the node is running, memory sync, your devices, and each
+    /// repository this device follows. It shows more when something waits
+    /// or is wrong. -v shows the rest.
+    Status {
+        /// Print one short line for a status bar, such as Claude Code's
+        /// status line
+        #[arg(long, conflicts_with = "json")]
+        line: bool,
+        /// Print the whole state as JSON, for panels, scripts and agents
+        #[arg(long)]
+        json: bool,
+        /// Print an icon, a tooltip and a class as JSON, for Waybar and the
+        /// Omarchy bar
+        #[arg(long, conflicts_with_all = ["line", "json"])]
+        waybar: bool,
+        /// Also show this device's key, storage and settings, its peers,
+        /// and every line of each repository it follows, with the
+        /// fingerprint words of its channel and of each key on its list
+        #[arg(short = 'v', long)]
+        verbose: bool,
+    },
+    /// Run the node on this device
+    ///
+    /// The node does the syncing, and runs until you stop it. The install
+    /// script sets it up as a service, so you rarely run this yourself.
+    /// Run `cordelia init` first.
+    Start,
+    /// Stop the node daemon
+    Stop,
+    /// List the peers the running node is connected to
+    Peers {
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the names this device holds, or a relay's channels
+    Channels,
+    /// Show what this node stores and has seen (counts only)
+    Stats {
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print this device's key
+    ///
+    /// To add this device, give the key to `cordelia add-device` on a
+    /// device that has your recovery phrase.
+    #[command(alias = "pubkey")]
+    Id {
+        /// Print, on a second line, the six words of the key's
+        /// fingerprint: what the person you share a channel with reads
+        /// back to you, by another way than the one the key came by
+        #[arg(long)]
+        words: bool,
+    },
+    /// Make your recovery phrase on this device
+    ///
+    /// Run it once, on one device, in a terminal. It shows twelve words,
+    /// once, each with its number. Write them down in order. Then type
+    /// them back from what you wrote. No device stores the words.
+    ///
+    /// Keep the twelve words safe.
+    ///
+    /// - If you lose them, you can still add a device, but you can never
+    ///   remove one or recover.
+    ///
+    /// - Anyone who gets a copy can read your memory, even after you
+    ///   remove devices, and you would not know.
+    ///
+    /// If you already have a phrase and have lost every device, do not
+    /// make a new one. Run `cordelia recover` instead.
+    ///
+    /// On a device that already has a phrase, this replaces it. The
+    /// device starts again alone, and leaves any other devices it was
+    /// with. The command says so first, and asks you to type yes.
+    Phrase {
+        /// A name for this device, such as "laptop" (default: the
+        /// machine's name)
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Add another machine to your devices
+    ///
+    /// Run it in a terminal, on a device that has your recovery phrase.
+    /// It says what it will do and asks you to type yes. You do not type
+    /// the phrase.
+    ///
+    /// The new machine can then read all your memory.
+    ///
+    /// The command prints a `cordelia accept` command. Run that on the
+    /// new machine within the hour.
+    ///
+    /// Each of your devices then shows amber until you confirm the new
+    /// one there with `cordelia devices --clear`.
+    ///
+    /// If the machine is already one of your devices, this hands it the
+    /// last change again and adds nothing.
+    AddDevice {
+        /// The new machine's key. Run `cordelia id` there to print it
+        key: String,
+        /// A name for the new machine, such as "desktop"
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Join this device to your other devices
+    ///
+    /// Run it in a terminal, on the new machine. `cordelia add-device`
+    /// on the other device prints the whole command, with the key. Run
+    /// it within the hour.
+    ///
+    /// The command says what it will do and asks you to type yes. What
+    /// it does depends on this device:
+    ///
+    /// - A device with no phrase joins your devices, and starts syncing
+    ///   the folders it maps.
+    ///
+    /// - A device that is already one of several takes only what the
+    ///   other device hands it under the phrase it already has. It joins
+    ///   nothing new.
+    ///
+    /// - A device that is alone under a phrase of its own leaves that
+    ///   phrase and joins. Run `cordelia sync off` first, or the command
+    ///   refuses.
+    ///
+    /// Then the command asks the relays for what the other device handed
+    /// over. If nothing arrives within a minute, the command ends and the
+    /// node goes on asking for the rest of the hour. `cordelia status`
+    /// shows what happened.
+    ///
+    /// With `--channel <name>` it is another command: it takes one shared
+    /// channel that another person's device hands this one with `cordelia
+    /// share`, and files it under that name on every device of yours. It
+    /// never joins devices.
+    Accept {
+        /// The key of the device that added this one. `add-device` prints
+        /// it there. With `--channel`, the key of the other person's
+        /// device, as `cordelia share` prints it there
+        key: String,
+        /// Take a shared channel from that key, and file it under this name
+        #[arg(long, value_name = "NAME")]
+        channel: Option<String>,
+    },
+    /// Hand a shared channel to another person's device
+    ///
+    /// Run it in a terminal. Give the whole key, as `cordelia id` prints it
+    /// there. Before its yes it shows the six words of that key: have the
+    /// other person read you the words that `cordelia id --words` prints
+    /// there, by another way than the one the key came by.
+    Share {
+        /// The name you file the shared channel under
+        name: String,
+        /// The other device's key
+        key: String,
+        /// The channel's four words, where two shared channels of yours
+        /// have one name
+        #[arg(long, value_name = "FOUR WORDS")]
+        words: Option<String>,
+    },
+    /// Give another person's device a label your devices show it by in
+    /// shared channels, or take it away with --none
+    ///
+    /// Run it in a terminal.
+    Label {
+        /// The device's key
+        key: String,
+        /// The label: 1 to 64 bytes of text
+        #[arg(required_unless_present = "none", conflicts_with = "none")]
+        label: Option<String>,
+        /// No label for that key
+        #[arg(long)]
+        none: bool,
+    },
+    /// Show the agent of this folder the messages of a shared channel, on
+    /// every device of yours, or follow the repository you are in
+    ///
+    /// Run it in a terminal, in the folder. It says what it will do and
+    /// asks you to type yes.
+    ///
+    /// With a name, the agent of this folder is shown a count of what
+    /// waits in that shared channel, can read it, and can write there with
+    /// `cordelia msg send --channel <name>`. What was written there before
+    /// is in `cordelia msg log` only.
+    ///
+    /// With no name, in a clone of a git repository, this device follows
+    /// the repository. It reads the list in `.cordelia/members`, as your
+    /// own git last fetched it.
+    ///
+    /// - If you hold the channel the list names, the agent of this folder
+    ///   is subscribed to it.
+    ///
+    /// - If you do not, and your key is on the list, a member's device
+    ///   hands you the channel once it reads the list. `cordelia status`
+    ///   shows how it goes.
+    ///
+    /// - If your key is not on the list, add it with a pull request, then
+    ///   run this again.
+    ///
+    /// With `--new`, it makes the repository's channel, for a list that
+    /// names none yet. It prints the lines to add to `.cordelia/members` in
+    /// a pull request.
+    Subscribe {
+        /// The name you file the shared channel under. Leave it out to
+        /// follow the repository you are in
+        name: Option<String>,
+        /// The channel's four words, where two shared channels of yours
+        /// have one name
+        // A conflict lifts a `requires` in clap: `--new` conflicts with the
+        // name, so `--words` is refused beside it in its own right.
+        #[arg(
+            long,
+            value_name = "FOUR WORDS",
+            requires = "name",
+            conflicts_with_all = ["new", "remote"]
+        )]
+        words: Option<String>,
+        /// Make the repository's channel, where its list names none yet
+        #[arg(long, conflicts_with = "name")]
+        new: bool,
+        /// The remote of your clone that names the repository, where its
+        /// remotes name more than one
+        #[arg(long, value_name = "REMOTE", conflicts_with = "name")]
+        remote: Option<String>,
+    },
+    /// Stop showing an agent a shared channel, on every device of yours
+    ///
+    /// In the folder, or from anywhere with --agent.
+    ///
+    /// With no name, in a clone of a repository this device follows, it
+    /// stops this device following it: its list is read no more here. It
+    /// unsubscribes no agent and drops no channel, and `cordelia subscribe`
+    /// in the clone follows it again.
+    Unsubscribe {
+        /// The name you file the shared channel under; none in a clone, to
+        /// stop following its repository
+        name: Option<String>,
+        /// The agent, as `cordelia sync status` names it, in place of this
+        /// folder's
+        #[arg(long, requires = "name")]
+        agent: Option<String>,
+        /// The channel's four words, where two shared channels of yours
+        /// have one name
+        #[arg(long, value_name = "FOUR WORDS", requires = "name")]
+        words: Option<String>,
+    },
+    /// Channels shared between people: messages between your agents and
+    /// other people's agents, never memory
+    Shared {
+        #[command(subcommand)]
+        what: SharedCommand,
+    },
+    /// Remove one of your devices
+    ///
+    /// Run it in a terminal, on a device that you still have. It asks
+    /// for the recovery phrase.
+    ///
+    /// The command shows the device it will remove and every device that
+    /// will remain. It asks whether each device added since the last
+    /// change stays. Then it asks you to type yes, and then for the
+    /// phrase.
+    ///
+    /// Keep this machine on until the command says you can close it.
+    /// Where a relay that is not known to hold the change cannot be
+    /// reached, or refuses it, the command says so and ends with status 3,
+    /// without saying that you can. Any status other than 0, 1 and 2 means
+    /// that the change is made: do not make it again.
+    ///
+    /// You cannot remove the device you are on. Remove it from another
+    /// one.
+    ///
+    /// If this device does not know the key, removing it refuses that
+    /// key for good: none of your devices can add it again. The command
+    /// says so, and asks you to type `refuse`.
+    RemoveDevice {
+        /// The key of the device to remove, as `cordelia devices` or
+        /// `cordelia id` shows it
+        key: String,
+    },
+    /// Give the devices that stay a new secret
+    ///
+    /// Run it in a terminal. It asks for the recovery phrase.
+    ///
+    /// You name no device to remove. The command asks whether each
+    /// device added since the last change stays. Then it asks you to type
+    /// yes, and then for the phrase.
+    ///
+    /// Run it once you have added your devices. They are then all in a
+    /// list that you have checked.
+    ///
+    /// Keep this machine on until the command says you can close it.
+    /// Where a relay that is not known to hold the change cannot be
+    /// reached, or refuses it, the command says so and ends with status 3,
+    /// without saying that you can. Any status other than 0, 1 and 2 means
+    /// that the change is made: do not make it again.
+    Renew,
+    /// Join changes that were made apart, with your recovery phrase.
+    /// Run it on a device that keeps a change made apart. Asks at a
+    /// terminal.
+    ///
+    /// Keep this machine on until the command says you can close it.
+    /// Where a relay that is not known to hold the change cannot be
+    /// reached, or refuses it, the command says so and ends with status 3,
+    /// without saying that you can. Any status other than 0, 1 and 2 means
+    /// that the change is made: do not make it again.
+    Settle,
+    /// Recover on a new machine when you have no device you trust
+    ///
+    /// Run it in a terminal, on a machine that has no recovery phrase
+    /// yet. It asks for your recovery phrase. Do not make a new phrase
+    /// first: this command refuses a machine that has one.
+    ///
+    /// If you still have a device that you trust, do not recover. Remove
+    /// the lost device from it with `cordelia remove-device`. That stops
+    /// no other device.
+    ///
+    /// A recovery stops every other device until you add each one again.
+    /// It brings back only what the relays still have: a relay is a
+    /// cache, not a backup.
+    ///
+    /// The command asks for the phrase and shows every device. For each
+    /// one you type `have`, `lost` or `hands` (it may be in someone
+    /// else's hands). Then the command shows the change it will make and
+    /// asks you to type yes.
+    ///
+    /// After the look the command waits for every relay to hold the
+    /// change. Where one that is not known to hold it cannot be reached,
+    /// or refuses it, the command says so and ends with status 3. Any
+    /// status other than 0, 1 and 2 means that the recovery is made: do
+    /// not run it again. Keep this machine on.
+    Recover {
+        /// A name for this machine, such as "laptop" (default: the
+        /// machine's name)
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// After a recovery is made: say what the look found, and what is
+    /// still to send. It is what `recover` goes on to, in a process that
+    /// never held the phrase.
+    #[command(hide = true)]
+    RecoverMade {
+        /// The change's number
+        number: u64,
+        /// The device that was recovered from, where its word that it
+        /// had sent what it carried is not among what was read
+        #[arg(long)]
+        cut_short: Option<String>,
+        /// With `--cut-short`: how the personal channel of the change
+        /// that was recovered from was read at the relays
+        #[arg(long, value_enum, default_value_t = recover_cmd::ChannelRead::Whole)]
+        channel_read: recover_cmd::ChannelRead,
+        /// With `--cut-short`: the relays that its carried word names,
+        /// where this recovery read none of them, as they are shown
+        #[arg(long)]
+        carried_to: Option<String>,
+        /// With `--carried-to`: how many relays that is
+        #[arg(long, default_value_t = 1)]
+        carried_relays: u64,
+    },
+    /// After a change is made: say what is still missing, until this
+    /// machine may be closed. It is what `remove-device`, `renew` and
+    /// `settle` go on to, in a process that never held the phrase.
+    #[command(hide = true)]
+    ChangeMade {
+        /// The change's number
+        number: u64,
+        /// Its change entry, in hex: a device that moves from it ends the
+        /// wait with status 3 (decision 2026-10-24 (removal), rule 9)
+        #[arg(long)]
+        entry: Option<String>,
+    },
+    /// List your devices and what each relay has
+    ///
+    /// It is the one place to look. It lists:
+    ///
+    /// - every device of the last change, and whether it has applied that
+    ///   change and sent what it had;
+    ///
+    /// - every device added since, and which device added it;
+    ///
+    /// - every removed key;
+    ///
+    /// - the names that no device lists yet since the last change, and
+    ///   what this device still has to send;
+    ///
+    /// - for each relay, whether it has the last change.
+    ///
+    /// Each device is shown with the first four words of its key's
+    /// fingerprint. Two devices can have the same label, and the words
+    /// tell them apart.
+    Devices {
+        /// Go through what this device has to tell you, such as a device
+        /// that was added
+        ///
+        /// It asks about each notice, and clears those you answer yes to.
+        /// Clearing changes only what this device shows. Run it in a
+        /// terminal.
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Sync an agent's memory across your devices
+    Sync {
+        #[command(subcommand)]
+        what: SyncCommand,
+    },
+    /// List the versions of memory files that sync replaced or removed on
+    /// this device: with no argument, how much is kept and for which agents
+    #[command(args_conflicts_with_subcommands = true)]
+    History {
+        /// An agent's name, or the folder it works in
+        of: Option<String>,
+        /// Only files that were removed and are still absent
+        #[arg(long)]
+        removed: bool,
+        /// Only versions kept since a time (2026-10-03T09:00:00Z), or in
+        /// the last while (30m, 2h, 3d)
+        #[arg(long)]
+        since: Option<String>,
+        #[command(subcommand)]
+        what: Option<HistoryCommand>,
+    },
+    /// Put kept versions of memory files back, by id (see `cordelia history`)
+    Restore {
+        /// The ids of the versions, each restored by itself in this order
+        ids: Vec<String>,
+    },
+    /// Messages between your agents on your devices
+    ///
+    /// An agent sends another agent of yours a short request, and reads
+    /// the requests sent to it. Each message is a request from an agent,
+    /// never an instruction from you. Messages go only between your own
+    /// devices, through the relays, end to end encrypted.
+    ///
+    /// An agent is the name of a folder you map with `cordelia sync map`.
+    /// Each command acts as the agent of the folder it runs in: Claude
+    /// Code's project directory where it is set, or the directory it runs
+    /// in.
+    Msg {
+        #[command(subcommand)]
+        what: MsgCommand,
+    },
+}
+
+#[derive(clap::Subcommand)]
+pub(crate) enum MsgCommand {
+    /// What waits for this folder's agent: for an agent's hook
+    ///
+    /// It prints nothing when nothing waits, and nothing on any error. It
+    /// prints a message's line, with the first line of its text, once,
+    /// and after that only counts it.
+    #[command(after_long_help = msg_cmd::SUMMARY_HELP)]
+    Summary {
+        /// The folder whose agent's messages you want
+        ///
+        /// Use it when your session runs in one folder and the agent's
+        /// messages are for another: give that one. In your hook:
+        ///
+        /// "command": "cordelia msg summary --folder ~/notes"
+        ///
+        /// Put that hook in the settings of the project your session runs
+        /// in (its .claude/settings.json), not in ~/.claude/settings.json,
+        /// which every session of yours reads.
+        #[arg(long, value_name = "DIR")]
+        folder: Option<String>,
+    },
+    /// Print one message, between two lines that say whose it is
+    ///
+    /// It marks the message read by this folder's agent, on every device
+    /// of yours.
+    Read {
+        /// 8 to 32 hex characters of the message's id, as `summary` shows
+        /// it
+        #[arg(
+            required_unless_present = "next_shared",
+            conflicts_with = "next_shared"
+        )]
+        id: Option<String>,
+        /// The oldest unread message of a shared channel this folder's
+        /// agent subscribes to
+        #[arg(long)]
+        next_shared: bool,
+        /// Read as the agent of this folder, not of the one you run in:
+        /// give the folder you gave `msg summary --folder`
+        #[arg(long, value_name = "DIR")]
+        folder: Option<String>,
+        /// Also show the thread, and how many messages are here: in that
+        /// thread, for a shared channel; between the two agents, with the
+        /// four words of the device that sent it, for your own agents
+        #[arg(short = 'v', long)]
+        verbose: bool,
+    },
+    /// Send a message, as this folder's agent: its text on standard input
+    ///
+    /// Give one of --to, --all and --reply, or --channel. A message is at
+    /// most 1024 bytes: put the rest in the issue or pull request that --re
+    /// names.
+    Send {
+        /// A shared channel this folder's agent subscribes to: the only
+        /// way into one. Other people's agents read it
+        #[arg(long, value_name = "NAME")]
+        channel: Option<String>,
+        /// The channel's four words, where two shared channels of yours
+        /// have one name
+        #[arg(long, value_name = "FOUR WORDS", requires = "channel")]
+        words: Option<String>,
+        /// The name of one of your agents, as `cordelia sync status` lists
+        /// it
+        #[arg(long)]
+        to: Option<String>,
+        /// Every one of your agents
+        #[arg(long)]
+        all: bool,
+        /// Answer the message with this id: it goes to the agent that sent
+        /// it
+        #[arg(long, value_name = "ID")]
+        reply: Option<String>,
+        /// Say that the message asks for an answer
+        #[arg(long)]
+        ask: bool,
+        /// A link to an issue or a pull request: owner/repo#number
+        #[arg(long, value_name = "OWNER/REPO#N")]
+        re: Option<String>,
+        /// Send as the agent of this folder, not of the one you run in:
+        /// give the folder you gave `msg summary --folder`
+        #[arg(long, value_name = "DIR")]
+        folder: Option<String>,
+    },
+    /// For a person at a terminal
+    ///
+    /// It shows only the messages you have not read yet, on this device or
+    /// another, and says how many others you have read, and where. At a
+    /// terminal it shows those of every agent of yours on this device,
+    /// with on which devices an agent read each, and asks whether to mark
+    /// them read by you: that ends any hold between the agents they are
+    /// between, here and on your other devices. A device of yours on an
+    /// older version does not hear of it. Where there is nothing new, it
+    /// says so and asks nothing. Anywhere else it shows only those of this
+    /// folder's agent, and marks nothing.
+    Log {
+        /// Only your own agents' messages sent since a time
+        /// (2026-10-03T09:00:00Z), or in the last while (30m, 2h, 3d); a
+        /// shared channel's are all shown
+        #[arg(long)]
+        since: Option<String>,
+        /// At a terminal too, show the lines an agent sees around each
+        /// message
+        #[arg(short = 'v', long)]
+        verbose: bool,
+    },
+    /// For a person at a terminal: how many messages may wait unread
+    /// between two agents
+    ///
+    /// Sending between two agents of yours stops when as many of their
+    /// messages as the usual hold wait for you to read them with
+    /// `cordelia msg log`: 50, or `[messages] hold` in the configuration.
+    /// Give another number for a while, from 1 to 64, or any: then only
+    /// the hourly limits stop them. It holds on every device of yours, and
+    /// the latest you set decides. `cordelia status` says each one. With
+    /// --all it is for one agent's messages to every agent.
+    ///
+    /// cordelia msg allow notes work 20 --for 2h
+    #[command(
+        override_usage = "cordelia msg allow <a> <b> (<n> | any) [--for <time>]\n       \
+                                cordelia msg allow <a> --all (<n> | any) [--for <time>]"
+    )]
+    Allow {
+        /// Two names, or one with --all, then a number from 1 to 64, or any
+        #[arg(num_args = 0.., allow_negative_numbers = true, value_name = "A B N")]
+        words: Vec<String>,
+        /// The pair of the first name and every agent
+        #[arg(long)]
+        all: bool,
+        /// For how long: 30m, 8h, 2d, from 1m to 7d (8h where none is
+        /// given)
+        #[arg(long = "for", value_name = "TIME")]
+        for_time: Option<String>,
+    },
+}
+
+#[derive(clap::Subcommand)]
+pub(crate) enum SharedCommand {
+    /// Make a shared channel, at one or two of your relays known by their
+    /// keys
+    ///
+    /// Run it in a terminal. With no --relay it lives at your first two
+    /// relays that have a key in your configuration.
+    New {
+        /// The name you file it under
+        name: String,
+        /// A relay of yours, as your configuration names it (host:port).
+        /// Give it once for each, at most twice
+        #[arg(long = "relay", value_name = "RELAY")]
+        relays: Vec<String>,
+    },
+    /// List the shared channels, their keys and their relays, and the
+    /// repositories this device follows
+    List {
+        /// Also list each channel's keys, those refused for room among them
+        #[arg(long)]
+        keys: bool,
+        /// Also show the fingerprint words of each repository's channel and
+        /// of each key on its list
+        #[arg(short = 'v', long)]
+        verbose: bool,
+    },
+    /// Clear the notices of a repository's channel on this device
+    ///
+    /// Run it in a terminal once you have read them in cordelia status. It
+    /// clears the devices new on the list and a new channel line, and says
+    /// each line. A key
+    /// you left out that the list names again stays shown: if you brought
+    /// it back on purpose, clear it with its label. A key no longer on the
+    /// list stays shown until the list names the channel made anew without
+    /// it. It asks no yes.
+    Seen {
+        /// The channel's name, as cordelia status shows it
+        name: String,
+        /// The label of a key you left out and brought back on purpose: its
+        /// notice alone is cleared
+        label: Option<String>,
+    },
+    /// File a shared channel under another name, on every device of yours
+    Rename {
+        name: String,
+        new_name: String,
+        /// The channel's four words, where two shared channels of yours
+        /// have one name
+        #[arg(long, value_name = "FOUR WORDS")]
+        words: Option<String>,
+    },
+    /// Reset a shared channel: make a new channel, and choose who stays,
+    /// device by device
+    ///
+    /// It is what `cordelia renew` does for your own channels. Run it in a
+    /// terminal. It lists every device this device knows in the channel,
+    /// those refused for lack of room among them, and asks of each whether
+    /// it stays. Those who stay move with `cordelia shared move` on one of
+    /// their devices.
+    ///
+    /// It prints the new channel line, which names the devices it left
+    /// out. If the channel is a repository's, put that line in place of the
+    /// old one in `.cordelia/members`, in a pull request.
+    // `anew`, its name before, stays a hidden alias, working as before. It
+    // goes only once no version in use lacks `reset` (decision 2026-11-11
+    // (plain words) §3).
+    #[command(name = "reset", alias = "anew")]
+    Anew {
+        name: String,
+        /// A relay of yours for the new channel, as your configuration
+        /// names it (host:port); with none, the old channel's
+        #[arg(long = "relay", value_name = "RELAY")]
+        relays: Vec<String>,
+        /// The channel's four fingerprint words, to tell apart two shared
+        /// channels of yours with one name
+        #[arg(long, value_name = "FOUR WORDS")]
+        words: Option<String>,
+    },
+    /// Move to a channel made anew, in the old one's place
+    ///
+    /// Run it in a terminal, on a device the new channel is sealed to.
+    Move {
+        name: String,
+        /// The new channel's four words, where it was made anew twice
+        #[arg(long, value_name = "CHANNEL WORDS")]
+        to: Option<String>,
+        /// The channel's four words, where two shared channels of yours
+        /// have one name
+        #[arg(long, value_name = "FOUR WORDS")]
+        words: Option<String>,
+    },
+    /// Go on writing in a channel paused by an offer to move
+    ///
+    /// Run it in a terminal. The keys the offer leaves out read what is
+    /// written there.
+    Stay {
+        name: String,
+        /// The channel's four words, where two shared channels of yours
+        /// have one name
+        #[arg(long, value_name = "FOUR WORDS")]
+        words: Option<String>,
+    },
+    /// Stop holding a shared channel, on every device of yours
+    ///
+    /// Run it in a terminal. Its other members are not told.
+    Drop {
+        name: String,
+        /// The channel's four words, where two shared channels of yours
+        /// have one name
+        #[arg(long, value_name = "FOUR WORDS")]
+        words: Option<String>,
+    },
+}
+
+#[derive(clap::Subcommand)]
+pub(crate) enum HistoryCommand {
+    /// Print one kept version
+    Show {
+        /// The version's id
+        id: String,
+    },
+    /// Remove kept versions from this device, with every other kept
+    /// version here that holds the same text
+    Drop {
+        /// An agent's name, or the folder it works in
+        of: Option<String>,
+        /// One file of it
+        file: Option<String>,
+        /// Everything kept on this device
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(clap::Subcommand)]
+pub(crate) enum SyncCommand {
+    /// Turn on sync for Claude Code's memory
+    ///
+    /// Nothing syncs until you map a folder with `cordelia sync map`.
+    /// Only mapped folders sync. The command lists the memory folders it
+    /// found. If you run it again, it keeps your settings and says so.
+    Claude {
+        /// The directory where Claude Code keeps its files (default:
+        /// ~/.claude)
+        #[arg(long)]
+        dir: Option<String>,
+        /// No more: only mapped folders sync. It is refused, and says
+        /// what to do instead.
+        #[arg(long, hide = true)]
+        all: bool,
+        /// Sync only the folders you map. That is always so: the flag
+        /// changes nothing
+        #[arg(long, conflicts_with = "all")]
+        mapped_only: bool,
+        /// No more: there is nothing left to exclude. It is refused, and
+        /// says what to do instead.
+        #[arg(long, hide = true)]
+        exclude: Vec<String>,
+        /// Stop syncing home memory on this device. It unmaps the home
+        /// directory
+        #[arg(long)]
+        no_home: bool,
+        /// Go back to the default Claude Code directory, ~/.claude. Mapped
+        /// folders stay mapped
+        #[arg(long)]
+        reset: bool,
+    },
+    /// Sync a folder's memory under a name
+    ///
+    /// Your devices share a folder by its name. Map the same name on
+    /// each device, and Claude's memory for it stays in step.
+    ///
+    /// - A git project gets its name from its remote
+    ///   (github.com/owner/repo). You need not give one.
+    ///
+    /// - Any other folder needs a name.
+    ///
+    /// - Your home directory needs `--home`. Its name is `~` unless you
+    ///   give one.
+    ///
+    /// Claude Code keeps one memory per repository. So mapping any folder
+    /// of a repository maps the whole repository.
+    Map {
+        /// The folder you run Claude Code in
+        folder: String,
+        /// The name to sync under (default: the folder's git remote, or
+        /// `~` for the home directory)
+        name: Option<String>,
+        /// Sync home memory. Use it when the folder is your home
+        /// directory itself
+        #[arg(long)]
+        home: bool,
+    },
+    /// Stop syncing a folder from this device
+    ///
+    /// Its files stay where they are.
+    Unmap {
+        /// The folder, or the name it syncs under
+        folder: String,
+    },
+    /// Bring in what a change left behind at the relays
+    ///
+    /// After a change, such as a removal, your devices move to a new
+    /// secret. This brings in what was left under an earlier one: the
+    /// last edits of a device that never came back, or a name that no
+    /// device syncs any more.
+    ///
+    /// With no flag it brings in what your devices that were not removed
+    /// wrote. It reads each secret that this device left in the last 90
+    /// days.
+    ///
+    /// What a removed device wrote comes in only with `--from`, in a
+    /// terminal, with the recovery phrase.
+    Carry {
+        /// The name to bring in (default: every name this device has)
+        name: Option<String>,
+        /// Bring in what a removed device wrote under one name
+        ///
+        /// Name the device by its label, by the first six words of its
+        /// key's fingerprint, or by its key. Put a label or the words in
+        /// quotes. Give `--from` once for each device.
+        ///
+        /// With no device after it, it lists the removed keys that wrote
+        /// there and brings in nothing. With a device, it asks for the
+        /// recovery phrase.
+        #[arg(
+            long,
+            num_args = 0..=1,
+            default_missing_value = "",
+            value_name = "LABEL_OR_SIX_WORDS"
+        )]
+        from: Vec<String>,
+        /// Read, for one name, what was written under secrets that this
+        /// device never had
+        ///
+        /// A device never had a secret if it was off through two changes
+        /// or more, or was added after a change. This brings in what your
+        /// devices that were not removed wrote under those secrets. It
+        /// asks for the recovery phrase.
+        #[arg(long)]
+        phrase: bool,
+    },
+    /// Turn sync off on this device
+    ///
+    /// Files that have already synced stay where they are. When you turn
+    /// sync on again, what you changed or deleted here meanwhile goes to
+    /// your other devices.
+    ///
+    /// To change a folder on this machine only, unmap it (`cordelia sync
+    /// unmap <folder>`): then nothing you do to it is sent. If you map it
+    /// again, what you deleted comes back, and what you changed or added
+    /// goes to your other devices (a changed file as a conflict copy).
+    Off,
+    /// Show what syncs on this device and on your others
+    ///
+    /// It lists:
+    ///
+    /// - each folder that syncs, and its name;
+    ///
+    /// - the memory folders found on this machine that do not sync;
+    ///
+    /// - the names that your other devices sync and this one does not.
+    Status,
+    /// Sync home-folder memory on this device, or not: `on` maps the home
+    /// directory, and `off` unmaps it
+    Home {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
+    /// No more: there is nothing left to exclude. It is refused, and says
+    /// what to do instead.
+    #[command(hide = true)]
+    Exclude { project: String },
+    /// No more: there is nothing left to exclude. It is refused, and says
+    /// what to do instead.
+    #[command(hide = true)]
+    Include { project: String },
+}
