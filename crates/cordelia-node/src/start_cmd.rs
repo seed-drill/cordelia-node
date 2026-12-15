@@ -1,0 +1,924 @@
+//! `cordelia start`: the node's run, its loop, local history and the sync adapter loop.
+//! Moved out of `main.rs` whole.
+
+use super::*;
+
+/// The name of the file in a node's data directory that the node holds a
+/// lock on for as long as it runs.
+pub(crate) const NODE_LOCK: &str = "node.lock";
+
+/// What became of a try at the lock on a data directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Lock {
+    /// This node holds it.
+    Held,
+    /// Another node holds it: this one does not start.
+    AnotherNode,
+    /// It could not be taken, for any other reason, as the system says
+    /// it: the node starts without it.
+    NotTaken(String),
+}
+
+/// What a node makes of the system's answer to its try at the lock
+/// (decision 2026-10-04 §10.1). **Only that another node holds the lock
+/// keeps this one from starting.** Any other failure, whatever it is,
+/// leaves the node with no lock, and it starts all the same: a volume
+/// that knows no locks is one where a node must still run.
+pub(crate) fn lock_tried(tried: Result<(), std::fs::TryLockError>) -> Lock {
+    match tried {
+        Ok(()) => Lock::Held,
+        Err(std::fs::TryLockError::WouldBlock) => Lock::AnotherNode,
+        Err(std::fs::TryLockError::Error(e)) => Lock::NotTaken(e.to_string()),
+    }
+}
+
+/// Try the lock on `file`, and where another holds it, try again every
+/// few milliseconds until `wait` has passed (decision 2026-10-04 §10.1):
+/// a command that asks the lock holds it for a moment only
+/// ([`lock_of`]), and a node started in that moment is not stopped by it.
+/// Whatever else the system answers is answered at once.
+pub(crate) fn lock_tried_within(file: &std::fs::File, wait: std::time::Duration) -> Lock {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        match lock_tried(file.try_lock()) {
+            Lock::AnotherNode if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            tried => return tried,
+        }
+    }
+}
+
+/// The node goes on with no lock on its data directory: it says so in
+/// its log, once, with why the lock could not be taken.
+pub(crate) fn goes_on_with_no_lock(data_dir: &std::path::Path, why: &str) -> Option<std::fs::File> {
+    tracing::warn!(
+        "the lock on the data directory {} could not be taken ({why}): the node goes on \
+         without it, and nothing stops a second node from being started on that directory",
+        data_dir.display()
+    );
+    None
+}
+
+/// Take the lock that says a node is running on the data directory
+/// `data_dir` (decision 2026-10-04 §10.1): an advisory lock on a file
+/// there, which the system lets go of when the process ends, however it
+/// ends. The file that is returned holds it, and is kept for the life of
+/// the process.
+///
+/// Where another process holds it for longer than
+/// [`cordelia_core::protocol::NODE_LOCK_WAIT_MS`], a node is running on
+/// that directory: this one says so, and has changed nothing. (A command
+/// that asks the lock holds it for a moment only, and is waited out.) The
+/// file holds nothing, and is left where it is when the node stops.
+///
+/// **Nothing else keeps the node from starting** ([`lock_tried`]). Where
+/// the lock cannot be taken for any other reason (the volume knows no
+/// such lock, or the file cannot be opened), the node says so once and
+/// goes on without it: `None` is returned.
+pub(crate) fn lock_data_dir(data_dir: &std::path::Path) -> anyhow::Result<Option<std::fs::File>> {
+    let path = data_dir.join(NODE_LOCK);
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = match options.open(&path) {
+        Ok(file) => file,
+        Err(e) => return Ok(goes_on_with_no_lock(data_dir, &e.to_string())),
+    };
+    let wait = std::time::Duration::from_millis(cordelia_core::protocol::NODE_LOCK_WAIT_MS);
+    match lock_tried_within(&file, wait) {
+        Lock::Held => Ok(Some(file)),
+        Lock::AnotherNode => anyhow::bail!(
+            "another node is running on the data directory {}: a data directory is one node's. \
+             Nothing was changed. Stop that node first, or give this one a directory of its own.",
+            data_dir.display()
+        ),
+        Lock::NotTaken(why) => Ok(goes_on_with_no_lock(data_dir, &why)),
+    }
+}
+
+/// What a node says where the port of its local API cannot be bound, on
+/// the system named. **Where the port is taken, a node is probably
+/// running already, as the service:** the words say so, and name
+/// `cordelia status` and the command that restarts the service there.
+pub(crate) fn cannot_listen_says(listen_addr: &str, why: &std::io::Error, os: &str) -> String {
+    let says = format!("the node's API cannot listen at {listen_addr}: {why}");
+    match why.kind() {
+        std::io::ErrorKind::AddrInUse => format!(
+            "{says}\nA node is probably running already, as the service: `cordelia status` \
+             says. To restart it:\n  {}",
+            restart_command(os)
+        ),
+        _ => says,
+    }
+}
+
+pub(crate) fn cmd_start(config_path: &str) -> anyhow::Result<()> {
+    let config_file = config::expand_tilde(config_path);
+    let mut config = Config::load(&config_file)?;
+    config.apply_env_overrides();
+    let data_dir = config.data_dir();
+
+    // Logging is set up before anything else is done, so that what the
+    // schema's steps say when the database is opened is in the log.
+    init_tracing(&config.logging.level);
+
+    // Verify init has been run
+    let identity_path = data_dir.join("identity.key");
+    if !identity_path.exists() {
+        anyhow::bail!("Node not initialised. Run `cordelia init` first.");
+    }
+
+    let identity = NodeIdentity::from_file(&identity_path)?;
+
+    // Load bearer token
+    let token_path = config.token_path();
+    let bearer_token = std::fs::read_to_string(&token_path)
+        .map_err(|e| anyhow::anyhow!("read node token: {e}"))?
+        .trim()
+        .to_string();
+
+    // The API listens only on this machine.
+    let bind_addr = &config.api.bind_address;
+    let Some(host) = api_host(bind_addr) else {
+        anyhow::bail!("{}", not_the_nodes_own(bind_addr));
+    };
+
+    let http_port = config.node.http_port;
+    let listen_addr = format!("{host}:{http_port}");
+    let p2p_port = config.node.p2p_port;
+
+    // The port of the local API is bound before the database is opened,
+    // and so before anything is written (decision 2026-10-04 §10.1): a
+    // node that cannot bind, because another is running, changes
+    // nothing.
+    let api_listener = std::net::TcpListener::bind(&listen_addr)
+        .map_err(|e| anyhow::anyhow!(cannot_listen_says(&listen_addr, &e, std::env::consts::OS)))?;
+
+    // A data directory is one node's (decision 2026-10-04 §10.1): the
+    // lock on it is taken before the database is opened, and is held for
+    // as long as the process lives. A second node on the same directory,
+    // whatever port it was given, says so here and changes nothing.
+    let _one_node = lock_data_dir(&data_dir)?;
+
+    // A data directory that others can read, write or enter is set to
+    // its owner's alone, with the configuration file in it, and the log
+    // says so once. It is done here, after the port is bound and the lock
+    // is held: a node that does not start changes nothing.
+    #[cfg(unix)]
+    if let Some(says) = keep_private(&data_dir, &config_file) {
+        tracing::warn!("{says}");
+    }
+
+    // Open database. One from a later version is refused (decision
+    // 2026-10-04 §10.1), and so is one from before alpha.19 (decision
+    // 2026-11-10 (older kind), rule 6). A personal node then stays up,
+    // over a database of its own in memory, and says so in its status:
+    // nothing of the one on disk is read or changed, and under a service
+    // that restarts what stops, stopping would be a loop. A node of any
+    // other role carries what other nodes hand it, and does not start
+    // without its database: it says why, and stops.
+    let db_path = data_dir.join("cordelia.db");
+    let (conn, open_held) = open_the_nodes_database(&db_path, &config)?;
+
+    let version = env!("CARGO_PKG_VERSION");
+    let role = &config.network.role;
+    let log_level = &config.logging.level;
+    let hot_min = config.governor.hot_min;
+    let hot_max = config.governor.hot_max;
+    let warm_min = config.governor.warm_min;
+    let warm_max = config.governor.warm_max;
+
+    // A daemon prints no banner: the log says that it started.
+    tracing::info!(
+        version,
+        %role,
+        %log_level,
+        hot_min,
+        hot_max,
+        warm_min,
+        warm_max,
+        "node starting"
+    );
+
+    let personal = config.network.role == "personal";
+
+    // Build app state
+    let identity_arc = std::sync::Arc::new(identity);
+
+    let state = web::Data::new(cordelia_api::state::AppState {
+        load: Default::default(),
+        db: cordelia_core::lock::TimedLock::new(conn),
+        identity: NodeIdentity::from_seed(*identity_arc.seed())?,
+        bearer_token,
+        home_dir: data_dir,
+        started_at: std::time::Instant::now(),
+        sync_errors: std::sync::atomic::AtomicU64::new(0),
+        peers_hot: std::sync::atomic::AtomicU64::new(0),
+        peers_warm: std::sync::atomic::AtomicU64::new(0),
+        // The P2P loop is started below, with this state.
+        networked: true,
+        peers: Default::default(),
+        relays: Default::default(),
+        sync_control: Default::default(),
+        own_channels: Default::default(),
+        held: Default::default(),
+        history: Default::default(),
+    });
+    // How many messages a folder's agent sends in an hour (decision
+    // 2026-10-09 §6): the configuration may lower it, and was refused on
+    // loading where it raised it.
+    state
+        .own_channels
+        .set_per_folder_per_hour(config.messages.per_folder_per_hour as usize);
+    cordelia_api::bounds::set_usual(config.messages.hold());
+
+    // A node whose database is from a later version, or from before
+    // alpha.19, is held up for as long as it runs, and touches nothing. A
+    // personal node that is not judges the change entries it kept, before
+    // its sync loop and its first pass are started (decision 2026-10-24
+    // (removal), rule 12; decision 2026-11-10 (older kind), rule 9).
+    let held = open_held.is_some();
+    match open_held {
+        Some(why) => state.held.hold(why),
+        None if personal => judge_kept_at_start(&state),
+        None => {}
+    }
+
+    // A personal node keeps local history of what sync replaces.
+    if personal && !held {
+        start_history(&state, &config.history);
+    }
+
+    // A personal node checks and opens what its store holds of its
+    // personal channel once, with the lock let go, on a thread of its
+    // own: a read of it under the lock then checks only what was stored
+    // since, from the first one after start. A node that is held up
+    // reads nothing ahead.
+    cordelia_api::names::read_ahead_at_start(state.clone().into_inner(), personal);
+
+    // Start the tokio/actix runtime with graceful shutdown
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(async {
+        tracing::info!(%listen_addr, p2p_port, "starting node");
+
+        // ── P2P transport ──────────────────────────────────────────
+        let p2p_bind = p2p_bind_addr(&config.network.listen_addr, p2p_port)?;
+        let accepts_inbound = config.network.accepts_inbound();
+        let endpoint = if accepts_inbound {
+            cordelia_network::transport::create_endpoint(&identity_arc, p2p_bind)
+        } else {
+            // A personal node only dials out (decision 2026-09-30 §4.6):
+            // no listener, and whichever port the system gives it.
+            cordelia_network::transport::create_client_endpoint(&identity_arc, p2p_bind.ip())
+        }
+        .map_err(|e| anyhow::anyhow!("P2P transport: {e}"))?;
+        let p2p_local = endpoint.local_addr()?;
+        if accepts_inbound {
+            tracing::info!(%p2p_local, "P2P endpoint listening");
+        } else {
+            tracing::info!(%p2p_local, "P2P endpoint dials out only; nothing listens");
+        }
+        // The port others can dial, sent in the handshake: none if this
+        // node does not listen.
+        let advertised_port = if accepts_inbound { p2p_port as u16 } else { 0 };
+
+        // ── Connection manager ─────────────────────────────────────
+        let roles = p2p::handshake_roles(&config.network.role);
+        let allow_private = config.network.allow_private_addresses;
+        let conn_mgr = cordelia_network::connection::ConnectionManager::new(
+            identity_arc.clone(),
+            endpoint,
+            roles,
+            advertised_port,
+        );
+
+        // ── The relays this node dials ───────────────────────────────
+        // Its configured relays or, for a personal node that names none,
+        // the default ones, each with the key that must answer (decision
+        // 2026-09-30 §4.6); none for a bootnode. The P2P loop dials them
+        // and keeps trying the ones that are not connected, so starting
+        // never waits on a relay that is unreachable.
+        let configured: Vec<(String, Option<String>)> = config
+            .network
+            .bootnodes
+            .iter()
+            .map(|b| (b.addr.clone(), b.key.clone()))
+            .collect();
+        let relays = cordelia_network::bootstrap::relays_dialled(&config.network.role, &configured)
+            .map_err(|e| anyhow::anyhow!("network.bootnodes: {e}"))?;
+        for relay in &relays {
+            if relay.key.is_none() {
+                tracing::warn!(
+                    relay = %relay.host,
+                    "no key is configured for this relay: whichever node answers there is accepted"
+                );
+            }
+        }
+        tracing::info!(count = relays.len(), "relays configured");
+
+        // ── P2P background loop ─────────────────────────────────────
+        // Owns the ConnectionManager. Accepts inbound connections and
+        // updates peer counts in the shared AppState atomics.
+        let p2p_state = state.clone();
+        let p2p_shutdown = tokio::sync::watch::channel(false);
+        let mut p2p_shutdown_rx = p2p_shutdown.1.clone();
+        let role_for_p2p = config.network.role.clone();
+
+        // ── Sync adapter (decision 2026-09-30 §4.5) ─────────────────
+        // Runs while a Claude Code directory is configured. A change of
+        // setting takes effect at once: it wakes the loop, and a cycle
+        // that was already running stops (see `SyncControl`).
+        if config.network.role == "personal" {
+            if state.held.why().is_none() {
+                messages_at_start(&state);
+            }
+            tokio::spawn(run_sync_loop(state.clone()));
+        }
+
+        // Relays are configured by name, so the names are resolved again
+        // while the node runs, not only at startup.
+        let relay_addrs = p2p::RelayAddrs::default();
+        // The relays as the configuration names them, whether or not a
+        // name resolves: what the node is set up with.
+        let relays_set_up = relays.clone();
+        // Whether each relay can be reached, on a device (decision
+        // 2026-10-19 §1): shared by its passes, its dials and the
+        // lookups of its relays' names.
+        let reach =
+            (config.network.role == "personal").then(|| {
+                cordelia_node::device_entries::Reach::new(
+                    cordelia_node::device_entries::Clock::system(),
+                )
+            });
+        if !relays.is_empty() {
+            tokio::spawn(p2p::keep_relays_resolved(
+                relays,
+                relay_addrs.clone(),
+                reach.clone(),
+            ));
+        }
+
+        let p2p_handle = tokio::spawn(async move {
+            p2p::p2p_loop(
+                conn_mgr,
+                p2p_state,
+                &mut p2p_shutdown_rx,
+                allow_private,
+                role_for_p2p,
+                config.governor.clone(),
+                relays_set_up,
+                relay_addrs,
+                config.node.max_storage_bytes,
+                std::time::Duration::from_secs(
+                    config.replication.relay_ask_again_secs.clamp(1, 86_400),
+                ),
+                config.limits.most_proved_on_a_connection(),
+                reach,
+                config.members.read_interval(),
+            )
+            .await;
+        });
+
+        // ── HTTP API ───────────────────────────────────────────────
+        // A personal node serves the local API of a device, and no node
+        // the Channels API of the older kind (decision 2026-11-10 (older
+        // kind), rule 2).
+        let serves_a_device = config.network.role == "personal";
+        let server = HttpServer::new(move || {
+            App::new()
+                .app_data(state.clone())
+                // Each take of the lock by a request of the local API is of
+                // its kind (decision 2026-10-22 §1.1, rule 4).
+                .wrap_fn(|request, service| {
+                    use actix_web::dev::Service;
+                    cordelia_core::lock::take_as(
+                        cordelia_core::load::Kind::Api,
+                        service.call(request),
+                    )
+                })
+                .configure(match serves_a_device {
+                    true => cordelia_api::configure_device_routes,
+                    false => cordelia_api::configure_routes,
+                })
+        })
+        // On the port that was bound before anything was written.
+        .listen(api_listener)?
+        // Only this node handles the signals that stop it, and it tells
+        // the server to stop (below), so that one deadline covers both.
+        .disable_signals()
+        // A request being answered when the server is told to stop has one
+        // stream timeout to finish; then its connection is closed.
+        .shutdown_timeout(cordelia_core::protocol::STREAM_TIMEOUT_SECS)
+        .run();
+
+        let server_handle = server.handle();
+        let p2p_shutdown_tx = p2p_shutdown.0;
+
+        tracing::info!("P2P layer ready, accepting connections");
+
+        // The node runs until it is told to stop, or one of its parts ends
+        // by itself. Then every part is told to stop, and the node waits
+        // for them a bounded time, whatever one of them is waiting for.
+        let stopped = run_until_stopped(
+            server,
+            p2p_handle,
+            async {
+                shutdown_signal().await;
+                tracing::info!("shutdown signal received, stopping");
+            },
+            move || {
+                let _ = p2p_shutdown_tx.send(true);
+                // Gracefully: a request being handled finishes, and what is
+                // still open after one stream timeout is closed. So, as a
+                // rule, the process does not end in the middle of a request.
+                // actix-server before 2.9.1 could wait for ever here (#99).
+                // The server's own future says when it has stopped.
+                tokio::spawn(server_handle.stop(true));
+            },
+            std::time::Duration::from_secs(cordelia_core::protocol::NODE_STOP_TIMEOUT_SECS),
+        )
+        .await;
+
+        match &stopped.server {
+            None => tracing::warn!("the HTTP server did not stop in time; exiting without it"),
+            Some(Err(e)) => tracing::error!(error = %e, "the HTTP server failed"),
+            Some(Ok(())) => {}
+        }
+        match &stopped.p2p {
+            None => tracing::warn!("the P2P loop did not stop in time; exiting without it"),
+            Some(Err(e)) => tracing::error!(error = %e, "the P2P loop failed"),
+            Some(Ok(())) => tracing::info!("P2P shutdown complete"),
+        }
+        stopped.result()
+    });
+    // Tasks still running are dropped. Work that cannot be interrupted (a
+    // sync cycle, a database write) is given one stream timeout to finish,
+    // and is then left as a crash would leave it.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(
+        cordelia_core::protocol::STREAM_TIMEOUT_SECS,
+    ));
+    result
+}
+
+/// How a node's run ended.
+pub(crate) struct Stopped<S, P> {
+    /// Whether the node was told to stop. If it was not, one of its parts
+    /// ended by itself, and that stopped the node.
+    pub(crate) told: bool,
+    /// What the HTTP server finished with, if it finished in time.
+    pub(crate) server: Option<S>,
+    /// What the peer-to-peer loop finished with, if it finished in time.
+    pub(crate) p2p: Option<P>,
+}
+
+impl<E: std::fmt::Display, F: std::fmt::Display> Stopped<Result<(), E>, Result<(), F>> {
+    /// What the node exits with: success only if it was told to stop, and
+    /// both its parts stopped in time and without failing.
+    ///
+    /// A node that stopped because one of its parts ended has failed, and
+    /// whatever runs it starts it again. One that gave up on a part did
+    /// stop, but not cleanly, and says so.
+    pub(crate) fn result(self) -> anyhow::Result<()> {
+        let mut wrong = Vec::new();
+        if !self.told {
+            wrong
+                .push("a part of the node ended, though the node was not told to stop".to_string());
+        }
+        match self.server {
+            None => wrong.push("the HTTP server did not stop in time".into()),
+            Some(Err(e)) => wrong.push(format!("the HTTP server failed: {e}")),
+            Some(Ok(())) => {}
+        }
+        match self.p2p {
+            None => wrong.push("the P2P loop did not stop in time".into()),
+            Some(Err(e)) => wrong.push(format!("the P2P loop failed: {e}")),
+            Some(Ok(())) => {}
+        }
+        if wrong.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!(wrong.join("; ")))
+        }
+    }
+}
+
+/// Run a node's two parts until the node is told to stop (`told`), or one
+/// of them ends by itself. Then tell them to stop (`stop`), and wait for
+/// what is still running: `at_most` in all, and no more.
+///
+/// A node that waited for ever for one of its parts would never exit. One
+/// did: its HTTP server never finished stopping (#99). And a node that ran
+/// on without one of its parts would look alive and do nothing.
+pub(crate) async fn run_until_stopped<S, P>(
+    server: impl std::future::Future<Output = S>,
+    p2p: impl std::future::Future<Output = P>,
+    told: impl std::future::Future<Output = ()>,
+    stop: impl FnOnce(),
+    at_most: std::time::Duration,
+) -> Stopped<S, P> {
+    tokio::pin!(server, p2p, told);
+    let (mut server_out, mut p2p_out) = (None, None);
+    let was_told = tokio::select! {
+        biased;
+        _ = &mut told => true,
+        out = &mut server => {
+            server_out = Some(out);
+            false
+        }
+        out = &mut p2p => {
+            p2p_out = Some(out);
+            false
+        }
+    };
+    if !was_told {
+        let part = if server_out.is_some() {
+            "HTTP server"
+        } else {
+            "P2P loop"
+        };
+        tracing::error!(
+            part,
+            "a part of the node ended, though the node was not told to stop; stopping the node"
+        );
+    }
+    stop();
+    let out_of_time = tokio::time::sleep(at_most);
+    tokio::pin!(out_of_time);
+    while server_out.is_none() || p2p_out.is_none() {
+        tokio::select! {
+            out = &mut server, if server_out.is_none() => server_out = Some(out),
+            out = &mut p2p, if p2p_out.is_none() => p2p_out = Some(out),
+            _ = &mut out_of_time => break,
+        }
+    }
+    Stopped {
+        told: was_told,
+        server: server_out,
+        p2p: p2p_out,
+    }
+}
+
+/// The address to bind the P2P (QUIC) socket to: the host of
+/// `network.listen_addr` (resolved, so a name like Fly's
+/// `fly-global-services` works) with the node's P2P port. The port always
+/// comes from `node.p2p_port` so CORDELIA_P2P_PORT keeps working.
+pub(crate) fn p2p_bind_addr(
+    listen_addr: &str,
+    p2p_port: u16,
+) -> anyhow::Result<std::net::SocketAddr> {
+    use std::net::ToSocketAddrs;
+    let host = match listen_addr.rsplit_once(':') {
+        Some((host, _port)) if !host.is_empty() => host,
+        _ => "0.0.0.0",
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    (host, p2p_port)
+        .to_socket_addrs()
+        .map_err(|e| anyhow::anyhow!("resolve listen_addr host {host:?}: {e}"))?
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("listen_addr host {host:?} resolved to no address"))
+}
+
+// ── Local history ──────────────────────────────────────────────────
+
+/// Set up local history as the configuration has it (decision 2026-09-30
+/// §4.5b). Turned off, what was kept is removed. Otherwise the records
+/// that were pending when the node last stopped are marked, and what is
+/// too old or over the size is dropped.
+///
+/// A store that cannot be prepared is still set: it keeps nothing, so the
+/// sync adapter makes no change that needs a text kept, and says why.
+pub(crate) fn start_history(state: &cordelia_api::state::AppState, config: &config::HistoryConfig) {
+    use cordelia_storage::history::{Start, Store};
+    let now = chrono::Utc::now();
+    let (store, interrupted, swept) = match Store::start(
+        &state.home_dir,
+        config.days,
+        config.max_bytes,
+        now,
+    ) {
+        Start::Off(removed) => {
+            match removed {
+                Ok(()) => tracing::info!("history: turned off"),
+                Err(e) => {
+                    tracing::warn!(error = %e, "history: turned off, but what was kept could not be removed")
+                }
+            }
+            return;
+        }
+        Start::On {
+            store,
+            interrupted,
+            swept,
+        } => (store, interrupted, swept),
+    };
+    match interrupted {
+        Ok(0) => {}
+        Ok(interrupted) => tracing::warn!(
+            records = interrupted,
+            "history: the node stopped part-way through these changes; their texts are kept"
+        ),
+        Err(e) => {
+            tracing::error!(error = %e, "history: cannot be written; sync replaces nothing until it can")
+        }
+    }
+    match swept {
+        Ok(swept) if swept.aged + swept.over > 0 => tracing::info!(
+            aged = swept.aged,
+            over = swept.over,
+            "history: dropped old records"
+        ),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, "history: could not drop old records"),
+    }
+    state.history.open(Some(store));
+}
+
+// ── Sync adapter loop ──────────────────────────────────────────────
+
+/// The one adapter the sync loop holds: the one in `slot` while `is_for`
+/// says it is for the Claude Code directory that is set, and otherwise a
+/// new one from `make`, in its place.
+pub(crate) fn adapter_for<A>(
+    slot: &mut Option<A>,
+    is_for: impl Fn(&A) -> bool,
+    make: impl FnOnce() -> A,
+) -> &mut A {
+    if !slot.as_ref().is_some_and(is_for) {
+        *slot = None;
+    }
+    slot.get_or_insert_with(make)
+}
+
+/// What is done once in every `every`: when it was last due, or when the
+/// count began.
+pub(crate) struct Every {
+    pub(crate) since: std::time::Instant,
+    pub(crate) every: std::time::Duration,
+}
+
+impl Every {
+    pub(crate) fn from(since: std::time::Instant, every: std::time::Duration) -> Self {
+        Self { since, every }
+    }
+
+    /// Whether it is due at `now`: `every` has passed since it last was.
+    /// Asked again before another has passed, it is not.
+    pub(crate) fn is_due(&mut self, now: std::time::Instant) -> bool {
+        let due = now.duration_since(self.since) >= self.every;
+        if due {
+            self.since = now;
+        }
+        due
+    }
+}
+
+/// A personal node judges the change entries it kept, at every start
+/// that is not held up, before its sync loop and its first pass are
+/// started (decision 2026-10-24 (removal), rule 12; decision 2026-11-10
+/// (older kind), rule 9): where schema step 22 marked it, it notes the
+/// time of each, and a device in a fork applies rule 8 to the entry it
+/// kept apart: it goes on, moves (rule 9), or stays closed. Once: the
+/// mark goes with the judging. What it came to is said in the log. One
+/// that cannot be judged is said, and judged again at the next start. A
+/// device in a fork stays closed meanwhile, as a device in a fork is
+/// closed; one in no fork goes on as it was, with the times of its
+/// changes not yet noted, so that a cut finds no time and cuts all of a
+/// removed key's in such a generation, which fails safe (rule 2).
+pub(crate) fn judge_kept_at_start(state: &cordelia_api::state::AppState) {
+    let judged = {
+        let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        cordelia_api::person::judge_kept(&db, &state.identity, chrono::Utc::now().timestamp())
+    };
+    match judged {
+        Ok(Some(shown)) => tracing::info!(
+            ?shown,
+            "the change kept apart is judged by what this device knows of removals"
+        ),
+        Ok(None) => {}
+        Err(e) => tracing::warn!(
+            error = %e,
+            "could not judge the change entries kept: they are judged again at the next start"
+        ),
+    }
+}
+
+/// What a personal node does of messages at its start, where it is not
+/// held up, before its first pass and before any route of messages
+/// answers (decision 2026-10-25, rules 1 and 2): the
+/// start is counted, so that a bound set from now on is known to be of
+/// this start; and the lists of a person's reads and of bounds that the
+/// store held from before step 20 are read once, where the device stands
+/// applied (at its first pass after it does, where it does not).
+pub(crate) fn messages_at_start(state: &cordelia_api::state::AppState) {
+    let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err(e) = cordelia_api::bounds::started(&db) {
+        tracing::warn!(error = %e, "messages: could not count this start");
+    }
+    let now = state.sync_control.now();
+    match cordelia_api::reader::read_held_lists(&db, &state.identity, now) {
+        Ok(true) => tracing::info!("messages: read the lists held from before this version"),
+        Ok(false) => {}
+        Err(e) => tracing::warn!(error = %e, "messages: could not read the lists held"),
+    }
+    // And the lists of shared marks held from before step 31 (decision
+    // 2026-10-10 §14), before the first pass.
+    match cordelia_api::reader::read_held_shared_lists(&db, &state.identity, now) {
+        Ok(true) => tracing::info!("messages: read the lists of shared marks held"),
+        Ok(false) => {}
+        Err(e) => tracing::warn!(error = %e, "messages: could not read the lists of shared marks"),
+    }
+}
+
+/// Whether the node may run a cycle now (decision 2026-10-04 §10.1): a
+/// node that is held up, by a database from a later version or from
+/// before alpha.19, runs none for as long as it runs.
+pub(crate) fn may_cycle(state: &cordelia_api::state::AppState) -> bool {
+    state.held.why().is_none()
+}
+
+/// Every `CYCLE_SECS`, as soon as a sync setting changes, and as soon as
+/// a pass has stored an entry of a name that the store did not hold, run
+/// one adapter cycle (if sync is on) off the async runtime, and store its
+/// report for `cordelia sync status`. Once in every
+/// `HISTORY_SWEEP_INTERVAL_SECS` it sweeps local history first.
+///
+/// A node that is held up runs no cycle ([`may_cycle`]).
+pub(crate) async fn run_sync_loop(state: web::Data<cordelia_api::state::AppState>) {
+    use cordelia_storage::meta;
+    use cordelia_sync::claude::ClaudeAdapter;
+
+    let adapter: std::sync::Arc<Mutex<Option<ClaudeAdapter>>> =
+        std::sync::Arc::new(Mutex::new(None));
+    let mut timer = CycleTimer::every(std::time::Duration::from_secs(
+        cordelia_sync::claude::CYCLE_SECS,
+    ));
+    let mut sweep = Every::from(
+        std::time::Instant::now(),
+        std::time::Duration::from_secs(cordelia_core::protocol::HISTORY_SWEEP_INTERVAL_SECS),
+    );
+
+    loop {
+        timer.next_turn(&state.sync_control).await;
+        let state = state.clone();
+        let adapter = adapter.clone();
+        let sweep = sweep.is_due(std::time::Instant::now());
+        // Each turn of the loop is counted as it begins and as it ends,
+        // whether or not sync is on: a command that asks for a cycle
+        // waits for one that began after it asked (decision 2026-10-04
+        // §7.1, step 1).
+        let cycle = state.sync_control.cycle_begins();
+        let counted = state.clone();
+        // Whether the turn went to its end: a cycle that stopped where
+        // the settings changed under it, or that could not be run, did
+        // not, and a command that waited for it is told so (decision
+        // 2026-10-04 §7.1, step 1).
+        let to_its_end = tokio::task::spawn_blocking(move || {
+            // Each take of the lock in a turn is of the sync cycle
+            // (decision 2026-10-22 §1.1, rule 4).
+            let _cycle = cordelia_core::lock::taking(cordelia_core::load::Kind::Cycle);
+            // In its own turn, whether or not sync is on: history ages
+            // either way.
+            if sweep {
+                state.history.sweep(chrono::Utc::now());
+            }
+            if !may_cycle(&state) {
+                return false;
+            }
+            let (dir, generation) = match state.db.lock() {
+                Ok(db) => (
+                    meta::get(&db, meta::SYNC_CLAUDE_DIR).ok().flatten(),
+                    state.sync_control.generation_under(&db),
+                ),
+                Err(_) => return false,
+            };
+            let Ok(mut slot) = adapter.lock() else {
+                return false;
+            };
+            let Some(dir) = dir else {
+                // Sync was just turned off: this person's other devices
+                // stop listing what this one synced. If the settings
+                // change under it, the adapter is kept, and the next turn
+                // looks again.
+                if slot.is_some() {
+                    match cordelia_sync::claude::withdraw(&state, generation) {
+                        Ok(false) => return false,
+                        Ok(true) => {}
+                        Err(e) => {
+                            tracing::warn!(error = %e, "sync: could not withdraw this device's names");
+                        }
+                    }
+                    *slot = None;
+                }
+                return true;
+            };
+            // One adapter, for the directory that is set, as it is stored:
+            // a cycle of any other does nothing.
+            let running = adapter_for(
+                &mut slot,
+                |held: &ClaudeAdapter| held.is_for(&dir),
+                || {
+                    let home = std::env::var_os("HOME")
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_default();
+                    tracing::info!("sync adapter started");
+                    ClaudeAdapter::new(dir.as_str().into(), home, &state.identity.public_key())
+                },
+            );
+            // The report carries the settings count it was made under: a
+            // setting changed during the cycle makes it a report from
+            // before the change.
+            let report = running.run_cycle(&state);
+            for e in &report.errors {
+                tracing::warn!(error = %e, "sync cycle error");
+            }
+            let now = chrono::Utc::now().to_rfc3339();
+            let changed = report.folders.iter().any(|f| f.published + f.pulled > 0);
+            let mut json = serde_json::to_value(&report).unwrap_or_default();
+            json["at"] = serde_json::Value::String(now.clone());
+            if let Ok(db) = state.db.lock() {
+                if report_stands(&report, state.sync_control.generation_under(&db)) {
+                    let _ = meta::set(&db, meta::SYNC_CLAUDE_REPORT, &json.to_string());
+                    // By the node's own clock: a status says by it
+                    // whether the cycle has stalled.
+                    state
+                        .sync_control
+                        .report_stored(std::time::Instant::now());
+                }
+                if changed {
+                    let _ = meta::set(&db, meta::SYNC_CLAUDE_LAST_CHANGE, &now);
+                }
+            }
+            !report.stopped
+        })
+        .await
+        .unwrap_or(false);
+        if !to_its_end {
+            counted.sync_control.cycle_was_cut_short(cycle);
+        }
+        counted.sync_control.cycle_ended(cycle);
+        timer.turn_ended();
+    }
+}
+
+/// When the sync loop takes its next turn: once its timer has run a
+/// cycle's time, or as soon as it is woken. The timer runs from the end
+/// of the last turn, whatever began it, so that a turn that a wake began
+/// just before a tick is not followed at the tick by one more with
+/// nothing to do.
+pub(crate) struct CycleTimer {
+    pub(crate) interval: tokio::time::Interval,
+}
+
+impl CycleTimer {
+    /// A timer of `period`, whose first turn is at once.
+    pub(crate) fn every(period: std::time::Duration) -> Self {
+        let mut interval = tokio::time::interval(period);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        Self { interval }
+    }
+
+    /// Wait for the next turn: a tick, or a wake of `control`.
+    pub(crate) async fn next_turn(&mut self, control: &cordelia_api::state::SyncControl) {
+        tokio::select! {
+            _ = self.interval.tick() => {}
+            _ = control.woken() => {}
+        }
+    }
+
+    /// A turn has ended: the next tick is a whole period from now.
+    pub(crate) fn turn_ended(&mut self) {
+        self.interval.reset();
+    }
+}
+
+/// What status says beside home memory (`~`) that other devices sync and
+/// this one does not: the command that maps it here, or why there is none.
+/// A home directory has one name on a device. `here` is the name this
+/// device's home is mapped under, and `last` the name it last synced
+/// under. Where either is another name than `~`, mapping home as `~`
+/// would take it to another channel than the one it is in, or left.
+pub(crate) fn home_memory_elsewhere(here: Option<&str>, last: Option<&str>) -> String {
+    let home = cordelia_sync::claude::HOME_NAME;
+    match (here, last) {
+        (Some(here), _) => format!("home memory on this device syncs as {here}"),
+        (None, Some(last)) if last != home => {
+            format!("home memory on this device last synced as {last}")
+        }
+        _ => "cordelia sync map ~ --home".to_string(),
+    }
+}
+
+/// Whether a cycle's report is a report of what syncs now, to be kept for
+/// `cordelia sync status`. One from a cycle that stopped saw only some of
+/// the folders, and one made under settings that have changed since (`now`
+/// is the count of changes as it stands) saw the wrong ones. The change
+/// that did either has already woken the next cycle.
+pub(crate) fn report_stands(report: &cordelia_sync::claude::CycleReport, now: u64) -> bool {
+    !report.stopped && report.generation == now
+}
