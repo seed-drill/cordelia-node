@@ -798,8 +798,8 @@ impl Drop for Running<'_> {
 /// [`RelayEntries`], and its store has SQLite's automatic checkpoint off,
 /// for the relay checkpoints it on its timer (issue #224). One test for
 /// both, so that no node has the one without the other.
-pub fn kept_by(role: &str) -> bool {
-    role == "relay"
+pub fn kept_by(role: crate::p2p::Role) -> bool {
+    role == crate::p2p::Role::Relay
 }
 
 impl RelayEntries {

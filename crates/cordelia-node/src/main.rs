@@ -4795,7 +4795,7 @@ mod tests {
             // part, whose timer checkpoints it.
             assert_eq!(
                 every(&started).0 == 0,
-                relay_entries::kept_by(role),
+                relay_entries::kept_by(p2p::Role::of(role)),
                 "{role}"
             );
             drop(started);

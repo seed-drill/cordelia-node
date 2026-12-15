@@ -368,18 +368,20 @@ pub(crate) fn cmd_start(config_path: &str) -> anyhow::Result<()> {
                 conn_mgr,
                 p2p_state,
                 &mut p2p_shutdown_rx,
-                allow_private,
-                role_for_p2p,
-                config.governor.clone(),
-                relays_set_up,
-                relay_addrs,
-                config.node.max_storage_bytes,
-                std::time::Duration::from_secs(
-                    config.replication.relay_ask_again_secs.clamp(1, 86_400),
-                ),
-                config.limits.most_proved_on_a_connection(),
-                reach,
-                config.members.read_interval(),
+                p2p::LoopConfig {
+                    allow_private_addresses: allow_private,
+                    role: p2p::Role::of(&role_for_p2p),
+                    gov_config: config.governor.clone(),
+                    relays_set_up,
+                    relay_addrs,
+                    max_storage_bytes: config.node.max_storage_bytes,
+                    relay_ask_again: std::time::Duration::from_secs(
+                        config.replication.relay_ask_again_secs.clamp(1, 86_400),
+                    ),
+                    most_proved: config.limits.most_proved_on_a_connection(),
+                    reach,
+                    members_read: config.members.read_interval(),
+                },
             )
             .await;
         });
