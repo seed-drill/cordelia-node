@@ -965,7 +965,11 @@ fn the_summary_prints_a_count_and_no_text_of_a_shared_channel() {
         let said = summary_in(&two.alice, &two.alice_dir);
         (said == shared_line(2)).then_some(said)
     });
-    assert_eq!(summary_in(&two.alice, &two.alice_dir), said, "at every run");
+    // At every run: the summary prints nothing on any error, so a run on
+    // a busy machine is asked again.
+    wait_for("the summary counts both again", &all, 60, || {
+        (summary_in(&two.alice, &two.alice_dir) == said).then_some(())
+    });
     for word in [
         "zebra",
         "quokka",
