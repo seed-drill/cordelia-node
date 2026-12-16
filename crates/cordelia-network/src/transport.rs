@@ -222,18 +222,7 @@ fn server_config_with(
     key_der: Vec<u8>,
     transport: quinn::TransportConfig,
 ) -> Result<ServerConfig, TransportError> {
-    let cert = CertificateDer::from(cert_der);
-    let key = PrivatePkcs8KeyDer::from(key_der);
-
-    let provider = rustls::crypto::ring::default_provider();
-    let mut tls_config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| TransportError::Tls(e.to_string()))?
-        .with_client_cert_verifier(Arc::new(CordeliaClientVerifier))
-        .with_single_cert(vec![cert], key.into())
-        .map_err(|e| TransportError::Tls(e.to_string()))?;
-
-    tls_config.alpn_protocols = vec![b"cordelia/1".to_vec()];
+    let tls_config = server_tls(cert_der, key_der)?;
 
     let mut server_config = ServerConfig::with_crypto(Arc::new(
         quinn::crypto::rustls::QuicServerConfig::try_from(tls_config)
@@ -242,6 +231,63 @@ fn server_config_with(
     server_config.transport_config(Arc::new(transport));
 
     Ok(server_config)
+}
+
+/// The TLS provider of every connection, in either direction: aws-lc-rs's.
+///
+/// Its key exchange offers X25519MLKEM768 first: X25519 and ML-KEM-768
+/// together, so that a session recorded today cannot be read by whoever
+/// breaks X25519 alone later. X25519 comes next, then P-256 and P-384, as
+/// ring's provider offered them before. rustls's server takes the first
+/// group in the client's list that it has too, so two nodes of this version
+/// agree on the hybrid, and a node of alpha.23 or before, which offers no
+/// hybrid, agrees with one of this version on X25519, in either direction.
+/// A client sends a key share for the hybrid and one for X25519 in its first
+/// message, so neither answer costs a round trip more.
+///
+/// The signatures of a handshake are checked with ring's algorithms, as
+/// before ([`sig_verify_algos`]): a node's identity is its Ed25519 key,
+/// and how a peer's proof of it is checked does not change. A node signs
+/// with aws-lc-rs; Ed25519 signs deterministically, so its signature is
+/// the same bytes that ring made.
+fn tls_provider() -> rustls::crypto::CryptoProvider {
+    use rustls::crypto::aws_lc_rs::{self, kx_group};
+    rustls::crypto::CryptoProvider {
+        kx_groups: vec![
+            kx_group::X25519MLKEM768,
+            kx_group::X25519,
+            kx_group::SECP256R1,
+            kx_group::SECP384R1,
+        ],
+        signature_verification_algorithms: *sig_verify_algos(),
+        ..aws_lc_rs::default_provider()
+    }
+}
+
+/// The TLS config of a node's server side, over [`tls_provider`].
+fn server_tls(cert_der: Vec<u8>, key_der: Vec<u8>) -> Result<rustls::ServerConfig, TransportError> {
+    server_tls_with(tls_provider(), cert_der, key_der)
+}
+
+/// The TLS config of a node's server side, over `provider`: a node's own,
+/// or in the tests, alpha.23's.
+fn server_tls_with(
+    provider: rustls::crypto::CryptoProvider,
+    cert_der: Vec<u8>,
+    key_der: Vec<u8>,
+) -> Result<rustls::ServerConfig, TransportError> {
+    let cert = CertificateDer::from(cert_der);
+    let key = PrivatePkcs8KeyDer::from(key_der);
+
+    let mut tls_config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| TransportError::Tls(e.to_string()))?
+        .with_client_cert_verifier(Arc::new(CordeliaClientVerifier))
+        .with_single_cert(vec![cert], key.into())
+        .map_err(|e| TransportError::Tls(e.to_string()))?;
+
+    tls_config.alpn_protocols = vec![b"cordelia/1".to_vec()];
+    Ok(tls_config)
 }
 
 /// Build a quinn ClientConfig that accepts self-signed Ed25519 certificates.
@@ -264,10 +310,32 @@ fn client_config_with(
     key_der: Vec<u8>,
     transport: quinn::TransportConfig,
 ) -> Result<ClientConfig, TransportError> {
+    let tls_config = client_tls(cert_der, key_der)?;
+
+    let mut client_config = ClientConfig::new(Arc::new(
+        quinn::crypto::rustls::QuicClientConfig::try_from(tls_config)
+            .map_err(|e| TransportError::Tls(e.to_string()))?,
+    ));
+    client_config.transport_config(Arc::new(transport));
+
+    Ok(client_config)
+}
+
+/// The TLS config of a node's client side, over [`tls_provider`].
+fn client_tls(cert_der: Vec<u8>, key_der: Vec<u8>) -> Result<rustls::ClientConfig, TransportError> {
+    client_tls_with(tls_provider(), cert_der, key_der)
+}
+
+/// The TLS config of a node's client side, over `provider`: a node's own,
+/// or in the tests, alpha.23's.
+fn client_tls_with(
+    provider: rustls::crypto::CryptoProvider,
+    cert_der: Vec<u8>,
+    key_der: Vec<u8>,
+) -> Result<rustls::ClientConfig, TransportError> {
     let cert = CertificateDer::from(cert_der);
     let key = PrivatePkcs8KeyDer::from(key_der);
 
-    let provider = rustls::crypto::ring::default_provider();
     let mut tls_config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .map_err(|e| TransportError::Tls(e.to_string()))?
@@ -277,14 +345,7 @@ fn client_config_with(
         .map_err(|e| TransportError::Tls(e.to_string()))?;
 
     tls_config.alpn_protocols = vec![b"cordelia/1".to_vec()];
-
-    let mut client_config = ClientConfig::new(Arc::new(
-        quinn::crypto::rustls::QuicClientConfig::try_from(tls_config)
-            .map_err(|e| TransportError::Tls(e.to_string()))?,
-    ));
-    client_config.transport_config(Arc::new(transport));
-
-    Ok(client_config)
+    Ok(tls_config)
 }
 
 /// Create a QUIC endpoint bound to a local address, configured for both
@@ -490,7 +551,9 @@ pub fn session_value(
 // ── Custom TLS verifiers ───────────────────────────────────────────
 
 /// Cached signature verification algorithms from the ring provider.
-/// Avoids repeated provider instantiation in verifier callbacks.
+/// Avoids repeated provider instantiation in verifier callbacks. They stay
+/// ring's under aws-lc-rs's provider ([`tls_provider`]): each library has
+/// its own code for Ed25519, and a peer's signature is checked as before.
 fn sig_verify_algos() -> &'static rustls::crypto::WebPkiSupportedAlgorithms {
     use std::sync::OnceLock;
     static ALGOS: OnceLock<rustls::crypto::WebPkiSupportedAlgorithms> = OnceLock::new();
@@ -756,6 +819,180 @@ mod tests {
         let server_end = accepting.await.unwrap();
         assert_eq!(peer_key(&server_end).unwrap(), client_id.public_key());
         assert_eq!(peer_key(&client_end).unwrap(), server_id.public_key());
+    }
+
+    /// The TLS provider of alpha.23 and the versions before it: ring's,
+    /// whose key exchange offers X25519, P-256 and P-384, and no hybrid.
+    fn alpha_23() -> rustls::crypto::CryptoProvider {
+        rustls::crypto::ring::default_provider()
+    }
+
+    /// A node's certificate and key, of a new identity.
+    fn a_cert() -> (Vec<u8>, Vec<u8>) {
+        generate_self_signed_cert(&NodeIdentity::generate().unwrap()).unwrap()
+    }
+
+    /// What a client and a server of these TLS configs agree on, after a
+    /// QUIC handshake held in memory as quinn drives rustls: the group of
+    /// the key exchange, as the client reads it and as the server does, and
+    /// the kind of handshake, which both ends read alike.
+    fn agreed(
+        client: rustls::ClientConfig,
+        server: rustls::ServerConfig,
+    ) -> (
+        rustls::NamedGroup,
+        rustls::NamedGroup,
+        rustls::HandshakeKind,
+    ) {
+        use rustls::quic::{ClientConnection, Connection, ServerConnection, Version};
+        let name = ServerName::try_from("cordelia").unwrap();
+        let mut client = Connection::Client(
+            ClientConnection::new(Arc::new(client), Version::V1, name, b"client".to_vec()).unwrap(),
+        );
+        let mut server = Connection::Server(
+            ServerConnection::new(Arc::new(server), Version::V1, b"server".to_vec()).unwrap(),
+        );
+        // Each end hands the other all it has to send, in turn.
+        let pass = |from: &mut Connection, to: &mut Connection| {
+            let mut sent = Vec::new();
+            loop {
+                let before = sent.len();
+                if from.write_hs(&mut sent).is_none() && sent.len() == before {
+                    break;
+                }
+            }
+            if !sent.is_empty() {
+                to.read_hs(&sent).unwrap();
+            }
+        };
+        for _ in 0..4 {
+            pass(&mut client, &mut server);
+            pass(&mut server, &mut client);
+        }
+        assert!(
+            !client.is_handshaking() && !server.is_handshaking(),
+            "the handshake did not end"
+        );
+        let group = |end: &Connection| end.negotiated_key_exchange_group().unwrap().name();
+        assert_eq!(client.handshake_kind(), server.handshake_kind());
+        (
+            group(&client),
+            group(&server),
+            client.handshake_kind().unwrap(),
+        )
+    }
+
+    /// Two nodes of this version agree on the hybrid group,
+    /// X25519MLKEM768, at both ends, with the TLS configs a node makes for
+    /// each side. The client's first message carries a key share for it, so
+    /// the server asks for no other: the handshake is a full one, with no
+    /// retry.
+    #[test]
+    fn two_nodes_of_this_version_agree_on_the_hybrid_group() {
+        let (cert, key) = a_cert();
+        let client = client_tls(cert, key).unwrap();
+        let (cert, key) = a_cert();
+        let server = server_tls(cert, key).unwrap();
+        assert_eq!(
+            agreed(client, server),
+            (
+                rustls::NamedGroup::X25519MLKEM768,
+                rustls::NamedGroup::X25519MLKEM768,
+                rustls::HandshakeKind::Full,
+            )
+        );
+    }
+
+    /// A peer of alpha.23, whose key exchange offers X25519 and no hybrid,
+    /// still connects with a node of this version, whichever of them
+    /// dials. They agree on X25519 either way, in a full handshake with no
+    /// retry. Over QUIC, each end then knows the other's key, and both get
+    /// the one session value.
+    #[tokio::test]
+    async fn a_peer_that_offers_only_x25519_still_connects_both_ways() {
+        let x25519 = (
+            rustls::NamedGroup::X25519,
+            rustls::NamedGroup::X25519,
+            rustls::HandshakeKind::Full,
+        );
+        let (cert, key) = a_cert();
+        let old_client = client_tls_with(alpha_23(), cert, key).unwrap();
+        let (cert, key) = a_cert();
+        assert_eq!(agreed(old_client, server_tls(cert, key).unwrap()), x25519);
+        let (cert, key) = a_cert();
+        let old_server = server_tls_with(alpha_23(), cert, key).unwrap();
+        let (cert, key) = a_cert();
+        assert_eq!(agreed(client_tls(cert, key).unwrap(), old_server), x25519);
+
+        within(
+            "a_peer_that_offers_only_x25519_still_connects_both_ways",
+            30,
+            async move {
+                let old_id = NodeIdentity::generate().unwrap();
+                let new_id = NodeIdentity::generate().unwrap();
+                // A node of alpha.23: both its sides over ring's provider.
+                let (cert, key) = generate_self_signed_cert(&old_id).unwrap();
+                let tls = server_tls_with(alpha_23(), cert.clone(), key.clone()).unwrap();
+                let mut serving = ServerConfig::with_crypto(Arc::new(
+                    quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap(),
+                ));
+                serving.transport_config(Arc::new(transport_config()));
+                let mut old = Endpoint::server(serving, "127.0.0.1:0".parse().unwrap()).unwrap();
+                let tls = client_tls_with(alpha_23(), cert, key).unwrap();
+                let mut dialling = ClientConfig::new(Arc::new(
+                    quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap(),
+                ));
+                dialling.transport_config(Arc::new(transport_config()));
+                old.set_default_client_config(dialling);
+                let new = create_endpoint(&new_id, "127.0.0.1:0".parse().unwrap()).unwrap();
+
+                for (from, to, from_id, to_id) in [
+                    (&old, &new, &old_id, &new_id),
+                    (&new, &old, &new_id, &old_id),
+                ] {
+                    let accepting = {
+                        let to = to.clone();
+                        tokio::spawn(async move { to.accept().await.unwrap().await.unwrap() })
+                    };
+                    let dialled = from
+                        .connect(to.local_addr().unwrap(), "cordelia")
+                        .unwrap()
+                        .await
+                        .unwrap();
+                    let accepted = accepting.await.unwrap();
+                    assert_eq!(peer_key(&dialled).unwrap(), to_id.public_key());
+                    assert_eq!(peer_key(&accepted).unwrap(), from_id.public_key());
+                    assert_eq!(
+                        session_value(&dialled).unwrap(),
+                        session_value(&accepted).unwrap()
+                    );
+                }
+            },
+        )
+        .await;
+    }
+
+    /// A node signs its handshake with aws-lc-rs, where alpha.23 signed
+    /// with ring. Ed25519 signs deterministically: the signature is the
+    /// same bytes under either, and the same as the node's identity makes.
+    #[test]
+    fn a_nodes_signature_is_the_same_bytes_under_either_provider() {
+        let id = NodeIdentity::generate().unwrap();
+        let (_, key) = generate_self_signed_cert(&id).unwrap();
+        let message = b"a transcript of a handshake";
+        let signed_under = |provider: rustls::crypto::CryptoProvider| {
+            let key = provider
+                .key_provider
+                .load_private_key(PrivatePkcs8KeyDer::from(key.clone()).into())
+                .unwrap();
+            let signer = key
+                .choose_scheme(&[rustls::SignatureScheme::ED25519])
+                .unwrap();
+            signer.sign(message).unwrap()
+        };
+        let ours = signed_under(tls_provider());
+        assert_eq!(ours, signed_under(alpha_23()));
+        assert_eq!(ours, id.sign(message).to_vec());
     }
 
     /// T3. A peer can have 8 streams open on one connection at once

@@ -57,6 +57,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Its gcc also compiles aws-lc, the C under rustls's provider for
+      # QUIC (aws-lc-sys), into the static binary. On these four targets
+      # aws-lc-sys builds with its own cc builder and the bindings it ships:
+      # no cmake, bindgen or nasm. On macOS, Xcode's clang compiles it.
       - name: Install musl toolchain
         if: matrix.musl
         run: |
