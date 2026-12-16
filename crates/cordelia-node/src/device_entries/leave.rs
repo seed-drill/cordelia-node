@@ -157,9 +157,8 @@ use cordelia_core::load::DeviceCounts;
 use cordelia_core::lock::{LockWhole, TimedLock};
 use cordelia_core::protocol::{
     BAN_THRESHOLD, BAN_WINDOW_SECS, ENTRY_PAGE_MAX_ENTRIES, ENTRY_WIRE_OVERHEAD_BYTES,
-    ERR_RATE_LIMIT, FRAME_LENGTH_BYTES, OWN_ENTRY_REQUESTS_PER_MINUTE, RELAY_ENTRY_PULL_PAGES,
-    RELAY_ROLE_HEADS, SESSION_VALUE_BYTES, SHARED_REQUESTS_PER_MINUTE, SHOW_LEAVE_SECS,
-    WAKE_WAIT_SECS, entry_cost,
+    ERR_RATE_LIMIT, OWN_ENTRY_REQUESTS_PER_MINUTE, RELAY_ENTRY_PULL_PAGES, RELAY_ROLE_HEADS,
+    SESSION_VALUE_BYTES, SHARED_REQUESTS_PER_MINUTE, SHOW_LEAVE_SECS, WAKE_WAIT_SECS, entry_cost,
 };
 use cordelia_crypto::entry::{CheckedEntry, Entry};
 use cordelia_crypto::{derive, proof};
@@ -175,6 +174,7 @@ use cordelia_storage::relay::NO_MARK;
 use rusqlite::Connection;
 
 use super::reach::Reach;
+use crate::outbound;
 
 /// How long a leave lasts.
 const LEAVE: Duration = Duration::from_secs(SHOW_LEAVE_SECS);
@@ -776,7 +776,8 @@ impl Leave {
 
     /// What the device asks of `link`'s relay is counted as `protocol`'s
     /// kind, with the bytes of its frame, as it is written (decision
-    /// 2026-10-22 §1.2): what `exchange` calls once the request is sent.
+    /// 2026-10-22 §1.2): what [`outbound::exchange`] calls once the
+    /// request is sent.
     fn counts_as_sent<'a>(
         &'a self,
         link: &'a Link,
@@ -1109,7 +1110,7 @@ impl Leave {
             }
             opened(&conn);
         }
-        let (mut send, mut recv) = open_stream(&link.conn)
+        let (mut send, mut recv) = outbound::open(&link.conn)
             .await
             .map_err(Refused::NotAnswered)?;
         // The commits are watched from before the check below: one made
@@ -1136,7 +1137,8 @@ impl Leave {
             // already had whole can be stored.
             Protocol::EntryPush => {
                 let exchanged = {
-                    let exchange = exchange(&mut send, &mut recv, protocol, request, sent);
+                    let exchange =
+                        outbound::exchange(&mut send, &mut recv, protocol, request, sent);
                     tokio::select! {
                         answer = exchange => Ok(answer),
                         refused = self.may_no_longer(db, under, &mut commits) => Err(refused),
@@ -1151,7 +1153,7 @@ impl Leave {
                     }
                 }
             }
-            _ => exchange(&mut send, &mut recv, protocol, request, sent).await,
+            _ => outbound::exchange(&mut send, &mut recv, protocol, request, sent).await,
         }
         .map_err(|e| self.refused(link, &e))?;
         let answer = read(answer);
@@ -1849,7 +1851,7 @@ impl Leave {
         request: &WireMessage,
         still: impl FnOnce() -> bool,
     ) -> Result<WireMessage, SharedRefused> {
-        let (mut send, mut recv) = open_stream(&link.conn)
+        let (mut send, mut recv) = outbound::open(&link.conn)
             .await
             .map_err(SharedRefused::NotAnswered)?;
         if !still() {
@@ -1857,7 +1859,7 @@ impl Leave {
             let _ = recv.stop(0u32.into());
             return Err(SharedRefused::NotUsable(NotUsable::NotHeld));
         }
-        let answer = exchange(
+        let answer = outbound::exchange(
             &mut send,
             &mut recv,
             protocol,
@@ -1957,11 +1959,11 @@ impl Leave {
             opened(&conn);
         }
         let protocol = Protocol::EntryPush;
-        let (mut send, mut recv) = open_stream(&link.conn)
+        let (mut send, mut recv) = outbound::open(&link.conn)
             .await
             .map_err(Refused::NotAnswered)?;
         let sent = self.counts_as_sent(link, protocol, request);
-        let answer = exchange(&mut send, &mut recv, protocol, request, sent)
+        let answer = outbound::exchange(&mut send, &mut recv, protocol, request, sent)
             .await
             .map_err(|e| self.refused(link, &e))?;
         let answer = read(answer);
@@ -1985,10 +1987,10 @@ impl Leave {
         if !self.may_ask_of(link) {
             return Err(Refused::AskedEnough);
         }
-        let (mut send, mut recv) = open_stream(&link.conn)
+        let (mut send, mut recv) = outbound::open(&link.conn)
             .await
             .map_err(Refused::NotAnswered)?;
-        let answer = exchange(
+        let answer = outbound::exchange(
             &mut send,
             &mut recv,
             protocol,
@@ -2025,12 +2027,12 @@ impl Leave {
         protocol: Protocol,
         request: &WireMessage,
     ) -> Result<WireMessage, Failed> {
-        let (mut send, mut recv) = open_stream(&link.conn).await.map_err(|why| Failed {
+        let (mut send, mut recv) = outbound::open(&link.conn).await.map_err(|why| Failed {
             why,
             refused_for_now: false,
         })?;
         let sent = self.counts_as_sent(link, protocol, request);
-        exchange(&mut send, &mut recv, protocol, request, sent)
+        outbound::exchange(&mut send, &mut recv, protocol, request, sent)
             .await
             .map_err(|e| {
                 let refused = refused_for_now(&e);
@@ -2145,43 +2147,6 @@ fn gives_leave(answer: &ShowAnswer) -> bool {
             | ShowAnswer::Taken
             | ShowAnswer::Refused(EntryRefused::NoRoom | EntryRefused::OverLimit)
     )
-}
-
-/// Open a new stream on `conn`, within the codec's one timeout. The peer
-/// says how many streams a connection may have open at once, so it can
-/// hold this back for as long as that timeout.
-async fn open_stream(
-    conn: &quinn::Connection,
-) -> Result<(quinn::SendStream, quinn::RecvStream), String> {
-    match tokio::time::timeout(codec::STREAM_TIMEOUT, conn.open_bi()).await {
-        Ok(Ok(stream)) => Ok(stream),
-        Ok(Err(e)) => Err(format!("open_bi failed: {e}")),
-        Err(_) => Err("open_bi timed out".into()),
-    }
-}
-
-/// Ask one thing on a stream that is open, of `protocol`, and read its
-/// answer: what `codec::send_request` does, with `sent` called once the
-/// request is written, with the bytes of its frame (decision 2026-10-22
-/// §1.2). The bytes on the wire are the same.
-async fn exchange(
-    send: &mut quinn::SendStream,
-    recv: &mut quinn::RecvStream,
-    protocol: Protocol,
-    request: &WireMessage,
-    sent: impl FnOnce(usize),
-) -> Result<WireMessage, codec::CodecError> {
-    let mut stream = tokio::io::join(&mut *recv, &mut *send);
-    let answer = async {
-        let frame = codec::encode_message(request)?;
-        codec::write_protocol_byte(&mut stream, protocol).await?;
-        codec::write_raw_frame(&mut stream, &frame).await?;
-        sent(FRAME_LENGTH_BYTES + frame.len());
-        codec::read_frame(&mut stream, protocol).await
-    }
-    .await;
-    let _ = send.finish();
-    answer
 }
 
 /// Why a request of a relay failed.
