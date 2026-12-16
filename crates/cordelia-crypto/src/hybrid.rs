@@ -414,6 +414,24 @@ pub(crate) mod tests {
         open(&device.x25519_private_key(), &kem, purpose, sealed).map(|opened| opened.to_vec())
     }
 
+    /// Rule 1: each seal draws its own randomness: the same secret sealed
+    /// twice to the same device, for the same purpose, gives two seals
+    /// whose ephemeral keys, ML-KEM ciphertexts and nonces all differ, and
+    /// both open. A fill that was dropped, or reached only one buffer,
+    /// would make two of them equal.
+    #[test]
+    fn each_seal_draws_fresh_randomness() {
+        let (a, b) = (device(1), device(2));
+        let purpose = Purpose::hand_over(&b.public_key(), &a.public_key());
+        let (one, two) = (sealed_to(&a, &purpose), sealed_to(&a, &purpose));
+        let (x, y) = (Envelope::read(&one).unwrap(), Envelope::read(&two).unwrap());
+        assert_ne!(x.ephemeral, y.ephemeral, "ephemeral X25519 key");
+        assert_ne!(x.kem_ciphertext, y.kem_ciphertext, "ML-KEM ciphertext");
+        assert_ne!(x.nonce, y.nonce, "nonce");
+        assert_eq!(opened_by(&a, &purpose, &one).unwrap(), SECRET);
+        assert_eq!(opened_by(&a, &purpose, &two).unwrap(), SECRET);
+    }
+
     /// Rule 1: the seal opens with the device's two secrets, and stays shut
     /// to whoever holds only one of them and everything that is public. The
     /// other half's secret, as another device's key takes it out, opens

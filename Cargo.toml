@@ -45,8 +45,9 @@ zeroize = "1"
 # ML-KEM-768, the half of every seal to a device that a quantum computer
 # does not open (decision 2026-12-16 (post-quantum seals), rule 3). Never
 # independently audited, so pinned: a new version comes in by hand, with
-# the vectors run again. `hazmat` is for encapsulation with given
-# randomness, which the seal draws from ring, as the X25519 half does.
+# the vectors run again. The seal draws its randomness from ring, as the
+# X25519 half does, and passes it to `encapsulate_deterministic`, which is
+# public in 0.3.8 whatever the features; `hazmat` only shows its docs.
 ml-kem = { version = "=0.3.8", features = ["zeroize", "hazmat"] }
 # Only for a test that ML-KEM agrees with another implementation (rule 3).
 # rustls brings it already, with these features.
