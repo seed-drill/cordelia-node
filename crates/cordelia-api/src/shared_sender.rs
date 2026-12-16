@@ -22,8 +22,7 @@
 use rusqlite::Connection;
 
 use cordelia_core::protocol::{
-    AGENT_MESSAGE_RING, AGENT_MESSAGE_SENDS_MAX, AGENT_MESSAGES_PER_DEVICE_PER_HOUR,
-    AGENT_MESSAGES_PER_FOLDER_PER_HOUR,
+    AGENT_MESSAGE_RING, AGENT_MESSAGE_SENDS_MAX, AGENT_MESSAGES_PER_FOLDER_PER_HOUR,
 };
 use cordelia_crypto::derive;
 use cordelia_crypto::entry::{CheckedEntry, Entry};
@@ -43,7 +42,7 @@ use cordelia_storage::shared_pass::Answer;
 
 use crate::person::{PersonError, in_one};
 use crate::sender::{
-    Address, At, NotSent, Refused, Reply, Request, Sent, device_full, frees_at, kept, nonce,
+    Address, At, NotSent, Refused, Reply, Request, Sent, hour_full, kept, nonce, rate_refusal,
 };
 use crate::take::Taken;
 
@@ -242,25 +241,10 @@ pub(crate) fn sends(
     };
     // 11. The rates: the folder's, the device's, and the channel's hour.
     let lately = kept(held::sent_lately(conn, &request.from, now))?;
-    if lately.by_folder.len() >= folder_limit {
-        return refused(Refused::FolderRate {
-            limit: folder_limit,
-            next_at: frees_at(&lately.by_folder, folder_limit),
-        });
-    }
-    if let Some(next_at) = device_full(&lately) {
-        return refused(Refused::DeviceRate {
-            sends: lately.sends.len(),
-            again: lately.again.len(),
-            next_at,
-        });
-    }
-    if let Some((sends, again, next_at)) = channel_full(conn, ring.row.id, now)? {
-        return refused(Refused::ChannelRate {
-            sends,
-            again,
-            next_at,
-        });
+    if let Some(why) = rate_refusal(&lately, folder_limit, || {
+        channel_full(conn, ring.row.id, now)
+    })? {
+        return refused(why);
     }
     // 12. The hold: the loop this agent is in, at the device's usual hold.
     let waiting = crate::shared_messages::held(conn, identity, &ring.row, &request.from, now)?;
@@ -398,16 +382,7 @@ fn channel_full(
     now: i64,
 ) -> Result<Option<(usize, usize, i64)>, PersonError> {
     let (sends, again) = stored(rows::sends_lately(conn, row, now))?;
-    let mut all: Vec<i64> = sends.iter().chain(&again).copied().collect();
-    if all.len() < AGENT_MESSAGES_PER_DEVICE_PER_HOUR {
-        return Ok(None);
-    }
-    all.sort_unstable();
-    Ok(Some((
-        sends.len(),
-        again.len(),
-        frees_at(&all, AGENT_MESSAGES_PER_DEVICE_PER_HOUR),
-    )))
+    Ok(hour_full(&sends, &again).map(|next_at| (sends.len(), again.len(), next_at)))
 }
 
 // ── What a relay answered, and sending again ─────────────────────────

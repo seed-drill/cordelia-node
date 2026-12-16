@@ -528,18 +528,8 @@ fn sends(
     }
     // 11. The rates: the folder's, then the device's.
     let lately = kept(held::sent_lately(conn, &request.from, now))?;
-    if lately.by_folder.len() >= folder_limit {
-        return refused(Refused::FolderRate {
-            limit: folder_limit,
-            next_at: frees_at(&lately.by_folder, folder_limit),
-        });
-    }
-    if let Some(next_at) = device_full(&lately) {
-        return refused(Refused::DeviceRate {
-            sends: lately.sends.len(),
-            again: lately.again.len(),
-            next_at,
-        });
+    if let Some(why) = rate_refusal(&lately, folder_limit, || Ok(None))? {
+        return refused(why);
     }
     // 12. The hold.
     if let Some(held) = held_pair(conn, &ring.own, &request.from, &to, now)? {
@@ -595,15 +585,51 @@ pub(crate) fn frees_at(times: &[i64], limit: usize) -> i64 {
     times.get(leaves).map_or(0, |at| at + HOUR_SECS)
 }
 
-/// Where the device has sent 60 in the hour, sends again included, when
-/// the next can go (decision 2026-10-09 §6).
-pub(crate) fn device_full(lately: &held::SentLately) -> Option<i64> {
-    let mut all: Vec<i64> = lately.sends.iter().chain(&lately.again).copied().collect();
+/// Where 60 are written in the hour, sends again included, `sends` and
+/// `again` being the times of each: when the next can go.
+pub(crate) fn hour_full(sends: &[i64], again: &[i64]) -> Option<i64> {
+    let mut all: Vec<i64> = sends.iter().chain(again).copied().collect();
     if all.len() < AGENT_MESSAGES_PER_DEVICE_PER_HOUR {
         return None;
     }
     all.sort_unstable();
     Some(frees_at(&all, AGENT_MESSAGES_PER_DEVICE_PER_HOUR))
+}
+
+/// Where the device has sent 60 in the hour, sends again included, when
+/// the next can go (decision 2026-10-09 §6).
+pub(crate) fn device_full(lately: &held::SentLately) -> Option<i64> {
+    hour_full(&lately.sends, &lately.again)
+}
+
+/// Step 11 of a send, the rates, the first that is full refusing: the
+/// folder's, the device's, and then the channel's hour, which `channel`
+/// answers (`None` where there is none to count: the personal channel).
+pub(crate) fn rate_refusal(
+    lately: &held::SentLately,
+    folder_limit: usize,
+    channel: impl FnOnce() -> Result<Option<(usize, usize, i64)>, PersonError>,
+) -> Result<Option<Refused>, PersonError> {
+    if lately.by_folder.len() >= folder_limit {
+        return Ok(Some(Refused::FolderRate {
+            limit: folder_limit,
+            next_at: frees_at(&lately.by_folder, folder_limit),
+        }));
+    }
+    if let Some(next_at) = device_full(lately) {
+        return Ok(Some(Refused::DeviceRate {
+            sends: lately.sends.len(),
+            again: lately.again.len(),
+            next_at,
+        }));
+    }
+    Ok(
+        channel()?.map(|(sends, again, next_at)| Refused::ChannelRate {
+            sends,
+            again,
+            next_at,
+        }),
+    )
 }
 
 /// A pair that holds a send ([`held_pair`]): its other side, its count,
