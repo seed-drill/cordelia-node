@@ -1,6 +1,7 @@
 //! What a person allowed: a bound for each pair of agents, set only by a
-//! person at a terminal, in place of the usual hold of ten (decision
-//! 2026-10-25, rules 2 and 3).
+//! person at a terminal, in place of the usual hold, `[messages] hold`,
+//! 50 where it is not set (decision 2026-10-25, rules 2 and 3, amended
+//! 24 November 2026).
 //!
 //! - **Setting one** ([`allow`]): `cordelia msg allow` at a terminal asks
 //!   the node for the look, asks its question, and asks again with yes.

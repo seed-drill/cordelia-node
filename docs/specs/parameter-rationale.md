@@ -493,6 +493,12 @@ dead peer would time out on every push for 2.5 minutes.
 
 ## 3. Governor Parameters
 
+**As built:** every role takes these from its `[governor]` configuration,
+whose defaults are the personal node's values. A relay's values are set in
+its own configuration file (the ones under `deploy/relay/` set
+`hot_min = 1` and `hot_max = 50`). The relay figures below are the
+reasoning for such a file, not defaults in the code.
+
 ### hot_min = 2 (personal), 10 (relay)
 
 **Rationale:** The urgency threshold. Below this, the governor bypasses the
