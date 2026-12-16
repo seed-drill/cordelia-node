@@ -1,7 +1,7 @@
 # Decision: post-quantum hybrid seals
 
 **Date**: 2026-12-16
-**Status**: Proposed. The owner agreed on 16 December: hybrid seals before secrets (`docs/vision.md`), both before R1. Revised after review the same day, which settled 32 devices, 48 keys, red until `renew`, and rule 8. Question 2 waits for the owner. Not built: section 5. Amends decision 2026-10-04 §4.1, §4.6, §6; decision 2026-10-10 §3.1, §6.3, §7; decision 2026-10-24 (removal), rule 13; decision 2026-11-06 (joining), rule 1.
+**Status**: Proposed. The owner agreed on 16 December: hybrid seals before secrets (`docs/vision.md`), both before R1. Revised after review the same day, which settled 32 devices, 48 keys, red until `renew`, and rule 8. The owner ruled on question 2 the same day: no new phrase at the switch. Not built: section 5. Amends decision 2026-10-04 §4.1, §4.6, §6; decision 2026-10-10 §3.1, §6.3, §7; decision 2026-10-24 (removal), rule 13; decision 2026-11-06 (joining), rule 1.
 **Cited as**: "decision 2026-12-16 (post-quantum seals), rule 5".
 
 ## 0. Why
@@ -51,7 +51,7 @@ Nothing else: the rest derives from the person secret or the phrase by HKDF alon
 
 **Rule 11. An alpha.23 node is refused at the handshake,** both ways (`IncompatibleVersion`), so it is never handed a hybrid seal; it would refuse one as no change entry (not 32,768 bytes), share or offer. Its person sees `memory offline`, then amber `memory: no relay for <n> minutes`; their updated devices name it (rule 9).
 
-**Rule 12. `cordelia renew` ends the update, for the person's own secret only.** A device is red until it is on a hybrid change: `memory: finish the update: run cordelia renew`. It is today's renewal: a new secret, sealed hybrid, and every device copies what it has into the new channels. Over 32 devices it refuses, naming them, for the person to remove some. Whether the switch also makes a new phrase, the owner decides: see question 2.
+**Rule 12. `cordelia renew` ends the update, for the person's own secret only.** A device is red until it is on a hybrid change: `memory: finish the update: run cordelia renew`. It is today's renewal: a new secret, sealed hybrid, and every device copies what it has into the new channels. Over 32 devices it refuses, naming them, for the person to remove some. The switch makes no new phrase (the owner's ruling of 16 December: "if we avoid a new phrase it would be good"). Its cost is in section 4: the statement key outlives the switch.
 
 **Rule 13. Each shared channel is reset once after the switch,** by `cordelia shared reset`, on a device already on a hybrid change (so the new card is not filed under the old secret), and only when every key that stays has a `kem` key; until then the status is amber, naming who lacks one. A device that holds a hybrid offer for the channel moves to it instead. A repository's channel prints its new line for a pull request. The cost left: two members who reset at once make two offers, the known limit of decision 2026-10-24 (removal), rule 25.
 
@@ -84,7 +84,7 @@ The tie `SHARED_MAX_KEYS` = `MAX_COUNTED_DEVICES` is broken (48 and 32), with it
 
 - **After the switch,** a copy opens nothing sealed after it: X25519 falls, ML-KEM stands. A pair channel still shows who met, when, and a hand-over's statement.
 - **It still opens what was sealed before:** each earlier change entry and hand-over, that generation's person secret and its channels; each earlier share and offer, that channel's seed. So `renew` covers the person secret, and rule 13 every shared and repository channel. History up to the switch stays open to whoever kept a copy; relays drop old channels after 90 days unused.
-- **The statement key outlives a renewal** (question 2): an old hand-over gives every later statement's devices and names, not the secret.
+- **The statement key outlives a renewal** (rule 12, the stated cost): whoever opens an old hand-over can read every later statement's device keys and names, never the secret, memory or messages. A new phrase would close it. It waits for post-quantum signatures, when the phrase changes anyway.
 - **A downgrade:** there is no X25519-only seal to fall back to (rules 4, 9, 11). No stranger can fill or bury a key channel (rule 8), and own devices read keys in the personal channel, so no one outside blocks a change. A relay can withhold `kem` as any entry: a denial, never a weaker seal.
 - **Not defended:** once Ed25519 can be forged, a forger can sign an ML-KEM key for a device. That needs post-quantum signatures: a later record.
 
@@ -100,6 +100,7 @@ Each test fails when its rule is taken out, run so once by hand ("check").
 
 `ecies-envelope-encryption.md`: §4.2 has one label, `cordelia-key-wrap-v1`, where the code binds each seal to its purpose; §4.1 and the v1 note have seals carry a channel's key to inboxes, where they carry the person secret and new seeds, and there are no inboxes; §4.6 claims forward secrecy, where the device's key is static and opens every envelope sealed to it. `docs/as-built/messages.md` puts a share in "a pair channel": it is a share pair channel.
 
-## 7. Open question for the owner
+## 7. Settled with the owner
 
-2. **Should the switch also make a new phrase?** (1, 3 and 4 were settled at review.) The statement key is symmetric, from the phrase (`phrase.rs: statement_key`): it has no public half, and every harvested hand-over holds it. A new phrase would keep later statements (device keys and names) from whoever opens an old hand-over. Against forgery it does nothing: the phrase's signing key has its public half in the clear, as every change entry's author, and a quantum computer gets the private half from it. That waits for post-quantum signatures, out of scope.
+- **Questions 1, 3 and 4** were settled at review: 32 devices per person, 48 keys per shared channel, red until `renew`, and the key channel with rule 8.
+- **Question 2, a new phrase at the switch:** no (16 December). The statement key is symmetric, from the phrase (`phrase.rs: statement_key`), and every harvested hand-over holds it. Without a new phrase, later statements (device keys and names) stay open to whoever opens an old hand-over. A new phrase does nothing against forgery, because the phrase's signing key is public as every change entry's author. Both wait for post-quantum signatures, a later record.
