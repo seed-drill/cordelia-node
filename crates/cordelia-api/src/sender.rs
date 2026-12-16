@@ -335,39 +335,40 @@ pub fn fetched(
         .is_some_and(|channel| own_channels.first_fetch_done(&channel, now)))
 }
 
-/// The ring of this device in the messages channel of the generation it
-/// stands applied under.
-struct Ring<'a> {
-    identity: &'a NodeIdentity,
-    own: [u8; 32],
-    secret: [u8; 32],
-    channel: [u8; 32],
+/// What a ring is, in the personal channel and in a shared one alike: the
+/// device's own slots in a channel, from its secret.
+pub(crate) struct Core<'a> {
+    pub(crate) identity: &'a NodeIdentity,
+    pub(crate) own: [u8; 32],
+    pub(crate) secret: [u8; 32],
+    pub(crate) channel: [u8; 32],
     slot_key: [u8; 32],
-    statement: u64,
 }
 
-impl<'a> Ring<'a> {
-    fn of(conn: &Connection, identity: &'a NodeIdentity) -> Result<Self, PersonError> {
-        let standing = Standing::to_write(conn)?;
-        let secret = derive::messages_secret(&standing.secret)?;
+impl<'a> Core<'a> {
+    /// The ring of `identity` in `channel`, whose secret is `secret`.
+    pub(crate) fn new(
+        identity: &'a NodeIdentity,
+        secret: [u8; 32],
+        channel: [u8; 32],
+    ) -> Result<Self, PersonError> {
         Ok(Self {
             identity,
             own: identity.public_key(),
-            channel: derive::channel_id(&secret)?,
             slot_key: derive::slot_key(&secret)?,
             secret,
-            statement: standing.number(),
+            channel,
         })
     }
 
     /// The slot of message `number`, and of its clearing.
-    fn slot(&self, number: u64) -> Result<[u8; 32], PersonError> {
+    pub(crate) fn slot(&self, number: u64) -> Result<[u8; 32], PersonError> {
         Ok(slot_id(&self.slot_key, &message_name(&self.own, number)?))
     }
 
     /// The entry of the device's own that the store holds in each slot of
     /// its ring, with the slot's place.
-    fn held(&self, conn: &Connection) -> Result<Vec<(u64, CheckedEntry)>, PersonError> {
+    pub(crate) fn held(&self, conn: &Connection) -> Result<Vec<(u64, CheckedEntry)>, PersonError> {
         let mut held = Vec::new();
         for place in 0..AGENT_MESSAGE_RING as u64 {
             let slot = self.slot(place)?;
@@ -376,6 +377,46 @@ impl<'a> Ring<'a> {
             }
         }
         Ok(held)
+    }
+
+    /// The next number: one above the highest of any entry of the device's
+    /// own in its ring, clearings included. `None` once it would be above
+    /// the highest a message can have.
+    pub(crate) fn next(&self, conn: &Connection) -> Result<Option<u64>, PersonError> {
+        let highest = self
+            .held(conn)?
+            .iter()
+            .map(|(_, entry)| number_of(entry.rev))
+            .max()
+            .unwrap_or(0);
+        Ok(message::next_number(highest))
+    }
+}
+
+/// The ring of this device in the messages channel of the generation it
+/// stands applied under.
+struct Ring<'a> {
+    core: Core<'a>,
+    statement: u64,
+}
+
+impl<'a> std::ops::Deref for Ring<'a> {
+    type Target = Core<'a>;
+
+    fn deref(&self) -> &Core<'a> {
+        &self.core
+    }
+}
+
+impl<'a> Ring<'a> {
+    fn of(conn: &Connection, identity: &'a NodeIdentity) -> Result<Self, PersonError> {
+        let standing = Standing::to_write(conn)?;
+        let secret = derive::messages_secret(&standing.secret)?;
+        let channel = derive::channel_id(&secret)?;
+        Ok(Self {
+            core: Core::new(identity, secret, channel)?,
+            statement: standing.number(),
+        })
     }
 
     fn generation(&self, conn: &Connection, now: i64) -> Result<i64, PersonError> {
@@ -391,17 +432,7 @@ impl<'a> Ring<'a> {
 /// the highest number a message can have.
 pub fn next_number(conn: &Connection, identity: &NodeIdentity) -> Result<Option<u64>, PersonError> {
     let ring = Ring::of(conn, identity)?;
-    next_in(conn, &ring)
-}
-
-fn next_in(conn: &Connection, ring: &Ring) -> Result<Option<u64>, PersonError> {
-    let highest = ring
-        .held(conn)?
-        .iter()
-        .map(|(_, entry)| number_of(entry.rev))
-        .max()
-        .unwrap_or(0);
-    Ok(message::next_number(highest))
+    ring.next(conn)
 }
 
 /// Send `request` as this device, at `at` (decision 2026-10-09 §2.3, §4.3,
@@ -475,7 +506,7 @@ fn sends(
         return refused(Refused::NotFetched);
     }
     let ring = Ring::of(conn, identity)?;
-    let Some(number) = next_in(conn, &ring)? else {
+    let Some(number) = ring.next(conn)? else {
         return refused(Refused::NoNumbers);
     };
     if kept(held::newest_own_sent(conn, &ring.own, now))?.is_some_and(|newest| newest > now) {
@@ -998,7 +1029,7 @@ pub fn write_again(
             if !waiting.again {
                 continue;
             }
-            let next = next_in(conn, &ring)?;
+            let next = ring.next(conn)?;
             let Some(number) = next.filter(|_| waiting.numbers.len() < AGENT_MESSAGE_SENDS_MAX)
             else {
                 kept(held::drop_kept(conn, &waiting.id, false))?;

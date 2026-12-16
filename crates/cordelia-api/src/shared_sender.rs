@@ -24,7 +24,6 @@ use rusqlite::Connection;
 use cordelia_core::protocol::{
     AGENT_MESSAGE_RING, AGENT_MESSAGE_SENDS_MAX, AGENT_MESSAGES_PER_FOLDER_PER_HOUR,
 };
-use cordelia_crypto::derive;
 use cordelia_crypto::entry::{CheckedEntry, Entry};
 use cordelia_crypto::identity::NodeIdentity;
 use cordelia_crypto::message::{
@@ -34,7 +33,7 @@ use cordelia_crypto::message::{
 use cordelia_crypto::share::Card;
 use cordelia_crypto::shared::SharedMessage;
 use cordelia_crypto::slots::slot_id;
-use cordelia_storage::entries::{self, Outcome};
+use cordelia_storage::entries::Outcome;
 use cordelia_storage::messages as held;
 use cordelia_storage::shared::{self as kept_rows, Channel, State};
 use cordelia_storage::shared_messages::{self as rows, Kept};
@@ -42,7 +41,7 @@ use cordelia_storage::shared_pass::Answer;
 
 use crate::person::{PersonError, in_one};
 use crate::sender::{
-    Address, At, NotSent, Refused, Reply, Request, Sent, hour_full, kept, nonce, rate_refusal,
+    Address, At, Core, NotSent, Refused, Reply, Request, Sent, hour_full, kept, nonce, rate_refusal,
 };
 use crate::take::Taken;
 
@@ -52,11 +51,16 @@ fn stored<T>(answer: Result<T, cordelia_core::CordeliaError>) -> Result<T, Perso
 
 /// The device's ring in a shared channel it holds.
 pub(crate) struct Ring<'a> {
-    identity: &'a NodeIdentity,
-    own: [u8; 32],
+    core: Core<'a>,
     pub(crate) row: Channel,
-    secret: [u8; 32],
-    slot_key: [u8; 32],
+}
+
+impl<'a> std::ops::Deref for Ring<'a> {
+    type Target = Core<'a>;
+
+    fn deref(&self) -> &Core<'a> {
+        &self.core
+    }
 }
 
 impl<'a> Ring<'a> {
@@ -80,42 +84,9 @@ impl<'a> Ring<'a> {
             .map_err(|e| PersonError::Held(format!("the card of a shared channel: {e}")))?;
         let secret = card.secret()?;
         Ok(Self {
-            identity,
-            own: identity.public_key(),
-            slot_key: derive::slot_key(&secret)?,
-            secret,
+            core: Core::new(identity, secret, row.channel)?,
             row,
         })
-    }
-
-    fn slot(&self, number: u64) -> Result<[u8; 32], PersonError> {
-        Ok(slot_id(&self.slot_key, &message_name(&self.own, number)?))
-    }
-
-    /// The device's own entry held in each slot of its ring, with the
-    /// slot's place.
-    fn held(&self, conn: &Connection) -> Result<Vec<(u64, CheckedEntry)>, PersonError> {
-        let mut found = Vec::new();
-        for place in 0..AGENT_MESSAGE_RING as u64 {
-            let slot = self.slot(place)?;
-            if let Some(entry) = entries::author_entry(conn, &self.row.channel, &slot, &self.own)? {
-                found.push((place, entry.entry.check()?));
-            }
-        }
-        Ok(found)
-    }
-
-    /// The next number: one above the highest of any entry of the device's
-    /// own in its ring there, clearings included. A shared channel has no
-    /// generation: its numbers go on from one statement to the next.
-    fn next(&self, conn: &Connection) -> Result<Option<u64>, PersonError> {
-        let highest = self
-            .held(conn)?
-            .iter()
-            .map(|(_, entry)| number_of(entry.rev))
-            .max()
-            .unwrap_or(0);
-        Ok(message::next_number(highest))
     }
 
     /// The newest `sent` of the device's own messages there.
