@@ -1281,6 +1281,41 @@ fn shared_framed(message: &Value, marker: &str) -> String {
     )
 }
 
+/// The lines of a read message's header after its first, which `read`
+/// prints alike of a message of the person's own agents and of a shared
+/// one: what it answers, and the devices where this agent read it before.
+fn answers_and_read_on(answer: &Value) -> String {
+    let mut out = String::new();
+    if let Some(answers) = answer["answers"].as_str() {
+        out.push_str(&format!("Answers {}.\n", short(&cleaned(answers))));
+    }
+    for label in answer["read_on"].as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "Already read by this agent on {}.\n",
+            label_shown(label.as_str().unwrap_or_default())
+        ));
+    }
+    out
+}
+
+/// What a line of `log` says of whether a message asks for an answer.
+fn asks_said(message: &Value) -> &'static str {
+    match message["asks"] == true {
+        true => "It asks for an answer.",
+        false => "It asks for nothing.",
+    }
+}
+
+/// What `read` ends on, for a message that is not the agent's own: that it
+/// asks for nothing, or, where it asks for an answer, the line that
+/// `on_ask` gives of how to answer.
+fn asks_line(answer: &Value, on_ask: impl FnOnce() -> String) -> String {
+    match answer["asks"] == true {
+        true => on_ask(),
+        false => format!("{ASKS_FOR_NOTHING}\n"),
+    }
+}
+
 /// What `read` prints of a shared message the node answered, with `marker`
 /// on its frame's two lines (decision 2026-10-10 §5.3). Where `read` was
 /// given `--folder`, the line that answers gives the same folder. With
@@ -1310,31 +1345,20 @@ pub fn shared_readout_for(
         ));
     }
     out.push_str(".\n");
-    if let Some(answers) = answer["answers"].as_str() {
-        out.push_str(&format!("Answers {}.\n", short(&cleaned(answers))));
-    }
-    for label in answer["read_on"].as_array().into_iter().flatten() {
-        out.push_str(&format!(
-            "Already read by this agent on {}.\n",
-            label_shown(label.as_str().unwrap_or_default())
-        ));
-    }
+    out.push_str(&answers_and_read_on(answer));
     out.push_str(&shared_framed(answer, marker));
     if answer["its_own"] != true {
-        match answer["asks"] == true {
-            true => {
-                let send = match folder {
-                    Some(folder) => format!("cordelia msg send {}", folder_arg(folder)),
-                    None => "cordelia msg send".into(),
-                };
-                out.push_str(&format!(
-                    "It asks for an answer. To answer: {send} --channel {} --reply {}\n",
-                    text("reply_with"),
-                    short(&id)
-                ));
-            }
-            false => out.push_str(&format!("{ASKS_FOR_NOTHING}\n")),
-        }
+        out.push_str(&asks_line(answer, || {
+            let send = match folder {
+                Some(folder) => format!("cordelia msg send {}", folder_arg(folder)),
+                None => "cordelia msg send".into(),
+            };
+            format!(
+                "It asks for an answer. To answer: {send} --channel {} --reply {}\n",
+                text("reply_with"),
+                short(&id)
+            )
+        }));
     }
     out
 }
@@ -1452,34 +1476,23 @@ pub fn readout_for(answer: &Value, marker: &str, folder: Option<&str>, verbose: 
         ));
     }
     out.push_str(".\n");
-    if let Some(answers) = answer["answers"].as_str() {
-        out.push_str(&format!("Answers {}.\n", short(&cleaned(answers))));
-    }
-    for label in answer["read_on"].as_array().into_iter().flatten() {
-        out.push_str(&format!(
-            "Already read by this agent on {}.\n",
-            label_shown(label.as_str().unwrap_or_default())
-        ));
-    }
+    out.push_str(&answers_and_read_on(answer));
     if answer["before_the_last_change"] == true {
         out.push_str("From before the last change of your devices.\n");
     }
     out.push_str(&framed(answer, marker));
     if answer["its_own"] != true {
-        match answer["asks"] == true {
-            true => {
-                let asks = match folder {
-                    Some(folder) => ASKS_FOR_AN_ANSWER.replacen(
-                        "cordelia msg send",
-                        &format!("cordelia msg send {}", folder_arg(folder)),
-                        1,
-                    ),
-                    None => ASKS_FOR_AN_ANSWER.into(),
-                };
-                out.push_str(&format!("{asks} {}\n", short(&id)))
-            }
-            false => out.push_str(&format!("{ASKS_FOR_NOTHING}\n")),
-        }
+        out.push_str(&asks_line(answer, || {
+            let asks = match folder {
+                Some(folder) => ASKS_FOR_AN_ANSWER.replacen(
+                    "cordelia msg send",
+                    &format!("cordelia msg send {}", folder_arg(folder)),
+                    1,
+                ),
+                None => ASKS_FOR_AN_ANSWER.into(),
+            };
+            format!("{asks} {}\n", short(&id))
+        }));
     }
     out
 }
@@ -1983,10 +1996,7 @@ pub fn shared_log_says(
                 ));
                 continue;
             }
-            let asks = match message["asks"] == true {
-                true => "It asks for an answer.",
-                false => "It asks for nothing.",
-            };
+            let asks = asks_said(message);
             out.push_str(&format!(
                 "\nMessage {id} from {}, sent {ago}, in thread {}. {asks}\n",
                 text(&message["sender"]),
@@ -2155,10 +2165,7 @@ pub fn log_says(
                 Some(to) => name_shown(to),
                 None => "every agent".into(),
             };
-            let asks = match message["asks"] == true {
-                true => "It asks for an answer.",
-                false => "It asks for nothing.",
-            };
+            let asks = asks_said(message);
             let mut read_on: Vec<String> = message["read_on"]
                 .as_array()
                 .into_iter()
