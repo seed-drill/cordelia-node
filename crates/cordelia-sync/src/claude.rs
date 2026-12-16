@@ -2866,13 +2866,54 @@ mod tests {
 
     /// A node that follows no phrase yet, and is set up with no relay: a
     /// folder's first cycle waits for none.
+    /// The seed of each device a test of this module made, by its key: the
+    /// ML-KEM key of any of them, which a device that makes a change would
+    /// have read at the relays (decision 2026-12-16 (post-quantum seals),
+    /// rule 7).
+    static SEEDS: std::sync::Mutex<Option<std::collections::HashMap<[u8; 32], [u8; 32]>>> =
+        std::sync::Mutex::new(None);
+
+    /// The ML-KEM key of the device whose key is `key`, made by a test.
+    fn kem_of_made(key: &[u8; 32]) -> cordelia_crypto::hybrid::KemPublicKey {
+        let seed = SEEDS
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|seeds| seeds.get(key).copied());
+        cordelia_crypto::identity::NodeIdentity::from_seed(seed.expect("a device a test made"))
+            .unwrap()
+            .kem_public_key()
+            .unwrap()
+    }
+
+    /// The ML-KEM key of each of `keys` that `st` has read, and of each
+    /// other from the devices a test made: as `st` would have read it at
+    /// the relays before a change.
+    fn kem_for(
+        st: &AppState,
+        db: &rusqlite::Connection,
+        keys: &[[u8; 32]],
+    ) -> cordelia_crypto::hybrid::KemKeys {
+        let (mut kem, lacking) = cordelia_api::kem::keys_of(db, &st.identity, keys).unwrap();
+        for key in lacking {
+            kem.insert(key, kem_of_made(&key));
+        }
+        kem
+    }
+
     fn state(dir: &Path) -> AppState {
+        let identity = cordelia_crypto::identity::NodeIdentity::generate().unwrap();
+        SEEDS
+            .lock()
+            .unwrap()
+            .get_or_insert_with(Default::default)
+            .insert(identity.public_key(), *identity.seed());
         let state = AppState {
             load: Default::default(),
             db: cordelia_core::lock::TimedLock::new(
                 cordelia_storage::db::open_in_memory().unwrap(),
             ),
-            identity: cordelia_crypto::identity::NodeIdentity::generate().unwrap(),
+            identity,
             bearer_token: "t".into(),
             home_dir: dir.join("node"),
             started_at: std::time::Instant::now(),
@@ -2915,6 +2956,18 @@ mod tests {
         let at = now();
         let added = {
             let db = st.db.lock().unwrap();
+            // It has read the new device's ML-KEM key at the relays, and
+            // the new device its (decision 2026-12-16 (post-quantum
+            // seals), rule 7).
+            let signed = other.identity.signed_kem_key().unwrap();
+            cordelia_api::kem::found(&db, &other.identity.public_key(), &signed).unwrap();
+            let signed = st.identity.signed_kem_key().unwrap();
+            cordelia_api::kem::found(
+                &other.db.lock().unwrap(),
+                &st.identity.public_key(),
+                &signed,
+            )
+            .unwrap();
             adding::add_device(
                 &db,
                 &st.identity,
@@ -2927,16 +2980,9 @@ mod tests {
         {
             let db = other.db.lock().unwrap();
             let typed = st.identity.public_key();
-            let accepted = adding::accept(
-                &db,
-                &other.identity,
-                &typed,
-                at,
-                false,
-                &added.hand_over,
-                at,
-            )
-            .unwrap();
+            let accepted =
+                adding::accept(&db, &other.identity, &typed, at, false, &added.handed(), at)
+                    .unwrap();
             assert!(
                 matches!(accepted, adding::Accepted::Joined(_)),
                 "{accepted:?}"
@@ -3216,6 +3262,8 @@ mod tests {
             .filter(|key| key != gone)
             .map(|key| Device::new(key, "device").unwrap())
             .collect();
+        let keys: Vec<[u8; 32]> = stay.iter().map(|device| device.key).collect();
+        let kem = kem_for(st, &db, &keys);
         let own = st.identity.public_key();
         let entry = change::make_change_at(
             phrase,
@@ -3224,6 +3272,7 @@ mod tests {
             &own,
             stay,
             &[*gone],
+            &kem,
             made_at as u64,
         )
         .unwrap();
@@ -3639,6 +3688,8 @@ mod tests {
             .into_iter()
             .map(|key| Device::new(key, "device").unwrap())
             .collect();
+        let keys: Vec<[u8; 32]> = stay.iter().map(|device| device.key).collect();
+        let kem = kem_for(st, &db, &keys);
         let own = st.identity.public_key();
         let entry = change::make_change_at(
             phrase,
@@ -3647,6 +3698,7 @@ mod tests {
             &own,
             stay,
             &[],
+            &kem,
             now() as u64,
         )
         .unwrap();

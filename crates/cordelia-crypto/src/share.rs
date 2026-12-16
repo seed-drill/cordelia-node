@@ -27,15 +27,24 @@
 //! One entry in the share pair channel of the sharer and the taker
 //! ([`crate::derive::share_pair_secret`]), under the name `share/` and the
 //! channel's ID in hex. Its value, of kind 2 and of exactly
-//! `SHARE_VALUE_BYTES` (407) bytes, seals at 512:
+//! `SHARE_VALUE_BYTES` (1,943) bytes, seals at 2,048:
 //!
 //! ```text
-//! form     1    1
-//! made     8    seconds since 1970, by the sharer's clock
-//! for      32   the taker's key
-//! card     65 or 97
+//! form     1      1
+//! made     8      seconds since 1970, by the sharer's clock
+//! for      32     the taker's key
+//! sealed   1,245  the card, filled with zeros to 97 bytes, in a hybrid
+//!                 seal to the taker, for the purpose `cordelia v2 share
+//!                 seal`, the sharer's key, the taker's and the channel's ID
 //! fill     the rest, zeros
 //! ```
+//!
+//! **The card is never in the clear** (decision 2026-12-16 (post-quantum
+//! seals), rules 1 and 2): a share pair channel's secret is X25519 of two
+//! public keys, and whoever opened it with a quantum computer would hold
+//! the channel's seed. It is sealed, X25519 and ML-KEM-768 together, to the
+//! taker alone, and opens only as a share from that sharer of the channel
+//! its name names.
 //!
 //! Nothing else: no name of the sharer's for the channel, no label, no list
 //! of members, and nothing of the sharer's own.
@@ -43,13 +52,17 @@
 use std::fmt;
 
 use cordelia_core::protocol::{
-    LABEL_SHARED_RELAYS, SHARE_PREFIX, SHARE_VALUE_BYTES, SHARED_MAX_RELAYS, SHARED_SEED_BYTES,
+    LABEL_SHARED_RELAYS, SHARE_PREFIX, SHARE_SEALED_CARD_BYTES, SHARE_VALUE_BYTES,
+    SHARED_CARD_MAX_BYTES, SHARED_MAX_RELAYS, SHARED_SEED_BYTES,
 };
 use ring::rand::{SecureRandom, SystemRandom};
+use zeroize::Zeroizing;
 
 use crate::CryptoError;
 use crate::derive;
 use crate::entry::Value;
+use crate::hybrid::{self, KemPublicKey, Purpose};
+use crate::identity::{NodeIdentity, x25519_pub_from_ed25519_pub};
 use crate::statement::Reader;
 
 /// The first byte of a share's value.
@@ -76,7 +89,7 @@ pub enum ShareError {
     #[error("a share holds a value that is not of kind 2")]
     Kind,
 
-    #[error("a share's value is 407 bytes, and this is {0}")]
+    #[error("a share's value is 1943 bytes, and this is {0}")]
     Length(usize),
 
     #[error("a share's value is of form 1, and this is of form {0}")]
@@ -90,6 +103,20 @@ pub enum ShareError {
 
     #[error("a seed was not made: {0}")]
     Crypto(String),
+
+    #[error("a share is for another device than this one")]
+    NotForThisDevice,
+
+    #[error(
+        "a share's card does not open with this device's keys, as a share from that key of that channel"
+    )]
+    DidNotOpen,
+
+    #[error("a share's card is of another channel than its name says")]
+    AnotherChannel,
+
+    #[error("the taker's key is one that nothing can be sealed to")]
+    KeyNotUsable,
 }
 
 /// The relays a shared channel lives at, by key alone, in their one form:
@@ -268,21 +295,53 @@ pub struct Share {
 }
 
 impl Share {
-    /// The share's value, filled with zeros to its one length.
-    pub fn to_value(&self) -> Vec<u8> {
+    /// The share's value, filled with zeros to its one length, from the
+    /// device whose key is `sharer`: the card sealed to the taker's X25519
+    /// key and its ML-KEM key `to_kem`, for the purpose of a share from
+    /// that sharer to that taker of this channel (decision 2026-12-16
+    /// (post-quantum seals), rules 1 and 2).
+    pub fn to_value(
+        &self,
+        sharer: &[u8; 32],
+        to_kem: &KemPublicKey,
+    ) -> Result<Vec<u8>, ShareError> {
+        let to = x25519_pub_from_ed25519_pub(&self.for_key).ok_or(ShareError::KeyNotUsable)?;
+        let channel = self
+            .card
+            .channel_id()
+            .map_err(|e| ShareError::Crypto(e.to_string()))?;
+        let mut card = Zeroizing::new(self.card.to_bytes());
+        card.resize(SHARED_CARD_MAX_BYTES, 0);
+        let sealed = hybrid::seal(
+            &to,
+            to_kem,
+            &Purpose::share(sharer, &self.for_key, &channel),
+            &card,
+        )
+        .map_err(|e| ShareError::Crypto(e.to_string()))?;
+        debug_assert_eq!(sealed.len(), SHARE_SEALED_CARD_BYTES);
         let mut out = Vec::with_capacity(SHARE_VALUE_BYTES);
         out.push(FORM_SHARE);
         out.extend_from_slice(&self.made.to_be_bytes());
         out.extend_from_slice(&self.for_key);
-        out.extend_from_slice(&self.card.to_bytes());
+        out.extend_from_slice(&sealed);
         out.resize(SHARE_VALUE_BYTES, 0);
-        out
+        Ok(out)
     }
 
-    /// Read a share from an entry's value, as a taker does (decision
-    /// 2026-10-10 §3.2, rule 4): of kind 2, of its one length and form,
-    /// with a card of its form and a fill of zeros.
-    pub fn from_value(value: &Value) -> Result<Self, ShareError> {
+    /// Read a share from an entry's value, as the taker `taker` does
+    /// (decision 2026-10-10 §3.2, rule 4), from the device whose key is
+    /// `sharer`, under the name of the channel `channel`: of kind 2, of its
+    /// one length and form, for this device, with a fill of zeros; its
+    /// card opened with this device's keys, for the purpose of a share
+    /// from that sharer to it of that channel, of its form with zeros after
+    /// it, and of that very channel.
+    pub fn from_value(
+        value: &Value,
+        channel: &[u8; 32],
+        sharer: &[u8; 32],
+        taker: &NodeIdentity,
+    ) -> Result<Self, ShareError> {
         let Value::Other(bytes) = value else {
             return Err(ShareError::Kind);
         };
@@ -295,16 +354,54 @@ impl Share {
             return Err(ShareError::Form(form));
         }
         let made = reader.u64().ok_or(ShareError::Field)?;
-        let for_key = reader.array().ok_or(ShareError::Field)?;
-        let card = Card::read(&mut reader)?;
+        let for_key: [u8; 32] = reader.array().ok_or(ShareError::Field)?;
+        let sealed = reader
+            .take(SHARE_SEALED_CARD_BYTES)
+            .ok_or(ShareError::Field)?;
         if reader.rest().iter().any(|byte| *byte != 0) {
             return Err(ShareError::Fill);
+        }
+        let own = taker.public_key();
+        if for_key != own {
+            return Err(ShareError::NotForThisDevice);
+        }
+        let kem = taker
+            .kem_secret_key()
+            .map_err(|e| ShareError::Crypto(e.to_string()))?;
+        let opened = hybrid::open(
+            &taker.x25519_private_key(),
+            &kem,
+            &Purpose::share(sharer, &own, channel),
+            sealed,
+        )
+        .map_err(|_| ShareError::DidNotOpen)?;
+        let mut card = Reader::new(&opened);
+        let card_read = Card::read(&mut card)?;
+        if card.rest().iter().any(|byte| *byte != 0) {
+            return Err(ShareError::Fill);
+        }
+        if card_read
+            .channel_id()
+            .map_err(|e| ShareError::Crypto(e.to_string()))?
+            != *channel
+        {
+            return Err(ShareError::AnotherChannel);
         }
         Ok(Self {
             made,
             for_key,
-            card,
+            card: card_read,
         })
+    }
+
+    /// The channel a share's name names: the ID in hex after `share/`, as
+    /// [`share_name`] writes it, or `None` for a name that is no share's.
+    pub fn channel_named(name: &str) -> Option<[u8; 32]> {
+        let channel: [u8; 32] = hex::decode(name.strip_prefix(SHARE_PREFIX)?)
+            .ok()?
+            .try_into()
+            .ok()?;
+        (share_name(&channel) == name).then_some(channel)
     }
 }
 
@@ -318,7 +415,6 @@ pub fn share_name(channel: &[u8; 32]) -> String {
 mod tests {
     use super::*;
     use crate::entry::{Entry, Inside};
-    use crate::identity::NodeIdentity;
     use cordelia_core::protocol::{LABEL_SHARED, LABELS};
     use serde_json::Value as Json;
 
@@ -507,43 +603,116 @@ mod tests {
         }
     }
 
-    /// A share opened is its form, its time, the key it is for, the seed
-    /// and the relays, and zeros: no 32 bytes of it are the person secret
-    /// of the published vectors, or any secret or key derived from it.
+    /// The value of a share of `card` from `alice` to `bob`, made at
+    /// `made`, with its card sealed as it is.
+    fn value_of(made: u64, card: &Card, alice: &NodeIdentity, bob: &NodeIdentity) -> Vec<u8> {
+        Share {
+            made,
+            for_key: bob.public_key(),
+            card: card.clone(),
+        }
+        .to_value(&alice.public_key(), &bob.kem_public_key().unwrap())
+        .unwrap()
+    }
+
+    /// A share's value whose sealed part holds `inside`, sealed as a share
+    /// of `channel` from `alice` to `bob` is: bytes that a sharer could
+    /// seal, of any form.
+    fn sealing(
+        inside: &[u8],
+        channel: &[u8; 32],
+        alice: &NodeIdentity,
+        bob: &NodeIdentity,
+    ) -> Vec<u8> {
+        let to = x25519_pub_from_ed25519_pub(&bob.public_key()).unwrap();
+        let sealed = hybrid::seal(
+            &to,
+            &bob.kem_public_key().unwrap(),
+            &Purpose::share(&alice.public_key(), &bob.public_key(), channel),
+            inside,
+        )
+        .unwrap();
+        let mut value = vec![1];
+        value.extend_from_slice(&5u64.to_be_bytes());
+        value.extend_from_slice(&bob.public_key());
+        value.extend_from_slice(&sealed);
+        value.resize(SHARE_VALUE_BYTES, 0);
+        value
+    }
+
+    /// A share's value is its form, its time, the key it is for, and the
+    /// card sealed to that key in a hybrid seal of 1,245 bytes, then zeros
+    /// (decision 2026-12-16 (post-quantum seals), rules 1 and 2). The card
+    /// opens only for the taker, as a share from that sharer of the channel
+    /// its name names: not for another device, not as another sharer's,
+    /// not under another channel's name. No 32 bytes of it are the seed, the
+    /// person secret of the published vectors, or any secret or key derived
+    /// from it.
     #[test]
-    fn a_share_entry_holds_only_a_seed_and_relays() {
-        let (alice, bob) = (device(1), device(2));
+    fn a_share_seals_its_card_to_the_taker_alone() {
+        let (alice, bob, carol) = (device(1), device(2), device(5));
         let card = Card::make(Relays::new(&[relay(3), relay(4)]).unwrap()).unwrap();
+        let channel = card.channel_id().unwrap();
         let share = Share {
             made: 1_800_000_000,
             for_key: bob.public_key(),
             card: card.clone(),
         };
         let pair = derive::share_pair_secret(&alice, &bob.public_key()).unwrap();
-        let name = share_name(&card.channel_id().unwrap());
+        let name = share_name(&channel);
         let inside = Inside {
             name: name.clone(),
-            value: Value::Other(share.to_value()),
+            value: Value::Other(value_of(1_800_000_000, &card, &alice, &bob)),
             chain: Some(Vec::new()),
         };
         let entry = Entry::seal(&pair, &alice, 1_800_000_000, &inside).unwrap();
         let opened = entry.check().unwrap().open(&pair).unwrap();
         assert_eq!(opened.name, name);
+        assert_eq!(Share::channel_named(&opened.name), Some(channel));
         let bytes = opened.value.bytes().to_vec();
 
         let mut expected = vec![1];
         expected.extend_from_slice(&1_800_000_000u64.to_be_bytes());
         expected.extend_from_slice(&bob.public_key());
-        expected.extend_from_slice(card.seed());
-        expected.extend_from_slice(&[2]);
-        expected.extend_from_slice(&relay(3));
-        expected.extend_from_slice(&relay(4));
-        assert_eq!(expected.len(), 138);
-        assert_eq!(&bytes[..138], &expected[..]);
-        assert!(bytes[138..].iter().all(|byte| *byte == 0));
-        assert_eq!(Share::from_value(&opened.value).unwrap(), share);
+        assert_eq!(&bytes[..41], &expected[..]);
+        assert_eq!(41 + SHARE_SEALED_CARD_BYTES, 1_286);
+        assert!(bytes[1_286..].iter().all(|byte| *byte == 0));
+        // The seal opens for bob to the card, filled to 97 bytes.
+        let opened_card = hybrid::open(
+            &bob.x25519_private_key(),
+            &bob.kem_secret_key().unwrap(),
+            &Purpose::share(&alice.public_key(), &bob.public_key(), &channel),
+            &bytes[41..1_286],
+        )
+        .unwrap();
+        assert_eq!(opened_card[..], card.to_bytes()[..]);
+        let read = |value: &Value, channel: &[u8; 32], sharer: &NodeIdentity, taker| {
+            Share::from_value(value, channel, &sharer.public_key(), taker)
+        };
+        assert_eq!(read(&opened.value, &channel, &alice, &bob), Ok(share));
+        // Not for carol; not as carol's; not under another channel's name.
+        assert_eq!(
+            read(&opened.value, &channel, &alice, &carol),
+            Err(ShareError::NotForThisDevice)
+        );
+        assert_eq!(
+            read(&opened.value, &channel, &carol, &bob),
+            Err(ShareError::DidNotOpen)
+        );
+        assert_eq!(
+            read(&opened.value, &[9; 32], &alice, &bob),
+            Err(ShareError::DidNotOpen)
+        );
+        // Sealed as a share of another channel than the card's: the card
+        // opens, and is refused.
+        let other = sealing(&card.to_bytes(), &[9; 32], &alice, &bob);
+        assert_eq!(
+            read(&Value::Other(other), &[9; 32], &alice, &bob),
+            Err(ShareError::AnotherChannel)
+        );
 
-        // Nothing of the person's own, over the published vectors.
+        // Nothing of the seed, nor of the person's own, over the published
+        // vectors.
         let file: Json = serde_json::from_str(crate::vectors::published()).unwrap();
         let person: [u8; 32] = hex::decode(file["kinds"]["person_secret"].as_str().unwrap())
             .unwrap()
@@ -562,102 +731,132 @@ mod tests {
             secrets.push(*derive::signing_key(&secret).unwrap().seed());
         }
         assert_eq!(secrets.len(), 20);
+        secrets.push(*card.seed());
+        secrets.push(card.secret().unwrap());
         for window in bytes.windows(32) {
             assert!(!secrets.iter().any(|secret| secret == window));
         }
     }
 
-    /// A share's value is 407 bytes, and seals at 512 through `Entry::seal`
-    /// as it is, at one relay and at two.
+    /// A share's value is 1,943 bytes, and seals at 2,048 through
+    /// `Entry::seal` as it is, at one relay and at two (decision 2026-12-16
+    /// (post-quantum seals), rule 15).
     #[test]
-    fn a_share_is_407_bytes_and_seals_at_512() {
+    fn a_share_is_1943_bytes_and_seals_at_2048() {
         let (alice, bob) = (device(1), device(2));
         let pair = derive::share_pair_secret(&alice, &bob.public_key()).unwrap();
         for relays in [&[relay(3)][..], &[relay(3), relay(4)]] {
             let card = card(9, relays);
-            let value = Share {
-                made: u64::MAX,
-                for_key: bob.public_key(),
-                card: card.clone(),
-            }
-            .to_value();
+            let value = value_of(u64::MAX, &card, &alice, &bob);
             assert_eq!(value.len(), SHARE_VALUE_BYTES);
-            assert_eq!(value.len(), 407);
+            assert_eq!(value.len(), 1_943);
             let inside = Inside {
                 name: share_name(&card.channel_id().unwrap()),
                 value: Value::Other(value),
                 chain: Some(Vec::new()),
             };
             let entry = Entry::seal(&pair, &alice, 1, &inside).unwrap();
-            assert_eq!(entry.content.len(), 512);
+            assert_eq!(entry.content.len(), 2_048);
         }
     }
 
     /// A taker refuses a share of another kind, length or form, with a
-    /// card that is not of its form, or a fill that is not zeros.
+    /// card that is not of its form, or a fill that is not zeros, outside
+    /// the seal or within it.
     #[test]
     fn a_reader_refuses_a_share_that_is_not_one() {
+        let (alice, bob) = (device(1), device(2));
+        let card = card(9, &[relay(3), relay(4)]);
+        let channel = card.channel_id().unwrap();
         let share = Share {
             made: 5,
-            for_key: [8; 32],
-            card: card(9, &[relay(3), relay(4)]),
+            for_key: bob.public_key(),
+            card: card.clone(),
         };
-        let value = share.to_value();
+        let value = value_of(5, &card, &alice, &bob);
+        let read = |value: Vec<u8>| {
+            Share::from_value(&Value::Other(value), &channel, &alice.public_key(), &bob)
+        };
+        assert_eq!(read(value.clone()).unwrap(), share);
         assert_eq!(
-            Share::from_value(&Value::Other(value.clone())).unwrap(),
-            share
-        );
-        assert_eq!(
-            Share::from_value(&Value::Text("a".repeat(407))),
+            Share::from_value(
+                &Value::Text("a".repeat(1_943)),
+                &channel,
+                &alice.public_key(),
+                &bob
+            ),
             Err(ShareError::Kind)
         );
-        for length in [406, 408] {
+        for length in [1_942, 1_944, 407] {
             let mut changed = value.clone();
             changed.resize(length, 0);
-            assert_eq!(
-                Share::from_value(&Value::Other(changed)),
-                Err(ShareError::Length(length))
-            );
+            assert_eq!(read(changed), Err(ShareError::Length(length)));
         }
         for form in [0, 2, 5] {
             let mut changed = value.clone();
             changed[0] = form;
-            assert_eq!(
-                Share::from_value(&Value::Other(changed)),
-                Err(ShareError::Form(form))
-            );
+            assert_eq!(read(changed), Err(ShareError::Form(form)));
         }
-        // The card's count, at 41 + 32: three relays, and none.
+        // The card's count, at 32 within the seal: three relays, and none.
         for (count, refused) in [(3, ShareError::TooManyRelays(3)), (0, ShareError::NoRelay)] {
-            let mut changed = value.clone();
-            changed[73] = count;
-            assert_eq!(Share::from_value(&Value::Other(changed)), Err(refused));
+            let mut inside = card.to_bytes();
+            inside[32] = count;
+            assert_eq!(read(sealing(&inside, &channel, &alice, &bob)), Err(refused));
         }
         // The two relays the other way round.
-        let mut changed = value.clone();
-        changed[74..106].copy_from_slice(&relay(4));
-        changed[106..138].copy_from_slice(&relay(3));
+        let mut inside = card.to_bytes();
+        inside[33..65].copy_from_slice(&relay(4));
+        inside[65..97].copy_from_slice(&relay(3));
         assert_eq!(
-            Share::from_value(&Value::Other(changed)),
+            read(sealing(&inside, &channel, &alice, &bob)),
             Err(ShareError::RelaysNotInOrder)
         );
-        for at in [138, 406] {
+        // Past a card of one relay within the seal, and past the seal.
+        let one = self::card(9, &[relay(3)]);
+        let mut inside = one.to_bytes();
+        inside.resize(97, 0);
+        assert!(read(sealing(&inside, &one.channel_id().unwrap(), &alice, &bob)).is_err());
+        let one_read = Share::from_value(
+            &Value::Other(sealing(&inside, &one.channel_id().unwrap(), &alice, &bob)),
+            &one.channel_id().unwrap(),
+            &alice.public_key(),
+            &bob,
+        );
+        assert_eq!(one_read.map(|share| share.card), Ok(one.clone()));
+        inside[96] = 1;
+        assert_eq!(
+            Share::from_value(
+                &Value::Other(sealing(&inside, &one.channel_id().unwrap(), &alice, &bob)),
+                &one.channel_id().unwrap(),
+                &alice.public_key(),
+                &bob,
+            ),
+            Err(ShareError::Fill)
+        );
+        for at in [1_286, 1_942] {
             let mut changed = value.clone();
             changed[at] = 1;
-            assert_eq!(
-                Share::from_value(&Value::Other(changed)),
-                Err(ShareError::Fill),
-                "{at}"
-            );
+            assert_eq!(read(changed), Err(ShareError::Fill), "{at}");
         }
     }
 
-    /// A share's name is `share/` and the channel's ID in hex: 70 bytes.
+    /// A share's name is `share/` and the channel's ID in hex: 70 bytes. A
+    /// name of any other spelling names no channel.
     #[test]
     fn a_shares_name_is_its_channels_id_in_hex() {
         let id = card(9, &[relay(3)]).channel_id().unwrap();
         let name = share_name(&id);
         assert_eq!(name, format!("share/{}", hex::encode(id)));
         assert_eq!(name.len(), 70);
+        assert_eq!(Share::channel_named(&name), Some(id));
+        for other in [
+            name.to_uppercase(),
+            format!("share/{}", hex::encode(id).to_uppercase()),
+            name[..69].to_string(),
+            format!("{name}0"),
+            format!("anew/{}", hex::encode(id)),
+        ] {
+            assert_eq!(Share::channel_named(&other), None, "{other}");
+        }
     }
 }

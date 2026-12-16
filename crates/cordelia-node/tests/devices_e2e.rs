@@ -3613,7 +3613,12 @@ fn a_message_goes(all: &[&Node], from: &Node, to: &Node, name: &str, body: &str)
 /// What it pushes of that kind is refused: the relay of this build holds
 /// none of it. The two relays stay connected, and neither cuts the other
 /// off.
+//
+// The laptop, of this build, adds a desktop of alpha.19, which has no
+// ML-KEM key: nothing is sealed to it (decision 2026-12-16 (post-quantum
+// seals), rule 9). The version before changes at the switch.
 #[test]
+#[ignore = "slice 3: the switch"]
 fn a_relay_of_the_version_before_and_one_of_this_build_list_each_other() {
     const NOTES: &str = "lab";
     const CHANNELS: usize = 70;

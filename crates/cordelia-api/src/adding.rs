@@ -74,7 +74,7 @@ use cordelia_crypto::addition::{Addition, SignedAddition};
 use cordelia_crypto::change_entry::{self, ChangeEntryError};
 use cordelia_crypto::derive::{self, DeriveError};
 use cordelia_crypto::entry::{CheckedEntry, Entry, Inside, Value};
-use cordelia_crypto::hand_over::{HandOver, HandOverError};
+use cordelia_crypto::hand_over::{HandOver, HandOverError, is_a_part};
 use cordelia_crypto::identity::NodeIdentity;
 use cordelia_crypto::slots::slot_id;
 use cordelia_crypto::statement::{Device, Judgement, Statement, StatementError, judge};
@@ -109,6 +109,22 @@ pub struct Added {
     /// that key. It is in this device's store for two hours, or until the
     /// device applies a statement or leaves its phrase.
     pub hand_over: CheckedEntry,
+    /// The change entry that the hand-over brings, beside it in the pair
+    /// channel in parts (decision 2026-12-16 (post-quantum seals), rule
+    /// 16), each this device's entry at the hand-over's revision.
+    pub parts: Vec<CheckedEntry>,
+}
+
+impl Added {
+    /// What the device that is added reads in the pair channel: the parts
+    /// and the hand-over beside them, in the order they were written.
+    pub fn handed(&self) -> Vec<CheckedEntry> {
+        self.parts
+            .iter()
+            .cloned()
+            .chain(std::iter::once(self.hand_over.clone()))
+            .collect()
+    }
 }
 
 /// Add the device whose key is `new`, under `label`, from this device
@@ -123,9 +139,13 @@ pub struct Added {
 ///   without a new key;
 /// - on a device that may not add: one that was itself added, since the
 ///   last statement, by a device added since;
-/// - where the device already counts 64, and the key does not count yet;
+/// - where the device already counts 32, and the key does not count yet;
 /// - this device's own key, a key that is no usable public key, and a
-///   label that a statement could not carry.
+///   label that a statement could not carry;
+/// - a key whose ML-KEM key this device does not hold (decision 2026-12-16
+///   (post-quantum seals), rule 9): the hand-over is sealed to it, and
+///   nothing falls back. A command asks for it at the relays first, and
+///   waits.
 ///
 /// A key that the statement already lists is handed the change again,
 /// with no record, and `label` is not used: the statement's own label
@@ -167,6 +187,10 @@ pub fn add_device(
             return Err(PersonError::MayNotAdd);
         }
         twin_of_a_device(&standing.counting, new)?;
+        // The hand-over is sealed to the new device's ML-KEM key, and to
+        // nothing less (decision 2026-12-16 (post-quantum seals), rule 9).
+        let kem = crate::kem::key_of(conn, identity, new)?
+            .ok_or_else(|| PersonError::NoKemKey(vec![*new]))?;
 
         let mut hand_over = HandOver {
             made_at: at(now),
@@ -192,11 +216,13 @@ pub fn add_device(
             hand_over.addition = Some(record);
         }
 
-        let hand_over = hand_over_written(conn, identity, new, &pair, &hand_over, now)?;
+        let (hand_over, parts) =
+            hand_over_written(conn, identity, new, &kem, &pair, &hand_over, now)?;
         Ok(Added {
             record: added.0,
             seen: added.1,
             hand_over,
+            parts,
         })
     })
 }
@@ -340,8 +366,11 @@ fn own_addition(
 
 /// Write the hand-over as this device's entry under the name `hand-over`
 /// in the pair channel whose secret is `pair`, which is its channel with
-/// the key `new`. A hand-over that the device it is for would refuse is
-/// not written.
+/// the key `new`, its secret and statement key sealed to that key and its
+/// ML-KEM key `kem`; and the change entry beside it, in parts named by its
+/// hash (decision 2026-12-16 (post-quantum seals), rule 16), each at the
+/// hand-over's revision. A hand-over that the device it is for would
+/// refuse is not written.
 ///
 /// A pair channel is of no generation, and a revision in it is a plain
 /// number (decision 2026-10-04 §2.3). It is one channel for as long as
@@ -362,10 +391,11 @@ fn hand_over_written(
     conn: &Connection,
     identity: &NodeIdentity,
     new: &[u8; 32],
+    kem: &cordelia_crypto::hybrid::KemPublicKey,
     pair: &[u8; 32],
     hand_over: &HandOver,
     now: i64,
-) -> Result<CheckedEntry, PersonError> {
+) -> Result<(CheckedEntry, Vec<CheckedEntry>), PersonError> {
     let before = held_rows::handed_over(conn, new)?.map(|last| last.rev);
     // The delete that this device wrote over the last one is above it,
     // and is all there is where the device keeps nothing of the last: it
@@ -379,16 +409,28 @@ fn hand_over_written(
         Some(before) if before >= made_at => before + 1,
         _ => made_at,
     };
+    let written = hand_over.to_written(&identity.public_key(), new, kem)?;
+    let mut parts = Vec::with_capacity(written.parts.len());
+    for (name, part) in written.parts {
+        let inside = Inside {
+            name,
+            value: Value::Other(part),
+            chain: Some(Vec::new()),
+        };
+        let part = Entry::seal(pair, identity, rev, &inside)?.check()?;
+        entries::store(conn, &part, now)?;
+        parts.push(part);
+    }
     let inside = Inside {
         name: HAND_OVER_NAME.to_string(),
-        value: Value::Other(hand_over.to_bytes()?),
+        value: Value::Other(written.value),
         chain: Some(Vec::new()),
     };
     let entry = Entry::seal(pair, identity, rev, &inside)?.check()?;
     entries::store(conn, &entry, now)?;
     let said = i64::try_from(hand_over.made_at).unwrap_or(i64::MAX);
     held_rows::note_hand_over(conn, new, &entry.channel, rev, said)?;
-    Ok(entry)
+    Ok((entry, parts))
 }
 
 /// Drop from this device's store each hand-over it made that is not
@@ -704,10 +746,12 @@ pub enum NotAccepted {
     },
 }
 
-/// Accept the hand-over in `entry`, an entry of the pair channel of this
-/// device and the key `typed` (decision 2026-10-04 §5.1, §6). `typed` is
-/// the adder's key as a person typed it on this device, `typed_at` when
-/// it was typed, and `sync_on` whether sync is on here.
+/// Accept the hand-over in `read`, what was read of the pair channel of
+/// this device and the key `typed` (decision 2026-10-04 §5.1, §6): its
+/// entry `hand-over`, and the change entry beside it in parts (decision
+/// 2026-12-16 (post-quantum seals), rule 16). `typed` is the adder's key
+/// as a person typed it on this device, `typed_at` when it was typed, and
+/// `sync_on` whether sync is on here.
 ///
 /// The entry is taken only if the key typed signed it, and it was typed
 /// within the last hour: at `typed_at` or after it, and less than an hour
@@ -738,7 +782,7 @@ pub fn accept(
     typed: &[u8; 32],
     typed_at: i64,
     sync_on: bool,
-    entry: &CheckedEntry,
+    read: &[CheckedEntry],
     now: i64,
 ) -> Result<Accepted, PersonError> {
     drop_old_hand_overs(conn, now)?;
@@ -746,7 +790,7 @@ pub fn accept(
     // removes is kept whatever comes of it (below).
     let handed = std::cell::RefCell::new(None);
     let accepted = in_one(conn, || {
-        let hand_over = match hand_over_in(identity, typed, typed_at, entry, now)? {
+        let hand_over = match hand_over_in(identity, typed, typed_at, read, now)? {
             Ok(hand_over) => hand_over,
             Err(why) => return Ok(Accepted::Refused(why)),
         };
@@ -838,11 +882,11 @@ pub fn know_what_is_handed(
     conn: &Connection,
     identity: &NodeIdentity,
     typed: &TypedKey,
-    entry: &CheckedEntry,
+    read: &[CheckedEntry],
     now: i64,
 ) -> Result<bool, PersonError> {
     in_one(conn, || {
-        let Ok(hand_over) = hand_over_in(identity, &typed.key, typed.typed_at, entry, now)? else {
+        let Ok(hand_over) = hand_over_in(identity, &typed.key, typed.typed_at, read, now)? else {
             return Ok(false);
         };
         let statement = &hand_over.statement;
@@ -878,10 +922,11 @@ pub fn keys_that_read(conn: &Connection, now: i64) -> Result<Vec<TypedKey>, Pers
         .collect())
 }
 
-/// Give [`accept`] an entry that came from the pair channel of the key
-/// `typed`, as the device keeps that key (decision 2026-10-04 §5.1): what
-/// the node does with what its one door for a pair channel lets through.
-/// `sync_on` is whether sync is on here.
+/// Give [`accept`] what came from the pair channel of the key `typed`, as
+/// the device keeps that key (decision 2026-10-04 §5.1): what the node
+/// does with what its one door for a pair channel lets through, every
+/// entry of the typed key that it read there. `sync_on` is whether sync is
+/// on here.
 ///
 /// One transaction: the key is read again as the device keeps it now, the
 /// hand-over is accepted or refused, and what became of it is kept with
@@ -911,7 +956,7 @@ pub fn accept_typed(
     identity: &NodeIdentity,
     typed: &TypedKey,
     sync_on: bool,
-    entry: &CheckedEntry,
+    read: &[CheckedEntry],
     set_up: &[crate::at_relays::known::RelayId],
     now: i64,
 ) -> Result<Option<Accepted>, PersonError> {
@@ -941,7 +986,7 @@ pub fn accept_typed(
             &typed.key,
             typed.typed_at,
             sync_on,
-            entry,
+            read,
             now,
         )?;
         let said = accepted.says();
@@ -1035,7 +1080,7 @@ impl NotAccepted {
                     NotCounted::CountsAlready => "this device counts already",
                     NotCounted::MayNotAdd =>
                         "it was itself added, since the last change, by a device added since",
-                    NotCounted::NoRoom => "64 devices count already: a change makes room",
+                    NotCounted::NoRoom => "32 devices count already: a change makes room",
                 }
             ),
             Self::SyncIsOn => "sync is on here: `cordelia sync off` first, and then `cordelia \
@@ -1081,13 +1126,21 @@ impl NotAccepted {
     }
 }
 
-/// Read the hand-over in `entry`, where it is one that this device takes
+/// Read the hand-over in `read`, what was read of the pair channel of this
+/// device and the key `typed`, where it is one that this device takes
 /// (decision 2026-10-04 §2.2, §6). The error inside says why it is not.
+///
+/// One thing is taken from a pair channel, written by the other device's
+/// key: the entry under the name `hand-over`, and beside it the parts of
+/// the change entry it names (decision 2026-12-16 (post-quantum seals),
+/// rule 16). Its secret and statement key open only with this device's
+/// keys, for a hand-over from the typed key to it: one that does not open
+/// is not for this device.
 fn hand_over_in(
     identity: &NodeIdentity,
     typed: &[u8; 32],
     typed_at: i64,
-    entry: &CheckedEntry,
+    read: &[CheckedEntry],
     now: i64,
 ) -> Result<Result<HandOver, NotAccepted>, PersonError> {
     // A pair channel is read only with a key typed in the last hour. Two
@@ -1100,25 +1153,45 @@ fn hand_over_in(
         Err(DeriveError::Crypto(e)) => return Err(e.into()),
         Err(_) => return Ok(Err(NotAccepted::NoPairChannel)),
     };
-    if entry.channel != derive::channel_id(&pair)? {
-        return Ok(Err(NotAccepted::NotThePairChannel));
+    let channel = derive::channel_id(&pair)?;
+    let mut why = NotAccepted::NotThePairChannel;
+    let mut value = None;
+    let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
+    for entry in read {
+        if entry.channel != channel {
+            continue;
+        }
+        if entry.author != *typed {
+            if why == NotAccepted::NotThePairChannel {
+                why = NotAccepted::SignedByAnotherKey;
+            }
+            continue;
+        }
+        why = NotAccepted::NotAHandOver;
+        let Ok(inside) = entry.open(&pair) else {
+            continue;
+        };
+        let Value::Other(bytes) = inside.value else {
+            continue;
+        };
+        if inside.name == HAND_OVER_NAME {
+            value = Some(bytes);
+        } else if is_a_part(&inside.name) {
+            parts.push((inside.name, bytes));
+        }
     }
-    // One thing is taken from a pair channel, written by the other
-    // device's key: the entry under the name `hand-over`.
-    if entry.author != *typed {
-        return Ok(Err(NotAccepted::SignedByAnotherKey));
-    }
-    let Ok(inside) = entry.open(&pair) else {
-        return Ok(Err(NotAccepted::NotAHandOver));
+    let Some(value) = value else {
+        return Ok(Err(why));
     };
-    let Value::Other(bytes) = &inside.value else {
-        return Ok(Err(NotAccepted::NotAHandOver));
+    let part = |name: &str| {
+        parts
+            .iter()
+            .find(|(named, _)| named == name)
+            .map(|(_, part)| part.clone())
     };
-    if inside.name != HAND_OVER_NAME {
-        return Ok(Err(NotAccepted::NotAHandOver));
-    }
-    let hand_over = match HandOver::from_bytes(bytes) {
+    let hand_over = match HandOver::from_written(&value, part, typed, identity) {
         Ok(hand_over) => hand_over,
+        Err(HandOverError::DidNotOpen) => return Ok(Err(NotAccepted::NotForThisDevice)),
         Err(e) => return Ok(Err(NotAccepted::HandOver(e))),
     };
     // And only where it was made about when the key was typed: a pair
@@ -1483,7 +1556,7 @@ mod tests {
         new: usize,
         typed: &[u8; 32],
         sync_on: bool,
-        hand_over: &CheckedEntry,
+        hand_over: &[CheckedEntry],
     ) -> Accepted {
         let on = &s[new];
         accept(
@@ -1496,6 +1569,35 @@ mod tests {
             s.now,
         )
         .unwrap()
+    }
+
+    /// What the device `adder` writes in its pair channel with the device
+    /// whose key is `new` for `hand_over`, at revision `at`: the hand-over
+    /// and the parts of the change entry beside it (decision 2026-12-16
+    /// (post-quantum seals), rule 16), whatever the device that adds would
+    /// have made.
+    fn written_for(
+        adder: &NodeIdentity,
+        new: &[u8; 32],
+        hand_over: &HandOver,
+        at: u64,
+    ) -> Vec<CheckedEntry> {
+        let pair = derive::pair_secret(adder, new).unwrap();
+        let written = hand_over
+            .to_written(&adder.public_key(), new, &crate::several::kem_of(new))
+            .unwrap();
+        let mut out = vec![entry_by(
+            adder,
+            &pair,
+            at,
+            HAND_OVER_NAME,
+            Value::Other(written.value),
+            &[],
+        )];
+        for (name, part) in written.parts {
+            out.push(entry_by(adder, &pair, at, &name, Value::Other(part), &[]));
+        }
+        out
     }
 
     /// The bytes of the hand-over in `entry`, an entry of the pair channel
@@ -1511,15 +1613,29 @@ mod tests {
     /// whose key is `new`.
     fn hand_over_of(s: &Several, adder: usize, new: &[u8; 32], entry: &CheckedEntry) -> HandOver {
         let pair = derive::pair_secret(&s[adder].identity, new).unwrap();
-        HandOver::from_bytes(&bytes_in(entry, &pair)).unwrap()
+        let beside = s[adder].stored_in(&pair);
+        let part = |name: &str| {
+            beside.iter().find_map(|entry| {
+                let inside = entry.open(&pair).ok()?;
+                (inside.name == name).then(|| inside.value.bytes().to_vec())
+            })
+        };
+        HandOver::from_written(
+            &bytes_in(entry, &pair),
+            part,
+            &s[adder].key(),
+            &crate::several::identity_with(new),
+        )
+        .unwrap()
     }
 
     /// A device that follows another phrase, and what it hands the device
     /// whose key is `new`: a hand-over under that other phrase.
-    fn handed_by_a_stranger(new: &Machine, now: i64) -> (Machine, CheckedEntry) {
+    fn handed_by_a_stranger(new: &Machine, now: i64) -> (Machine, Vec<CheckedEntry>) {
         let stranger = Machine::new(90);
         let other = Phrase::parse(OTHER_WORDS).unwrap();
         first_statement(&stranger.conn, &stranger.identity, &other, "stranger", now).unwrap();
+        crate::several::knows_kem_of(&stranger.conn, &new.identity);
         let added = add_device(
             &stranger.conn,
             &stranger.identity,
@@ -1527,7 +1643,7 @@ mod tests {
             "theirs",
             now,
         );
-        (stranger, added.unwrap().hand_over)
+        (stranger, added.unwrap().handed())
     }
 
     // ── The device that adds ─────────────────────────────────────────
@@ -1597,10 +1713,7 @@ mod tests {
         // Both wait in the store.
         let stored = adder.stored();
         assert!(stored.contains(added.record.as_ref().unwrap()));
-        assert_eq!(
-            adder.stored_in(&pair),
-            std::slice::from_ref(&added.hand_over)
-        );
+        assert_eq!(adder.stored_in(&pair), added.handed());
         // What the adder keeps of the hand-over is where it is, its very
         // revision and the time it says: what is written over it, once it
         // has gone, is one above that revision and no lower.
@@ -1623,10 +1736,7 @@ mod tests {
             Some(AdditionSeen::NotCounted(NotCounted::CountsAlready))
         );
         assert_eq!(again.hand_over.rev, made as u64 + 100);
-        assert_eq!(
-            adder.stored_in(&pair),
-            std::slice::from_ref(&again.hand_over)
-        );
+        assert_eq!(adder.stored_in(&pair), again.handed());
         assert_eq!(who_counts(&adder.conn).unwrap().devices(), 2);
 
         // Two made in one second, and one made after the clock was set
@@ -1641,10 +1751,7 @@ mod tests {
             [says(&again), says(&same_second), says(&set_back)],
             [made as u64 + 100, made as u64 + 100, made as u64 - 5000]
         );
-        assert_eq!(
-            adder.stored_in(&pair),
-            std::slice::from_ref(&set_back.hand_over)
-        );
+        assert_eq!(adder.stored_in(&pair), set_back.handed());
         // A clock that says a time before 1970 gives no revision: nothing
         // is written. What the device handed before says a time far ahead
         // of such a clock, and goes first.
@@ -1725,12 +1832,18 @@ mod tests {
         let before = adder.stored().len();
         // The label is the statement's: what is given here is not used.
         let added = add_device(&adder.conn, &adder.identity, &listed.key(), "", now).unwrap();
-        assert_eq!((added.record, added.seen), (None, None));
+        assert_eq!((&added.record, &added.seen), (&None, &None));
         assert!(held_rows::additions(&adder.conn).unwrap().is_empty());
-        // Nothing is written but the hand-over. The one that added the
-        // device went from the store when the change was applied.
-        assert_eq!(adder.stored().len(), before + 1);
-        assert!(adder.stored().contains(&added.hand_over));
+        // Nothing is written but the hand-over, and the parts of the
+        // change entry beside it. The one that added the device went from
+        // the store when the change was applied.
+        assert_eq!(adder.stored().len(), before + added.handed().len());
+        assert!(
+            added
+                .handed()
+                .iter()
+                .all(|one| adder.stored().contains(one))
+        );
         assert_eq!(added.hand_over.rev, now as u64);
 
         let hand_over = hand_over_of(&s, 0, &listed.key(), &added.hand_over);
@@ -1750,7 +1863,7 @@ mod tests {
         let dropped = s.change(0, &[0, 1], &[]);
         let added = s.hand(0, 2);
         assert_eq!(added.seen, Some(AdditionSeen::Counted));
-        match s.accept(2, 0, &added.hand_over) {
+        match s.accept(2, 0, &added.handed()) {
             Accepted::Applied(applied) => assert_eq!(applied.number, 2),
             other => panic!("{other:?}"),
         }
@@ -1767,7 +1880,7 @@ mod tests {
         s.make_phrase(0);
         let first = s.hand(0, 1);
         assert!(matches!(
-            s.accept(1, 0, &first.hand_over),
+            s.accept(1, 0, &first.handed()),
             Accepted::Joined(_)
         ));
         let its_own = hand_over_of(&s, 0, &s.key(1), &first.hand_over).addition;
@@ -1783,7 +1896,7 @@ mod tests {
         );
         // The device that is added counts both by them.
         assert!(matches!(
-            s.accept(2, 1, &second.hand_over),
+            s.accept(2, 1, &second.handed()),
             Accepted::Joined(_)
         ));
         let kept = held_rows::additions(&s[2].conn).unwrap();
@@ -1807,7 +1920,7 @@ mod tests {
         assert_eq!(hand_over.adders_own, lets_it_add);
         assert_eq!(hand_over.adders_own.unwrap().addition.adder, s.key(0));
         assert!(matches!(
-            s.accept(3, 2, &third.hand_over),
+            s.accept(3, 2, &third.handed()),
             Accepted::Joined(_)
         ));
     }
@@ -1907,11 +2020,11 @@ mod tests {
         }
         held_rows::set_state(&on.conn, State::Applied).unwrap();
 
-        // The statement lists devices 0 and 1. With 62 more that count,
-        // the device counts 64: it adds no other. It still hands the
+        // The statement lists devices 0 and 1. With 30 more that count,
+        // the device counts 32: it adds no other. It still hands the
         // change to a key that the statement lists.
         let statement = on.held().statement.statement;
-        for n in 100..162 {
+        for n in 100..130 {
             let record = Addition::under(&statement, listed_as(n), on.key(), 5)
                 .unwrap()
                 .sign(&on.identity)
@@ -1921,7 +2034,7 @@ mod tests {
                 AdditionSeen::Counted
             );
         }
-        assert_eq!(who_counts(&on.conn).unwrap().devices(), 64);
+        assert_eq!(who_counts(&on.conn).unwrap().devices(), 32);
         assert!(matches!(
             add(on, &new.key(), "new"),
             Err(PersonError::NoRoom)
@@ -1930,13 +2043,13 @@ mod tests {
         assert_eq!(listed.record, None);
         // And to a key that counts already by a record it keeps: that key
         // takes no room. The record it makes for it adds nobody.
-        let counted = add(on, &listed_as(130).key, "added again").unwrap();
+        let counted = add(on, &listed_as(110).key, "added again").unwrap();
         assert!(counted.record.is_some());
         assert_eq!(
             counted.seen,
             Some(AdditionSeen::NotCounted(NotCounted::CountsAlready))
         );
-        assert_eq!(who_counts(&on.conn).unwrap().devices(), 64);
+        assert_eq!(who_counts(&on.conn).unwrap().devices(), 32);
         assert!(matches!(
             add(on, &new.key(), "new"),
             Err(PersonError::NoRoom)
@@ -2040,23 +2153,23 @@ mod tests {
                 left_out_as: None
             }
         );
-        // With 64 that count, a record would be made for no other key:
+        // With 32 that count, a record would be made for no other key:
         // and still for one that counts already.
         let statement = on.held().statement.statement;
-        for n in 100..161 {
+        for n in 100..(100 + 32 - 3) {
             let record = Addition::under(&statement, listed_as(n), on.key(), 5)
                 .unwrap()
                 .sign(&on.identity)
                 .unwrap();
             see_addition(&on.conn, &record, 5).unwrap();
         }
-        assert_eq!(who_counts(&on.conn).unwrap().devices(), 64);
+        assert_eq!(who_counts(&on.conn).unwrap().devices(), 32);
         assert!(matches!(
             would(on, &Machine::new(200).key(), "one more"),
             Err(PersonError::NoRoom)
         ));
         assert_eq!(
-            would_add(&on.conn, &on.identity, &listed_as(130).key, "again").unwrap(),
+            would_add(&on.conn, &on.identity, &listed_as(110).key, "again").unwrap(),
             WouldAdd::Adds {
                 counts_already: true,
                 left_out_as: None
@@ -2078,7 +2191,7 @@ mod tests {
             &s.key(1),
             s.now,
             false,
-            &by_one.hand_over,
+            &by_one.handed(),
             s.now,
         )
         .unwrap();
@@ -2117,7 +2230,7 @@ mod tests {
             &on.identity,
             &typed,
             false,
-            &added.hand_over,
+            &added.handed(),
             &[],
             now,
         )
@@ -2142,7 +2255,7 @@ mod tests {
             &on.identity,
             &typed,
             false,
-            &added.hand_over,
+            &added.handed(),
             &[],
             now + 2,
         );
@@ -2157,7 +2270,7 @@ mod tests {
             &on.identity,
             &typed,
             false,
-            &added.hand_over,
+            &added.handed(),
             &[],
             now + 3,
         )
@@ -2280,7 +2393,7 @@ mod tests {
             &on.identity,
             &typed,
             false,
-            &added.hand_over,
+            &added.handed(),
             &[],
             now + 5,
         )
@@ -2312,7 +2425,7 @@ mod tests {
             &on.identity,
             &typed,
             false,
-            &added.hand_over,
+            &added.handed(),
             &[],
             now + 6,
         )
@@ -2333,7 +2446,7 @@ mod tests {
             &on.identity,
             &typed,
             false,
-            &added.hand_over,
+            &added.handed(),
             &[],
             now,
         )
@@ -2373,7 +2486,7 @@ mod tests {
             &on.identity,
             &typed,
             false,
-            &added.hand_over,
+            &added.handed(),
             &[],
             now,
         )
@@ -2388,7 +2501,13 @@ mod tests {
         let now = s.tick();
         let on = &s[0];
         type_key(&on.conn, &on.identity, &s.key(1), Row::NoPhrase, false, now).unwrap();
-        let made = crate::person::first_entry(&s.phrase, &on.key(), "device 0").unwrap();
+        let made = crate::person::first_entry(
+            &s.phrase,
+            &on.key(),
+            &crate::several::kem_of(&on.key()),
+            "device 0",
+        )
+        .unwrap();
         crate::leaving::start_again(
             &on.conn,
             &on.identity,
@@ -2404,7 +2523,13 @@ mod tests {
         // And on a device that was alone under one, which leaves it.
         type_key(&on.conn, &on.identity, &s.key(1), Row::Alone, false, now).unwrap();
         let other = Phrase::parse(OTHER_WORDS).unwrap();
-        let made = crate::person::first_entry(&other, &on.key(), "device 0").unwrap();
+        let made = crate::person::first_entry(
+            &other,
+            &on.key(),
+            &crate::several::kem_of(&on.key()),
+            "device 0",
+        )
+        .unwrap();
         crate::leaving::start_again(
             &on.conn,
             &on.identity,
@@ -2514,7 +2639,7 @@ mod tests {
             &on.identity,
             &typed,
             false,
-            &for_another.hand_over,
+            &for_another.handed(),
             &[],
             now,
         )
@@ -2533,7 +2658,7 @@ mod tests {
             &on.identity,
             &typed,
             false,
-            &added.hand_over,
+            &added.handed(),
             &[],
             now + HOUR,
         );
@@ -2546,7 +2671,7 @@ mod tests {
             &on.identity,
             &typed,
             false,
-            &added.hand_over,
+            &added.handed(),
             &[],
             now + 11,
         );
@@ -2559,7 +2684,7 @@ mod tests {
             &on.identity,
             &typed,
             false,
-            &added.hand_over,
+            &added.handed(),
             &[],
             now + 11,
         );
@@ -2629,7 +2754,7 @@ mod tests {
         let pair = derive::pair_secret(&adder.identity, &new.key()).unwrap();
         let bytes = bytes_in(&added.hand_over, &pair);
         let empty = new.everything();
-        let refused = |typed: &[u8; 32], typed_at: i64, entry: &CheckedEntry| {
+        let refused = |typed: &[u8; 32], typed_at: i64, entry: &[CheckedEntry]| {
             let outcome =
                 accept(&new.conn, &new.identity, typed, typed_at, false, entry, now).unwrap();
             assert_eq!(new.everything(), empty);
@@ -2653,7 +2778,7 @@ mod tests {
             i64::MIN,
         ] {
             assert_eq!(
-                refused(&adder_key, typed_at, &added.hand_over),
+                refused(&adder_key, typed_at, &added.handed()),
                 NotAccepted::NotTypedInTheLastHour,
                 "{typed_at}"
             );
@@ -2666,7 +2791,7 @@ mod tests {
             &adder_key,
             i64::MIN + 5,
             false,
-            &added.hand_over,
+            &added.handed(),
             i64::MIN + 10,
         );
         assert_eq!(
@@ -2678,15 +2803,15 @@ mod tests {
         // another pair channel than that key's. And this device's own
         // key, or one that is no key, has none.
         assert_eq!(
-            refused(&s.key(3), now, &added.hand_over),
+            refused(&s.key(3), now, &added.handed()),
             NotAccepted::NotThePairChannel
         );
         assert_eq!(
-            refused(&new.key(), now, &added.hand_over),
+            refused(&new.key(), now, &added.handed()),
             NotAccepted::NoPairChannel
         );
         assert_eq!(
-            refused(&[0u8; 32], now, &added.hand_over),
+            refused(&[0u8; 32], now, &added.handed()),
             NotAccepted::NoPairChannel
         );
         // An entry of the pair channel that another key signed than the
@@ -2700,20 +2825,20 @@ mod tests {
             &[],
         );
         assert_eq!(
-            refused(&adder_key, now, &own),
+            refused(&adder_key, now, std::slice::from_ref(&own)),
             NotAccepted::SignedByAnotherKey
         );
 
         // The hand-over as the adder signs it, saying another time: made
         // an hour before the key was typed, or longer before, or an hour
         // after, or longer after. Its entry is at the revision of now.
+        let as_made = hand_over_of(&s, 0, &new.key(), &added.hand_over);
         let saying = |made_at: u64| {
             let hand_over = HandOver {
                 made_at,
-                ..HandOver::from_bytes(&bytes).unwrap()
+                ..as_made.clone()
             };
-            let value = Value::Other(hand_over.to_bytes().unwrap());
-            entry_by(&adder.identity, &pair, made, HAND_OVER_NAME, value, &[])
+            written_for(&adder.identity, &new.key(), &hand_over, made)
         };
         let hour = HOUR as u64;
         for says in [
@@ -2738,11 +2863,14 @@ mod tests {
             |name: &str, value: Value| entry_by(&adder.identity, &pair, made, name, value, &[]);
         let misnamed = by_the_adder("hand-over-2", Value::Other(bytes.clone()));
         assert_eq!(
-            refused(&adder_key, now, &misnamed),
+            refused(&adder_key, now, std::slice::from_ref(&misnamed)),
             NotAccepted::NotAHandOver
         );
         let a_text = by_the_adder(HAND_OVER_NAME, text("a hand-over"));
-        assert_eq!(refused(&adder_key, now, &a_text), NotAccepted::NotAHandOver);
+        assert_eq!(
+            refused(&adder_key, now, std::slice::from_ref(&a_text)),
+            NotAccepted::NotAHandOver
+        );
         let elsewhere = entry_by(
             &adder.identity,
             &[0xee; 32],
@@ -2758,21 +2886,49 @@ mod tests {
             made,
             elsewhere.content.clone(),
         );
-        assert_eq!(refused(&adder_key, now, &unread), NotAccepted::NotAHandOver);
+        assert_eq!(
+            refused(&adder_key, now, std::slice::from_ref(&unread)),
+            NotAccepted::NotAHandOver
+        );
         // Bytes that are no hand-over, and a hand-over that does not hold
         // together: its secret is another than the statement commits to.
         let no_hand_over = by_the_adder(HAND_OVER_NAME, Value::Other(vec![1, 2, 3]));
         assert!(matches!(
-            refused(&adder_key, now, &no_hand_over),
+            refused(&adder_key, now, std::slice::from_ref(&no_hand_over)),
             NotAccepted::HandOver(_)
         ));
+        // The secret is sealed to the device, with the statement key, in
+        // one hybrid seal (decision 2026-12-16 (post-quantum seals), rule
+        // 16): here another secret is sealed in its place.
         let mut changed = bytes.clone();
-        let secret_at = 8 + 2 + adder.held().statement.to_bytes().unwrap().len();
-        changed[secret_at] ^= 1;
+        let seal_at = 8 + 2 + adder.held().statement.to_bytes().unwrap().len();
+        let mut another = [0x77; 64];
+        another[32..].copy_from_slice(&as_made.statement_key);
+        let sealed = cordelia_crypto::hybrid::seal(
+            &cordelia_crypto::identity::x25519_pub_from_ed25519_pub(&new.key()).unwrap(),
+            &new.identity.kem_public_key().unwrap(),
+            &cordelia_crypto::hybrid::Purpose::hand_over(&adder.key(), &new.key()),
+            &another,
+        )
+        .unwrap();
+        changed[seal_at..seal_at + sealed.len()].copy_from_slice(&sealed);
         let does_not_hold = by_the_adder(HAND_OVER_NAME, Value::Other(changed));
+        let with_its_parts: Vec<CheckedEntry> =
+            added.parts.iter().cloned().chain([does_not_hold]).collect();
         assert_eq!(
-            refused(&adder_key, now, &does_not_hold),
+            refused(&adder_key, now, &with_its_parts),
             NotAccepted::HandOver(HandOverError::SecretNotCommitted)
+        );
+        // A bit of the seal changed: it opens for no device, and the
+        // device takes it for none of its own.
+        let mut changed = bytes.clone();
+        changed[seal_at] ^= 1;
+        let does_not_open = by_the_adder(HAND_OVER_NAME, Value::Other(changed));
+        let with_its_parts: Vec<CheckedEntry> =
+            added.parts.iter().cloned().chain([does_not_open]).collect();
+        assert_eq!(
+            refused(&adder_key, now, &with_its_parts),
+            NotAccepted::NotForThisDevice
         );
 
         // A hand-over that is for another device: device 0 made it for
@@ -2789,7 +2945,16 @@ mod tests {
         );
         let (new, now) = (&s[1], s.now);
         let refused = |typed: &[u8; 32], entry: &CheckedEntry| {
-            let outcome = accept(&new.conn, &new.identity, typed, now, false, entry, now).unwrap();
+            let outcome = accept(
+                &new.conn,
+                &new.identity,
+                typed,
+                now,
+                false,
+                std::slice::from_ref(entry),
+                now,
+            )
+            .unwrap();
             assert_eq!(new.everything(), empty);
             outcome
         };
@@ -2802,25 +2967,59 @@ mod tests {
         let by_another = s.hand(3, 1);
         let (new, now) = (&s[1], s.now);
         let theirs = derive::pair_secret(&s[3].identity, &new.key()).unwrap();
-        let relayed = entry_by(
+        let given = |entries: &[CheckedEntry]| {
+            accept(
+                &new.conn,
+                &new.identity,
+                &adder_key,
+                now,
+                false,
+                entries,
+                now,
+            )
+            .unwrap()
+        };
+        // As device 3 sealed it, its seal opens for no hand-over of
+        // device 0's: it is sealed for the device that adds (decision
+        // 2026-12-16 (post-quantum seals), rule 2).
+        let mut relayed: Vec<CheckedEntry> = by_another
+            .parts
+            .iter()
+            .map(|part| {
+                let inside = part.open(&theirs).unwrap();
+                entry_by(
+                    &s[0].identity,
+                    &pair,
+                    now as u64,
+                    &inside.name,
+                    inside.value,
+                    &[],
+                )
+            })
+            .collect();
+        relayed.push(entry_by(
             &s[0].identity,
             &pair,
             now as u64,
             HAND_OVER_NAME,
             Value::Other(bytes_in(&by_another.hand_over, &theirs)),
             &[],
-        );
-        let outcome = accept(
-            &new.conn,
-            &new.identity,
-            &adder_key,
-            now,
-            false,
-            &relayed,
-            now,
-        );
+        ));
         assert_eq!(
-            outcome.unwrap(),
+            given(&relayed),
+            Accepted::Refused(NotAccepted::NotForThisDevice)
+        );
+        assert_eq!(new.everything(), empty);
+        // Sealed by device 0 around the record that device 3 signed, it
+        // opens, and is refused for the record.
+        let theirs = hand_over_of(&s, 3, &new.key(), &by_another.hand_over);
+        assert_eq!(
+            given(&written_for(
+                &s[0].identity,
+                &new.key(),
+                &theirs,
+                now as u64
+            )),
             Accepted::Refused(NotAccepted::AddedByAnotherKey)
         );
         assert_eq!(new.everything(), empty);
@@ -2833,7 +3032,7 @@ mod tests {
             &adder_key,
             now - HOUR + 1,
             false,
-            &added.hand_over,
+            &added.handed(),
             now,
         );
         assert_eq!(joined.unwrap(), Accepted::Joined(first()));
@@ -2850,7 +3049,7 @@ mod tests {
                 &adder_key,
                 now,
                 false,
-                &added.unwrap().hand_over,
+                &added.unwrap().handed(),
                 now,
             );
             assert_eq!(taken.unwrap(), Accepted::Joined(first()), "{apart}");
@@ -2861,22 +3060,26 @@ mod tests {
         for (n, rev) in [(9, 1), (10, made + 9 * hour)] {
             let (adder, new) = (&s[0], Machine::new(n));
             let added = add_device(&adder.conn, &adder.identity, &new.key(), "new", now);
+            let added = added.unwrap();
             let pair = derive::pair_secret(&adder.identity, &new.key()).unwrap();
             let entry = entry_by(
                 &adder.identity,
                 &pair,
                 rev,
                 HAND_OVER_NAME,
-                Value::Other(bytes_in(&added.unwrap().hand_over, &pair)),
+                Value::Other(bytes_in(&added.hand_over, &pair)),
                 &[],
             );
+            // The parts beside it, at the revision they were written.
+            let with_its_parts: Vec<CheckedEntry> =
+                added.parts.iter().cloned().chain([entry]).collect();
             let taken = accept(
                 &new.conn,
                 &new.identity,
                 &adder_key,
                 now,
                 false,
-                &entry,
+                &with_its_parts,
                 now,
             );
             assert_eq!(taken.unwrap(), Accepted::Joined(first()), "{rev}");
@@ -2894,20 +3097,27 @@ mod tests {
         let now = s.now;
         let adder = &s[0];
         let add = |new: usize, at: i64| {
-            add_device(&adder.conn, &adder.identity, &s.key(new), "new", at)
-                .unwrap()
-                .hand_over
+            add_device(&adder.conn, &adder.identity, &s.key(new), "new", at).unwrap()
         };
-        let typed = |new: usize, entry: &CheckedEntry, at: i64| {
+        let typed = |new: usize, added: &Added, at: i64| {
             let on = &s[new];
-            accept(&on.conn, &on.identity, &adder.key(), at, false, entry, at).unwrap()
+            accept(
+                &on.conn,
+                &on.identity,
+                &adder.key(),
+                at,
+                false,
+                &added.handed(),
+                at,
+            )
+            .unwrap()
         };
 
         // The adder's clock is three hours ahead. What it hands device 1
         // says so, and is refused: it was made long after the key was
         // typed.
         let ahead = add(1, now + 3 * HOUR);
-        assert_eq!(ahead.rev, (now + 3 * HOUR) as u64);
+        assert_eq!(ahead.hand_over.rev, (now + 3 * HOUR) as u64);
         assert_eq!(
             typed(1, &ahead, now + 5),
             Accepted::Refused(NotAccepted::NotMadeWithinTheHour)
@@ -2916,9 +3126,9 @@ mod tests {
         // one above the one before, hours ahead of the clock: the
         // hand-over says the time it was made, and is taken.
         let right = add(1, now + 10);
-        assert_eq!(right.rev, ahead.rev + 1);
+        assert_eq!(right.hand_over.rev, ahead.hand_over.rev + 1);
         assert_eq!(
-            hand_over_of(&s, 0, &s.key(1), &right).made_at,
+            hand_over_of(&s, 0, &s.key(1), &right.hand_over).made_at,
             (now + 10) as u64
         );
         assert_eq!(typed(1, &right, now + 20), Accepted::Joined(first()));
@@ -2931,14 +3141,14 @@ mod tests {
         held_rows::note_hand_over(
             &adder.conn,
             &s.key(2),
-            &first_of_them.channel,
-            first_of_them.rev + 3_698,
+            &first_of_them.hand_over.channel,
+            first_of_them.hand_over.rev + 3_698,
             now + 59,
         )
         .unwrap();
         let last = add(2, now + 60);
-        assert_eq!(last.rev, now as u64 + 3_699);
-        assert!(last.rev - (now as u64 + 60) > HOUR as u64);
+        assert_eq!(last.hand_over.rev, now as u64 + 3_699);
+        assert!(last.hand_over.rev - (now as u64 + 60) > HOUR as u64);
         assert_eq!(typed(2, &last, now + 61), Accepted::Joined(first()));
     }
 
@@ -2987,14 +3197,13 @@ mod tests {
         let (adder, new) = (&s[0], &s[1]);
         let given = |sync_on: bool, now: i64| {
             let typed = adder.key();
-            let entry = &added.hand_over;
             accept(
                 &new.conn,
                 &new.identity,
                 &typed,
                 typed_at,
                 sync_on,
-                entry,
+                &added.handed(),
                 now,
             )
             .unwrap()
@@ -3051,9 +3260,7 @@ mod tests {
         let adder = &s[0];
         let pair = |new: usize| derive::pair_secret(&adder.identity, &s.key(new)).unwrap();
         let add = |new: usize, at: i64| {
-            add_device(&adder.conn, &adder.identity, &s.key(new), "new", at)
-                .unwrap()
-                .hand_over
+            add_device(&adder.conn, &adder.identity, &s.key(new), "new", at).unwrap()
         };
         let drop_at = |at: i64| drop_old_hand_overs(&adder.conn, at).unwrap();
         let kept = |new: usize| {
@@ -3065,28 +3272,28 @@ mod tests {
         // One second short of two hours after it was made, it stays.
         let made = add(1, now);
         assert_eq!(drop_at(now + 2 * HOUR - 1), 0);
-        assert_eq!(adder.stored_in(&pair(1)), std::slice::from_ref(&made));
-        assert_eq!(kept(1), (made.rev, now, true));
+        assert_eq!(adder.stored_in(&pair(1)), made.handed());
+        assert_eq!(kept(1), (made.hand_over.rev, now, true));
         // At two hours it goes, and what is kept is its revision.
-        let others = adder.stored().len() - 1;
+        let others = adder.stored().len() - made.handed().len();
         assert_eq!(drop_at(now + 2 * HOUR), 1);
         assert!(adder.stored_in(&pair(1)).is_empty());
         assert_eq!(adder.stored().len(), others);
-        assert_eq!(kept(1), (made.rev, now, false));
+        assert_eq!(kept(1), (made.hand_over.rev, now, false));
         assert_eq!(drop_at(now + 3 * HOUR), 0);
 
         // The next for that key is above it, though the store holds none
         // and the clock was set back.
         let next = add(1, now - 100);
-        assert_eq!(next.rev, made.rev + 1);
-        assert_eq!(adder.stored_in(&pair(1)), std::slice::from_ref(&next));
-        assert_eq!(kept(1), (made.rev + 1, now - 100, true));
+        assert_eq!(next.hand_over.rev, made.hand_over.rev + 1);
+        assert_eq!(adder.stored_in(&pair(1)), next.handed());
+        assert_eq!(kept(1), (made.hand_over.rev + 1, now - 100, true));
 
         // A device that adds drops them first: two hours after the time
         // that one says, it is gone.
         let later = add(2, now - 100 + 2 * HOUR);
         assert!(adder.stored_in(&pair(1)).is_empty());
-        assert_eq!(adder.stored_in(&pair(2)), std::slice::from_ref(&later));
+        assert_eq!(adder.stored_in(&pair(2)), later.handed());
         // A device that accepts drops them first, whatever comes of what
         // it is given.
         let at = now - 100 + 4 * HOUR;
@@ -3096,7 +3303,7 @@ mod tests {
             &s.key(3),
             at,
             false,
-            &later,
+            &later.handed(),
             at,
         );
         assert_eq!(
@@ -3104,7 +3311,7 @@ mod tests {
             Accepted::Refused(NotAccepted::NotThePairChannel)
         );
         assert!(adder.stored_in(&pair(2)).is_empty());
-        assert_eq!(kept(2), (later.rev, now - 100 + 2 * HOUR, false));
+        assert_eq!(kept(2), (later.hand_over.rev, now - 100 + 2 * HOUR, false));
         // So does one that fails: this device does not add itself.
         let again = add(2, at);
         assert!(
@@ -3118,18 +3325,21 @@ mod tests {
             .is_err()
         );
         assert!(adder.stored_in(&pair(2)).is_empty());
-        assert_eq!(kept(2), (again.rev, at, false));
+        assert_eq!(kept(2), (again.hand_over.rev, at, false));
 
         // One that says a time two hours or more ahead of the clock was
         // made by a clock since set back. It goes too, and does not wait
         // for that time.
         let ahead = add(3, now + 10 * HOUR);
         assert_eq!(drop_at(now + 8 * HOUR + 1), 0);
-        assert_eq!(adder.stored_in(&pair(3)), std::slice::from_ref(&ahead));
+        assert_eq!(adder.stored_in(&pair(3)), ahead.handed());
         assert_eq!(drop_at(now + 8 * HOUR), 1);
         assert!(adder.stored_in(&pair(3)).is_empty());
         // The next is above it, hours ahead of the clock.
-        assert_eq!(add(3, now + 8 * HOUR).rev, ahead.rev + 1);
+        assert_eq!(
+            add(3, now + 8 * HOUR).hand_over.rev,
+            ahead.hand_over.rev + 1
+        );
 
         // A clock that cannot be set beside the time a hand-over says:
         // the hand-over goes. The two are further apart than a number
@@ -3159,12 +3369,16 @@ mod tests {
 
         // Each of the two has handed a key the change, and each holds
         // what it handed.
-        let by_0 = s.hand(0, 2).hand_over;
-        let by_1 = s.hand(1, 3).hand_over;
-        assert_eq!(s[0].stored_in(&pair(&s, 0, 2)), std::slice::from_ref(&by_0));
-        assert_eq!(s[1].stored_in(&pair(&s, 1, 3)), std::slice::from_ref(&by_1));
-        // The one that added device 1 is there still, too.
-        assert_eq!(s[0].stored_in(&pair(&s, 0, 1)).len(), 1);
+        let (by_0, by_1) = (s.hand(0, 2), s.hand(1, 3));
+        assert_eq!(s[0].stored_in(&pair(&s, 0, 2)), by_0.handed());
+        assert_eq!(s[1].stored_in(&pair(&s, 1, 3)), by_1.handed());
+        let (by_0, by_1) = (by_0.hand_over, by_1.hand_over);
+        // The one that added device 1 is there still, too, beside the
+        // parts of its change entry.
+        assert_eq!(
+            s[0].stored_in(&pair(&s, 0, 1)).len(),
+            1 + cordelia_core::protocol::HAND_OVER_PARTS
+        );
 
         // Device 0 makes a change, and applies it as it is shown it:
         // everything it handed is gone.
@@ -3175,7 +3389,7 @@ mod tests {
         assert_eq!(kept(&s, 0, 2), (by_0.rev, false));
         // Device 1 is handed the change, and applies it as it accepts:
         // what it handed is gone.
-        let handed = s.hand(0, 1).hand_over;
+        let handed = s.hand(0, 1).handed();
         assert!(matches!(s.accept(1, 0, &handed), Accepted::Applied(_)));
         assert_eq!(s[1].latest(), change);
         assert!(s[1].stored_in(&pair(&s, 1, 3)).is_empty());
@@ -3191,9 +3405,9 @@ mod tests {
             "device 2",
             now - 50,
         );
-        let next = next.unwrap().hand_over;
-        assert_eq!(next.rev, by_0.rev + 1);
-        assert_eq!(adder.stored_in(&pair(&s, 0, 2)), [next]);
+        let next = next.unwrap();
+        assert_eq!(next.hand_over.rev, by_0.rev + 1);
+        assert_eq!(adder.stored_in(&pair(&s, 0, 2)), next.handed());
     }
 
     /// Every hand-over a device made goes from its store when it leaves
@@ -3214,11 +3428,12 @@ mod tests {
         // A device that only leaves.
         let mut s = Several::new(2);
         s.make_phrase(0);
-        let old = s.hand(0, 1).hand_over;
+        let old = s.hand(0, 1);
         let on = &s[0];
         held_rows::clear_additions(&on.conn).unwrap();
         let pair = derive::pair_secret(&on.identity, &s.key(1)).unwrap();
-        assert_eq!(on.stored_in(&pair), std::slice::from_ref(&old));
+        assert_eq!(on.stored_in(&pair), old.handed());
+        let old = old.hand_over;
         leave(&on.conn, &on.held()).unwrap();
         assert!(on.stored_in(&pair).is_empty());
         let last = held_rows::handed_over(&on.conn, &s.key(1)).unwrap();
@@ -3228,11 +3443,12 @@ mod tests {
         // A device that leaves, and applies what it is handed.
         let mut s = Several::new(3);
         s.make_phrase(0);
-        let old = s.hand(0, 1).hand_over;
+        let old = s.hand(0, 1);
         let made = s.now;
         held_rows::clear_additions(&s[0].conn).unwrap();
         let pair = derive::pair_secret(&s[0].identity, &s.key(1)).unwrap();
-        assert_eq!(s[0].stored_in(&pair), std::slice::from_ref(&old));
+        assert_eq!(s[0].stored_in(&pair), old.handed());
+        let old = old.hand_over;
         let old_secret = s[0].secret();
         assert_eq!(hand_over_of(&s, 0, &s.key(1), &old).secret, old_secret);
 
@@ -3241,7 +3457,7 @@ mod tests {
         let on = &s[2];
         first_statement(&on.conn, &on.identity, &other, &on.label, s.now).unwrap();
         let handed = s.hand(2, 0);
-        assert_eq!(s.accept(0, 2, &handed.hand_over), Accepted::Moved(first()));
+        assert_eq!(s.accept(0, 2, &handed.handed()), Accepted::Moved(first()));
         assert_ne!(s[0].secret(), old_secret);
         // What it handed under the phrase it left is gone, and it keeps
         // nothing of any hand-over it made: not the key, and not the
@@ -3258,9 +3474,10 @@ mod tests {
         // second in which it made the old one. No relay was sent the old
         // one: there is nothing for the new one to be above.
         let new = add_device(&adder.conn, &adder.identity, &s.key(1), "device 1", made);
-        let new = new.unwrap().hand_over;
+        let new = new.unwrap();
+        assert_eq!(adder.stored_in(&pair), new.handed());
+        let new = new.hand_over;
         assert_eq!(new.rev, old.rev);
-        assert_eq!(adder.stored_in(&pair), std::slice::from_ref(&new));
         assert_eq!(hand_over_of(&s, 0, &s.key(1), &new).secret, adder.secret());
     }
 
@@ -3278,18 +3495,16 @@ mod tests {
         let adder = &s[0];
         let pair = |new: usize| derive::pair_secret(&adder.identity, &s.key(new)).unwrap();
         let add = |new: usize, at: i64| {
-            add_device(&adder.conn, &adder.identity, &s.key(new), "new", at)
-                .unwrap()
-                .hand_over
+            add_device(&adder.conn, &adder.identity, &s.key(new), "new", at).unwrap()
         };
         let write_over = |at: i64| write_over_dropped(&adder.conn, &adder.identity, at).unwrap();
         let (to_1, _to_2) = (add(1, now), add(2, now));
         // A relay was sent the first, and none was sent the second.
-        kept_rows::sending(&adder.conn, &RELAY, &to_1.channel).unwrap();
+        kept_rows::sending(&adder.conn, &RELAY, &to_1.hand_over.channel).unwrap();
 
         // While the store holds them, nothing is written over either.
         assert_eq!(write_over(now + 60), 0);
-        assert_eq!(adder.stored_in(&pair(1)), std::slice::from_ref(&to_1));
+        assert_eq!(adder.stored_in(&pair(1)), to_1.handed());
         // Two hours on both go, and a delete is written over the first:
         // this device's own entry under the hand-over's name, one
         // revision above it.
@@ -3301,9 +3516,9 @@ mod tests {
         assert_eq!(over.len(), 1);
         assert_eq!(
             (over[0].author, over[0].rev, over[0].delete),
-            (adder.key(), to_1.rev + 1, true)
+            (adder.key(), to_1.hand_over.rev + 1, true)
         );
-        assert_eq!(over[0].slot, to_1.slot);
+        assert_eq!(over[0].slot, to_1.hand_over.slot);
         let inside = over[0].open(&pair(1)).unwrap();
         assert_eq!(
             (inside.name.as_str(), inside.value),
@@ -3317,18 +3532,21 @@ mod tests {
         // What the device keeps of the hand-over is as it was.
         let last = held_rows::handed_over(&adder.conn, &s.key(1)).unwrap();
         let last = last.unwrap();
-        assert_eq!((last.rev, last.held), (to_1.rev, false));
+        assert_eq!((last.rev, last.held), (to_1.hand_over.rev, false));
 
         // The next that it makes for that key is above the delete, though
         // the clock was set back: it takes the delete's place.
         let next = add(1, now - 100);
-        assert_eq!(next.rev, to_1.rev + 2);
-        assert_eq!(adder.stored_in(&pair(1)), std::slice::from_ref(&next));
+        assert_eq!(next.hand_over.rev, to_1.hand_over.rev + 2);
+        assert_eq!(adder.stored_in(&pair(1)), next.handed());
         // And once that one has gone, the delete over it is above it.
         assert_eq!(drop_old_hand_overs(&adder.conn, later).unwrap(), 1);
         assert_eq!(write_over(later), 1);
         let over = adder.stored_in(&pair(1));
-        assert_eq!((over[0].rev, over[0].delete), (to_1.rev + 3, true));
+        assert_eq!(
+            (over[0].rev, over[0].delete),
+            (to_1.hand_over.rev + 3, true)
+        );
 
         // A device that made none writes none.
         let other = &s[1];
@@ -3371,7 +3589,7 @@ mod tests {
         let by = &s[2];
         first_statement(&by.conn, &by.identity, &other, &by.label, s.now).unwrap();
         let handed = s.hand(2, 0);
-        assert_eq!(s.accept(0, 2, &handed.hand_over), Accepted::Moved(first()));
+        assert_eq!(s.accept(0, 2, &handed.handed()), Accepted::Moved(first()));
 
         let on = &s[0];
         let pair = derive::pair_secret(&on.identity, &s.key(1)).unwrap();
@@ -3462,7 +3680,7 @@ mod tests {
         let old = s.hand(0, 1);
         let (old_made, old_secret) = (s.now, s[0].secret());
         let pair = derive::pair_secret(&s[0].identity, &s.key(1)).unwrap();
-        assert_eq!(s[0].stored_in(&pair), std::slice::from_ref(&old.hand_over));
+        assert_eq!(s[0].stored_in(&pair), old.handed());
 
         // Device 0 is alone again, and leaves its phrase for the one that
         // device 2 made.
@@ -3471,21 +3689,21 @@ mod tests {
         let on = &s[2];
         first_statement(&on.conn, &on.identity, &other, &on.label, s.now).unwrap();
         let handed = s.hand(2, 0);
-        assert_eq!(s.accept(0, 2, &handed.hand_over), Accepted::Moved(first()));
+        assert_eq!(s.accept(0, 2, &handed.handed()), Accepted::Moved(first()));
 
         // The old one is shown to device 1, which follows no phrase, with
         // the key of device 0 typed an hour after it was made: nothing
         // but its age refuses it.
         let on = &s[1];
         let shown_old = |to: &Machine, typed_at: i64| {
-            let (typed, entry) = (s.key(0), &old.hand_over);
+            let (typed, entry) = (s.key(0), old.handed());
             accept(
                 &to.conn,
                 &to.identity,
                 &typed,
                 typed_at,
                 false,
-                entry,
+                &entry,
                 typed_at,
             )
             .unwrap()
@@ -3515,7 +3733,7 @@ mod tests {
         assert_eq!(s[0].number(), 1);
         assert_eq!(new.hand_over.rev, s.now as u64);
         assert!(new.hand_over.rev > old.hand_over.rev);
-        assert_eq!(s[0].stored_in(&pair), std::slice::from_ref(&new.hand_over));
+        assert_eq!(s[0].stored_in(&pair), new.handed());
         // A store that held the old one takes the new one in its place,
         // and does not take the old one back.
         let relay = Machine::new(9);
@@ -3526,7 +3744,7 @@ mod tests {
         assert_eq!(relay.stored_in(&pair), std::slice::from_ref(&new.hand_over));
 
         // The device that accepts joins the phrase the adder follows now.
-        assert_eq!(s.accept(1, 0, &new.hand_over), Accepted::Joined(first()));
+        assert_eq!(s.accept(1, 0, &new.handed()), Accepted::Joined(first()));
         assert_eq!(
             s[1].held().following.phrase_key,
             other.public_key().unwrap()
@@ -3535,7 +3753,7 @@ mod tests {
         // The old one, shown again, is not taken.
         let before = s[1].everything();
         assert_eq!(
-            s.accept(1, 0, &old.hand_over),
+            s.accept(1, 0, &old.handed()),
             Accepted::Refused(NotAccepted::AnotherPhrase)
         );
         assert_eq!(s[1].everything(), before);
@@ -3549,8 +3767,8 @@ mod tests {
         // Device `new` is given `hand_over`, with the key of device
         // `adder` typed two hours after it was made, an hour after, and
         // one second less than an hour after: what the last gives.
-        let old_and_then_not = |s: &Several, new: usize, adder: usize, hand_over: &CheckedEntry| {
-            let (on, made) = (&s[new], hand_over.rev as i64);
+        let old_and_then_not = |s: &Several, new: usize, adder: usize, added: &Added| {
+            let (on, made) = (&s[new], added.hand_over.rev as i64);
             let typed = |at: i64| {
                 accept(
                     &on.conn,
@@ -3558,7 +3776,7 @@ mod tests {
                     &s.key(adder),
                     at,
                     false,
-                    hand_over,
+                    &added.handed(),
                     at,
                 )
                 .unwrap()
@@ -3579,7 +3797,7 @@ mod tests {
         s.make_phrase(0);
         let added = s.hand(0, 1);
         assert_eq!(
-            old_and_then_not(&s, 1, 0, &added.hand_over),
+            old_and_then_not(&s, 1, 0, &added),
             Accepted::Joined(first())
         );
 
@@ -3590,17 +3808,14 @@ mod tests {
         let on = &s[1];
         first_statement(&on.conn, &on.identity, &other, &on.label, s.now).unwrap();
         let added = s.hand(0, 1);
-        assert_eq!(
-            old_and_then_not(&s, 1, 0, &added.hand_over),
-            Accepted::Moved(first())
-        );
+        assert_eq!(old_and_then_not(&s, 1, 0, &added), Accepted::Moved(first()));
 
         // A device that is one of several, handed a change it can apply.
         let mut s = Several::of_one_person(2);
         s.change(0, &[0, 1], &[]);
         let told = s.hand(0, 1);
         assert!(matches!(
-            old_and_then_not(&s, 1, 0, &told.hand_over),
+            old_and_then_not(&s, 1, 0, &told),
             Accepted::Applied(Applied { number: 2, .. })
         ));
 
@@ -3610,7 +3825,7 @@ mod tests {
         assert_eq!(s.pass(0, 1)[0], Taken::Shown(Shown::NotListed));
         let added = s.hand(0, 1);
         assert!(matches!(
-            old_and_then_not(&s, 1, 0, &added.hand_over),
+            old_and_then_not(&s, 1, 0, &added),
             Accepted::Applied(Applied { number: 2, .. })
         ));
 
@@ -3632,7 +3847,7 @@ mod tests {
         assert_eq!(s[0].number(), 2);
         let told = s.hand(0, 1);
         assert!(matches!(
-            old_and_then_not(&s, 1, 0, &told.hand_over),
+            old_and_then_not(&s, 1, 0, &told),
             Accepted::Applied(Applied { number: 2, .. })
         ));
     }
@@ -3645,7 +3860,7 @@ mod tests {
         let mut s = Several::new(3);
         s.make_phrase(0);
         let added = s.hand(0, 1);
-        assert_eq!(s.accept(1, 0, &added.hand_over), Accepted::Joined(first()));
+        assert_eq!(s.accept(1, 0, &added.handed()), Accepted::Joined(first()));
         let (adder, new) = (&s[0], &s[1]);
         assert_eq!(new.held(), adder.held());
         assert_eq!(new.secret(), adder.secret());
@@ -3669,27 +3884,27 @@ mod tests {
         // hold has stayed on the machine.
         let added = s.hand(0, 2);
         assert_eq!(
-            accepted(&s, 2, &s.key(0), true, &added.hand_over),
+            accepted(&s, 2, &s.key(0), true, &added.handed()),
             Accepted::Joined(first())
         );
     }
 
     /// A device applies a statement that does not list it only where the
     /// record of its addition counts under that statement: one that
-    /// lists 64 devices has no room for it.
+    /// lists 32 devices has no room for it.
     #[test]
     fn test_a_device_is_not_added_under_a_statement_that_has_no_room_for_it() {
         let mut s = Several::new(2);
         s.make_phrase(0);
         let mut stay = s.listed(&[0]);
-        stay.extend((100..163).map(listed_as));
+        stay.extend((100..131).map(listed_as));
         let on = &s[0];
         let change = make_change_on(&s, 0, stay);
         assert!(matches!(
             shown(&on.conn, &on.identity, &change, s.now).unwrap(),
             Shown::Applied(_)
         ));
-        assert_eq!(who_counts(&on.conn).unwrap().devices(), 64);
+        assert_eq!(who_counts(&on.conn).unwrap().devices(), 32);
 
         // The hand-over, made past the device that adds, which refuses.
         let new = &s[1];
@@ -3707,15 +3922,7 @@ mod tests {
             addition: Some(record),
             adders_own: None,
         };
-        let pair = derive::pair_secret(&on.identity, &new.key()).unwrap();
-        let entry = entry_by(
-            &on.identity,
-            &pair,
-            s.now as u64,
-            HAND_OVER_NAME,
-            Value::Other(hand_over.to_bytes().unwrap()),
-            &[],
-        );
+        let entry = written_for(&on.identity, &new.key(), &hand_over, s.now as u64);
         let empty = new.everything();
         assert_eq!(
             accepted(&s, 1, &on.key(), false, &entry),
@@ -3736,6 +3943,7 @@ mod tests {
             &on.key(),
             stay,
             &[],
+            crate::several::all_kem(),
         )
         .unwrap()
     }
@@ -3760,7 +3968,7 @@ mod tests {
         let added = s.hand(0, 1);
         let before = s[1].everything();
         assert_eq!(
-            accepted(&s, 1, &s.key(0), true, &added.hand_over),
+            accepted(&s, 1, &s.key(0), true, &added.handed()),
             Accepted::Refused(NotAccepted::SyncIsOn)
         );
         assert_eq!(s[1].everything(), before);
@@ -3772,7 +3980,7 @@ mod tests {
             held_rows::set_state(&s[1].conn, state).unwrap();
             let stopped = s[1].everything();
             assert_eq!(
-                accepted(&s, 1, &s.key(0), false, &added.hand_over),
+                accepted(&s, 1, &s.key(0), false, &added.handed()),
                 Accepted::Refused(NotAccepted::AnotherPhrase),
                 "{state:?}"
             );
@@ -3781,7 +3989,7 @@ mod tests {
         held_rows::set_state(&s[1].conn, State::Applied).unwrap();
 
         assert_eq!(
-            accepted(&s, 1, &s.key(0), false, &added.hand_over),
+            accepted(&s, 1, &s.key(0), false, &added.handed()),
             Accepted::Moved(first())
         );
         let (adder, moved) = (&s[0], &s[1]);
@@ -3821,7 +4029,7 @@ mod tests {
         let added = s.hand(0, 2);
         let before = s[2].everything();
         assert_eq!(
-            accepted(&s, 2, &s.key(0), false, &added.hand_over),
+            accepted(&s, 2, &s.key(0), false, &added.handed()),
             Accepted::Refused(NotAccepted::AnotherPhrase)
         );
         assert_eq!(s[2].everything(), before);
@@ -3849,6 +4057,7 @@ mod tests {
             &on.key(),
             vec![on.listed()],
             &[],
+            crate::several::all_kem(),
         )
         .unwrap();
         assert!(matches!(
@@ -3875,7 +4084,7 @@ mod tests {
 
         let added = s.hand(0, 1);
         assert!(matches!(
-            s.accept(1, 0, &added.hand_over),
+            s.accept(1, 0, &added.handed()),
             Accepted::Moved(_)
         ));
         let moved = &s[1];
@@ -3909,7 +4118,7 @@ mod tests {
         // change is brought.
         let again = s.hand(0, 1);
         assert_eq!(
-            accepted(&s, 1, &s.key(0), false, &again.hand_over),
+            accepted(&s, 1, &s.key(0), false, &again.handed()),
             Accepted::Refused(NotAccepted::BringsNoChange)
         );
         assert_eq!(s[1].everything(), before);
@@ -3920,7 +4129,7 @@ mod tests {
         let told = s.hand(0, 1);
         assert_eq!(told.record, None);
         assert_eq!(
-            s.accept(1, 0, &told.hand_over),
+            s.accept(1, 0, &told.handed()),
             Accepted::Applied(Applied {
                 number: 2,
                 left: Some(1),
@@ -3934,7 +4143,7 @@ mod tests {
         assert_eq!(s[1].text("notes", "a.md").as_deref(), Some("one"));
         // Told again, it brings no change.
         assert_eq!(
-            s.accept(1, 0, &told.hand_over),
+            s.accept(1, 0, &told.handed()),
             Accepted::Refused(NotAccepted::BringsNoChange)
         );
         // It keeps no record of an addition now, and its statement lists
@@ -3950,7 +4159,7 @@ mod tests {
         // both are clear (decision 2026-10-24 (removal), rule 8).
         let its_own = s.change(2, &[0, 1, 2], &[]);
         let told = s.hand(0, 2);
-        assert_eq!(s.accept(2, 0, &told.hand_over), Accepted::SetAside);
+        assert_eq!(s.accept(2, 0, &told.handed()), Accepted::SetAside);
         assert_eq!(s[2].state(), State::Applied);
         assert_eq!(s[2].latest(), its_own);
         assert_eq!(s[2].apart(), Some(change));
@@ -3981,7 +4190,7 @@ mod tests {
         s.change(0, &[0, 1, 2], &[3]);
         let told = s.hand(0, 1);
         assert_eq!(
-            s.accept(1, 0, &told.hand_over),
+            s.accept(1, 0, &told.handed()),
             Accepted::Refused(NotAccepted::NotClear)
         );
         // Nothing changed but where it stands: the change it follows lists
@@ -4005,7 +4214,7 @@ mod tests {
         held_rows::keep_removed(&s[2].conn, &[s.key(2)], s.now).unwrap();
         let before = s[2].everything();
         assert_eq!(
-            s.accept(2, 0, &told.hand_over),
+            s.accept(2, 0, &told.handed()),
             Accepted::Refused(NotAccepted::Removed)
         );
         assert_eq!(but_its_state(s[2].everything()), but_its_state(before));
@@ -4023,7 +4232,7 @@ mod tests {
         s.change(0, &[0, 1, 2], &[]);
         let told = s.hand(0, 1);
         assert!(matches!(
-            s.accept(1, 0, &told.hand_over),
+            s.accept(1, 0, &told.handed()),
             Accepted::Applied(Applied { number: 2, .. })
         ));
         assert_eq!(s[1].state(), State::Applied);
@@ -4055,7 +4264,7 @@ mod tests {
         // it hands over is the one this device has applied.
         let behind = s.hand(1, 2);
         assert_eq!(
-            s.accept(2, 1, &behind.hand_over),
+            s.accept(2, 1, &behind.handed()),
             Accepted::Refused(NotAccepted::BringsNoChange)
         );
         // A statement made apart from the one that stopped it, though it
@@ -4065,7 +4274,7 @@ mod tests {
         let apart = s.hand(1, 2);
         assert_eq!(apart.record, None);
         assert_eq!(
-            s.accept(2, 1, &apart.hand_over),
+            s.accept(2, 1, &apart.handed()),
             Accepted::Refused(NotAccepted::NotAfterTheChangeThatStoppedIt)
         );
         assert_eq!(s[2].everything(), stopped);
@@ -4076,7 +4285,7 @@ mod tests {
         let added = s.hand(0, 2);
         assert_eq!(added.seen, Some(AdditionSeen::Counted));
         assert_eq!(
-            s.accept(2, 0, &added.hand_over),
+            s.accept(2, 0, &added.handed()),
             Accepted::Applied(Applied {
                 number: 2,
                 left: Some(1),
@@ -4140,7 +4349,7 @@ mod tests {
         let told = s.hand(0, 1);
         assert_eq!(told.record, None);
         assert_eq!(
-            s.accept(1, 0, &told.hand_over),
+            s.accept(1, 0, &told.handed()),
             Accepted::Applied(Applied {
                 number: 2,
                 left: Some(1),
@@ -4156,25 +4365,27 @@ mod tests {
     /// The entry of `hand_over` as device `adder` writes it in its pair
     /// channel with device `new`: whatever the device that adds would
     /// have made.
-    fn written_by(s: &Several, adder: usize, new: usize, hand_over: &HandOver) -> CheckedEntry {
-        let pair = derive::pair_secret(&s[adder].identity, &s.key(new)).unwrap();
-        entry_by(
-            &s[adder].identity,
-            &pair,
-            s.now as u64,
-            HAND_OVER_NAME,
-            Value::Other(hand_over.to_bytes().unwrap()),
-            &[],
-        )
+    fn written_by(
+        s: &Several,
+        adder: usize,
+        new: usize,
+        hand_over: &HandOver,
+    ) -> Vec<CheckedEntry> {
+        written_for(&s[adder].identity, &s.key(new), hand_over, s.now as u64)
     }
 
     /// What hands a device `statement`, which lists it and commits to
     /// `secret`, with its change entry as the phrase makes it.
     fn handing(s: &Several, statement: Statement, secret: [u8; 32]) -> HandOver {
         let signed = statement.sign(&s.phrase.signing_key().unwrap()).unwrap();
-        let entry =
-            change_entry::entry_of(&s.phrase, &signed, &ForPhrase::first(secret), s.now as u64)
-                .unwrap();
+        let entry = change_entry::entry_of(
+            &s.phrase,
+            &signed,
+            &ForPhrase::first(secret),
+            crate::several::all_kem(),
+            s.now as u64,
+        )
+        .unwrap();
         HandOver {
             made_at: s.now as u64,
             statement: signed,
@@ -4219,7 +4430,7 @@ mod tests {
 
         // The statement made apart from the one it has applied.
         assert_eq!(
-            s.accept(2, 1, &apart.hand_over),
+            s.accept(2, 1, &apart.handed()),
             Accepted::Refused(NotAccepted::NotAfterTheChangeThatStoppedIt)
         );
         assert_eq!(
@@ -4361,7 +4572,7 @@ mod tests {
                 Accepted::Refused(NotAccepted::AnotherPhrase)
             );
             assert_eq!(
-                accepted(&s, 1, &s.key(0), sync_on, &told.hand_over),
+                accepted(&s, 1, &s.key(0), sync_on, &told.handed()),
                 Accepted::Refused(NotAccepted::BringsNoChange)
             );
         }

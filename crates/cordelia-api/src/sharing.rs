@@ -153,6 +153,11 @@ pub struct Refusal {
     pub line: String,
 }
 
+/// The word of a refusal for a device that has no ML-KEM key at the relays
+/// (decision 2026-12-16 (post-quantum seals), rule 9): nothing is sealed to
+/// it.
+pub const NO_NEW_KEY: &str = "no_new_key";
+
 /// Why nothing was done: a refusal of a person's, or the node's own
 /// failure.
 #[derive(Debug)]
@@ -943,7 +948,7 @@ pub(crate) fn may_share(
         return refused(
             "channel_full",
             format!(
-                "\"{name}\" shows 64 keys on this device, which is the most: make it anew without \
+                "\"{name}\" shows {SHARED_MAX_KEYS} keys on this device, which is the most: make it anew without \
                  some (cordelia shared reset)."
             ),
         );
@@ -1063,6 +1068,14 @@ pub fn make_share(
     let (pair, secret) =
         share_pair(identity, &to.key).ok_or_else(|| PersonError::Held("no share pair".into()))?;
     let channel = to.filing.channel;
+    // The card is sealed to the taker's ML-KEM key, and to nothing less
+    // (decision 2026-12-16 (post-quantum seals), rule 9).
+    let Some(kem) = crate::kem::key_of(conn, identity, &to.key)? else {
+        return refused(
+            NO_NEW_KEY,
+            crate::kem::no_new_key(&format!("The device ({})", six_words(&to.key))),
+        );
+    };
     let refusal = in_one(conn, || {
         // Checked again where it is written: a removal or an offer may
         // have come since the plan.
@@ -1086,9 +1099,12 @@ pub fn make_share(
             for_key: to.key,
             card: to.filing.card.clone(),
         };
+        let value = share
+            .to_value(&own, &kem)
+            .map_err(|e| PersonError::Held(format!("a share: {e}")))?;
         let inside = Inside {
             name,
-            value: Value::Other(share.to_value()),
+            value: Value::Other(value),
             chain: Some(Vec::new()),
         };
         let entry = Entry::seal(&secret, identity, rev, &inside)?.check()?;
@@ -1390,7 +1406,10 @@ pub(crate) fn take_one(
         let Ok(inside) = entry.open(&secret) else {
             continue;
         };
-        let Ok(share) = Share::from_value(&inside.value) else {
+        let Some(named) = Share::channel_named(&inside.name) else {
+            continue;
+        };
+        let Ok(share) = Share::from_value(&inside.value, &named, &taker.key, identity) else {
             continue;
         };
         let id = share.card.channel_id()?;

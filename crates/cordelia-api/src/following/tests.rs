@@ -1049,7 +1049,8 @@ fn new_whose_subscription_is_refused_makes_nothing() {
 }
 
 /// `--new` is refused where the list, with the lines it would say to add,
-/// would name more than 64 devices (rule 1); at 64 it is not.
+/// would name more than 48 devices (rule 1; 64 before decision 2026-12-16
+/// (post-quantum seals), rule 15, whence the name); at 48 it is not.
 #[test]
 fn new_is_refused_where_the_list_would_pass_64_devices() {
     let s = devices(1);
@@ -1058,13 +1059,13 @@ fn new_is_refused_where_the_list_would_pass_64_devices() {
             .map(|n| format!("{} member-{n}\n", id(&member(n).public_key())))
             .collect()
     };
-    assert!(planned(&s, Some(&others(63)), FIRST, true).is_ok());
+    assert!(planned(&s, Some(&others(47)), FIRST, true).is_ok());
     assert_eq!(
-        refusal(planned(&s, Some(&others(64)), FIRST, true)),
+        refusal(planned(&s, Some(&others(48)), FIRST, true)),
         (
             "channel_full",
             format!(
-                "With your devices, the list of {REPOSITORY} would name 65, and a list names 64 \
+                "With your devices, the list of {REPOSITORY} would name 49, and a list names 48 \
                  at most: delete some lines in a pull request first. Nothing was made."
             )
         )

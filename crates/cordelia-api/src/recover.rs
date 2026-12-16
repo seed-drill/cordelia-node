@@ -239,15 +239,18 @@ impl Read {
     }
 
     /// The recovery's statement ([`crate::change::prepare_recovery`]),
-    /// which lists as removed every key that any change read removes.
+    /// which lists as removed every key that any change read removes, its
+    /// secret sealed to the machine that recovers under its ML-KEM key in
+    /// `kem` (decision 2026-12-16 (post-quantum seals), rule 1).
     pub fn prepare(
         &self,
         from: &SignedStatement,
         apart: Option<&SignedStatement>,
         maker: cordelia_crypto::statement::Device,
         removed: &[[u8; 32]],
+        kem: &cordelia_crypto::hybrid::KemKeys,
     ) -> Result<crate::change::Prepared, PersonError> {
-        crate::change::prepare_recovery(from, apart, &self.all(), maker, removed)
+        crate::change::prepare_recovery(from, apart, &self.all(), maker, removed, kem)
     }
 }
 
@@ -292,7 +295,7 @@ pub struct Row {
     /// handed it.
     pub signed: usize,
     /// The keys that signed a record of it which fails for one thing
-    /// only, that 64 devices counted already (decision 2026-10-04 §9,
+    /// only, that 32 devices counted already (decision 2026-10-04 §9,
     /// step 3): each with when its record says so and the label it gave,
     /// in the order of their own rows (decision 2026-10-17 §2.4). Each of
     /// them may add: it is a device of the statement, or a key that counts
@@ -1935,6 +1938,7 @@ mod tests {
             &s.key(0),
             s.listed(&[0, 1]),
             &[],
+            crate::several::all_kem(),
         )
         .unwrap();
         let third = s.change(0, &[0, 1], &[]);
@@ -1978,7 +1982,16 @@ mod tests {
         assert_eq!((second_of.entry.id(), none), (other.id(), 0));
         let made_after = |entry: &CheckedEntry| {
             let after = candidate(entry).statement;
-            make_change(&s.phrase, &after, entry, &s.key(0), s.listed(&[0, 1]), &[]).unwrap()
+            make_change(
+                &s.phrase,
+                &after,
+                entry,
+                &s.key(0),
+                s.listed(&[0, 1]),
+                &[],
+                crate::several::all_kem(),
+            )
+            .unwrap()
         };
         let after_other = made_after(&other);
         let apart_from_second = made_after(&first);
@@ -2027,6 +2040,7 @@ mod tests {
                 &s.key(0),
                 s.listed(stay),
                 &removed,
+                crate::several::all_kem(),
             )
             .unwrap()
         };
@@ -2056,7 +2070,13 @@ mod tests {
         assert_eq!(on_neither, 1);
         let maker = || Device::new(Machine::new(9).key(), "new machine").unwrap();
         let prepared = changes
-            .prepare(&found.from.statement, Some(&second.statement), maker(), &[])
+            .prepare(
+                &found.from.statement,
+                Some(&second.statement),
+                maker(),
+                &[],
+                crate::several::all_kem(),
+            )
             .unwrap();
         let signs = Statement::from_bytes(prepared.bytes()).unwrap();
         assert_eq!(signs.removed, every);
@@ -2075,6 +2095,7 @@ mod tests {
             &two,
             maker(),
             &[],
+            crate::several::all_kem(),
         )
         .unwrap();
         assert_eq!(
@@ -2090,7 +2111,8 @@ mod tests {
                     Some(&second.statement),
                     read,
                     maker(),
-                    &[]
+                    &[],
+                    crate::several::all_kem()
                 ),
                 Err(PersonError::NotAllRead)
             ));
@@ -2655,6 +2677,7 @@ mod tests {
             &[&from.statement.statement],
             maker,
             &removed,
+            crate::several::all_kem(),
         )
         .unwrap()
         .sign(&phrase, &from.entry, &[])
@@ -2984,8 +3007,8 @@ mod tests {
 
     /// **No device can push another out of a recovery by what it signs**
     /// (decision 2026-10-04 §9, step 3). A statement lists two devices,
-    /// and the first signs 300 records of additions: 62 count, and the
-    /// rest do not. The other device is shown all the same, straight
+    /// and the first signs 300 records of additions: 30 count, and the
+    /// rest do not, of which a reader keeps 256. The other device is shown all the same, straight
     /// after the first: it is asked about, and what it wrote comes back.
     ///
     /// A record that does not count is shown as that and is asked
@@ -3031,13 +3054,17 @@ mod tests {
         let counted = cordelia_core::protocol::MAX_COUNTED_DEVICES;
         assert!(read.rows[..counted].iter().all(|row| row.counts));
         assert!(read.rows[counted..].iter().all(|row| !row.counts));
-        assert_eq!(read.not_shown.len(), 2 + 300 - RECOVERY_MAX_DEVICES_SHOWN);
+        // The 32 that count, and the 256 that do not that a reader keeps:
+        // the 14 more are let go.
+        let kept = counted + cordelia_core::protocol::MAX_NOT_COUNTED_RECORDS;
+        assert_eq!(kept, 288);
+        assert_eq!(read.not_shown.len(), kept - RECOVERY_MAX_DEVICES_SHOWN);
         // One row for a key, shown or not.
         let mut keys: Vec<[u8; 32]> = read.rows.iter().map(|row| row.key).collect();
         keys.extend(read.not_shown.iter().map(|row| row.key));
         keys.sort_unstable();
         keys.dedup();
-        assert_eq!(keys.len(), 302);
+        assert_eq!(keys.len(), kept);
 
         // Device 0 may be in someone else's hands, and so may each key
         // that it added and that counts. Device 1 is lost.
@@ -3048,7 +3075,10 @@ mod tests {
         });
         assert_eq!(made.shown.gone.len(), counted);
         assert!(made.shown.still_have.is_empty());
-        assert_eq!(made.shown.not_shown.len(), 46);
+        assert_eq!(
+            made.shown.not_shown.len(),
+            kept - RECOVERY_MAX_DEVICES_SHOWN
+        );
         let (number, to_look, read_before) = recovered(&node, &made).await;
         assert_eq!(to_look.takes, [k1]);
         {
@@ -3155,15 +3185,15 @@ mod tests {
         };
         let mut personal = gone_two.at_the_relay[1].1.clone();
         personal.push(record_by(&s[1].identity, phone_key, "phone"));
-        for n in 0..62u16 {
+        for n in 0..30u16 {
             let key = identity_of(1_000 + n).public_key();
             personal.push(record_by(&s[0].identity, key, &format!("added {n}")));
         }
-        // Device 1 signed a record for one of the 62 too: that key
+        // Device 1 signed a record for one of the 30 too: that key
         // counts already, by the record of device 0.
         let counted_twice = identity_of(1_000).public_key();
         personal.push(record_by(&s[1].identity, counted_twice, "added 0, again"));
-        // And two of the 62, which device 0 added, signed records: one
+        // And two of the 30, which device 0 added, signed records: one
         // for the phone, and one for a key of nobody's. Neither is a
         // device of the statement, and each may add.
         let nobody = identity_of(600).public_key();
@@ -3182,7 +3212,7 @@ mod tests {
         let statement_key = *phrase().statement_key().unwrap();
         let read =
             read_generation(&from, &statement_key, &s[0].secret(), &personal, s.now).unwrap();
-        // The two devices, the 62 that count, and then the phone and
+        // The two devices, the 30 that count, and then the phone and
         // the key of nobody's, in the order of keeping: each adder's first
         // key is in the first turn, where device 1, a device of the
         // statement, comes first (decision 2026-10-17 §2.2). Each row
@@ -3190,7 +3220,7 @@ mod tests {
         // out. One row for a key: the phone's is by the record of device
         // 1, whose row comes first, and shows the other's label too.
         let counted = cordelia_core::protocol::MAX_COUNTED_DEVICES;
-        assert_eq!(counted, 64);
+        assert_eq!(counted, 32);
         assert_eq!(read.rows.len(), counted + 2);
         assert_eq!((read.rows[0].key, read.rows[1].key), (k0, k1));
         let all_count = |rows: &[Row]| rows.iter().all(|row| row.counts && row.no_room.is_empty());
@@ -3205,7 +3235,7 @@ mod tests {
         assert_eq!(of_the_phone.added_by, Some((k1, AT)));
         let by = [(k1, AT, "phone".into()), (k1001, AT, "their phone".into())];
         assert_eq!(of_the_phone.no_room, by);
-        // The record that one of the 62 signed for a key of nobody's
+        // The record that one of the 30 signed for a key of nobody's
         // fails for the bound alone too: its adder may add.
         let other = &read.rows[nobody_at];
         assert_eq!((other.key, other.counts), (nobody, false));
@@ -3217,7 +3247,7 @@ mod tests {
             counted + 2
         );
 
-        // What is said of the two devices, and of the 62: each of those
+        // What is said of the two devices, and of the 30: each of those
         // was added by device 0.
         let said = |of_0: Answer, of_1: Answer| -> Vec<Answer> {
             let mut answers = vec![of_0, of_1];
@@ -3226,7 +3256,7 @@ mod tests {
         };
         // The phone is asked about where device 1 was not said to be in
         // someone else's hands, whatever was said of device 0: the other
-        // key that added it, one of the 62, may be in someone else's
+        // key that added it, one of the 30, may be in someone else's
         // hands here.
         for of_0 in [Have, Lost, OtherHands] {
             for (of_1, asked) in [(Have, true), (Lost, true), (OtherHands, false)] {
@@ -3355,14 +3385,14 @@ mod tests {
         assert_eq!(node.text(LAB, "p.md").as_deref(), Some("of the phone"));
     }
 
-    /// **A device added since, kept out by the 64, is asked about where
+    /// **A device added since, kept out by the 32, is asked about where
     /// its adder may add** (decision 2026-10-04 §9, step 3): also where
     /// that adder is no device of the statement, but a key that counts
     /// and that a device of the statement added. A chain is two long.
     ///
-    /// A statement lists device 0 and device 1. Device 0 added 61 keys
+    /// A statement lists device 0 and device 1. Device 0 added 29 keys
     /// since, a desktop among them, and all of them count. The desktop
-    /// added two: the first that is read counts, as the 64th, and the
+    /// added two: the first that is read counts, as the 32nd, and the
     /// other, a tablet, finds no room. The one that counts added a third
     /// key: it may not add, and that record fails for that.
     ///
@@ -3407,7 +3437,7 @@ mod tests {
         let third = identity_of(703).public_key();
         let base = {
             let mut personal = gone_two.at_the_relay[1].1.clone();
-            for n in 0..60u16 {
+            for n in 0..28u16 {
                 let key = identity_of(1_000 + n).public_key();
                 personal.push(record_by(&s[0].identity, key, &format!("added {n}")));
             }
@@ -3451,7 +3481,7 @@ mod tests {
         ));
         let read = reads(&personal);
 
-        // Both devices, the 62 that count, the tablet, and the third.
+        // Both devices, the 30 that count, the tablet, and the third.
         let counted = cordelia_core::protocol::MAX_COUNTED_DEVICES;
         assert_eq!(read.rows.len(), counted + 2);
         assert!(read.rows[..counted].iter().all(|row| row.counts));
@@ -3555,17 +3585,17 @@ mod tests {
     /// no row, shown or not.
     ///
     /// A statement lists device 0 and device 1, and removes device 2.
-    /// Device 0 signed 62 additions, which are read first and count, and
+    /// Device 0 signed 30 additions, which are read first and count, and
     /// a record for device 1. Device 1 added a phone since, which only
-    /// the bound of 64 keeps out, and signed a record for the key that
-    /// the statement removes. One of the 62 then signed records for keys
+    /// the bound of 32 keeps out, and signed a record for the key that
+    /// the statement removes. One of the 30 then signed records for keys
     /// of nobody's: each fails for the bound alone, and is read after
     /// those three.
     ///
     /// With no more records that do not count than a reader keeps, each
     /// key has a row and the count is 0. With more, the records for keys
     /// that count or are removed go first, and then the last of the keys
-    /// of nobody's that the one of the 62 dealt itself: the phone, device
+    /// of nobody's that the one of the 30 dealt itself: the phone, device
     /// 1's first, keeps its row. The count says how many keys have no
     /// row, and neither a device of the statement nor a key that it
     /// removes is counted.
@@ -3601,10 +3631,10 @@ mod tests {
             cordelia_core::protocol::MAX_COUNTED_DEVICES,
             cordelia_core::protocol::MAX_NOT_COUNTED_RECORDS,
         );
-        assert_eq!((counted, kept, RECOVERY_MAX_DEVICES_SHOWN), (64, 256, 256));
+        assert_eq!((counted, kept, RECOVERY_MAX_DEVICES_SHOWN), (32, 256, 256));
         let base = {
             let mut handed = s[0].stored_in(&personal);
-            for n in 0..62u16 {
+            for n in 0..30u16 {
                 let key = identity_of(1_000 + n).public_key();
                 handed.push(record_by(&s[0].identity, key, &format!("added {n}")));
             }
@@ -3630,7 +3660,7 @@ mod tests {
             ));
             handed
         };
-        // One of the 62 signs `more` records, for keys of nobody's.
+        // One of the 30 signs `more` records, for keys of nobody's.
         let nobodys = |n: usize| identity_of(2_000 + n as u16).public_key();
         let statement_key = *phrase().statement_key().unwrap();
         let reads = |more: usize| {
@@ -3648,7 +3678,7 @@ mod tests {
         // and are in neither list of the statement: counted here from
         // the keys themselves.
         let with_no_row = |read: &Generation, more: usize| {
-            let mut keys: Vec<[u8; 32]> = (0..62u16)
+            let mut keys: Vec<[u8; 32]> = (0..30u16)
                 .map(|n| identity_of(1_000 + n).public_key())
                 .collect();
             keys.extend([k1, phone, removed]);
@@ -3660,7 +3690,7 @@ mod tests {
 
         // Three records that do not count, and 253 more: as many as a
         // reader keeps. Each key has a row, and the count is 0. The
-        // phone is one that only the bound of 64 kept out, under the
+        // phone is one that only the bound of 32 kept out, under the
         // device that added it.
         let within = reads(kept - 3);
         assert_eq!(within.no_row, 0);
@@ -3675,14 +3705,14 @@ mod tests {
         let of_the_phone = &within.rows[counted..];
         let of_the_phone = of_the_phone.iter().find(|row| row.key == phone).unwrap();
         assert_eq!(of_the_phone.no_room, [(k1, AT, "phone".into())]);
-        // With no record but those of the 62, and with none at all.
+        // With no record but those of the 30, and with none at all.
         let few = read_generation(&from, &statement_key, &s[0].secret(), &base, s.now).unwrap();
         assert_eq!((few.no_row, few.rows.len()), (0, counted + 2));
         let none = read_generation(&from, &statement_key, &s[0].secret(), &[], s.now).unwrap();
         assert_eq!((none.no_row, none.rows.len()), (0, 2));
 
         // The keys of nobody's that `more` records add, in the order in
-        // which the one of the 62 that signed them keeps them: each says
+        // which the one of the 30 that signed them keeps them: each says
         // the same time, so by key.
         let in_its_order = |more: usize| {
             let mut keys: Vec<[u8; 32]> = (0..more).map(nobodys).collect();
@@ -3741,13 +3771,13 @@ mod tests {
     /// it.
     ///
     /// A statement lists device 0 and device 1, and removes device 2.
-    /// Device 0 added 61 keys, which count. The first of them, in order
-    /// of key, added a key that counts as the 64th, and may not add; and
+    /// Device 0 added 29 keys, which count. The first of them, in order
+    /// of key, added a key that counts as the 32nd, and may not add; and
     /// it signed a record for the key that the statement removes. The
     /// second, which may add, signed a record for a tablet: it fails only
-    /// for the bound of 64. The key that may not add signed a record for
+    /// for the bound of 32. The key that may not add signed a record for
     /// a watch, then one for the tablet too, and one for the removed key:
-    /// each fails for another reason than the bound. Others of the 61
+    /// each fails for another reason than the bound. Others of the 29
     /// signed records for keys of nobody's, which fail only for the bound.
     ///
     /// With as many records that do not count as a reader keeps, no row
@@ -3787,12 +3817,12 @@ mod tests {
         };
         let record_by =
             |adder: &NodeIdentity, key: [u8; 32], label: &str| record_at(adder, key, label, AT);
-        // The 61 that device 0 added, in order of key: the entries of a
+        // The 29 that device 0 added, in order of key: the entries of a
         // key that the statement does not list are read in that order.
-        let mut added: Vec<NodeIdentity> = (0..61u16).map(|n| identity_of(1_000 + n)).collect();
+        let mut added: Vec<NodeIdentity> = (0..29u16).map(|n| identity_of(1_000 + n)).collect();
         added.sort_by_key(NodeIdentity::public_key);
         let (first, second) = (&added[0], &added[1]);
-        // The key that the first of them adds: it counts as the 64th,
+        // The key that the first of them adds: it counts as the 32nd,
         // and may not add. Its entries are read after the second's.
         let may_not_add = (2_000..2_100u16)
             .map(identity_of)
@@ -3806,7 +3836,7 @@ mod tests {
             for one in &added {
                 handed.push(record_by(&s[0].identity, one.public_key(), "added"));
             }
-            handed.push(record_by(first, may_not_add.public_key(), "the 64th"));
+            handed.push(record_by(first, may_not_add.public_key(), "the 32nd"));
             handed.push(record_by(first, removed, "removed"));
             handed.push(record_by(second, tablet, "tablet"));
             handed.push(record_by(&may_not_add, watch, "watch"));
@@ -3815,13 +3845,13 @@ mod tests {
             handed.push(record_by(&may_not_add, removed, "removed, by another"));
             handed
         };
-        // Records for keys of nobody's, signed by the others of the 61,
+        // Records for keys of nobody's, signed by the others of the 29,
         // which may add: each fails only for the bound, and is kept
         // before every record above but the tablet's by the second.
         let fillers: Vec<CheckedEntry> = (0..kept)
             .map(|n| {
                 let nobodys = identity_of(3_000 + n as u16).public_key();
-                record_by(&added[2 + n % 59], nobodys, "nobody's")
+                record_by(&added[2 + n % 27], nobodys, "nobody's")
             })
             .collect();
         let statement_key = *phrase().statement_key().unwrap();
@@ -4002,14 +4032,14 @@ mod tests {
         }
     }
 
-    /// **A row of a key that the 64 kept out shows the label that each
+    /// **A row of a key that the 32 kept out shows the label that each
     /// adder that may add gave it, each beside that adder, in the order of
     /// the adders' rows** (decision 2026-10-17 §1, property 3, §2.4), and
     /// the row stands at the best place that any of its records gives it
     /// (§2.2).
     ///
-    /// A statement lists device 0 and device 1. Device 0 adds 62 keys, and
-    /// 64 count: X and Y, the lowest two of those keys, are among them, and
+    /// A statement lists device 0 and device 1. Device 0 adds 30 keys, and
+    /// 32 count: X and Y, the lowest two of those keys, are among them, and
     /// each may add. Device 1 adds a watch, and then a phone. X adds the
     /// phone too, under another label, and Y adds a tablet. In the first
     /// turn device 1 is dealt the watch, X the phone and Y the tablet; the
@@ -4030,7 +4060,7 @@ mod tests {
         let from = candidate(&s[0].latest());
         let statement = from.statement.statement.clone();
         let personal = s[0].personal();
-        let mut added: Vec<NodeIdentity> = (0..62u16).map(|n| identity_of(1_000 + n)).collect();
+        let mut added: Vec<NodeIdentity> = (0..30u16).map(|n| identity_of(1_000 + n)).collect();
         added.sort_by_key(NodeIdentity::public_key);
         let (x, y) = (&added[0], &added[1]);
         let kx = x.public_key();
@@ -4098,7 +4128,7 @@ mod tests {
         assert_eq!(asked_for_room(&read.rows, &answers, counted + 1), None);
     }
 
-    /// **A key that a key the 64 kept out added has no row, and is
+    /// **A key that a key the 32 kept out added has no row, and is
     /// counted nowhere** (decision 2026-10-17 §2.3): its record is signed
     /// by a key that does not count, so no reader takes it. The row of the
     /// key that added it says that it signed a record, which is looked for
@@ -4106,12 +4136,12 @@ mod tests {
     /// by that key, that opens and holds a record whose signature holds by
     /// that key.
     ///
-    /// A statement lists device 0 and device 1. Device 0 adds 62 keys, and
-    /// 64 count. Device 1 adds a tablet and a watch, which the 64 keep out.
+    /// A statement lists device 0 and device 1. Device 0 adds 30 keys, and
+    /// 32 count. Device 1 adds a tablet and a watch, which the 32 keep out.
     /// The tablet adds a phone. The watch signs a delete under an `added/`
     /// name, a word under a name's place, an entry that does not open, and
     /// entries that hold no record that it signed; device 0 signs records,
-    /// and is no key of a row that the 64 kept out.
+    /// and is no key of a row that the 32 kept out.
     #[test]
     fn test_a_key_added_by_a_key_the_64_kept_out_has_no_row() {
         use Answer::{Lost, NotAsked};
@@ -4129,7 +4159,7 @@ mod tests {
             record_in(&statement, &personal, adder, key, label, AT)
         };
         let mut handed = s[0].stored_in(&personal);
-        for n in 0..62u16 {
+        for n in 0..30u16 {
             let key = identity_of(1_000 + n).public_key();
             handed.push(record(&s[0].identity, key, "added"));
         }
@@ -4809,6 +4839,7 @@ mod tests {
                     &own,
                     stay,
                     &[],
+                    crate::several::all_kem(),
                 ),
                 false => make_settlement(
                     &phrase(),
@@ -4818,6 +4849,7 @@ mod tests {
                     &on.key(),
                     stay,
                     &[],
+                    crate::several::all_kem(),
                 ),
             }
             .unwrap();
@@ -4900,6 +4932,7 @@ mod tests {
             &identity.public_key(),
             held.statement.statement.devices.clone(),
             &[],
+            crate::several::all_kem(),
         )
         .unwrap();
         let shown = person::shown(&conn, identity, &entry, now()).unwrap();

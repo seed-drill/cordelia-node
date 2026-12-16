@@ -19,6 +19,13 @@ bech32 = { workspace = true }
 thiserror = { workspace = true }
 ml-kem = { workspace = true }
 
+[features]
+# The change entry of the old layouts, sealed with X25519 alone, for the
+# tests of other crates that a device still opens one (decision 2026-12-16
+# (post-quantum seals), rule 14). Only a dev-dependency turns it on: the
+# running code seals nothing so (rule 4).
+testing = []
+
 [dev-dependencies]
 aws-lc-rs = { workspace = true }
 tempfile = { workspace = true }

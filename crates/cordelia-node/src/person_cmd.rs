@@ -244,6 +244,50 @@ pub(crate) fn own_key(config_path: &str) -> anyhow::Result<[u8; 32]> {
     Ok(NodeIdentity::from_file(&key_path)?.public_key())
 }
 
+/// The ML-KEM key of this device (decision 2026-12-16 (post-quantum
+/// seals), rule 5): derived from the seed in its key file, never the
+/// node's word of it.
+pub(crate) fn own_kem(config_path: &str) -> anyhow::Result<cordelia_crypto::hybrid::KemPublicKey> {
+    let mut config = Config::load(&config::expand_tilde(config_path))?;
+    config.apply_env_overrides();
+    let key_path = config.data_dir().join(cordelia_api::commands::KEY_FILE);
+    if !key_path.exists() {
+        anyhow::bail!("this device has no key yet: `cordelia init` gives it one.");
+    }
+    Ok(NodeIdentity::from_file(&key_path)?.kem_public_key()?)
+}
+
+/// What a change says where its secret cannot be sealed to each device
+/// that stays (decision 2026-12-16 (post-quantum seals), rules 9 and 12):
+/// a device with no ML-KEM key at the relays, or more than 32 devices,
+/// each named, with nothing done. Any other fault is said as it is.
+fn not_sealed(e: anyhow::Error, handed: &Handed) -> anyhow::Error {
+    match e.downcast_ref::<PersonError>() {
+        Some(PersonError::NoKemKey(keys)) => {
+            let devices: Vec<String> = keys
+                .iter()
+                .map(|key| named(&handed.label(key), key))
+                .collect();
+            anyhow::anyhow!(cordelia_api::kem::no_new_keys(&devices))
+        }
+        Some(PersonError::TooManyDevices(labels)) => anyhow::anyhow!(too_many_devices(labels)),
+        _ => e,
+    }
+}
+
+/// What a change says where it would list more than 32 devices (decision
+/// 2026-12-16 (post-quantum seals), rules 12 and 15), naming each, so the
+/// person can remove some first.
+pub(crate) fn too_many_devices(labels: &[String]) -> String {
+    format!(
+        "A change lists at most {} devices, and this one would list {}: {}. Remove some with \
+         cordelia remove-device, then try again. Nothing was done.",
+        cordelia_core::protocol::MAX_CHANGE_DEVICES,
+        labels.len(),
+        labels.join(", ")
+    )
+}
+
 /// Refuse where `answer`, which the node gave, names another key as this
 /// device than `own`, the key in this device's key file (decision
 /// 2026-10-04 §16). An answer that names none is refused likewise.
@@ -598,7 +642,7 @@ pub fn phrase(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
             anyhow::bail!(why);
         }
         println!("\nAll twelve match.");
-        first_entry(&phrase, &this_device, &label)?
+        first_entry(&phrase, &this_device, &own_kem(config_path)?, &label)?
     };
     // The phrase has signed and sealed: it is dropped here, and
     // overwritten, before the node is asked anything.
@@ -759,7 +803,16 @@ pub fn add_device(config_path: &str, key: &str, name: Option<String>) -> anyhow:
     // device's key file.
     let own = own_key(config_path)?;
     let body = json!({ "device": key, "label": name });
-    let would = api_post(config_path, "/api/v1/devices/add/look", body.clone())?;
+    // The node may wait a minute for the new device's ML-KEM key at the
+    // relays (decision 2026-12-16 (post-quantum seals), rule 9).
+    let would = crate::local_api::api_post_within(
+        config_path,
+        "/api/v1/devices/add/look",
+        body.clone(),
+        Some(Duration::from_secs(
+            30 + cordelia_core::protocol::KEM_KEY_WAIT_SECS,
+        )),
+    )?;
     names_this_device(&would, &own)?;
     // What the yes is for goes with the request: the node refuses where
     // adding the key would by then do the other (§16).
@@ -1651,6 +1704,11 @@ pub fn settle(config_path: &str) -> anyhow::Result<()> {
 struct Handed {
     /// This device's key, from its key file: never the node's word of it.
     this_device: [u8; 32],
+    /// The ML-KEM key of each device the node holds one of, each checked
+    /// here as its device's own, and this device's, from its key file
+    /// (decision 2026-12-16 (post-quantum seals), rules 1, 6 and 9): what
+    /// the secret is sealed to.
+    kem: cordelia_crypto::hybrid::KemKeys,
     /// The statement the device has applied, and the change entry of it.
     applied: SignedStatement,
     held: CheckedEntry,
@@ -1846,7 +1904,19 @@ impl Handed {
                 Some((maker, act["line"].as_str()?.to_string()))
             })
             .collect();
+        // Each ML-KEM key, checked here as its device's own: the node's
+        // word of one is no key.
+        let kem = list(handed, "kem_keys")
+            .filter_map(|held| {
+                let key = decode_public_key(held["key"].as_str()?).ok()?;
+                let signed = hex::decode(held["signed"].as_str()?).ok()?;
+                let kem =
+                    cordelia_crypto::identity::SignedKemKey::from_bytes(&signed)?.key_of(&key)?;
+                Some((key, kem))
+            })
+            .collect();
         Ok(Self {
+            kem,
             shared_channels,
             shared_unreached,
             shared_past_bound,
@@ -2275,8 +2345,11 @@ fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()>
         for line in list(&handed, "could_not_fetch") {
             println!("  Could not fetch: {}.", line.as_str().unwrap_or_default());
         }
-        let handed = Handed::of(&handed, &own_key(config_path)?)?;
-        let prepared = asked(at, &handed, which)?;
+        let mut handed = Handed::of(&handed, &own_key(config_path)?)?;
+        handed.kem.insert(handed.this_device, own_kem(config_path)?);
+        // Refused before the phrase is asked, naming the devices (decision
+        // 2026-12-16 (post-quantum seals), rules 9 and 12).
+        let prepared = asked(at, &handed, which).map_err(|e| not_sealed(e, &handed))?;
 
         // The lists, from the bytes that the phrase will sign.
         let signs = Statement::from_bytes(prepared.bytes())?;
@@ -2483,7 +2556,13 @@ fn asked(at: &impl Answers, handed: &Handed, which: &Which) -> anyhow::Result<Pr
                 Answer::Neither => {}
             }
         }
-        return Ok(prepare_change(&handed.applied, &own, stay, &removed)?);
+        return Ok(prepare_change(
+            &handed.applied,
+            &own,
+            stay,
+            &removed,
+            &handed.kem,
+        )?);
     }
 
     // A settlement: the change followed and every head set aside.
@@ -2580,6 +2659,7 @@ fn asked(at: &impl Answers, handed: &Handed, which: &Which) -> anyhow::Result<Pr
         &own,
         stay,
         &removed,
+        &handed.kem,
     )?)
 }
 
@@ -3524,6 +3604,23 @@ fn write_beside(path: &std::path::Path, seed: &[u8; 32]) -> std::io::Result<std:
 mod tests {
     use super::*;
 
+    /// The ML-KEM key of each device of these tests, each made from a seed
+    /// of one repeated byte, as a change made with the phrase is given them
+    /// (decision 2026-12-16 (post-quantum seals), rule 1): worked out once
+    /// for a run, and only of the seeds the tests use.
+    fn kem() -> &'static cordelia_crypto::hybrid::KemKeys {
+        static KEYS: std::sync::OnceLock<cordelia_crypto::hybrid::KemKeys> =
+            std::sync::OnceLock::new();
+        KEYS.get_or_init(|| {
+            (0u8..=16)
+                .map(|n| {
+                    let device = NodeIdentity::from_seed([n; 32]).unwrap();
+                    (device.public_key(), device.kem_public_key().unwrap())
+                })
+                .collect()
+        })
+    }
+
     use cordelia_crypto::addition::Addition;
     use cordelia_crypto::change_entry::open_statement;
 
@@ -3578,7 +3675,13 @@ mod tests {
             let own = NodeIdentity::from_seed([1; 32]).unwrap();
             let removed = NodeIdentity::from_seed([2; 32]).unwrap().public_key();
             let listed = NodeIdentity::from_seed([3; 32]).unwrap().public_key();
-            let first = first_entry(&phrase, &own.public_key(), "laptop").unwrap();
+            let first = first_entry(
+                &phrase,
+                &own.public_key(),
+                &own.kem_public_key().unwrap(),
+                "laptop",
+            )
+            .unwrap();
             let read = |entry: &CheckedEntry| {
                 open_statement(
                     entry,
@@ -3591,7 +3694,7 @@ mod tests {
             let one = read(&first.entry);
             let mut stay = one.statement.devices.clone();
             stay.push(Device::new(listed, "phone").unwrap());
-            let entry = prepare_change(&one, &own.public_key(), stay, &[removed])
+            let entry = prepare_change(&one, &own.public_key(), stay, &[removed], kem())
                 .unwrap()
                 .sign(&phrase, &first.entry, &[])
                 .unwrap();
@@ -3619,11 +3722,14 @@ mod tests {
                 )
                 .unwrap()
             };
-            let mut entry = first_entry(&phrase, &own, "laptop").unwrap().entry;
+            let mut entry =
+                first_entry(&phrase, &own, &self.own.kem_public_key().unwrap(), "laptop")
+                    .unwrap()
+                    .entry;
             for _ in 0..renewals {
                 let statement = read(&entry);
                 let stay = statement.statement.devices.clone();
-                entry = prepare_change(&statement, &own, stay, &[])
+                entry = prepare_change(&statement, &own, stay, &[], kem())
                     .unwrap()
                     .sign(&phrase, &entry, &[])
                     .unwrap();
@@ -3657,12 +3763,25 @@ mod tests {
                 .iter()
                 .map(|record| hex::encode(record.to_bytes().unwrap()))
                 .collect();
+            // The ML-KEM key of each device of these tests, signed, as the
+            // node hands those it read (decision 2026-12-16 (post-quantum
+            // seals), rule 7).
+            let kem_keys: Vec<Value> = (0u8..=16)
+                .map(|n| {
+                    let device = NodeIdentity::from_seed([n; 32]).unwrap();
+                    json!({
+                        "key": encode_public_key(&device.public_key()).unwrap(),
+                        "signed": hex::encode(device.signed_kem_key().unwrap().to_bytes()),
+                    })
+                })
+                .collect();
             json!({
                 "this_device": encode_public_key(&self.own.public_key()).unwrap(),
                 "statement": hex::encode(statement.to_bytes().unwrap()),
                 "over": hex::encode(self.entry.id()),
                 "entry": hex::encode(self.entry.to_wire()),
                 "additions": additions,
+                "kem_keys": kem_keys,
             })
         }
     }
@@ -3736,9 +3855,14 @@ mod tests {
         assert!(f.read(&with_apart).is_err());
         // A head under another phrase is refused.
         let other = Phrase::parse(OTHER_PHRASE).unwrap();
-        let theirs = first_entry(&other, &f.own.public_key(), "laptop")
-            .unwrap()
-            .entry;
+        let theirs = first_entry(
+            &other,
+            &f.own.public_key(),
+            &f.own.kem_public_key().unwrap(),
+            "laptop",
+        )
+        .unwrap()
+        .entry;
         let theirs_read = open_statement(
             &theirs,
             &other.public_key().unwrap(),
@@ -4008,7 +4132,7 @@ mod tests {
         let (apart, apart_entry) = f.apart(2);
         let mut stay = apart.statement.devices.clone();
         stay.push(Device::new(desktop.public_key(), "desktop").unwrap());
-        let head_entry = prepare_change(&apart, &f.own.public_key(), stay, &[])
+        let head_entry = prepare_change(&apart, &f.own.public_key(), stay, &[], kem())
             .unwrap()
             .sign(&phrase, &apart_entry, &[])
             .unwrap();
@@ -4410,11 +4534,11 @@ mod tests {
         let read = f.read(&handed).unwrap();
         let stay = f.statement.statement.devices.clone();
         let signs = |prepared: Prepared| Statement::from_bytes(prepared.bytes()).unwrap().number;
-        let renewal = prepare_change(&f.statement, &own, stay.clone(), &[]).unwrap();
+        let renewal = prepare_change(&f.statement, &own, stay.clone(), &[], kem()).unwrap();
         assert_eq!(next_change(&read, false), signs(renewal));
         let mut stays = stay.clone();
         stays.retain(|device| device.key != f.listed);
-        let removal = prepare_change(&f.statement, &own, stays, &[f.listed]).unwrap();
+        let removal = prepare_change(&f.statement, &own, stays, &[f.listed], kem()).unwrap();
         assert_eq!(next_change(&read, false), signs(removal));
         // Made apart: the other change is numbered above this one.
         let (apart, apart_entry) = f.apart(2);
@@ -4432,9 +4556,15 @@ mod tests {
                 .filter(|device| !stay.iter().any(|listed| listed.key == device.key))
                 .cloned(),
         );
-        let settlement =
-            prepare_settlement(&f.statement, std::slice::from_ref(&apart), &own, both, &[])
-                .unwrap();
+        let settlement = prepare_settlement(
+            &f.statement,
+            std::slice::from_ref(&apart),
+            &own,
+            both,
+            &[],
+            kem(),
+        )
+        .unwrap();
         assert_eq!(next_change(&read, true), signs(settlement));
         assert_eq!(next_change(&read, true), 4);
     }
@@ -4454,7 +4584,7 @@ mod tests {
         // The next statement: the desktop stays, and a key is removed.
         let mut stay = f.statement.statement.devices.clone();
         stay.push(Device::new(key(5), "desktop").unwrap());
-        let prepared = prepare_change(&f.statement, &own, stay, &[key(6)]).unwrap();
+        let prepared = prepare_change(&f.statement, &own, stay, &[key(6)], kem()).unwrap();
         let signs = Statement::from_bytes(prepared.bytes()).unwrap();
         let shown = lists_shown(&signs, &handed).unwrap();
         assert_eq!(

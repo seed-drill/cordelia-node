@@ -581,7 +581,8 @@ mod tests {
     use crate::person::{NotCounted, Refused};
     use crate::several::{Machine, Several, entry_by, identity_of, listed_as, signed_in, text};
     use cordelia_core::protocol::{
-        HAND_OVER_NAME, MAX_NOT_COUNTED_RECORDS, REV_BAND_HALF, REV_BAND_SIZE, REV_COUNT_BITS,
+        HAND_OVER_NAME, MAX_COUNTED_DEVICES, MAX_NOT_COUNTED_RECORDS, REV_BAND_HALF, REV_BAND_SIZE,
+        REV_COUNT_BITS,
     };
     use cordelia_crypto::addition::Addition;
     use cordelia_crypto::change_entry::{self, ChangeEntryError};
@@ -1068,12 +1069,16 @@ mod tests {
         }
     }
 
-    /// A record that went at the bound comes to count when its entry is
+    /// A record that went at the bound is judged again when its entry is
     /// given again through the door, where its adder has come to add since
-    /// and there is room (decision 2026-10-17 §2.7). Twenty keys that may
-    /// not add yet each sign 13 records: 260, four more than the device
-    /// keeps, and the four that go are the last turn of the four adders
-    /// last by key. The last of them then comes to add.
+    /// (decision 2026-10-17 §2.7): it counts where there is room, and is
+    /// kept as not counted for the bound where there is none. Twenty keys
+    /// that may not add yet each sign 13 records: 260, four more than the
+    /// device keeps, and the four that go are the last turn of the four
+    /// adders last by key. The last of them then comes to add: ten of its
+    /// twelve kept come to count, and the 32 count (decision 2026-12-16
+    /// (post-quantum seals), rule 15), so the record that went is kept for
+    /// the bound, where before it had gone.
     #[test]
     fn test_a_record_that_went_at_the_bound_counts_when_its_entry_is_given_again() {
         const MAY_NOT: AdditionSeen = AdditionSeen::NotCounted(NotCounted::MayNotAdd);
@@ -1154,17 +1159,19 @@ mod tests {
         let (went, stayed) = its.split_last().unwrap();
         assert!(!keeps(went) && stayed.iter().all(keeps));
 
-        // Device 0 adds it too: it may add, and its twelve that were kept
-        // come to count.
-        assert_eq!(seen(&adds(0, last)).1, 12);
+        // Device 0 adds it too: it may add, and ten of its twelve that
+        // were kept come to count, as many as the 32 have room for.
+        assert_eq!(seen(&adds(0, last)).1, 10);
+        assert_eq!(who_counts(&on.conn).unwrap().devices(), MAX_COUNTED_DEVICES);
         // The record that went is given again: the store holds its entry
-        // already, and it is judged as a record never seen. It counts.
+        // already, and it is judged as a record never seen. There is no
+        // room, and it is kept for the bound.
         assert_eq!(
             given(&s, 1, went),
             Taken::Own {
                 stored: Outcome::AlreadyHeld,
-                record: Some(Record::Seen(AdditionSeen::Counted)),
-                came_to_count: 1,
+                record: Some(Record::Seen(AdditionSeen::NotCounted(NotCounted::NoRoom))),
+                came_to_count: 0,
                 came_to_add: 0,
             }
         );
@@ -1180,7 +1187,11 @@ mod tests {
                 .device
                 .key
         };
-        assert!(counting.counts(&went_adds));
+        assert!(!counting.counts(&went_adds));
+        assert_eq!(
+            counting.why_not(&went_adds, &key_of(last)),
+            Some(NotCounted::NoRoom)
+        );
     }
 
     /// An entry of the phrase's channel is shown to the device, which
@@ -1662,7 +1673,7 @@ mod tests {
                 .sum()
         };
         assert_eq!(counted(&held()), 64 * MESSAGE_COST + ANEW_COST);
-        assert_eq!(counted(&held()), 214_016);
+        assert_eq!(counted(&held()), 263_168);
         for (entry, why) in &refused {
             assert_eq!(given(&s, 0, entry), Taken::Refused(*why));
         }
@@ -1676,10 +1687,10 @@ mod tests {
             }
         ));
         assert_eq!(held().len(), 65);
-        assert_eq!(counted(&held()), 214_016);
+        assert_eq!(counted(&held()), 263_168);
         assert_eq!(
             key_row(&s, 0, &channel, &key).unwrap().bytes_stored,
-            214_016
+            263_168
         );
     }
 

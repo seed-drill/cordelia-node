@@ -546,7 +546,13 @@ mod tests {
         started(&s[0].conn, std::slice::from_ref(&a), START_OF_TEST - 50).unwrap();
         answered(&s, 0);
         let other = Phrase::parse(OTHER_WORDS).unwrap();
-        let made = first_entry(&other, &s.key(0), "device 0").unwrap();
+        let made = first_entry(
+            &other,
+            &s.key(0),
+            &crate::several::kem_of(&s.key(0)),
+            "device 0",
+        )
+        .unwrap();
         let now = s.tick();
         let on = &s[0];
         let shown = among(&on.conn, &on.identity).unwrap();
@@ -599,7 +605,7 @@ mod tests {
             &on.identity,
             &typed,
             false,
-            &added.hand_over,
+            &added.handed(),
             &set_up,
             now,
         )
@@ -624,7 +630,7 @@ mod tests {
             &on.identity,
             &typed,
             false,
-            &added.hand_over,
+            &added.handed(),
             &set_up,
             now,
         )
@@ -647,7 +653,7 @@ mod tests {
             &on.identity,
             &typed,
             false,
-            &added.hand_over,
+            &added.handed(),
             &set_up,
             now,
         )
@@ -676,7 +682,13 @@ mod tests {
         let set_up = relays();
         // `cordelia phrase` on a new install.
         let s = Several::new(1);
-        let made = first_entry(&s.phrase, &s.key(0), "device 0").unwrap();
+        let made = first_entry(
+            &s.phrase,
+            &s.key(0),
+            &crate::several::kem_of(&s.key(0)),
+            "device 0",
+        )
+        .unwrap();
         let on = &s[0];
         let shown = among(&on.conn, &on.identity).unwrap();
         let key = &made.statement_key;

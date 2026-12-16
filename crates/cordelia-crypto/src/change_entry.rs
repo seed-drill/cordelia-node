@@ -2,16 +2,20 @@
 //! §4.6, §9), and its lineage (decision 2026-10-24 rule 13).
 //!
 //! Each statement is published as one entry in the phrase's channel. This
-//! module makes that entry and opens it. Its content is always 32 KB, and
+//! module makes that entry and opens it. Its content is always 64 KB, and
 //! has two sealed parts and a lineage in the clear. Each part is sealed
 //! with AES-256-GCM under a key of its own, and bound to the statement's
 //! number and the phrase's public key, so that a part is no part of another
-//! entry.
+//! entry. A change entry of the old layout, 32 KB, whose secrets are sealed
+//! with X25519 alone, is still opened, by its layout, and never made
+//! (decision 2026-12-16 (post-quantum seals), rules 4 and 14).
 //!
 //! - **For the devices**, under the statement key, which every device that
 //!   follows the phrase holds: the statement, and, for each device it
-//!   lists and in that order, the new secret sealed to that device's key
-//!   ([`crate::ecies`]). So every device that follows the phrase can read
+//!   lists and in that order, the new secret sealed to that device's keys
+//!   in a hybrid seal, X25519 and ML-KEM-768 ([`crate::hybrid`]; decision
+//!   2026-12-16 (post-quantum seals), rule 1). So every device that
+//!   follows the phrase can read
 //!   the statement, and only a device it lists can open the secret. Each
 //!   is sealed for this purpose and for this statement, under a label of
 //!   its own with the statement's number and the phrase's key: what was
@@ -28,19 +32,22 @@
 //! ## Layout
 //!
 //! ```text
-//! offset     0  the part for the devices  28672 bytes: nonce 12, ciphertext, tag 16
-//! offset 28672  the part for the phrase    1024 bytes: nonce 12, ciphertext, tag 16
-//! offset 29696  the lineage                3072 bytes, in the clear
+//! offset     0  the part for the devices  61440 bytes: nonce 12, ciphertext, tag 16
+//! offset 61440  the part for the phrase    1024 bytes: nonce 12, ciphertext, tag 16
+//! offset 62464  the lineage                3072 bytes, in the clear
 //! ```
 //!
-//! The part for the devices is where, and as large as, it is in the layout
-//! of the version before (v0.2.0-alpha.17 and earlier), whose part for
-//! the phrase was the last 4096 bytes and which had no lineage
-//! ([`Layout::Before`]). A
-//! device of that version opens the part for the devices of an entry of
-//! this layout as it opens its own; its commands, which open the part for
-//! the phrase at 4096 bytes, find that it does not open, and refuse
-//! (decision 2026-10-24 §6).
+//! This is the hybrid layout ([`Layout::Hybrid`]), of every change made on
+//! this version. A device still opens the two layouts before it, each
+//! 32 KB with each device's secret sealed with X25519 alone in 92 bytes
+//! (decision 2026-12-16 (post-quantum seals), rule 14), by the entry's
+//! size: the part for the devices in the first 28672 bytes, and then the
+//! part for the phrase in 1024 bytes and the lineage in 3072
+//! ([`Layout::WithLineage`], v0.2.0-alpha.18 to alpha.23), or the part for
+//! the phrase in the last 4096 and no lineage ([`Layout::Before`],
+//! v0.2.0-alpha.17 and earlier). A secret of 92 bytes is opened only in an
+//! entry of an old layout, and one of 1,180 only in the hybrid layout: the
+//! layout, which the entry's signatures cover, says which.
 //!
 //! Each part is one size whatever it says: what it says is filled up with
 //! zeros inside the encryption. So a relay holds sealed parts that say
@@ -50,7 +57,8 @@
 //!
 //! ```text
 //! for the devices   the signed statement's length, the signed statement,
-//!                   a count, and for each device the sealed secret (92)
+//!                   a count, and for each device the sealed secret (1,180;
+//!                   92 in an old layout)
 //! for the phrase    the secret (32), a count, and for each earlier
 //!                   generation its number and its secret (32)
 //! the lineage       a mark (8: the first bytes of SHA-256 of the label
@@ -63,9 +71,16 @@
 //!
 //! An entry whose lineage region does not open with the mark has no
 //! lineage: it was made in the layout of the version before. Building
-//! refuses what does not fit, and never cuts it. At every bound together
+//! refuses what does not fit, and never cuts it, and refuses a statement of
+//! more than 32 devices (`MAX_CHANGE_DEVICES`). At every bound together
 //! both parts and the lineage fit, which `cordelia_core::protocol` checks
 //! when it is compiled.
+//!
+//! Each secret is sealed for the device's X25519 key and its ML-KEM key,
+//! which whoever builds is given for each device (`kem`): where a device's
+//! ML-KEM key is not given, nothing is sealed to it, and the entry is not
+//! built (decision 2026-12-16 (post-quantum seals), rule 9). Nothing falls
+//! back to X25519 alone.
 //!
 //! ## Opening
 //!
@@ -114,13 +129,15 @@ use cordelia_core::protocol::{
     CHANGE_ENTRY_BYTES, CHANGE_ENTRY_DEVICES_PART_BYTES, CHANGE_ENTRY_LINEAGE_BYTES,
     CHANGE_ENTRY_NAME, CHANGE_ENTRY_PHRASE_PART_BYTES, ITEM_SEAL_OVERHEAD_BYTES,
     LABEL_CHANGE_DEVICES, LABEL_CHANGE_LINEAGE, LABEL_CHANGE_PHRASE, LABEL_CHANGE_SECRET,
-    LINEAGE_HASH_BYTES, LINEAGE_MARK_BYTES, MAX_EARLIER_SECRETS, MAX_STATEMENT_CHAIN,
-    SEALED_SECRET_BYTES,
+    LINEAGE_HASH_BYTES, LINEAGE_MARK_BYTES, MAX_CHANGE_DEVICES, MAX_EARLIER_SECRETS,
+    MAX_STATEMENT_CHAIN, OLD_CHANGE_ENTRY_BYTES, OLD_CHANGE_ENTRY_DEVICES_PART_BYTES,
+    OLD_SEALED_SECRET_BYTES, SEALED_SECRET_BYTES,
 };
 
 use crate::aes_gcm::{item_decrypt, item_encrypt};
-use crate::ecies::{EciesEnvelope, ecies_decrypt_for, ecies_encrypt_for};
+use crate::ecies::{EciesEnvelope, ecies_decrypt_for};
 use crate::entry::CheckedEntry;
+use crate::hybrid::{self, KemKeys, Purpose};
 use crate::identity::{NodeIdentity, x25519_pub_from_ed25519_pub};
 use crate::slots::slot_id;
 use crate::statement::{Reader, SignedStatement, Statement, StatementError, put_count};
@@ -129,7 +146,7 @@ use zeroize::{Zeroize, Zeroizing};
 /// Why a change entry's content was not made, or not opened.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ChangeEntryError {
-    #[error("a change entry's content is 32768 bytes, and this is {0}")]
+    #[error("a change entry's content is 65536 bytes, or 32768 in the old layout, and this is {0}")]
     Size(usize),
 
     #[error("a part of the change entry would say {needed} bytes, and has room for {room}")]
@@ -175,6 +192,12 @@ pub enum ChangeEntryError {
 
     #[error("device {0} of the statement has a key that nothing can be sealed to")]
     DeviceKey(usize),
+
+    #[error("device {0} of the statement has no ML-KEM key, and nothing is sealed to it")]
+    NoKemKey(usize),
+
+    #[error("a change lists at most 32 devices, and this lists {0}")]
+    TooManyDevices(usize),
 
     #[error(transparent)]
     Statement(#[from] StatementError),
@@ -243,16 +266,47 @@ pub enum DeviceSecret {
     NotListed,
 }
 
-/// The layout of a change entry's content (decision 2026-10-24 rule 13).
+/// The layout of a change entry's content (decision 2026-10-24 rule 13;
+/// decision 2026-12-16 (post-quantum seals), rules 14 and 15).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
-    /// The layout of the version before (v0.2.0-alpha.17 and earlier):
-    /// the part for the devices, and the part for the phrase in the last
-    /// 4096 bytes. No lineage.
+    /// The old layout of v0.2.0-alpha.17 and earlier, 32 KB: the part for
+    /// the devices, with each secret sealed with X25519 alone, and the
+    /// part for the phrase in the last 4096 bytes. No lineage.
     Before,
-    /// The part for the devices where it was, the part for the phrase in
-    /// 1024 bytes after it, and the lineage in the last 3072.
+    /// The old layout of v0.2.0-alpha.18 to alpha.23, 32 KB: the part for
+    /// the devices where it was, with each secret sealed with X25519
+    /// alone, the part for the phrase in 1024 bytes after it, and the
+    /// lineage in the last 3072.
     WithLineage,
+    /// The hybrid layout of this version, 64 KB: the part for the devices
+    /// in 61440 bytes, with each secret in a hybrid seal, the part for the
+    /// phrase in 1024 bytes after it, and the lineage in the last 3072.
+    Hybrid,
+}
+
+impl Layout {
+    /// Whether this is an old layout, in which each secret was sealed with
+    /// X25519 alone (rule 14).
+    pub fn is_old(self) -> bool {
+        self != Self::Hybrid
+    }
+
+    /// The size of a secret sealed to one device in this layout.
+    fn sealed_bytes(self) -> usize {
+        match self {
+            Self::Hybrid => SEALED_SECRET_BYTES,
+            Self::Before | Self::WithLineage => OLD_SEALED_SECRET_BYTES,
+        }
+    }
+
+    /// The size of the part for the devices in this layout.
+    fn devices_part_bytes(self) -> usize {
+        match self {
+            Self::Hybrid => CHANGE_ENTRY_DEVICES_PART_BYTES,
+            Self::Before | Self::WithLineage => OLD_CHANGE_ENTRY_DEVICES_PART_BYTES,
+        }
+    }
 }
 
 /// What a change entry's lineage says, in the clear (decision 2026-10-24
@@ -356,24 +410,33 @@ pub fn lineage_mark() -> [u8; LINEAGE_MARK_BYTES] {
 }
 
 /// The lineage of a change entry's content, read in the clear, as a relay
-/// reads it: `None` for an entry of the layout before, which has none.
-/// Refused: content that is not of a change entry's size, and a lineage
-/// that is not in its form. Whether it is its statement's is asked where
-/// the statement is opened.
+/// reads it: the last 3072 bytes, in the hybrid layout and in the old
+/// layout with a lineage. `None` for an entry of the old layout before,
+/// which has none. Refused: content that is not of a change entry's size
+/// in either layout, and a lineage that is not in its form. Whether it is
+/// its statement's is asked where the statement is opened.
 pub fn lineage(content: &[u8]) -> Result<Option<Lineage>, ChangeEntryError> {
-    if content.len() != CHANGE_ENTRY_BYTES {
+    if content.len() != CHANGE_ENTRY_BYTES && content.len() != OLD_CHANGE_ENTRY_BYTES {
         return Err(ChangeEntryError::Size(content.len()));
     }
-    Lineage::from_bytes(&content[CHANGE_ENTRY_BYTES - CHANGE_ENTRY_LINEAGE_BYTES..])
+    Lineage::from_bytes(&content[content.len() - CHANGE_ENTRY_LINEAGE_BYTES..])
 }
 
-/// The layout of a change entry's content: with a lineage where its
-/// lineage region opens with the mark, and the layout before otherwise.
+/// The layout of a change entry's content, by its size and its lineage:
+/// 64 KB is the hybrid layout, which always has a lineage; 32 KB is the
+/// old layout with a lineage where its lineage region opens with the
+/// mark, and the old layout before otherwise (decision 2026-12-16
+/// (post-quantum seals), rule 14). A content of 64 KB with no lineage is
+/// in no layout, and is refused.
 pub fn layout(content: &[u8]) -> Result<Layout, ChangeEntryError> {
-    Ok(match lineage(content)? {
-        Some(_) => Layout::WithLineage,
-        None => Layout::Before,
-    })
+    Ok(
+        match (content.len() == CHANGE_ENTRY_BYTES, lineage(content)?) {
+            (true, Some(_)) => Layout::Hybrid,
+            (true, None) => return Err(ChangeEntryError::Malformed),
+            (false, Some(_)) => Layout::WithLineage,
+            (false, None) => Layout::Before,
+        },
+    )
 }
 
 /// The first 8 bytes of a statement's hash.
@@ -493,31 +556,39 @@ impl ForPhrase {
     }
 }
 
-/// Make the content of the change entry of `statement`: exactly 32 KB, in
-/// the layout with a lineage.
+/// Make the content of the change entry of `statement`: exactly 64 KB, in
+/// the hybrid layout (decision 2026-12-16 (post-quantum seals), rules 1,
+/// 4 and 15).
 ///
 /// `for_phrase` is what the part for the phrase says, and its secret is
-/// the one sealed to each device that the statement lists. `statement_key`
+/// the one sealed to each device that the statement lists, in a hybrid
+/// seal, for its X25519 key and its ML-KEM key in `kem`. `statement_key`
 /// and `seal_key` are the phrase's
 /// ([`crate::phrase::Phrase::statement_key`],
 /// [`crate::phrase::Phrase::seal_key`]). `made_at` is when the change is
 /// made, by the maker's clock, in seconds: the lineage says it, with the
 /// statement's hash and its chain's (decision 2026-10-24 rule 13).
 ///
-/// Refused: a statement that its phrase's key did not sign; a secret that
-/// the statement does not commit to; a device key that nothing can be
-/// sealed to; and anything that would not fit. Nothing is ever left out to
-/// make it fit.
+/// Refused: a statement that its phrase's key did not sign; one of more
+/// than 32 devices; a secret that the statement does not commit to; a
+/// device key that nothing can be sealed to; a device whose ML-KEM key
+/// `kem` does not give (rule 9: nothing falls back to X25519 alone); and
+/// anything that would not fit. Nothing is ever left out to make it fit.
 pub fn build(
     statement: &SignedStatement,
     for_phrase: &ForPhrase,
     statement_key: &[u8; 32],
     seal_key: &[u8; 32],
+    kem: &KemKeys,
     made_at: u64,
 ) -> Result<Vec<u8>, ChangeEntryError> {
     statement.verify()?;
     let number = statement.statement.number;
     let phrase_key = &statement.statement.phrase_key;
+    let devices = &statement.statement.devices;
+    if devices.len() > MAX_CHANGE_DEVICES {
+        return Err(ChangeEntryError::TooManyDevices(devices.len()));
+    }
     if !statement.statement.commits_to(&for_phrase.secret) {
         return Err(ChangeEntryError::SecretNotCommitted);
     }
@@ -527,17 +598,16 @@ pub fn build(
     let mut said = Vec::new();
     put_count(&mut said, signed.len());
     said.extend_from_slice(&signed);
-    put_count(&mut said, statement.statement.devices.len());
-    for (place, device) in statement.statement.devices.iter().enumerate() {
+    put_count(&mut said, devices.len());
+    let purpose = Purpose::change_secret(number, phrase_key);
+    for (place, device) in devices.iter().enumerate() {
         let to =
             x25519_pub_from_ed25519_pub(&device.key).ok_or(ChangeEntryError::DeviceKey(place))?;
-        let sealed = ecies_encrypt_for(
-            &to,
-            &for_phrase.secret,
-            &bound_to(LABEL_CHANGE_SECRET, number, phrase_key),
-        )
-        .map_err(crypto)?;
-        said.extend_from_slice(&sealed.to_bytes());
+        let to_kem = kem
+            .get(&device.key)
+            .ok_or(ChangeEntryError::NoKemKey(place))?;
+        let sealed = hybrid::seal(&to, to_kem, &purpose, &for_phrase.secret).map_err(crypto)?;
+        said.extend_from_slice(&sealed);
     }
 
     let mut content = sealed_part(
@@ -562,7 +632,8 @@ pub fn build(
 /// the statement's number. It is signed by the phrase's key and by the
 /// key of the phrase's channel, as every entry is by its author and its
 /// channel, so only what was given the phrase can make one. `made_at` is
-/// what its lineage says of when the change was made ([`build`]).
+/// what its lineage says of when the change was made, and `kem` gives each
+/// device's ML-KEM key ([`build`]).
 ///
 /// The channel holds this one entry, in the change entry's slot
 /// ([`slot`]): each statement's entry takes the place of the one before
@@ -574,6 +645,7 @@ pub fn entry_of(
     phrase: &crate::phrase::Phrase,
     statement: &SignedStatement,
     for_phrase: &ForPhrase,
+    kem: &KemKeys,
     made_at: u64,
 ) -> Result<crate::entry::Entry, ChangeEntryError> {
     let author = phrase.signing_key().map_err(crypto)?;
@@ -585,6 +657,7 @@ pub fn entry_of(
         for_phrase,
         &*phrase.statement_key().map_err(crypto)?,
         &*phrase.seal_key().map_err(crypto)?,
+        kem,
         made_at,
     )?;
     let channel = phrase.channel_secret().map_err(crypto)?;
@@ -686,6 +759,7 @@ pub fn open_for_device(
     statement_key: &[u8; 32],
     device: &NodeIdentity,
 ) -> Result<ForDevice, ChangeEntryError> {
+    let layout = layout(&entry.content)?;
     let (statement, sealed) = open_devices_part(entry, phrase_key, phrase_channel, statement_key)?;
     let own = device.public_key();
     let listed = &statement.statement.devices;
@@ -694,7 +768,7 @@ pub fn open_for_device(
         (None, SealedList::MissingOrShort) => return Err(ChangeEntryError::Malformed),
         (Some(_), SealedList::MissingOrShort) => DeviceSecret::DidNotOpen,
         (Some(place), SealedList::Whole(sealed)) => {
-            match open_sealed(&sealed[place], device, entry.rev, phrase_key) {
+            match open_sealed(&sealed[place], layout, device, entry.rev, phrase_key) {
                 Some(secret) if statement.statement.commits_to(&secret) => {
                     DeviceSecret::Opened(secret)
                 }
@@ -725,22 +799,23 @@ pub fn opens_at_any_place(
     statement_key: &[u8; 32],
     device: &NodeIdentity,
 ) -> Result<Option<[u8; 32]>, ChangeEntryError> {
+    let layout = layout(&entry.content)?;
     let (_, sealed) = open_devices_part(entry, phrase_key, phrase_channel, statement_key)?;
     let SealedList::Whole(sealed) = sealed else {
         return Err(ChangeEntryError::Malformed);
     };
     Ok(sealed
         .iter()
-        .find_map(|one| open_sealed(one, device, entry.rev, phrase_key)))
+        .find_map(|one| open_sealed(one, layout, device, entry.rev, phrase_key)))
 }
 
 /// Open the part of a change entry that is for the phrase, with the key
 /// that only the phrase gives. `entry`, `phrase_key` and `phrase_channel`
 /// are as [`open_statement`] takes them.
 ///
-/// It opens the part in either layout ([`Layout`]): 1024 bytes after the
+/// It opens the part in every layout ([`Layout`]): 1024 bytes after the
 /// part for the devices in an entry with a lineage, and the last 4096 in
-/// one of the version before. So a change is made over an entry of either
+/// one of the old layout before. So a change is made over an entry of any
 /// (decision 2026-10-24 rule 13). A lineage that is not in its form is
 /// refused.
 pub fn open_for_phrase(
@@ -797,8 +872,12 @@ fn open_devices_part(
             statement: statement.statement.number,
         });
     }
-    let sealed = sealed_list(reader.rest(), statement.statement.devices.len())
-        .ok_or(ChangeEntryError::Malformed)?;
+    let sealed = sealed_list(
+        reader.rest(),
+        statement.statement.devices.len(),
+        parts.layout.sealed_bytes(),
+    )
+    .ok_or(ChangeEntryError::Malformed)?;
     // The lineage, where there is one, is this statement's: its hash and
     // its chain's (decision 2026-10-24 rule 13). An entry of the layout
     // before has none, and is judged by its statement alone.
@@ -813,22 +892,23 @@ fn open_devices_part(
 /// The list of sealed secrets that follows a statement, as it was found.
 enum SealedList {
     /// One sealed secret for each of the statement's devices, in their
-    /// order.
-    Whole(Vec<[u8; SEALED_SECRET_BYTES]>),
+    /// order, each of its layout's size.
+    Whole(Vec<Vec<u8>>),
     /// Fewer sealed secrets than the statement has devices, or none: the
     /// change was made with a fault.
     MissingOrShort,
 }
 
 /// What a part says after its statement, for a statement of `devices`
-/// devices: a count, that many sealed secrets, and the zeros that fill the
-/// part. `None` where the bytes are no list at all: a count above the
-/// number of devices, or anything after the sealed secrets but zeros.
+/// devices: a count, that many sealed secrets of `each` bytes, and the
+/// zeros that fill the part. `None` where the bytes are no list at all: a
+/// count above the number of devices, or anything after the sealed secrets
+/// but zeros.
 ///
 /// Bytes that end before the count, or before the secrets it counts, are
 /// no list either. A part has room for both after any statement within
 /// its bounds, which `cordelia_core::protocol` checks when it is compiled.
-fn sealed_list(said: &[u8], devices: usize) -> Option<SealedList> {
+fn sealed_list(said: &[u8], devices: usize, each: usize) -> Option<SealedList> {
     let mut reader = Reader::new(said);
     let count = reader.count()?;
     if count > devices {
@@ -836,7 +916,7 @@ fn sealed_list(said: &[u8], devices: usize) -> Option<SealedList> {
     }
     let mut sealed = Vec::with_capacity(count);
     for _ in 0..count {
-        sealed.push(reader.array()?);
+        sealed.push(reader.take(each)?.to_vec());
     }
     if !only_zeros(reader.rest()) {
         return None;
@@ -848,28 +928,47 @@ fn sealed_list(said: &[u8], devices: usize) -> Option<SealedList> {
     })
 }
 
-/// Open a secret that was sealed to `device`'s key as the secret of
-/// statement `number` of the phrase whose key is `phrase_key`. What was
-/// sealed to that key for anything else does not open.
+/// Open a secret that was sealed to `device`'s keys as the secret of
+/// statement `number` of the phrase whose key is `phrase_key`, in an entry
+/// of `layout`. What was sealed to them for anything else does not open.
+///
+/// **The layout says how it was sealed** (decision 2026-12-16
+/// (post-quantum seals), rule 14): a hybrid seal in the hybrid layout, and
+/// X25519 alone in an old one. A seal of 92 bytes is opened only in an
+/// entry of an old layout; the old opener makes nothing.
 fn open_sealed(
-    sealed: &[u8; SEALED_SECRET_BYTES],
+    sealed: &[u8],
+    layout: Layout,
     device: &NodeIdentity,
     number: u64,
     phrase_key: &[u8; 32],
 ) -> Option<[u8; 32]> {
-    let envelope = EciesEnvelope::from_bytes(sealed, 32).ok()?;
-    let secret = ecies_decrypt_for(
-        &device.x25519_private_key(),
-        &envelope,
-        &bound_to(LABEL_CHANGE_SECRET, number, phrase_key),
-    )
-    .ok()?;
-    secret.try_into().ok()
+    let secret = match layout {
+        Layout::Hybrid => {
+            let kem = device.kem_secret_key().ok()?;
+            let purpose = Purpose::change_secret(number, phrase_key);
+            hybrid::open(&device.x25519_private_key(), &kem, &purpose, sealed).ok()?
+        }
+        Layout::Before | Layout::WithLineage => {
+            let envelope = EciesEnvelope::from_bytes(sealed, 32).ok()?;
+            zeroize::Zeroizing::new(
+                ecies_decrypt_for(
+                    &device.x25519_private_key(),
+                    &envelope,
+                    &bound_to(LABEL_CHANGE_SECRET, number, phrase_key),
+                )
+                .ok()?,
+            )
+        }
+    };
+    secret[..].try_into().ok()
 }
 
 /// The places of a change entry's content, in the layout it has.
 struct Parts<'a> {
-    /// The part for the devices: the first 28672 bytes in either layout.
+    layout: Layout,
+    /// The part for the devices: the first 61440 bytes in the hybrid
+    /// layout, and the first 28672 in either old one.
     devices: &'a [u8],
     /// The part for the phrase: 1024 bytes after the part for the devices
     /// where there is a lineage, and all that follows it where there is
@@ -881,13 +980,15 @@ struct Parts<'a> {
 
 /// The places of a change entry's content, which is of its one size.
 fn parts(content: &[u8]) -> Result<Parts<'_>, ChangeEntryError> {
+    let layout = layout(content)?;
     let lineage = lineage(content)?;
-    let (devices, rest) = content.split_at(CHANGE_ENTRY_DEVICES_PART_BYTES);
+    let (devices, rest) = content.split_at(layout.devices_part_bytes());
     let phrase = match lineage {
         Some(_) => &rest[..CHANGE_ENTRY_PHRASE_PART_BYTES],
         None => rest,
     };
     Ok(Parts {
+        layout,
         devices,
         phrase,
         lineage,
@@ -976,6 +1077,89 @@ impl fmt::Debug for DeviceSecret {
     }
 }
 
+/// The change entry as v0.2.0-alpha.18 to alpha.23 made it, in the old
+/// layout with a lineage, for the tests of the old opener (decision
+/// 2026-12-16 (post-quantum seals), rule 14): 32 KB, each device's secret
+/// sealed with X25519 alone in 92 bytes. Nothing in the running code makes
+/// one: the tests of other crates have it by the feature `testing`.
+#[cfg(any(test, feature = "testing"))]
+pub mod old {
+    use super::*;
+    use crate::ecies::ecies_encrypt_for;
+
+    /// That version's `build`, as it was, with its sizes written out.
+    pub fn build(
+        statement: &SignedStatement,
+        for_phrase: &ForPhrase,
+        statement_key: &[u8; 32],
+        seal_key: &[u8; 32],
+        made_at: u64,
+    ) -> Result<Vec<u8>, ChangeEntryError> {
+        statement.verify()?;
+        let number = statement.statement.number;
+        let phrase_key = &statement.statement.phrase_key;
+        if !statement.statement.commits_to(&for_phrase.secret) {
+            return Err(ChangeEntryError::SecretNotCommitted);
+        }
+        for_phrase.validate(number)?;
+        let signed = statement.to_bytes()?;
+        let mut said = Vec::new();
+        put_count(&mut said, signed.len());
+        said.extend_from_slice(&signed);
+        put_count(&mut said, statement.statement.devices.len());
+        for (place, device) in statement.statement.devices.iter().enumerate() {
+            let to = x25519_pub_from_ed25519_pub(&device.key)
+                .ok_or(ChangeEntryError::DeviceKey(place))?;
+            let sealed = ecies_encrypt_for(
+                &to,
+                &for_phrase.secret,
+                &bound_to(LABEL_CHANGE_SECRET, number, phrase_key),
+            )
+            .map_err(crypto)?;
+            said.extend_from_slice(&sealed.to_bytes());
+        }
+        let mut content = sealed_part(
+            &said,
+            OLD_CHANGE_ENTRY_DEVICES_PART_BYTES,
+            statement_key,
+            &bound_to(LABEL_CHANGE_DEVICES, number, phrase_key),
+        )?;
+        content.extend_from_slice(&sealed_part(
+            &for_phrase.to_bytes(),
+            CHANGE_ENTRY_PHRASE_PART_BYTES,
+            seal_key,
+            &bound_to(LABEL_CHANGE_PHRASE, number, phrase_key),
+        )?);
+        content.extend_from_slice(&Lineage::of(&statement.statement, made_at)?.to_bytes()?);
+        debug_assert_eq!(content.len(), OLD_CHANGE_ENTRY_BYTES);
+        Ok(content)
+    }
+
+    /// The change entry as v0.2.0-alpha.17 and earlier made it: the part
+    /// for the devices of [`build`], and the part for the phrase sealed in
+    /// the last 4096 bytes, with no lineage.
+    pub fn before(
+        statement: &SignedStatement,
+        for_phrase: &ForPhrase,
+        statement_key: &[u8; 32],
+        seal_key: &[u8; 32],
+    ) -> Result<Vec<u8>, ChangeEntryError> {
+        let made = build(statement, for_phrase, statement_key, seal_key, 0)?;
+        let mut content = made[..OLD_CHANGE_ENTRY_DEVICES_PART_BYTES].to_vec();
+        content.extend_from_slice(&sealed_part(
+            &for_phrase.to_bytes(),
+            OLD_CHANGE_ENTRY_BYTES - OLD_CHANGE_ENTRY_DEVICES_PART_BYTES,
+            seal_key,
+            &bound_to(
+                LABEL_CHANGE_PHRASE,
+                statement.statement.number,
+                &statement.statement.phrase_key,
+            ),
+        )?);
+        Ok(content)
+    }
+}
+
 /// The change entry as the version before (v0.2.0-alpha.17 and earlier)
 /// makes and opens it, for the tests of the two layouts (decision 2026-10-24 rule 13, §6).
 ///
@@ -1035,8 +1219,12 @@ pub(crate) mod before {
                 statement: statement.statement.number,
             });
         }
-        let sealed = sealed_list(reader.rest(), statement.statement.devices.len())
-            .ok_or(ChangeEntryError::Malformed)?;
+        let sealed = sealed_list(
+            reader.rest(),
+            statement.statement.devices.len(),
+            OLD_SEALED_SECRET_BYTES,
+        )
+        .ok_or(ChangeEntryError::Malformed)?;
         Ok((statement, sealed))
     }
 
@@ -1072,7 +1260,13 @@ pub(crate) mod before {
             (None, SealedList::MissingOrShort) => return Err(ChangeEntryError::Malformed),
             (Some(_), SealedList::MissingOrShort) => DeviceSecret::DidNotOpen,
             (Some(place), SealedList::Whole(sealed)) => {
-                match open_sealed(&sealed[place], device, entry.rev, phrase_key) {
+                match open_sealed(
+                    &sealed[place],
+                    Layout::Before,
+                    device,
+                    entry.rev,
+                    phrase_key,
+                ) {
                     Some(secret) if statement.statement.commits_to(&secret) => {
                         DeviceSecret::Opened(secret)
                     }
@@ -1103,8 +1297,8 @@ pub(crate) mod before {
         Ok(for_phrase)
     }
 
-    /// That version's `build`: the part for the devices, sealed as this
-    /// version seals it (its making has not changed), and the part for the
+    /// That version's `build`: the part for the devices, sealed as the
+    /// old layout seals it ([`super::old::build`]), and the part for the
     /// phrase sealed in the last 4096 bytes. No lineage.
     pub(crate) fn build(
         statement: &SignedStatement,
@@ -1112,7 +1306,7 @@ pub(crate) mod before {
         statement_key: &[u8; 32],
         seal_key: &[u8; 32],
     ) -> Result<Vec<u8>, ChangeEntryError> {
-        let made = super::build(statement, for_phrase, statement_key, seal_key, 0)?;
+        let made = super::old::build(statement, for_phrase, statement_key, seal_key, 0)?;
         let mut content = made[..DEVICES_PART_BYTES].to_vec();
         content.extend_from_slice(&sealed_part(
             &for_phrase.to_bytes(),
@@ -1242,6 +1436,7 @@ mod tests {
             for_phrase,
             &keys.statement_key,
             &keys.seal_key,
+            kem_keys(),
             MADE_AT,
         )
         .unwrap()
@@ -1279,10 +1474,10 @@ mod tests {
     }
 
     /// The content of an entry whose part for the devices says `said`: made
-    /// as an entry of statement `number` is made, but saying anything. It
-    /// has no lineage, as an entry of the layout before has none: what the
-    /// part for the devices may say is the same in both layouts, and the
-    /// lineage is asked of it in the tests of the lineage.
+    /// as an entry of statement `number` is made, in the hybrid layout, but
+    /// saying anything. Its lineage is that of the statement that `said`
+    /// begins with, where it begins with one, and some lineage otherwise:
+    /// the lineage is asked of it in the tests of the lineage.
     fn content_saying(said: &[u8], number: u64, keys: &Keys) -> Vec<u8> {
         let mut content = sealed_part(
             said,
@@ -1296,7 +1491,20 @@ mod tests {
             number,
             keys,
         ));
-        content.resize(CHANGE_ENTRY_BYTES, 0);
+        let mut reader = Reader::new(said);
+        let lineage = reader
+            .count()
+            .and_then(|length| reader.take(length))
+            .and_then(|signed| SignedStatement::from_bytes(signed).ok())
+            .map(|signed| {
+                Lineage::of(&signed.statement, MADE_AT)
+                    .unwrap()
+                    .to_bytes()
+                    .unwrap()
+            })
+            .unwrap_or_else(some_lineage);
+        content.extend_from_slice(&lineage);
+        assert_eq!(content.len(), CHANGE_ENTRY_BYTES);
         content
     }
 
@@ -1345,17 +1553,19 @@ mod tests {
         )
     }
 
-    /// `secret` sealed to device `n` for the purpose that `info` says.
+    /// `secret` sealed to device `n`, in a hybrid seal, for the purpose
+    /// that `info` says.
     fn sealed_under(info: &[u8], n: u16, secret: &[u8; 32]) -> Vec<u8> {
         let to = x25519_pub_from_ed25519_pub(&key(n)).unwrap();
-        ecies_encrypt_for(&to, secret, info).unwrap().to_bytes()
+        hybrid::seal(&to, &kem_keys()[&key(n)], &Purpose::of_bytes(info), secret).unwrap()
     }
 
-    /// `secret` sealed to device `n` as the node seals to a key for any
-    /// other use: under the general key-wrap info.
+    /// `secret` sealed to device `n` as the node seals to a key for another
+    /// use: a hand-over from device 0.
     fn sealed_to(n: u16, secret: &[u8; 32]) -> Vec<u8> {
         let to = x25519_pub_from_ed25519_pub(&key(n)).unwrap();
-        crate::ecies::ecies_encrypt(&to, secret).unwrap().to_bytes()
+        let purpose = Purpose::hand_over(&key(0), &key(n));
+        hybrid::seal(&to, &kem_keys()[&key(n)], &purpose, secret).unwrap()
     }
 
     /// A count, and the sealed secrets after it.
@@ -1374,7 +1584,7 @@ mod tests {
 
     /// The sealed secrets of the entry that carries `content` at `number`,
     /// whose list is whole.
-    fn sealed_in(content: &[u8], number: u64, keys: &Keys) -> Vec<[u8; SEALED_SECRET_BYTES]> {
+    fn sealed_in(content: &[u8], number: u64, keys: &Keys) -> Vec<Vec<u8>> {
         let (_, list) = open_devices_part(
             &carrying(content, number),
             &keys.phrase_key,
@@ -1390,13 +1600,16 @@ mod tests {
 
     // ── What an entry is ─────────────────────────────────────────────
 
+    /// Decision 2026-12-16 (post-quantum seals), rule 15: every change entry
+    /// made on this version is 64 KB, in the hybrid layout.
     #[test]
-    fn a_change_entry_is_always_32_kb() {
+    fn a_change_entry_is_always_64_kb() {
         let phrase = phrase();
         let [one, two, ..] = statements(&phrase);
         let first_entry = entry(&phrase, &one, &for_phrase_of(1));
         let second_entry = entry(&phrase, &two, &for_phrase_of(2));
-        assert_eq!(first_entry.len(), 32 * 1024);
+        assert_eq!(first_entry.len(), 64 * 1024);
+        assert_eq!(layout(&first_entry), Ok(Layout::Hybrid));
         assert_eq!(second_entry.len(), first_entry.len());
         assert_eq!(
             CHANGE_ENTRY_DEVICES_PART_BYTES
@@ -1420,9 +1633,16 @@ mod tests {
         assert_eq!(first_entry[sealed..], again[sealed..]);
 
         // Content of any other size that an entry may have is no change
-        // entry.
+        // entry. Cut to 32 KB, it is read as an old layout, which it is
+        // not: its part for the devices does not open.
         let keys = keys(&phrase);
-        for length in [256, 4096, 16_384, 65_536] {
+        let mut cut = first_entry.clone();
+        cut.truncate(32_768);
+        assert_eq!(
+            read_statement(&cut, 1, &keys),
+            Err(ChangeEntryError::DidNotOpen)
+        );
+        for length in [256, 4096, 16_384] {
             let mut other = first_entry.clone();
             other.resize(length, 0);
             assert_eq!(
@@ -1449,30 +1669,32 @@ mod tests {
         let content = entry(&phrase, &two, &for_phrase_of(2));
         let places = parts(&content).unwrap();
         let (devices_part, phrase_part) = (places.devices, places.phrase);
-        assert_eq!(devices_part.len(), 28_672);
+        assert_eq!(places.layout, Layout::Hybrid);
+        assert_eq!(devices_part.len(), 61_440);
         assert_eq!(phrase_part.len(), 1024);
-        assert_eq!(content[..28_672], *devices_part);
-        assert_eq!(content[28_672..29_696], *phrase_part);
+        assert_eq!(content[..61_440], *devices_part);
+        assert_eq!(content[61_440..62_464], *phrase_part);
 
         // For the devices: the statement's length, the statement with its
-        // signature, a count, a sealed secret of 92 bytes for each device,
-        // and zeros to the end.
+        // signature, a count, a sealed secret of 1,180 bytes for each
+        // device (decision 2026-12-16 (post-quantum seals), rule 1), and
+        // zeros to the end.
         let said = open_part(
             devices_part,
             &keys.statement_key,
             &bound_to(b"cordelia v2 change devices", 2, &keys.phrase_key),
         )
         .unwrap();
-        assert_eq!(said.len(), 28_672 - 12 - 16);
+        assert_eq!(said.len(), 61_440 - 12 - 16);
         let signed = signed(&two, &phrase).to_bytes().unwrap();
         let length = (signed.len() as u16).to_be_bytes();
         assert_eq!(said[..2], length);
         assert_eq!(said[2..2 + signed.len()], signed);
         let after = 2 + signed.len();
         assert_eq!(said[after..after + 2], [0, 3]);
-        let end = after + 2 + 3 * 92;
+        let end = after + 2 + 3 * 1180;
         assert!(only_zeros(&said[end..]));
-        assert!(!only_zeros(&said[end - 92..end]));
+        assert!(!only_zeros(&said[end - 1180..end]));
 
         // For the phrase: the secret, and a count and each earlier secret
         // behind its statement's number. Nothing else: zeros to the end.
@@ -1494,7 +1716,7 @@ mod tests {
         // The lineage, in the clear in the last 3072 bytes: the mark, the
         // time, the first 8 bytes of the statement's hash, a count, and the
         // first 8 of the hash of each statement on its chain. Then zeros.
-        let lineage = &content[29_696..];
+        let lineage = &content[62_464..];
         assert_eq!(lineage.len(), 3072);
         let mark = &crate::sha256(b"cordelia v2 lineage")[..8];
         assert_eq!(lineage[..8], *mark);
@@ -1678,12 +1900,25 @@ mod tests {
         assert_eq!(sealed.len(), three.devices.len());
         assert_eq!(sealed.len(), 2);
         for one in &sealed {
-            assert_eq!(open_sealed(one, &identity(2), 3, &keys.phrase_key), None);
-            assert_eq!(open_sealed(one, &identity(7), 3, &keys.phrase_key), None);
+            assert_eq!(
+                open_sealed(one, Layout::Hybrid, &identity(2), 3, &keys.phrase_key),
+                None
+            );
+            assert_eq!(
+                open_sealed(one, Layout::Hybrid, &identity(7), 3, &keys.phrase_key),
+                None
+            );
         }
         // The control: each opens for the device in its place.
-        let open =
-            |place: usize, n: u16| open_sealed(&sealed[place], &identity(n), 3, &keys.phrase_key);
+        let open = |place: usize, n: u16| {
+            open_sealed(
+                &sealed[place],
+                Layout::Hybrid,
+                &identity(n),
+                3,
+                &keys.phrase_key,
+            )
+        };
         assert_eq!(open(0, 0), Some(secret(3)));
         assert_eq!(open(1, 1), Some(secret(3)));
         assert_eq!(open(0, 1), None);
@@ -1747,15 +1982,16 @@ mod tests {
         // for no other use of that device's key.
         let content = entry(&phrase, &two, &for_phrase_of(2));
         let sealed = sealed_in(&content, 2, &keys);
-        let envelope = EciesEnvelope::from_bytes(&sealed[1], 32).unwrap();
-        let device = identity(1).x25519_private_key();
-        assert!(crate::ecies::ecies_decrypt(&device, &envelope).is_err());
-        assert_eq!(
-            ecies_decrypt_for(&device, &envelope, &info).unwrap(),
-            secret(2)
+        let device = identity(1);
+        let (x25519, kem) = (
+            device.x25519_private_key(),
+            device.kem_secret_key().unwrap(),
         );
+        let open = |info: &[u8]| hybrid::open(&x25519, &kem, &Purpose::of_bytes(info), &sealed[1]);
+        assert!(open(crate::ecies::HKDF_INFO_FOR_TESTS).is_err());
+        assert_eq!(open(&info).unwrap()[..], secret(2));
         let for_3 = bound_to(LABEL_CHANGE_SECRET, 3, &keys.phrase_key);
-        assert!(ecies_decrypt_for(&device, &envelope, &for_3).is_err());
+        assert!(open(&for_3).is_err());
     }
 
     /// A statement that lists this device, with a secret that does not
@@ -1820,7 +2056,7 @@ mod tests {
         );
         // In device 1's place, bytes that are no sealed secret.
         assert_eq!(
-            secrets_of(&counted(3, &[right(0), vec![0x55; 92], right(2)])),
+            secrets_of(&counted(3, &[right(0), vec![0x55; 1180], right(2)])),
             [
                 opened.clone(),
                 not.clone(),
@@ -2316,6 +2552,8 @@ mod tests {
         // Nor does a part open as the other part.
         let mut swapped = vec![0u8; CHANGE_ENTRY_BYTES];
         swapped[..1024].copy_from_slice(parts(&content).unwrap().phrase);
+        let lineage_at = CHANGE_ENTRY_BYTES - CHANGE_ENTRY_LINEAGE_BYTES;
+        swapped[lineage_at..].copy_from_slice(&content[lineage_at..]);
         assert_eq!(
             read_statement(&swapped, 2, &keys),
             Err(ChangeEntryError::DidNotOpen)
@@ -2387,6 +2625,7 @@ mod tests {
                 &for_phrase_of(2),
                 &keys.statement_key,
                 &keys.seal_key,
+                kem_keys(),
                 MADE_AT
             ),
             Err(unsigned)
@@ -2401,7 +2640,8 @@ mod tests {
         cut.truncate(cut.len() - 1);
         cut[..2].copy_from_slice(&[0xff, 0xff]);
         assert_eq!(open(&cut), Err(ChangeEntryError::Malformed));
-        assert_eq!(open(&[0x70]), Err(ChangeEntryError::Malformed));
+        // A length past all that the part holds.
+        assert_eq!(open(&[0xf0]), Err(ChangeEntryError::Malformed));
         let mut longer = signed(&two, &phrase).to_bytes().unwrap();
         longer.push(0);
         assert_eq!(
@@ -2469,6 +2709,7 @@ mod tests {
                 said,
                 &keys.statement_key,
                 &keys.seal_key,
+                kem_keys(),
                 MADE_AT,
             )
         };
@@ -2505,6 +2746,7 @@ mod tests {
                 &for_phrase_of(2),
                 &keys.statement_key,
                 &keys.seal_key,
+                kem_keys(),
                 MADE_AT
             ),
             Err(ChangeEntryError::Statement(
@@ -2520,6 +2762,7 @@ mod tests {
                 &for_phrase_of(2),
                 &keys.statement_key,
                 &keys.seal_key,
+                kem_keys(),
                 MADE_AT
             ),
             Err(ChangeEntryError::Statement(StatementError::InBothLists))
@@ -2563,15 +2806,17 @@ mod tests {
         }
     }
 
-    /// At every bound together, the entry fits its 32 KB: 64 devices with
-    /// labels of 64 bytes, 256 removed keys, a chain of 256, and nine
-    /// secrets. Every device opens its secret, and the phrase reads its
-    /// part whole.
+    /// At every bound together, the entry fits its 64 KB: 32 devices with
+    /// labels of 64 bytes (decision 2026-12-16 (post-quantum seals), rule
+    /// 15), 256 removed keys, a chain of 256, and nine secrets. Every
+    /// device opens its secret, and the phrase reads its part whole. A
+    /// statement of 33 devices, as an old change may list, is not built
+    /// into one, nor one of 64.
     #[test]
-    fn at_every_bound_together_the_entry_fits_its_32_kb() {
+    fn at_every_bound_together_the_entry_fits_its_64_kb() {
         let phrase = phrase();
         let keys = keys(&phrase);
-        let full = at_every_bound(&phrase);
+        let full = at_every_change_bound(&phrase);
         let signed_full = signed(&full, &phrase);
         let said = ForPhrase {
             secret: secret(9),
@@ -2590,17 +2835,18 @@ mod tests {
             &said,
             &keys.statement_key,
             &keys.seal_key,
+            kem_keys(),
             MADE_AT,
         )
         .unwrap();
-        assert_eq!(content.len(), 32_768);
+        assert_eq!(content.len(), 65_536);
 
         // What each part says, of the room it has.
         let statement_bytes = signed_full.to_bytes().unwrap().len();
-        assert_eq!(statement_bytes, 20_784);
-        let devices_say = 2 + statement_bytes + 2 + 64 * 92;
-        assert_eq!(devices_say, 26_676);
-        assert_eq!(CHANGE_ENTRY_DEVICES_PART_BYTES - 12 - 16, 28_644);
+        assert_eq!(statement_bytes, 17_648);
+        let devices_say = 2 + statement_bytes + 2 + 32 * 1180;
+        assert_eq!(devices_say, 55_412);
+        assert_eq!(CHANGE_ENTRY_DEVICES_PART_BYTES - 12 - 16, 61_412);
         let phrase_says = said.to_bytes().len();
         assert_eq!(phrase_says, 32 + 2 + 8 * 40);
         assert_eq!(phrase_says, 354);
@@ -2623,18 +2869,60 @@ mod tests {
         )
         .unwrap();
         assert!(only_zeros(&opened[devices_say..]));
-        assert!(!only_zeros(&opened[devices_say - 92..devices_say]));
+        assert!(!only_zeros(&opened[devices_say - 1180..devices_say]));
 
-        for n in 0..64 {
+        for n in 0..32 {
             let opened = opened_by(&content, 256, &keys, n);
             assert_eq!(opened.secret, DeviceSecret::Opened(secret(9)), "{n}");
             assert_eq!(opened.statement, signed_full);
         }
         assert_eq!(
-            opened_by(&content, 256, &keys, 64).secret,
+            opened_by(&content, 256, &keys, 32).secret,
             DeviceSecret::NotListed
         );
         assert_eq!(read_for_phrase(&content, 256, &keys).unwrap(), said);
+
+        // 33 devices, and 64: no entry is made.
+        for devices in [33, 64] {
+            let mut more = at_every_bound(&phrase);
+            more.devices.truncate(devices);
+            assert_eq!(
+                build(
+                    &signed(&more, &phrase),
+                    &said,
+                    &keys.statement_key,
+                    &keys.seal_key,
+                    kem_keys(),
+                    MADE_AT,
+                ),
+                Err(ChangeEntryError::TooManyDevices(devices))
+            );
+        }
+    }
+
+    /// A statement of 64 devices, as a change entry of the old layout may
+    /// list, at every bound together, is still read from one, and each
+    /// device opens its secret there by the old opener (decision
+    /// 2026-12-16 (post-quantum seals), rule 14).
+    #[test]
+    fn at_every_bound_together_an_old_entry_still_opens() {
+        let phrase = phrase();
+        let keys = keys(&phrase);
+        let full = at_every_bound(&phrase);
+        let content = old::build(
+            &signed(&full, &phrase),
+            &ForPhrase::first(secret(9)),
+            &keys.statement_key,
+            &keys.seal_key,
+            MADE_AT,
+        )
+        .unwrap();
+        assert_eq!(content.len(), 32_768);
+        assert_eq!(layout(&content), Ok(Layout::WithLineage));
+        for n in 0..64 {
+            let opened = opened_by(&content, 256, &keys, n);
+            assert_eq!(opened.secret, DeviceSecret::Opened(secret(9)), "{n}");
+        }
     }
 
     // ── The part for the phrase ──────────────────────────────────────
@@ -2877,6 +3165,7 @@ mod tests {
                     &said,
                     &keys.statement_key,
                     &keys.seal_key,
+                    kem_keys(),
                     MADE_AT,
                 );
                 assert_eq!(made, Err(why.clone()));
@@ -3038,7 +3327,14 @@ mod tests {
         let [one, two, ..] = statements(&phrase);
         let channel = phrase.channel_secret().unwrap();
 
-        let made = entry_of(&phrase, &signed(&two, &phrase), &for_phrase_of(2), MADE_AT).unwrap();
+        let made = entry_of(
+            &phrase,
+            &signed(&two, &phrase),
+            &for_phrase_of(2),
+            kem_keys(),
+            MADE_AT,
+        )
+        .unwrap();
         assert_eq!(made.channel, derive::channel_id(&channel).unwrap());
         assert_eq!(made.author, keys.phrase_key);
         assert_eq!(made.rev, 2);
@@ -3073,7 +3369,14 @@ mod tests {
 
         // Each statement's entry is in the one slot of the one channel, at
         // its statement's number: it takes the place of the one before.
-        let before = entry_of(&phrase, &signed(&one, &phrase), &for_phrase_of(1), MADE_AT).unwrap();
+        let before = entry_of(
+            &phrase,
+            &signed(&one, &phrase),
+            &for_phrase_of(1),
+            kem_keys(),
+            MADE_AT,
+        )
+        .unwrap();
         assert_eq!((before.channel, before.slot), (made.channel, made.slot));
         assert_eq!((before.author, before.rev), (made.author, 1));
         assert!(before.check().is_ok());
@@ -3084,6 +3387,7 @@ mod tests {
             &other,
             &signed(&first(&other), &other),
             &for_phrase_of(1),
+            kem_keys(),
             MADE_AT,
         )
         .unwrap();
@@ -3101,23 +3405,29 @@ mod tests {
         let other = Phrase::parse(OTHER_WORDS).unwrap();
         let theirs = signed(&first(&other), &other);
         assert_eq!(
-            entry_of(&phrase, &theirs, &for_phrase_of(1), MADE_AT),
+            entry_of(&phrase, &theirs, &for_phrase_of(1), kem_keys(), MADE_AT),
             Err(ChangeEntryError::AnotherPhrase)
         );
         // A secret that the statement does not commit to.
         let ours = signed(&first(&phrase), &phrase);
         assert_eq!(
-            entry_of(&phrase, &ours, &ForPhrase::first(secret(2)), MADE_AT),
+            entry_of(
+                &phrase,
+                &ours,
+                &ForPhrase::first(secret(2)),
+                kem_keys(),
+                MADE_AT
+            ),
             Err(ChangeEntryError::SecretNotCommitted)
         );
         // A statement that its phrase's key did not sign.
         let mut forged = ours.clone();
         forged.signature[0] ^= 1;
         assert_eq!(
-            entry_of(&phrase, &forged, &for_phrase_of(1), MADE_AT),
+            entry_of(&phrase, &forged, &for_phrase_of(1), kem_keys(), MADE_AT),
             Err(ChangeEntryError::Statement(StatementError::Signature))
         );
-        assert!(entry_of(&phrase, &ours, &for_phrase_of(1), MADE_AT).is_ok());
+        assert!(entry_of(&phrase, &ours, &for_phrase_of(1), kem_keys(), MADE_AT).is_ok());
     }
 
     // ── The lineage, and the layout before (decision 2026-10-24 rule 13) ─
@@ -3137,6 +3447,25 @@ mod tests {
         )
         .unwrap()
     }
+
+    /// The content of the entry of `statement` as v0.2.0-alpha.18 to
+    /// alpha.23 made it: the old layout with a lineage, each secret sealed
+    /// with X25519 alone (decision 2026-12-16 (post-quantum seals), rule
+    /// 14).
+    fn old_entry(phrase: &Phrase, statement: &Statement, for_phrase: &ForPhrase) -> Vec<u8> {
+        let keys = keys(phrase);
+        old::build(
+            &signed(statement, phrase),
+            for_phrase,
+            &keys.statement_key,
+            &keys.seal_key,
+            MADE_AT,
+        )
+        .unwrap()
+    }
+
+    /// Where the lineage of an entry of the old layout is in its content.
+    const OLD_LINEAGE_AT: usize = OLD_CHANGE_ENTRY_BYTES - CHANGE_ENTRY_LINEAGE_BYTES;
 
     /// `content` with its lineage region holding `lineage`'s bytes.
     fn with_lineage(content: &[u8], lineage: &Lineage) -> Vec<u8> {
@@ -3161,6 +3490,7 @@ mod tests {
                     &for_phrase_of(number as u8),
                     &keys.statement_key,
                     &keys.seal_key,
+                    kem_keys(),
                     made_at,
                 )
                 .unwrap();
@@ -3175,7 +3505,7 @@ mod tests {
                 assert_eq!(read.chain, chain);
                 assert_eq!(read.chain.len(), i, "statement {number}");
                 assert!(read.is_of(statement).unwrap());
-                assert_eq!(layout(&content), Ok(Layout::WithLineage));
+                assert_eq!(layout(&content), Ok(Layout::Hybrid));
                 // And the entry opens, with its lineage checked.
                 assert_eq!(
                     read_statement(&content, number, &keys).unwrap(),
@@ -3338,11 +3668,20 @@ mod tests {
         };
         assert_eq!(too_long.to_bytes(), Err(malformed.clone()));
 
-        // A region with a mark that is one bit off is no lineage: the
-        // entry is read as one of the layout before, whose part for the
-        // phrase is then not there.
+        // A region with a mark that is one bit off is no lineage: an entry
+        // of 64 KB with none is in no layout (decision 2026-12-16
+        // (post-quantum seals), rule 14), and is refused.
         let mut off = content.clone();
         off[LINEAGE_AT] ^= 1;
+        assert_eq!(lineage(&off), Ok(None));
+        assert_eq!(layout(&off), Err(malformed.clone()));
+        assert_eq!(read_for_phrase(&off, 2, &keys), Err(malformed.clone()));
+        assert_eq!(read_statement(&off, 2, &keys), Err(malformed.clone()));
+        // An entry of the old layout with its mark one bit off is read as
+        // one of the layout before, whose part for the phrase is then not
+        // there.
+        let mut off = old_entry(&phrase, &two, &for_phrase_of(2));
+        off[OLD_LINEAGE_AT] ^= 1;
         assert_eq!(lineage(&off), Ok(None));
         assert_eq!(layout(&off), Ok(Layout::Before));
         assert_eq!(
@@ -3352,18 +3691,28 @@ mod tests {
         assert!(read_statement(&off, 2, &keys).is_ok());
     }
 
-    /// Unit test 14: the three sizes, and where each place is. The part for
-    /// the devices is where the version before has it, and as large.
+    /// Unit test 14, and decision 2026-12-16 (post-quantum seals), rule
+    /// 15: the three sizes of each layout, and where each place is. In the
+    /// old layouts the part for the devices is where v0.2.0-alpha.17 has
+    /// it, and as large; in the hybrid layout it is 60 KB.
     #[test]
-    fn the_part_for_the_devices_does_not_move_and_the_three_fit_32_kb() {
-        assert_eq!(CHANGE_ENTRY_DEVICES_PART_BYTES, 28_672);
+    fn the_parts_of_each_layout_are_where_they_were() {
+        assert_eq!(CHANGE_ENTRY_DEVICES_PART_BYTES, 61_440);
+        assert_eq!(OLD_CHANGE_ENTRY_DEVICES_PART_BYTES, 28_672);
         assert_eq!(CHANGE_ENTRY_PHRASE_PART_BYTES, 1024);
         assert_eq!(CHANGE_ENTRY_LINEAGE_BYTES, 3072);
-        assert_eq!(LINEAGE_AT, 29_696);
+        assert_eq!(LINEAGE_AT, 62_464);
+        assert_eq!(OLD_LINEAGE_AT, 29_696);
         let phrase = phrase();
         let [_, two, ..] = statements(&phrase);
         let content = entry(&phrase, &two, &for_phrase_of(2));
         let places = parts(&content).unwrap();
+        assert_eq!(places.layout, Layout::Hybrid);
+        assert_eq!(places.devices.len(), 61_440);
+        assert_eq!(places.phrase.len(), 1024);
+        let old = old_entry(&phrase, &two, &for_phrase_of(2));
+        let places = parts(&old).unwrap();
+        assert_eq!(places.layout, Layout::WithLineage);
         assert_eq!(places.devices.len(), 28_672);
         assert_eq!(places.phrase.len(), 1024);
         // Of the version before: the same part for the devices, and 4096
@@ -3375,20 +3724,33 @@ mod tests {
         assert_eq!(places.lineage, None);
     }
 
-    /// Unit test 14 and section 6: a device of the version before opens the
-    /// part for the devices of an entry of this layout as it opens its own,
-    /// by that version's rules: it reads the statement, and each device the
-    /// statement lists opens its secret. Its commands open the part for the
-    /// phrase at 4096 bytes, find that it does not open, and refuse.
+    /// Unit test 14 and section 6: a device of v0.2.0-alpha.17 opens the
+    /// part for the devices of an entry of the old layout with a lineage as
+    /// it opens its own, by that version's rules: it reads the statement,
+    /// and each device the statement lists opens its secret, as this
+    /// version opens it there (decision 2026-12-16 (post-quantum seals),
+    /// rule 14). Its commands open the part for the phrase at 4096 bytes,
+    /// find that it does not open, and refuse. An entry of the hybrid
+    /// layout is of no size it reads.
     #[test]
-    fn a_device_of_the_version_before_reads_an_entry_of_this_layout() {
+    fn a_device_of_the_version_before_reads_an_entry_of_the_old_layout() {
         let phrase = phrase();
         let keys = keys(&phrase);
         let all = statements(&phrase);
         let made = |content: &[u8], number: u64| carrying(content, number);
         for (i, statement) in all.iter().enumerate() {
             let number = i as u64 + 1;
-            let content = entry(&phrase, statement, &for_phrase_of(number as u8));
+            let hybrid = entry(&phrase, statement, &for_phrase_of(number as u8));
+            assert_eq!(
+                before::open_statement(
+                    &made(&hybrid, number),
+                    &keys.phrase_key,
+                    &keys.channel,
+                    &keys.statement_key
+                ),
+                Err(ChangeEntryError::Size(CHANGE_ENTRY_BYTES))
+            );
+            let content = old_entry(&phrase, statement, &for_phrase_of(number as u8));
             assert_eq!(layout(&content), Ok(Layout::WithLineage));
             let entry = made(&content, number);
             assert_eq!(
@@ -3438,16 +3800,9 @@ mod tests {
         // At every bound together, too.
         let full = at_every_bound(&phrase);
         let said = ForPhrase::first(secret(9));
-        let content = build(
-            &signed(&full, &phrase),
-            &said,
-            &keys.statement_key,
-            &keys.seal_key,
-            MADE_AT,
-        );
         // The statement at its bound commits to secret 9 only where it was
         // made so: `at_every_bound` does.
-        let content = content.unwrap();
+        let content = old_entry(&phrase, &full, &said);
         let entry = made(&content, 256);
         for n in [0, 63] {
             assert_eq!(
@@ -3486,13 +3841,13 @@ mod tests {
         );
     }
 
-    /// Unit test 14: the part for the phrase opens in both layouts, to what
+    /// Unit test 14: the part for the phrase opens in every layout, to what
     /// it says, and an entry of the layout before is judged by its
     /// statement alone. Each is read in its own place: a bit changed past
     /// the first 1024 bytes of the part for the phrase of an entry of the
     /// layout before does not let it open.
     #[test]
-    fn the_part_for_the_phrase_opens_in_both_layouts() {
+    fn the_part_for_the_phrase_opens_in_every_layout() {
         let phrase = phrase();
         let keys = keys(&phrase);
         let all = statements(&phrase);
@@ -3500,10 +3855,11 @@ mod tests {
             let number = i as u64 + 1;
             let said = for_phrase_of(number as u8);
             let with = entry(&phrase, statement, &said);
+            let old = old_entry(&phrase, statement, &said);
             let made_before = entry_before(&phrase, statement, &said);
             assert_eq!(layout(&made_before), Ok(Layout::Before));
             assert_eq!(lineage(&made_before), Ok(None));
-            for content in [&with, &made_before] {
+            for content in [&with, &old, &made_before] {
                 assert_eq!(read_for_phrase(content, number, &keys).unwrap(), said);
                 assert_eq!(
                     read_statement(content, number, &keys).unwrap(),
@@ -3518,7 +3874,7 @@ mod tests {
 
         let [_, two, ..] = &all;
         let made_before = entry_before(&phrase, two, &for_phrase_of(2));
-        for at in [28_672 + 1024, 28_672 + 2000, CHANGE_ENTRY_BYTES - 1] {
+        for at in [28_672 + 1024, 28_672 + 2000, OLD_CHANGE_ENTRY_BYTES - 1] {
             let mut damaged = made_before.clone();
             damaged[at] ^= 0x04;
             // Still no lineage: the mark is not made by one bit.

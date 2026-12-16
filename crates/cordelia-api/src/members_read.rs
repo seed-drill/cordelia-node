@@ -643,7 +643,9 @@ struct Turn<'a> {
 /// channel, by hand or the node's, as a share of one channel writes over
 /// another's for the same key. A twin counts as its key throughout. Each
 /// share is the node's, counted apart from the person's, through the
-/// checks `share` makes too. Returns the keys handed to.
+/// checks `share` makes too. A key whose ML-KEM key this device does not
+/// hold is passed over, and its key channel read (decision 2026-12-16
+/// (post-quantum seals), rule 9). Returns the keys handed to.
 fn hand_over(
     conn: &Connection,
     identity: &NodeIdentity,
@@ -688,10 +690,22 @@ fn hand_over(
         .take(devices.len())
         .map(|device| device.key)
         .filter(|key| to_hand(key))
-        .take(MEMBERS_HANDED_AT_ONCE)
         .collect();
-    let mut handed = Vec::new();
+    // A key whose ML-KEM key this device does not hold waits a read: the
+    // node reads its key channel at its relays from the next pass, and
+    // seals nothing to it (decision 2026-12-16 (post-quantum seals), rule
+    // 9). It takes no place in the turn, so that keys that wait hold up
+    // none behind them.
+    let mut turn_now = Vec::new();
     for key in turn {
+        if crate::kem::held(conn, &key)?.is_none() {
+            cordelia_storage::kem_keys::ask_at_a_list_read(conn, &key)?;
+        } else if turn_now.len() < MEMBERS_HANDED_AT_ONCE {
+            turn_now.push(key);
+        }
+    }
+    let mut handed = Vec::new();
+    for key in turn_now {
         let to = ShareTo {
             filing: filing.clone(),
             key,

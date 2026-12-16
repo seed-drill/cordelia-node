@@ -695,7 +695,7 @@ mod tests {
                     )
                 })
                 .collect(),
-            labels: (0..64u8)
+            labels: (0..48u8)
                 .map(|n| {
                     act(
                         Label {
@@ -709,8 +709,9 @@ mod tests {
         }
     }
 
-    /// At every bound a list is 41,333 bytes, which seal at 65,536 with
-    /// its name through `Entry::seal` as it is, and 64 lists are 4,259,840
+    /// At every bound a list is 37,973 bytes, with 48 labels (decision
+    /// 2026-12-16 (post-quantum seals), rule 15), which seal at 65,536 with
+    /// its name through `Entry::seal` as it is, and 32 lists are 2,129,920
     /// bytes as a relay counts them. A filing at its longest is 475 bytes,
     /// a drop 144, a subscription 346 and a label 210.
     #[test]
@@ -718,7 +719,7 @@ mod tests {
         let list = at_every_bound();
         let value = list.to_value(names).unwrap();
         assert_eq!(value.len(), SHARED_LIST_MAX_VALUE_BYTES);
-        assert_eq!(value.len(), 41_333);
+        assert_eq!(value.len(), 37_973);
         assert_eq!(
             SharedList::from_value(&Value::Other(value.clone()), names).unwrap(),
             list
@@ -737,7 +738,7 @@ mod tests {
         assert_eq!(entry.content.len(), MAX_ITEM_BYTES);
         assert_eq!(entry.content.len(), 65_536);
         assert_eq!(entry_cost(entry.content.len()), 66_560);
-        assert_eq!(64 * entry_cost(entry.content.len()), 4_259_840);
+        assert_eq!(32 * entry_cost(entry.content.len()), 2_129_920);
 
         // Each item at its longest, as one more of it adds to a list.
         let empty = SharedList::default().to_value(names).unwrap().len();
@@ -768,7 +769,7 @@ mod tests {
         twice.labels[1] = twice.labels[0].clone();
         assert_eq!(twice.to_value(names), Err(ListError::ItemTwice));
         let mut written = list.to_value(names).unwrap();
-        let first = written.len() - 64 * 210;
+        let first = written.len() - 48 * 210;
         let (one, two) = (first..first + 210, first + 210..first + 420);
         let copy = written[one].to_vec();
         written[two].copy_from_slice(&copy);
@@ -1084,7 +1085,7 @@ mod tests {
             (1, "filings", 16),
             (2, "drops", 64),
             (3, "subscriptions", 32),
-            (4, "labels", 64),
+            (4, "labels", 48),
         ] {
             let mut changed = empty.clone();
             changed[at] = most as u8 + 1;

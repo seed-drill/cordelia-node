@@ -41,6 +41,13 @@ const ACCEPT_STAYS: Duration = Duration::from_secs(60);
 /// How long a command waits for the node to answer.
 const ANSWERED_WITHIN: Duration = Duration::from_secs(30);
 
+/// How long a command waits for the node to answer the look before its
+/// yes: as long, and a minute more, which `share` and `accept --channel`
+/// may wait for the other device's ML-KEM key (decision 2026-12-16
+/// (post-quantum seals), rule 9).
+const LOOK_ANSWERED_WITHIN: Duration =
+    Duration::from_secs(30 + cordelia_core::protocol::KEM_KEY_WAIT_SECS);
+
 /// Print `line` on standard error and exit 1: a refusal (§5.5).
 fn refuse(line: &str) -> ! {
     eprintln!("{line}");
@@ -50,7 +57,17 @@ fn refuse(line: &str) -> ! {
 /// Ask the node `path` with `body`: what it answers, or its refusal
 /// printed as it words it, and the command ended.
 fn asked(config_path: &str, path: &str, body: &Value) -> anyhow::Result<Value> {
-    match api_post_told(config_path, path, body.clone(), Some(ANSWERED_WITHIN))? {
+    asked_within(config_path, path, body, ANSWERED_WITHIN)
+}
+
+/// [`asked`], waiting for the answer for `within`.
+fn asked_within(
+    config_path: &str,
+    path: &str,
+    body: &Value,
+    within: Duration,
+) -> anyhow::Result<Value> {
+    match api_post_told(config_path, path, body.clone(), Some(within))? {
         Told::Yes(answer) => Ok(answer),
         Told::No { message, .. } => refuse(&message),
     }
@@ -80,7 +97,7 @@ fn with_a_yes_binding(
 ) -> anyhow::Result<Option<Value>> {
     let mut look = body.clone();
     look["look"] = true.into();
-    let would = asked(config_path, path, &look)?;
+    let would = asked_within(config_path, path, &look, LOOK_ANSWERED_WITHIN)?;
     // A look that says something with no yes to ask: it is said, and
     // nothing more is done.
     let Some(asks) = would["asks"].as_str() else {
@@ -960,13 +977,15 @@ mod tests {
         assert!(questions[4].starts_with("Does form2 stay?"));
         let (keep, _) = script(vec!["out for the rest"]);
         assert!(keep.is_empty());
-        // 62 kept beside 2 of the person's own: a 63rd keep is asked again.
-        let mut typed = vec!["keep"; 63];
+        // 46 kept beside 2 of the person's own (48 stay at most: decision
+        // 2026-12-16 (post-quantum seals), rule 15): a 47th keep is asked
+        // again.
+        let mut typed = vec!["keep"; 47];
         typed.push("out for the rest");
         let (keep, questions) = script(typed);
-        assert_eq!(keep.len(), 62);
-        assert!(questions[62].starts_with("Does form62 stay?"));
-        assert!(questions[63].starts_with("Does form62 stay?"));
+        assert_eq!(keep.len(), 46);
+        assert!(questions[46].starts_with("Does form46 stay?"));
+        assert!(questions[47].starts_with("Does form46 stay?"));
         // The input ends: nothing is made.
         let mut none = answers(&asked, 2, |_| Ok(None));
         assert!(none.as_mut().is_err());

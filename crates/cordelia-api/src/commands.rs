@@ -225,7 +225,7 @@ fn says(e: &PersonError) -> String {
                                    another device, or make a change first (`cordelia renew`)."
             .into(),
         PersonError::NoRoom => {
-            "64 devices count already: a change makes room (`cordelia renew`).".into()
+            "32 devices count already: a change makes room (`cordelia renew`).".into()
         }
         PersonError::Derive(_) => "that is this device's own key, or no device's key.".into(),
         PersonError::ChangedSincePrompt => "what this device holds changed while you were \
@@ -658,6 +658,12 @@ const NO_LABEL: &str = "device";
 
 /// What adding the key would do, with nothing written
 /// ([`adding::would_add`]): for the command to show before its yes.
+///
+/// **The hand-over is sealed to the new device's ML-KEM key** (decision
+/// 2026-12-16 (post-quantum seals), rule 9): where this device holds none,
+/// it reads the key's key channel at its relays and waits for it, a minute
+/// at most ([`crate::kem::waited_for`]), and then refuses, with nothing
+/// done.
 pub async fn add_look(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -666,6 +672,16 @@ pub async fn add_look(
     asked(&req, &state)?;
     let device = key_of("device", &body.device)?;
     let label = body.label.as_deref().unwrap_or(NO_LABEL);
+    adding::would_add(&db(&state), &state.identity, &device, label).map_err(refused)?;
+    if !crate::kem::waited_for(&state, &device)
+        .await
+        .map_err(refused)?
+    {
+        return Err(ApiError::BadRequest(crate::kem::no_new_key(&format!(
+            "The device {}",
+            fingerprint::shown(&device)
+        ))));
+    }
     let (would, shared) = {
         let conn = db(&state);
         let would = adding::would_add(&conn, &state.identity, &device, label).map_err(refused)?;
@@ -1259,8 +1275,42 @@ pub async fn change_prepare(
             "line": named.line(),
         }));
     }
+    // The ML-KEM key of each device a change may list, signed by it, as
+    // this device holds them (decision 2026-12-16 (post-quantum seals),
+    // rules 1 and 9): the secret is sealed to each that stays, and the
+    // command checks each again. One it does not hold is not handed: the
+    // command names it, and makes no change.
+    let mut may_list: Vec<[u8; 32]> = held
+        .statement
+        .statement
+        .devices
+        .iter()
+        .map(|device| device.key)
+        .chain(kept.iter().map(|record| record.key))
+        .collect();
+    for head in heads_to_join(&conn, &state.identity, &held)? {
+        may_list.extend(
+            head.statement
+                .statement
+                .devices
+                .iter()
+                .map(|device| device.key),
+        );
+    }
+    may_list.sort_unstable();
+    may_list.dedup();
+    let mut kem_keys: Vec<serde_json::Value> = Vec::new();
+    for key in &may_list {
+        if let Some(signed) = crate::kem::signed_of(&conn, &state.identity, key).map_err(refused)? {
+            kem_keys.push(json!({
+                "key": written(key)?,
+                "signed": hex::encode(signed.to_bytes()),
+            }));
+        }
+    }
     Ok(HttpResponse::Ok().json(json!({
         "this_device": written(&state.identity.public_key())?,
+        "kem_keys": kem_keys,
         "statement": hex::encode(statement),
         "over": hex::encode(latest.id()),
         "entry": hex_of(latest),

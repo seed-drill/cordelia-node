@@ -178,7 +178,11 @@ fn a_new_database_is_alpha_19s_before_step_34() {
 /// `sync.claude.activity` and `sync.claude.last_change` as they were, and
 /// a file goes each way again. How long step 34 takes on the relay's
 /// database is said, as the node logs it and as it takes on a copy.
+// The desktop, of this build, adds a laptop of alpha.19, which has no
+// ML-KEM key: nothing is sealed to it (decision 2026-12-16 (post-quantum
+// seals), rule 9). The version before changes at the switch.
 #[test]
+#[ignore = "slice 3: the switch"]
 fn a_device_and_a_relay_of_alpha_19_are_taken_over_and_sync_on() {
     const NOTES: &str = "lab";
     const CHANNELS: usize = 10;

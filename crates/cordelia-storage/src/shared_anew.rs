@@ -22,6 +22,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use cordelia_core::CordeliaError;
+use cordelia_core::protocol::OLD_SEALED_SECRET_BYTES;
 
 fn storage(e: rusqlite::Error) -> CordeliaError {
     CordeliaError::Storage(e.to_string())
@@ -71,8 +72,12 @@ fn offer_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<OfferRow> {
     })
 }
 
+/// The columns of an offer read, as [`offer_of`] reads them: its seal for
+/// this device is the hybrid seal where it holds one, and else the old
+/// seal of a row kept before (decision 2026-12-16 (post-quantum seals),
+/// schema step 35).
 const OFFER_COLUMNS: &str = "channel, maker, rev, made, new_channel, relays, sealed_to, \
-                             own_seal, first_held, stayed";
+                             coalesce(hybrid_seal, own_seal), first_held, stayed";
 
 /// Keep `offer`, read at its revision: it takes the place of what was kept
 /// of that key's record in that channel. A revision this device read before,
@@ -96,11 +101,17 @@ pub fn keep_offer(conn: &Connection, offer: &OfferRow) -> Result<(), CordeliaErr
         _ => (offer.first_held, offer.stayed),
     };
     let sealed: Vec<u8> = offer.sealed_to.iter().flatten().copied().collect();
+    // A seal of the old length goes where a row kept before holds one; any
+    // other, the hybrid seal, in its own column, whose check holds it to
+    // its length.
+    let (own_seal, hybrid_seal) = match offer.own_seal.as_deref() {
+        Some(seal) if seal.len() == OLD_SEALED_SECRET_BYTES => (Some(seal), None),
+        seal => (None, seal),
+    };
     conn.execute(
-        &format!(
-            "INSERT OR REPLACE INTO shared_anew_offers ({OFFER_COLUMNS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
-        ),
+        "INSERT OR REPLACE INTO shared_anew_offers (channel, maker, rev, made, new_channel,
+                 relays, sealed_to, own_seal, hybrid_seal, first_held, stayed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             &offer.channel[..],
             &offer.maker[..],
@@ -109,7 +120,8 @@ pub fn keep_offer(conn: &Connection, offer: &OfferRow) -> Result<(), CordeliaErr
             &offer.new_channel[..],
             offer.relays,
             sealed,
-            offer.own_seal,
+            own_seal,
+            hybrid_seal,
             first_held,
             stayed as i64,
         ],

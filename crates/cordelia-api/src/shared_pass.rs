@@ -1093,9 +1093,18 @@ mod tests {
         let card = Card::make(Relays::new(&[AT]).unwrap()).unwrap();
         let offer = |edit: &dyn Fn(&mut Vec<u8>)| {
             let keys = [member(1).public_key(), member(2).public_key()];
-            let mut value = Anew::Offer(Offer::make(9, &channel.id, &card, &keys).unwrap())
-                .to_value()
-                .unwrap();
+            let mut value = Anew::Offer(
+                Offer::make(
+                    9,
+                    &channel.id,
+                    &card,
+                    &keys,
+                    &crate::several::kem_for(&keys),
+                )
+                .unwrap(),
+            )
+            .to_value()
+            .unwrap();
             edit(&mut value);
             assert_eq!(value.len(), SHARED_ANEW_VALUE_BYTES);
             value

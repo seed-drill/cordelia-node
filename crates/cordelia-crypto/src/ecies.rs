@@ -8,12 +8,18 @@
 
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::hkdf::{self, KeyType};
+#[cfg(any(test, feature = "testing"))]
 use ring::rand::{SecureRandom, SystemRandom};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::CryptoError;
 
 const HKDF_INFO: &[u8] = b"cordelia-key-wrap-v1";
+
+/// The general key-wrap info, for the tests that seal for no purpose of
+/// the node's.
+#[cfg(test)]
+pub(crate) const HKDF_INFO_FOR_TESTS: &[u8] = HKDF_INFO;
 const IV_LEN: usize = 12;
 const TAG_LEN: usize = 16;
 
@@ -145,6 +151,13 @@ pub(crate) fn hkdf_sha256_parts_wiped<const N: usize>(
 /// Encrypt plaintext to a recipient's X25519 public key using ECIES.
 ///
 /// Generates a fresh ephemeral X25519 keypair and random IV.
+///
+/// **Not in the running code** (decision 2026-12-16 (post-quantum seals),
+/// rule 4): nothing is sealed with X25519 alone. Every seal to a device is
+/// hybrid ([`crate::hybrid`]). The tests make the old seals with it, which
+/// a change entry of an old layout holds, and which a device still opens
+/// there (rule 14).
+#[cfg(test)]
 pub fn ecies_encrypt(
     recipient_pk: &[u8; 32],
     plaintext: &[u8],
@@ -160,7 +173,8 @@ pub fn ecies_encrypt(
 /// one.
 ///
 /// [`ecies_encrypt`] seals under the general key-wrap info, as it always
-/// has.
+/// has. Not in the running code either (rule 4).
+#[cfg(any(test, feature = "testing"))]
 pub fn ecies_encrypt_for(
     recipient_pk: &[u8; 32],
     plaintext: &[u8],
@@ -189,6 +203,7 @@ fn ecies_seal(
 
 /// Seal with an explicit ephemeral key and IV, under the wrapping key
 /// that `info` gives.
+#[cfg(any(test, feature = "testing"))]
 fn ecies_seal_for(
     ephemeral_sk: &[u8; 32],
     iv: &[u8; IV_LEN],

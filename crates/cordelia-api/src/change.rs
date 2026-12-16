@@ -23,12 +23,22 @@
 //! that made the change is among its devices, opens the secret sealed to
 //! it, and applies.
 //!
+//! **Each device's secret is sealed in a hybrid seal** (decision 2026-12-16
+//! (post-quantum seals), rules 1 and 9): a change is prepared with the
+//! ML-KEM key of each device that stays, and is refused, before the phrase
+//! is asked, where one of them has none, naming each. **A change lists at
+//! most 32 devices** (rules 12 and 15): one that would list more is
+//! refused before the phrase, naming them all, for the person to remove
+//! some.
+//!
 //! Nothing here reads or writes a database, and nothing here keeps the
 //! words: the phrase is the caller's, for as long as it signs and seals.
 
+use cordelia_core::protocol::MAX_CHANGE_DEVICES;
 use cordelia_crypto::change_entry::{self, ForPhrase};
 use cordelia_crypto::derive;
 use cordelia_crypto::entry::CheckedEntry;
+use cordelia_crypto::hybrid::KemKeys;
 use cordelia_crypto::identity::Holder;
 use cordelia_crypto::phrase::Phrase;
 use cordelia_crypto::statement::{self, Device, SignedStatement, Statement, StatementError};
@@ -55,6 +65,9 @@ pub struct Prepared {
     bytes: Vec<u8>,
     /// The new secret. It is overwritten when this is dropped.
     secret: Zeroizing<[u8; 32]>,
+    /// The ML-KEM key of each device the statement lists, which the secret
+    /// is sealed to (decision 2026-12-16 (post-quantum seals), rule 1).
+    kem: KemKeys,
 }
 
 impl std::fmt::Debug for Prepared {
@@ -128,6 +141,7 @@ impl Prepared {
             phrase,
             Statement::from_bytes(&self.bytes)?,
             &for_phrase,
+            &self.kem,
             made_at,
         );
         // The secrets that the phrase opened, and the new one, are
@@ -142,14 +156,15 @@ impl Prepared {
 
 /// Prepare the change that follows the statement `applied` (decision
 /// 2026-10-04 §4.5, §7.1), with no phrase: a new secret, and the next
-/// statement in the bytes that will be signed. `maker`, `stay` and
-/// `removed` are as [`make_change`] takes them, and what it refuses of
+/// statement in the bytes that will be signed. `maker`, `stay`, `removed`
+/// and `kem` are as [`make_change`] takes them, and what it refuses of
 /// them is refused here.
 pub fn prepare_change(
     applied: &SignedStatement,
     maker: &[u8; 32],
     stay: Vec<Device>,
     removed: &[[u8; 32]],
+    kem: &KemKeys,
 ) -> Result<Prepared, PersonError> {
     stays_among(maker, &stay)?;
     let leaves_out = |device: &Device| {
@@ -158,15 +173,49 @@ pub fn prepare_change(
     if applied.statement.devices.iter().any(leaves_out) {
         return Err(PersonError::NeitherStaysNorRemoved);
     }
+    at_most_32(&stay)?;
     let secret = Zeroizing::new(statement::new_secret()?);
     let next = applied.statement.next(*maker, &secret, stay, removed)?;
     one_key_in_one_list(&next)?;
+    sealed_to_each(&next.devices, kem)?;
     Ok(Prepared {
         applied: applied.clone(),
         joined: Vec::new(),
         bytes: next.to_bytes()?,
         secret,
+        kem: kem.clone(),
     })
+}
+
+/// Whether a change may list `stay` (decision 2026-12-16 (post-quantum
+/// seals), rules 12 and 15): at most 32 devices, refused with the label of
+/// each where there are more, for the person to remove some. Asked before
+/// a statement is made of them.
+fn at_most_32(stay: &[Device]) -> Result<(), PersonError> {
+    match stay.len() > MAX_CHANGE_DEVICES {
+        true => Err(PersonError::TooManyDevices(
+            stay.iter().map(|device| device.label.clone()).collect(),
+        )),
+        false => Ok(()),
+    }
+}
+
+/// Whether the secret of a change that lists `stay` can be sealed to each
+/// of them, before anything is signed (decision 2026-12-16 (post-quantum
+/// seals), rule 9): the ML-KEM key of each in `kem`, refused with each that
+/// has none. Nothing falls back to a seal of X25519 alone. Asked once the
+/// statement stands, so that what it refuses is said first.
+fn sealed_to_each(stay: &[Device], kem: &KemKeys) -> Result<(), PersonError> {
+    at_most_32(stay)?;
+    let lacking: Vec<[u8; 32]> = stay
+        .iter()
+        .map(|device| device.key)
+        .filter(|key| !kem.contains_key(key))
+        .collect();
+    match lacking.is_empty() {
+        true => Ok(()),
+        false => Err(PersonError::NoKemKey(lacking)),
+    }
 }
 
 /// A key and its twin are one key ([`Holder`]): a change never lists a
@@ -198,18 +247,22 @@ pub fn prepare_settlement(
     maker: &[u8; 32],
     stay: Vec<Device>,
     removed: &[[u8; 32]],
+    kem: &KemKeys,
 ) -> Result<Prepared, PersonError> {
+    at_most_32(&stay)?;
     let secret = Zeroizing::new(statement::new_secret()?);
     let heads: Vec<&Statement> = std::iter::once(&applied.statement)
         .chain(joined.iter().map(|head| &head.statement))
         .collect();
     let settled = Statement::settle(&heads, *maker, &secret, stay, removed)?;
     one_key_in_one_list(&settled)?;
+    sealed_to_each(&settled.devices, kem)?;
     Ok(Prepared {
         applied: applied.clone(),
         joined: joined.to_vec(),
         bytes: settled.to_bytes()?,
         secret,
+        kem: kem.clone(),
     })
 }
 
@@ -230,6 +283,9 @@ pub fn prepare_settlement(
 /// those on the chain of neither or behind. It lists one device, so its
 /// secret is clear by construction.
 ///
+/// `kem` is the ML-KEM key of the machine that recovers, which its secret
+/// is sealed to (decision 2026-12-16 (post-quantum seals), rule 1).
+///
 /// Refused: whatever a statement refuses, a maker that a change read lists
 /// as removed among it; and `read` without `from`, or without `apart`:
 /// what a recovery read holds the change it recovers from.
@@ -239,6 +295,7 @@ pub fn prepare_recovery(
     read: &[&Statement],
     maker: Device,
     removed: &[[u8; 32]],
+    kem: &KemKeys,
 ) -> Result<Prepared, PersonError> {
     let among = |statement: &SignedStatement| read.contains(&&statement.statement);
     if !among(from) || apart.is_some_and(|apart| !among(apart)) {
@@ -259,11 +316,13 @@ pub fn prepare_recovery(
         )?,
     };
     one_key_in_one_list(&made)?;
+    sealed_to_each(&made.devices, kem)?;
     Ok(Prepared {
         applied: from.clone(),
         joined: apart.into_iter().cloned().collect(),
         bytes: made.to_bytes()?,
         secret,
+        kem: kem.clone(),
     })
 }
 
@@ -275,7 +334,8 @@ pub fn prepare_recovery(
 /// `maker` is the key of the device the change is made on. `stay` are the
 /// devices that will hold the new secret: those of the statement, and
 /// those added since that the person keeps. `removed` are the keys that
-/// the person removes with it.
+/// the person removes with it. `kem` holds the ML-KEM key of each device
+/// that stays (decision 2026-12-16 (post-quantum seals), rule 1).
 ///
 /// It makes a new secret; the next statement, numbered one above
 /// `applied`, which lists as removed every key that `applied` does and
@@ -290,7 +350,10 @@ pub fn prepare_recovery(
 /// - a device of `applied` that is neither among those that stay nor
 ///   among the removed: a change leaves no device it knows in no list;
 /// - whatever a statement refuses: a key in both lists, a removed key
-///   brought back, a list over its bound, a number above 256.
+///   brought back, a list over its bound, a number above 256;
+/// - more than 32 devices that stay, and a device that stays whose ML-KEM
+///   key `kem` does not hold (decision 2026-12-16 (post-quantum seals),
+///   rules 9 and 15).
 pub fn make_change(
     phrase: &Phrase,
     applied: &SignedStatement,
@@ -298,12 +361,14 @@ pub fn make_change(
     maker: &[u8; 32],
     stay: Vec<Device>,
     removed: &[[u8; 32]],
+    kem: &KemKeys,
 ) -> Result<CheckedEntry, PersonError> {
-    make_change_at(phrase, applied, held, maker, stay, removed, made_now())
+    make_change_at(phrase, applied, held, maker, stay, removed, kem, made_now())
 }
 
 /// [`make_change`], with `made_at` as the time its lineage says the change
 /// was made: for a fixture whose clock is its own.
+#[allow(clippy::too_many_arguments)]
 pub fn make_change_at(
     phrase: &Phrase,
     applied: &SignedStatement,
@@ -311,10 +376,11 @@ pub fn make_change_at(
     maker: &[u8; 32],
     stay: Vec<Device>,
     removed: &[[u8; 32]],
+    kem: &KemKeys,
     made_at: u64,
 ) -> Result<CheckedEntry, PersonError> {
     applied_with(phrase, applied, held)?;
-    prepare_change(applied, maker, stay, removed)?.sign_at(phrase, held, &[], made_at)
+    prepare_change(applied, maker, stay, removed, kem)?.sign_at(phrase, held, &[], made_at)
 }
 
 /// Make the statement that joins changes made apart (decision 2026-10-04
@@ -337,6 +403,7 @@ pub fn make_change_at(
 /// entries; a maker that would not be among the devices, as a statement
 /// refuses it; no head given, or one given twice; and an entry of a head
 /// whose statement the phrase's statement key does not read whole.
+#[allow(clippy::too_many_arguments)]
 pub fn make_settlement(
     phrase: &Phrase,
     applied: &SignedStatement,
@@ -345,13 +412,14 @@ pub fn make_settlement(
     maker: &[u8; 32],
     stay: Vec<Device>,
     removed: &[[u8; 32]],
+    kem: &KemKeys,
 ) -> Result<CheckedEntry, PersonError> {
     applied_with(phrase, applied, held)?;
     let mut statements = Vec::with_capacity(joined.len());
     for entry in joined {
         statements.push(opened(phrase, entry)?.0);
     }
-    prepare_settlement(applied, &statements, maker, stay, removed)?.sign(phrase, held, joined)
+    prepare_settlement(applied, &statements, maker, stay, removed, kem)?.sign(phrase, held, joined)
 }
 
 /// The part for the phrase of `held`, where `held` is the change entry of
@@ -420,17 +488,19 @@ fn stays_among(maker: &[u8; 32], stay: &[Device]) -> Result<(), PersonError> {
     Ok(())
 }
 
-/// The change entry of `statement`, signed and sealed with the phrase. Its
+/// The change entry of `statement`, signed and sealed with the phrase, its
+/// secret sealed to each device under its ML-KEM key in `kem`. Its
 /// lineage says that it was made at `made_at`: now, by this process's
 /// clock, but in a fixture (decision 2026-10-24 rule 13).
 fn entry_of(
     phrase: &Phrase,
     statement: Statement,
     for_phrase: &ForPhrase,
+    kem: &KemKeys,
     made_at: u64,
 ) -> Result<CheckedEntry, PersonError> {
     let signed = statement.sign(&phrase.signing_key()?)?;
-    Ok(change_entry::entry_of(phrase, &signed, for_phrase, made_at)?.check()?)
+    Ok(change_entry::entry_of(phrase, &signed, for_phrase, kem, made_at)?.check()?)
 }
 
 /// When a change is made, by the clock of the process that makes it, in
@@ -485,6 +555,7 @@ mod tests {
             &on.key(),
             s.listed(stay),
             &removed,
+            crate::several::all_kem(),
         )
     }
 
@@ -584,8 +655,16 @@ mod tests {
         let s = Several::of_one_person(3);
         let on = &s[0];
         let applied = on.held().statement;
-        let prepare =
-            || prepare_change(&applied, &on.key(), s.listed(&[0, 1]), &[s.key(2)]).unwrap();
+        let prepare = || {
+            prepare_change(
+                &applied,
+                &on.key(),
+                s.listed(&[0, 1]),
+                &[s.key(2)],
+                crate::several::all_kem(),
+            )
+            .unwrap()
+        };
         let prepared = prepare();
         // What a command shows, it reads from these.
         let shown = Statement::from_bytes(prepared.bytes()).unwrap();
@@ -627,7 +706,13 @@ mod tests {
         ));
         // What is refused of a change is refused before any phrase.
         assert!(matches!(
-            prepare_change(&applied, &on.key(), s.listed(&[1]), &[]),
+            prepare_change(
+                &applied,
+                &on.key(),
+                s.listed(&[1]),
+                &[],
+                crate::several::all_kem()
+            ),
             Err(PersonError::Statement(StatementError::MakerNotListed))
         ));
     }
@@ -654,6 +739,7 @@ mod tests {
                 &on.key(),
                 s.listed(&[0, 1]),
                 &[s.key(2)],
+                crate::several::all_kem(),
             )
             .unwrap()
         };
@@ -689,7 +775,8 @@ mod tests {
                 std::slice::from_ref(&applied),
                 &on.key(),
                 s.listed(&[0, 1]),
-                &[]
+                &[],
+                crate::several::all_kem()
             ),
             Err(PersonError::Statement(StatementError::NotApart))
         ));
@@ -707,10 +794,16 @@ mod tests {
         let (applied, held) = (s[0].held().statement, s[0].latest());
         let over = held.id();
         // The statement says that it was made on device 1.
-        let entry = prepare_change(&applied, &s.key(1), s.listed(&[0, 1]), &[s.key(2)])
-            .unwrap()
-            .sign(&s.phrase, &held, &[])
-            .unwrap();
+        let entry = prepare_change(
+            &applied,
+            &s.key(1),
+            s.listed(&[0, 1]),
+            &[s.key(2)],
+            crate::several::all_kem(),
+        )
+        .unwrap()
+        .sign(&s.phrase, &held, &[])
+        .unwrap();
         let now = s.tick();
         let on = &s[0];
         let before = on.everything();
@@ -739,7 +832,14 @@ mod tests {
         s.meet(&[0, 1, 2]);
         let (applied, held) = (s[0].held().statement, s[0].latest());
         let over = held.id();
-        let prepared = prepare_change(&applied, &s.key(0), s.listed(&[0, 1]), &[s.key(2)]).unwrap();
+        let prepared = prepare_change(
+            &applied,
+            &s.key(0),
+            s.listed(&[0, 1]),
+            &[s.key(2)],
+            crate::several::all_kem(),
+        )
+        .unwrap();
         let arrived = s.change(1, &[0, 1, 2], &[]);
         let now = s.tick();
         let on = &s[0];
@@ -765,10 +865,16 @@ mod tests {
         s.change(0, &[0, 1, 2], &[]);
         let (applied, held) = (s[0].held().statement, s[0].latest());
         let over = held.id();
-        let entry = prepare_change(&applied, &s.key(0), s.listed(&[0, 1]), &[s.key(2)])
-            .unwrap()
-            .sign(&s.phrase, &held, &[])
-            .unwrap();
+        let entry = prepare_change(
+            &applied,
+            &s.key(0),
+            s.listed(&[0, 1]),
+            &[s.key(2)],
+            crate::several::all_kem(),
+        )
+        .unwrap()
+        .sign(&s.phrase, &held, &[])
+        .unwrap();
         let now = s.tick();
         let on = &s[0];
         // The control: with nothing arrived it would be made. It is
@@ -794,6 +900,7 @@ mod tests {
                 &s.key(0),
                 s.listed(&[0, 1, 2]),
                 &[],
+                crate::several::all_kem(),
             )
             .unwrap()
             .sign(&s.phrase, &held, &[&apart])
@@ -881,7 +988,14 @@ mod tests {
         let (applied, held) = (s[0].held().statement, s[0].latest());
         let over = held.id();
         // The prompt: device 2 is removed.
-        let prepared = prepare_change(&applied, &s.key(0), s.listed(&[0, 1]), &[s.key(2)]).unwrap();
+        let prepared = prepare_change(
+            &applied,
+            &s.key(0),
+            s.listed(&[0, 1]),
+            &[s.key(2)],
+            crate::several::all_kem(),
+        )
+        .unwrap();
         // Meanwhile a device that stays adds another, and so does the one
         // that is being removed; device 0 takes both records.
         let now = s.tick();
@@ -921,6 +1035,57 @@ mod tests {
 
     /// The device that makes a statement is always among its devices: a
     /// maker that would not be is refused.
+    /// Decision 2026-12-16 (post-quantum seals), rules 12 and 15: a change
+    /// lists at most 32 devices, each sealed a hybrid seal. `renew` over a
+    /// statement whose devices with those added since would be 33 is
+    /// refused before the phrase is asked, naming every device, for the
+    /// person to remove some; a settlement and a removal are refused the
+    /// same; 32 are a change. An entry is never built of more, whatever
+    /// is prepared.
+    #[test]
+    fn renew_refuses_over_32_devices() {
+        use crate::several::{all_kem, listed_as};
+        let s = Several::of_one_person(1);
+        let applied = s[0].held().statement;
+        let maker = s.key(0);
+        let devices = |count: u16| -> Vec<Device> { (0..count).map(listed_as).collect() };
+
+        // 33: refused, each named, the maker among them.
+        let refused = prepare_change(&applied, &maker, devices(33), &[], all_kem());
+        let Err(PersonError::TooManyDevices(named)) = refused else {
+            panic!("{refused:?}");
+        };
+        let labels: Vec<String> = devices(33).into_iter().map(|device| device.label).collect();
+        assert_eq!(named, labels);
+        assert!(named.contains(&"device 0".to_string()));
+        assert!(named.contains(&"device 32".to_string()));
+        let said = PersonError::TooManyDevices(named).to_string();
+        assert!(said.contains("at most 32 devices"), "{said}");
+        assert!(said.contains("would list 33"), "{said}");
+        assert!(said.contains("device 7"), "{said}");
+        // A settlement, and a removal of one, are held to it too.
+        assert!(matches!(
+            prepare_settlement(&applied, &[], &maker, devices(40), &[], all_kem()),
+            Err(PersonError::TooManyDevices(named)) if named.len() == 40
+        ));
+        assert!(matches!(
+            prepare_change(&applied, &maker, devices(34), &[s.key(0)], all_kem()),
+            Err(PersonError::TooManyDevices(_)) | Err(PersonError::Statement(_))
+        ));
+
+        // 32: a change, whose entry seals to each.
+        let entry = prepare_change(&applied, &maker, devices(32), &[], all_kem())
+            .unwrap()
+            .sign(&s.phrase, &s[0].latest(), &[])
+            .unwrap();
+        let (statement, _) = read(&s, &entry);
+        assert_eq!(statement.statement.devices.len(), 32);
+        assert_eq!(
+            sealed_to(&s, &entry, &crate::several::identity_of(31)),
+            DeviceSecret::Opened(read(&s, &entry).1.secret)
+        );
+    }
+
     #[test]
     fn test_a_change_is_refused_where_its_maker_would_not_be_among_its_devices() {
         let s = Several::of_one_person(3);
@@ -953,6 +1118,7 @@ mod tests {
                 &s.key(maker),
                 s.listed(stay),
                 &[],
+                crate::several::all_kem(),
             )
         };
         assert!(matches!(
@@ -1000,7 +1166,15 @@ mod tests {
         s.change(0, &[0, 1], &[]);
         let second = (s[0].held().statement, s[0].latest());
         let make = |phrase: &Phrase, applied: &SignedStatement, held: &CheckedEntry| {
-            make_change(phrase, applied, held, &s.key(0), s.listed(&[0, 1]), &[])
+            make_change(
+                phrase,
+                applied,
+                held,
+                &s.key(0),
+                s.listed(&[0, 1]),
+                &[],
+                crate::several::all_kem(),
+            )
         };
 
         // Another phrase than the statement's.
@@ -1082,6 +1256,7 @@ mod tests {
                 &on.key(),
                 s.listed(stay),
                 removed,
+                crate::several::all_kem(),
             )
         };
         let entry = settle(&by_1, &[0, 1], &[]).unwrap();
@@ -1149,10 +1324,16 @@ mod tests {
         stay: &[usize],
         removed: &[[u8; 32]],
     ) -> CheckedEntry {
-        prepare_change(applied, &s.key(maker), s.listed(stay), removed)
-            .unwrap()
-            .sign(&s.phrase, held, &[])
-            .unwrap()
+        prepare_change(
+            applied,
+            &s.key(maker),
+            s.listed(stay),
+            removed,
+            crate::several::all_kem(),
+        )
+        .unwrap()
+        .sign(&s.phrase, held, &[])
+        .unwrap()
     }
 
     /// Rule 20: the node refuses a change of its own that does not list
@@ -1247,6 +1428,7 @@ mod tests {
             &s.key(0),
             s.listed(&[0, 1, 2]),
             &[],
+            crate::several::all_kem(),
         )
         .unwrap()
         .sign(&s.phrase, &held, &[&by_1])
@@ -1273,6 +1455,7 @@ mod tests {
             &s.key(0),
             s.listed(&[0, 1, 2]),
             &[],
+            crate::several::all_kem(),
         )
         .unwrap()
         .sign(&s.phrase, &held, &[&by_2, &by_1])
@@ -1325,6 +1508,7 @@ mod tests {
             &on.key(),
             s.listed(&[0, 1, 2]),
             &[],
+            crate::several::all_kem(),
         )
         .unwrap();
         let (signed, for_phrase) = read(&s, &settlement);
@@ -1340,33 +1524,21 @@ mod tests {
     // 2026-10-24 rule 13) ────────────────────────────────────────────
 
     /// `entry` as the version before (v0.2.0-alpha.17 and earlier) made
-    /// it: the same part for the devices, the part for the phrase in the
+    /// it: 32 KB, the secret sealed to each device with X25519 alone, the part for the phrase in the
     /// last 4096 bytes, and no lineage. Signed by the phrase, at its revision.
     fn as_the_version_before_made_it(s: &Several, entry: &CheckedEntry) -> CheckedEntry {
-        use cordelia_core::protocol::{
-            CHANGE_ENTRY_DEVICES_PART_BYTES, CHANGE_ENTRY_PHRASE_PART_BEFORE_BYTES,
-            ITEM_SEAL_OVERHEAD_BYTES, LABEL_CHANGE_PHRASE,
-        };
         let phrase = &s.phrase;
-        let (_, for_phrase) = read(s, entry);
-        // The secret, a count, and each earlier secret behind its number.
-        let mut said = for_phrase.secret.to_vec();
-        said.extend_from_slice(&(for_phrase.earlier.len() as u16).to_be_bytes());
-        for earlier in &for_phrase.earlier {
-            said.extend_from_slice(&earlier.number.to_be_bytes());
-            said.extend_from_slice(&earlier.secret);
-        }
-        said.resize(
-            CHANGE_ENTRY_PHRASE_PART_BEFORE_BYTES - ITEM_SEAL_OVERHEAD_BYTES,
-            0,
-        );
-        let mut bound = LABEL_CHANGE_PHRASE.to_vec();
-        bound.extend_from_slice(&entry.rev.to_be_bytes());
-        bound.extend_from_slice(&phrase.public_key().unwrap());
-        let mut content = entry.content[..CHANGE_ENTRY_DEVICES_PART_BYTES].to_vec();
-        content.extend_from_slice(
-            &cordelia_crypto::item_encrypt(&phrase.seal_key().unwrap(), &said, &bound).unwrap(),
-        );
+        let (statement, for_phrase) = read(s, entry);
+        // As that version sealed it: 32 KB, each device's secret sealed
+        // with X25519 alone, which a device still opens by the layout
+        // (decision 2026-12-16 (post-quantum seals), rule 14).
+        let content = change_entry::old::before(
+            &statement,
+            &for_phrase,
+            &phrase.statement_key().unwrap(),
+            &phrase.seal_key().unwrap(),
+        )
+        .unwrap();
         crate::several::signed_in(
             &phrase.channel_secret().unwrap(),
             &phrase.signing_key().unwrap(),
@@ -1412,6 +1584,7 @@ mod tests {
             &on.key(),
             s.listed(&[0, 1, 2]),
             &[],
+            crate::several::all_kem(),
         )
         .unwrap();
         let (settled, _) = read(&s, &settlement);
@@ -1421,7 +1594,13 @@ mod tests {
 
         // The first change.
         let before = clock();
-        let made = crate::person::first_entry(&s.phrase, &s.key(0), "desktop").unwrap();
+        let made = crate::person::first_entry(
+            &s.phrase,
+            &s.key(0),
+            &crate::several::kem_of(&s.key(0)),
+            "desktop",
+        )
+        .unwrap();
         let after = clock();
         let lineage = change_entry::lineage(&made.entry.content).unwrap().unwrap();
         assert!(lineage.chain.is_empty());
@@ -1432,7 +1611,8 @@ mod tests {
     /// the version before, whose part for the phrase is the last 4096
     /// bytes: a change, a settlement of two such entries, and the read
     /// that a carry with the phrase and a recovery make. What it makes is
-    /// in the layout with a lineage.
+    /// in this version's layout, the hybrid (decision 2026-12-16
+    /// (post-quantum seals), rule 15).
     #[test]
     fn test_a_change_is_made_over_an_entry_of_the_version_before() {
         use cordelia_crypto::change_entry::Layout;
@@ -1448,12 +1628,10 @@ mod tests {
             &s.key(0),
             s.listed(&[0, 1, 2]),
             &[],
+            crate::several::all_kem(),
         )
         .unwrap();
-        assert_eq!(
-            change_entry::layout(&entry.content),
-            Ok(Layout::WithLineage)
-        );
+        assert_eq!(change_entry::layout(&entry.content), Ok(Layout::Hybrid));
         let (_, for_phrase) = read(&s, &entry);
         assert_eq!(
             for_phrase.earlier,
@@ -1480,6 +1658,7 @@ mod tests {
             &on.key(),
             s.listed(&[0, 1, 2]),
             &[],
+            crate::several::all_kem(),
         )
         .unwrap();
         let (_, for_phrase) = read(&s, &settlement);

@@ -156,6 +156,14 @@ impl Device {
         self.state.db.lock().unwrap()
     }
 
+    /// It writes its ML-KEM key as `kem/<key>` in the personal channel,
+    /// as at its first whole pass (decision 2026-12-16 (post-quantum
+    /// seals), rule 7): what a test counts of the personal channel then
+    /// counts it.
+    fn writes_its_kem_key(&self) {
+        cordelia_api::kem::at_a_whole_pass(&self.db(), &self.state.identity, self.now()).unwrap();
+    }
+
     fn key(&self) -> [u8; 32] {
         self.state.identity.public_key()
     }
@@ -324,19 +332,35 @@ impl Device {
     /// across by the test, as the pair channel would carry it.
     fn adds(&self, new: &Device) {
         let now = self.now();
+        // It has read the new device's ML-KEM key at the relays (decision
+        // 2026-12-16 (post-quantum seals), rule 7).
+        self.reads_the_kem_key_of(new);
         let added = add_device(&self.db(), &self.state.identity, &new.key(), new.label, now);
-        let hand_over = added.unwrap().hand_over;
+        let handed = added.unwrap().handed();
         let accepted = accept(
             &new.db(),
             &new.state.identity,
             &self.key(),
             now,
             false,
-            &hand_over,
+            &handed,
             now,
         );
         let accepted = accepted.unwrap();
         assert!(matches!(accepted, Accepted::Joined(_)), "{accepted:?}");
+    }
+
+    /// This device holds the ML-KEM key of `other`, as it would have read
+    /// it in `other`'s key channel at a relay (decision 2026-12-16
+    /// (post-quantum seals), rule 7).
+    fn reads_the_kem_key_of(&self, other: &Device) {
+        let signed = other.state.identity.signed_kem_key().unwrap();
+        assert!(cordelia_api::kem::found(&self.db(), &other.key(), &signed).unwrap());
+    }
+
+    /// The ML-KEM key of this device, from its seed (rule 5).
+    fn kem(&self) -> cordelia_crypto::hybrid::KemPublicKey {
+        self.state.identity.kem_public_key().unwrap()
     }
 
     fn holds(&self, name: &str) {
@@ -404,12 +428,16 @@ impl Device {
         let db = self.db();
         let applied = held(&db).unwrap().unwrap().statement;
         let latest = at_relays::to_show(&db).unwrap().unwrap().entry;
+        let kem: cordelia_crypto::hybrid::KemKeys = stay
+            .iter()
+            .map(|device| (device.key(), device.kem()))
+            .collect();
         let stay: Vec<Listed> = stay
             .iter()
             .map(|device| Listed::new(device.key(), device.label).unwrap())
             .collect();
         let removed: Vec<[u8; 32]> = removed.iter().map(|device| device.key()).collect();
-        make_change(phrase, &applied, &latest, &self.key(), stay, &removed).unwrap()
+        make_change(phrase, &applied, &latest, &self.key(), stay, &removed, &kem).unwrap()
     }
 
     /// The person secret of the statement it has applied.
@@ -955,27 +983,69 @@ impl StandIn {
     }
 
     /// Every request that arrived since this, or [`Self::seen`], was last
-    /// asked, as it arrived.
+    /// asked, as it arrived, but the push of a device's own ML-KEM key in
+    /// its key channel ([`Seen::Kem`]).
     fn requests(&self) -> Vec<WireMessage> {
+        let mut requests = self.requests_with_kem();
+        requests.retain(|request| seen_as(request) != Seen::Kem);
+        requests
+    }
+
+    /// [`Self::requests`], with each push of a device's ML-KEM key.
+    fn requests_with_kem(&self) -> Vec<WireMessage> {
         let seen = std::mem::take(&mut self.script.lock().unwrap().seen);
         seen.into_iter().map(|(_, request)| request).collect()
     }
 
     /// Every request that arrived since this was last asked: each as the
-    /// stream it came on, and for a show whether it was whole.
+    /// stream it came on, and for a show whether it was whole. The push of
+    /// a device's own ML-KEM key in its key channel, which a device makes
+    /// at a whole pass until the relay holds it (decision 2026-12-16
+    /// (post-quantum seals), rule 7), is left out: [`Self::seen_with_kem`]
+    /// has it.
     fn seen(&self) -> Vec<Seen> {
-        let seen = std::mem::take(&mut self.script.lock().unwrap().seen);
-        seen.iter()
-            .map(|(_, request)| match request {
-                WireMessage::EntryShow(_) => Seen::Whole,
-                WireMessage::EntryShowShort(_) => Seen::Short,
-                WireMessage::ChannelProve(_) => Seen::Prove,
-                WireMessage::EntryPull(_) => Seen::Pull,
-                WireMessage::EntryPush(_) => Seen::Push,
-                _ => Seen::Other,
-            })
-            .collect()
+        let mut seen = self.seen_with_kem();
+        seen.retain(|one| *one != Seen::Kem);
+        seen
     }
+
+    /// [`Self::seen`], with each push of a device's ML-KEM key.
+    fn seen_with_kem(&self) -> Vec<Seen> {
+        let seen = std::mem::take(&mut self.script.lock().unwrap().seen);
+        seen.iter().map(|(_, request)| seen_as(request)).collect()
+    }
+}
+
+/// What a stand-in saw `request` as.
+fn seen_as(request: &WireMessage) -> Seen {
+    match request {
+        WireMessage::EntryShow(_) => Seen::Whole,
+        WireMessage::EntryShowShort(_) => Seen::Short,
+        WireMessage::ChannelProve(_) => Seen::Prove,
+        WireMessage::EntryPull(_) => Seen::Pull,
+        WireMessage::EntryPush(push)
+            if push.entries.iter().all(|entry| in_its_key_channel(entry)) =>
+        {
+            Seen::Kem
+        }
+        WireMessage::EntryPush(_) => Seen::Push,
+        _ => Seen::Other,
+    }
+}
+
+/// What a relay counts of a device's ML-KEM key in its key channel
+/// (decision 2026-12-16 (post-quantum seals), rule 7), which the device
+/// pushes at its first whole pass.
+fn kem_cost() -> u64 {
+    entry_cost(cordelia_core::protocol::KEM_ENTRY_CONTENT_BYTES)
+}
+
+/// Whether `entry` is in the key channel of its author (decision
+/// 2026-12-16 (post-quantum seals), rule 7).
+fn in_its_key_channel(entry: &[u8]) -> bool {
+    Entry::from_wire(entry).is_ok_and(|entry| {
+        cordelia_crypto::key_channel::id(&entry.author).is_ok_and(|id| id == entry.channel)
+    })
 }
 
 /// A request that a stand-in saw.
@@ -986,6 +1056,8 @@ enum Seen {
     Prove,
     Pull,
     Push,
+    /// A push of a device's own ML-KEM key in its key channel.
+    Kem,
     Other,
 }
 
@@ -1924,10 +1996,17 @@ async fn a_relay_that_holds_a_change_the_device_refuses_is_said_to() {
         removed: Vec::new(),
         phrase_key: applied.phrase_key,
     };
+    assert_eq!(undoes.devices.len(), 1);
     let signed = undoes.sign(&phrase().signing_key().unwrap()).unwrap();
-    let entry =
-        change_entry::entry_of(&phrase(), &signed, &ForPhrase::first(secret), 1_790_000_000)
-            .unwrap();
+    let kem: cordelia_crypto::hybrid::KemKeys = [(device.key(), device.kem())].into();
+    let entry = change_entry::entry_of(
+        &phrase(),
+        &signed,
+        &ForPhrase::first(secret),
+        &kem,
+        1_790_000_000,
+    )
+    .unwrap();
 
     device.connects_to("relay", relay.port, relay.key).await;
     let other = Say::Answer(ShowAnswer::Other {
@@ -2547,7 +2626,10 @@ async fn a_device_that_follows_no_phrase_opens_no_stream() {
     device.sends().await;
     device.clock.run_ahead(Duration::from_secs(WAKE_WAIT_SECS));
     device.passes().await;
-    assert_eq!(relay.seen(), []);
+    // Nothing but its ML-KEM key, in its key channel, once: a device
+    // that follows no phrase is added by its key (decision 2026-12-16
+    // (post-quantum seals), rule 7).
+    assert_eq!(relay.seen_with_kem(), [Seen::Kem]);
     assert_eq!(device.counts("relay"), Counts::default());
     let status = device.status();
     assert_eq!(status.cannot_go_on, Some(CannotGoOn::NoPhrase));
@@ -2843,7 +2925,8 @@ async fn a_change_applied_at_a_show_inside_a_pass_ends_the_pass_and_nothing_goes
     device.connects_to("other", other.port, other.key).await;
 
     // The relay answers as one that holds nothing later, until the first
-    // push arrives. As that push is in hand, ten seconds go by: the
+    // push of a channel of the device's arrives (not the push of its
+    // ML-KEM key in its key channel). As that push is in hand, ten seconds go by: the
     // device's leave runs out. From then on the relay holds the change:
     // shown the first entry in short it tells of the change, shown it
     // whole it answers with the change, and shown the change it holds
@@ -2853,7 +2936,7 @@ async fn a_change_applied_at_a_show_inside_a_pass_ends_the_pass_and_nothing_goes
     let change_wire = change.to_wire();
     let mut pushed = false;
     relay.hook(move |request| match request {
-        WireMessage::EntryPush(_) if !pushed => {
+        WireMessage::EntryPush(_) if !pushed && seen_as(request) != Seen::Kem => {
             pushed = true;
             clock.run_ahead(Duration::from_secs(SHOW_LEAVE_SECS));
             None
@@ -2995,6 +3078,7 @@ async fn a_relay_that_was_never_sent_a_hand_over_is_not_sent_a_delete_over_it() 
     let whole = Say::Answer(ShowAnswer::Whole);
     relay.says(whole.clone(), whole);
     let now = adder.now();
+    adder.reads_the_kem_key_of(&new);
     let added = add_device(
         &adder.db(),
         &adder.state.identity,
@@ -3054,6 +3138,7 @@ async fn a_hand_over_whose_push_was_not_answered_is_still_written_over_at_that_r
     adder.makes_the_phrase(&phrase());
     adder.connects_to("relay", relay.port, relay.key).await;
     let now = adder.now();
+    adder.reads_the_kem_key_of(&new);
     let added = add_device(
         &adder.db(),
         &adder.state.identity,
@@ -4299,6 +4384,7 @@ async fn an_entry_reaches_a_second_relay_through_a_device_that_is_connected_to_b
 async fn a_relays_refusal_for_room_is_said_as_what_it_is() {
     let mut device = Device::new("laptop");
     device.makes_the_phrase(&phrase());
+    device.writes_its_kem_key();
     let cost = |entry: &Entry| entry_cost(entry.content.len());
     let personal = device.personal();
     let applied: u64 = entries::channel_entries_after(&device.db(), &personal, 0, 100)
@@ -4308,7 +4394,11 @@ async fn a_relays_refusal_for_room_is_said_as_what_it_is() {
         .sum();
     // The change entry's slot is counted at room for two heads
     // (decision 2026-10-24 (removal), rule 15).
-    let relay = relay_started("relay", Some(2 * cost(&device.latest()) + applied));
+    // And its ML-KEM key in its key channel.
+    let relay = relay_started(
+        "relay",
+        Some(2 * cost(&device.latest()) + applied + kem_cost()),
+    );
     device.says_it_syncs("lab");
     device.connects("relay", &relay).await;
     // What `cordelia devices` says of the relay.
@@ -4382,6 +4472,8 @@ async fn an_entry_that_a_relay_has_no_room_for_is_kept_and_sent_again_later() {
     let notes = device.channel("notes");
     // The relay has room for the change entry, the device's word that it
     // applied it, and one entry of the name: and for no more.
+    device.writes_its_kem_key();
+    device.writes_its_kem_key();
     let cost = |entry: &Entry| entry_cost(entry.content.len());
     let personal = device.personal();
     let personal: u64 = entries::channel_entries_after(&device.db(), &personal, 0, 100)
@@ -4391,7 +4483,8 @@ async fn an_entry_that_a_relay_has_no_room_for_is_kept_and_sent_again_later() {
         .sum();
     // The change entry's slot is counted at room for two heads
     // (decision 2026-10-24 (removal), rule 15).
-    let room = 2 * cost(&device.latest()) + personal + cost(&fits);
+    // And its ML-KEM key in its key channel.
+    let room = 2 * cost(&device.latest()) + personal + cost(&fits) + kem_cost();
     let relay = relay_started("relay", Some(room));
     device.connects("relay", &relay).await;
 
@@ -4456,6 +4549,9 @@ async fn a_delete_behind_an_entry_that_found_no_room_reaches_the_relay_and_the_e
     let notes = device.channel("notes");
     // The relay has room for the change entry, what the personal channel
     // holds, and the large entry: and for no entry more.
+    device.writes_its_kem_key();
+    device.writes_its_kem_key();
+    device.writes_its_kem_key();
     let cost = |entry: &Entry| entry_cost(entry.content.len());
     let personal = device.personal();
     let personal: u64 = entries::channel_entries_after(&device.db(), &personal, 0, 100)
@@ -4466,7 +4562,8 @@ async fn a_delete_behind_an_entry_that_found_no_room_reaches_the_relay_and_the_e
     let slack = 512;
     // The change entry's slot is counted at room for two heads
     // (decision 2026-10-24 (removal), rule 15).
-    let room = 2 * cost(&device.latest()) + personal + cost(&large) + slack;
+    // And its ML-KEM key in its key channel.
+    let room = 2 * cost(&device.latest()) + personal + cost(&large) + slack + kem_cost();
     let relay = relay_started("relay", Some(room));
     device.connects("relay", &relay).await;
 
@@ -4788,6 +4885,7 @@ async fn a_hand_over_is_dropped_after_two_hours_and_the_relay_then_holds_a_delet
     let (mut adder, new) = (Device::new("desktop"), Device::new("laptop"));
     adder.makes_the_phrase(&phrase());
     let now = adder.now();
+    adder.reads_the_kem_key_of(&new);
     let added = add_device(
         &adder.db(),
         &adder.state.identity,
@@ -4799,9 +4897,20 @@ async fn a_hand_over_is_dropped_after_two_hours_and_the_relay_then_holds_a_delet
     let pair = hand_over.channel;
     adder.connects("relay", &relay).await;
 
-    // The hand-over is sent, and the relay holds it.
+    // The hand-over is sent, and the relay holds it, and the parts of the
+    // change entry beside it (decision 2026-12-16 (post-quantum seals),
+    // rule 16).
+    let parts = cordelia_core::protocol::HAND_OVER_PARTS;
+    let of_the_slot = |held: &[Entry]| -> Vec<Entry> {
+        held.iter()
+            .filter(|entry| entry.slot == hand_over.slot)
+            .cloned()
+            .collect()
+    };
     adder.passes().await;
     let held = held_at(&relay, &pair);
+    assert_eq!(held.len(), 1 + parts);
+    let held = of_the_slot(&held);
     assert_eq!(held.len(), 1);
     assert_eq!((held[0].id(), held[0].delete), (hand_over.id(), false));
     // A minute short of two hours it is still in the device's store.
@@ -4810,14 +4919,17 @@ async fn a_hand_over_is_dropped_after_two_hours_and_the_relay_then_holds_a_delet
         .run_ahead(Duration::from_secs(HAND_OVER_KEPT_SECS as u64 - 60));
     adder.passes().await;
     assert!(adder.holds_of(&pair).contains(&hand_over.id()));
-    assert_eq!(held_at(&relay, &pair)[0].id(), hand_over.id());
+    assert_eq!(of_the_slot(&held_at(&relay, &pair))[0].id(), hand_over.id());
 
     // At two hours the pass drops it, writes the delete over it, and
     // pushes the delete.
     adder.clock.run_ahead(Duration::from_secs(60));
     adder.passes().await;
     assert!(!adder.holds_of(&pair).contains(&hand_over.id()));
+    // The parts, which hold no secret, stay.
     let held = held_at(&relay, &pair);
+    assert_eq!(held.len(), 1 + parts);
+    let held = of_the_slot(&held);
     assert_eq!(held.len(), 1, "the relay holds one entry of the slot");
     assert_eq!(
         (held[0].author, held[0].slot, held[0].rev, held[0].delete),
@@ -4979,6 +5091,7 @@ async fn a_typed_keys_pair_channel_is_read_without_leave_and_its_hand_over_accep
     let relay = relay_started("relay", None);
     let (mut adder, mut new) = (Device::new("desktop"), Device::new("laptop"));
     adder.makes_the_phrase(&phrase());
+    adder.reads_the_kem_key_of(&new);
     let added = add_device(
         &adder.db(),
         &adder.state.identity,
@@ -4989,7 +5102,10 @@ async fn a_typed_keys_pair_channel_is_read_without_leave_and_its_hand_over_accep
     let pair = added.unwrap().hand_over.channel;
     adder.connects("relay", &relay).await;
     adder.passes().await;
-    assert_eq!(held_at(&relay, &pair).len(), 1);
+    // The hand-over, and the parts of the change entry beside it (decision
+    // 2026-12-16 (post-quantum seals), rule 16).
+    let parts = cordelia_core::protocol::HAND_OVER_PARTS;
+    assert_eq!(held_at(&relay, &pair).len(), 1 + parts);
 
     // The new device follows no phrase: it has no leave, and no channel
     // of its own.
@@ -5040,6 +5156,7 @@ async fn the_hour_of_a_typed_key_is_judged_by_the_nodes_clock() {
     let relay = relay_started("relay", None);
     let (mut adder, mut new) = (Device::new("desktop"), Device::new("laptop"));
     adder.makes_the_phrase(&phrase());
+    adder.reads_the_kem_key_of(&new);
     let added = add_device(
         &adder.db(),
         &adder.state.identity,
@@ -5089,6 +5206,7 @@ async fn a_hand_over_is_a_change_of_settings_only_where_it_is_taken() {
     let relay = relay_started("relay", None);
     let (mut adder, mut new) = (Device::new("desktop"), Device::new("laptop"));
     adder.makes_the_phrase(&phrase());
+    adder.reads_the_kem_key_of(&new);
     let added = add_device(
         &adder.db(),
         &adder.state.identity,
@@ -5262,6 +5380,7 @@ async fn the_door_for_a_typed_key_proves_and_pulls_that_keys_pair_channel_and_no
     let (adder, mut new) = (Device::new("desktop"), Device::new("laptop"));
     adder.makes_the_phrase(&phrase());
     let now = adder.now();
+    adder.reads_the_kem_key_of(&new);
     let added = add_device(
         &adder.db(),
         &adder.state.identity,
@@ -5269,7 +5388,8 @@ async fn the_door_for_a_typed_key_proves_and_pulls_that_keys_pair_channel_and_no
         "laptop",
         now,
     );
-    let hand_over = added.unwrap().hand_over;
+    let added = added.unwrap();
+    let hand_over = added.hand_over.clone();
     let pair_secret = derive::pair_secret(&new.state.identity, &adder.key()).unwrap();
     let pair = derive::channel_id(&pair_secret).unwrap();
     assert_eq!(hand_over.channel, pair);
@@ -5405,9 +5525,14 @@ async fn the_door_for_a_typed_key_proves_and_pulls_that_keys_pair_channel_and_no
     let kept = acts::typed_key(&new.db(), &adder.key()).unwrap().unwrap();
     assert_eq!((kept.taken_at, kept.said), (None, None));
 
-    // The hand-over, among the rest: it is given to `accept`, and the
-    // device follows the phrase. The rest is still dropped.
-    handed.lock().unwrap().push(hand_over.to_wire());
+    // The hand-over, and the parts of the change entry beside it (decision
+    // 2026-12-16 (post-quantum seals), rule 16), among the rest: they are
+    // given to `accept`, and the device follows the phrase. The rest is
+    // still dropped.
+    handed
+        .lock()
+        .unwrap()
+        .extend(added.handed().iter().map(|entry| entry.to_wire()));
     let read = asks_for_hand_over(&new, "relay", &typed).await.unwrap();
     match read {
         PairRead::Read(each) => {
@@ -5462,6 +5587,7 @@ async fn the_pair_read_at_accept_finds_a_hand_over_behind_an_entry_of_the_larges
     let (adder, mut new) = (Device::new("desktop"), Device::new("laptop"));
     adder.makes_the_phrase(&phrase());
     let now = adder.now();
+    adder.reads_the_kem_key_of(&new);
     let added = add_device(
         &adder.db(),
         &adder.state.identity,
@@ -5469,10 +5595,17 @@ async fn the_pair_read_at_accept_finds_a_hand_over_behind_an_entry_of_the_larges
         "laptop",
         now,
     );
-    let hand_over = added.unwrap().hand_over;
+    // The hand-over, and the parts of the change entry beside it (decision
+    // 2026-12-16 (post-quantum seals), rule 16), as the relay holds them.
+    let handed: Vec<Vec<u8>> = added
+        .unwrap()
+        .handed()
+        .iter()
+        .map(|entry| entry.to_wire())
+        .collect();
     let pair_secret = derive::pair_secret(&new.state.identity, &adder.key()).unwrap();
-    // Ahead of it, an entry of the largest size by another key: a small
-    // page holds it, and not the hand-over beside it.
+    // Ahead of them, an entry of the largest size by another key: a small
+    // page holds it and the first part, and not the hand-over.
     let ahead = sealed(
         &new.state.identity,
         &pair_secret,
@@ -5480,10 +5613,12 @@ async fn the_pair_read_at_accept_finds_a_hand_over_behind_an_entry_of_the_larges
         "n",
         Value::Text("x".repeat(MAX_ENTRY_NAME_AND_VALUE_BYTES - 1)),
     );
-    let held = vec![ahead.to_wire(), hand_over.to_wire()];
+    let mut held = vec![ahead.to_wire()];
+    held.extend(handed);
+    assert_eq!(held.len(), 5);
     assert_eq!(held[0].len(), MAX_ENTRY_WIRE_BYTES);
-    assert_eq!(held[1].len(), MAX_ENTRY_WIRE_BYTES, "a hand-over is padded");
-    assert!(held[0].len() + held[1].len() > SMALL_PAGE_BYTES);
+    assert!(held[0].len() + held[1].len() <= SMALL_PAGE_BYTES);
+    assert!(held[..3].iter().map(Vec::len).sum::<usize>() > SMALL_PAGE_BYTES);
     relay.holds_what_is_proved(true);
     relay.pulls(move |pull| small_page(&held, pull));
     new.connects_to("relay", relay.port, relay.key).await;
@@ -5499,8 +5634,10 @@ async fn the_pair_read_at_accept_finds_a_hand_over_behind_an_entry_of_the_larges
         "the hand-over on the second page was not found: {read:?}"
     );
     assert_eq!(new.stands(), Stands::Applied);
-    // The proof, the first page, and the second from where the first
-    // ended: the key is then spent, and nothing more is asked.
+    // The proof, the first page, the second from where the first ended,
+    // after the first part, and the third, which holds nothing: the
+    // hand-over is judged with what was read beside it, the key is then
+    // spent, and nothing more is asked.
     let pulls: Vec<u64> = relay
         .requests()
         .iter()
@@ -5509,7 +5646,7 @@ async fn the_pair_read_at_accept_finds_a_hand_over_behind_an_entry_of_the_larges
             _ => None,
         })
         .collect();
-    assert_eq!(pulls, [0, 1]);
+    assert_eq!(pulls, [0, 2, 5]);
 }
 
 /// The pulls that a stand-in saw, by the place each asked after.
@@ -5533,6 +5670,7 @@ async fn the_pair_read_at_accept_stops_at_a_page_that_does_not_move_the_place() 
     let relay = StandIn::started().await;
     let (adder, mut new) = (Device::new("desktop"), Device::new("laptop"));
     adder.makes_the_phrase(&phrase());
+    adder.reads_the_kem_key_of(&new);
     let added = add_device(
         &adder.db(),
         &adder.state.identity,
@@ -5585,6 +5723,7 @@ async fn the_pair_read_at_accept_ends_where_a_later_page_fails() {
     let relay = StandIn::started().await;
     let (adder, mut new) = (Device::new("desktop"), Device::new("laptop"));
     adder.makes_the_phrase(&phrase());
+    adder.reads_the_kem_key_of(&new);
     let added = add_device(
         &adder.db(),
         &adder.state.identity,
@@ -5592,7 +5731,14 @@ async fn the_pair_read_at_accept_ends_where_a_later_page_fails() {
         "laptop",
         adder.now(),
     );
-    let hand_over = added.unwrap().hand_over.to_wire();
+    // The hand-over, and the parts of the change entry beside it (decision
+    // 2026-12-16 (post-quantum seals), rule 16).
+    let hand_over: Vec<Vec<u8>> = added
+        .unwrap()
+        .handed()
+        .iter()
+        .map(|entry| entry.to_wire())
+        .collect();
     let pair_secret = derive::pair_secret(&new.state.identity, &adder.key()).unwrap();
     let by_another = sealed(
         &new.state.identity,
@@ -5604,15 +5750,18 @@ async fn the_pair_read_at_accept_ends_where_a_later_page_fails() {
     .to_wire();
     relay.holds_what_is_proved(true);
     // The first page holds what the test puts there; the next is reset.
-    let first = Arc::new(Mutex::new(by_another));
+    let first = Arc::new(Mutex::new(vec![by_another]));
     let page = first.clone();
-    relay.pulls(move |_| EntryPulled {
-        entries: vec![page.lock().unwrap().clone().into()],
-        next: 1,
-        mark: [6; 8],
+    relay.pulls(move |_| {
+        let page = page.lock().unwrap();
+        EntryPulled {
+            entries: page.iter().map(|entry| entry.clone().into()).collect(),
+            next: page.len() as u64,
+            mark: [6; 8],
+        }
     });
     relay.hook(|request| match request {
-        WireMessage::EntryPull(pull) if pull.after >= 1 => Some(Say::Reset),
+        WireMessage::EntryPull(pull) if pull.after >= 1 && pull.mark == [6; 8] => Some(Say::Reset),
         _ => None,
     });
     new.connects_to("relay", relay.port, relay.key).await;
@@ -5627,6 +5776,7 @@ async fn the_pair_read_at_accept_ends_where_a_later_page_fails() {
 
     // The hand-over on the first page, judged and refused: that is kept,
     // and said, though the second page fails.
+    let after = hand_over.len() as u64;
     *first.lock().unwrap() = hand_over;
     new.makes_the_phrase(&Phrase::parse(OTHER_WORDS).unwrap());
     let read = asks_for_hand_over(&new, "relay", &typed).await;
@@ -5637,7 +5787,7 @@ async fn the_pair_read_at_accept_ends_where_a_later_page_fails() {
         matches!(read.as_slice(), [Accepted::Refused(_)]),
         "{read:?}"
     );
-    assert_eq!(pulls_seen(&relay), [0, 1]);
+    assert_eq!(pulls_seen(&relay), [0, after]);
 }
 
 /// A page of `held` as a relay of this version hands one to a device
@@ -8631,7 +8781,12 @@ async fn a_personal_node_makes_its_passes_on_its_timers_and_none_without_a_phras
     );
     // More than one whole pass, and several of the pass that sends.
     tokio::time::sleep(Duration::from_secs(13)).await;
-    assert_eq!(channels_at(&relay), 0);
+    // Its ML-KEM key alone, in its key channel: a device that follows no
+    // phrase is added by its key (decision 2026-12-16 (post-quantum
+    // seals), rule 7).
+    let key_channel = cordelia_crypto::key_channel::id(&key_of(&without)).unwrap();
+    assert_eq!(channels_at(&relay), 1);
+    assert_eq!(held_at(&relay, &key_channel).len(), 1);
     let log = std::fs::read_to_string(without.log()).unwrap();
     let of_this: Vec<&str> = log
         .lines()
@@ -8674,8 +8829,9 @@ async fn a_personal_node_makes_its_passes_on_its_timers_and_none_without_a_phras
             .then_some(())
         },
     );
-    // The change entry, the personal channel and the name.
-    assert_eq!(channels_at(&relay), 3);
+    // The change entry, the personal channel and the name, and each
+    // node's key channel.
+    assert_eq!(channels_at(&relay), 5);
 }
 
 /// A device drops from its own store each slot whose delete it has held
@@ -11423,14 +11579,18 @@ async fn the_shared_pass_asks_a_relay_within_its_own_counter() {
         .map(|n| device.files_shared(&format!("s{n}"), &[relay.key]).0)
         .collect();
     let began = std::time::Instant::now();
-    let (mut shared, mut own_pulls) = (0, 0);
+    let (mut shared, mut own_pulls, mut kem) = (0, 0, 0);
     // Each pass on a new connection: every channel is proved again.
     for _ in 0..25 {
         device.connects_to("relay", relay.port, relay.key).await;
         device.knows_key_of("relay");
         device.passes().await;
-        let requests = relay.requests();
+        let requests = relay.requests_with_kem();
         shared += naming(&requests, &channels);
+        kem += requests
+            .iter()
+            .filter(|request| seen_as(request) == Seen::Kem)
+            .count();
         let of_notes =
             |r: &&WireMessage| matches!(r, WireMessage::EntryPull(p) if p.channel == notes);
         let pulls_of_notes = requests.iter().filter(of_notes).count();
@@ -11444,7 +11604,10 @@ async fn the_shared_pass_asks_a_relay_within_its_own_counter() {
         began.elapsed() < Duration::from_secs(60),
         "within one minute"
     );
-    assert_eq!(shared, SHARED_REQUESTS_PER_MINUTE as usize);
+    // The push of its ML-KEM key on each new connection is counted with
+    // it (decision 2026-12-16 (post-quantum seals), rule 7).
+    assert!(kem > 0);
+    assert_eq!(shared + kem, SHARED_REQUESTS_PER_MINUTE as usize);
     assert!(device.shared_counts("relay").asked_enough > 0);
     assert_eq!(own_pulls, 25);
     let counts = device.device_counts("relay");
@@ -11465,8 +11628,9 @@ async fn the_shared_pass_asks_a_relay_within_its_own_counter() {
 ///   most one page.
 /// - What the relay hands the shared pass in the minute is within its
 ///   quarter of the 2 MiB, and what the shared pass pushes within its
-///   quarter of the 1.5 MiB; a push refused is pushed again at a later
-///   pass, within that quarter.
+///   quarter of the 1.5 MiB: five anew records of 64 KiB (decision
+///   2026-12-16 (post-quantum seals), rule 15), each refused, and none
+///   past it at the passes that send in that minute.
 /// - In the same minute, the device's own channel then takes the bytes it
 ///   asks for up to three quarters of the 2 MiB, less the room a relay
 ///   keeps for a show's answer; its own push goes; and none of its own
@@ -11571,16 +11735,18 @@ async fn shared_traffic_never_refuses_a_devices_own_requests() {
         "the share was used"
     );
     let anew = entry_cost(SHARED_ANEW_CONTENT_BYTES);
+    let fit = SHARED_PUSH_BYTES_PER_MINUTE / anew;
+    assert!(fit < SHARED_MAX_CHANNELS as u64);
     let counts = device.shared_counts("relay");
-    assert_eq!(counts.pushed, SHARED_MAX_CHANNELS as u64);
-    assert_eq!(counts.refused, SHARED_MAX_CHANNELS as u64);
+    assert_eq!(counts.pushed, fit);
+    assert_eq!(counts.refused, fit);
 
-    // The passes that send push again what was refused, within the quarter.
+    // The passes that send push nothing past the quarter in the minute.
     device.sends().await;
     device.sends().await;
     let counts = device.shared_counts("relay");
     let pushed = counts.pushed * anew;
-    assert!(counts.pushed > SHARED_MAX_CHANNELS as u64, "pushed again");
+    assert_eq!(counts.pushed, fit, "nothing past the quarter");
     assert!(pushed <= SHARED_PUSH_BYTES_PER_MINUTE, "{pushed}");
     assert!(
         pushed + anew > SHARED_PUSH_BYTES_PER_MINUTE,
@@ -11643,17 +11809,16 @@ async fn shared_traffic_never_refuses_a_devices_own_requests() {
 
 /// **Shared channels push in turn** (decision 2026-10-10 §8.4): a channel
 /// that the relay refuses for room, pushed again at every pass, does not
-/// come first in each and take the quarter from the others. Sixteen anew
-/// records are pushed, and the first channel's is refused; it alone is
-/// pushed at the next pass; then each other channel writes its record
-/// again, and the pass after begins with the channel after the first, so
-/// that the five the quarter still has room for are the second to the
-/// sixth, and the first waits its turn.
+/// come first in each and take the quarter from the others. The quarter
+/// holds five anew records of 64 KiB (decision 2026-12-16 (post-quantum
+/// seals), rule 15). Three channels' records are pushed, and the first's
+/// is refused; it alone is pushed at the next pass; then each other
+/// channel writes its record again, and the pass after begins with the
+/// channel after the first, so that the one the quarter still has room
+/// for is the second's, and the first waits its turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shared_channel_refused_for_room_waits_its_turn_to_push() {
-    use cordelia_core::protocol::{
-        SHARED_ANEW_CONTENT_BYTES, SHARED_MAX_CHANNELS, SHARED_PUSH_BYTES_PER_MINUTE,
-    };
+    use cordelia_core::protocol::{SHARED_ANEW_CONTENT_BYTES, SHARED_PUSH_BYTES_PER_MINUTE};
     let relay = StandIn::started().await;
     relay.holds_what_is_proved(true);
     let mut device = Device::new("laptop");
@@ -11661,7 +11826,7 @@ async fn a_shared_channel_refused_for_room_waits_its_turn_to_push() {
     device.syncs(true);
     device.connects_to("relay", relay.port, relay.key).await;
     device.knows_key_of("relay");
-    let filed: Vec<([u8; 32], [u8; 32])> = (0..SHARED_MAX_CHANNELS)
+    let filed: Vec<([u8; 32], [u8; 32])> = (0..3)
         .map(|n| device.files_shared(&format!("s{n}"), &[relay.key]))
         .collect();
     let channels: Vec<[u8; 32]> = filed.iter().map(|(id, _)| *id).collect();
@@ -11688,12 +11853,11 @@ async fn a_shared_channel_refused_for_room_waits_its_turn_to_push() {
             .collect()
     };
     let anew = entry_cost(SHARED_ANEW_CONTENT_BYTES);
-    // Twenty-two anew records fit in the quarter: sixteen, one, and five.
-    assert_eq!(SHARED_PUSH_BYTES_PER_MINUTE / anew, 22);
+    // Five anew records fit in the quarter: three, one, and one.
+    assert_eq!(SHARED_PUSH_BYTES_PER_MINUTE / anew, 5);
 
     device.passes().await;
-    let all: Vec<usize> = (0..SHARED_MAX_CHANNELS).collect();
-    assert_eq!(pushes(&relay.requests()), all);
+    assert_eq!(pushes(&relay.requests()), [0, 1, 2]);
     // The refusal for room goes to the status's `shared` object, of that
     // channel at that relay, and to no level (decision 2026-10-10 §9).
     let said = device.state.own_channels.shared_said();
@@ -11705,8 +11869,8 @@ async fn a_shared_channel_refused_for_room_waits_its_turn_to_push() {
         device.writes_anew(secret, 2);
     }
     device.sends().await;
-    assert_eq!(pushes(&relay.requests()), [1, 2, 3, 4, 5]);
-    assert_eq!(device.shared_counts("relay").pushed, 22);
+    assert_eq!(pushes(&relay.requests()), [1]);
+    assert_eq!(device.shared_counts("relay").pushed, 5);
 }
 
 /// What the door does not store of a shared channel, since no honest member
@@ -11791,7 +11955,7 @@ async fn the_share_pair_door_pushes_a_share_and_hands_the_typed_keys_entries_to_
         &secret,
         alice.now() as u64,
         &share_name(&id),
-        Value::Other(share.to_value()),
+        Value::Other(share.to_value(&me.public_key(), &bob.kem()).unwrap()),
     )
     .check()
     .unwrap();
@@ -11908,7 +12072,7 @@ async fn the_share_pair_door_pushes_a_share_and_hands_the_typed_keys_entries_to_
         &secret,
         alice.now() as u64 + 1,
         &share_name(&id),
-        Value::Other(share.to_value()),
+        Value::Other(share.to_value(&me.public_key(), &bob.kem()).unwrap()),
     )
     .check()
     .unwrap();
@@ -12757,6 +12921,7 @@ async fn a_closed_device_sends_the_delete_over_a_hand_over_and_nothing_else() {
     laptop.makes_the_phrase(&phrase());
     laptop.holds("notes");
     let now = laptop.now();
+    laptop.reads_the_kem_key_of(&desktop);
     let added = add_device(
         &laptop.db(),
         &laptop.state.identity,

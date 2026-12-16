@@ -879,7 +879,15 @@ mod tests {
     #[test]
     fn test_a_device_starts_again_only_from_where_the_yes_was_asked() {
         let other = Phrase::parse(OTHER_WORDS).unwrap();
-        let made = |s: &Several, n: usize| first_entry(&other, &s.key(n), "desktop").unwrap();
+        let made = |s: &Several, n: usize| {
+            first_entry(
+                &other,
+                &s.key(n),
+                &crate::several::kem_of(&s.key(n)),
+                "desktop",
+            )
+            .unwrap()
+        };
         let again = |s: &Several, n: usize, shown: Among| {
             let made = made(s, n);
             let on = &s[n];

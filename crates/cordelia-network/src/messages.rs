@@ -967,7 +967,9 @@ impl From<&relay::Refused> for EntryRefused {
     fn from(why: &relay::Refused) -> Self {
         match why {
             relay::Refused::NotAnEntry(_) | relay::Refused::NotSigned(_) => Self::NotSigned,
-            relay::Refused::NoRoom | relay::Refused::ChannelFull => Self::NoRoom,
+            relay::Refused::NoRoom | relay::Refused::ChannelFull | relay::Refused::NotTheKeys => {
+                Self::NoRoom
+            }
             relay::Refused::OverAllowance => Self::OverLimit,
         }
     }

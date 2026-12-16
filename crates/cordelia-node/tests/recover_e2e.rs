@@ -186,7 +186,8 @@ fn two_devices(relays: &[&Node], words: Option<String>) -> Two {
         Some(words) => {
             let phrase = cordelia_crypto::phrase::Phrase::parse(&words).unwrap();
             let key = cordelia_crypto::bech32::decode_public_key(&key_of(&laptop)).unwrap();
-            let made = cordelia_api::person::first_entry(&phrase, &key, "laptop").unwrap();
+            let made = cordelia_api::person::first_entry(&phrase, &key, &kem_of(&laptop), "laptop")
+                .unwrap();
             laptop.post(
                 "/api/v1/phrase/make",
                 json!({
@@ -862,8 +863,8 @@ fn signs_records_as(
 /// **One device that counts cannot push the person's other devices out
 /// of a recovery by what it signs** (decision 2026-10-04 §9, step 3). A
 /// change lists the laptop and the desktop. The laptop, which is first in
-/// its list, then signs 300 records of additions: 62 of them count, and
-/// the others do not. The desktop is shown all the same, straight after
+/// its list, then signs 300 records of additions: 30 of them count, and
+/// the others do not, of which a reader keeps 256. The desktop is shown all the same, straight after
 /// the laptop, and asked about: what it wrote comes back.
 ///
 /// A record that does not count is shown as that, and nothing is asked
@@ -919,10 +920,10 @@ fn a_device_that_signs_hundreds_of_records_pushes_no_device_out_of_a_recovery() 
     two.laptop.stop();
 
     // The laptop may be in someone else's hands, and so may each key
-    // that it added and that counts: 62 of them. The desktop is lost.
+    // that it added and that counts: 30 of them. The desktop is lost.
     let new = device_started("new", &relay);
     let mut answers = vec!["hands", "lost"];
-    answers.extend(std::iter::repeat_n("hands", 62));
+    answers.extend(std::iter::repeat_n("hands", 30));
     let mut at = recovers(&new, None, &two.words, &answers);
     at.says("The change is made (change 3)")
         .says("The look is made: 1 name read, and ");
@@ -934,20 +935,22 @@ fn a_device_that_signs_hundreds_of_records_pushes_no_device_out_of_a_recovery() 
         "{said}"
     );
     // Each record that does not count is shown as that, and is asked
-    // nothing: 256 rows in all, of which 64 count.
+    // nothing: 256 rows in all, of which 32 count (decision 2026-12-16
+    // (post-quantum seals), rule 15). Of the 270 that do not, a reader
+    // keeps 256: 32 of them are not shown.
     assert_eq!(
         said.matches("by a record that does not count").count(),
-        192,
+        224,
         "{said}"
     );
     assert_eq!(
         said.matches("It is no device: nothing is asked of it")
             .count(),
-        192,
+        224,
         "{said}"
     );
     assert!(
-        said.contains("46 more records beyond the 256 that are shown: nothing is asked of those."),
+        said.contains("32 more records beyond the 256 that are shown: nothing is asked of those."),
         "{said}"
     );
     assert!(
@@ -957,7 +960,7 @@ fn a_device_that_signs_hundreds_of_records_pushes_no_device_out_of_a_recovery() 
         "{said}"
     );
     // The devices that count are removed, and no other key.
-    assert!(said.contains("removed keys (64):"), "{said}");
+    assert!(said.contains("removed keys (32):"), "{said}");
     assert!(!said.contains("Not every answer could be kept"), "{said}");
 
     // What the desktop wrote comes back.
@@ -965,9 +968,9 @@ fn a_device_that_signs_hundreds_of_records_pushes_no_device_out_of_a_recovery() 
     assert_eq!(text_of(&new, "c.md").as_deref(), Some(SINCE));
     let seen = person_of(&new);
     assert_eq!(seen["change"], 3);
-    assert_eq!(seen["removed"].as_array().unwrap().len(), 64);
+    assert_eq!(seen["removed"].as_array().unwrap().len(), 32);
     let left_out = seen["left_out"].as_array().unwrap();
-    assert_eq!(left_out.len(), 46, "{left_out:?}");
+    assert_eq!(left_out.len(), 32, "{left_out:?}");
     assert!(
         left_out.iter().all(|kept| kept["key"].is_string()),
         "{left_out:?}"
@@ -982,8 +985,10 @@ fn a_device_that_signs_hundreds_of_records_pushes_no_device_out_of_a_recovery() 
     );
 }
 
-/// A person's devices where the bound of 64 keeps one out: a relay, the
-/// two devices of a change, and a phone that the desktop added since.
+/// A person's devices where the bound of the counted keeps one out (64
+/// in the name, 32 since decision 2026-12-16 (post-quantum seals), rule
+/// 15): a relay, the two devices of a change, and a phone that the
+/// desktop added since.
 struct KeptOut {
     relay: Node,
     two: Two,
@@ -1025,8 +1030,8 @@ fn key_written(key: &[u8; 32]) -> String {
 
 /// A change lists the laptop and the desktop. The desktop then adds a
 /// phone, which syncs `lab` and writes a file there. The phone's key is
-/// above every key of the records that a test signs ([`device_with_a_high_key`]). The laptop signs 62
-/// records of additions, which a recovery reads first: with them 64
+/// above every key of the records that a test signs ([`device_with_a_high_key`]). The laptop signs 30
+/// records of additions, which a recovery reads first: with them 32
 /// devices count, and the phone's record finds no room. Every device is
 /// stopped, and the relay holds what each had sent.
 fn a_phone_that_the_64_keep_out() -> KeptOut {
@@ -1059,7 +1064,7 @@ fn a_phone_that_the_64_keep_out() -> KeptOut {
     phone.stop();
     two.desktop.stop();
 
-    // The laptop signs 62 records, and the relay is sent each.
+    // The laptop signs 30 records, and the relay is sent each.
     let laptop_key = cordelia_crypto::bech32::decode_public_key(&key_of(&two.laptop)).unwrap();
     two.laptop.stop();
     let held_of_the_laptop = || -> Option<i64> {
@@ -1072,7 +1077,7 @@ fn a_phone_that_the_64_keep_out() -> KeptOut {
             .ok()
     };
     let before = held_of_the_laptop().unwrap();
-    assert_eq!(signs_records(&two.laptop, 62), laptop_key);
+    assert_eq!(signs_records(&two.laptop, 30), laptop_key);
     two.laptop.start();
     wait_for("the laptop is up again", &[&relay, &two.laptop], 30, || {
         healthy(&two.laptop)
@@ -1082,7 +1087,7 @@ fn a_phone_that_the_64_keep_out() -> KeptOut {
         &[&relay, &two.laptop],
         180,
         || {
-            let held = held_of_the_laptop()? >= before + 62;
+            let held = held_of_the_laptop()? >= before + 30;
             held.then_some(()).and(has_sent_everything(&two.laptop))
         },
     );
@@ -1103,11 +1108,11 @@ fn a_phone_that_the_64_keep_out() -> KeptOut {
 fn a_device_added_since_is_asked_about_where_only_the_bound_of_64_kept_it_out() {
     let KeptOut { relay, two, .. } = a_phone_that_the_64_keep_out();
     // The laptop may be in someone else's hands, and so may each of the
-    // 62 keys that it added, which count. The desktop is lost, and so is
+    // 30 keys that it added, which count. The desktop is lost, and so is
     // the phone, which is asked about last.
     let new = device_started("new", &relay);
     let mut answers = vec!["hands", "lost"];
-    answers.extend(std::iter::repeat_n("hands", 62));
+    answers.extend(std::iter::repeat_n("hands", 30));
     answers.push("lost");
     let mut at = recovers(&new, None, &two.words, &answers);
     at.says("The change is made (change 3)")
@@ -1125,7 +1130,7 @@ fn a_device_added_since_is_asked_about_where_only_the_bound_of_64_kept_it_out() 
     assert!(by.ends_with(") \"desktop\""), "{by}: {said}");
     assert!(
         of_the_phone
-            .contains(", by a record that does not count: 64 devices counted already. It signed "),
+            .contains(", by a record that does not count: 32 devices counted already. It signed "),
         "{said}"
     );
     assert!(
@@ -1141,8 +1146,8 @@ fn a_device_added_since_is_asked_about_where_only_the_bound_of_64_kept_it_out() 
     // The room for removed keys was worked out with it: nothing is said,
     // since each answer could be kept.
     assert!(!said.contains("Not every answer could be kept"), "{said}");
-    // It is removed, with the 64 that count.
-    assert!(said.contains("removed keys (65):"), "{said}");
+    // It is removed, with the 32 that count.
+    assert!(said.contains("removed keys (33):"), "{said}");
     let nothing = said
         .split("It takes nothing from: ")
         .nth(1)
@@ -1158,7 +1163,7 @@ fn a_device_added_since_is_asked_about_where_only_the_bound_of_64_kept_it_out() 
         said.contains("\"phone\" signed 1 version that the new channels lack, in: lab."),
         "{said}"
     );
-    assert_eq!(person_of(&new)["removed"].as_array().unwrap().len(), 65);
+    assert_eq!(person_of(&new)["removed"].as_array().unwrap().len(), 33);
 
     // Its key is a removed key: what it wrote comes in by the command
     // that names it, with the phrase.
@@ -1191,7 +1196,7 @@ fn a_device_that_the_64_kept_out_and_was_not_asked_about_is_removed_by_its_key()
     let KeptOut { relay, two, phone } = a_phone_that_the_64_keep_out();
     let phone_key = key_of(&phone);
     let new = device_started("new", &relay);
-    let answers = vec!["hands"; 64];
+    let answers = vec!["hands"; 32];
     let mut at = recovers(&new, None, &two.words, &answers);
     at.says("The change is made (change 3)")
         .says("The look is made");
@@ -1205,7 +1210,7 @@ fn a_device_that_the_64_kept_out_and_was_not_asked_about_is_removed_by_its_key()
     let of_the_phone = said
         .split(
             "), added since change 2 by 1 device that may be in someone else's hands, by a \
-             record that does not count: 64 devices counted already. It signed ",
+             record that does not count: 32 devices counted already. It signed ",
         )
         .nth(1)
         .unwrap_or_else(|| panic!("{said}"));
@@ -1222,14 +1227,14 @@ fn a_device_that_the_64_kept_out_and_was_not_asked_about_is_removed_by_its_key()
         !said.contains("That is the one thing its record fails for"),
         "{said}"
     );
-    // The 64 that count are removed, and the phone's key is not.
-    assert!(said.contains("removed keys (64):"), "{said}");
+    // The 32 that count are removed, and the phone's key is not.
+    assert!(said.contains("removed keys (32):"), "{said}");
     assert!(
         said.contains("Nothing that those devices wrote is brought back by this recovery."),
         "{said}"
     );
     let removed = |n: &Node| person_of(n)["removed"].as_array().unwrap().clone();
-    assert_eq!(removed(&new).len(), 64);
+    assert_eq!(removed(&new).len(), 32);
     assert!(
         !removed(&new)
             .iter()
@@ -1256,7 +1261,7 @@ fn a_device_that_the_64_kept_out_and_was_not_asked_about_is_removed_by_its_key()
         "{said}"
     );
     assert_eq!(person_of(&new)["change"], 4);
-    assert_eq!(removed(&new).len(), 65);
+    assert_eq!(removed(&new).len(), 33);
     assert!(
         removed(&new)
             .iter()
@@ -1278,13 +1283,14 @@ fn a_device_that_the_64_kept_out_and_was_not_asked_about_is_removed_by_its_key()
 }
 
 /// **A device that signs hundreds of records leaves a phone its row**
-/// (decision 2026-10-17 §1, property 1, §2.2), where the 64 keep a phone
-/// out ([`a_phone_that_the_64_keep_out`]). The laptop has signed records
-/// of 62 keys, which count; with the key of one of those, which is in no
+/// (decision 2026-10-17 §1, property 1, §2.2), where the 32 that count
+/// (decision 2026-12-16 (post-quantum seals), rule 15) keep a phone out
+/// ([`a_phone_that_the_64_keep_out`]). The laptop has signed records
+/// of 30 keys, which count; with the key of one of those, which is in no
 /// list, the test signs 300 more records of 300 keys, and the laptop
-/// hands them to the relay: `cordelia add` signs no record once 64
-/// count. A recovery reads the laptop's records first, so the 64 count
-/// without the phone, and the phone's record fails only for the 64. The
+/// hands them to the relay: `cordelia add` signs no record once 32
+/// count. A recovery reads the laptop's records first, so the 32 count
+/// without the phone, and the phone's record fails only for the 32. The
 /// flood is read last, its signer being in no list. Each key of the flood
 /// is below the phone's, so that rows in order of key would leave the
 /// phone out every time.
@@ -1294,7 +1300,7 @@ fn a_device_that_the_64_kept_out_and_was_not_asked_about_is_removed_by_its_key()
 /// first turn, and keeps its row however many records another key signs.
 /// The phone is shown and asked about. What is left out is said: the
 /// rows beyond the 256, and the keys of the flood whose record was not
-/// kept, with the floor of three that each device that may add keeps.
+/// kept, with the floor of seven that each device that may add keeps.
 #[test]
 fn a_device_that_signs_hundreds_of_records_leaves_a_phone_its_row() {
     let KeptOut {
@@ -1302,7 +1308,7 @@ fn a_device_that_signs_hundreds_of_records_leaves_a_phone_its_row() {
         mut two,
         phone,
     } = a_phone_that_the_64_keep_out();
-    // One of the laptop's 62 signs 300 records, and the relay is sent
+    // One of the laptop's 30 signs 300 records, and the relay is sent
     // each. Each is of a key below the phone's: where rows went by key,
     // the phone's would be the last of the 256 kept, and not shown.
     let phone_key = cordelia_crypto::bech32::decode_public_key(&key_of(&phone)).unwrap();
@@ -1340,11 +1346,11 @@ fn a_device_that_signs_hundreds_of_records_leaves_a_phone_its_row() {
     two.laptop.stop();
 
     // The laptop may be in someone else's hands, and so may each of the
-    // 62 keys that it added, the one that flooded among them. The
+    // 30 keys that it added, the one that flooded among them. The
     // desktop is lost, and so is the phone, which is asked about.
     let new = device_started("new", &relay);
     let mut answers = vec!["hands", "lost"];
-    answers.extend(std::iter::repeat_n("hands", 62));
+    answers.extend(std::iter::repeat_n("hands", 30));
     answers.push("lost");
     let mut at = recovers(&new, None, &two.words, &answers);
     at.says("The change is made (change 3)")
@@ -1366,27 +1372,27 @@ fn a_device_that_signs_hundreds_of_records_leaves_a_phone_its_row() {
         ),
         "{said}"
     );
-    // It is removed, with the 64 that count; no key of the flood is
+    // It is removed, with the 32 that count; no key of the flood is
     // asked about, its signer being in someone else's hands.
-    assert!(said.contains("removed keys (65):"), "{said}");
-    assert_eq!(person_of(&new)["removed"].as_array().unwrap().len(), 65);
-    // The phone and 191 of the flood's keys are shown; the other 64 kept
+    assert!(said.contains("removed keys (33):"), "{said}");
+    assert_eq!(person_of(&new)["removed"].as_array().unwrap().len(), 33);
+    // The phone and 223 of the flood's keys are shown; the other 32 kept
     // are beyond the 256 rows, and the 45 of the flood that went have no
     // row.
     assert_eq!(
         said.matches("by a record that does not count").count(),
-        192,
+        224,
         "{said}"
     );
     assert!(
-        said.contains("64 more records beyond the 256 that are shown: nothing is asked of those."),
+        said.contains("32 more records beyond the 256 that are shown: nothing is asked of those."),
         "{said}"
     );
     assert!(
         said.contains(
             "Records of additions were read for 45 keys that are not shown here at all, because \
              more were written than a recovery keeps. Each device that may add keeps a row for \
-             at least the first 3 devices that it added since change 2 and that 64 devices \
+             at least the first 7 devices that it added since change 2 and that 32 devices \
              counted already kept out: a device that added more than that may have left one of \
              them here."
         ),

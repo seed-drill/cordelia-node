@@ -867,6 +867,21 @@ pub(crate) mod testing {
         identity(n).public_key()
     }
 
+    /// The ML-KEM keys of the devices numbered 0 to 299, as a change's
+    /// maker is given them (decision 2026-12-16 (post-quantum seals), rule
+    /// 1): made once for the tests of a run.
+    pub(crate) fn kem_keys() -> &'static crate::hybrid::KemKeys {
+        static KEYS: std::sync::OnceLock<crate::hybrid::KemKeys> = std::sync::OnceLock::new();
+        KEYS.get_or_init(|| {
+            (0u16..300)
+                .map(|n| {
+                    let identity = identity(n);
+                    (identity.public_key(), identity.kem_public_key().unwrap())
+                })
+                .collect()
+        })
+    }
+
     pub(crate) fn device(n: u16) -> Device {
         Device::new(key(n), &format!("device {n}")).unwrap()
     }
@@ -890,6 +905,17 @@ pub(crate) mod testing {
             .clone()
             .sign(&phrase.signing_key().unwrap())
             .unwrap()
+    }
+
+    /// A statement at every bound of a change made on this version
+    /// together (decision 2026-12-16 (post-quantum seals), rule 15): as
+    /// [`at_every_bound`], with 32 devices.
+    pub(crate) fn at_every_change_bound(phrase: &Phrase) -> Statement {
+        let mut statement = at_every_bound(phrase);
+        statement
+            .devices
+            .truncate(cordelia_core::protocol::MAX_CHANGE_DEVICES);
+        statement
     }
 
     /// A statement at every bound together: number 256, 64 devices with

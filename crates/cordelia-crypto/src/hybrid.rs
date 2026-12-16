@@ -16,9 +16,12 @@
 //! nonce (12) || ciphertext (N) || tag (16). For a 32-byte secret, 1,180
 //! bytes.
 //!
-//! Nothing seals with it yet: slice 2 of the record makes every seal to a
-//! device hybrid. A device's ML-KEM key, derived from its seed and signed,
-//! is in `identity.rs` (rules 5 and 6).
+//! Every seal to a device is made here (rule 4): a change entry's secret
+//! for each device (`change_entry.rs`), a hand-over (`hand_over.rs`), a
+//! share (`share.rs`), and an offer's seed for each key that stays
+//! (`shared.rs`). A device's ML-KEM key, derived from its seed and signed,
+//! is in `identity.rs` (rules 5 and 6), and travels in its key channel and
+//! the personal channel (`key_channel.rs`, rule 7).
 
 use std::fmt;
 
@@ -77,6 +80,12 @@ impl fmt::Debug for KemPublicKey {
         write!(f, "KemPublicKey({}..)", hex::encode(&self.to_bytes()[..8]))
     }
 }
+
+/// The ML-KEM keys that whoever seals is given, by each device's Ed25519
+/// key: each checked as its device's own ([`crate::identity::SignedKemKey`]).
+/// A device that is not here has nothing sealed to it (decision 2026-12-16
+/// (post-quantum seals), rule 9).
+pub type KemKeys = std::collections::BTreeMap<[u8; 32], KemPublicKey>;
 
 /// A device's ML-KEM-768 key pair, made from its 64-byte seed, d then z
 /// (decision 2026-12-16 (post-quantum seals), rule 5). It is overwritten
@@ -145,6 +154,13 @@ impl Purpose {
 
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
+    }
+
+    /// Any bytes as a purpose: for the tests that seal for a purpose that
+    /// no seal of the node's has.
+    #[cfg(test)]
+    pub(crate) fn of_bytes(bytes: &[u8]) -> Self {
+        Self(bytes.to_vec())
     }
 }
 
@@ -443,10 +459,11 @@ pub(crate) mod tests {
         let purpose = Purpose::hand_over(&b.public_key(), &a.public_key());
         let sealed = sealed_to(&a, &purpose);
         // Rule 15: a 32-byte secret sealed is 1,180 bytes, 1,088 more than
-        // the 92 of today.
+        // the 92 of the old layout.
+        assert_eq!(sealed.len(), SEALED_SECRET_BYTES);
         assert_eq!(
             sealed.len(),
-            SEALED_SECRET_BYTES + ML_KEM_768_CIPHERTEXT_BYTES
+            cordelia_core::protocol::OLD_SEALED_SECRET_BYTES + ML_KEM_768_CIPHERTEXT_BYTES
         );
         assert_eq!(opened_by(&a, &purpose, &sealed).unwrap(), SECRET);
 
@@ -858,4 +875,153 @@ pub(crate) mod tests {
         "ac80da994e989c8c88891c22c720c2e700d8a43d859a1c302b58ba31a8c0e0ab",
         "cbbbb57626cb6aea0f9898c3d99d7754bdaea7c07b21f23b899db09539e4a021",
     );
+
+    /// Decision 2026-12-16 (post-quantum seals), rules 1, 2 and 4: every
+    /// seal to a device is hybrid, at each of the four places a secret goes
+    /// to a device's key: a change entry's secret for each device it lists,
+    /// a hand-over's secret and statement key, a share's card, and an
+    /// offer's seed for each key that stays. Each seal is of a hybrid seal's
+    /// size, opens with the device's two secrets for its own purpose to
+    /// what was sealed, opens for no other purpose, and is no seal of
+    /// X25519 alone under that purpose: what the opener of the old layout
+    /// opens.
+    #[test]
+    fn every_seal_to_a_device_is_hybrid() {
+        use crate::addition::testing::added;
+        use crate::change_entry::{self, ForPhrase};
+        use crate::ecies::{EciesEnvelope, ecies_decrypt_for};
+        use crate::hand_over::HandOver;
+        use crate::share::{Card, Relays, Share};
+        use crate::shared::Offer;
+        use crate::statement::testing::*;
+        use crate::statement::{Reader, SignedStatement};
+        use cordelia_core::protocol::{
+            CHANGE_ENTRY_DEVICES_PART_BYTES, LABEL_CHANGE_DEVICES, SHARE_SEALED_CARD_BYTES,
+        };
+
+        // Each seal, for the device `to`, of `secret`, for `purpose`.
+        let holds = |sealed: &[u8], to: u16, purpose: &Purpose, secret: &[u8], site: &str| {
+            assert_eq!(
+                sealed.len(),
+                HYBRID_SEAL_OVERHEAD_BYTES + secret.len(),
+                "{site}"
+            );
+            let device = identity(to);
+            let (x25519, kem) = (
+                device.x25519_private_key(),
+                device.kem_secret_key().unwrap(),
+            );
+            assert_eq!(
+                open(&x25519, &kem, purpose, sealed).unwrap()[..],
+                secret[..],
+                "{site}"
+            );
+            let other = Purpose::of_bytes(b"cordelia v2 no such seal");
+            assert!(open(&x25519, &kem, &other, sealed).is_err(), "{site}");
+            let old = EciesEnvelope::from_bytes(sealed, secret.len())
+                .map(|envelope| ecies_decrypt_for(&x25519, &envelope, purpose.as_bytes()));
+            assert!(!matches!(old, Ok(Ok(_))), "{site}: an X25519 seal");
+        };
+
+        // A change entry: the secret, to each device the statement lists.
+        let phrase = phrase();
+        let statement = first(&phrase)
+            .next(key(0), &secret(2), devices(&[0, 1, 2]), &[])
+            .unwrap();
+        let signed_statement = signed(&statement, &phrase);
+        let statement_key = *phrase.statement_key().unwrap();
+        let content = change_entry::build(
+            &signed_statement,
+            &ForPhrase::first(secret(2)),
+            &statement_key,
+            &phrase.seal_key().unwrap(),
+            kem_keys(),
+            1_790_000_000,
+        )
+        .unwrap();
+        let phrase_key = phrase.public_key().unwrap();
+        let said = crate::aes_gcm::item_decrypt(
+            &statement_key,
+            &content[..CHANGE_ENTRY_DEVICES_PART_BYTES],
+            &change_entry::bound_to(LABEL_CHANGE_DEVICES, 2, &phrase_key),
+        )
+        .unwrap();
+        let mut reader = Reader::new(&said);
+        let length = reader.count().unwrap();
+        assert_eq!(
+            SignedStatement::from_bytes(reader.take(length).unwrap()).unwrap(),
+            signed_statement
+        );
+        assert_eq!(reader.count(), Some(3));
+        for n in 0..3u16 {
+            let sealed = reader.take(SEALED_SECRET_BYTES).unwrap();
+            holds(
+                sealed,
+                n,
+                &Purpose::change_secret(2, &phrase_key),
+                &secret(2),
+                "a change entry",
+            );
+        }
+
+        // A hand-over: the secret and the statement key, to the device it
+        // adds.
+        let hand_over = HandOver {
+            made_at: 1_800_000_000,
+            statement: signed_statement.clone(),
+            secret: secret(2),
+            statement_key,
+            change_entry: change_entry::entry_of(
+                &phrase,
+                &signed_statement,
+                &ForPhrase::first(secret(2)),
+                kem_keys(),
+                1_790_000_000,
+            )
+            .unwrap(),
+            addition: Some(added(&statement, 0, 7)),
+            adders_own: None,
+        };
+        let written = hand_over
+            .to_written(&key(0), &key(7), &kem_keys()[&key(7)])
+            .unwrap();
+        let at = 8 + 2 + signed_statement.to_bytes().unwrap().len();
+        holds(
+            &written.value[at..at + 1212],
+            7,
+            &Purpose::hand_over(&key(0), &key(7)),
+            &[secret(2), statement_key].concat(),
+            "a hand-over",
+        );
+
+        // A share: the card, to the taker.
+        let card = Card::make(Relays::new(&[[3; 32], [4; 32]]).unwrap()).unwrap();
+        let channel = card.channel_id().unwrap();
+        let value = Share {
+            made: 1_800_000_000,
+            for_key: key(8),
+            card: card.clone(),
+        }
+        .to_value(&key(0), &kem_keys()[&key(8)])
+        .unwrap();
+        holds(
+            &value[41..41 + SHARE_SEALED_CARD_BYTES],
+            8,
+            &Purpose::share(&key(0), &key(8), &channel),
+            &card.to_bytes(),
+            "a share",
+        );
+
+        // An offer: the new seed, to each key that stays.
+        let offer = Offer::make(9, &[1; 32], &card, &[key(8), key(9)], kem_keys()).unwrap();
+        for (seal, n) in offer.seals.iter().zip([8u16, 9]) {
+            holds(
+                &seal.sealed,
+                n,
+                &Purpose::anew(&[1; 32], &channel),
+                &card.to_bytes()[..32],
+                "an offer",
+            );
+        }
+    }
 }

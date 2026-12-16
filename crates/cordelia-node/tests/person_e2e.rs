@@ -721,7 +721,11 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
     let made = {
         let phrase = cordelia_crypto::phrase::Phrase::generate().unwrap();
         let key = cordelia_crypto::bech32::decode_public_key(&key_before).unwrap();
-        cordelia_api::person::first_entry(&phrase, &key, "laptop").unwrap()
+        let kem = cordelia_crypto::identity::NodeIdentity::generate()
+            .unwrap()
+            .kem_public_key()
+            .unwrap();
+        cordelia_api::person::first_entry(&phrase, &key, &kem, "laptop").unwrap()
     };
     let entry = hex::encode(made.entry.to_wire());
     let statement_key = hex::encode(made.statement_key);
@@ -2112,7 +2116,8 @@ fn no_word_of_the_phrase_reaches_the_node_its_log_or_its_files_at_a_removal() {
     {
         let phrase = Phrase::parse(&words).unwrap();
         let key = cordelia_crypto::bech32::decode_public_key(&key_of(&laptop)).unwrap();
-        let made = cordelia_api::person::first_entry(&phrase, &key, "laptop").unwrap();
+        let made =
+            cordelia_api::person::first_entry(&phrase, &key, &kem_of(&laptop), "laptop").unwrap();
         laptop.post(
             "/api/v1/phrase/make",
             json!({
@@ -4284,6 +4289,7 @@ fn a_command_refuses_what_names_another_key_as_this_device() {
     // A key of the stand-in's own, and the record that adds it.
     let its_own = cordelia_crypto::identity::NodeIdentity::generate().unwrap();
     let its_key = cordelia_crypto::bech32::encode_public_key(&its_own.public_key()).unwrap();
+    knows_the_kem_key_of(&laptop, &its_own);
     laptop.post(
         "/api/v1/devices/add",
         json!({ "device": its_key, "label": "laptop", "would": "add" }),
@@ -4339,7 +4345,11 @@ fn a_command_refuses_what_names_another_key_as_this_device() {
     assert!(said.contains(refusal), "{said}");
     assert!(!said.contains("shown once"), "{said}");
 
+    // A device whose ML-KEM key the node holds, so that the look waits
+    // for nothing at the relays (decision 2026-12-16 (post-quantum seals),
+    // rule 9).
     let other = cordelia_crypto::identity::NodeIdentity::generate().unwrap();
+    knows_the_kem_key_of(&laptop, &other);
     let other = cordelia_crypto::bech32::encode_public_key(&other.public_key()).unwrap();
     let said = laptop
         .at_terminal_through(stand_in.port, &["add-device", &other, "--name", "desktop"])
@@ -5364,7 +5374,14 @@ fn not_heard_from_yet_runs_only_from_a_time_of_this_devices_own() {
     let all = [&relay, &laptop, &desktop];
     pair(&laptop, &desktop, "desktop", &all);
 
-    let mut at = desktop.at_terminal(&["add-device", &key_of(&tablet), "--name", "tablet"]);
+    // The tablet never starts: the desktop holds its ML-KEM key as if it
+    // had read it at the relay.
+    let tablet_key = key_of(&tablet);
+    let tablet_identity =
+        cordelia_crypto::identity::NodeIdentity::from_file(&tablet.data_dir().join("identity.key"))
+            .unwrap();
+    knows_the_kem_key_of(&desktop, &tablet_identity);
+    let mut at = desktop.at_terminal(&["add-device", &tablet_key, "--name", "tablet"]);
     at.says("Type yes to go on").types("yes");
     at.done();
     wait_for("the laptop holds the tablet's record", &all, 90, || {

@@ -456,6 +456,14 @@ impl Start {
             })
             .collect();
         let phrase = Phrase::generate().unwrap();
+        // Each device holds the ML-KEM key of each other, as it reads them
+        // at the relays (decision 2026-12-16 (post-quantum seals), rule 7).
+        for (db, _) in &devices {
+            for (_, other) in &devices {
+                let signed = other.signed_kem_key().unwrap();
+                cordelia_api::kem::found(db, &other.public_key(), &signed).unwrap();
+            }
+        }
         let (first, first_key) = (&devices[0].0, &devices[0].1);
         person::first_statement(first, first_key, &phrase, "desktop", now).unwrap();
         person::hold_name(first, NAME, now).unwrap();
@@ -465,7 +473,7 @@ impl Start {
                 adding::add_device(first, first_key, &identity.public_key(), &label, now).unwrap();
             let typed = first_key.public_key();
             let accepted =
-                adding::accept(db, identity, &typed, now, false, &added.hand_over, now).unwrap();
+                adding::accept(db, identity, &typed, now, false, &added.handed(), now).unwrap();
             assert!(
                 matches!(accepted, adding::Accepted::Joined(_)),
                 "{accepted:?}"
@@ -961,13 +969,16 @@ impl World {
             let held = person::held(&db).unwrap().unwrap();
             let latest = held_rows::followed_entry(&db);
             let latest = latest.unwrap().unwrap().check().unwrap();
-            let stay = person::who_counts(&db)
+            let stay: Vec<cordelia_crypto::statement::Device> = person::who_counts(&db)
                 .unwrap()
                 .keys()
                 .into_iter()
                 .filter(|key| Some(*key) != gone_key)
                 .map(|key| cordelia_crypto::statement::Device::new(key, "device").unwrap())
                 .collect();
+            let keys: Vec<[u8; 32]> = stay.iter().map(|device| device.key).collect();
+            let (kem, lacking) = cordelia_api::kem::keys_of(&db, &st.identity, &keys).unwrap();
+            assert!(lacking.is_empty());
             let removed: Vec<[u8; 32]> = gone_key.into_iter().collect();
             let own = st.identity.public_key();
             let entry = change::make_change_at(
@@ -977,6 +988,7 @@ impl World {
                 &own,
                 stay,
                 &removed,
+                &kem,
                 self.now as u64,
             );
             (entry.unwrap(), latest.id())
@@ -1051,13 +1063,16 @@ impl World {
             let held = person::held(&db).unwrap().unwrap();
             let latest = held_rows::followed_entry(&db);
             let latest = latest.unwrap().unwrap().check().unwrap();
-            let stay = person::who_counts(&db)
+            let stay: Vec<cordelia_crypto::statement::Device> = person::who_counts(&db)
                 .unwrap()
                 .keys()
                 .into_iter()
                 .filter(|key| Some(*key) != gone_key)
                 .map(|key| cordelia_crypto::statement::Device::new(key, "device").unwrap())
                 .collect();
+            let keys: Vec<[u8; 32]> = stay.iter().map(|device| device.key).collect();
+            let (kem, lacking) = cordelia_api::kem::keys_of(&db, &st.identity, &keys).unwrap();
+            assert!(lacking.is_empty());
             let removed: Vec<[u8; 32]> = gone_key.into_iter().collect();
             let own = st.identity.public_key();
             let entry = change::make_change_at(
@@ -1067,6 +1082,7 @@ impl World {
                 &own,
                 stay,
                 &removed,
+                &kem,
                 self.now as u64,
             );
             (entry.unwrap(), latest.id())

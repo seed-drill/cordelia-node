@@ -3451,7 +3451,10 @@ mod tests {
     fn test_a_hand_over_goes_to_every_relay_and_its_delete_only_where_it_went() {
         let mut s = Several::new(2);
         s.make_phrase(0);
-        let handed = s.hand(0, 1).hand_over;
+        // The hand-over, and the parts of the change entry beside it
+        // (decision 2026-12-16 (post-quantum seals), rule 16).
+        let added = s.hand(0, 1);
+        let (handed, all) = (added.hand_over.clone(), ids_of(&added.handed()));
         let made = s.now;
         let on = &s[0];
         let pair = channel_of(on, Kind::Pair);
@@ -3460,9 +3463,9 @@ mod tests {
         // What is to be sent is read, for each relay. Nothing is kept of
         // that: there may be no leave to send it.
         let batch = sends(on, &RELAY, &pair, Which::Since);
-        assert_eq!(ids(&batch.entries), [handed.id()]);
+        assert_eq!(ids(&batch.entries), all);
         let not_sent = sends(on, &OTHER_RELAY, &pair, Which::Since);
-        assert_eq!(ids(&not_sent.entries), [handed.id()]);
+        assert_eq!(ids(&not_sent.entries), all);
         for relay in [&RELAY, &OTHER_RELAY] {
             assert!(!kept_rows::keeps_any(&on.conn, relay, &pair.id).unwrap());
         }
@@ -3483,7 +3486,7 @@ mod tests {
         opened_for(&on.conn, &OTHER_RELAY, &pair, &nothing).unwrap();
         assert!(!kept_rows::keeps_any(&on.conn, &OTHER_RELAY, &pair.id).unwrap());
         // It is sent again, and the relay holds it.
-        assert_eq!(sends_all(on, &RELAY, &pair, Which::Since), [handed.id()]);
+        assert_eq!(sends_all(on, &RELAY, &pair, Which::Since), all);
         // Nothing of a pair channel is sent apart.
         assert!(sends(on, &RELAY, &pair, Which::Carried).is_empty());
 
@@ -3527,12 +3530,15 @@ mod tests {
     fn test_a_closed_device_withdraws_a_hand_over_and_sends_nothing_else() {
         let mut s = Several::new(2);
         s.make_phrase(0);
-        let handed = s.hand(0, 1).hand_over;
+        // The hand-over, and the parts of the change entry beside it
+        // (decision 2026-12-16 (post-quantum seals), rule 16).
+        let added = s.hand(0, 1);
+        let all = ids_of(&added.handed());
         let on = &s[0];
         let pair = channel_of(on, Kind::Pair);
         let batch = sends(on, &RELAY, &pair, Which::Since);
         opened_for(&on.conn, &RELAY, &pair, &batch).unwrap();
-        assert_eq!(sends_all(on, &RELAY, &pair, Which::Since), [handed.id()]);
+        assert_eq!(sends_all(on, &RELAY, &pair, Which::Since), all);
         // Applied: the pair channel is one of its own; nothing is withdrawn.
         assert!(withdrawals(&on.conn, &on.identity).unwrap().is_empty());
         assert_eq!(
@@ -3584,7 +3590,10 @@ mod tests {
         const THIRD_RELAY: [u8; 32] = [0xa3; 32];
         let mut s = Several::new(2);
         s.make_phrase(0);
-        let handed = s.hand(0, 1).hand_over;
+        // The hand-over, and the parts of the change entry beside it
+        // (decision 2026-12-16 (post-quantum seals), rule 16).
+        let added = s.hand(0, 1);
+        let all = ids_of(&added.handed());
         let made = s.now;
         let on = &s[0];
         let pair = channel_of(on, Kind::Pair);
@@ -3598,7 +3607,7 @@ mod tests {
         for relay in [&RELAY, &OTHER_RELAY] {
             let batch = sends(on, relay, &pair, Which::Since);
             opened_for(&on.conn, relay, &pair, &batch).unwrap();
-            assert_eq!(sends_all(on, relay, &pair, Which::Since), [handed.id()]);
+            assert_eq!(sends_all(on, relay, &pair, Which::Since), all);
         }
         assert_eq!(forget(None), none);
         assert_eq!(forget(Some(&[RELAY, OTHER_RELAY])), none);

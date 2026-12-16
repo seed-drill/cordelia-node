@@ -1483,7 +1483,7 @@ fn not_counted(why: NotCounted) -> &'static str {
             "the device that added it was itself added, since the last change, by a device \
              added since"
         }
-        NotCounted::NoRoom => "64 devices count already: a change makes room",
+        NotCounted::NoRoom => "32 devices count already: a change makes room",
     }
 }
 
@@ -2467,7 +2467,7 @@ mod tests {
             &s.key(1),
             now,
             false,
-            &by_one.hand_over,
+            &by_one.handed(),
             now,
         )
         .unwrap();

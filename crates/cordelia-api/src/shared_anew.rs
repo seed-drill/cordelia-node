@@ -640,9 +640,13 @@ pub struct LeftOut {
 ///   key is left out, and is shared the new channel again.
 ///
 /// Never a removed key or its twin, nor this device or another of the
-/// person's but as its own device; 64 at most, in the order of the list or
-/// of the listing. Returns them, what it left out besides, and who its new
-/// channel line names as left out (decision 2026-11-06 (joining), rule 5).
+/// person's but as its own device; 48 at most, in the order of the list or
+/// of the listing; and never a key whose ML-KEM key this device does not
+/// hold, which is left out and named (decision 2026-12-16 (post-quantum
+/// seals), rule 9): nothing is sealed to it. Returns them, what it left out
+/// besides, who its new channel line names as left out (decision
+/// 2026-11-06 (joining), rule 5), and each key left out for want of an
+/// ML-KEM key.
 ///
 /// A channel past its bound that a removal makes anew is sealed to none of
 /// the person's own devices (§3.5): none of them holds the new channel, so
@@ -650,13 +654,18 @@ pub struct LeftOut {
 /// anew while that device opened the seed and read the new channel. They
 /// are not left out by its line either: one that someone in it shares the
 /// new channel with again is let in.
+/// What [`staying_with_no_question`] finds: the keys that stay, what was
+/// left out besides, the new channel line, and each key left out for want
+/// of an ML-KEM key.
+type Staying = (Vec<[u8; 32]>, LeftOut, NewLine, Vec<[u8; 32]>);
+
 fn staying_with_no_question(
     conn: &Connection,
     held: &Held,
     own: &[u8; 32],
     row: &Channel,
     own_devices: bool,
-) -> Result<(Vec<[u8; 32]>, LeftOut, NewLine), PersonError> {
+) -> Result<Staying, PersonError> {
     let listed = listing_of(conn, held, own, row)?;
     let followed = followed(conn, row)?;
     // The keys of the removal or recovery that left the channel not clean
@@ -714,7 +723,15 @@ fn staying_with_no_question(
         }
         stay.add(key);
     }
-    let stay: Vec<[u8; 32]> = stay.keys().copied().collect();
+    let mut no_new_key = Vec::new();
+    let mut with_a_key = Vec::new();
+    for key in stay.keys() {
+        match key == own || crate::kem::held(conn, key)?.is_some() {
+            true => with_a_key.push(*key),
+            false => no_new_key.push(*key),
+        }
+    }
+    let stay = with_a_key;
     let line = new_line_of(conn, held, &followed, &removing, &[], &stay)?;
     Ok((
         stay,
@@ -723,7 +740,28 @@ fn staying_with_no_question(
             let_go: listed.let_go,
         },
         line,
+        no_new_key,
     ))
+}
+
+/// The line said of the keys that a removal's making anew of the channel
+/// `name` left out, each with no ML-KEM key at the relays (decision
+/// 2026-12-16 (post-quantum seals), rule 9): nothing is sealed to them.
+pub fn left_out_with_no_new_key_line(name: &str, keys: &[[u8; 32]]) -> String {
+    let devices: Vec<String> = keys
+        .iter()
+        .map(|key| format!("the device ({})", six_words(key)))
+        .collect();
+    let (has, it) = match keys.len() {
+        1 => ("has", "it"),
+        _ => ("have", "each"),
+    };
+    format!(
+        "\"{}\": {} {has} no new key at your relays yet, so the new channel was not sealed to {it}. \
+         Once {it} updates, share the new channel with {it} again.",
+        crate::messages::cleaned(name),
+        crate::kem::and(&devices)
+    )
 }
 
 /// The line said of a channel a removal made anew (decision 2026-10-10
@@ -739,7 +777,7 @@ fn made_anew_line(name: &str, new: &[u8; 32], left: LeftOut) -> String {
     let mut besides = Vec::new();
     if left.past_64 > 0 {
         besides.push(format!(
-            "{} past the 64 that stay",
+            "{} past the {SHARED_MAX_KEYS} that stay",
             sharing::counted(left.past_64, "key")
         ));
     }
@@ -829,8 +867,11 @@ pub fn anew_at_removal(
             let Some(held) = held(conn)? else {
                 return Err(PersonError::FollowsNoPhrase);
             };
-            let (stay, left, line) =
+            let (stay, left, line, no_new_key) =
                 staying_with_no_question(conn, &held, &identity.public_key(), &row, false)?;
+            if !no_new_key.is_empty() {
+                said.push(left_out_with_no_new_key_line(&row.name, &no_new_key));
+            }
             // An offer seals to one key at least, and none of the person's
             // devices stays in a channel past a bound: where no other key
             // stays either, it is not made anew, and stays not clean and
@@ -889,7 +930,7 @@ pub fn made_anew_past_a_bound_line(name: &str, new: &[u8; 32], left: LeftOut) ->
     );
     if left.past_64 > 0 {
         line.push_str(&format!(
-            " Left out besides: {} past the 64 that stay.",
+            " Left out besides: {} past the {SHARED_MAX_KEYS} that stay.",
             sharing::counted(left.past_64, "key")
         ));
     }
@@ -937,7 +978,7 @@ fn anew_one_at_removal(
         return Err(PersonError::FollowsNoPhrase);
     };
     let own = identity.public_key();
-    let (stay, left, line) = staying_with_no_question(conn, &held, &own, row, true)?;
+    let (stay, left, line, no_new_key) = staying_with_no_question(conn, &held, &own, row, true)?;
     let card = card_of(row)?;
     let filing = Filing {
         channel: row.channel,
@@ -959,6 +1000,9 @@ fn anew_one_at_removal(
     match made {
         Ok((new, line)) => {
             let mut said = vec![made_anew_line(&row.name, &new, left)];
+            if !no_new_key.is_empty() {
+                said.push(left_out_with_no_new_key_line(&row.name, &no_new_key));
+            }
             said.extend(line);
             Ok(said)
         }
@@ -1100,8 +1144,21 @@ fn write_offer(
 ) -> Result<Card, PersonError> {
     let card = Card::make(relays).map_err(|e| PersonError::Held(e.to_string()))?;
     let new_channel = card.channel_id()?;
-    let offer = Offer::make(u64::try_from(now).unwrap_or(0), &row.channel, &card, stay)
-        .map_err(|e| PersonError::Held(format!("an offer: {e}")))?;
+    // Each key that stays has its ML-KEM key, or nothing is made: the
+    // caller left out or refused, and named, each that has none (decision
+    // 2026-12-16 (post-quantum seals), rule 9).
+    let (kem, lacking) = crate::kem::keys_of(conn, identity, stay)?;
+    if !lacking.is_empty() {
+        return Err(PersonError::NoKemKey(lacking));
+    }
+    let offer = Offer::make(
+        u64::try_from(now).unwrap_or(0),
+        &row.channel,
+        &card,
+        stay,
+        &kem,
+    )
+    .map_err(|e| PersonError::Held(format!("an offer: {e}")))?;
     let value = Anew::Offer(offer)
         .to_value()
         .map_err(|e| PersonError::Held(e.to_string()))?;
@@ -1771,9 +1828,13 @@ pub fn anew_plan(
     ))
 }
 
-/// What `shared anew` says where a `keep` would make more than 64 stay.
-pub const STAY_PAST_64: &str = "64 keys stay already, which is the most: type out, or out for \
+/// What `shared anew` says where a `keep` would make more than 48 stay
+/// (decision 2026-12-16 (post-quantum seals), rule 15).
+pub const STAY_PAST_64: &str = "48 keys stay already, which is the most: type out, or out for \
                                 the rest.";
+
+// The words spell the number out.
+const _: () = assert!(SHARED_MAX_KEYS == 48);
 
 /// Make the channel of `of` anew (§7). Returns the lines said after the
 /// yes: the new channel, its new channel line (decision 2026-11-06
@@ -1795,6 +1856,18 @@ pub fn make_anew(
             line: sharing::ONE_OR_TWO_RELAYS.into(),
         })
     })?;
+    // Each key that stays has its ML-KEM key, or nothing is made, and each
+    // that has none is named (decision 2026-12-16 (post-quantum seals),
+    // rule 9).
+    let (_, lacking) = crate::kem::keys_of(conn, identity, &of.stay)?;
+    if !lacking.is_empty() {
+        let own = identity.public_key();
+        let mut devices = Vec::new();
+        for key in &lacking {
+            devices.push(sender_form(conn, &held, &own, key)?);
+        }
+        return refused(sharing::NO_NEW_KEY, crate::kem::no_new_keys(&devices));
+    }
     let (new, line) = make_anew_of(
         conn, identity, &of.filing, &row, relays, &of.stay, None, &of.line, now,
     )?;

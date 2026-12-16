@@ -20,8 +20,8 @@ use cordelia_core::protocol::{
 };
 use cordelia_crypto::change_entry::{self, ForPhrase};
 use cordelia_crypto::derive;
-use cordelia_crypto::ecies::ecies_encrypt;
 use cordelia_crypto::entry::{CheckedEntry, Entry, Inside, Link, Value};
+use cordelia_crypto::hybrid::{self, KemKeys, KemPublicKey, Purpose};
 use cordelia_crypto::identity::{NodeIdentity, x25519_pub_from_ed25519_pub};
 use cordelia_crypto::phrase::Phrase;
 use cordelia_crypto::slots::slot_id;
@@ -94,7 +94,149 @@ pub(crate) struct Machine {
 pub(crate) fn identity_of(n: u16) -> NodeIdentity {
     let mut seed = [0x5a; 32];
     seed[..2].copy_from_slice(&n.to_be_bytes());
-    NodeIdentity::from_seed(seed).unwrap()
+    let identity = NodeIdentity::from_seed(seed).unwrap();
+    known(&identity);
+    identity
+}
+
+/// The seed of each device a test of this crate made, by its key: those
+/// it reads the ML-KEM key of as a node reads it at its relays.
+static KNOWN: Mutex<Option<HashMap<[u8; 32], [u8; 32]>>> = Mutex::new(None);
+
+thread_local! {
+    /// Whether a test reads no ML-KEM key it has not read: its own key
+    /// channel reads are all there are.
+    static ONLY_WHAT_WAS_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `identity` is a device of the tests: its ML-KEM key is what a node of
+/// the tests reads at its relays, as a node of this version reads every
+/// device's in its key channel (decision 2026-12-16 (post-quantum seals),
+/// rule 7). A unit test runs no pass that would read it.
+pub(crate) fn known(identity: &NodeIdentity) {
+    KNOWN
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert(identity.public_key(), *identity.seed());
+}
+
+/// The ML-KEM key of the device of the tests whose key is `key`, as its
+/// key channel at a relay holds it; `None` where the test reads only what
+/// it read itself ([`only_what_was_read`]).
+pub(crate) fn kem_at_the_relays(key: &[u8; 32]) -> Option<KemPublicKey> {
+    if ONLY_WHAT_WAS_READ.with(std::cell::Cell::get) {
+        return None;
+    }
+    let seed = KNOWN.lock().unwrap().as_ref()?.get(key).copied()?;
+    NodeIdentity::from_seed(seed).ok()?.kem_public_key().ok()
+}
+
+/// This test reads no ML-KEM key at the relays but those it reads itself
+/// ([`knows_kem_of`]): for the tests of rule 9.
+pub(crate) fn only_what_was_read() {
+    ONLY_WHAT_WAS_READ.with(|only| only.set(true));
+}
+
+/// The ML-KEM key of the device whose key is `key`, of those numbered 0 to
+/// 4095 and of the twin's maker (decision 2026-12-16 (post-quantum
+/// seals), rule 5): what a device that seals to it would have read at the
+/// relays. Each is worked out once for a run.
+pub(crate) fn kem_of(key: &[u8; 32]) -> KemPublicKey {
+    kem_of_cached(key)
+}
+
+/// The key pair of the device whose key is `key`: one a test made (by
+/// [`identity_of`] or the shared channels' `member`), or else of those
+/// numbered 0 to 4095, the twin's maker, the members 0 to 4095, and those
+/// of one repeated byte.
+pub(crate) fn identity_with(key: &[u8; 32]) -> NodeIdentity {
+    identity_if_any(key).expect("a device of the fixture")
+}
+
+/// [`identity_with`], or `None` where `key` is no device of the fixture.
+fn identity_if_any(key: &[u8; 32]) -> Option<NodeIdentity> {
+    let made = KNOWN
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|known| known.get(key).copied());
+    if let Some(seed) = made {
+        return NodeIdentity::from_seed(seed).ok();
+    }
+    let member = |n: u32| {
+        let mut seed = [0x4d; 32];
+        seed[..4].copy_from_slice(&n.to_be_bytes());
+        NodeIdentity::from_seed(seed).unwrap()
+    };
+    (0u16..4096)
+        .chain([0xfff0])
+        .map(identity_of)
+        .chain((0u32..4096).map(member))
+        .chain((0..=u8::MAX).map(|n| NodeIdentity::from_seed([n; 32]).unwrap()))
+        .find(|identity| identity.public_key() == *key)
+}
+
+fn kem_of_cached(key: &[u8; 32]) -> KemPublicKey {
+    static KEPT: Mutex<Option<HashMap<[u8; 32], KemPublicKey>>> = Mutex::new(None);
+    if let Some(kem) = KEPT
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|kept| kept.get(key).cloned())
+    {
+        return kem;
+    }
+    // A key that is no device of the fixture, such as a twin, which no
+    // device holds the seed of: an ML-KEM key that no device opens, as a
+    // device that seals to a stranger's key seals to one it read.
+    let kem = match identity_if_any(key) {
+        Some(identity) => identity.kem_public_key().unwrap(),
+        None => {
+            let seed: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(key).into();
+            NodeIdentity::from_seed(seed)
+                .unwrap()
+                .kem_public_key()
+                .unwrap()
+        }
+    };
+    KEPT.lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert(*key, kem.clone());
+    kem
+}
+
+/// The ML-KEM keys of the devices numbered 0 to 63, which a test's change
+/// is sealed to: each that stays is among them.
+pub(crate) fn all_kem() -> &'static KemKeys {
+    static ALL: std::sync::OnceLock<KemKeys> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| kem_keys_of((0u16..400).map(|n| identity_of(n).public_key())))
+}
+
+/// The ML-KEM keys of `keys`, each of a device of the fixture, as an offer
+/// is given them.
+pub(crate) fn kem_for(keys: &[[u8; 32]]) -> KemKeys {
+    kem_keys_of(keys.iter().copied())
+}
+
+/// The ML-KEM keys of `keys`, each of a device of the fixture.
+pub(crate) fn kem_keys_of(keys: impl IntoIterator<Item = [u8; 32]>) -> KemKeys {
+    keys.into_iter().map(|key| (key, kem_of(&key))).collect()
+}
+
+/// The device whose key is `identity`'s has its ML-KEM key read at the
+/// relays by the device whose store is `conn`, as a node reads it from its
+/// key channel (decision 2026-12-16 (post-quantum seals), rule 7).
+pub(crate) fn knows_kem_of(conn: &Connection, identity: &NodeIdentity) {
+    assert!(
+        crate::kem::found(
+            conn,
+            &identity.public_key(),
+            &identity.signed_kem_key().unwrap()
+        )
+        .unwrap()
+    );
 }
 
 /// The device numbered `n`, as a statement lists it.
@@ -362,20 +504,21 @@ impl Several {
     }
 
     /// Device `adder` adds device `new`: the first half, on the device
-    /// that adds.
+    /// that adds, which has read the new device's ML-KEM key at the relays.
     pub(crate) fn hand(&mut self, adder: usize, new: usize) -> Added {
         let now = self.tick();
         let (from, to) = (&self[adder], &self[new]);
+        knows_kem_of(&from.conn, &to.identity);
         add_device(&from.conn, &from.identity, &to.key(), &to.label, now).unwrap()
     }
 
-    /// Device `new` accepts `hand_over` with the key of device `adder`,
-    /// typed just now, and with sync off.
+    /// Device `new` accepts `hand_over`, what it read in the pair channel,
+    /// with the key of device `adder`, typed just now, and with sync off.
     pub(crate) fn accept(
         &mut self,
         new: usize,
         adder: usize,
-        hand_over: &CheckedEntry,
+        hand_over: &[CheckedEntry],
     ) -> Accepted {
         let now = self.tick();
         let (from, to) = (&self[adder], &self[new]);
@@ -394,7 +537,7 @@ impl Several {
     /// Device `adder` adds device `new`, and device `new` accepts.
     pub(crate) fn add(&mut self, adder: usize, new: usize) -> Accepted {
         let added = self.hand(adder, new);
-        self.accept(new, adder, &added.hand_over)
+        self.accept(new, adder, &added.handed())
     }
 
     /// Device `to` is given everything that device `from` holds: the
@@ -471,13 +614,16 @@ impl Several {
         let on = &self[maker];
         // Made by the fixture's clock, as a device's lineage says its own
         // (decision 2026-10-24 (removal), rule 13).
+        let stay = self.listed(stay);
+        let kem = kem_keys_of(stay.iter().map(|device| device.key));
         let entry = crate::change::make_change_at(
             &self.phrase,
             &on.held().statement,
             &on.latest(),
             &on.key(),
-            self.listed(stay),
+            stay,
             &removed,
+            &kem,
             now as u64,
         )
         .unwrap();
@@ -1167,8 +1313,15 @@ pub(crate) fn change_that_does_not_open_for(
     secret: [u8; 32],
     place: usize,
 ) -> CheckedEntry {
-    let entry = change_entry::entry_of(phrase, statement, &ForPhrase::first(secret), 1_790_000_000)
-        .unwrap();
+    let kem = kem_keys_of(statement.statement.devices.iter().map(|device| device.key));
+    let entry = change_entry::entry_of(
+        phrase,
+        statement,
+        &ForPhrase::first(secret),
+        &kem,
+        1_790_000_000,
+    )
+    .unwrap();
     let statement_key = phrase.statement_key().unwrap();
     let mut bound = LABEL_CHANGE_DEVICES.to_vec();
     bound.extend_from_slice(&statement.statement.number.to_be_bytes());
@@ -1179,8 +1332,10 @@ pub(crate) fn change_that_does_not_open_for(
     // The statement behind its length, a count, and then what is sealed
     // to each device.
     let at = 2 + statement.to_bytes().unwrap().len() + 2 + place * SEALED_SECRET_BYTES;
-    let to = x25519_pub_from_ed25519_pub(&statement.statement.devices[place].key).unwrap();
-    let for_another_use = ecies_encrypt(&to, &secret).unwrap().to_bytes();
+    let key = statement.statement.devices[place].key;
+    let to = x25519_pub_from_ed25519_pub(&key).unwrap();
+    let for_another_use =
+        hybrid::seal(&to, &kem_of(&key), &Purpose::hand_over(&key, &key), &secret).unwrap();
     said[at..at + SEALED_SECRET_BYTES].copy_from_slice(&for_another_use);
 
     let mut content = item_encrypt(&statement_key, &said, &bound).unwrap();
@@ -1709,7 +1864,7 @@ mod tests {
         // What it hands over has the record of its own addition with it.
         let added = s.hand(1, 2);
         assert!(matches!(
-            s.accept(2, 1, &added.hand_over),
+            s.accept(2, 1, &added.handed()),
             Accepted::Joined(_)
         ));
         for n in 0..3 {
@@ -1829,10 +1984,16 @@ mod tests {
             assert_eq!(taken[0], Taken::Shown(Shown::Held));
             assert_eq!(taken[1..], [REFUSED, REFUSED]);
             // And what device 3 holds: its word, its file, its record
-            // that it added device 4, and the hand-over, which is of a
-            // pair channel.
+            // that it added device 4, and the hand-over with the three
+            // parts of its change entry beside it, which are of a pair
+            // channel.
             let taken = s.pass(3, to);
-            assert_eq!(taken[1..], [REFUSED, REFUSED, REFUSED, OF_A_PAIR]);
+            assert_eq!(
+                taken[1..],
+                [
+                    REFUSED, REFUSED, REFUSED, OF_A_PAIR, OF_A_PAIR, OF_A_PAIR, OF_A_PAIR
+                ]
+            );
         }
         // Nothing of it is kept, and neither key counts.
         assert_eq!(s[1].stored(), before);
@@ -1860,25 +2021,46 @@ mod tests {
         let taken = s.pass(3, 5);
         // The key it adds counts, and may not add: device 3 was added
         // since the statement.
-        assert_eq!(taken[1..], [STORED, STORED, a_record(0), OF_A_PAIR]);
-        assert!(s[5].counts(&s.key(4)));
-        // In that order again: what device 4 signed is taken, and the
-        // store holds the rest. No key came to count, and it is done.
-        let taken = s.pass(4, 5);
-        assert_eq!(taken[1..], [STORED, STORED]);
-        let taken = s.pass(3, 5);
-        assert_eq!(taken[1..], [HELD, HELD, HELD, OF_A_PAIR]);
-
-        // What device 3 holds, again: its word and its file are stored,
-        // and its record is read. A further key came to count by it.
-        let taken = s.pass(3, 1);
         assert_eq!(
             taken[1..],
             [
                 STORED,
                 STORED,
                 a_record(0),
-                Taken::Refused(NotTaken::AnotherChannel)
+                OF_A_PAIR,
+                OF_A_PAIR,
+                OF_A_PAIR,
+                OF_A_PAIR
+            ]
+        );
+        assert!(s[5].counts(&s.key(4)));
+        // In that order again: what device 4 signed is taken, and the
+        // store holds the rest. No key came to count, and it is done.
+        let taken = s.pass(4, 5);
+        assert_eq!(taken[1..], [STORED, STORED]);
+        let taken = s.pass(3, 5);
+        assert_eq!(
+            taken[1..],
+            [HELD, HELD, HELD, OF_A_PAIR, OF_A_PAIR, OF_A_PAIR, OF_A_PAIR]
+        );
+
+        // What device 3 holds, again: its word and its file are stored,
+        // and its record is read. A further key came to count by it.
+        let taken = s.pass(3, 1);
+        // The hand-over and its three parts are of the pair channel of
+        // device 4, not of device 1's (decision 2026-12-16 (post-quantum
+        // seals), rule 16).
+        let another = Taken::Refused(NotTaken::AnotherChannel);
+        assert_eq!(
+            taken[1..],
+            [
+                STORED,
+                STORED,
+                a_record(0),
+                another.clone(),
+                another.clone(),
+                another.clone(),
+                another
             ]
         );
         assert!(s[1].counts(&s.key(4)));
@@ -1987,6 +2169,7 @@ mod tests {
             &on.key(),
             s.listed(&[0, 1, 2]),
             &[],
+            crate::several::all_kem(),
         )
         .unwrap();
         assert_eq!(settlement.rev, 3);
@@ -2757,7 +2940,13 @@ mod tests {
 
         // `cordelia phrase`: the node's half is `start_again`.
         let now = s.tick();
-        let made = crate::person::first_entry(&s.phrase, &s.key(0), "device 0").unwrap();
+        let made = crate::person::first_entry(
+            &s.phrase,
+            &s.key(0),
+            &crate::several::kem_of(&s.key(0)),
+            "device 0",
+        )
+        .unwrap();
         crate::leaving::start_again(
             &s[0].conn,
             &s[0].identity,

@@ -1294,7 +1294,14 @@ key 32, a signature 64.
 
 ### 12.3 The Change Entry
 
-#### CHANGE_ENTRY_BYTES = 32 KB
+#### CHANGE_ENTRY_BYTES = 64 KB, OLD_CHANGE_ENTRY_BYTES = 32 KB
+
+**Since decision 2026-12-16 (post-quantum seals), rule 15:** every change
+this version makes is in the hybrid layout, 64 KB, an entry's most: each
+device's secret is a hybrid seal of 1,180 bytes, and the part for the
+devices grows to 61,440 (§12.16). The 32 KB below is the old layout, which
+a device still opens by its size (rule 14), and makes no more. What
+follows was written for it.
 
 **Rationale:** The size of a change entry's content, always. One size, so
 that the entry of one statement takes the room of the one before it at a
@@ -1312,7 +1319,13 @@ Whole each time, that is some 280 MB a day from each idle device to each
 relay, and a tenth of what a connection may push in a minute. That is why a
 show is short after the first on a connection (decision §2.4, item 5).
 
-#### CHANGE_ENTRY_DEVICES_PART_BYTES = 28,672, CHANGE_ENTRY_PHRASE_PART_BYTES = 1,024, CHANGE_ENTRY_LINEAGE_BYTES = 3,072
+#### OLD_CHANGE_ENTRY_DEVICES_PART_BYTES = 28,672, CHANGE_ENTRY_PHRASE_PART_BYTES = 1,024, CHANGE_ENTRY_LINEAGE_BYTES = 3,072
+
+**Since decision 2026-12-16 (post-quantum seals):** this is the old
+layout's part for the devices, `OLD_CHANGE_ENTRY_DEVICES_PART_BYTES`; the
+hybrid layout's, `CHANGE_ENTRY_DEVICES_PART_BYTES`, is 61,440 (§12.16).
+The part for the phrase and the lineage are the same in both, and the
+lineage is the last 3,072 bytes of either.
 
 **Rationale:** A change entry's content is the part for the devices (the
 first 28,672 bytes), the part for the phrase (1,024 bytes after it), and
@@ -1341,8 +1354,8 @@ chain of 256 takes 2,074 (`MAX_LINEAGE_BYTES`).
 
 #### CHANGE_ENTRY_PHRASE_PART_BEFORE_BYTES = 4,096
 
-**Derivation:** `CHANGE_ENTRY_BYTES - CHANGE_ENTRY_DEVICES_PART_BYTES`: the
-part for the phrase in the layout of the version before, which had no
+**Derivation:** `OLD_CHANGE_ENTRY_BYTES - OLD_CHANGE_ENTRY_DEVICES_PART_BYTES`:
+the part for the phrase in the layout of the version before, which had no
 lineage. A command of this version opens the part for the phrase of an
 entry of either layout, so that a change is made over a change entry made
 there; an entry whose lineage region does not open with the mark is of
@@ -1380,10 +1393,14 @@ compiled.
 clock; the entry's two signatures cover it, so only the phrase writes it.
 A maker's clock that is wrong is the limit of decision 2026-10-24 rule 7.
 
-#### SEALED_SECRET_BYTES = 92
+#### SEALED_SECRET_BYTES = 1,180, OLD_SEALED_SECRET_BYTES = 92
 
-**Derivation:** A secret sealed to one device's key, as the node seals to a
-key: an ephemeral key (32), a nonce (12), the 32 bytes and a tag (16).
+**Derivation:** A secret sealed to one device's keys, as the node seals to
+a device (decision 2026-12-16 (post-quantum seals), rule 1): a hybrid seal,
+`HYBRID_SEAL_OVERHEAD_BYTES` and the 32 bytes. The old layout's, with X25519
+alone: an ephemeral key (32), a nonce (12), the 32 bytes and a tag (16); a
+device opens one only in an entry of the old layout (rule 14), and makes
+none.
 
 #### MAX_EARLIER_SECRETS = 8
 
@@ -1656,18 +1673,29 @@ own addition. A chain of additions is two long at most: a device added by
 one that was itself added since the last statement may not add until a
 statement lists it (decision §6).
 
-#### HAND_OVER_CHANGE_ENTRY_BYTES = 32,960, MAX_HAND_OVER_BYTES = 54,275
+#### HAND_OVER_CHANGE_ENTRY_BYTES = 65,728, MAX_HAND_OVER_BYTES = 22,495
 
-**Derivation:** The change entry as a hand-over carries it: the channel's
-ID, the slot, the two signatures, and the content at its one size. And the
-hand-over at every bound together (data-formats.md §9.8). With its name it
-is within what one entry may hold, which `protocol.rs` asserts: a hand-over
-is the value of one entry.
+**Derivation:** The change entry as a hand-over brings it: the channel's
+ID, the slot, the two signatures, and the content at its largest. Since
+decision 2026-12-16 (post-quantum seals), rule 16, it goes beside the
+hand-over in three parts (§12.16), and the hand-over names it by its hash:
+the time, the statement behind its length, one hybrid seal of the secret
+and the statement key (1,212), the hash (32), and the records. At every
+bound together, with a statement of the old layout of 64 devices, which a
+device that has not renewed still hands over, that is 22,495 bytes; with
+one of 32, 19,359, as the record gives it. With its name it is within what
+one entry may hold, and an entry of 32 KB, which `protocol.rs` asserts. It
+was 54,275, with the secret and the statement key in the clear and the
+change entry inside.
 
-#### MAX_COUNTED_DEVICES = 64
+#### MAX_COUNTED_DEVICES = 32
 
-**Derivation:** What a statement may list (`MAX_STATEMENT_DEVICES`), so that
-the next statement can list every device that counts.
+**Derivation:** What a change made on this version may list
+(`MAX_CHANGE_DEVICES`, decision 2026-12-16 (post-quantum seals), rule 15),
+so that the next change can list every device that counts. It was 64,
+with `MAX_STATEMENT_DEVICES`. A statement of the old layout may still list
+64, all of which count; no record counts then, and `renew` refuses until
+the person removes some.
 
 **Rationale:** A reader counts the devices of the statement it has applied,
 and those added since in the order it saw their records. A record beyond
@@ -3045,7 +3073,7 @@ and a move take no place; past a bound, makers that count first) are built
 and tested, since they decide whether a full list can block the one way to
 take someone out; it would double each of those costs.
 
-#### SHARED_MAX_DROPPED = 64, SHARED_MAX_SUBSCRIPTIONS = 32, SHARED_MAX_LABELS = 64
+#### SHARED_MAX_DROPPED = 64, SHARED_MAX_SUBSCRIPTIONS = 32, SHARED_MAX_LABELS = 48
 
 **Rationale:** The bounds of the parts of a device's list (record §3.4).
 Drops are kept apart from the 16 places, four times as many, so that
@@ -3062,20 +3090,21 @@ byte.
 is the length of a device's label in a statement, and is written as a
 statement writes one, behind a length of two bytes.
 
-#### SHARED_LIST_MAX_VALUE_BYTES = 41,333
+#### SHARED_LIST_MAX_VALUE_BYTES = 37,973
 
 **Derivation:** The form, 1; then each part's count
 and items, each item with its act (time 8, count 8, maker 32, signature 64:
 112): 16 filings of 475 (the ID 32, the card 97, a name of 200 behind a
 length of one byte, how it came 33), 64 drops of 144 (an ID), 32
 subscriptions of 346 (the ID, an agent's name of 200 behind a length of one
-byte, and its state) and 64 labels of 210 (a key, and a label of 64 behind
-a length of two): 1 + 7,601 + 9,217 + 11,073 + 13,441.
+byte, and its state) and 48 labels of 210 (a key, and a label of 64 behind
+a length of two): 1 + 7,601 + 9,217 + 11,073 + 10,081. It was 41,333, with
+64 labels.
 
 **Rationale:** A list at every bound, which with its name of 77 bytes is
 within `MAX_ENTRY_NAME_AND_VALUE_BYTES` and seals at 65,536, counted at a
-relay as 66,560 (record §3.4). At 64 devices that count the lists are
-4,259,840 bytes as counted, under a channel's 16 MiB. A person with four
+relay as 66,560 (record §3.4). At 32 devices that count the lists are
+2,129,920 bytes as counted, under a channel's 16 MiB. A person with four
 devices and a few channels writes lists of some 4 KB each.
 
 #### SHARED_ACT_TIME_MAX = 2^40
@@ -3091,13 +3120,15 @@ It is also the latest time an anew offer may say it was made (record §7): an
 offer that says later is no offer, so that its time fits a device's store,
 whose integers end at 2^63 - 1.
 
-#### SHARED_MAX_KEYS = 64
+#### SHARED_MAX_KEYS = 48
 
 **Rationale:** The keys a device shows in one channel, and the most that
-stay when it is made anew (record §2.4, §6.3, §7): as many as a person's
-devices that count (`MAX_COUNTED_DEVICES`), and what fits in a channel's 16
-MiB at a relay, where 64 devices at 214,016 bytes each take 13,697,024,
-with room for 14 more.
+stay when it is made anew (record §2.4, §6.3, §7): what fits in a channel's
+16 MiB at a relay, where 48 keys at 263,168 bytes each take 12,632,064,
+with room for 15 more, and 64 would be over (decision 2026-12-16
+(post-quantum seals), rule 15: an anew record is 64 KB now). It was 64, as
+many as a person's devices that count; that tie is broken, at 48 and 32.
+`Offer::make` refuses above 48.
 
 #### SHARED_KEYS_KEPT = 1,024
 
@@ -3200,9 +3231,23 @@ what the settled rule S11 asked for and the record amends. Costly, not
 impossible: so the words are read back, and a key that matters is
 labelled.
 
-#### SHARED_ANEW_CONTENT_BYTES = 16,384, SHARED_ANEW_VALUE_BYTES = 16,274
+#### SHARED_ANEW_CONTENT_BYTES = 65,536, SHARED_ANEW_VALUE_BYTES = 61,365
 
-**Derivation:** The value is the content, less the seal's 28 bytes, less
+**Since decision 2026-12-16 (post-quantum seals), rule 15:** an offer seals
+the new seed to each key that stays in a hybrid seal of 1,180 bytes, so an
+offer to 48 keys is 58,283 bytes of fields, and the record is 64 KB. The
+value is the most an entry's name and value may be together
+(`MAX_ENTRY_NAME_AND_VALUE_BYTES`), less its name, 75 bytes: 61,440 − 75,
+which seals at 64 KB through `Entry::seal` as it is; its name and value fit
+the seals of 50 keys. A device's room in a shared channel is then 64 ×
+3,072 + 66,560 = 263,168 bytes as counted. The cost: the shared pass's
+quarter of what a device pushes to a relay in a minute
+(`SHARED_PUSH_BYTES_PER_MINUTE`, 393,216 bytes) holds five such records,
+not 22, so a removal that makes 16 shared channels anew pushes their
+offers to a relay over four minutes, not one. What follows was written
+for 16 KB.
+
+**Derivation (16 KB):** The value is the content, less the seal's 28 bytes, less
 the 7 of an entry's form around its name and value, less its name, 75 bytes
 (`anew/` and a key as it is written): 16,384 − 28 − 7 − 75.
 
@@ -3216,14 +3261,17 @@ and 64 seals of a key and the sealed seed (124 each). The class of 8,192
 would not hold it with the seal and the name. A device's room in a shared
 channel is then 64 × 3,072 + 17,408 = 214,016 bytes as counted.
 
-#### SHARE_VALUE_BYTES = 407
+#### SHARE_VALUE_BYTES = 1,943, SHARE_CONTENT_BYTES = 2,048
 
-**Derivation:** A content of 512 bytes, less the seal, less 7, less its
-name, 70 bytes (`share/` and a channel's ID in hex): 512 − 28 − 7 − 70.
+**Derivation:** A content of 2,048 bytes, less the seal, less 7, less its
+name, 70 bytes (`share/` and a channel's ID in hex): 2,048 − 28 − 7 − 70. It
+was 407, of 512.
 
 **Rationale:** A share holds its form, the time it was made, the key it is
-for and the card: 138 bytes at two relays (record §3.1), and nothing else.
-One length, so a relay learns nothing from its size.
+for and the card sealed to that key in a hybrid seal (decision 2026-12-16
+(post-quantum seals), rules 1 and 2): 1,286 bytes at two relays (record
+§3.1), and nothing else. One length, so a relay learns nothing from its
+size.
 
 #### SHARE_PREFIX = `share/`, SHARED_ANEW_PREFIX = `anew/`, SHARED_READ_PREFIX = `sread/`, PERSONAL_SHARED_PREFIX = `shared/`
 
@@ -3300,7 +3348,7 @@ reason there:
 
 ### 12.15 The Hybrid Seal, and a Device's ML-KEM Key (decision 2026-12-16 (post-quantum seals))
 
-Sizes, not choices: each follows from FIPS 203's ML-KEM-768 or from the record's layout, and `protocol.rs` and `hybrid.rs` check each when they are compiled, against the crate's own sizes too. Nothing seals with them yet (slice 1); the limits that grow with them are rule 15's, in slice 2.
+Sizes, not choices: each follows from FIPS 203's ML-KEM-768 or from the record's layout, and `protocol.rs` and `hybrid.rs` check each when they are compiled, against the crate's own sizes too. Every seal to a device is made with them from slice 2 (§12.16), and the limits that grow with them are rule 15's.
 
 **`ML_KEM_768_KEY_BYTES` = 1,184.** An encapsulation key: 384 bytes for each of its three polynomials, and the 32-byte seed of its matrix. Each device has one, derived from its seed (rule 5).
 
@@ -3308,9 +3356,35 @@ Sizes, not choices: each follows from FIPS 203's ML-KEM-768 or from the record's
 
 **`ML_KEM_SEED_BYTES` = 64.** FIPS 203's seed form of a key pair, d then z: what HKDF-SHA256 of the device's seed gives under `cordelia v2 kem seed` (rule 5). The key pair is made from it each time and never stored.
 
-**`HYBRID_SEAL_OVERHEAD_BYTES` = 1,148.** What a hybrid seal adds to what it seals: the ephemeral X25519 key (32), the ML-KEM ciphertext (1,088), the nonce (12) and the tag (16) (rule 1). A 32-byte secret sealed is 1,180 bytes, the 92 of `SEALED_SECRET_BYTES` and the ciphertext.
+**`HYBRID_SEAL_OVERHEAD_BYTES` = 1,148.** What a hybrid seal adds to what it seals: the ephemeral X25519 key (32), the ML-KEM ciphertext (1,088), the nonce (12) and the tag (16) (rule 1). A 32-byte secret sealed is 1,180 bytes (`SEALED_SECRET_BYTES`), the 92 of the old layout's `OLD_SEALED_SECRET_BYTES` and the ciphertext.
 
 **`KEM_FORM_ML_KEM_768` = 1, `KEM_KEY_VALUE_BYTES` = 1,185.** A device's ML-KEM key as it travels: a form byte, 1 for ML-KEM-768, then the key (rule 6). Another form is no key, so a later kind of key is a new form, never another reading of this one.
+
+### 12.16 Every Seal Hybrid, and the Key Channel (decision 2026-12-16 (post-quantum seals), slice 2)
+
+Every seal to a device is hybrid from this version on, and the limits grow or come down with the seal (rule 15). Each is checked in `protocol.rs` when it is compiled.
+
+**`MAX_CHANGE_DEVICES` = 32.** The most devices a change made on this version lists. Each is sealed a secret of 1,180 bytes, and the part for the devices has room for 36 with a statement at every bound (32 leave 6,000 bytes spare); 64 would need 96,336 bytes, more than an entry holds. A change that would list more is refused before the phrase, naming the devices, for the person to remove some (rule 12). `MAX_STATEMENT_DEVICES` stays 64: a device still reads a statement of the old layout, which may list 64. `MAX_COUNTED_DEVICES` derives from this one.
+
+**`MAX_CHANGE_STATEMENT_BYTES` = 17,648.** A statement at every bound with 32 devices: `MAX_STATEMENT_BYTES` less 32 devices of 98 bytes. With 32 sealed secrets and its length and count, 55,440 bytes of the part's 61,440.
+
+**`CHANGE_ENTRY_DEVICES_PART_BYTES` = 61,440, `OLD_CHANGE_ENTRY_DEVICES_PART_BYTES` = 28,672.** What the part for the phrase (1,024) and the lineage (3,072) leave of 64 KB, in the hybrid layout; and the old layout's, which is fixed. The lineage is the last 3,072 bytes of either, so a relay reads it at one place from the end of an entry of either size.
+
+**`HAND_OVER_SEALED_BYTES` = 1,212.** The person secret and the statement key, sealed to the device a hand-over is for in one hybrid seal (rule 16): 64 bytes and `HYBRID_SEAL_OVERHEAD_BYTES`. A pair channel's secret is X25519 of two public keys: with a quantum computer it opens, and nothing secret is in it but inside this seal.
+
+**`HAND_OVER_PARTS` = 3, `HAND_OVER_PART_PREFIX` = `hand-over/`, `HAND_OVER_PART_BYTES` = 21,910.** A change entry of 64 KB no longer fits in a hand-over, whose value is at most 60 KB; it goes beside it, cut in three, each in an entry of 32 KB named `hand-over/`, the hash of the change entry in hex, `/` and the part's number. Three, so that each part with its name is an entry of 32 KB, as the hand-over is: the four together are some 131 KB at a relay, where the hand-over alone was 64 KB. The parts hold nothing secret: a change entry's content is sealed, and is at the relays in the phrase's channel too, so they stay at a relay until the pair channel goes, where the hand-over is written over.
+
+**`SHARED_CARD_MAX_BYTES` = 97, `SHARE_SEALED_CARD_BYTES` = 1,245.** A card at two relays, and the card sealed to the taker, filled with zeros to that size so that every share's seal is of one size whatever its card (rules 1 and 2).
+
+**`LABEL_KEY_CHANNEL` = `cordelia v2 key channel`.** A device's key channel's secret is HKDF-SHA256 of its public key under this label (rule 7): anyone derives it, so it is a place to publish, and a relay keeps there only the entries of the key it is derived from (rule 8). The label begins no other, and none begins it.
+
+**`KEM_ENTRY_NAME` = `kem`, `PERSONAL_KEM_PREFIX` = `kem/`, `SIGNED_KEM_KEY_BYTES` = 1,249, `KEM_ENTRY_CONTENT_BYTES` = 2,048.** A device's signed ML-KEM key, its value and its signature, as one entry in its key channel at each relay, and as `kem/` and its key in the personal channel: 2 KB each, one entry a device at a relay.
+
+**`KEM_KEY_WAIT_SECS` = 60.** How long `add-device`, `share` and `accept --channel` wait for the typed key's ML-KEM key to be read at the relays before they refuse (rule 9). A device that runs this version pushes its key at its first pass, every ten seconds; a minute is six passes, room for a device that has just started, and no longer than a person waits at a prompt.
+
+**`KEM_KEYS_READ_PER_PASS` = 2.** The key channels a device reads at a relay in a pass, each a proof and a pull, counted against the shared pass's own count of requests: 24 requests a minute, beside the 592 of 600 that `MEMBERS_ASKED_PER_PASS` reasons; past the count a read waits for a later pass, so nothing is ever sent over it. A key a command waits for goes first.
+
+**`KEM_KEY_READ_AGAIN_SECS` = 600.** How long the node waits before it reads again the key channel of a key it found no ML-KEM key for, where no command asks for it: a key of a shared channel or of a repository's list. As a list is read again (`MEMBERS_READ_INTERVAL_SECS`): a key whose device has not updated is not asked of the relays at every pass.
 
 ## 13. Memory Across Connections (Change F)
 
