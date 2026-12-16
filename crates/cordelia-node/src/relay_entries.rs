@@ -158,6 +158,7 @@ use cordelia_network::messages::{
     RelayChannelsHeld, RelayEntry, RelayPull, RelayPush, ShowAnswer, WireMessage,
 };
 use cordelia_network::transport;
+use cordelia_node::outbound;
 use cordelia_storage::relay::{self, Asker, Mark, Proof, Refused, Room, Shown, Taken, Uses};
 use rusqlite::Connection;
 
@@ -2019,32 +2020,12 @@ pub struct RelayLink {
 
 impl Asked for RelayLink {
     async fn ask(&self, request: WireMessage) -> Result<WireMessage, String> {
-        ask(&self.conn, Protocol::RelayEntries, &request).await
+        outbound::ask(&self.conn, Protocol::RelayEntries, &request).await
     }
 
     fn small_windows(&self) -> bool {
         self.small_windows
     }
-}
-
-/// Ask `conn` one thing on a stream of `protocol`, and read its answer.
-async fn ask(
-    conn: &quinn::Connection,
-    protocol: Protocol,
-    request: &WireMessage,
-) -> Result<WireMessage, String> {
-    let (mut send, mut recv) =
-        match tokio::time::timeout(codec::STREAM_TIMEOUT, conn.open_bi()).await {
-            Ok(Ok(stream)) => stream,
-            Ok(Err(e)) => return Err(format!("open_bi failed: {e}")),
-            Err(_) => return Err("open_bi timed out".into()),
-        };
-    let mut stream = tokio::io::join(&mut recv, &mut send);
-    let answer = codec::send_request(&mut stream, protocol, request)
-        .await
-        .map_err(|e| e.to_string());
-    let _ = send.finish();
-    answer
 }
 
 /// What a stream is served with: the connection it is on, and what the
@@ -2226,20 +2207,12 @@ impl RelayEntries {
                 self.counts.refused(stream, why);
             }
         }
-        // The answer is encoded, and the message dropped, before the write:
-        // what is held through it is the answer as it is written.
-        let written = codec::encode_message(&answer);
-        drop(answer);
-        // Answered once its answer is written, with the bytes of its frame;
-        // one whose answer could not be written was not served: nothing
-        // was said (decision 2026-10-22 §1.2).
-        let wrote = match written {
-            Ok(written) => codec::write_raw_frame(send, &written)
-                .await
-                .is_ok()
-                .then_some(written.len()),
-            Err(_) => None,
-        };
+        // The answer is encoded, and the message dropped, before the write
+        // ([`outbound::answer`]): what is held through it is the answer as
+        // it is written. Answered once its answer is written, with the
+        // bytes of its frame; one whose answer could not be written was not
+        // served: nothing was said (decision 2026-10-22 §1.2).
+        let wrote = outbound::answer(send, answer).await.ok();
         if wrote.is_some() {
             whole.written(handed);
         }
@@ -2322,7 +2295,7 @@ impl RelayEntries {
             tokio::spawn(async move {
                 for message in messages {
                     let entries = message.entries.len();
-                    let answered = ask(
+                    let answered = outbound::ask(
                         &conn,
                         Protocol::RelayEntries,
                         &WireMessage::RelayPush(message.clone()),
