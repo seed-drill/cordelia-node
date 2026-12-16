@@ -359,6 +359,17 @@ pub fn held_shared_lists_were_read(conn: &Connection) -> bool {
     )
 }
 
+/// The labels of `keys` ([`label_of`]), in their order.
+pub(crate) fn labels_of<'a>(
+    conn: &Connection,
+    statement: &Statement,
+    keys: impl IntoIterator<Item = &'a [u8; 32]>,
+) -> Result<Vec<String>, PersonError> {
+    keys.into_iter()
+        .map(|key| label_of(conn, statement, key))
+        .collect()
+}
+
 /// The label that this device knows `key` by (decision 2026-10-09 §3):
 /// the statement's, or the one in the record of its addition, or none.
 pub(crate) fn label_of(
