@@ -1,0 +1,106 @@
+# Decision: post-quantum hybrid seals
+
+**Date**: 2026-12-16
+**Status**: Proposed. The owner agreed on 16 December: hybrid seals before secrets (`docs/vision.md`), both before R1. Revised after review the same day, which settled 32 devices, 48 keys, red until `renew`, and rule 8. The owner ruled on question 2 the same day: no new phrase at the switch. Not built: section 5. Amends decision 2026-10-04 §4.1, §4.6, §6; decision 2026-10-10 §3.1, §6.3, §7; decision 2026-10-24 (removal), rule 13; decision 2026-11-06 (joining), rule 1.
+**Cited as**: "decision 2026-12-16 (post-quantum seals), rule 5".
+
+## 0. Why
+
+Every seal to a device is X25519, from its Ed25519 key, and every pair channel's secret is X25519 of two public keys. Whoever keeps a copy (a relay's store, a recording) can open them once a quantum computer exists: harvest now, decrypt later. An opened person secret opens every channel derived from it.
+
+## 1. Where a secret goes to a device's key
+
+| What | Where | A harvest opens |
+|---|---|---|
+| A change entry seals the new person secret to each listed device | `change_entry.rs: build`, `open_sealed`; `change.rs: Prepared::sign_at`; `person.rs: first_entry` | That generation's person secret: every channel of the person's, and in `shared/` every shared channel's card |
+| A recovery: the same, to one machine | `change.rs: prepare_recovery` | The person secret from then on |
+| A hand-over: the secret and the statement key, clear in the pair channel | `adding.rs: add_device`, `hand_over_written` | The person secret; the statement key, so every statement after |
+| A share (by `share`, and for a list): a card, clear in the share pair channel | `sharing.rs: make_share`; `shared.rs: judge_share` | The shared channel's seed: its messages |
+| An offer (a reset) seals the new seed to each key that stays | `shared.rs` (crypto): `Offer::make`, `Offer::open` | The new channel |
+| Pairwise derivation | `derive.rs: pair_secret`, `share_pair_secret`, `pair_secret_from` | Both pair channels' secrets, from two public keys: the hand-overs and shares |
+
+Nothing else: the rest derives from the person secret or the phrase by HKDF alone. `ecies_encrypt` is called only by tests.
+
+## 2. The rules
+
+### The seal
+
+**Rule 1. Every seal to a device is hybrid: X25519 and ML-KEM-768.** A fresh X25519 key and an ML-KEM encapsulation give two secrets, combined by HKDF-SHA256, salt empty: key material the ML-KEM secret, then the X25519 one (as `X25519MLKEM768` in TLS); info `cordelia v2 hybrid seal`, the purpose's length (2 bytes) and purpose (rule 2), then the transcript: the ephemeral X25519 key, the device's X25519 key, the ML-KEM ciphertext (1,088) and the device's ML-KEM key (1,184). The output keys AES-256-GCM, unchanged; the envelope adds 1,148 bytes. It stays shut while either half holds. An X25519 secret anyone can work out is refused, as in `ecies.rs`.
+
+**Rule 2. Each seal names its purpose.** As today: `cordelia v2 change secret`, the number and the phrase's key; `cordelia v2 anew seal`, the old and new IDs. New: `cordelia v2 hand-over seal` with the adder's and new device's keys; `cordelia v2 share seal` with the sharer's and taker's keys and the channel's ID.
+
+**Rule 3. The crate is `ml-kem` (RustCrypto) 0.3,** with `zeroize` and `getrandom`: it makes a key from a seed (rule 5) and takes given randomness, for vectors. Registry, 16 December: 0.3.8, 23.6 million downloads, Apache-2.0 OR MIT; never independently audited. So X25519 holds if it fails, FIPS 203's vectors run, and aws-lc-rs must agree. Not aws-lc-rs (in the build through rustls): random keys only, no given randomness. Not X-Wing: its combiner leaves out ML-KEM's ciphertext and key.
+
+**Rule 4. Nothing is sealed with X25519 alone after the switch.** `ecies_encrypt` and `ecies_encrypt_for` leave the running code; the opener stays for rule 14 alone.
+
+### The keys
+
+**Rule 5. A device's ML-KEM-768 key pair is derived, not stored:** 64 bytes of HKDF-SHA256 of the seed in `identity.key` under `cordelia v2 kem seed`, d then z (FIPS 203's seed form). From the seed, never from the Ed25519 scalar, which a quantum computer gets from the public key.
+
+**Rule 6. It travels signed.** Its value is a form byte, 1, naming ML-KEM-768, then the key. The device signs `cordelia v2 kem key`, its Ed25519 key and that value. A bad signature, another form, or a key that fails FIPS 203's check: no key. A person still copies and checks only the short key.
+
+**Rule 7. Where it is published.** **In the device's key channel**, whose secret is HKDF-SHA256 of its public key under `cordelia v2 key channel`: one entry, `kem`, written at its first start on this version at each of its relays, and proved as its own channels are. A device not yet added, and other people's, read it there with a pull that keeps only that key's entries, as `Leave::pair` keeps only the typed key's. Enough: the handshake needs an exact version (`handshake.rs`), so version 2 never meets a relay without rule 8. **In the personal channel**, as `kem/<key>`, for the person's own devices. **Not in `.cordelia/members`:** 48 signed keys are some 80 KB, five times its 16 KiB.
+
+**Rule 8. A relay keeps in a key channel only its key's entries.** The check is in `relay.rs: taken`, which every store goes through (a push, `shown`, a listed relay). An entry of any slot whose channel is its author K's key channel marks the channel: the relay deletes every other author's entry there, with its `relay_head_rooms` rows, recounts the channel's bytes (`held_cost`), and only then counts room; it takes no other author's entry there again. So a stranger cannot fill it, bury `kem`, or hold its room with change-shaped entries.
+
+**Rule 9. A device seals nothing to a key with no ML-KEM key, and never falls back.** When a key is typed (`add-device`, `share`, `accept --channel`), it fetches that device's, waits up to a minute, then refuses: `<device> has no new key at your relays yet: update and start it, then try again. Nothing was done.` A change refuses before the phrase, and `shared reset` refuses, naming each such key that stays; a removal's reset leaves it out and names it; a list's key waits a read. Each of the person's devices without one shows amber on the others: `<name> has not updated yet`.
+
+### The switch
+
+**Rule 10. One clean switch** (the owner, 24 November: "no retro compat needed for alpha"): one version seals only hybrid and raises `PROTOCOL_VERSION` to 2. Relays first, then every device, the same day.
+
+**Rule 11. An alpha.23 node is refused at the handshake,** both ways (`IncompatibleVersion`), so it is never handed a hybrid seal; it would refuse one as no change entry (not 32,768 bytes), share or offer. Its person sees `memory offline`, then amber `memory: no relay for <n> minutes`; their updated devices name it (rule 9).
+
+**Rule 12. `cordelia renew` ends the update, for the person's own secret only.** A device is red until it is on a hybrid change: `memory: finish the update: run cordelia renew`. It is today's renewal: a new secret, sealed hybrid, and every device copies what it has into the new channels. An old change may list 64 devices, a hybrid one 32: over 32 it refuses, naming them, for the person to remove some. The switch makes no new phrase (the owner's ruling of 16 December: "if we avoid a new phrase it would be good"). Its cost is in section 4: the statement key outlives the switch.
+
+**Rule 13. After the switch, a shared channel is reset once, by the person who made it:** any device of theirs on a hybrid change (so the new card is not filed under the old secret), whose filing of the channel is "made", and only when every key that stays has a `kem` key. Until then the maker's devices show amber, naming who lacks one. Every other member resets nothing: it moves when a hybrid offer reaches it. A repository's channel gets its new line in `.cordelia/members` by pull request, as after any reset. Where the maker's person has left it, a member may reset it by hand (`cordelia shared reset`), as the status says. The cost: two devices of the maker that reset at once make two offers (the limit of decision 2026-10-24 (removal), rule 25), and a channel whose maker never updates waits for a hand reset.
+
+**Rule 14. The old opener goes by layout and the device's own state.** It opens a 92-byte seal only in a change entry of the old layout, and only while the device's own change is of the old layout: never once it is on a hybrid change, and never by a time a maker writes. It makes none, and goes before R1.
+
+### Sizes and limits
+
+**Rule 15. These limits change,** each with its reason in `parameter-rationale.md`:
+
+| | Today | Hybrid |
+|---|---|---|
+| `SEALED_SECRET_BYTES` | 92 | 1,180: 1,088 more a device |
+| A change entry (`CHANGE_ENTRY_BYTES`, `..._DEVICES_PART_BYTES`) | 32 KiB; part 28,672, 26,704 used at 64 devices | 64 KiB, an entry's most; part 61,440, 55,440 used at 32; 64 would need 96,336 |
+| `MAX_STATEMENT_DEVICES` and what derives from it | 64 | 64 for the old layout, which a device still reads (`statement.rs` refuses more); 32 for the hybrid (36 fit) |
+| `SHARE_VALUE_BYTES` | 407 (content 512) | 1,943 (content 2,048); 1,286 used |
+| An anew record (`SHARED_ANEW_CONTENT_BYTES`) | 16 KiB; 8,043 used at 64 keys | 64 KiB; 58,283 used at 48; name and value fit 50 |
+| `SHARED_MAX_KEYS`, `SHARED_MAX_LABELS` | 64 | 48: 12.0 MiB of a channel's 16 at a relay; 64 is over |
+| `.cordelia/members` | 16 KiB | unchanged: 48 lines |
+| A key channel | none | one 2,048-byte entry a device a relay |
+
+The tie `SHARED_MAX_KEYS` = `MAX_COUNTED_DEVICES` is broken (48 and 32), with its test; `SHARED_MAX_LABELS` stays equal to `SHARED_MAX_KEYS`. `Offer::make` refuses above 48 keys.
+
+**Rule 16. The hand-over seals the secret and the statement key in one hybrid seal** (1,212 bytes, for 64 in the clear). The 64 KiB change entry no longer fits in it (a value is at most 60 KiB): it goes beside it, in three 32 KiB entries named by its hash. The hand-over is 19,359 bytes at its bound, for 54,275.
+
+## 3. Not in scope
+
+**Signatures** (Ed25519): a forgery needs the computer at the time; a recording holds nothing to forge. **The transport**, on its own branch (`X25519MLKEM768` in TLS): what it carries is sealed end to end already. **AES-256-GCM:** a quantum computer at best halves a symmetric key's strength; the phrase's 128 bits stay at NIST's first category. **The pair channels' derivation** stays X25519, a meeting place: after rules 1 and 16 nothing secret is in one outside a hybrid seal.
+
+## 4. Threats
+
+- **After the switch,** a copy opens nothing sealed after it: X25519 falls, ML-KEM stands. A pair channel still shows who met, when, and a hand-over's statement.
+- **It still opens what was sealed before:** each earlier change entry and hand-over, that generation's person secret and its channels; each earlier share and offer, that channel's seed. So `renew` covers the person secret, and rule 13 every shared and repository channel. History up to the switch stays open to whoever kept a copy; relays drop old channels after 90 days unused.
+- **The statement key outlives a renewal** (rule 12, the stated cost): whoever opens an old hand-over can read every later statement's device keys and names, never the secret, memory or messages. A new phrase would close it. It waits for post-quantum signatures, when the phrase changes anyway.
+- **A downgrade:** there is no X25519-only seal to fall back to (rules 4, 9, 11). No stranger can fill or bury a key channel (rule 8), and own devices read keys in the personal channel, so no one outside blocks a change. A relay can withhold `kem` as any entry: a denial, never a weaker seal.
+- **Not defended:** once Ed25519 can be forged, a forger can sign an ML-KEM key for a device. That needs post-quantum signatures: a later record.
+
+## 5. The slices
+
+Each test fails when its rule is taken out, run so once by hand ("check").
+
+1. **The seal and the key** (nothing on the wire): `hybrid.rs` beside `ecies.rs`; `identity.rs` derives, signs and checks the key; vectors in `docs/reference/encryption-test-vectors.md`. Tests: `a_hybrid_seal_opens_only_with_both_halves` (check: drop either secret); `a_hybrid_seal_is_bound_to_its_transcript_and_purpose` (drop a field); `the_kem_key_comes_from_the_seed` (use the scalar); `aws_lc_rs_and_ml_kem_agree`; `a_kem_key_of_another_signer_or_form_is_no_key` (skip a check). Threat model: row T24, `planned (#<issue>)`.
+2. **Every seal hybrid, and the key channel** (a format change, its own branch): the channel's door (as `Leave::pair`), the relay's rule 8, `kem/` in the personal channel, rules 9, 15, 16. Tests: `every_seal_to_a_device_is_hybrid`, four sites (check: one seals the old way); `a_device_seals_nothing_to_a_key_with_no_kem_key` (fall back); `a_relay_keeps_only_its_keys_entries_in_a_key_channel`, after a stranger fills it (keep other authors); `renew_refuses_over_32_devices`; the real-process tests. Threat model: T1 (key channels), T10 (the share sealed), T20 (32), T23 (48).
+3. **The switch** (the version bump in its own pull request): rules 10 to 14; the as-built pages; `ecies-envelope-encryption.md` §12.5 points here. Tests: `a_node_of_alpha_23_is_refused_at_the_handshake`, alpha.23 as `CORDELIA_TEST_BINARY_BEFORE` (check: keep version 1); `the_update_is_red_until_renew`; `only_the_maker_resets_a_shared_channel_after_the_switch`: a member left out for want of `kem`, and one shared after the reset, are never asked to reset, and move to the offer (check: let a member reset); `the_maker_waits_for_every_kem_key` (reset with one missing); `the_old_seal_opens_only_on_the_old_layout` (open after a hybrid change). Threat model: T24 `tested`.
+
+## 6. Where the code and a doc disagree (the code wins)
+
+`ecies-envelope-encryption.md`: §4.2 has one label, `cordelia-key-wrap-v1`, where the code binds each seal to its purpose; §4.1 and the v1 note seal a channel's key to inboxes, where the code seals the person secret and new seeds, with no inboxes; §4.6 claims forward secrecy, where the device's key is static and opens every envelope sealed to it. `docs/as-built/messages.md` puts a share in "a pair channel": it is a share pair channel.
+
+## 7. Settled with the owner
+
+- **Questions 1, 3 and 4** were settled at review: 32 devices per person, 48 keys per shared channel, red until `renew`, and the key channel with rule 8.
+- **Question 2, a new phrase at the switch:** no (16 December). The statement key is symmetric, from the phrase (`phrase.rs: statement_key`), and every harvested hand-over holds it. Without a new phrase, later statements (device keys and names) stay open to whoever opens an old hand-over. A new phrase does nothing against forgery, because the phrase's signing key is public as every change entry's author. Both wait for post-quantum signatures, a later record.
