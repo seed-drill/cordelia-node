@@ -1,0 +1,80 @@
+# The command line
+
+`cordelia <command>`. The commands are in `crates/cordelia-node/src/cli.rs`
+(what clap reads and `--help` says) and the `*_cmd.rs` files beside it. A
+command that asks a yes asks it at a terminal, and refuses where its input
+is not one. A command that changes something refuses a node of another
+version than its own, with the note that says how to restart it.
+`--config <path>` (or `CORDELIA_CONFIG`) names the configuration file,
+`~/.cordelia/config.toml` by default.
+
+## The node
+
+- `init`: make this device's key and database. Run it once; the installer does. `--new-key` gives the device a new key and it leaves your other devices. `--force` writes the configuration and token again.
+- `start`, `stop`: run or stop the node. It does the syncing.
+- `status`: see below.
+- `peers`, `channels`, `stats`: what the node is connected to, what names this device holds (or, on a relay, its channels), and counts of what it stores. `--json` where offered.
+- `id [--words]`: print this device's key (alias `pubkey`). `--words` adds six words of its fingerprint, to read to another person by another way than the one the key came by.
+
+## Devices
+
+See `devices.md`.
+
+- `phrase`: make your recovery phrase.
+- `add-device <key> [--name <name>]` and `accept <key>`: add a machine.
+- `devices [--clear]`: list your devices, each removed key, the names no device lists yet, and for each relay whether it has the last change. `--clear` goes through its notices and clears those you answer yes to.
+- `remove-device <key>`, `renew`, `settle`, `recover`: changes that need the phrase. `change-made` and `recover-made` are hidden steps they continue with.
+
+## Memory
+
+See `memory-sync.md`.
+
+- `sync claude` turns memory sync on; `sync map <folder> [name]` and `sync unmap` choose folders; `sync status`, `sync off`, `sync home on|off`.
+- `sync carry [name] [--from <device>] [--phrase]`: bring in what a change left behind at the relays.
+- `history [name]` (`--removed`, `--since`), `history show <id>`, `history drop`, and `restore <id>...`.
+
+## Messages and shared channels
+
+See `messages.md`.
+
+- `msg summary`, `msg read <id>`, `msg send`, `msg log`, `msg allow`.
+- `share <name> <key>`, `accept <key> --channel <name>`, `label <key> <label>`.
+- `subscribe [name]`, `unsubscribe [name]`, in a folder, with `--new`, `--remote`, `--agent`.
+- `shared new | list | seen | rename | anew | move | stay | drop`.
+
+## `status`
+
+With no flag it prints one line for each area when all is well: whether the
+node runs, memory sync, your devices, and each repository you follow. It
+shows more where something waits or is wrong: no peer, another version, a
+hold, conflicts, errors, a shared channel, messages held for you. `-v`
+shows the rest (your key, storage, settings, peers, every list line).
+`--json` prints the whole state for panels and scripts; `--waybar` prints an
+icon, a tooltip and a class for a bar. A relay or bootnode says its role and
+its peer count.
+
+The state and the level are worked out in the command and nowhere else
+(`crates/cordelia-node/src/indicator.rs`, functions `derive` and `holds`).
+
+- **State**: `synced`, `syncing` (sending, fetching or starting), `offline` (no relay connected), `attention`, `off` (sync off or nothing mapped), `stopped` (node not running), `uninitialised`.
+- **Red** is what you should act on now: a device that stopped (removed, not listed, a fork, a change that could not be opened or is not clear), a node held up (a database from another version), no phrase with folders mapped, a sync error or stall, a conflict file, a file too large.
+- **Amber** is what you should know of: a relay out of reach, with no room, or that may not have the last change; no relay for over five minutes; a device added, or one that left, and not yet cleared; a removal not every device knows yet; a change set aside; the personal channel nearly full; a removed device that still holds a shared channel; names copied over and not yet sent; the node is another version; a repository's notices.
+- The level is the gravest that holds, and the line shows the first thing of that level. Messages never set a level.
+
+## The status line
+
+`status --line` prints one line for a status bar, such as Claude Code's
+status line: a mark and a few words, coloured unless told not to.
+
+| Mark | Meaning | Words, for example |
+|---|---|---|
+| `▲` red | act now | `memory: 2 conflicts`, `memory not syncing: this device was removed` |
+| `◆` amber | know of it | `memory: a relay is out of reach and may not have the latest change to your devices` |
+| `●` green | synced | `memory synced` |
+| `◐` yellow | working | `memory sending 3`, `memory fetching 1 folder` |
+| `○` dim | nothing moving | `memory offline`, `memory sync off`, `memory: node stopped` |
+
+It prints nothing before `cordelia init`. After the words it adds what
+waits for you to read, with `✉`: `✉ 3 from your agents`, `✉ 2 in notes` for
+one shared channel, or `✉ 5 to read` for both. `✉` sets no level.
+`crates/cordelia-node/src/indicator.rs` has `line`, `bar` and `unread_says`.

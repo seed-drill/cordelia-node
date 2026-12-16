@@ -1,0 +1,93 @@
+# The network
+
+One binary, `cordelia`, runs in one of three roles (`[network] role`; any
+other word is refused when the file loads, in
+`crates/cordelia-core/src/config.rs`). Nodes talk over QUIC. Each node has
+an Ed25519 key, and its certificate carries it, so a peer's key is whatever
+its certificate says (`crates/cordelia-network/src/transport.rs`).
+
+## Roles
+
+- **personal** (the default): a person's device, such as a laptop or a desktop. It dials out and does not listen. It dials only the relays it is set up with, and shares no peers with anyone (decision 2026-10-14). It keeps entries of its own channels in its own database.
+- **relay**: listens, dials any peer, shares peers, and keeps the entries of channels for devices. It holds no key to read them. It is the only role that answers the entry streams below.
+- **bootnode**: listens and shares peers. It keeps nothing and is never made a hot peer.
+
+A node says its role in the handshake; a relay also says `heads`
+(`handshake_roles` in `crates/cordelia-node/src/p2p.rs`). A node refuses
+inbound connections if it is personal (`p2p_loop`).
+
+A personal node names its relays under `[[network.bootnodes]]`: an address
+and, usually, the key that must answer there. With none named it uses the
+two default relays compiled into the binary. A key that does not match is
+refused. It learns of no relay from DNS or from a peer (`relays_dialled` in
+`crates/cordelia-network/src/bootstrap.rs`; decision 2026-10-17 §1).
+
+## Connections and the governor
+
+Every peer is cold, warm, hot or banned. The governor ticks every 10 s and
+returns what to connect and what to close
+(`crates/cordelia-network/src/governor.rs`, function `tick`). Targets come from `[governor]` in the
+configuration. The defaults are hot 2, warm up to 10, cold up to 50, and at
+least one hot peer a relay; a relay's own file may set more.
+
+- It promotes warm peers to hot at random, never a bootnode, so a peer cannot choose its place.
+- A peer silent for 90 s (three missed pings, 30 s apart) is reaped.
+- Once an hour, with up to five minutes of jitter, churn closes a fifth of the warm peers and swaps one hot peer.
+- A breach of a rate limit, a bad identity or abuse bans a peer for 15 minutes, an hour or 8 hours, doubling each time up to 7 days.
+- `governor_for` in `p2p.rs` is where the role decides: a personal node dials only relays, and **churn never closes one of its relays** (decision 2026-10-17 §2).
+
+The loop also dials each configured relay that is not connected, again and
+again: the wait doubles from one tick to 30 s while none is connected, and
+to 15 minutes while another is (`relay_backoff`).
+
+Every stream opens with a protocol byte, then length-prefixed CBOR, and
+every read and write has a 10 s timeout
+(`crates/cordelia-network/src/codec.rs`). Streams in use: handshake,
+keep-alive, peer sharing, and four for entries: show, prove, pull and push,
+plus one between relays that an operator lists together. The older streams
+for channels of the older kind are refused or answered with nothing
+(decision 2026-11-10 (older kind), rule 7).
+
+## The loop's turns
+
+`p2p_loop` runs one `select!` over timers. For a device the turns are:
+
+- **The whole pass**, every 10 s and when a command asks for one.
+- **The send pass**, every 2 s and as soon as something is written.
+- **Hourly**: messages clear what expired; and every 10 minutes the node reads the repository lists it follows (see `messages.md`).
+- **Governor tick**, every 10 s, and the redial turn each second.
+
+A node starts its loop after a short wait fixed by its key, up to 5 s, so
+nodes do not all begin together.
+
+## Passes and pulls between a device and its relays
+
+`DeviceEntries::pass` in `crates/cordelia-node/src/device_entries.rs`. Only a
+personal node that follows a phrase has any of it. Each relay has its own
+turn, one at a time, so a slow relay holds up only itself.
+
+A whole pass, at each relay:
+
+1. **Show** the change entries (the entries that say who your devices are, see `devices.md`) and deal with what comes back. A relay may answer "show it whole" or hand another entry; a relay that gives no leave is asked again after a doubling wait.
+2. With leave, for each channel of its own: **prove** that it holds the channel's key (once per connection and again after a day), **pull** pages from the place it keeps, and **push** what that relay has not been sent.
+3. Shared channels have a pass after these, within a quarter of the byte budget, so your own channels always keep three quarters.
+
+A device that wakes shows on every connection first and waits up to 30 s
+for each relay to answer, then pulls at once. A pull is allowed only on a
+channel proved on that connection. A relay that is not listed by key hands
+small pages (128 KiB of entries). What a device takes goes through one door,
+`crates/cordelia-api/src/take.rs`.
+
+## What a relay keeps
+
+`crates/cordelia-storage/src/relay.rs` and
+`crates/cordelia-node/src/relay_entries.rs`.
+
+- **Entries, not meaning.** It checks both signatures of an entry and keeps the newest revision for each author in each slot (function `take`). It needs no list of members. For change entries it keeps up to eight heads for an author in a slot (decision 2026-10-24 (removal), rules 14 to 16).
+- **Room.** A channel may hold 16 MiB. The relay as a whole holds `node.max_storage_bytes` (1 GiB by default); at its cap it takes no new channel and drops nothing. One address may bring only 256 new channels in an hour.
+- **Each holding has a mark** (8 random bytes). A place means something only within one mark.
+- **Use.** A proof or a show of an entry it holds counts as use. Uses are written once a minute. An hourly sweep drops a channel unused for 90 days (`sweep_unused`) and a slot whose entries are all deletes held 90 days (`sweep_deletes`).
+- **Relays that work together** (listed by key) pass entries to each other every 5 s and pull every 10 s, with how long each has held a channel.
+
+A relay never reads an entry. A removal is the device's act: the relay only
+stores what passes its checks.
