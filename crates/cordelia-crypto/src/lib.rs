@@ -30,6 +30,11 @@
 //! made anew ([`shared`]), and a device's list of the person's shared
 //! channels in the personal channel, each act signed by its maker
 //! ([`acts`]).
+//!
+//! The hybrid seal, X25519 and ML-KEM-768 together, is not yet used either
+//! (decision 2026-12-16 (post-quantum seals)): the seal and its opening
+//! ([`hybrid`]), and each device's ML-KEM key, derived from its seed and
+//! signed ([`identity`]).
 
 pub mod acts;
 pub mod addition;
@@ -42,6 +47,7 @@ pub mod ecies;
 pub mod entry;
 pub mod fingerprint;
 pub mod hand_over;
+pub mod hybrid;
 pub mod identity;
 pub mod message;
 pub mod phrase;

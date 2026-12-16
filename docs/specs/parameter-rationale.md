@@ -3298,6 +3298,20 @@ reason there:
 
 **`MEMBERS_LABELS_SHOWN` = 6.** The labels of a list's members that the plain status shows of each repository, then "and <n> more" (rule 7). A list names up to 64 devices; six fit on one line of a terminal, and are enough to see who is in and who not yet. `--json` and `shared list` give every member. The line of the keys new on the list at a commit names as many, then "and <n> more" (rule 4.5); `--json` and `shared list` give each.
 
+### 12.15 The Hybrid Seal, and a Device's ML-KEM Key (decision 2026-12-16 (post-quantum seals))
+
+Sizes, not choices: each follows from FIPS 203's ML-KEM-768 or from the record's layout, and `protocol.rs` and `hybrid.rs` check each when they are compiled, against the crate's own sizes too. Nothing seals with them yet (slice 1); the limits that grow with them are rule 15's, in slice 2.
+
+**`ML_KEM_768_KEY_BYTES` = 1,184.** An encapsulation key: 384 bytes for each of its three polynomials, and the 32-byte seed of its matrix. Each device has one, derived from its seed (rule 5).
+
+**`ML_KEM_768_CIPHERTEXT_BYTES` = 1,088.** An encapsulation: three polynomials compressed to 10 bits a coefficient and one to 4, 256 coefficients each. The one part of a hybrid seal that grows with the post-quantum half.
+
+**`ML_KEM_SEED_BYTES` = 64.** FIPS 203's seed form of a key pair, d then z: what HKDF-SHA256 of the device's seed gives under `cordelia v2 kem seed` (rule 5). The key pair is made from it each time and never stored.
+
+**`HYBRID_SEAL_OVERHEAD_BYTES` = 1,148.** What a hybrid seal adds to what it seals: the ephemeral X25519 key (32), the ML-KEM ciphertext (1,088), the nonce (12) and the tag (16) (rule 1). A 32-byte secret sealed is 1,180 bytes, the 92 of `SEALED_SECRET_BYTES` and the ciphertext.
+
+**`KEM_FORM_ML_KEM_768` = 1, `KEM_KEY_VALUE_BYTES` = 1,185.** A device's ML-KEM key as it travels: a form byte, 1 for ML-KEM-768, then the key (rule 6). Another form is no key, so a later kind of key is a new form, never another reading of this one.
+
 ## 13. Memory Across Connections (Change F)
 
 These bound what one connection of an unlisted peer can make a relay hold,

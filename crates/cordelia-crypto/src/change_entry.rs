@@ -926,7 +926,7 @@ fn open_part(part: &[u8], key: &[u8; 32], bound_to: &[u8]) -> Result<Vec<u8>, Ch
 /// What a part's encryption is bound to, and what a secret sealed to a
 /// device is sealed under: a label, the statement's number, and the
 /// phrase's public key.
-fn bound_to(label: &[u8], number: u64, phrase_key: &[u8; 32]) -> Vec<u8> {
+pub(crate) fn bound_to(label: &[u8], number: u64, phrase_key: &[u8; 32]) -> Vec<u8> {
     let mut bound = Vec::with_capacity(label.len() + 8 + 32);
     bound.extend_from_slice(label);
     bound.extend_from_slice(&number.to_be_bytes());

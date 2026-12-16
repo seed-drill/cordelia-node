@@ -1,7 +1,7 @@
 # Decision: post-quantum hybrid seals
 
 **Date**: 2026-12-16
-**Status**: Proposed. The owner agreed on 16 December: hybrid seals before secrets (`docs/vision.md`), both before R1. Revised after review the same day, which settled 32 devices, 48 keys, red until `renew`, and rule 8. The owner ruled on question 2 the same day: no new phrase at the switch. Not built: section 5. Amends decision 2026-10-04 §4.1, §4.6, §6; decision 2026-10-10 §3.1, §6.3, §7; decision 2026-10-24 (removal), rule 13; decision 2026-11-06 (joining), rule 1.
+**Status**: Proposed. The owner agreed on 16 December: hybrid seals before secrets (`docs/vision.md`), both before R1. Revised after review the same day, which settled 32 devices, 48 keys, red until `renew`, and rule 8. The owner ruled on question 2 the same day: no new phrase at the switch. Built: slice 1 of section 5 (the seal and the key, nothing on the wire). Not built: slices 2 and 3. Amends decision 2026-10-04 §4.1, §4.6, §6; decision 2026-10-10 §3.1, §6.3, §7; decision 2026-10-24 (removal), rule 13; decision 2026-11-06 (joining), rule 1.
 **Cited as**: "decision 2026-12-16 (post-quantum seals), rule 5".
 
 ## 0. Why
@@ -29,7 +29,7 @@ Nothing else: the rest derives from the person secret or the phrase by HKDF alon
 
 **Rule 2. Each seal names its purpose.** As today: `cordelia v2 change secret`, the number and the phrase's key; `cordelia v2 anew seal`, the old and new IDs. New: `cordelia v2 hand-over seal` with the adder's and new device's keys; `cordelia v2 share seal` with the sharer's and taker's keys and the channel's ID.
 
-**Rule 3. The crate is `ml-kem` (RustCrypto) 0.3,** with `zeroize` and `getrandom`: it makes a key from a seed (rule 5) and takes given randomness, for vectors. Registry, 16 December: 0.3.8, 23.6 million downloads, Apache-2.0 OR MIT; never independently audited. So X25519 holds if it fails, FIPS 203's vectors run, and aws-lc-rs must agree. Not aws-lc-rs (in the build through rustls): random keys only, no given randomness. Not X-Wing: its combiner leaves out ML-KEM's ciphertext and key.
+**Rule 3. The crate is `ml-kem` (RustCrypto) 0.3,** pinned at 0.3.8 with `zeroize` and `hazmat`: it makes a key from a seed (rule 5) and takes given randomness, which the seal draws from ring, as the X25519 half does. Registry, 16 December: 0.3.8, 23.6 million downloads, Apache-2.0 OR MIT; never independently audited. So X25519 holds if it fails, FIPS 203's vectors run, and aws-lc-rs must agree. Not aws-lc-rs (in the build through rustls): random keys only, no given randomness. Not X-Wing: its combiner leaves out ML-KEM's ciphertext and key.
 
 **Rule 4. Nothing is sealed with X25519 alone after the switch.** `ecies_encrypt` and `ecies_encrypt_for` leave the running code; the opener stays for rule 14 alone.
 

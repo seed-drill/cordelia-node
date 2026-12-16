@@ -2863,8 +2863,65 @@ const _: () = {
     assert!(LOCK_COUNTED_OVER_MS[i] * 1000 < 1 << 14);
 };
 
+// ── The hybrid seal (decision 2026-12-16 (post-quantum seals)) ─────────
+
+/// The label of a hybrid seal's key (decision 2026-12-16 (post-quantum
+/// seals), rule 1): HKDF-SHA256 of the ML-KEM secret and the X25519 one,
+/// under this label, the purpose with its length, and the transcript.
+pub const LABEL_HYBRID_SEAL: &[u8] = b"cordelia v2 hybrid seal";
+
+/// The purpose of a hand-over's seal (rule 2): this label, the adder's key
+/// and the new device's.
+pub const LABEL_HAND_OVER_SEAL: &[u8] = b"cordelia v2 hand-over seal";
+
+/// The purpose of a share's seal (rule 2): this label, the sharer's key,
+/// the taker's and the channel's ID.
+pub const LABEL_SHARE_SEAL: &[u8] = b"cordelia v2 share seal";
+
+/// The label of a device's ML-KEM seed (rule 5): 64 bytes of HKDF-SHA256
+/// of the seed in `identity.key` under it, d then z.
+pub const LABEL_KEM_SEED: &[u8] = b"cordelia v2 kem seed";
+
+/// The label a device signs its ML-KEM key under (rule 6), with its
+/// Ed25519 key and the key's value.
+pub const LABEL_KEM_KEY: &[u8] = b"cordelia v2 kem key";
+
+/// An ML-KEM-768 encapsulation key (FIPS 203 §8): 384 bytes for each of
+/// its three polynomials, and the 32 of the matrix's seed.
+pub const ML_KEM_768_KEY_BYTES: usize = 384 * 3 + 32;
+
+/// An ML-KEM-768 ciphertext (FIPS 203 §8): three polynomials of 10 bits a
+/// coefficient and one of 4, 256 coefficients each.
+pub const ML_KEM_768_CIPHERTEXT_BYTES: usize = 32 * (10 * 3 + 4);
+
+/// An ML-KEM seed, d then z (FIPS 203 §7.1): what a device's key pair is
+/// derived from (rule 5).
+pub const ML_KEM_SEED_BYTES: usize = 32 + 32;
+
+/// What a hybrid seal adds to what it seals (rule 1): the ephemeral X25519
+/// key, the ML-KEM ciphertext, a nonce and a tag.
+pub const HYBRID_SEAL_OVERHEAD_BYTES: usize = 32 + ML_KEM_768_CIPHERTEXT_BYTES + 12 + 16;
+
+/// The form byte of an ML-KEM-768 key (rule 6). No other form is a key.
+pub const KEM_FORM_ML_KEM_768: u8 = 1;
+
+/// A device's ML-KEM key as it travels (rule 6): its form byte, then the
+/// key.
+pub const KEM_KEY_VALUE_BYTES: usize = 1 + ML_KEM_768_KEY_BYTES;
+
+// The sizes the record gives (rules 1, 6 and 15): a seal adds 1,148 bytes,
+// so a 32-byte secret sealed is 1,180, the ML-KEM ciphertext more than
+// today's 92.
+const _: () = assert!(ML_KEM_768_KEY_BYTES == 1184);
+const _: () = assert!(ML_KEM_768_CIPHERTEXT_BYTES == 1088);
+const _: () = assert!(ML_KEM_SEED_BYTES == 64);
+const _: () = assert!(HYBRID_SEAL_OVERHEAD_BYTES == 1148);
+const _: () =
+    assert!(HYBRID_SEAL_OVERHEAD_BYTES + 32 == SEALED_SECRET_BYTES + ML_KEM_768_CIPHERTEXT_BYTES);
+const _: () = assert!(KEM_KEY_VALUE_BYTES == 1185);
+
 /// Every label above, for the tests that set one against another.
-pub const LABELS: [&[u8]; 35] = [
+pub const LABELS: [&[u8]; 40] = [
     LABEL_ENTRY_KEY,
     LABEL_SLOT_KEY,
     LABEL_CHANNEL_SIGN,
@@ -2900,6 +2957,11 @@ pub const LABELS: [&[u8]; 35] = [
     LABEL_ANEW_SEAL,
     LABEL_SHARED_SENT,
     LABEL_SHARED_ACT,
+    LABEL_HYBRID_SEAL,
+    LABEL_HAND_OVER_SEAL,
+    LABEL_SHARE_SEAL,
+    LABEL_KEM_SEED,
+    LABEL_KEM_KEY,
 ];
 
 // ── Assertion tests ──────────────────────────────────────────────────
@@ -3670,7 +3732,7 @@ mod tests {
         assert_eq!(LABEL_CHANNEL_PROOF, b"cordelia v2 proof");
         assert_eq!(SESSION_VALUE_BYTES, 32);
         assert!(LABELS.contains(&LABEL_CHANNEL_PROOF));
-        assert_eq!(LABELS.len(), 35);
+        assert_eq!(LABELS.len(), 40);
     }
 
     /// What the commands a person types go by: the place of a device's
@@ -4405,7 +4467,26 @@ mod tests {
                 String::from_utf8_lossy(label)
             );
         }
-        assert_eq!(LABELS.len(), 35);
+        assert_eq!(LABELS.len(), 40);
+    }
+
+    /// The five labels of the hybrid seal and a device's ML-KEM key are
+    /// spelled as decision 2026-12-16 (post-quantum seals) spells them
+    /// (rules 1, 2, 5 and 6), and each is in `LABELS` once; none begins
+    /// another, which `test_no_label_begins_another_decision_2026_10_04_2_2`
+    /// holds.
+    #[test]
+    fn test_the_labels_of_the_hybrid_seal_decision_2026_12_16() {
+        for (label, spelled) in [
+            (LABEL_HYBRID_SEAL, &b"cordelia v2 hybrid seal"[..]),
+            (LABEL_HAND_OVER_SEAL, b"cordelia v2 hand-over seal"),
+            (LABEL_SHARE_SEAL, b"cordelia v2 share seal"),
+            (LABEL_KEM_SEED, b"cordelia v2 kem seed"),
+            (LABEL_KEM_KEY, b"cordelia v2 kem key"),
+        ] {
+            assert_eq!(label, spelled);
+            assert_eq!(LABELS.iter().filter(|one| **one == label).count(), 1);
+        }
     }
 
     /// A card and a share (decision 2026-10-10 §2.1, §3.1): a seed of 32

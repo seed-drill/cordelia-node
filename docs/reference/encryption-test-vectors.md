@@ -224,7 +224,123 @@ AES-256-GCM:
 
 ---
 
-## 5. Implementation Notes
+## 5. Hybrid Seal (X25519 + ML-KEM-768)
+
+The seal of decision 2026-12-16 (post-quantum seals), rules 1, 2, 5 and 6. Code: `crates/cordelia-crypto/src/hybrid.rs` and `identity.rs`. Values of more than 64 bytes are given by their SHA-256; each follows from the inputs here.
+
+**Cross-verified**: the ML-KEM-768 key from its seed, the encapsulation with the given randomness, its decapsulation and the AES-256-GCM with OpenSSL 4.1.1; both HKDFs with Python's `hmac`; the signature with OpenSSL's Ed25519. `the_kem_key_comes_from_the_seed`, `a_kem_key_of_another_signer_or_form_is_no_key` and `the_hybrid_seal_gives_the_published_vectors` check that the code gives every value here.
+
+### 5.1 A Device's ML-KEM Key, From Its Seed
+
+The 64 bytes are HKDF-SHA256 of the Ed25519 seed (never of the Ed25519 scalar), salt empty, info `cordelia v2 kem seed`, expanded to two blocks: FIPS 203's `d`, then `z`. ML-KEM-768's key generation from `d` and `z` gives the key pair.
+
+```
+Ed25519 seed (RFC 8032 TV1):
+  9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60
+
+Info:
+  "cordelia v2 kem seed" (UTF-8, 20 bytes, hex: 636f7264656c6961207632206b656d2073656564)
+
+PRK (HMAC-SHA256 extract, salt 32 zero bytes):
+  38b7af59e29c33960e58f9a1bee9b513ec5358891107d622aa5152579c7001d7
+
+d (OKM bytes 0..32):
+  e8c4ccf11dc21cddfa555ee8c4f2a1c3201c05085edfb5ce20c3a966cd630bb8
+z (OKM bytes 32..64):
+  b1e58b34a87cc1231185b06b50be7488f352a805b3733bf63bb1ebe10b4a0588
+
+ML-KEM-768 encapsulation key (1,184 bytes):
+  first 32 bytes: 27e8a0f44556e42a6eef896f96a371c591784e5188dbaa1bddf541e2568a1b97
+  SHA-256:        5c8f18db053d1a0141c704891f23e5a077b24c55a31f921f81ea8d8bb4b749aa
+```
+
+### 5.2 The Key Signed
+
+Its value is a form byte, `01` for ML-KEM-768, then the key (1,185 bytes). The device signs with Ed25519 the label, its Ed25519 public key and the value.
+
+```
+Ed25519 public key (the signer):
+  d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+
+Value (01 || key, 1,185 bytes), SHA-256:
+  9ac9c46558e2baaedd46abcba2a544d7447040689a10e0d36b803acb477c084f
+
+Signed ("cordelia v2 kem key" || public key || value, 1,236 bytes), SHA-256:
+  f9c571509520bfbbf0f31c2b31b55607457d52dad3145a7c2a503fbb0b5633a4
+
+Signature (64 bytes):
+  dd17d4148c0eee2cf460e969fb1ca6c31431520ba2b999104c11d1df9041db0b
+  6ea9a546b137510fed02f8ff75bd4dda3c90b2b08dd16d4a2948d08fa7366506
+```
+
+A key signed by another device, of another form, of another length, or that fails FIPS 203's check of an encapsulation key (every coefficient below 3,329) is no key.
+
+### 5.3 A Full Hybrid Seal
+
+The recipient is the device of 5.1; its X25519 key and the ephemeral key are those of section 4, so the X25519 secret is section 4's. The purpose is a change entry's: `cordelia v2 change secret`, the statement's number (8 bytes, big-endian) and the phrase's key (here the Ed25519 public key of section 1, test vector 2).
+
+```
+Recipient X25519 public key:  d85e07ec22b0ad881537c2f44d662d1a143cf830c57aca4305d85c7a90f6b62e
+Ephemeral X25519 private key: 8052030376d47112be7f73ed7a019293dd12ad910b654455798b4667d73de166
+Ephemeral X25519 public key:  f1814f0e8ff1043d8a44d25babff3cedcae6c22c3edaa48f857ae70de2baae50
+X25519 secret:                7f19aee0fce03d5068dceef0ae6bcbe10042087dda5251b3256a32daa1c25a61
+
+ML-KEM-768 encapsulation:
+  Randomness m:     101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f
+  Ciphertext (1,088 bytes):
+    first 32 bytes: 1751d148547bcd4c517a82b77b32c9aa80a7994009334aa88de30de3bbe454d0
+    SHA-256:        880c157a6ac5a81060f4a9d5ae6a0fe000f0b1143e655f958251e439ace780d3
+  Secret:           5e5406d84ebc0e4913ae9471370a5a65d85a31d660e589218f0b946b6d62abd1
+
+Purpose (65 bytes: label, number 1, phrase key):
+  636f7264656c6961207632206368616e67652073656372657400000000000000
+  013b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29
+
+HKDF-SHA256:
+  Salt:   (empty -- 32 zero bytes)
+  Key material (64 bytes): the ML-KEM secret, then the X25519 secret
+  PRK:    b89ebef63db5ef0d650c0eef4024fd0403daca850e9713c4aa9b678587dd21a1
+  Info:   "cordelia v2 hybrid seal" || purpose length (2 bytes, big-endian, 0041) || purpose
+          || ephemeral X25519 public key || recipient X25519 public key
+          || ML-KEM ciphertext || recipient ML-KEM key
+  Info length: 2426 bytes (23 + 2 + 65 + 32 + 32 + 1,088 + 1,184)
+  Info SHA-256: a73b1707243956d87b78679080452f03737c22c2f74cb7940d29b6e12f5e678b
+  OKM (sealing key): f5c3b07c0aaf861146dd3aa9d549929e653e81876631a2b0704142b0fb157f19
+
+AES-256-GCM:
+  Plaintext:  aabbccdd11223344556677889900aabbccdd11223344556677889900aabbccdd
+  IV:         000102030405060708090a0b
+  AAD:        (none)
+  Ciphertext: 7548de61f0a49275351418ca125ffd104e73d2bf07f224a332749c2a4978846f
+  Auth tag:   e8835ea0f9cc24e613d127c92aad29a5
+
+Envelope: ephemeral X25519 public key (32) || ML-KEM ciphertext (1,088) || IV (12) || ciphertext (32) || tag (16)
+  Length:  1180 bytes
+  SHA-256: 38a6bc67d1f329c7f47736405b4bf8add263c1dbd22efcf01965d9b964536c8f
+```
+
+The seal opens only with both the X25519 private key and the ML-KEM key pair. Under another purpose, or with any field of the info changed, the sealing key is another, and the tag does not verify.
+
+### 5.4 ML-KEM-768 Against FIPS 203
+
+NIST's ACVP vectors (`ML-KEM-keyGen-FIPS203` and `ML-KEM-encapDecap-FIPS203`, internal projection, test 26 of ML-KEM-768 in each). `ml_kem_768_gives_the_fips_203_vectors` runs them; `aws_lc_rs_and_ml_kem_agree` checks the crate against aws-lc-rs both ways.
+
+```
+Key generation:
+  d:              662f991d44c84d2580dd89393968ec2ddd33b905195c3596ec5293cd714f78cb
+  z:              c843f5583d31b7593c28859da3a127764d124352b6a7cc5b87d74ffc22894e05
+  ek SHA-256:     1d36fae0368a910719b0a7f18524d0c4d4bad9f531a6b83d1b61ad2c37e1b165
+
+Encapsulation:
+  ek SHA-256:     98a21643a600d345ea374f2d9f4f8cdfad2568410f0257985c33c741b7f4893d
+  m:              e6fdbf2bfa64beeac0fc8b546bdf79004a222e0aa372258f1f403246603258de
+  c SHA-256:      bae62bf4f1e6fbdab0942c3fba15d785e21b7eec37d82ed4bfce24baddc91a70
+  K:              35ef26ba6059871449db4367b76aac203869e75362f6e6af7864af6e0de22c88
+```
+
+---
+
+## 6. Implementation Notes
 
 ### Rust (cordelia-core)
 
@@ -261,6 +377,8 @@ Both implementations MUST produce identical output for all test vectors above. I
 - [libsodium Ed25519-Curve25519 docs](https://libsodium.gitbook.io/doc/advanced/ed25519-curve25519) -- Conversion API documentation
 - [ed2curve-js Issue #4](https://github.com/dchest/ed2curve-js/issues/4) -- Cross-verified JS test vector
 - [pyca/cryptography Issue #5557](https://github.com/pyca/cryptography/issues/5557) -- IETF hackathon ECDH test vector
+- [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) -- ML-KEM, its seed form (d, z) and the check of an encapsulation key (Section 7.2)
+- [NIST ACVP-Server](https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files) -- ML-KEM key generation and encapsulation vectors
 
 ---
 
