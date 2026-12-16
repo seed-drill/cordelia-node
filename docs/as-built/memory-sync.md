@@ -1,0 +1,78 @@
+# Memory sync
+
+Cordelia keeps Claude Code's memory folders in step across your devices.
+The adapter is `crates/cordelia-sync/src/claude.rs`; the commands are in
+`crates/cordelia-node/src/sync_cmd.rs`.
+
+## Folders mapped
+
+**Only what you map syncs** (decision 2026-10-04 §10.1). There is no list of
+exclusions and no scan that picks folders for you. Turn it on with
+`cordelia sync claude`, then map a folder:
+
+- `cordelia sync map <folder> [name]`: Claude's memory for the folder syncs under a name. A git project gets its name from its remote (`github.com/owner/repo`); another folder needs a name; your home directory needs `--home`, and its name is `~`.
+- The name is what your devices share. Map the same name on each device and the folders stay in step, whatever each machine calls its folder.
+- A mapped folder syncs exactly Claude Code's folder for it, `~/.claude/projects/<folder-slug>/memory` (`crates/cordelia-sync/src/discover.rs`). Claude Code keeps one memory per repository, so mapping any folder of a repository maps the whole repository.
+- `cordelia sync status` lists what syncs, memory folders found that do not, and names your other devices sync that this one does not. `unmap` leaves files where they are. `sync off` turns it all off.
+
+A device that follows no phrase has no secret and publishes nothing. Its
+files stay on the machine.
+
+## What syncs
+
+Each cycle (every 5 s) reads a name's channel, plans every file against it,
+and writes the result. A file syncs if it is a regular file with a plain
+name: no `/` or `\`, not hidden, at most 255 bytes, not a link, and text
+(UTF-8). Its name and text together must fit 60 KiB. A file that cannot is
+reported (a file too large shows red) and is never deleted anywhere.
+Writes go to a temporary file and then rename.
+
+The unit of storage is an **entry**: one per author (device key) per
+slot (one slot per file name), at a revision. A reader takes, among keys
+that count, the highest revision. A tie at one revision goes to the higher
+hash of the text. A delete is an entry too; it is kept 90 days.
+
+A folder with no record in its channel yet has its first cycle only after
+the channel was fetched from a relay, so what other devices already sent
+meets its files and is not published a second time.
+
+## The personal channel
+
+The channel that comes from your person secret and no name. It holds, for
+each device, small entries named by kind: the names this device syncs
+(`name/`), the statement it has applied (`applied/`), its mark that it
+left (`left/`), records of additions (`added/`), and its list of shared
+channels and subscriptions (`shared/`). It is how a device learns which
+names exist. It is sized with room: status turns amber past 12 MiB of its
+16 MiB at a relay.
+
+## Conflicts
+
+`crates/cordelia-sync/src/plan.rs`, a pure function of the local file, the
+channel's version, what the folder last agreed with the channel, and the
+keys that count:
+
+- Only one side changed: take that side.
+- Both changed to the same thing: record it.
+- Both changed differently: the channel's version goes into the file, and your version is kept beside it as `<name>.conflict-<8 hex of this device's key>.<ext>`. It syncs like any file. Merge it by hand and delete the copy. **An edit beats a delete.**
+- A version at a higher revision that is not known to follow what the folder had is taken, and what the file held is first kept as a conflict copy.
+- If the entry the folder agreed with no longer counts (its device was removed), the folder's version is kept as a conflict copy.
+
+`MEMORY.md`, the index of one-line pointers, is merged instead: the union
+of the lines of both sides, minus lines pointing at deleted files. A line
+a merge drops is put back once it has been missing at every look for a
+minute (`INDEX_LINE_*` in `crates/cordelia-core/src/protocol.rs`).
+
+Conflict files make the status red until you resolve them.
+
+## History
+
+`cordelia history`, `crates/cordelia-storage/src/history.rs`. Before sync
+replaces or removes a file's text, the node keeps the old text in `history/`
+under its data directory, readable by you alone. It is written before the
+change and made final after, so a failed change takes its record with it.
+
+- Kept 30 days and up to 256 MiB (`[history] days`, `max_bytes`; `days = 0` turns history off and removes what is kept). Over the size, the oldest go first.
+- `history` lists, `history show <id>` prints one inside a labelled envelope (a kept text is something an agent once wrote), `history drop` removes, `restore <id>` puts a version back. The restored file then syncs as an edit.
+- `restore` refuses any version of a file that a carry cut, but those this device wrote after the cut (decision 2026-10-24 (removal), rule 7).
+- History is local. No other device sees it.
