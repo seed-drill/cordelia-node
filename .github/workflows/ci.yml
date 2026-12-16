@@ -446,13 +446,17 @@ jobs:
             --ignore "*/target/*" \
             -o coverage.lcov
 
+      # A failed scan fails the job, and so main's run (the owner's ruling
+      # of 16 December 2026): a token that is rejected or has lapsed is
+      # seen at once, where `continue-on-error` hid one from April to
+      # December. Its cost: an outage of SonarCloud turns this job red too,
+      # and a rerun clears it. A hang is bounded by the timeout.
       - name: Upload coverage to SonarCloud
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: SonarSource/sonarqube-scan-action@v6
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
-        continue-on-error: true
         timeout-minutes: 10
 
       # An upload that fails or hangs does not fail the job, whose tests
