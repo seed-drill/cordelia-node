@@ -17,7 +17,9 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 bech32 = { workspace = true }
 thiserror = { workspace = true }
+ml-kem = { workspace = true }
 
 [dev-dependencies]
+aws-lc-rs = { workspace = true }
 tempfile = { workspace = true }
 serde_json = { workspace = true }

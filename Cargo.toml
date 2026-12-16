@@ -42,6 +42,15 @@ bip39 = { version = "3", default-features = false, features = ["zeroize"] }
 # Overwrites a secret when its value is dropped. The curve crates above
 # already bring it: this adds no crate to the build.
 zeroize = "1"
+# ML-KEM-768, the half of every seal to a device that a quantum computer
+# does not open (decision 2026-12-16 (post-quantum seals), rule 3). Never
+# independently audited, so pinned: a new version comes in by hand, with
+# the vectors run again. `hazmat` is for encapsulation with given
+# randomness, which the seal draws from ring, as the X25519 half does.
+ml-kem = { version = "=0.3.8", features = ["zeroize", "hazmat"] }
+# Only for a test that ML-KEM agrees with another implementation (rule 3).
+# rustls brings it already, with these features.
+aws-lc-rs = { version = "1.16", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 
 # Encoding
 ciborium = "0.2"

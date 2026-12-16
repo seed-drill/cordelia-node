@@ -36,6 +36,8 @@ enum State {
     PartlyTested(u32),
     /// Not built yet; the issue builds it.
     Planned(u32),
+    /// Not built yet; that slice of the record the row cites builds it.
+    PlannedInSlice(u32),
     /// We do not defend against this, and say so.
     NotDefended,
 }
@@ -55,7 +57,10 @@ fn parse_state(cell: &str) -> Option<State> {
             if let Some(rest) = other.strip_prefix("partly tested") {
                 issue(rest).map(State::PartlyTested)
             } else if let Some(rest) = other.strip_prefix("planned") {
-                issue(rest).map(State::Planned)
+                issue(rest).map(State::Planned).or_else(|| {
+                    let slice = rest.trim().strip_prefix("(slice ")?.strip_suffix(')')?;
+                    slice.parse().ok().map(State::PlannedInSlice)
+                })
             } else {
                 None
             }
@@ -83,7 +88,7 @@ fn parse(text: &str) -> Result<(Rows, Tests), String> {
             let state = parse_state(cells[cells.len() - 1]).ok_or_else(|| {
                 format!(
                     "line {n}: {id} has no state. Use `tested`, `partly tested (#issue)`, \
-                     `planned (#issue)` or `not defended`"
+                     `planned (#issue)`, `planned (slice N)` or `not defended`"
                 )
             })?;
             if rows.insert(id.clone(), state).is_some() {
@@ -233,6 +238,7 @@ async fn it_holds_async() {}
     assert!(check(&doc("tested", "- `tests/x.rs`: `it_holds`\n")).is_empty());
     assert!(check(&doc("tested", "- `tests/x.rs`: `it_holds_async`\n")).is_empty());
     assert!(check(&doc("planned (#12)", "")).is_empty());
+    assert!(check(&doc("planned (slice 2)", "")).is_empty());
     assert!(check(&doc("partly tested (#12)", "- `tests/x.rs`: `it_holds`\n")).is_empty());
     assert!(check(&doc("not defended", "")).is_empty());
 
@@ -260,6 +266,8 @@ async fn it_holds_async() {}
     );
     one(doc("done", "- `tests/x.rs`: `it_holds`\n"), "has no state");
     one(doc("planned", ""), "has no state");
+    one(doc("planned (slice)", ""), "has no state");
+    one(doc("partly tested (slice 2)", ""), "has no state");
     one(
         doc("not defended", "- `tests/x.rs`: `it_holds`\n"),
         "not defended and lists tests",

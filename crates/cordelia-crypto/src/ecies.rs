@@ -17,11 +17,12 @@ const HKDF_INFO: &[u8] = b"cordelia-key-wrap-v1";
 const IV_LEN: usize = 12;
 const TAG_LEN: usize = 16;
 
-/// HKDF output length (AES-256 = 32 bytes).
-struct WrapKeyLen;
-impl KeyType for WrapKeyLen {
+/// The length of what HKDF gives: 32 bytes for an AES-256 key, 64 for an
+/// ML-KEM seed.
+struct OutputLen(usize);
+impl KeyType for OutputLen {
     fn len(&self) -> usize {
-        32
+        self.0
     }
 }
 
@@ -112,6 +113,18 @@ pub fn hkdf_sha256_wiped(
     salt: &[u8],
     info: &[u8],
 ) -> Result<zeroize::Zeroizing<[u8; 32]>, CryptoError> {
+    hkdf_sha256_parts_wiped(key_material, salt, &[info])
+}
+
+/// [`hkdf_sha256_wiped`], of `N` bytes, with the info given in parts that
+/// are read as one, in order: a hybrid seal's key under its label, purpose
+/// and transcript, and a device's ML-KEM seed of 64 bytes (decision
+/// 2026-12-16 (post-quantum seals), rules 1 and 5).
+pub(crate) fn hkdf_sha256_parts_wiped<const N: usize>(
+    key_material: &[u8],
+    salt: &[u8],
+    info: &[&[u8]],
+) -> Result<zeroize::Zeroizing<[u8; N]>, CryptoError> {
     let effective_salt = if salt.is_empty() {
         &[0u8; 32][..]
     } else {
@@ -119,11 +132,10 @@ pub fn hkdf_sha256_wiped(
     };
     let hkdf_salt = hkdf::Salt::new(hkdf::HKDF_SHA256, effective_salt);
     let prk = hkdf_salt.extract(key_material);
-    let info_refs = [info];
     let okm_material = prk
-        .expand(&info_refs, WrapKeyLen)
+        .expand(info, OutputLen(N))
         .map_err(|_| CryptoError::KeyDerivationFailed("HKDF expand failed".into()))?;
-    let mut okm = zeroize::Zeroizing::new([0u8; 32]);
+    let mut okm = zeroize::Zeroizing::new([0u8; N]);
     okm_material
         .fill(&mut *okm)
         .map_err(|_| CryptoError::KeyDerivationFailed("HKDF fill failed".into()))?;

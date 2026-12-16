@@ -11,7 +11,13 @@ use sha2::{Digest, Sha256, Sha512};
 use std::path::Path;
 use zeroize::{Zeroize, Zeroizing};
 
+use cordelia_core::protocol::{
+    KEM_FORM_ML_KEM_768, KEM_KEY_VALUE_BYTES, LABEL_KEM_KEY, LABEL_KEM_SEED, ML_KEM_SEED_BYTES,
+};
+
 use crate::CryptoError;
+use crate::ecies::hkdf_sha256_parts_wiped;
+use crate::hybrid::{KemPublicKey, KemSecretKey};
 
 /// Node identity wrapping an Ed25519 keypair.
 ///
@@ -146,6 +152,76 @@ impl NodeIdentity {
     /// X25519 public key (derived from Ed25519 seed).
     pub fn x25519_public_key(&self) -> [u8; 32] {
         x25519_from_ed25519_seed(&self.seed).1
+    }
+
+    /// The device's ML-KEM-768 key pair (decision 2026-12-16 (post-quantum
+    /// seals), rule 5): derived from the seed in `identity.key` each time,
+    /// never stored. From the seed, never from the Ed25519 scalar, which a
+    /// quantum computer works out from the public key.
+    pub fn kem_secret_key(&self) -> Result<KemSecretKey, CryptoError> {
+        Ok(KemSecretKey::from_seed(&kem_seed(&self.seed)?))
+    }
+
+    /// The public half of [`NodeIdentity::kem_secret_key`].
+    pub fn kem_public_key(&self) -> Result<KemPublicKey, CryptoError> {
+        Ok(self.kem_secret_key()?.public_key())
+    }
+
+    /// The device's ML-KEM key as it travels, signed (decision 2026-12-16
+    /// (post-quantum seals), rule 6): the form byte, 1, then the key,
+    /// signed under `cordelia v2 kem key` with the device's Ed25519 key.
+    pub fn signed_kem_key(&self) -> Result<SignedKemKey, CryptoError> {
+        let mut value = Vec::with_capacity(KEM_KEY_VALUE_BYTES);
+        value.push(KEM_FORM_ML_KEM_768);
+        value.extend_from_slice(&self.kem_public_key()?.to_bytes());
+        let signature = self.sign(&kem_key_signed(&self.public_key(), &value));
+        Ok(SignedKemKey { value, signature })
+    }
+}
+
+/// A device's ML-KEM seed (decision 2026-12-16 (post-quantum seals), rule
+/// 5): 64 bytes of HKDF-SHA256 of its Ed25519 seed, salt empty, under
+/// `cordelia v2 kem seed`; FIPS 203's d, then z.
+pub(crate) fn kem_seed(seed: &[u8; 32]) -> Result<Zeroizing<[u8; ML_KEM_SEED_BYTES]>, CryptoError> {
+    hkdf_sha256_parts_wiped(seed, &[], &[LABEL_KEM_SEED])
+}
+
+/// What a device signs for its ML-KEM key (rule 6): the label, its Ed25519
+/// key and the key's value.
+fn kem_key_signed(signer: &[u8; 32], value: &[u8]) -> Vec<u8> {
+    [LABEL_KEM_KEY, signer, value].concat()
+}
+
+/// A device's ML-KEM key with its signature (decision 2026-12-16
+/// (post-quantum seals), rule 6): the value, a form byte and the key, and
+/// the device's Ed25519 signature over `cordelia v2 kem key`, its key and
+/// the value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedKemKey {
+    pub value: Vec<u8>,
+    pub signature: [u8; 64],
+}
+
+impl SignedKemKey {
+    /// The ML-KEM key, if `signer` signed it: `None` where the signer is no
+    /// key that only its holder can sign for, the signature is not
+    /// `signer`'s over this value, the form is not ML-KEM-768's, the key
+    /// is not 1,184 bytes, or it fails FIPS 203's check. Any of these is no
+    /// key, and nothing is sealed to it.
+    pub fn key_of(&self, signer: &[u8; 32]) -> Option<KemPublicKey> {
+        if !is_usable_public_key(signer)
+            || !verify_signature(
+                signer,
+                &kem_key_signed(signer, &self.value),
+                &self.signature,
+            )
+        {
+            return None;
+        }
+        match self.value.split_first() {
+            Some((&KEM_FORM_ML_KEM_768, key)) => KemPublicKey::from_bytes(key),
+            _ => None,
+        }
     }
 }
 
@@ -675,6 +751,174 @@ mod tests {
         assert_eq!(holders.keys().collect::<Vec<_>>(), vec![&twin]);
         let both: Holders = [key, twin, [9; 32]].into_iter().collect();
         assert_eq!(both.len(), 2);
+    }
+
+    /// Decision 2026-12-16 (post-quantum seals), rule 5: a device's ML-KEM
+    /// key pair is FIPS 203's from 64 bytes of HKDF-SHA256 of its seed under
+    /// `cordelia v2 kem seed`, d then z: the key of the published vectors
+    /// (`docs/reference/encryption-test-vectors.md` §5.1), the same at every
+    /// start, another for another seed. Not from the Ed25519 scalar, which
+    /// is the X25519 private key, and which a quantum computer works out
+    /// from the public key.
+    #[test]
+    fn the_kem_key_comes_from_the_seed() {
+        use crate::hybrid::tests::published;
+        let seed: [u8; 32] =
+            hex::decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+                .unwrap()
+                .try_into()
+                .unwrap();
+        let id = NodeIdentity::from_seed(seed).unwrap();
+        let kem_seed = kem_seed(&seed).unwrap();
+        assert_eq!(
+            hex::encode(&kem_seed[..32]),
+            "e8c4ccf11dc21cddfa555ee8c4f2a1c3201c05085edfb5ce20c3a966cd630bb8"
+        );
+        assert_eq!(
+            hex::encode(&kem_seed[32..]),
+            "b1e58b34a87cc1231185b06b50be7488f352a805b3733bf63bb1ebe10b4a0588"
+        );
+        let key = id.kem_public_key().unwrap();
+        assert_eq!(key, KemSecretKey::from_seed(&kem_seed).public_key());
+        let as_published = crate::sha256_hex(&key.to_bytes());
+        assert_eq!(
+            as_published,
+            "5c8f18db053d1a0141c704891f23e5a077b24c55a31f921f81ea8d8bb4b749aa"
+        );
+        for value in [
+            hex::encode(&kem_seed[..]),
+            hex::encode(&key.to_bytes()[..32]),
+            as_published,
+        ] {
+            assert!(published(&value), "{value} is not the document's");
+        }
+
+        // The same at every start; another seed, another key.
+        assert_eq!(
+            NodeIdentity::from_seed(seed)
+                .unwrap()
+                .kem_public_key()
+                .unwrap(),
+            key
+        );
+        let mut other = seed;
+        other[31] ^= 1;
+        assert_ne!(
+            NodeIdentity::from_seed(other)
+                .unwrap()
+                .kem_public_key()
+                .unwrap(),
+            key
+        );
+        // Not the key the scalar gives under the same label.
+        let scalar = id.x25519_private_key();
+        assert_ne!(scalar, seed);
+        let from_scalar = KemSecretKey::from_seed(&kem_seed_of(&scalar)).public_key();
+        assert_ne!(from_scalar, key);
+    }
+
+    fn kem_seed_of(bytes: &[u8; 32]) -> Zeroizing<[u8; ML_KEM_SEED_BYTES]> {
+        kem_seed(bytes).unwrap()
+    }
+
+    /// Decision 2026-12-16 (post-quantum seals), rule 6: a device's signed
+    /// ML-KEM key, as the vectors give it (§5.2), is its key under its own
+    /// Ed25519 key, and under no other. A key signed by another device, a
+    /// signature over the value alone, another form byte, a value of another
+    /// length, a key that fails FIPS 203's check, and a signer that anyone
+    /// can sign for, are each no key: every one but the first signed as the
+    /// device would sign it, so that only its own check refuses it.
+    #[test]
+    fn a_kem_key_of_another_signer_or_form_is_no_key() {
+        use crate::hybrid::tests::published;
+        let a = NodeIdentity::from_seed(
+            hex::decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        )
+        .unwrap();
+        let b = NodeIdentity::from_seed([2; 32]).unwrap();
+        let signed = a.signed_kem_key().unwrap();
+        assert_eq!(signed.value.len(), KEM_KEY_VALUE_BYTES);
+        assert_eq!(signed.value[0], KEM_FORM_ML_KEM_768);
+        for value in [
+            crate::sha256_hex(&signed.value),
+            crate::sha256_hex(&kem_key_signed(&a.public_key(), &signed.value)),
+            hex::encode(signed.signature),
+        ] {
+            assert!(published(&value), "{value} is not the document's");
+        }
+        let key = a.kem_public_key().unwrap();
+        assert_eq!(signed.key_of(&a.public_key()), Some(key.clone()));
+
+        // The signer: under another key, or signed by another device.
+        assert_eq!(signed.key_of(&b.public_key()), None);
+        let by_b = SignedKemKey {
+            value: signed.value.clone(),
+            signature: b.sign(&kem_key_signed(&a.public_key(), &signed.value)),
+        };
+        assert_eq!(by_b.key_of(&a.public_key()), None);
+        // A signature of the value alone, as the device might make for
+        // another use, is not a signature of its key.
+        let alone = SignedKemKey {
+            value: signed.value.clone(),
+            signature: a.sign(&signed.value),
+        };
+        assert_eq!(alone.key_of(&a.public_key()), None);
+
+        let signed_by_a = |value: Vec<u8>| SignedKemKey {
+            signature: a.sign(&kem_key_signed(&a.public_key(), &value)),
+            value,
+        };
+        // Its control: the key signed again so is a key.
+        assert_eq!(
+            signed_by_a(signed.value.clone()).key_of(&a.public_key()),
+            Some(key.clone())
+        );
+        // Another form, each but ML-KEM-768's.
+        for form in (0..=u8::MAX).filter(|form| *form != KEM_FORM_ML_KEM_768) {
+            let mut value = signed.value.clone();
+            value[0] = form;
+            assert_eq!(signed_by_a(value).key_of(&a.public_key()), None, "{form}");
+        }
+        // Another length: a byte more, a byte less, the form alone,
+        // nothing.
+        let mut longer = signed.value.clone();
+        longer.push(0);
+        for value in [
+            longer,
+            signed.value[..KEM_KEY_VALUE_BYTES - 1].to_vec(),
+            vec![KEM_FORM_ML_KEM_768],
+            vec![],
+        ] {
+            let length = value.len();
+            assert_eq!(signed_by_a(value).key_of(&a.public_key()), None, "{length}");
+        }
+        // A key that fails FIPS 203's check: its first coefficient 4,095,
+        // above q (3,329).
+        let mut value = signed.value.clone();
+        value[1] = 0xff;
+        value[2] |= 0x0f;
+        assert!(crate::hybrid::KemPublicKey::from_bytes(&value[1..]).is_none());
+        assert_eq!(signed_by_a(value).key_of(&a.public_key()), None);
+
+        // A signer anyone can sign for: the identity, under which the
+        // identity and zero sign every message.
+        let mut anyones = [0u8; 32];
+        anyones[0] = 1;
+        let mut signature = [0u8; 64];
+        signature[0] = 1;
+        let forged = SignedKemKey {
+            value: signed.value.clone(),
+            signature,
+        };
+        assert!(verify_signature(
+            &anyones,
+            &kem_key_signed(&anyones, &forged.value),
+            &signature
+        ));
+        assert_eq!(forged.key_of(&anyones), None);
     }
 
     // T8-3 (LOW): generate_psk produces unique 32-byte values
