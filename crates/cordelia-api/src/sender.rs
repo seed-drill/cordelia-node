@@ -391,6 +391,44 @@ impl<'a> Core<'a> {
             .unwrap_or(0);
         Ok(message::next_number(highest))
     }
+
+    /// The messages of the device's own in its ring that are 30 days old or
+    /// more at `now`, each as its number and the revision of the entry
+    /// that clears it. `sent_of` reads the `sent` of a message's value,
+    /// which says what is a message there: a clearing, or any other entry,
+    /// is passed over.
+    pub(crate) fn expired(
+        &self,
+        conn: &Connection,
+        now: i64,
+        sent_of: impl Fn(&Value) -> Option<u64>,
+    ) -> Result<Vec<(u64, u64)>, PersonError> {
+        let mut found = Vec::new();
+        for (place, entry) in self.held(conn)? {
+            let number = number_of(entry.rev);
+            if message::is_clearing_rev(entry.rev)
+                || message_rev(number).is_none()
+                || number % AGENT_MESSAGE_RING as u64 != place
+            {
+                continue;
+            }
+            let Ok(inside) = entry.open(&self.secret) else {
+                continue;
+            };
+            let Some(sent) = sent_of(&inside.value) else {
+                continue;
+            };
+            let sent = i64::try_from(sent).unwrap_or(i64::MAX);
+            if !held::has_expired(sent, sent, now) {
+                continue;
+            }
+            let Some(rev) = clearing_rev(number) else {
+                continue;
+            };
+            found.push((number, rev));
+        }
+        Ok(found)
+    }
 }
 
 /// The ring of this device in the messages channel of the generation it
@@ -1087,26 +1125,13 @@ pub fn clear_expired(
         }
         let ring = Ring::of(conn, identity)?;
         let mut cleared = 0;
-        // A clearing held in a slot does not open as a message, and is
-        // passed over with what is no message.
-        for (place, entry) in ring.held(conn)? {
-            let number = number_of(entry.rev);
-            if message_rev(number).is_none() || number % AGENT_MESSAGE_RING as u64 != place {
-                continue;
-            }
-            let Ok(inside) = entry.open(&ring.secret) else {
-                continue;
-            };
-            let Ok(message) = Message::from_value(&inside.value, crate::names::is_a_name) else {
-                continue;
-            };
-            let sent = i64::try_from(message.sent).unwrap_or(i64::MAX);
-            if !held::has_expired(sent, sent, now) {
-                continue;
-            }
-            let Some(rev) = clearing_rev(number) else {
-                continue;
-            };
+        // A clearing held in a slot is passed over with what is no message.
+        let expired = ring.expired(conn, now, |value| {
+            Message::from_value(value, crate::names::is_a_name)
+                .ok()
+                .map(|message| message.sent)
+        })?;
+        for (number, rev) in expired {
             seal(conn, &ring, number, rev, clearing_value(), now)?;
             let generation = ring.generation(conn, now)?;
             kept(held::hold_number(

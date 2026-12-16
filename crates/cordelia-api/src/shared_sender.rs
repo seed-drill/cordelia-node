@@ -21,14 +21,11 @@
 
 use rusqlite::Connection;
 
-use cordelia_core::protocol::{
-    AGENT_MESSAGE_RING, AGENT_MESSAGE_SENDS_MAX, AGENT_MESSAGES_PER_FOLDER_PER_HOUR,
-};
+use cordelia_core::protocol::{AGENT_MESSAGE_SENDS_MAX, AGENT_MESSAGES_PER_FOLDER_PER_HOUR};
 use cordelia_crypto::entry::{CheckedEntry, Entry};
 use cordelia_crypto::identity::NodeIdentity;
 use cordelia_crypto::message::{
-    self, clearing_rev, clearing_value, message_id, message_name, message_rev, number_of,
-    shared_sent_mark,
+    self, clearing_value, message_id, message_name, message_rev, number_of, shared_sent_mark,
 };
 use cordelia_crypto::share::Card;
 use cordelia_crypto::shared::SharedMessage;
@@ -519,27 +516,12 @@ pub fn clear_expired(
                 continue;
             }
             let ring = Ring::of_row(identity, row)?;
-            for (place, entry) in ring.held(conn)? {
-                let number = number_of(entry.rev);
-                if message::is_clearing_rev(entry.rev)
-                    || message_rev(number).is_none()
-                    || number % AGENT_MESSAGE_RING as u64 != place
-                {
-                    continue;
-                }
-                let Ok(inside) = entry.open(&ring.secret) else {
-                    continue;
-                };
-                let Ok(sent) = SharedMessage::from_value(&inside.value) else {
-                    continue;
-                };
-                let sent = i64::try_from(sent.sent).unwrap_or(i64::MAX);
-                if !held::has_expired(sent, sent, now) {
-                    continue;
-                }
-                let Some(rev) = clearing_rev(number) else {
-                    continue;
-                };
+            let expired = ring.expired(conn, now, |value| {
+                SharedMessage::from_value(value)
+                    .ok()
+                    .map(|message| message.sent)
+            })?;
+            for (number, rev) in expired {
                 ring.write(conn, number, rev, clearing_value(), now)?;
                 cleared += 1;
             }
