@@ -9,6 +9,10 @@ use actix_web::web;
 use cordelia_core::NodeId;
 use cordelia_network::connection::Direction;
 
+mod bootnode_turns;
+mod device_turns;
+mod relay_turns;
+
 /// Governor events sent from spawned tasks back to the p2p_loop.
 pub enum GovEvent {
     /// The peer kept going over its rate limits, from this address. Its
@@ -660,6 +664,13 @@ pub struct LoopConfig {
     pub members_read: std::time::Duration,
 }
 
+// A dial that failed: its address, its error, and how it ended
+// (decision 2026-10-24 (removal), section 8).
+type ConnectMsg =
+    Result<cordelia_network::connection::ConnectOutcome, (std::net::SocketAddr, String, DialEnd)>;
+const MAX_IN_FLIGHT: usize = 10;
+const CONNECTS_PER_CYCLE: usize = 3;
+
 /// Background task that accepts incoming QUIC connections, runs a
 /// device's and a relay's passes, and manages peer lifecycle.
 pub async fn p2p_loop(
@@ -942,12 +953,6 @@ pub async fn p2p_loop(
     // registers connections and updates governor state inline.
     let endpoint = conn_mgr.endpoint();
     let connect_ctx = conn_mgr.connect_context();
-    // A dial that failed: its address, its error, and how it ended
-    // (decision 2026-10-24 (removal), section 8).
-    type ConnectMsg = Result<
-        cordelia_network::connection::ConnectOutcome,
-        (std::net::SocketAddr, String, DialEnd),
-    >;
     let (connect_tx, mut connect_rx) = tokio::sync::mpsc::unbounded_channel::<ConnectMsg>();
     let (discovery_tx, mut discovery_rx) =
         tokio::sync::mpsc::unbounded_channel::<Vec<cordelia_network::messages::PeerAddress>>();
@@ -956,8 +961,15 @@ pub async fn p2p_loop(
         std::collections::HashSet::new();
     let mut gov_pending: std::collections::HashMap<std::net::SocketAddr, NodeId> =
         std::collections::HashMap::new();
-    const MAX_IN_FLIGHT: usize = 10;
-    const CONNECTS_PER_CYCLE: usize = 3;
+    // What a device's turns read of the locals above, which no branch
+    // changes.
+    let device_locals = device_turns::Locals {
+        device_entries: &device_entries,
+        relays_set_up: &relays_set_up,
+        relay_addrs: &relay_addrs,
+        state: &state,
+        members_read,
+    };
 
     loop {
         select_iterations += 1;
@@ -1239,108 +1251,40 @@ pub async fn p2p_loop(
             // relays they were configured with, and they dial no address a
             // peer hands them.
             _ = peer_share_interval.tick(), if node_role != Role::Personal && node_role != Role::Relay => {
-                let peers = conn_mgr.connected_peers();
-                if peers.is_empty() { continue; }
-
-                // (a) Discovery: find a peer whose cooldown has expired
-                let now = std::time::Instant::now();
-                let mut target = None;
-                for offset in 0..peers.len() {
-                    let idx = (peer_share_target_idx + offset) % peers.len();
-                    let candidate = &peers[idx];
-                    let elapsed = peer_share_last_request
-                        .get(candidate)
-                        .map(|t| now.duration_since(*t))
-                        .unwrap_or(peer_share_cooldown);
-                    if elapsed >= peer_share_cooldown {
-                        target = Some(candidate.clone());
-                        peer_share_target_idx = idx + 1;
-                        break;
-                    }
-                }
-                if let Some(target) = target {
-                    peer_share_last_request.insert(target.clone(), now);
-                    if let Some(conn) = conn_mgr.get_connection(&target) {
-                        let conn = conn.clone();
-                        let own_addr = conn_mgr.local_addr().ok();
-                        let dtx = discovery_tx.clone();
-                        let allow_private = allow_private_addresses;
-                        tokio::spawn(async move {
-                            if let Ok((mut send, mut recv)) = open_bi(&conn).await {
-                                let mut stream = tokio::io::join(&mut recv, &mut send);
-                                if let Ok(discovered) = cordelia_network::peer_sharing::request_peers(
-                                    &mut stream, cordelia_core::protocol::DEFAULT_MAX_PEERS_SHARE,
-                                ).await {
-                                    let valid = if allow_private {
-                                        discovered
-                                    } else {
-                                        cordelia_network::peer_sharing::filter_valid_addresses(&discovered, own_addr.as_ref())
-                                    };
-                                    let _ = dtx.send(valid);
-                                }
-                            }
-                        });
-                    }
-                }
-
-                // (b) Connect: spawn candidates from cache (non-blocking).
-                // During bootstrap (hot < hot_min), peers come from trusted
-                // bootnodes -- connect as fast as MAX_IN_FLIGHT allows.
-                // Post-bootstrap, rate-limit to CONNECTS_PER_CYCLE per tick.
-                let (hot, _, _, _) = governor.counts();
-                let bootstrap_urgent = hot < gov_config.hot_min as usize;
-                let max_connects = if bootstrap_urgent {
-                    MAX_IN_FLIGHT
-                } else {
-                    CONNECTS_PER_CYCLE
+                let turn = bootnode_turns::PeerShare {
+                    conn_mgr: &conn_mgr,
+                    governor: &governor,
+                    gov_config: &gov_config,
+                    our_node_id: &our_node_id,
+                    allow_private_addresses,
+                    discovery_tx: &discovery_tx,
+                    connect_ctx: &connect_ctx,
+                    connect_tx: &connect_tx,
+                    in_flight: &mut in_flight,
+                    peer_share_rotation: &mut peer_share_rotation,
+                    peer_share_target_idx: &mut peer_share_target_idx,
+                    peer_share_last_request: &mut peer_share_last_request,
+                    peer_share_cooldown,
+                    peer_share_cache: &peer_share_cache,
                 };
-                let candidates: Vec<_> = peer_share_cache.iter()
-                    .filter(|pa| {
-                        let nid = NodeId(pa.node_id.as_slice().try_into().unwrap_or([0u8; 32]));
-                        nid != our_node_id && !conn_mgr.is_connected(&nid)
-                    })
-                    .collect();
-                if !candidates.is_empty() {
-                    let mut spawned = 0usize;
-                    for offset in 0..candidates.len() {
-                        if spawned >= max_connects || in_flight.len() >= MAX_IN_FLIGHT {
-                            break;
-                        }
-                        let idx = (peer_share_rotation + offset) % candidates.len();
-                        let peer_addr = candidates[idx];
-                        if let Some(addr_str) = peer_addr.addrs.first()
-                            && let Ok(addr) = addr_str.parse::<std::net::SocketAddr>()
-                        {
-                            if in_flight.contains(&addr) { continue; }
-                            in_flight.insert(addr);
-                            let ctx = connect_ctx.clone();
-                            let tx = connect_tx.clone();
-                            tokio::spawn(async move {
-                                match cordelia_network::connection::outbound_connect(&ctx, addr).await {
-                                    Ok(outcome) => { let _ = tx.send(Ok(outcome)); }
-                                    Err(e) => {
-                                        tracing::debug!(addr = %addr, error = %e, "peer-share connect failed");
-                                        let _ = tx.send(Err((addr, e.to_string(), DialEnd::of(&e))));
-                                    }
-                                }
-                            });
-                            spawned += 1;
-                        }
-                    }
-                    peer_share_rotation = peer_share_rotation.wrapping_add(spawned);
+                // The body ended with the loop's `continue` when no peer was
+                // connected. In a function of its own it says so, and the
+                // loop continues here, as it did.
+                if let bootnode_turns::Ended::Continue = bootnode_turns::peer_share(turn) {
+                    continue;
                 }
             }
 
             // What waits in a channel of the device's own is sent on this
             // timer, through the leave that a show gives.
             _ = outbox_interval.tick(), if device_entries.is_some() => {
-                device_pass(&device_entries, &relays_set_up, &relay_addrs, &conn_mgr, &state.own_channels, cordelia_node::device_entries::Pass::Send);
+                device_turns::outbox(&device_locals, &conn_mgr);
             }
 
             // Something was written in a channel of the device's own: it
             // is sent without waiting for the timer, through that leave.
             _ = state.own_channels.wait_written(), if device_entries.is_some() => {
-                device_pass(&device_entries, &relays_set_up, &relay_addrs, &conn_mgr, &state.own_channels, cordelia_node::device_entries::Pass::Send);
+                device_turns::written(&device_locals, &conn_mgr);
             }
 
             // A command asked for a whole pass: the show to each relay,
@@ -1348,7 +1292,7 @@ pub async fn p2p_loop(
             // of a new phrase; the asking for what a typed key's device
             // hands over (decision 2026-10-04 §5.1, §5.2, §7.1).
             _ = state.own_channels.wait_asked(), if device_entries.is_some() => {
-                device_pass(&device_entries, &relays_set_up, &relay_addrs, &conn_mgr, &state.own_channels, cordelia_node::device_entries::Pass::Whole);
+                device_turns::asked(&device_locals, &conn_mgr);
             }
 
             // A command's work asked something through the door for a
@@ -1356,31 +1300,7 @@ pub async fn p2p_loop(
             // or never followed, read at each relay (decision 2026-10-04
             // §7.3, §9). Off the select loop: it waits on the relays.
             ask = state.own_channels.wait_door(), if device_entries.is_some() => {
-                let relays = relays_with_links(&relays_set_up, &relay_addrs, &conn_mgr, &state.own_channels);
-                match (ask, device_entries.clone()) {
-                    // The connection to a relay is made again (decision
-                    // 2026-10-04 §16): a read of a generation that was
-                    // left has no room there for another proof, and a
-                    // relay remembers the proofs of a connection for
-                    // that connection alone. It is closed here, and the
-                    // relay is dialled anew as any relay that is not
-                    // connected is: nothing is kept of the tries before.
-                    (cordelia_api::state::DoorAsk::Remake { relay, peer, answer }, _) => {
-                        let peer = to_make_again(peer, &relay, &relays, &|peer| conn_mgr.is_connected(peer));
-                        if let Some(peer) = &peer {
-                            tracing::info!(%relay, "the connection to a relay is made again: it has no room left for a proof");
-                            let addr = conn_mgr.get_connection(peer).map(|conn| conn.remote_address());
-                            conn_mgr.disconnect(peer);
-                            let resolved = relay_addrs.read().map(|r| r.clone()).unwrap_or_default();
-                            forget_tries(&mut relay_tries, &resolved, peer, addr);
-                        }
-                        let _ = answer.send(peer.is_some());
-                    }
-                    (ask, Some(device)) => {
-                        tokio::spawn(async move { device.door(&relays, ask).await });
-                    }
-                    (_, None) => {}
-                }
+                device_turns::door(&device_locals, &mut conn_mgr, &mut relay_tries, ask);
             }
 
             // A command's work asked for a read of a channel of the
@@ -1388,10 +1308,7 @@ pub async fn p2p_loop(
             // carried name is let go (decision 2026-10-17 §4.2). Off the
             // select loop: it waits on the relays.
             ask = state.own_channels.wait_own(), if device_entries.is_some() => {
-                let relays = relays_with_links(&relays_set_up, &relay_addrs, &conn_mgr, &state.own_channels);
-                if let Some(device) = device_entries.clone() {
-                    tokio::spawn(async move { device.own(&relays, ask).await });
-                }
+                device_turns::own(&device_locals, &conn_mgr, ask);
             }
 
             // ── Messages between the person's own agents, on a device ─
@@ -1399,9 +1316,7 @@ pub async fn p2p_loop(
             // and the log is truncated (decision 2026-10-09 §7.1). Off
             // the select loop: it writes under the db lock.
             _ = messages_interval.tick(), if device_entries.is_some() => {
-                if let Some(device) = device_entries.clone() {
-                    tokio::task::spawn_blocking(move || device.messages_hourly());
-                }
+                device_turns::messages(&device_locals);
             }
 
             // ── The lists of the repositories the device follows ─────
@@ -1410,70 +1325,46 @@ pub async fn p2p_loop(
             // select loop: git may take seconds, and each read writes
             // under the db lock.
             _ = members_interval.tick(), if device_entries.is_some() => {
-                // When the next tick reads them, for the status: a status
-                // that shows a wait says when (#323).
-                state
-                    .own_channels
-                    .members_read_next(std::time::Instant::now() + members_read);
-                if let Some(device) = device_entries.clone() {
-                    tokio::task::spawn_blocking(move || device.read_members());
-                }
+                device_turns::members(&device_locals);
             }
 
             // A person followed a repository: its list is read now, not at
             // the next tick.
             _ = state.own_channels.wait_members_read(), if device_entries.is_some() => {
-                if let Some(device) = device_entries.clone() {
-                    tokio::task::spawn_blocking(move || device.read_members());
-                }
+                device_turns::members_read(&device_locals);
             }
 
             // ── Entries of channels from their secrets, on a relay ────
             // What nobody uses goes after 90 days (decision 2026-10-04
             // §2.5). Off the select loop: it writes under the db lock.
             _ = entry_sweep_interval.tick(), if relay_entries.is_some() => {
-                if let Some(entries) = relay_entries.clone() {
-                    let sweep_state = state.clone();
-                    tokio::task::spawn_blocking(move || entries.sweep(&sweep_state.db));
-                }
+                relay_turns::sweep(&relay_entries, &state);
             }
 
             // The uses of channels it kept are written, in one
             // transaction (issue #214). Off the select loop: it writes
             // under the db lock.
             _ = relay_uses_interval.tick(), if relay_entries.is_some() => {
-                if let Some(entries) = relay_entries.clone() {
-                    let uses_state = state.clone();
-                    tokio::task::spawn_blocking(move || entries.write_uses(&uses_state.db));
-                }
+                relay_turns::uses(&relay_entries, &state);
             }
 
             // The store's log is written back once it is long enough
             // (issue #224). Off the select loop: it writes under the db
             // lock. A tick that finds the last still running does nothing.
             _ = relay_checkpoint_interval.tick(), if relay_entries.is_some() => {
-                if let Some(entries) = relay_entries.clone() {
-                    let checkpoint_state = state.clone();
-                    tokio::task::spawn_blocking(move || entries.checkpoint(&checkpoint_state.db));
-                }
+                relay_turns::checkpoint(&relay_entries, &state);
             }
 
             // What this relay took is passed on to the relays it works
             // with that are connected (§2.4 item 6).
             _ = entry_offer_interval.tick(), if relay_entries.is_some() => {
-                if let Some(entries) = &relay_entries {
-                    let relays = crate::relay_entries::listed_and_connected(entries, &conn_mgr);
-                    entries.pass_on(&state.db, relays);
-                }
+                relay_turns::offer(&relay_entries, &conn_mgr, &state);
             }
 
             // And it asks each of them what it holds, and pulls what it
             // lacks.
             _ = entry_pull_interval.tick(), if relay_entries.is_some() => {
-                if let Some(entries) = &relay_entries {
-                    let relays = crate::relay_entries::listed_links(entries, &conn_mgr);
-                    crate::relay_entries::pull_from_each(entries, &state, relays);
-                }
+                relay_turns::pull(&relay_entries, &conn_mgr, &state);
             }
 
             // ── Old deletes (§4.4; decision 2026-10-04 §2.3, §7.3) ────
