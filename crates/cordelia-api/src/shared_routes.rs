@@ -554,10 +554,10 @@ fn read_in(
     };
     let found = match (&asked.id, asked.next) {
         (Some(given), false) => {
-            let prefix = given.to_ascii_lowercase();
+            let begins = crate::messages::begun_by(given);
             let mut of_it: Vec<Seen> = seen::shown_to(conn, identity, &agent, now)?
                 .into_iter()
-                .filter(|seen| hex::encode(seen.id).starts_with(&prefix))
+                .filter(|seen| begins(&seen.id))
                 .collect();
             let own = match crate::messages::named(conn, identity, &agent, given, now, true)? {
                 Ok(message) => Some(hex::encode(&message.id)),
@@ -604,24 +604,23 @@ fn read_in(
         list = seen::list_written(conn, identity, now, fetched, None)?;
     }
     let held = crate::person::held(conn)?.ok_or(PersonError::FollowsNoPhrase)?;
-    let mut read_on = Vec::new();
-    for key in marks.read_on(&found.row.channel, &found.id, &agent) {
-        read_on.push(crate::reader::label_of(
-            conn,
-            &held.statement.statement,
-            &key,
-        )?);
-    }
+    let read_on = crate::reader::labels_of(
+        conn,
+        &held.statement.statement,
+        &marks.read_on(&found.row.channel, &found.id, &agent),
+    )?;
     let thread = thread_of(&found.message)?;
     let read_here = rows::read_by_a_person(conn, found.row.id).map_err(PersonError::Storage)?;
     let in_thread: Vec<Shown> = crate::shared::shown(conn, identity, &found.row.channel, now)?
         .into_iter()
         .filter(|message| thread_of(message).is_ok_and(|of| of == thread))
         .collect();
-    let unread_by_a_person = in_thread
-        .iter()
-        .filter(|message| id_of(&message.id).is_ok_and(|id| !read_here.contains(&id)))
-        .count();
+    let unread_by_a_person = crate::messages::unread_by_a_person(
+        in_thread
+            .iter()
+            .filter_map(|message| id_of(&message.id).ok()),
+        |id| read_here.contains(id),
+    );
     let mut answer = said_of(conn, identity, &held, &found.row, &found.message, now)?;
     answer["thread"] = hex::encode(thread).into();
     answer["thread_count"] = in_thread.len().into();
@@ -978,22 +977,13 @@ fn answering(
     given: &str,
     now: i64,
 ) -> Result<Option<Reply>, Refused> {
-    let prefix = given.to_ascii_lowercase();
     let mut found: Vec<Seen> = match seen::shown_to(conn, identity, agent, now) {
         Ok(found) => found,
         Err(_) => return Err(Refused::NoSuchMessage(given.into())),
     };
-    found.retain(|seen| seen.row.channel == *channel && hex::encode(seen.id).starts_with(&prefix));
-    let message = match found.len() {
-        0 => return Err(Refused::NoSuchMessage(given.into())),
-        1 => found.remove(0),
-        _ => {
-            return Err(Refused::MoreThanOne {
-                id: given.into(),
-                ids: found.iter().map(|seen| hex::encode(seen.id)).collect(),
-            });
-        }
-    };
+    let begins = crate::messages::begun_by(given);
+    found.retain(|seen| seen.row.channel == *channel && begins(&seen.id));
+    let message = crate::messages::only_one(found, given, |seen| hex::encode(seen.id))?;
     if !message.message.asks {
         return Err(Refused::AsksNothing(given.into()));
     }

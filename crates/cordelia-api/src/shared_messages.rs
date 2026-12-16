@@ -367,10 +367,10 @@ pub fn names_a_shared_message(
     given: &str,
     now: i64,
 ) -> Result<Option<[u8; 32]>, PersonError> {
-    let prefix = given.to_ascii_lowercase();
+    let begins = crate::messages::begun_by(given);
     Ok(shown_to(conn, identity, agent, now)?
         .into_iter()
-        .find(|seen| hex::encode(seen.id).starts_with(&prefix))
+        .find(|seen| begins(&seen.id))
         .map(|seen| seen.row.channel))
 }
 

@@ -182,6 +182,41 @@ fn may_read(message: &Shown, own: &[u8; 32], name: &str, sent_too: bool) -> bool
     (to_it && !its_own) || (sent_too && its_own)
 }
 
+/// Whether an ID begins with what a person gave: 8 to 32 hex characters,
+/// in either case. The one test of a message ID's prefix, personal and
+/// shared.
+pub(crate) fn begun_by(given: &str) -> impl Fn(&[u8]) -> bool {
+    let prefix = given.to_ascii_lowercase();
+    move |id| hex::encode(id).starts_with(&prefix)
+}
+
+/// The one message that `given` names among `found`, which all begin with
+/// it, `id_of` giving each one's ID in hex; refused where none or more than one
+/// does.
+pub(crate) fn only_one<T>(
+    mut found: Vec<T>,
+    given: &str,
+    id_of: impl Fn(&T) -> String,
+) -> Result<T, Refused> {
+    match found.len() {
+        0 => Err(Refused::NoSuchMessage(given.to_string())),
+        1 => Ok(found.remove(0)),
+        _ => Err(Refused::MoreThanOne {
+            id: given.to_string(),
+            ids: found.iter().map(id_of).collect(),
+        }),
+    }
+}
+
+/// How many of `ids` a person has not read, `is_read` saying which they
+/// have: what `read -v` counts of a pair or a thread.
+pub(crate) fn unread_by_a_person(
+    ids: impl IntoIterator<Item = Id>,
+    is_read: impl Fn(&Id) -> bool,
+) -> usize {
+    ids.into_iter().filter(|id| !is_read(id)).count()
+}
+
 /// The one message shown at `now` whose ID begins with `given` among those
 /// the agent of `name` may read (decision 2026-10-09 §4.1, §4.3 step 9):
 /// for `read` those it sent here too (`sent_too`), and for a reply those
@@ -196,24 +231,15 @@ pub fn named(
     sent_too: bool,
 ) -> Result<Result<Shown, Refused>, PersonError> {
     let own = identity.public_key();
-    let prefix = given.to_ascii_lowercase();
-    let mut found: Vec<Shown> = kept(held::shown(conn, now))?
+    let begins = begun_by(given);
+    let found: Vec<Shown> = kept(held::shown(conn, now))?
         .into_iter()
         .filter(|message| may_read(message, &own, name, sent_too))
-        .filter(|message| hex::encode(&message.id).starts_with(&prefix))
+        .filter(|message| begins(&message.id))
         .collect();
-    let message = match found.len() {
-        0 => return Ok(Err(Refused::NoSuchMessage(given.to_string()))),
-        1 => found.remove(0),
-        _ => {
-            return Ok(Err(Refused::MoreThanOne {
-                id: given.to_string(),
-                ids: found
-                    .iter()
-                    .map(|message| hex::encode(&message.id))
-                    .collect(),
-            }));
-        }
+    let message = match only_one(found, given, |message| hex::encode(&message.id)) {
+        Ok(message) => message,
+        Err(why) => return Ok(Err(why)),
     };
     let signer = key_of(&message.signer)?;
     if !who_counts(conn)?.counts(&signer) {
@@ -669,21 +695,21 @@ fn read_in(
     // Read by a person on any device that counts (decision 2026-10-25,
     // rule 1.3).
     let person = marks::person_read_now(conn, &standing.counting)?;
-    let mut pair_count = 0;
-    let mut pair_unread_by_a_person = 0;
-    for other in shown.iter().filter(|other| pair_of(other) == pair) {
-        pair_count += 1;
-        if !person.is_read(&id_of(&other.id)?) {
-            pair_unread_by_a_person += 1;
-        }
-    }
+    let in_pair = shown
+        .iter()
+        .filter(|other| pair_of(other) == pair)
+        .map(|other| id_of(&other.id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let pair_count = in_pair.len();
+    let pair_unread_by_a_person = unread_by_a_person(in_pair, |id| person.is_read(id));
     let statement = &standing.held.statement.statement;
-    let mut read_on = Vec::new();
     // A device keeps no list of its own beside its table: every key here
     // is another device's.
-    for key in marks::read_on(conn, &id, &name, &standing.counting)?.devices {
-        read_on.push(crate::reader::label_of(conn, statement, &key)?);
-    }
+    let read_on = crate::reader::labels_of(
+        conn,
+        statement,
+        &marks::read_on(conn, &id, &name, &standing.counting)?.devices,
+    )?;
     let current = match messages_channel(conn)? {
         Some(channel) => kept(held::generation_of(conn, &channel))?,
         None => None,

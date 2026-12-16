@@ -335,39 +335,40 @@ pub fn fetched(
         .is_some_and(|channel| own_channels.first_fetch_done(&channel, now)))
 }
 
-/// The ring of this device in the messages channel of the generation it
-/// stands applied under.
-struct Ring<'a> {
-    identity: &'a NodeIdentity,
-    own: [u8; 32],
-    secret: [u8; 32],
-    channel: [u8; 32],
+/// What a ring is, in the personal channel and in a shared one alike: the
+/// device's own slots in a channel, from its secret.
+pub(crate) struct Core<'a> {
+    pub(crate) identity: &'a NodeIdentity,
+    pub(crate) own: [u8; 32],
+    pub(crate) secret: [u8; 32],
+    pub(crate) channel: [u8; 32],
     slot_key: [u8; 32],
-    statement: u64,
 }
 
-impl<'a> Ring<'a> {
-    fn of(conn: &Connection, identity: &'a NodeIdentity) -> Result<Self, PersonError> {
-        let standing = Standing::to_write(conn)?;
-        let secret = derive::messages_secret(&standing.secret)?;
+impl<'a> Core<'a> {
+    /// The ring of `identity` in `channel`, whose secret is `secret`.
+    pub(crate) fn new(
+        identity: &'a NodeIdentity,
+        secret: [u8; 32],
+        channel: [u8; 32],
+    ) -> Result<Self, PersonError> {
         Ok(Self {
             identity,
             own: identity.public_key(),
-            channel: derive::channel_id(&secret)?,
             slot_key: derive::slot_key(&secret)?,
             secret,
-            statement: standing.number(),
+            channel,
         })
     }
 
     /// The slot of message `number`, and of its clearing.
-    fn slot(&self, number: u64) -> Result<[u8; 32], PersonError> {
+    pub(crate) fn slot(&self, number: u64) -> Result<[u8; 32], PersonError> {
         Ok(slot_id(&self.slot_key, &message_name(&self.own, number)?))
     }
 
     /// The entry of the device's own that the store holds in each slot of
     /// its ring, with the slot's place.
-    fn held(&self, conn: &Connection) -> Result<Vec<(u64, CheckedEntry)>, PersonError> {
+    pub(crate) fn held(&self, conn: &Connection) -> Result<Vec<(u64, CheckedEntry)>, PersonError> {
         let mut held = Vec::new();
         for place in 0..AGENT_MESSAGE_RING as u64 {
             let slot = self.slot(place)?;
@@ -376,6 +377,84 @@ impl<'a> Ring<'a> {
             }
         }
         Ok(held)
+    }
+
+    /// The next number: one above the highest of any entry of the device's
+    /// own in its ring, clearings included. `None` once it would be above
+    /// the highest a message can have.
+    pub(crate) fn next(&self, conn: &Connection) -> Result<Option<u64>, PersonError> {
+        let highest = self
+            .held(conn)?
+            .iter()
+            .map(|(_, entry)| number_of(entry.rev))
+            .max()
+            .unwrap_or(0);
+        Ok(message::next_number(highest))
+    }
+
+    /// The messages of the device's own in its ring that are 30 days old or
+    /// more at `now`, each as its number and the revision of the entry
+    /// that clears it. `sent_of` reads the `sent` of a message's value,
+    /// which says what is a message there: a clearing, or any other entry,
+    /// is passed over.
+    pub(crate) fn expired(
+        &self,
+        conn: &Connection,
+        now: i64,
+        sent_of: impl Fn(&Value) -> Option<u64>,
+    ) -> Result<Vec<(u64, u64)>, PersonError> {
+        let mut found = Vec::new();
+        for (place, entry) in self.held(conn)? {
+            let number = number_of(entry.rev);
+            if message::is_clearing_rev(entry.rev)
+                || message_rev(number).is_none()
+                || number % AGENT_MESSAGE_RING as u64 != place
+            {
+                continue;
+            }
+            let Ok(inside) = entry.open(&self.secret) else {
+                continue;
+            };
+            let Some(sent) = sent_of(&inside.value) else {
+                continue;
+            };
+            let sent = i64::try_from(sent).unwrap_or(i64::MAX);
+            if !held::has_expired(sent, sent, now) {
+                continue;
+            }
+            let Some(rev) = clearing_rev(number) else {
+                continue;
+            };
+            found.push((number, rev));
+        }
+        Ok(found)
+    }
+}
+
+/// The ring of this device in the messages channel of the generation it
+/// stands applied under.
+struct Ring<'a> {
+    core: Core<'a>,
+    statement: u64,
+}
+
+impl<'a> std::ops::Deref for Ring<'a> {
+    type Target = Core<'a>;
+
+    fn deref(&self) -> &Core<'a> {
+        &self.core
+    }
+}
+
+impl<'a> Ring<'a> {
+    fn of(conn: &Connection, identity: &'a NodeIdentity) -> Result<Self, PersonError> {
+        let standing = Standing::to_write(conn)?;
+        let secret = derive::messages_secret(&standing.secret)?;
+        let channel = derive::channel_id(&secret)?;
+        Ok(Self {
+            core: Core::new(identity, secret, channel)?,
+            statement: standing.number(),
+        })
     }
 
     fn generation(&self, conn: &Connection, now: i64) -> Result<i64, PersonError> {
@@ -391,17 +470,7 @@ impl<'a> Ring<'a> {
 /// the highest number a message can have.
 pub fn next_number(conn: &Connection, identity: &NodeIdentity) -> Result<Option<u64>, PersonError> {
     let ring = Ring::of(conn, identity)?;
-    next_in(conn, &ring)
-}
-
-fn next_in(conn: &Connection, ring: &Ring) -> Result<Option<u64>, PersonError> {
-    let highest = ring
-        .held(conn)?
-        .iter()
-        .map(|(_, entry)| number_of(entry.rev))
-        .max()
-        .unwrap_or(0);
-    Ok(message::next_number(highest))
+    ring.next(conn)
 }
 
 /// Send `request` as this device, at `at` (decision 2026-10-09 §2.3, §4.3,
@@ -475,7 +544,7 @@ fn sends(
         return refused(Refused::NotFetched);
     }
     let ring = Ring::of(conn, identity)?;
-    let Some(number) = next_in(conn, &ring)? else {
+    let Some(number) = ring.next(conn)? else {
         return refused(Refused::NoNumbers);
     };
     if kept(held::newest_own_sent(conn, &ring.own, now))?.is_some_and(|newest| newest > now) {
@@ -528,18 +597,8 @@ fn sends(
     }
     // 11. The rates: the folder's, then the device's.
     let lately = kept(held::sent_lately(conn, &request.from, now))?;
-    if lately.by_folder.len() >= folder_limit {
-        return refused(Refused::FolderRate {
-            limit: folder_limit,
-            next_at: frees_at(&lately.by_folder, folder_limit),
-        });
-    }
-    if let Some(next_at) = device_full(&lately) {
-        return refused(Refused::DeviceRate {
-            sends: lately.sends.len(),
-            again: lately.again.len(),
-            next_at,
-        });
+    if let Some(why) = rate_refusal(&lately, folder_limit, || Ok(None))? {
+        return refused(why);
     }
     // 12. The hold.
     if let Some(held) = held_pair(conn, &ring.own, &request.from, &to, now)? {
@@ -595,15 +654,51 @@ pub(crate) fn frees_at(times: &[i64], limit: usize) -> i64 {
     times.get(leaves).map_or(0, |at| at + HOUR_SECS)
 }
 
-/// Where the device has sent 60 in the hour, sends again included, when
-/// the next can go (decision 2026-10-09 §6).
-pub(crate) fn device_full(lately: &held::SentLately) -> Option<i64> {
-    let mut all: Vec<i64> = lately.sends.iter().chain(&lately.again).copied().collect();
+/// Where 60 are written in the hour, sends again included, `sends` and
+/// `again` being the times of each: when the next can go.
+pub(crate) fn hour_full(sends: &[i64], again: &[i64]) -> Option<i64> {
+    let mut all: Vec<i64> = sends.iter().chain(again).copied().collect();
     if all.len() < AGENT_MESSAGES_PER_DEVICE_PER_HOUR {
         return None;
     }
     all.sort_unstable();
     Some(frees_at(&all, AGENT_MESSAGES_PER_DEVICE_PER_HOUR))
+}
+
+/// Where the device has sent 60 in the hour, sends again included, when
+/// the next can go (decision 2026-10-09 §6).
+pub(crate) fn device_full(lately: &held::SentLately) -> Option<i64> {
+    hour_full(&lately.sends, &lately.again)
+}
+
+/// Step 11 of a send, the rates, the first that is full refusing: the
+/// folder's, the device's, and then the channel's hour, which `channel`
+/// answers (`None` where there is none to count: the personal channel).
+pub(crate) fn rate_refusal(
+    lately: &held::SentLately,
+    folder_limit: usize,
+    channel: impl FnOnce() -> Result<Option<(usize, usize, i64)>, PersonError>,
+) -> Result<Option<Refused>, PersonError> {
+    if lately.by_folder.len() >= folder_limit {
+        return Ok(Some(Refused::FolderRate {
+            limit: folder_limit,
+            next_at: frees_at(&lately.by_folder, folder_limit),
+        }));
+    }
+    if let Some(next_at) = device_full(lately) {
+        return Ok(Some(Refused::DeviceRate {
+            sends: lately.sends.len(),
+            again: lately.again.len(),
+            next_at,
+        }));
+    }
+    Ok(
+        channel()?.map(|(sends, again, next_at)| Refused::ChannelRate {
+            sends,
+            again,
+            next_at,
+        }),
+    )
 }
 
 /// A pair that holds a send ([`held_pair`]): its other side, its count,
@@ -972,7 +1067,7 @@ pub fn write_again(
             if !waiting.again {
                 continue;
             }
-            let next = next_in(conn, &ring)?;
+            let next = ring.next(conn)?;
             let Some(number) = next.filter(|_| waiting.numbers.len() < AGENT_MESSAGE_SENDS_MAX)
             else {
                 kept(held::drop_kept(conn, &waiting.id, false))?;
@@ -1030,26 +1125,13 @@ pub fn clear_expired(
         }
         let ring = Ring::of(conn, identity)?;
         let mut cleared = 0;
-        // A clearing held in a slot does not open as a message, and is
-        // passed over with what is no message.
-        for (place, entry) in ring.held(conn)? {
-            let number = number_of(entry.rev);
-            if message_rev(number).is_none() || number % AGENT_MESSAGE_RING as u64 != place {
-                continue;
-            }
-            let Ok(inside) = entry.open(&ring.secret) else {
-                continue;
-            };
-            let Ok(message) = Message::from_value(&inside.value, crate::names::is_a_name) else {
-                continue;
-            };
-            let sent = i64::try_from(message.sent).unwrap_or(i64::MAX);
-            if !held::has_expired(sent, sent, now) {
-                continue;
-            }
-            let Some(rev) = clearing_rev(number) else {
-                continue;
-            };
+        // A clearing held in a slot is passed over with what is no message.
+        let expired = ring.expired(conn, now, |value| {
+            Message::from_value(value, crate::names::is_a_name)
+                .ok()
+                .map(|message| message.sent)
+        })?;
+        for (number, rev) in expired {
             seal(conn, &ring, number, rev, clearing_value(), now)?;
             let generation = ring.generation(conn, now)?;
             kept(held::hold_number(

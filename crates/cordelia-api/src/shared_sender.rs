@@ -21,21 +21,16 @@
 
 use rusqlite::Connection;
 
-use cordelia_core::protocol::{
-    AGENT_MESSAGE_RING, AGENT_MESSAGE_SENDS_MAX, AGENT_MESSAGES_PER_DEVICE_PER_HOUR,
-    AGENT_MESSAGES_PER_FOLDER_PER_HOUR,
-};
-use cordelia_crypto::derive;
+use cordelia_core::protocol::{AGENT_MESSAGE_SENDS_MAX, AGENT_MESSAGES_PER_FOLDER_PER_HOUR};
 use cordelia_crypto::entry::{CheckedEntry, Entry};
 use cordelia_crypto::identity::NodeIdentity;
 use cordelia_crypto::message::{
-    self, clearing_rev, clearing_value, message_id, message_name, message_rev, number_of,
-    shared_sent_mark,
+    self, clearing_value, message_id, message_name, message_rev, number_of, shared_sent_mark,
 };
 use cordelia_crypto::share::Card;
 use cordelia_crypto::shared::SharedMessage;
 use cordelia_crypto::slots::slot_id;
-use cordelia_storage::entries::{self, Outcome};
+use cordelia_storage::entries::Outcome;
 use cordelia_storage::messages as held;
 use cordelia_storage::shared::{self as kept_rows, Channel, State};
 use cordelia_storage::shared_messages::{self as rows, Kept};
@@ -43,7 +38,7 @@ use cordelia_storage::shared_pass::Answer;
 
 use crate::person::{PersonError, in_one};
 use crate::sender::{
-    Address, At, NotSent, Refused, Reply, Request, Sent, device_full, frees_at, kept, nonce,
+    Address, At, Core, NotSent, Refused, Reply, Request, Sent, hour_full, kept, nonce, rate_refusal,
 };
 use crate::take::Taken;
 
@@ -53,11 +48,16 @@ fn stored<T>(answer: Result<T, cordelia_core::CordeliaError>) -> Result<T, Perso
 
 /// The device's ring in a shared channel it holds.
 pub(crate) struct Ring<'a> {
-    identity: &'a NodeIdentity,
-    own: [u8; 32],
+    core: Core<'a>,
     pub(crate) row: Channel,
-    secret: [u8; 32],
-    slot_key: [u8; 32],
+}
+
+impl<'a> std::ops::Deref for Ring<'a> {
+    type Target = Core<'a>;
+
+    fn deref(&self) -> &Core<'a> {
+        &self.core
+    }
 }
 
 impl<'a> Ring<'a> {
@@ -81,42 +81,9 @@ impl<'a> Ring<'a> {
             .map_err(|e| PersonError::Held(format!("the card of a shared channel: {e}")))?;
         let secret = card.secret()?;
         Ok(Self {
-            identity,
-            own: identity.public_key(),
-            slot_key: derive::slot_key(&secret)?,
-            secret,
+            core: Core::new(identity, secret, row.channel)?,
             row,
         })
-    }
-
-    fn slot(&self, number: u64) -> Result<[u8; 32], PersonError> {
-        Ok(slot_id(&self.slot_key, &message_name(&self.own, number)?))
-    }
-
-    /// The device's own entry held in each slot of its ring, with the
-    /// slot's place.
-    fn held(&self, conn: &Connection) -> Result<Vec<(u64, CheckedEntry)>, PersonError> {
-        let mut found = Vec::new();
-        for place in 0..AGENT_MESSAGE_RING as u64 {
-            let slot = self.slot(place)?;
-            if let Some(entry) = entries::author_entry(conn, &self.row.channel, &slot, &self.own)? {
-                found.push((place, entry.entry.check()?));
-            }
-        }
-        Ok(found)
-    }
-
-    /// The next number: one above the highest of any entry of the device's
-    /// own in its ring there, clearings included. A shared channel has no
-    /// generation: its numbers go on from one statement to the next.
-    fn next(&self, conn: &Connection) -> Result<Option<u64>, PersonError> {
-        let highest = self
-            .held(conn)?
-            .iter()
-            .map(|(_, entry)| number_of(entry.rev))
-            .max()
-            .unwrap_or(0);
-        Ok(message::next_number(highest))
     }
 
     /// The newest `sent` of the device's own messages there.
@@ -242,25 +209,10 @@ pub(crate) fn sends(
     };
     // 11. The rates: the folder's, the device's, and the channel's hour.
     let lately = kept(held::sent_lately(conn, &request.from, now))?;
-    if lately.by_folder.len() >= folder_limit {
-        return refused(Refused::FolderRate {
-            limit: folder_limit,
-            next_at: frees_at(&lately.by_folder, folder_limit),
-        });
-    }
-    if let Some(next_at) = device_full(&lately) {
-        return refused(Refused::DeviceRate {
-            sends: lately.sends.len(),
-            again: lately.again.len(),
-            next_at,
-        });
-    }
-    if let Some((sends, again, next_at)) = channel_full(conn, ring.row.id, now)? {
-        return refused(Refused::ChannelRate {
-            sends,
-            again,
-            next_at,
-        });
+    if let Some(why) = rate_refusal(&lately, folder_limit, || {
+        channel_full(conn, ring.row.id, now)
+    })? {
+        return refused(why);
     }
     // 12. The hold: the loop this agent is in, at the device's usual hold.
     let waiting = crate::shared_messages::held(conn, identity, &ring.row, &request.from, now)?;
@@ -398,16 +350,7 @@ fn channel_full(
     now: i64,
 ) -> Result<Option<(usize, usize, i64)>, PersonError> {
     let (sends, again) = stored(rows::sends_lately(conn, row, now))?;
-    let mut all: Vec<i64> = sends.iter().chain(&again).copied().collect();
-    if all.len() < AGENT_MESSAGES_PER_DEVICE_PER_HOUR {
-        return Ok(None);
-    }
-    all.sort_unstable();
-    Ok(Some((
-        sends.len(),
-        again.len(),
-        frees_at(&all, AGENT_MESSAGES_PER_DEVICE_PER_HOUR),
-    )))
+    Ok(hour_full(&sends, &again).map(|next_at| (sends.len(), again.len(), next_at)))
 }
 
 // ── What a relay answered, and sending again ─────────────────────────
@@ -573,27 +516,12 @@ pub fn clear_expired(
                 continue;
             }
             let ring = Ring::of_row(identity, row)?;
-            for (place, entry) in ring.held(conn)? {
-                let number = number_of(entry.rev);
-                if message::is_clearing_rev(entry.rev)
-                    || message_rev(number).is_none()
-                    || number % AGENT_MESSAGE_RING as u64 != place
-                {
-                    continue;
-                }
-                let Ok(inside) = entry.open(&ring.secret) else {
-                    continue;
-                };
-                let Ok(sent) = SharedMessage::from_value(&inside.value) else {
-                    continue;
-                };
-                let sent = i64::try_from(sent.sent).unwrap_or(i64::MAX);
-                if !held::has_expired(sent, sent, now) {
-                    continue;
-                }
-                let Some(rev) = clearing_rev(number) else {
-                    continue;
-                };
+            let expired = ring.expired(conn, now, |value| {
+                SharedMessage::from_value(value)
+                    .ok()
+                    .map(|message| message.sent)
+            })?;
+            for (number, rev) in expired {
                 ring.write(conn, number, rev, clearing_value(), now)?;
                 cleared += 1;
             }
