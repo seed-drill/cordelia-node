@@ -17,7 +17,8 @@
 //!   recovery).
 //! - **The channels owed a reset after the switch** (`shared_switch_owed`,
 //!   schema step 36; decision 2026-12-16 (post-quantum seals), rule 13):
-//!   each held, or past a bound, when this version took the database over.
+//!   each held, or past a bound, when this version took the database over,
+//!   and when a device of the maker first found its reset waiting.
 //!
 //! Nothing here judges an offer: that is done where these are read
 //! (`cordelia_api::shared_anew`). Every time here is the node's.
@@ -458,6 +459,23 @@ pub fn switch_owed(conn: &Connection) -> Result<Vec<[u8; 32]>, CordeliaError> {
         .query_map([], |row| row.get::<_, [u8; 32]>(0))
         .map_err(storage)?;
     rows.collect::<Result<_, _>>().map_err(storage)
+}
+
+/// A device of the maker found the reset of `channel`, owed after the
+/// switch, waiting for an ML-KEM key at `now` (rule 13): says whether it
+/// is the first time, when the keys it waits for are asked for.
+pub fn switch_waits(
+    conn: &Connection,
+    channel: &[u8; 32],
+    now: i64,
+) -> Result<bool, CordeliaError> {
+    let first = conn
+        .execute(
+            "UPDATE shared_switch_owed SET asked_at = ?2 WHERE channel = ?1 AND asked_at IS NULL",
+            params![&channel[..], now],
+        )
+        .map_err(storage)?;
+    Ok(first == 1)
 }
 
 /// `channel` is owed no reset after the switch any more: it was reset, or

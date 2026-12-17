@@ -5032,6 +5032,63 @@ fn the_maker_waits_for_every_kem_key() {
     assert!(offer.sealed_to.contains(&alice.public_key()));
 }
 
+/// A reset after the switch that waits for a key's ML-KEM key asks for it
+/// as a command asks, the first time this device finds it waiting
+/// (decision 2026-12-16 (post-quantum seals), rules 9 and 13). The node
+/// read Dave's key channel just before his device wrote its key there, and
+/// would read it again only in ten minutes; from the reset's first wait it
+/// is read at each pass for an hour, and then every ten minutes again: a
+/// later wait asks no more. Once it is read, the reset is made.
+#[test]
+fn a_reset_that_waits_reads_its_keys_at_each_pass_for_an_hour() {
+    use cordelia_core::protocol::{KEM_KEY_READ_AGAIN_SECS, PAIR_KEY_TYPED_SECS};
+    let s = bob(1);
+    let now = s.now + 10;
+    let ours = made_new(&s, 0, "ours", now);
+    let dave = NodeIdentity::generate().unwrap();
+    let key = dave.public_key();
+    labels(&s, 0, &key, Some("a member"), now);
+    written_by(&s, 0, &ours, &[&dave], now);
+    owes_the_switch(&s, 0, &ours);
+    let (conn, identity) = (&s[0].conn, &s[0].identity);
+    // The node asks for each key a channel shows, and read his: none.
+    let node_asks = |at: i64| cordelia_storage::kem_keys::ask(conn, &key, false, at).unwrap();
+    node_asks(now - 1);
+    crate::kem::not_found(conn, &key, now - 1).unwrap();
+    assert!(crate::kem::wanted(conn, now).unwrap().is_empty());
+
+    let all = |_: &Channel| true;
+    assert_eq!(
+        reset_after_the_switch(conn, identity, now, &all).unwrap(),
+        0
+    );
+    assert_eq!(crate::kem::wanted(conn, now + 1).unwrap(), [key]);
+    crate::kem::not_found(conn, &key, now + 60).unwrap();
+    assert_eq!(crate::kem::wanted(conn, now + 61).unwrap(), [key]);
+
+    // After the hour, every ten minutes: the reset, waiting still, asks no
+    // more.
+    let later = now + PAIR_KEY_TYPED_SECS + 1;
+    node_asks(later);
+    assert_eq!(
+        reset_after_the_switch(conn, identity, later, &all).unwrap(),
+        0
+    );
+    crate::kem::not_found(conn, &key, later).unwrap();
+    assert!(crate::kem::wanted(conn, later + 1).unwrap().is_empty());
+    assert_eq!(
+        crate::kem::wanted(conn, later + KEM_KEY_READ_AGAIN_SECS).unwrap(),
+        [key]
+    );
+
+    // His key is read: the reset is made.
+    crate::several::known(&dave);
+    assert_eq!(
+        reset_after_the_switch(conn, identity, later, &all).unwrap(),
+        1
+    );
+}
+
 /// Each of the person's devices whose ML-KEM key this device does not
 /// hold has not updated yet, and the look names it (decision 2026-12-16
 /// (post-quantum seals), rule 9), until its key is read; this device does

@@ -1151,6 +1151,13 @@ fn made_by_the_person(
 /// it. A row of a channel dropped, moved from or forgotten goes. Returns
 /// how many were reset. No terminal hears it: the new channel line of each
 /// is kept, for the status to show.
+///
+/// Where it waits for a key's ML-KEM key, the first time this device finds
+/// it so, it asks for each such key as a command asks (rule 9): read at
+/// each pass for an hour, then every ten minutes. The person waits from
+/// `renew`, and a read made just before that key's device first wrote it
+/// would otherwise hold the reset back ten minutes, while the amber said
+/// the device had not updated.
 pub fn reset_after_the_switch(
     conn: &Connection,
     identity: &NodeIdentity,
@@ -1167,8 +1174,20 @@ pub fn reset_after_the_switch(
     }
     let mut made = 0;
     for owed in after_the_switch(conn, identity)? {
-        let AfterTheSwitch::Resets(row) = owed else {
-            continue;
+        let row = match owed {
+            AfterTheSwitch::Resets(row) => row,
+            AfterTheSwitch::Waits(row, keys) => {
+                in_one(conn, || {
+                    if st(rows::switch_waits(conn, &row.channel, now))? {
+                        for key in &keys {
+                            crate::kem::ask(conn, key, now)?;
+                        }
+                    }
+                    Ok(())
+                })?;
+                continue;
+            }
+            AfterTheSwitch::ForItsMaker(_) => continue,
         };
         if !fetched(&row) {
             continue;

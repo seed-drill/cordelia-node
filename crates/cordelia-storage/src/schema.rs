@@ -142,11 +142,13 @@ WHERE channel_id IN (SELECT channel_id FROM relay_head_rooms);
 /// the switch, a row each: its seed was sealed to X25519 alone. The person
 /// who made it resets it, from a device on a hybrid change, once every key
 /// that stays has an ML-KEM key; a row goes once the channel is dropped,
-/// moved from or forgotten here. A new database holds no channel, and so
-/// owes none.
+/// moved from or forgotten here. `asked_at` is when a device of the maker
+/// first found it waiting for such a key, and asked for each as a command
+/// asks. A new database holds no channel, and so owes none.
 pub const STEP_36: &str = r#"
 CREATE TABLE shared_switch_owed (
-    channel BLOB PRIMARY KEY NOT NULL CHECK(typeof(channel) = 'blob' AND length(channel) = 32)
+    channel  BLOB PRIMARY KEY NOT NULL CHECK(typeof(channel) = 'blob' AND length(channel) = 32),
+    asked_at INTEGER CHECK(asked_at IS NULL OR typeof(asked_at) = 'integer')
 ) WITHOUT ROWID;
 
 INSERT INTO shared_switch_owed (channel) SELECT channel FROM shared_channels WHERE state IN (1, 4);
