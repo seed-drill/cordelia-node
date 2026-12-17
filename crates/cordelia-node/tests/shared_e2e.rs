@@ -3211,6 +3211,12 @@ fn a_channel_made_by_a_device_that_had_not_read_the_removal_is_not_clean() {
         has_applied(device, 1, &all);
         sync_on(device);
     }
+    // The change keeps the phone, so its ML-KEM key must be at the relay
+    // before the phone stops (decision 2026-12-16 (post-quantum seals),
+    // rule 9): the desktop holds it once it is.
+    wait_for("the desktop holds the phone's ML-KEM key", &all, 90, || {
+        holds_the_kem_keys_of(&desktop, &[&phone])
+    });
     phone.stop();
     let mut at = desktop.at_terminal(&["remove-device", &key_of(&tablet)]);
     at.says("Type `list` to list this machine").types("list");
