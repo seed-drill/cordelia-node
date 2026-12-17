@@ -78,7 +78,7 @@ pub mod known;
 use rusqlite::Connection;
 
 use cordelia_core::protocol::{
-    ENTRY_WIRE_OVERHEAD_BYTES, HAND_OVER_PARTS, PERSONAL_NAME_PREFIX, REACHED_WORD_MAX_COUNT,
+    ENTRY_WIRE_OVERHEAD_BYTES, PERSONAL_NAME_PREFIX, REACHED_WORD_MAX_COUNT,
     REACHED_WORD_MAX_RELAYS,
 };
 use cordelia_core::revision::next_under;
@@ -782,16 +782,12 @@ pub fn forget_what_is_done(
             // Of a pair channel a device's store holds what the device
             // wrote there, and nothing else: once a hand-over has gone, the
             // deletes over it and over each of its parts (decision
-            // 2026-12-16 (post-quantum seals), rule 16).
-            const MOST: usize = 1 + HAND_OVER_PARTS;
-            let held = entries::channel_entries_after(conn, &channel.id, 0, MOST as u32 + 1)?;
-            let Some(last) = held.iter().map(|held| held.seq).max() else {
+            // 2026-12-16 (post-quantum seals), rule 16), of however many
+            // hand-overs there were.
+            let Some(last) = entries::only_deletes_up_to(conn, &channel.id)? else {
                 continue;
             };
-            if held.len() <= MOST
-                && held.iter().all(|held| held.entry.delete)
-                && kept_rows::sent_everywhere(conn, &channel.id, last)?
-            {
+            if kept_rows::sent_everywhere(conn, &channel.id, last)? {
                 kept_rows::forget_channel(conn, &channel.id)?;
                 forgotten.pairs += 1;
             }
@@ -1669,6 +1665,7 @@ mod tests {
     use crate::publish::{PlannedAgainst, Published, Write, publish};
     use crate::several::{Machine, Several, entry_by, identity_of, listed_as, signed_in, text};
     use crate::take::{NotTaken, Record};
+    use cordelia_core::protocol::HAND_OVER_PARTS;
 
     const RELAY: [u8; 32] = [0xa1; 32];
     const OTHER_RELAY: [u8; 32] = [0xa2; 32];
