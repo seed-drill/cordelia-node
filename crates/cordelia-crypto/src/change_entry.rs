@@ -752,12 +752,20 @@ pub fn open_statement(
 /// A device that the statement does not list is refused an entry whose
 /// list is not whole: nothing in it is for that device, and it is told
 /// nothing by an entry that was not made as one is.
+///
+/// **A secret sealed with X25519 alone, in an entry of an old layout,
+/// opens only while the device stands on an old change** (`stands_on`;
+/// decision 2026-12-16 (post-quantum seals), rule 14): once it is on a
+/// hybrid change it does not open, and the device is told so as of a
+/// secret that did not open. The layout is the entry's own, and nothing
+/// a maker writes in it, a time among them, changes that.
 pub fn open_for_device(
     entry: &CheckedEntry,
     phrase_key: &[u8; 32],
     phrase_channel: &[u8; 32],
     statement_key: &[u8; 32],
     device: &NodeIdentity,
+    stands_on: StandsOn,
 ) -> Result<ForDevice, ChangeEntryError> {
     let layout = layout(&entry.content)?;
     let (statement, sealed) = open_devices_part(entry, phrase_key, phrase_channel, statement_key)?;
@@ -767,6 +775,9 @@ pub fn open_for_device(
         (None, SealedList::Whole(_)) => DeviceSecret::NotListed,
         (None, SealedList::MissingOrShort) => return Err(ChangeEntryError::Malformed),
         (Some(_), SealedList::MissingOrShort) => DeviceSecret::DidNotOpen,
+        (Some(_), SealedList::Whole(_)) if layout.is_old() && stands_on == StandsOn::Hybrid => {
+            DeviceSecret::DidNotOpen
+        }
         (Some(place), SealedList::Whole(sealed)) => {
             match open_sealed(&sealed[place], layout, device, entry.rev, phrase_key) {
                 Some(secret) if statement.statement.commits_to(&secret) => {
@@ -962,6 +973,20 @@ fn open_sealed(
         }
     };
     secret[..].try_into().ok()
+}
+
+/// What the device that opens a change entry stands on: the layout of the
+/// change it has applied (decision 2026-12-16 (post-quantum seals), rule
+/// 14). A secret sealed with X25519 alone, in an entry of an old layout,
+/// opens only on an old one ([`open_for_device`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandsOn {
+    /// A change of an old layout, as a device of the version before left
+    /// it, until the person renews (rule 12).
+    Old,
+    /// A hybrid change, or none: a device of this version that has applied
+    /// no change makes and opens hybrid seals alone.
+    Hybrid,
 }
 
 /// The places of a change entry's content, in the layout it has.
@@ -1410,6 +1435,7 @@ mod tests {
             &keys.channel,
             &keys.statement_key,
             &identity(n),
+            StandsOn::Old,
         )
     }
 
@@ -2257,7 +2283,8 @@ mod tests {
                 &keys.phrase_key,
                 &keys.channel,
                 &keys.statement_key,
-                &identity(0)
+                &identity(0),
+                StandsOn::Old,
             ),
             Err(ChangeEntryError::AnotherAuthor)
         );
@@ -2284,7 +2311,14 @@ mod tests {
                 Err(why.clone())
             );
             assert_eq!(
-                open_for_device(entry, key, id, &keys.statement_key, &identity(0)),
+                open_for_device(
+                    entry,
+                    key,
+                    id,
+                    &keys.statement_key,
+                    &identity(0),
+                    StandsOn::Old
+                ),
                 Err(why.clone())
             );
             assert_eq!(open_for_phrase(entry, key, id, &keys.seal_key), Err(why));
@@ -2390,6 +2424,7 @@ mod tests {
                     channel,
                     &keys.statement_key,
                     &identity(n),
+                    StandsOn::Old,
                 )
             };
             assert_eq!(
@@ -3358,6 +3393,7 @@ mod tests {
             &keys.channel,
             &keys.statement_key,
             &identity(1),
+            StandsOn::Old,
         )
         .unwrap();
         assert_eq!(opened.statement, signed(&two, &phrase));
@@ -3462,6 +3498,66 @@ mod tests {
             MADE_AT,
         )
         .unwrap()
+    }
+
+    /// Rule 14 (decision 2026-12-16 (post-quantum seals)): a secret sealed
+    /// with X25519 alone opens only in an entry of an old layout, and only
+    /// while the device stands on an old change. Once it is on a hybrid
+    /// change it opens no such seal, of either old layout, whatever the
+    /// entry's time says; a hybrid entry opens on either. The statement
+    /// is read all the same.
+    #[test]
+    fn the_old_seal_opens_only_on_the_old_layout() {
+        let phrase = phrase();
+        let keys = keys(&phrase);
+        let all = statements(&phrase);
+        let [_, two, ..] = &all;
+        let open = |content: &[u8], stands_on: StandsOn| {
+            open_for_device(
+                &carrying(content, 2),
+                &keys.phrase_key,
+                &keys.channel,
+                &keys.statement_key,
+                &identity(1),
+                stands_on,
+            )
+            .unwrap()
+        };
+        let old = old_entry(&phrase, two, &for_phrase_of(2));
+        let before = entry_before(&phrase, two, &for_phrase_of(2));
+        let hybrid = entry(&phrase, two, &for_phrase_of(2));
+        assert_eq!(layout(&old), Ok(Layout::WithLineage));
+        assert_eq!(layout(&before), Ok(Layout::Before));
+        assert_eq!(layout(&hybrid), Ok(Layout::Hybrid));
+        for content in [&old, &before] {
+            assert_eq!(
+                open(content, StandsOn::Old).secret,
+                DeviceSecret::Opened(secret(2))
+            );
+            let on_hybrid = open(content, StandsOn::Hybrid);
+            assert_eq!(on_hybrid.secret, DeviceSecret::DidNotOpen);
+            assert_eq!(on_hybrid.statement, signed(two, &phrase));
+        }
+        // An old entry made at any time, the latest a maker can write, is
+        // the same.
+        let late = old::build(
+            &signed(two, &phrase),
+            &for_phrase_of(2),
+            &keys.statement_key,
+            &keys.seal_key,
+            u64::MAX,
+        )
+        .unwrap();
+        assert_eq!(
+            open(&late, StandsOn::Hybrid).secret,
+            DeviceSecret::DidNotOpen
+        );
+        for stands_on in [StandsOn::Old, StandsOn::Hybrid] {
+            assert_eq!(
+                open(&hybrid, stands_on).secret,
+                DeviceSecret::Opened(secret(2))
+            );
+        }
     }
 
     /// Where the lineage of an entry of the old layout is in its content.
@@ -3786,7 +3882,8 @@ mod tests {
                         &keys.phrase_key,
                         &keys.channel,
                         &keys.statement_key,
-                        &identity(n)
+                        &identity(n),
+                        StandsOn::Old,
                     )
                     .unwrap()
                 );

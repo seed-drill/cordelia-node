@@ -9,7 +9,7 @@
 
 > **v1 status.** **The schema is one baseline and the steps after it**
 > ([decision record of 2026-11-10 (older kind)](../decisions/2026-11-10-removing-the-older-kind.md),
-> rule 5; `crates/cordelia-storage/src/schema.rs`). Its version is 34.
+> rule 5; `crates/cordelia-storage/src/schema.rs`). Its version is 36.
 >
 > - **The baseline is alpha.19's schema, exactly,** at step 33
 >   (`crates/cordelia-storage/src/baseline.sql`, made from alpha.19's own
@@ -20,10 +20,18 @@
 > - **Step 34 drops the older kind of channel** (a random ID, a ring of
 >   keys, a list of members): the tables of §3 and the rest that only it
 >   read (rules 1 and 5; below, and §5.2).
+> - **Step 35 keeps the ML-KEM keys of other devices** (`kem_keys`), an
+>   offer's hybrid seal and a hand-over's parts, and **step 36 notes each
+>   shared channel held**, or past a bound, when this version takes a
+>   database over
+>   (`shared_switch_owed`): each is reset once after the switch (the
+>   [decision record of 2026-12-16 (post-quantum seals)](../decisions/2026-12-16-post-quantum-seals.md),
+>   rules 7, 13 and 16).
 > - **A new database** runs the baseline, in one transaction that reads the
->   version again, and then step 34. **A database at step 33**, as alpha.19
->   left it, runs step 34 alone. **Any other is refused** (rules 4 and 6;
->   §5.2).
+>   version again, and then steps 34 to 36. **A database at step 33**, as
+>   alpha.19 left it, runs steps 34 to 36; **one at step 34**, as alpha.20
+>   to alpha.23 left it, runs steps 35 and 36. **Any other is refused**
+>   (rules 4 and 6; §5.2).
 > - **A channel from its secret** (the
 >   [decision record of 2026-10-04](../decisions/2026-10-04-a-persons-devices.md))
 >   is the one kind of channel: its tables are in §9 to §11.

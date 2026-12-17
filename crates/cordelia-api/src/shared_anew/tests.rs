@@ -764,9 +764,8 @@ fn a_channel_not_yet_clean_is_written_in_by_nobody() {
     assert_eq!(removed_device_holds(&s, 1, now), serde_json::json!([]));
 }
 
-/// The channels of each group of the status's `removed_device_holds` on
-/// device `n` of `s` at `now`.
-fn removed_device_holds(s: &Several, n: usize, now: i64) -> serde_json::Value {
+/// The status's `shared` object on device `n` of `s` at `now`.
+fn shared_status(s: &Several, n: usize, now: i64) -> serde_json::Value {
     let own = relays();
     let said = crate::state::SharedSaid::default();
     let beside = crate::shared_status::Beside {
@@ -775,9 +774,15 @@ fn removed_device_holds(s: &Several, n: usize, now: i64) -> serde_json::Value {
         said: &said,
         next_read: None,
     };
-    let shared = crate::shared_status::status_of(&s[n].conn, &s[n].identity, &beside, now)
+    crate::shared_status::status_of(&s[n].conn, &s[n].identity, &beside, now)
         .unwrap()
-        .unwrap();
+        .unwrap()
+}
+
+/// The channels of each group of the status's `removed_device_holds` on
+/// device `n` of `s` at `now`.
+fn removed_device_holds(s: &Several, n: usize, now: i64) -> serde_json::Value {
+    let shared = shared_status(s, n, now);
     shared["removed_device_holds"]
         .as_array()
         .unwrap()
@@ -4819,4 +4824,244 @@ fn a_device_seals_nothing_to_a_key_with_no_kem_key() {
         .unwrap_or_else(|| panic!("{said:?}"));
     assert!(named.contains(&six_words(&carol.public_key())), "{named}");
     assert!(!named.contains(&six_words(&alice.public_key())), "{named}");
+}
+
+/// Device `n` owes the channel `channel` a reset after the switch, as
+/// schema step 36 notes each channel held when this version took a
+/// database over (decision 2026-12-16 (post-quantum seals), rule 13).
+fn owes_the_switch(s: &Several, n: usize, channel: &Shared) {
+    s[n].conn
+        .execute(
+            "INSERT INTO shared_switch_owed (channel) VALUES (?1)",
+            [&channel.id[..]],
+        )
+        .unwrap();
+}
+
+/// Where each channel owed a reset after the switch stands on device `n`,
+/// by name.
+fn after_the_switch_on(s: &Several, n: usize) -> Vec<(String, &'static str)> {
+    after_the_switch(&s[n].conn, &s[n].identity)
+        .unwrap()
+        .into_iter()
+        .map(|owed| match owed {
+            AfterTheSwitch::Resets(row) => (row.name, "resets"),
+            AfterTheSwitch::Waits(row, _) => (row.name, "waits"),
+            AfterTheSwitch::ForItsMaker(row) => (row.name, "for_its_maker"),
+        })
+        .collect()
+}
+
+/// After the switch only the person who made a shared channel resets it,
+/// once (decision 2026-12-16 (post-quantum seals), rule 13). Bob made
+/// "ours", and took "theirs" from Alice's share before the switch. His
+/// laptop resets "ours" with no key asked about, sealed to each key that
+/// stays; his desktop, which follows the lists, resets nothing again. He
+/// is never asked to reset "theirs", whose status line says that its maker
+/// resets it until her offer reaches him, and he moves to it; he is asked
+/// nothing of the channel made anew, or of one shared after the switch.
+#[test]
+fn only_the_maker_resets_a_shared_channel_after_the_switch() {
+    let mut s = bob(2);
+    let now = s.now + 10;
+    let alice = member(1);
+    let ours = made_new(&s, 0, "ours", now);
+    let mut taken = filing(8, "theirs");
+    taken.came = Came::Taken(alice.public_key());
+    acts(&s, 0, Do::File(taken), now);
+    let theirs = Shared::of(8);
+    labels(&s, 0, &alice.public_key(), Some("alice"), now);
+    written_by(&s, 0, &ours, &[&alice], now);
+    written_by(&s, 0, &theirs, &[&alice], now);
+    s.meet(&[0, 1]);
+    for n in 0..2 {
+        crate::lists::follow(&s[n].conn, &s[n].identity, now).unwrap();
+        out(&s, n, now);
+        owes_the_switch(&s, n, &ours);
+        owes_the_switch(&s, n, &theirs);
+    }
+    // A channel shared after the switch is owed nothing.
+    holds(&s, 0, 9, "after", now);
+
+    let mut owed = after_the_switch_on(&s, 0);
+    owed.sort();
+    assert_eq!(
+        owed,
+        [
+            ("ours".to_string(), "resets"),
+            ("theirs".to_string(), "for_its_maker")
+        ]
+    );
+    let shared = shared_status(&s, 0, now);
+    assert_eq!(
+        shared["reset_by_its_maker"][0]["says"],
+        "\"theirs\" waits for the person who made it to reset it after the update. If they \
+         left it, reset it: cordelia shared reset theirs"
+    );
+    assert_eq!(shared["reset_by_its_maker"].as_array().unwrap().len(), 1);
+    assert_eq!(shared["reset_waits"], serde_json::json!([]));
+
+    let conn = &s[0].conn;
+    let all = |_: &Channel| true;
+    assert_eq!(
+        reset_after_the_switch(conn, &s[0].identity, now, &all).unwrap(),
+        1
+    );
+    let offer = st(rows::offer_from(conn, &ours.id, &s.key(0)))
+        .unwrap()
+        .unwrap();
+    assert!(offer.sealed_to.contains(&alice.public_key()));
+    assert!(offer.sealed_to.contains(&s.key(1)));
+    assert_eq!(row(&s, 0, &ours).state, State::Moved);
+    let new = filed_as(&s, 0, "ours");
+    assert_ne!(new.id, ours.id);
+    // Once: nothing is owed of "ours", or of the channel made anew.
+    assert_eq!(
+        after_the_switch_on(&s, 0),
+        [("theirs".to_string(), "for_its_maker")]
+    );
+    assert_eq!(
+        reset_after_the_switch(conn, &s[0].identity, now, &all).unwrap(),
+        0
+    );
+    // The desktop follows the laptop's lists, and resets nothing.
+    follows(&mut s, 0, 1, now);
+    assert_eq!(
+        reset_after_the_switch(&s[1].conn, &s[1].identity, now, &all).unwrap(),
+        0
+    );
+    assert_eq!(filed_as(&s, 1, "ours").id, new.id);
+    assert_eq!(
+        after_the_switch_on(&s, 1),
+        [("theirs".to_string(), "for_its_maker")]
+    );
+
+    // Alice resets "theirs": Bob moves to her offer, and is owed nothing.
+    stores(
+        &s,
+        0,
+        &offer_by(
+            &alice,
+            &theirs,
+            20,
+            &[alice.public_key(), s.key(0), s.key(1)],
+            now,
+            2,
+        ),
+        now,
+    );
+    // Once the offer is read, nothing more is said of the reset.
+    assert!(after_the_switch_on(&s, 0).is_empty());
+    let conn = &s[0].conn;
+    let plan = move_plan(conn, &s[0].identity, &relays(), "theirs", None, None, now).unwrap();
+    make_move(conn, &s[0].identity, &plan.what, now).unwrap();
+    assert_eq!(
+        reset_after_the_switch(conn, &s[0].identity, now, &all).unwrap(),
+        0
+    );
+    assert!(after_the_switch_on(&s, 0).is_empty());
+    assert!(st(rows::switch_owed(conn)).unwrap().is_empty());
+    let shared = shared_status(&s, 0, now);
+    assert_eq!(shared["reset_by_its_maker"], serde_json::json!([]));
+}
+
+/// The person who made a shared channel resets it after the switch only
+/// once every key that stays has an ML-KEM key (decision 2026-12-16
+/// (post-quantum seals), rules 9 and 13): until then it waits, and the
+/// maker's devices name each key that has none, in an amber line. Dave's
+/// key has none at the relays: nothing is reset, and no offer is written;
+/// once it has one, the reset seals to him.
+#[test]
+fn the_maker_waits_for_every_kem_key() {
+    use crate::sharing::six_words;
+    let s = bob(1);
+    let now = s.now + 10;
+    let ours = made_new(&s, 0, "ours", now);
+    let alice = member(1);
+    // No device of the tests: no ML-KEM key of it is at the relays.
+    let dave = NodeIdentity::generate().unwrap();
+    for member in [&alice, &dave] {
+        labels(&s, 0, &member.public_key(), Some("a member"), now);
+    }
+    written_by(&s, 0, &ours, &[&alice, &dave], now);
+    owes_the_switch(&s, 0, &ours);
+    let (conn, identity) = (&s[0].conn, &s[0].identity);
+
+    let owed = after_the_switch(conn, identity).unwrap();
+    assert!(
+        matches!(&owed[..], [AfterTheSwitch::Waits(row, keys)]
+            if row.name == "ours" && keys == &[dave.public_key()]),
+        "{owed:?}"
+    );
+    let all = |_: &Channel| true;
+    assert_eq!(
+        reset_after_the_switch(conn, identity, now, &all).unwrap(),
+        0
+    );
+    assert!(
+        st(rows::offer_from(conn, &ours.id, &s.key(0)))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(row(&s, 0, &ours).state, State::Held);
+    let shared = shared_status(&s, 0, now);
+    let dave_form = format!("({}) \"a member\"", six_words(&dave.public_key()));
+    assert_eq!(
+        shared["reset_waits"],
+        serde_json::json!([{
+            "channel": "ours",
+            "devices": [dave_form],
+            "says": format!("\"ours\" is not reset yet: {dave_form} has not updated"),
+        }])
+    );
+    assert_eq!(
+        reset_waits_line("ours", &["a".into(), "b".into()]),
+        "\"ours\" is not reset yet: a and b have not updated"
+    );
+
+    // Dave updates: his key is at the relays, and the reset seals to him.
+    crate::several::known(&dave);
+    assert_eq!(
+        reset_after_the_switch(conn, identity, now, &all).unwrap(),
+        1
+    );
+    let offer = st(rows::offer_from(conn, &ours.id, &s.key(0)))
+        .unwrap()
+        .unwrap();
+    assert!(offer.sealed_to.contains(&dave.public_key()));
+    assert!(offer.sealed_to.contains(&alice.public_key()));
+}
+
+/// Each of the person's devices whose ML-KEM key this device does not
+/// hold has not updated yet, and the look names it (decision 2026-12-16
+/// (post-quantum seals), rule 9), until its key is read; this device does
+/// not name itself. A device on a hybrid change has no update to finish
+/// (rule 12).
+#[test]
+fn a_device_with_no_new_key_is_named_until_it_updates() {
+    use crate::look::{Shown, look};
+    use crate::several::knows_kem_of;
+    use crate::state::AtRelays;
+
+    crate::several::only_what_was_read();
+    let s = bob(2);
+    let now = s.now + 10;
+    // The laptop read the desktop's in the personal channel: it is as if
+    // the desktop had not updated yet.
+    s[0].conn
+        .execute("DELETE FROM kem_keys WHERE key = ?1", [&s.key(1)[..]])
+        .unwrap();
+    let seen = look(&s[0].conn, &s[0].identity, &AtRelays::default(), now).unwrap();
+    assert!(!seen.finish_update);
+    // The desktop was added since the statement, and counts.
+    let desktop: &Shown = &seen
+        .added
+        .iter()
+        .find(|device| device.device.key == encode_public_key(&s.key(1)).unwrap())
+        .unwrap()
+        .device;
+    assert_eq!(seen.not_updated, std::slice::from_ref(desktop));
+    knows_kem_of(&s[0].conn, &s[1].identity);
+    let seen = look(&s[0].conn, &s[0].identity, &AtRelays::default(), now).unwrap();
+    assert!(seen.not_updated.is_empty());
 }

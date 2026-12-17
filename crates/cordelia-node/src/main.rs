@@ -1432,6 +1432,9 @@ mod tests {
                 removed_holds_shared_secs: None,
                 removed_holds_shared: Vec::new(),
                 repository_ambers: Vec::new(),
+                finish_update: false,
+                not_updated: Vec::new(),
+                reset_waits: Vec::new(),
             }
         );
 
@@ -1445,6 +1448,20 @@ mod tests {
         // nor one of which this device does not know when it applied it.
         let all_applied = edit(&|look| look["devices"][1]["applied"] = 3.into());
         assert_eq!(all_applied.removal_not_applied_secs, None);
+        // Where the update stands (decision 2026-12-16 (post-quantum
+        // seals), rules 9 and 12).
+        let update = edit(&|look| {
+            look["finish_update"] = true.into();
+            look["not_updated"] = serde_json::json!([
+                { "key": "k", "label": "phone", "words": "a b c d" },
+                { "key": "l", "label": "", "words": "e f g h" },
+            ]);
+        });
+        assert!(update.finish_update);
+        assert_eq!(
+            update.not_updated,
+            ["(a b c d) \"phone\"", "the device (e f g h)"]
+        );
         // A head set aside on a device that goes on: from the newest
         // (decision 2026-10-24 (removal), rule 11). On a closed device it
         // is no amber: the device is red.

@@ -418,10 +418,10 @@ The responder MUST reject the handshake if:
 
 #### 4.1.4 Version Negotiation
 
-Phase 1 defines protocol version `1`. The version range allows future protocol evolution without breaking changes:
+The protocol version is `2` (`PROTOCOL_VERSION`), and a node offers exactly it, as `version_min` and `version_max` both: every seal to a device is hybrid since version 2, so a node of version `1` (alpha.23 and before) is refused, both ways, and is never handed a seal it cannot open (decision 2026-12-16 (post-quantum seals), rules 10 and 11). The range allows a later version to accept more than one:
 
 - If `version_min <= peer_version_max` AND `version_max >= peer_version_min`: negotiate the highest common version
-- Otherwise: reject with `version: 0` and `reject_reason: "incompatible version range"`
+- Otherwise: reject with `version: 0` and `reject_reason: "incompatible version range"`. The initiator reads that refusal, and an accept of any version but its own, as an incompatible version.
 
 #### 4.1.5 Timestamp Validation
 

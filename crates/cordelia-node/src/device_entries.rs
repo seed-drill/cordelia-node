@@ -2101,6 +2101,29 @@ impl DeviceEntries {
         }
     }
 
+    /// After the switch, reset each shared channel the person made and owes
+    /// its reset, once it was read since the node started, on a device on a
+    /// hybrid change (decision 2026-12-16 (post-quantum seals), rule 13;
+    /// [`cordelia_api::shared_anew::reset_after_the_switch`]).
+    fn shared_reset_after_the_switch(&self) {
+        let fetched = cordelia_api::shared_sender::fetched_of(&self.state, self.clock.now());
+        let db = lock(&self.state.db);
+        let identity = &self.state.identity;
+        match cordelia_api::shared_anew::reset_after_the_switch(
+            &db,
+            identity,
+            self.unix(),
+            &fetched,
+        ) {
+            Ok(0) => {}
+            Ok(made) => {
+                tracing::info!(made, "reset shared channels after the update");
+                self.state.own_channels.written();
+            }
+            Err(e) => tracing::debug!(error = %e, "could not reset a shared channel"),
+        }
+    }
+
     /// Read once the lists of a person's reads and of bounds that the store
     /// held from before step 20 (decision 2026-10-25, rule 1;
     /// [`cordelia_api::reader::read_held_lists`]): at the first pass at
@@ -4448,6 +4471,7 @@ impl DeviceEntries {
                 return;
             }
             self.shared_make_owed();
+            self.shared_reset_after_the_switch();
         }
         // A channel moved from whose offer waits to be at this relay is
         // pushed there, its offer alone (decision 2026-10-10 §7).

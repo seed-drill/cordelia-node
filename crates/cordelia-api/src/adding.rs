@@ -1431,6 +1431,7 @@ impl<'a> Brought<'a> {
             &following.phrase_channel,
             &following.statement_key,
             identity,
+            crate::person::stands_on(conn)?,
         )
         .map_err(|e| PersonError::Held(format!("the entry that stopped this device: {e}")))?
         .statement

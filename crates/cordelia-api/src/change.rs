@@ -534,6 +534,7 @@ mod tests {
             &derive::channel_id(&phrase.channel_secret().unwrap()).unwrap(),
             &phrase.statement_key().unwrap(),
             identity,
+            change_entry::StandsOn::Old,
         )
         .unwrap()
         .secret

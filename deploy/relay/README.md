@@ -254,24 +254,26 @@ too, after `compose.yml`, or the container comes back at 512 MiB.
 
 Read the release's upgrade notes first.
 
-**Upgrading to this version, from 0.2.0-alpha.19: relays that list each
-other take it together.** A relay of alpha.19 that lists a relay of this
-version asks it each cycle for each channel of the older kind that it
-holds, and gets nothing; what it pushes of that kind is refused, and it
-tries again. Entries of channels from their secrets pass between the two as
-before, and devices of either version go on through either relay
-([decision 2026-11-10](../../docs/decisions/2026-11-10-removing-the-older-kind.md),
-rule 8).
+**Upgrading to this version: every relay and every device the same day,
+relays first.** This version names protocol version 2 at the handshake and
+takes no other; a node of 0.2.0-alpha.23 or before names 1. The two refuse
+each other, both ways: a device of alpha.23 reaches no relay of this
+version, and a relay of alpha.23 carries nothing for a device of this
+version
+([decision 2026-12-16](../../docs/decisions/2026-12-16-post-quantum-seals.md),
+rules 10 and 11).
 
 Before you upgrade a relay, **list by key each relay that this one works
 with** (section 7). A default relay named without a key has the key that is
 compiled in.
 
-**Only a relay of 0.2.0-alpha.19 is taken over**
+**Only a relay of 0.2.0-alpha.19 to 0.2.0-alpha.23 is taken over**
 ([decision 2026-11-10](../../docs/decisions/2026-11-10-removing-the-older-kind.md),
-rules 4 to 6). When it first starts on this version, one step of the
-schema (step 34) drops what it held of the older kind, in one transaction,
-and the log says how long it took. The database file keeps its size:
+rules 4 to 6). When one of alpha.19 first starts on this version, one step
+of the schema (step 34) drops what it held of the older kind, in one
+transaction, and the log says how long it took. Steps 35 and 36 follow,
+for any of them: on a relay, step 35 counts again the room each channel
+takes. The database file keeps its size:
 SQLite uses the room again. A relay of an earlier release does not start
 on this version: it says so, and changes nothing. Upgrade it to
 0.2.0-alpha.19 first (`CORDELIA_VERSION=v0.2.0-alpha.19` and its

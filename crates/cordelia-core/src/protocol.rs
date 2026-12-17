@@ -40,8 +40,13 @@
 
 // ── Wire protocol ────────────────────────────────────────────────────
 
-/// Current protocol version (§3.3).
-pub const PROTOCOL_VERSION: u16 = 1;
+/// Current protocol version (§3.3): 2 since every seal to a device is
+/// hybrid (decision 2026-12-16 (post-quantum seals), rules 10 and 11). A
+/// handshake offers and takes only this version, so a node of the version
+/// before, at 1, and a node of this one refuse each other both ways
+/// (`IncompatibleVersion`), and the older node is never handed a hybrid
+/// seal.
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// Magic number for handshake validation (§4.1.3).
 pub const HANDSHAKE_MAGIC: u32 = 0xC0DE_11A1;
@@ -3225,8 +3230,8 @@ mod tests {
 
     // Wire protocol
     #[test]
-    fn test_protocol_version_is_1() {
-        assert_eq!(PROTOCOL_VERSION, 1);
+    fn test_protocol_version_is_2() {
+        assert_eq!(PROTOCOL_VERSION, 2);
     }
 
     #[test]

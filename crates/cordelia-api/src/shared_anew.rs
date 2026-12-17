@@ -1046,6 +1046,181 @@ pub fn make_owed(
     Ok(made)
 }
 
+// ── After the switch ─────────────────────────────────────────────────
+
+/// Where a shared channel owed a reset after the switch stands on this
+/// device (decision 2026-12-16 (post-quantum seals), rule 13).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterTheSwitch {
+    /// The person made it, and every key that stays has an ML-KEM key:
+    /// this device resets it.
+    Resets(Channel),
+    /// The person made it, and these keys that stay have no ML-KEM key
+    /// yet: it waits for them, and the status names them.
+    Waits(Channel, Vec<[u8; 32]>),
+    /// Someone else made it, or it was moved to: its maker resets it, and
+    /// this device moves when the offer reaches it. Not once an offer it
+    /// may move to is read there.
+    ForItsMaker(Channel),
+}
+
+/// Each shared channel owed a reset after the switch (rule 13), as this
+/// device stands: on a device of the version before still on a change of
+/// an old layout, none, since a new card would be filed under the old
+/// secret (it is red until the person renews: rule 12). A channel no
+/// longer held, or not yet clean after a removal, whose reset that removal
+/// makes, is not among them.
+pub fn after_the_switch(
+    conn: &Connection,
+    identity: &NodeIdentity,
+) -> Result<Vec<AfterTheSwitch>, PersonError> {
+    if crate::person::stands_on(conn)? != cordelia_crypto::change_entry::StandsOn::Hybrid {
+        return Ok(Vec::new());
+    }
+    let Some(held) = held(conn)? else {
+        return Ok(Vec::new());
+    };
+    let own = identity.public_key();
+    let mut owed = Vec::new();
+    for channel in st(rows::switch_owed(conn))? {
+        let Some(row) = st(kept::channel(conn, &channel))? else {
+            continue;
+        };
+        if row.state != State::Held || st(rows::not_clean_of(conn, &channel))?.is_some() {
+            continue;
+        }
+        if row.came != kept::Came::Made {
+            // Once an offer this device may move to is read there, the
+            // reset is made: what is said of it is said of the offer.
+            let offered = judged(conn, identity, &row, None)?
+                .iter()
+                .any(|judged| matches!(judged.is, OfferIs::ForThisDevice(_)));
+            if !offered {
+                owed.push(AfterTheSwitch::ForItsMaker(row));
+            }
+            continue;
+        }
+        let (_, _, _, no_new_key) = staying_with_no_question(conn, &held, &own, &row, true)?;
+        owed.push(match no_new_key.is_empty() {
+            true => AfterTheSwitch::Resets(row),
+            false => AfterTheSwitch::Waits(row, no_new_key),
+        });
+    }
+    Ok(owed)
+}
+
+/// After the switch, the person who made a shared channel resets it once
+/// (decision 2026-12-16 (post-quantum seals), rule 13): on any device of
+/// theirs on a hybrid change, as a removal does, with no key asked about
+/// and only the keys that stay by rule 24, each once it has been read
+/// since the node started (`fetched`), so that its table of keys is whole,
+/// and once every key that stays has an ML-KEM key. Every other member
+/// resets nothing: it moves when the offer reaches it. A row of a channel
+/// dropped, moved from or forgotten goes. Returns how many were reset. No terminal hears
+/// it: the new channel line of each is kept, for the status to show.
+pub fn reset_after_the_switch(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    now: i64,
+    fetched: &dyn Fn(&Channel) -> bool,
+) -> Result<usize, PersonError> {
+    // One past a bound is owed still: it may come back into force.
+    for channel in st(rows::switch_owed(conn))? {
+        let owed = st(kept::channel(conn, &channel))?
+            .is_some_and(|row| matches!(row.state, State::Held | State::NotInForce));
+        if !owed {
+            st(rows::switch_done(conn, &channel))?;
+        }
+    }
+    let mut made = 0;
+    for owed in after_the_switch(conn, identity)? {
+        let AfterTheSwitch::Resets(row) = owed else {
+            continue;
+        };
+        if !fetched(&row) {
+            continue;
+        }
+        let reset = in_one(conn, || {
+            reset_one_after_the_switch(conn, identity, &row, now)
+        })?;
+        made += usize::from(reset);
+    }
+    Ok(made)
+}
+
+/// Reset the channel of `row`, which the person made, after the switch
+/// (rule 13): its new seed sealed hybrid to each key that stays, as a
+/// removal's reset seals it, and none left out for want of an ML-KEM key.
+/// Says whether it was reset; one that is refused is owed still.
+fn reset_one_after_the_switch(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    row: &Channel,
+    now: i64,
+) -> Result<bool, PersonError> {
+    let Some(held) = held(conn)? else {
+        return Err(PersonError::FollowsNoPhrase);
+    };
+    let own = identity.public_key();
+    let (stay, _, line, no_new_key) = staying_with_no_question(conn, &held, &own, row, true)?;
+    if !no_new_key.is_empty() {
+        return Ok(false);
+    }
+    let card = card_of(row)?;
+    let filing = Filing {
+        channel: row.channel,
+        card: card.clone(),
+        name: row.name.clone(),
+        came: Came::Made,
+    };
+    let relays = card.relays().clone();
+    match make_anew_of(
+        conn, identity, &filing, row, relays, &stay, None, &line, now,
+    ) {
+        Ok(_) => {
+            st(rows::switch_done(conn, &row.channel))?;
+            Ok(true)
+        }
+        Err(Failed::Refused(refusal)) => {
+            tracing::debug!(
+                why = %refusal.line,
+                "a shared channel owed a reset after the switch was not reset"
+            );
+            Ok(false)
+        }
+        Err(Failed::Error(e)) => Err(e),
+    }
+}
+
+/// What the maker's devices say of a shared channel the person made that
+/// waits for its reset after the switch (decision 2026-12-16 (post-quantum
+/// seals), rule 13), naming each key that stays and has no ML-KEM key yet,
+/// as a sender is named, a few and then how many more: an amber line.
+pub fn reset_waits_line(name: &str, devices: &[String]) -> String {
+    let has = match devices.len() {
+        1 => "has",
+        _ => "have",
+    };
+    format!(
+        "\"{}\" is not reset yet: {} {has} not updated",
+        crate::messages::cleaned(name),
+        crate::look::named_few(devices, devices.len(), "a device", "devices")
+    )
+}
+
+/// What a member's devices say of a shared channel owed a reset after the
+/// switch that someone else made (rule 13): no level. Its maker resets it,
+/// and this device moves when the offer reaches it; where the maker has
+/// left it, a member resets it by hand.
+pub fn reset_by_its_maker_line(name: &str) -> String {
+    format!(
+        "\"{}\" waits for the person who made it to reset it after the update. If they left \
+         it, reset it: cordelia shared reset {}",
+        crate::messages::cleaned(name),
+        crate::shared_routes::shell_word(name)
+    )
+}
+
 /// The machine of a recovery that removed a key holds each channel it
 /// brought back not yet clean, and owes each its making anew once read
 /// (decision 2026-10-10 §3.5; decision 2026-10-24, rule 24).

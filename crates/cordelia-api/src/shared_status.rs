@@ -246,9 +246,41 @@ pub fn status_of(
             now,
         );
 
+        // Each channel owed a reset after the switch (decision 2026-12-16
+        // (post-quantum seals), rule 13): one the person made that waits
+        // for an ML-KEM key, which the level reads, naming each key that
+        // has none; and one another person made, which waits for its
+        // maker, with no level.
+        let mut reset_waits = Vec::new();
+        let mut reset_by_its_maker = Vec::new();
+        for owed in shared_anew::after_the_switch(conn, identity)? {
+            match owed {
+                shared_anew::AfterTheSwitch::Resets(_) => {}
+                shared_anew::AfterTheSwitch::Waits(row, keys) => {
+                    let devices: Vec<String> = keys
+                        .iter()
+                        .map(|key| crate::sharing::sender_form(conn, &held, &own, key))
+                        .collect::<Result<_, _>>()?;
+                    reset_waits.push(json!({
+                        "channel": row.name,
+                        "devices": devices,
+                        "says": shared_anew::reset_waits_line(&row.name, &devices),
+                    }));
+                }
+                shared_anew::AfterTheSwitch::ForItsMaker(row) => {
+                    reset_by_its_maker.push(json!({
+                        "channel": row.name,
+                        "says": shared_anew::reset_by_its_maker_line(&row.name),
+                    }));
+                }
+            }
+        }
+
         Ok(Some(json!({
             "channels": channels,
             "typed": typed,
+            "reset_waits": reset_waits,
+            "reset_by_its_maker": reset_by_its_maker,
             "removed_device_holds": removed_device_holds,
             "acts_of_removed_devices": acts_of_removed_devices,
             "passed_over": passed_over,

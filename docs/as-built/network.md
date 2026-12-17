@@ -16,6 +16,13 @@ A node says its role in the handshake; a relay also says `heads`
 (`handshake_roles` in `crates/cordelia-node/src/p2p.rs`). A node refuses
 inbound connections if it is personal (`p2p_loop`).
 
+The handshake names protocol version 2 (`PROTOCOL_VERSION`), and a node
+takes no other. A node of alpha.23 or before says 1: it is refused, both
+ways: the node it dials refuses the version (`incompatible version
+range`) and closes the connection, so it is never handed a seal it
+cannot open. Its devices show `memory offline` (`crates/cordelia-network/src/handshake.rs`;
+decision 2026-12-16 (post-quantum seals), rules 10 and 11).
+
 A personal node names its relays under `[[network.bootnodes]]`: an address
 and, usually, the key that must answer there. With none named it uses the
 two default relays compiled into the binary. A key that does not match is

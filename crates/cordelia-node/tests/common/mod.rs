@@ -826,6 +826,14 @@ pub fn node_run_by(bin: PathBuf, name: &'static str, relay_p2p: u16) -> Node {
     node_made(name, "personal", &relays, Some(bin))
 }
 
+/// [`node_run_by`], knowing `relay` by its key, as a device does whose
+/// shared channels name it.
+#[allow(dead_code)]
+pub fn node_run_by_knowing(bin: PathBuf, name: &'static str, relay: &Node) -> Node {
+    let relays = [(format!("127.0.0.1:{}", relay.p2p), Some(key_of(relay)))];
+    node_made(name, "personal", &relays, Some(bin))
+}
+
 /// A relay of the test's own, made, run and asked by the binary at `bin`:
 /// a version before this one ([`node_run_by`]), started.
 pub fn relay_run_by(bin: PathBuf) -> Node {
@@ -940,11 +948,11 @@ pub async fn refuses_at_once(conn: &quinn::Connection, protocol: Protocol) -> bo
     )
 }
 
-/// The variable that names the binary of the version before: alpha.19,
-/// the one release this version works beside and takes over from
-/// (decision 2026-11-10 (older kind), rules 4 and 10). The tests that run
-/// it as a relay or a device read it (`.github/workflows/ci.yml`,
-/// `VERSION_BEFORE`; TESTING.md).
+/// The variable that names the binary of the version before: alpha.23,
+/// the one release this version takes over in place, and refuses at the
+/// handshake (decision 2026-12-16 (post-quantum seals), rules 10 to 12).
+/// The tests that run it as a relay or a device read it
+/// (`.github/workflows/ci.yml`, `VERSION_BEFORE`; TESTING.md).
 pub const BINARY_BEFORE: &str = "CORDELIA_TEST_BINARY_BEFORE";
 
 /// Whether the tests run in CI, as GitHub says it: `CI` is `true`. A `CI`
@@ -1737,12 +1745,10 @@ pub fn words_shown(said: &str) -> String {
 /// `cordelia phrase` on a device that follows none: an Enter to see the
 /// words, which are read off the terminal, as a person writes them down,
 /// and typed back. Returns the words. A device of the version before
-/// ([`node_run_by`]) shows the words with no Enter first.
+/// ([`node_run_by`]) asks the same.
 pub fn makes_a_phrase(device: &Node, label: &str) -> String {
     let mut at = device.at_terminal(&["phrase", "--name", label]);
-    if device.bin.is_none() {
-        at.says("press Enter to see your new phrase").types("");
-    }
+    at.says("press Enter to see your new phrase").types("");
     at.says("Press Enter when you have");
     let words = words_shown(&at.said);
     at.types("");

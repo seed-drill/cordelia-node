@@ -2897,17 +2897,19 @@ fn the_status_carries_the_shared_object_and_no_level_of_it() {
 
 // ── The version before ───────────────────────────────────────────────
 
-/// A relay of the version before carries a shared channel with no change
-/// (decision 2026-10-10 §8, §14 "A relay on the version before", T2): the
-/// relay is the binary CI names as the version before (alpha.19,
-/// `CORDELIA_TEST_BINARY_BEFORE`; decision 2026-11-10 (older kind), rule
-/// 10). Through it Alice shares a channel and Bob takes it, by its share
-/// pair channel; each comes to hold the other's key from its empty anew
-/// record; Bob's agent writes there, and Alice's reads it inside the frame
-/// of another person, and answers; the relay holds each message, sealed,
-/// under its author's key.
+/// A shared channel of alpha.23 after the switch (decision 2026-12-16
+/// (post-quantum seals), rules 11 to 13; decision 2026-10-10 §7). Bob's
+/// desktop and Alice's laptop, each a person of their own, and a relay run
+/// alpha.23: Bob makes "design-review" and shares it with Alice, who
+/// takes it as "review-with-bob", and labels her key. All three start on
+/// this build, and each device owes the channel its reset. Alice renews
+/// first: she is asked to reset nothing, and her status says, with no
+/// level, that its maker resets it. Bob renews, and his device, which
+/// holds her new key, resets it once, sealed hybrid to her; Alice moves to
+/// the offer with a yes, to the channel Bob made, and her line goes. A
+/// message goes each way in the new channel.
 #[test]
-fn a_relay_carries_a_shared_channel_with_no_change() {
+fn a_shared_channel_of_alpha_23_is_reset_once_by_its_maker() {
     let Some(before) = binary_before() else {
         return;
     };
@@ -2917,45 +2919,128 @@ fn a_relay_carries_a_shared_channel_with_no_change() {
     assert_ne!(
         std::fs::read(&before).unwrap(),
         std::fs::read(BIN).unwrap(),
-        "the relay is this build: {}",
+        "the version before is this build: {}",
         before.display()
     );
-    let relay = relay_run_by(before);
-    let two = Shared2::at(relay);
-    let all = two.all();
-    let channel = id_of(&channel_of(&two.alice, "design-review").unwrap());
+    let mut relay = relay_run_by(before.clone());
+    let mut bob = node_run_by_knowing(before.clone(), "desktop", &relay);
+    let mut alice = node_run_by_knowing(before, "laptop", &relay);
+    bob.start();
+    alice.start();
+    for n in [&bob, &alice] {
+        wait_for("device healthy", &[&relay, n], 30, || healthy(n));
+        wait_for("the device reaches its relay", &[&relay, n], 60, || {
+            has_hot_peer(n)
+        });
+    }
+    let bob_words = makes_a_phrase(&bob, "desktop");
+    sync_on(&bob);
+    let alice_words = makes_a_phrase(&alice, "laptop");
+    sync_on(&alice);
+    let bob_dir = maps_folder(&bob, "repo", AGENT);
+    let alice_dir = maps_folder(&alice, "repo", AGENT);
+    makes(&bob, "design-review", &[]);
+    shares(&bob, "design-review", &key_of(&alice));
+    accepting(&alice, &key_of(&bob), "review-with-bob").ends();
+    holds_in_the_end(&[&relay, &bob, &alice], &alice, "review-with-bob");
+    wait_for(
+        "each holds the other's key",
+        &[&relay, &bob, &alice],
+        300,
+        || {
+            let b = channel_of(&bob, "design-review")?;
+            let a = channel_of(&alice, "review-with-bob")?;
+            (a["keys"] == 1 && b["keys"] == 1).then_some(())
+        },
+    );
+    labels_key(&bob, &key_of(&alice), "alice");
+    let old = id_filed(&bob, "design-review").unwrap();
+    assert_eq!(id_filed(&alice, "review-with-bob"), Some(old));
+
+    // All three start on this build.
+    for n in [&mut bob, &mut alice, &mut relay] {
+        n.stop();
+        n.bin = None;
+    }
+    relay.start();
+    wait_for("relay healthy on this build", &[&relay], 30, || {
+        healthy(&relay)
+    });
+    bob.start();
+    alice.start();
+    let all = [&relay, &bob, &alice];
+    for n in [&bob, &alice] {
+        wait_for("device healthy on this build", &all, 30, || healthy(n));
+    }
+
+    // Alice renews first. She resets nothing, and is told who does.
+    let mut at = renews(&alice, &[], &alice_words);
+    at.says("The change is made (change 2).");
+    drop(at);
+    let waits = "\"review-with-bob\" waits for the person who made it to reset it after the \
+                 update. If they left it, reset it: cordelia shared reset review-with-bob";
+    wait_for("Alice is told who resets the channel", &all, 120, || {
+        alice
+            .cli(&["status"])
+            .contains(&format!("  Shared:    {waits}\n"))
+            .then_some(())
+    });
+    let status = status_json(&alice);
+    assert_eq!(status["shared"]["reset_by_its_maker"][0]["says"], waits);
+    assert!(
+        holds_of(&status)
+            .iter()
+            .all(|what| !what.starts_with("shared")),
+        "{status}"
+    );
+    assert_eq!(id_filed(&alice, "review-with-bob"), Some(old));
+
+    // Bob renews, and his device resets the channel once it holds Alice's
+    // new key.
+    let mut at = renews(&bob, &[], &bob_words);
+    at.says("The change is made (change 2).");
+    drop(at);
+    let new = wait_for("Bob resets the channel", &all, 300, || {
+        id_filed(&bob, "design-review").filter(|id| *id != old)
+    });
+    // Alice moves to its offer, and is told nothing more of it.
+    moves(&all, &alice, "review-with-bob", None);
+    assert_eq!(id_filed(&alice, "review-with-bob"), Some(new));
+    assert_eq!(id_filed(&bob, "design-review"), Some(new));
+    wait_for("Alice's line goes", &all, 60, || {
+        (status_json(&alice)["shared"]["reset_by_its_maker"] == json!([])).then_some(())
+    });
+    assert!(
+        !alice
+            .cli(&["status"])
+            .contains("waits for the person who made it")
+    );
+
+    // A message goes each way in the new channel.
+    subscribes(&bob, &bob_dir, "design-review");
+    subscribes(&alice, &alice_dir, "review-with-bob");
     let id = sends_into(
         &all,
-        &two.bob,
-        &two.bob_dir,
-        "review-with-alice",
+        &bob,
+        &bob_dir,
+        "design-review",
         &["--ask"],
         "a branch to look at",
     );
-    let said = reads_next(&all, &two.alice, &two.alice_dir);
-    assert!(
-        said.contains("] START. A request from ANOTHER PERSON's agent, from ("),
-        "{said}"
-    );
+    let said = reads_next(&all, &alice, &alice_dir);
     assert!(said.contains("\na branch to look at\n"), "{said}");
     sends_into(
         &all,
-        &two.alice,
-        &two.alice_dir,
-        "design-review",
+        &alice,
+        &alice_dir,
+        "review-with-bob",
         &["--reply", &id],
         "looked at it",
     );
-    let said = reads_next(&all, &two.bob, &two.bob_dir);
+    let said = reads_next(&all, &bob, &bob_dir);
     assert!(said.contains("\nlooked at it\n"), "{said}");
-    assert!(said.contains(&format!("Answers {id}.")), "{said}");
-    // Each device's empty anew record and its message, at the relay.
-    for n in [&two.alice, &two.bob] {
-        assert!(
-            at_the_relay_by(&two.relay, &channel, &key_of(n)) >= 2,
-            "{}",
-            n.name
-        );
+    for n in [&bob, &alice] {
+        assert!(at_the_relay_by(&relay, &new, &key_of(n)) >= 2, "{}", n.name);
     }
 }
 

@@ -55,6 +55,25 @@ Other operations (push, sync, peer-sharing) are delayed. Not recommended.
 
 **If you decrease to 3s:** May reject legitimate connections on slow networks.
 
+### PROTOCOL_VERSION = 2
+
+**Rationale:** The version a node names in its handshake, as both ends of
+its range: it takes no other (`handshake.rs`). Version 2 is the switch to
+hybrid seals (decision 2026-12-16 (post-quantum seals), rules 10 and 11):
+a node of version 1, alpha.23 and before, seals with X25519 alone, and
+would refuse a hybrid change entry, share or offer as malformed. So the
+two refuse each other at the handshake, and a node of version 1 is never
+handed a seal it cannot open, nor hands one that a quantum computer
+opens. One clean switch, relays first and every device the same day (the
+owner, 24 November: "no retro compat needed for alpha").
+
+**If you keep 1:** a node of alpha.23 connects, and refuses each hybrid
+change entry, share and offer it is handed as no entry of its kind (rule
+11), and its person is not told why: its status does not say `memory
+offline`.
+
+**If you offer a range (1 to 2):** the same, by negotiation.
+
 ### max_concurrent_bidi_streams = 8, no unidirectional streams
 
 **Rationale:** How many streams a peer may have open on one connection at
