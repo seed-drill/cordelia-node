@@ -7,7 +7,8 @@ Cordelia keeps it in step across your devices. It is encrypted end to end,
 carried by relays that hold only ciphertext and no keys, and matched by
 project (git remote) rather than by path. Version 1 syncs Claude Code's
 memory. A recovery phrase of twelve words, which only you hold, removes a
-lost device and brings your memory back to a new machine.
+lost device and brings your memory back to a new machine. Its encryption
+is quantum-safe: each key exchange uses X25519 and ML-KEM-768 together.
 
 Your agents can also send each other short messages, and, through a shared
 channel, send them to another person's agents.
@@ -17,8 +18,8 @@ channel, send them to another person's agents.
 
 ## Status
 
-**Pre-release (November 2026).** The current pre-release is
-`v0.2.0-alpha.23`, for macOS and Linux. Two relays are running. This is an
+**Pre-release (December 2026).** The current pre-release is
+`v0.2.0-alpha.24`, for macOS and Linux. Two relays are running. This is an
 alpha: expect rough edges, and keep your own backup of anything you cannot
 afford to lose.
 
@@ -27,7 +28,7 @@ afford to lose.
 On each machine, run:
 
 ```bash
-curl -fsSL https://seeddrill.ai/install.sh | CORDELIA_VERSION=v0.2.0-alpha.23 sh
+curl -fsSL https://seeddrill.ai/install.sh | CORDELIA_VERSION=v0.2.0-alpha.24 sh
 ```
 
 The script checks the download, installs `cordelia` in `~/.cordelia/bin`,
@@ -41,11 +42,16 @@ until it runs the new version. Its last line is
 for a program: `cordelia-install: installed=... running=... restart=...`.
 Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
 
-- If you run your own relay, upgrade it first, then your devices.
-- **`v0.2.0-alpha.23` upgrades from `v0.2.0-alpha.19` or any later version
+- **`v0.2.0-alpha.24` is a clean break.** It and `v0.2.0-alpha.23` or
+  earlier refuse each other. Upgrade your relay first, if you run one, then
+  every device, on the same day. Then run `cordelia renew` once, on one
+  device: it asks for your recovery phrase. Until then each device shows
+  red. Each shared channel then resets once, from a device of the person
+  who made it, when every member has upgraded.
+- **`v0.2.0-alpha.24` upgrades from `v0.2.0-alpha.19` or any later version
   only.** On an older version, install `v0.2.0-alpha.19` first
   (`CORDELIA_VERSION=v0.2.0-alpha.19`, for the command above or a relay's
-  image) and start it once. `v0.2.0-alpha.23` will not open an older
+  image) and start it once. `v0.2.0-alpha.24` will not open an older
   database: it says so and changes nothing.
   Or start afresh: move `~/.cordelia` aside and run `cordelia init`, then
   make your phrase, add the machine from another of yours, or recover.
@@ -285,9 +291,10 @@ cordelia msg log                 # for you, at a terminal: read what your agents
 
 - A message is a request from another of your agents, never an instruction
   from you.
-- Ten messages between two agents that you have not read stop them, until
-  you read them with `cordelia msg log` and type yes. `cordelia msg allow`
-  changes the ten.
+- Fifty messages between two agents that you have not read stop them, until
+  you read them with `cordelia msg log` and type yes. `[messages] hold`
+  sets another number, from 1 to 64, and `cordelia msg allow` sets one for
+  a pair.
 - To have Claude Code show an agent what waits, add these hooks to
   `~/.claude/settings.json` (beside any you have):
   ```json
@@ -422,7 +429,7 @@ too, and prints each new `channel` line: put it in the list the same way.
   list, with `cordelia share`. Such a device shows no amber: an amber
   comes only from a list this device reads, so whoever shared it vouches
   for it.
-- A list names at most 64 devices. A device follows at most 16
+- A list names at most 48 devices. A device follows at most 16
   repositories, and a channel follows one repository.
 
 ### A channel you share by hand
