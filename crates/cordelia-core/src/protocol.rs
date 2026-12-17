@@ -1381,24 +1381,32 @@ pub const MAX_COUNTED_DEVICES: usize = MAX_CHANGE_DEVICES;
 /// given again. A record that counts is never dropped for room.
 pub const MAX_NOT_COUNTED_RECORDS: usize = 256;
 
-/// How many keys that the 64 kept out each adder that may add keeps among
-/// the records a reader keeps, and among the rows a recovery shows,
+/// How many keys that the bound kept out each adder that may add keeps
+/// among the records a reader keeps, and among the rows a recovery shows,
 /// whatever another key signs, of the records the relays hold (decision
-/// 2026-10-17 §2.2). It is what is left of each bound once the records
-/// that let a key add, or the rows of the devices that count, have their
-/// places, shared among the 64 adders there can be.
-/// Derived: the lesser of (MAX_NOT_COUNTED_RECORDS - (MAX_COUNTED_DEVICES -
-/// 1)) / MAX_COUNTED_DEVICES and (RECOVERY_MAX_DEVICES_SHOWN -
-/// MAX_COUNTED_DEVICES) / MAX_COUNTED_DEVICES.
-pub const KEPT_OUT_PER_ADDER: usize = {
-    let kept = (MAX_NOT_COUNTED_RECORDS - (MAX_COUNTED_DEVICES - 1)) / MAX_COUNTED_DEVICES;
-    let shown = (RECOVERY_MAX_DEVICES_SHOWN - MAX_COUNTED_DEVICES) / MAX_COUNTED_DEVICES;
+/// 2026-10-17 §2.2), where `counted` devices count. It is what is left of
+/// each bound once the records that let a key add, or the rows of the
+/// devices that count, have their places, shared among the `counted`
+/// adders there can be: the lesser of (MAX_NOT_COUNTED_RECORDS - (counted
+/// - 1)) / counted and (RECOVERY_MAX_DEVICES_SHOWN - counted) / counted.
+pub const fn kept_out_per_adder(counted: usize) -> usize {
+    let kept = (MAX_NOT_COUNTED_RECORDS - (counted - 1)) / counted;
+    let shown = (RECOVERY_MAX_DEVICES_SHOWN - counted) / counted;
     if kept < shown { kept } else { shown }
-};
+}
+
+/// [`kept_out_per_adder`] where MAX_COUNTED_DEVICES count: 7. A statement
+/// of the old layout that lists more devices, up to MAX_STATEMENT_DEVICES,
+/// counts each of them until a change is made on this version, and keeps
+/// fewer for each adder meanwhile: 3 where 64 count (decision 2026-12-16
+/// (post-quantum seals), rule 15).
+pub const KEPT_OUT_PER_ADDER: usize = kept_out_per_adder(MAX_COUNTED_DEVICES);
 
 // Checked at compile time: each adder that may add keeps at least one key
-// that the 64 kept out, in both bounds.
+// that the bound kept out, in both bounds, also where a statement of the
+// old layout counts as many devices as a statement may list.
 const _: () = assert!(KEPT_OUT_PER_ADDER >= 1);
+const _: () = assert!(kept_out_per_adder(MAX_STATEMENT_DEVICES) >= 1);
 
 /// The heads of a person's changes that a device keeps, and that a relay
 /// keeps in a slot (decision 2026-10-24 (removal), rules 1 and 14): the
@@ -3141,6 +3149,14 @@ pub const KEM_KEYS_READ_PER_PASS: usize = 2;
 /// minutes, as a repository's list is read again
 /// ([`MEMBERS_READ_INTERVAL_SECS`]).
 pub const KEM_KEY_READ_AGAIN_SECS: i64 = MEMBERS_READ_INTERVAL_SECS as i64;
+
+/// How long a key that is not held stays wanted after it was last asked
+/// for (rule 9): an hour, as long as a command's ask lasts
+/// ([`PAIR_KEY_TYPED_SECS`]). The node asks again for each key it still
+/// wants at each whole pass, or at each read of a list, so a key that has
+/// gone from every list and every channel is wanted no more, and its row
+/// goes.
+pub const KEM_KEY_WANTED_SECS: i64 = PAIR_KEY_TYPED_SECS;
 
 // Checked at compile time: the signed key, with its name, is one entry of
 // 2 KB in its key channel, and with its name in the personal channel too.

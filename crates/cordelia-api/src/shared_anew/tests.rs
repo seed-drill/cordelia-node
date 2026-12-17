@@ -1657,6 +1657,48 @@ fn a_removal_says_how_many_keys_the_cap_and_the_rows_let_go_left_out() {
     assert_eq!(offer.sealed_to.len(), SHARED_MAX_KEYS);
 }
 
+/// A removal's reset leaves out a key whose ML-KEM key this device does
+/// not hold before it counts the 48 that stay, so that the key takes no
+/// place among them (decision 2026-12-16 (post-quantum seals), rules 9 and
+/// 15): with 47 labelled keys, one of them a stranger's whose key the
+/// laptop has not read, the laptop's two devices and the 46 others stay,
+/// none is past the 48, and the stranger is named; the offer is sealed to
+/// 48, not 47 with one more past them.
+#[test]
+fn a_removal_leaves_out_a_key_with_no_kem_key_before_it_counts_the_48() {
+    use crate::sharing::six_words;
+    let mut s = bob(3);
+    let (channel, _) = removed_the_tablet(&mut s, 0);
+    let now = s.now + 20;
+    // No device of the tests: no ML-KEM key of it is at the relays.
+    let stranger = NodeIdentity::generate().unwrap();
+    let members: Vec<NodeIdentity> = (0..SHARED_MAX_KEYS as u32 - 2)
+        .map(|k| member(1_000 + k))
+        .collect();
+    let mut labelled: Vec<&NodeIdentity> = vec![&stranger];
+    labelled.extend(members.iter());
+    written_by(&s, 0, &channel, &labelled, now);
+    for member in &labelled {
+        labels(&s, 0, &member.public_key(), Some("a member"), now);
+    }
+    let conn = &s[0].conn;
+    let said = anew_at_removal(conn, &s[0].identity, &relays(), now).unwrap();
+    assert!(!said[0].contains("past the 48"), "{said:?}");
+    let named = said
+        .iter()
+        .find(|line| line.contains("has no new key at your relays yet"))
+        .unwrap_or_else(|| panic!("{said:?}"));
+    assert!(
+        named.contains(&six_words(&stranger.public_key())),
+        "{named}"
+    );
+    let offer = st(rows::offer_from(conn, &channel.id, &s.key(0)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(offer.sealed_to.len(), SHARED_MAX_KEYS);
+    assert!(!offer.sealed_to.contains(&stranger.public_key()));
+}
+
 /// The asked keys of `shared anew` are those it listed (the review of
 /// slice 8, low 8; property 7): Dave writes in the channel after the
 /// listing, and the answers to the keys listed are refused, with nothing

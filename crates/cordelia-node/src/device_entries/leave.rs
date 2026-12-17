@@ -1868,11 +1868,12 @@ impl Leave {
     ///   channel. Anyone can derive it, so a proof of it proves nothing,
     ///   and is made as any proof is, for the relay's rule.
     /// - The requests are made here, each counted against the shared pass's
-    ///   own counter: a proof, and pulls of its pages from the start, each
-    ///   with `limit` and on from the place the last reached, until the
-    ///   key is found, a page holds nothing or leaves the place where it
-    ///   was, or RELAY_ENTRY_PULL_PAGES pages were read. Nothing is pushed.
-    /// - `counted` is given what the relay handed in each page, as it
+    ///   own counter: a proof, and one pull of one entry from the start.
+    ///   A key channel holds its key's entries alone (rule 8), and a device
+    ///   writes one there, `kem`, so the first is the one; a key whose
+    ///   channel holds anything else first, however much, costs one page
+    ///   of one entry, and no more. Nothing is pushed.
+    /// - `counted` is given what the relay handed in that page, as it
     ///   counts it, before the page is read, as [`Leave::share_pair`] gives
     ///   it.
     /// - Of what comes back, only an entry of that channel that `key`
@@ -1885,8 +1886,7 @@ impl Leave {
         state: &AppState,
         link: &Link,
         key: &[u8; 32],
-        limit: u32,
-        mut counted: impl FnMut(u64),
+        counted: impl FnOnce(u64),
     ) -> Result<KeyChannelRead, SharedRefused> {
         use cordelia_crypto::key_channel;
         let not = |why: &str| SharedRefused::NotAnswered(why.to_string());
@@ -1909,50 +1909,37 @@ impl Leave {
         if !proved {
             return Ok(KeyChannelRead::NotHeld);
         }
-        let mut place = (NO_MARK, 0);
-        let mut pulled = false;
-        for _ in 0..RELAY_ENTRY_PULL_PAGES {
-            if !pulls_on(lock(&self.inner).may_ask_shared(link.name()), pulled)? {
-                break;
-            }
-            let pull = WireMessage::EntryPull(EntryPull {
-                channel,
-                mark: place.0,
-                after: place.1,
-                limit: limit.clamp(1, ENTRY_PAGE_MAX_ENTRIES),
-            });
-            let page = match self
-                .asks_shared(link, Protocol::EntryPull, &pull, || true)
-                .await
-            {
-                Ok(WireMessage::EntryPulled(page)) => page,
-                Ok(_) if !pulled => return Err(not("a pull was not answered with a page")),
-                Err(refused) if !pulled => return Err(refused),
-                _ => break,
-            };
-            pulled = true;
-            counted(
-                page.entries
-                    .iter()
-                    .map(|bytes| entry_cost(bytes.len().saturating_sub(ENTRY_WIRE_OVERHEAD_BYTES)))
-                    .sum(),
-            );
-            let found = page
-                .entries
-                .iter()
-                .take(ENTRY_PAGE_MAX_ENTRIES as usize)
-                .filter_map(|bytes| Entry::from_wire(bytes).ok()?.check().ok())
-                .find_map(|entry| key_channel::read(&entry, key));
-            if found.is_some() {
-                return Ok(KeyChannelRead::Read(found));
-            }
-            let reached = (page.mark, page.next);
-            if page.entries.is_empty() || reached == place {
-                break;
-            }
-            place = reached;
+        if !lock(&self.inner).may_ask_shared(link.name()) {
+            return Err(SharedRefused::AskedEnough);
         }
-        Ok(KeyChannelRead::Read(None))
+        let pull = WireMessage::EntryPull(EntryPull {
+            channel,
+            mark: NO_MARK,
+            after: 0,
+            limit: 1,
+        });
+        let page = match self
+            .asks_shared(link, Protocol::EntryPull, &pull, || true)
+            .await?
+        {
+            WireMessage::EntryPulled(page) => page,
+            _ => return Err(not("a pull was not answered with a page")),
+        };
+        counted(
+            page.entries
+                .iter()
+                .map(|bytes| entry_cost(bytes.len().saturating_sub(ENTRY_WIRE_OVERHEAD_BYTES)))
+                .sum(),
+        );
+        // One entry was asked for: a page that holds more is not read.
+        let found = match page.entries.as_slice() {
+            [one] => Entry::from_wire(one)
+                .ok()
+                .and_then(|entry| entry.check().ok())
+                .and_then(|entry| key_channel::read(&entry, key)),
+            _ => None,
+        };
+        Ok(KeyChannelRead::Read(found))
     }
 
     /// Push, on `link`, this device's own entry `kem` in its key channel:

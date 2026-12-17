@@ -104,13 +104,15 @@ pub fn found(
 /// the node reads its key channel at each relay from its next pass, for an
 /// hour.
 pub fn ask(conn: &Connection, key: &[u8; 32], now: i64) -> Result<(), PersonError> {
-    Ok(rows::ask(conn, key, Some(now))?)
+    Ok(rows::ask(conn, key, true, now)?)
 }
 
 /// The keys whose key channels the node reads at a relay at `now`
 /// (`KEM_KEYS_READ_PER_PASS` at most), and the place to say of each that
-/// its read found none ([`not_found`]).
+/// its read found none ([`not_found`]). A key that nothing has asked for
+/// in `KEM_KEY_WANTED_SECS` is forgotten first: it is wanted no more.
 pub fn wanted(conn: &Connection, now: i64) -> Result<Vec<[u8; 32]>, PersonError> {
+    rows::forget_unasked(conn, now)?;
     Ok(rows::wanted(conn, now, KEM_KEYS_READ_PER_PASS)?)
 }
 
@@ -243,7 +245,7 @@ pub fn at_a_whole_pass(
                 .find_map(|entry| personal_kem(entry, &personal, key));
             match found {
                 Some(signed) => rows::keep(conn, key, &signed.to_bytes())?,
-                None => rows::ask(conn, key, None)?,
+                None => rows::ask(conn, key, false, now)?,
             }
         }
 
@@ -251,7 +253,7 @@ pub fn at_a_whole_pass(
         for row in cordelia_storage::shared::channels(conn)? {
             for key in crate::shared::shown_keys(conn, &row.channel)? {
                 if key != own && rows::signed(conn, &key)?.is_none() {
-                    rows::ask(conn, &key, None)?;
+                    rows::ask(conn, &key, false, now)?;
                 }
             }
         }

@@ -718,12 +718,11 @@ mod tests {
         let begun = begin(&s[0].conn, &s[0].identity, now).unwrap();
         assert_eq!((begun.dropped, begun.written_over), (1, 1));
         assert!(held_rows::hand_overs_held(&s[0].conn).unwrap().is_empty());
-        // What the store holds of the pair channel is the delete, one
-        // revision above the hand-over.
-        let held = entries::channel_entries_after(&s[0].conn, &pair, 0, 10).unwrap();
-        assert_eq!(held.len(), 1);
-        assert!(held[0].entry.delete);
-        assert_eq!(held[0].entry.rev, added.hand_over.rev + 1);
+        // What the store holds of the pair channel is the delete over the
+        // hand-over and over each of its parts, one revision above them.
+        let secret = derive::pair_secret(&s[0].identity, &s.key(1)).unwrap();
+        let held = s[0].stored_in(&secret);
+        crate::several::deletes_over_a_hand_over(&held, &secret, added.hand_over.rev + 1);
 
         // And once it has forgotten, it keeps nothing of any hand-over.
         forget(&s[0].conn, &s[0].identity, true, now).unwrap();
@@ -733,9 +732,8 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        // The delete still waits to be sent.
-        let held = entries::channel_entries_after(&s[0].conn, &pair, 0, 10).unwrap();
-        assert!(held.len() == 1 && held[0].entry.delete);
+        // The deletes still wait to be sent.
+        assert_eq!(s[0].stored_in(&secret), held);
     }
 
     /// A device that forgets follows no phrase: it holds no statement, no

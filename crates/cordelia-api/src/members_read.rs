@@ -699,7 +699,7 @@ fn hand_over(
     let mut turn_now = Vec::new();
     for key in turn {
         if crate::kem::held(conn, &key)?.is_none() {
-            cordelia_storage::kem_keys::ask_at_a_list_read(conn, &key)?;
+            cordelia_storage::kem_keys::ask_at_a_list_read(conn, &key, now)?;
         } else if turn_now.len() < MEMBERS_HANDED_AT_ONCE {
             turn_now.push(key);
         }

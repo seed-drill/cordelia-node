@@ -6,7 +6,7 @@
 //! each of its tables holds is said where those steps made them:
 //! <https://github.com/seed-drill/cordelia-node/blob/c3cc5756/crates/cordelia-storage/src/schema.rs>.
 //! **Step 34 drops the older kind of channel** ([`STEP_34`]). **Step 35
-//! keeps the ML-KEM keys of other devices** ([`STEP_35`], decision
+//! keeps the ML-KEM keys of other devices** ([`step_35`], decision
 //! 2026-12-16 (post-quantum seals), rules 7 and 9). A new database runs
 //! the baseline, then steps 34 and 35.
 //!
@@ -72,25 +72,59 @@ DELETE FROM node_meta WHERE key IN (
 ///   as it travels, signed by its device, once read and checked, and empty
 ///   while it is wanted; `asked_at` is when a command typed the key last
 ///   asked for it (0 where only the node wants it, for a shared channel or
-///   a list); and `tried_at` when its key channel was last read and held
-///   none. A key is derived from its device's seed, so one read is the key
-///   for good.
+///   a list); `wanted_at` when anything last asked for it, so that a key
+///   nothing asks for any more is forgotten; and `tried_at` when its key
+///   channel was last read and held none. A key is derived from its
+///   device's seed, so one read is the key for good.
 /// - **An offer's seal for this device is a hybrid seal** of 1,180 bytes
 ///   (rules 1 and 15), kept in a column of its own, `hybrid_seal`, beside
 ///   `own_seal`, whose check holds it to the 92 bytes of the old seal: a
 ///   row kept before keeps that. SQLite changes no check of a column in
 ///   place, and a column added changes no page but the schema's.
-const STEP_35: &str = r#"
+/// - **A hand-over names the change entry beside it** (rule 16): the hash
+///   that names its parts, in `person_hand_overs.parts_of`, so that the
+///   delete written over a hand-over that has gone is written over its
+///   parts too. A row kept before has none: it had no parts.
+/// - **A relay counts a head's room at the change entry of 64 KiB** (rule
+///   15): each channel it holds with room kept for heads is counted again,
+///   its entries and the heads its slots lack, as `held_cost` counts it
+///   from now; alpha.19 counted each lacking head at 32 KiB.
+fn step_35() -> String {
+    use cordelia_core::protocol::{
+        CHANGE_ENTRY_BYTES, CHANGE_HEADS_ROOM, ENTRY_OVERHEAD_BYTES, entry_cost,
+    };
+    format!(
+        r#"
 CREATE TABLE kem_keys (
     key BLOB PRIMARY KEY NOT NULL,
     signed BLOB,
     asked_at INTEGER NOT NULL DEFAULT 0,
+    wanted_at INTEGER NOT NULL DEFAULT 0,
     tried_at INTEGER
 );
 
 ALTER TABLE shared_anew_offers ADD COLUMN hybrid_seal BLOB
     CHECK(hybrid_seal IS NULL OR (typeof(hybrid_seal) = 'blob' AND length(hybrid_seal) = 1180));
-"#;
+
+ALTER TABLE person_hand_overs ADD COLUMN parts_of BLOB
+    CHECK(parts_of IS NULL OR (typeof(parts_of) = 'blob' AND length(parts_of) = 32));
+
+UPDATE relay_channels SET bytes =
+    (SELECT COALESCE(SUM(length(content)), 0) + COUNT(*) * {overhead} FROM entries
+     WHERE entries.channel_id = relay_channels.channel_id)
+    + {head} * (SELECT COALESCE(SUM(MAX(0, {room} - heads)), 0) FROM (
+        SELECT (SELECT COUNT(*) FROM entries AS held
+                WHERE held.channel_id = room.channel_id AND held.slot = room.slot
+                  AND held.author = room.author AND length(held.head) = 32) AS heads
+        FROM relay_head_rooms AS room WHERE room.channel_id = relay_channels.channel_id)
+      WHERE heads >= 1)
+WHERE channel_id IN (SELECT channel_id FROM relay_head_rooms);
+"#,
+        overhead = ENTRY_OVERHEAD_BYTES,
+        head = entry_cost(CHANGE_ENTRY_BYTES),
+        room = CHANGE_HEADS_ROOM,
+    )
+}
 
 /// Run `sql` and set the schema version to `version` as one transaction:
 /// both happen, or neither. So a start cut short between the two leaves
@@ -156,7 +190,7 @@ pub fn init_db(conn: &Connection) -> Result<(), StorageError> {
         );
     }
     if current < 35 {
-        migrate_in_one(conn, STEP_35, 35).map_err(|e| failed(35, e))?;
+        migrate_in_one(conn, &step_35(), 35).map_err(|e| failed(35, e))?;
         tracing::info!("applied schema step 35 (the ML-KEM keys of other devices)");
     }
     Ok(())
@@ -343,24 +377,35 @@ mod tests {
         assert_eq!(version(&conn), SCHEMA_VERSION);
     }
 
+    /// The tables step 35 changes: each gains a column (decision
+    /// 2026-12-16 (post-quantum seals)).
+    const CHANGED_AT_35: [&str; 2] = ["table|shared_anew_offers|", "table|person_hand_overs|"];
+
     /// The definitions step 35 adds or changes: the table of other
-    /// devices' ML-KEM keys, and the table of offers read, which gains a
-    /// column (decision 2026-12-16 (post-quantum seals)).
+    /// devices' ML-KEM keys, the table of offers read and that of
+    /// hand-overs made, which each gain a column (decision 2026-12-16
+    /// (post-quantum seals)).
     fn kem_keys_table(conn: &Connection) -> Vec<String> {
         definitions(conn)
             .into_iter()
             .filter(|definition| {
                 definition.split('|').nth(2) == Some("kem_keys")
-                    || definition.starts_with("table|shared_anew_offers|")
+                    || CHANGED_AT_35
+                        .iter()
+                        .any(|table| definition.starts_with(table))
             })
             .collect()
     }
 
-    /// `definitions` but the one step 35 changes.
+    /// `definitions` but those step 35 changes.
     fn but_the_offers(definitions: Vec<String>) -> Vec<String> {
         definitions
             .into_iter()
-            .filter(|definition| !definition.starts_with("table|shared_anew_offers|"))
+            .filter(|definition| {
+                !CHANGED_AT_35
+                    .iter()
+                    .any(|table| definition.starts_with(table))
+            })
             .collect()
     }
 
@@ -386,7 +431,7 @@ mod tests {
             .filter(|definition| !of_the_older_kind(definition))
             .collect();
         let added = kem_keys_table(&new);
-        assert_eq!(added.len(), 3, "{added:?}");
+        assert_eq!(added.len(), 4, "{added:?}");
         assert!(
             added
                 .iter()
@@ -571,7 +616,7 @@ mod tests {
         pragmas(&second).unwrap();
         migrate_in_one(&second, BASELINE, ALPHA_19_VERSION).unwrap();
         migrate_in_one(&second, STEP_34, 34).unwrap();
-        migrate_in_one(&second, STEP_35, 35).unwrap();
+        migrate_in_one(&second, &step_35(), 35).unwrap();
         assert_eq!(version(&second), SCHEMA_VERSION);
         assert_eq!(definitions(&first), definitions(&second));
     }

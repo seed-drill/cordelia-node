@@ -1736,10 +1736,13 @@ pub fn words_shown(said: &str) -> String {
 
 /// `cordelia phrase` on a device that follows none: an Enter to see the
 /// words, which are read off the terminal, as a person writes them down,
-/// and typed back. Returns the words.
+/// and typed back. Returns the words. A device of the version before
+/// ([`node_run_by`]) shows the words with no Enter first.
 pub fn makes_a_phrase(device: &Node, label: &str) -> String {
     let mut at = device.at_terminal(&["phrase", "--name", label]);
-    at.says("press Enter to see your new phrase").types("");
+    if device.bin.is_none() {
+        at.says("press Enter to see your new phrase").types("");
+    }
     at.says("Press Enter when you have");
     let words = words_shown(&at.said);
     at.types("");

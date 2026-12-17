@@ -167,22 +167,22 @@ fn a_new_database_is_alpha_19s_before_step_34() {
     assert!(rows(&ours).contains(&"person_clear_mark: Integer(1), a mark of 16 bytes".into()));
 }
 
-/// Test (c). A device and a relay that ran alpha.19 are taken over by this
-/// build (decision 2026-11-10 (older kind), rules 4, 5 and 10). The relay
-/// holds items of the older kind in channels of its own, made through its
-/// own API. The device, a laptop added to a person's desktop of this
-/// build, synced a file each way, and holds rows of the older kind in
-/// every table of that kind, put in once the guard of its first start is
-/// dropped. The laptop and the relay are stopped, and started on this
-/// build: no table of the older kind is left in either, the laptop keeps
-/// `sync.claude.activity` and `sync.claude.last_change` as they were, and
-/// a file goes each way again. How long step 34 takes on the relay's
-/// database is said, as the node logs it and as it takes on a copy.
-// The desktop, of this build, adds a laptop of alpha.19, which has no
-// ML-KEM key: nothing is sealed to it (decision 2026-12-16 (post-quantum
-// seals), rule 9). The version before changes at the switch.
+/// Test (c). Two devices and a relay that ran alpha.19 are taken over by
+/// this build in place (decision 2026-11-10 (older kind), rules 4, 5 and
+/// 10; decision 2026-12-16 (post-quantum seals), rules 14 and 17). The
+/// relay holds items of the older kind in channels of its own, made
+/// through its own API. A person's desktop and laptop, both of alpha.19,
+/// one added to the other by alpha.19 under its change entry of the old
+/// layout, synced a file each way, and the laptop holds rows of the older
+/// kind in every table of that kind, put in once the guard of its first
+/// start is dropped. All three are stopped, and started on this build: no
+/// table of the older kind is left in either the laptop or the relay, the
+/// laptop keeps `sync.claude.activity` and `sync.claude.last_change` as
+/// they were, and a file goes each way again, under the change that
+/// alpha.19 made, which this build opens by its layout. How long step 34
+/// takes on the relay's database is said, as the node logs it and as it
+/// takes on a copy.
 #[test]
-#[ignore = "slice 3: the switch"]
 fn a_device_and_a_relay_of_alpha_19_are_taken_over_and_sync_on() {
     const NOTES: &str = "lab";
     const CHANNELS: usize = 10;
@@ -193,8 +193,8 @@ fn a_device_and_a_relay_of_alpha_19_are_taken_over_and_sync_on() {
     let mut relay = relay_made_by(before.clone());
     relay.start();
     wait_for("relay healthy", &[&relay], 30, || healthy(&relay));
-    let mut laptop = node_run_by(before, "laptop", relay.p2p);
-    let mut desktop = node("desktop", "personal", Some(relay.p2p));
+    let mut laptop = node_run_by(before.clone(), "laptop", relay.p2p);
+    let mut desktop = node_run_by(before, "desktop", relay.p2p);
     laptop.start();
     desktop.start();
     for n in [&laptop, &desktop] {
@@ -254,9 +254,10 @@ fn a_device_and_a_relay_of_alpha_19_are_taken_over_and_sync_on() {
     };
     a_file_each_way(&[&relay, &laptop, &desktop], "alpha-19");
 
-    // The laptop and the relay stop. The laptop holds rows of the older
-    // kind in each of its tables, put in once the guard is dropped.
+    // All three stop. The laptop holds rows of the older kind in each of
+    // its tables, put in once the guard is dropped.
     laptop.stop();
+    desktop.stop();
     relay.stop();
     let laptop_db = laptop.data_dir().join("cordelia.db");
     let kept_by_the_laptop = {
@@ -320,17 +321,19 @@ fn a_device_and_a_relay_of_alpha_19_are_taken_over_and_sync_on() {
     // Each starts on this build.
     relay.bin = None;
     laptop.bin = None;
+    desktop.bin = None;
     relay.start();
     wait_for("relay healthy on this build", &[&relay], 30, || {
         healthy(&relay)
     });
-    laptop.start();
-    wait_for(
-        "laptop healthy on this build",
-        &[&relay, &laptop],
-        30,
-        || healthy(&laptop),
-    );
+    for n in [&mut laptop, &mut desktop] {
+        n.start();
+    }
+    for n in [&laptop, &desktop] {
+        wait_for("device healthy on this build", &[&relay, n], 30, || {
+            healthy(n)
+        });
+    }
     for (n, file) in [(&relay, &relay_db), (&laptop, &laptop_db)] {
         let db = reading(file);
         assert_eq!(
@@ -354,12 +357,15 @@ fn a_device_and_a_relay_of_alpha_19_are_taken_over_and_sync_on() {
         .unwrap_or_else(|| panic!("{}", relay.log_tail()));
     eprintln!("the relay's log: {said}");
 
-    // They sync on.
-    wait_for(
-        "the laptop reaches its relay again",
-        &[&relay, &laptop],
-        60,
-        || has_hot_peer(&laptop),
-    );
+    // They sync on, under the change alpha.19 made.
+    for n in [&laptop, &desktop] {
+        wait_for(
+            "the device reaches its relay again",
+            &[&relay, n],
+            60,
+            || has_hot_peer(n),
+        );
+    }
     a_file_each_way(&[&relay, &laptop, &desktop], "this-build");
+    assert_eq!(person_of(&laptop)["change"], 1);
 }

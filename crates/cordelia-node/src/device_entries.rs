@@ -4220,11 +4220,12 @@ impl DeviceEntries {
             if !self.room_for_a_proof(link, &channel) {
                 continue;
             }
-            let share = self.shared_room_to_take(link);
-            if !self.room_to_take(link) || share < largest {
+            // The read is of one entry, which may be of the largest size
+            // where the key wrote something else there first: the room for
+            // that is asked before it, as for any page of a shared pass.
+            if !self.room_to_take(link) || self.shared_room_to_take(link) < largest {
                 break;
             }
-            let limit = (share / largest).min(u64::from(ENTRY_PAGE_MAX_ENTRIES));
             let counted = |handed: u64| {
                 self.took(link, handed);
                 let mut kept = lock(&self.kept);
@@ -4233,13 +4234,7 @@ impl DeviceEntries {
             };
             let read = self
                 .leave
-                .key_channel(
-                    &self.state,
-                    link,
-                    &key,
-                    u32::try_from(limit).unwrap_or(ENTRY_PAGE_MAX_ENTRIES),
-                    counted,
-                )
+                .key_channel(&self.state, link, &key, counted)
                 .await;
             let now = self.unix();
             match read {

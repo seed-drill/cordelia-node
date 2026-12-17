@@ -1353,6 +1353,10 @@ pub struct HandedOver {
     pub made_at: i64,
     /// Whether the store still holds its entry.
     pub held: bool,
+    /// The hash that names the parts of the change entry written beside
+    /// it (decision 2026-12-16 (post-quantum seals), rule 16): `None` for
+    /// one made before, which had none.
+    pub parts_of: Option<[u8; 32]>,
 }
 
 fn handed_over_from_row(row: &rusqlite::Row) -> rusqlite::Result<HandedOver> {
@@ -1362,6 +1366,7 @@ fn handed_over_from_row(row: &rusqlite::Row) -> rusqlite::Result<HandedOver> {
         rev: row.get::<_, i64>(2)?.max(0) as u64,
         made_at: row.get(3)?,
         held: row.get(4)?,
+        parts_of: row.get(5)?,
     })
 }
 
@@ -1369,7 +1374,7 @@ fn handed_over_from_row(row: &rusqlite::Row) -> rusqlite::Result<HandedOver> {
 /// where it has made none for it.
 pub fn handed_over(conn: &Connection, key: &[u8; 32]) -> Result<Option<HandedOver>, CordeliaError> {
     conn.query_row(
-        "SELECT key, channel, rev, made_at, held FROM person_hand_overs WHERE key = ?1",
+        "SELECT key, channel, rev, made_at, held, parts_of FROM person_hand_overs WHERE key = ?1",
         params![key.as_slice()],
         handed_over_from_row,
     )
@@ -1382,7 +1387,7 @@ pub fn handed_over(conn: &Connection, key: &[u8; 32]) -> Result<Option<HandedOve
 pub fn hand_overs_held(conn: &Connection) -> Result<Vec<HandedOver>, CordeliaError> {
     let mut stmt = conn
         .prepare(
-            "SELECT key, channel, rev, made_at, held FROM person_hand_overs
+            "SELECT key, channel, rev, made_at, held, parts_of FROM person_hand_overs
              WHERE held = 1 ORDER BY made_at ASC, key ASC",
         )
         .map_err(storage)?;
@@ -1395,7 +1400,7 @@ pub fn hand_overs_held(conn: &Connection) -> Result<Vec<HandedOver>, CordeliaErr
 pub fn hand_overs_gone(conn: &Connection) -> Result<Vec<HandedOver>, CordeliaError> {
     let mut stmt = conn
         .prepare(
-            "SELECT key, channel, rev, made_at, held FROM person_hand_overs
+            "SELECT key, channel, rev, made_at, held, parts_of FROM person_hand_overs
              WHERE held = 0 ORDER BY key ASC",
         )
         .map_err(storage)?;
@@ -1405,26 +1410,29 @@ pub fn hand_overs_gone(conn: &Connection) -> Result<Vec<HandedOver>, CordeliaErr
 
 /// The device has made a hand-over for `key`, and its store holds it: in
 /// the pair channel whose ID is `channel`, at revision `rev`, saying it
-/// was made at `made_at`. It takes the place of what was kept of the one
-/// before for that key.
+/// was made at `made_at`, with the parts of a change entry beside it named
+/// by `parts_of`. It takes the place of what was kept of the one before
+/// for that key.
 pub fn note_hand_over(
     conn: &Connection,
     key: &[u8; 32],
     channel: &[u8; 32],
     rev: u64,
     made_at: i64,
+    parts_of: Option<&[u8; 32]>,
 ) -> Result<(), CordeliaError> {
     conn.execute(
-        "INSERT INTO person_hand_overs (key, channel, rev, made_at, held)
-         VALUES (?1, ?2, ?3, ?4, 1)
+        "INSERT INTO person_hand_overs (key, channel, rev, made_at, held, parts_of)
+         VALUES (?1, ?2, ?3, ?4, 1, ?5)
          ON CONFLICT(key) DO UPDATE SET
              channel = excluded.channel, rev = excluded.rev,
-             made_at = excluded.made_at, held = 1",
+             made_at = excluded.made_at, held = 1, parts_of = excluded.parts_of",
         params![
             key.as_slice(),
             channel.as_slice(),
             i64::try_from(rev).unwrap_or(i64::MAX),
             made_at,
+            parts_of.map(|hash| hash.as_slice()),
         ],
     )
     .map_err(storage)?;
@@ -2420,14 +2428,23 @@ mod tests {
         assert!(hand_overs_held(&conn).unwrap().is_empty());
         assert!(!hand_over_gone(&conn, &[1; 32]).unwrap());
 
-        note_hand_over(&conn, &[1; 32], &[0x71; 32], 500, NOW + 9).unwrap();
-        note_hand_over(&conn, &[2; 32], &[0x72; 32], 7, NOW).unwrap();
+        note_hand_over(
+            &conn,
+            &[1; 32],
+            &[0x71; 32],
+            500,
+            NOW + 9,
+            Some(&[0x7a; 32]),
+        )
+        .unwrap();
+        note_hand_over(&conn, &[2; 32], &[0x72; 32], 7, NOW, None).unwrap();
         let first = HandedOver {
             key: [1; 32],
             channel: [0x71; 32],
             rev: 500,
             made_at: NOW + 9,
             held: true,
+            parts_of: Some([0x7a; 32]),
         };
         assert_eq!(handed_over(&conn, &[1; 32]).unwrap(), Some(first.clone()));
         // Those the store holds, in order of when they were made.
@@ -2454,9 +2471,10 @@ mod tests {
         assert_eq!(handed_over(&conn, &[2; 32]).unwrap().unwrap().rev, 7);
 
         // The next one for that key takes the place of what was kept.
-        note_hand_over(&conn, &[1; 32], &[0x71; 32], 501, NOW + 60).unwrap();
+        note_hand_over(&conn, &[1; 32], &[0x71; 32], 501, NOW + 60, None).unwrap();
         let next = handed_over(&conn, &[1; 32]).unwrap().unwrap();
         assert_eq!((next.rev, next.made_at, next.held), (501, NOW + 60, true));
+        assert_eq!(next.parts_of, None);
         let rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM person_hand_overs", [], |row| {
                 row.get(0)
@@ -2467,7 +2485,7 @@ mod tests {
         // A key and a channel's ID are 32 bytes, a revision is at least
         // 1, and whether the store holds it is yes or no: one row is not
         // changed to say otherwise.
-        assert!(note_hand_over(&conn, &[3; 32], &[0x73; 32], 0, NOW).is_err());
+        assert!(note_hand_over(&conn, &[3; 32], &[0x73; 32], 0, NOW, None).is_err());
         for change in ["key = X'0102'", "channel = X'0102'", "rev = 0", "held = 2"] {
             let one_row = format!("UPDATE person_hand_overs SET {change} WHERE rev = 7");
             assert!(conn.execute(&one_row, []).is_err(), "{change}");

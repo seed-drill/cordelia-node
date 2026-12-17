@@ -4163,6 +4163,83 @@ async fn a_device_takes_from_a_relay_no_page_from_the_room_kept_for_a_show() {
     assert_eq!(device.counts("relay").pulled, hands);
 }
 
+/// A key channel is read as one entry from its start, and no more
+/// (decision 2026-12-16 (post-quantum seals), rules 7 and 8): a key that
+/// fills its own channel at a relay with entries of the largest size, and
+/// writes no `kem` there, costs a device that wants its ML-KEM key one pull
+/// of one entry, not page after page, so that what the shared pass takes
+/// of a relay leaves the device's own channels their room (decision
+/// 2026-10-10 §8.4). Read and found with nothing, it is not read again at
+/// the next pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_channel_full_of_junk_costs_one_small_read() {
+    use cordelia_core::protocol::{MAX_ENTRY_NAME_AND_VALUE_BYTES, MAX_ITEM_BYTES};
+    let relay = StandIn::started().await;
+    relay.holds_what_is_proved(true);
+    let mut device = Device::new("laptop");
+    // A key of a member who fills its key channel with what is no key.
+    let filler = NodeIdentity::from_seed([0x6a; 32]).unwrap();
+    let key = filler.public_key();
+    let secret = cordelia_crypto::key_channel::secret(&key).unwrap();
+    let channel = cordelia_crypto::key_channel::id(&key).unwrap();
+    let junk: Vec<Vec<u8>> = (0..40)
+        .map(|n| {
+            let name = format!("junk/{n:02}");
+            let value = Value::Other(vec![0x6a; MAX_ENTRY_NAME_AND_VALUE_BYTES - name.len() - 8]);
+            sealed(&filler, &secret, 1, &name, value).to_wire()
+        })
+        .collect();
+    // The relay hands that channel as a relay of this version would: from
+    // the place asked, at most the entries asked for.
+    relay.pulls(move |pull| {
+        if pull.channel != channel {
+            return EntryPulled {
+                entries: Vec::new(),
+                next: pull.after,
+                mark: pull.mark,
+            };
+        }
+        let from = match pull.mark == [7; 8] {
+            true => pull.after as usize,
+            false => 0,
+        };
+        let page: Vec<Vec<u8>> = junk
+            .iter()
+            .skip(from)
+            .take(pull.limit as usize)
+            .cloned()
+            .collect();
+        EntryPulled {
+            next: (from + page.len()) as u64,
+            entries: page.into_iter().map(Into::into).collect(),
+            mark: [7; 8],
+        }
+    });
+    cordelia_storage::kem_keys::ask(&device.db(), &key, false, device.now()).unwrap();
+    device.connects_to("relay", relay.port, relay.key).await;
+    let pulls_of_it = |requests: Vec<WireMessage>| -> Vec<EntryPull> {
+        requests
+            .into_iter()
+            .filter_map(|request| match request {
+                WireMessage::EntryPull(pull) if pull.channel == channel => Some(pull),
+                _ => None,
+            })
+            .collect()
+    };
+
+    device.passes().await;
+    let pulls = pulls_of_it(relay.requests());
+    assert_eq!(pulls.len(), 1, "{pulls:?}");
+    assert_eq!((pulls[0].after, pulls[0].limit), (0, 1));
+    // What the relay handed in the minute: that one entry, and no more.
+    let (taken, _) = device.engine.in_the_last_minute("relay");
+    assert!(taken > 0 && taken <= entry_cost(MAX_ITEM_BYTES), "{taken}");
+    assert_eq!(cordelia_api::kem::held(&device.db(), &key).unwrap(), None);
+    // Found with nothing, it waits its turn to be read again.
+    device.passes().await;
+    assert!(pulls_of_it(relay.requests()).is_empty());
+}
+
 /// An entry that is sealed by `author` in the channel whose secret is
 /// `secret`: for what a test writes with a key that is no device's here.
 fn sealed(author: &NodeIdentity, secret: &[u8; 32], rev: u64, name: &str, value: Value) -> Entry {
@@ -4876,8 +4953,9 @@ async fn a_proof_is_made_once_for_a_connection_again_on_a_new_one_and_again_afte
 
 /// A hand-over goes from the store of the device that made it two hours
 /// after it was made, on the node's timer. A delete is written over it
-/// and pushed, and the relay then holds the delete, and the hand-over no
-/// more.
+/// and over each of its parts (decision 2026-12-16 (post-quantum seals),
+/// rule 16) and pushed, and the relay then holds the deletes, and the
+/// hand-over and its parts no more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hand_over_is_dropped_after_two_hours_and_the_relay_then_holds_a_delete() {
     assert_eq!(HAND_OVER_KEPT_SECS, 2 * 60 * 60);
@@ -4921,20 +4999,21 @@ async fn a_hand_over_is_dropped_after_two_hours_and_the_relay_then_holds_a_delet
     assert!(adder.holds_of(&pair).contains(&hand_over.id()));
     assert_eq!(of_the_slot(&held_at(&relay, &pair))[0].id(), hand_over.id());
 
-    // At two hours the pass drops it, writes the delete over it, and
-    // pushes the delete.
+    // At two hours the pass drops it, writes the deletes over it and its
+    // parts, and pushes them.
     adder.clock.run_ahead(Duration::from_secs(60));
     adder.passes().await;
     assert!(!adder.holds_of(&pair).contains(&hand_over.id()));
-    // The parts, which hold no secret, stay.
     let held = held_at(&relay, &pair);
     assert_eq!(held.len(), 1 + parts);
+    for entry in &held {
+        assert_eq!(
+            (entry.author, entry.rev, entry.delete),
+            (adder.key(), hand_over.rev + 1, true)
+        );
+    }
     let held = of_the_slot(&held);
     assert_eq!(held.len(), 1, "the relay holds one entry of the slot");
-    assert_eq!(
-        (held[0].author, held[0].slot, held[0].rev, held[0].delete),
-        (adder.key(), hand_over.slot, hand_over.rev + 1, true)
-    );
     // What the device keeps of the hand-over is its revision.
     let kept = held_rows::handed_over(&adder.db(), &new.key()).unwrap();
     let kept = kept.unwrap();
@@ -4945,15 +5024,15 @@ async fn a_hand_over_is_dropped_after_two_hours_and_the_relay_then_holds_a_delet
         adder.passes().await;
     }
     assert_eq!(adder.counts("relay").pushed, sent);
-    // It went to every relay that was sent the hand-over: nothing is
+    // They went to every relay that was sent the hand-over: nothing is
     // kept of the pair channel at any relay after the next pass, and the
-    // delete stays in the store, above the hand-over.
+    // deletes stay in the store, above the hand-over and its parts.
     let (relay_key, personal) = (key_of(&relay), adder.personal());
     let db = adder.db();
     assert!(!kept_rows::keeps_any_anywhere(&db, &pair).unwrap());
     let stored = entries::channel_entries_after(&db, &pair, 0, 10).unwrap();
-    assert_eq!(stored.len(), 1);
-    assert!(stored[0].entry.delete);
+    assert_eq!(stored.len(), 1 + parts);
+    assert!(stored.iter().all(|held| held.entry.delete));
     // What is kept of the device's own channels there stays.
     assert!(kept_rows::keeps_any(&db, &relay_key, &personal).unwrap());
 }
@@ -12909,7 +12988,9 @@ async fn a_push_open_at_the_commit_that_closes_the_device_is_reset() {
 /// relay was sent, and nothing else (decision 2026-10-24 (removal), rules
 /// 4, 5 and 10): the hand-over carries the secret it follows, which is not
 /// clear, and is dropped from its store; the delete withdraws it at the
-/// relay. What it wrote in a channel of its own waits.
+/// relay, and one over each of its parts withdraws those (decision
+/// 2026-12-16 (post-quantum seals), rule 16). What it wrote in a channel
+/// of its own waits.
 ///
 /// Taken out: the delete sent (the relay is sent nothing: the first
 /// fails); the hand-over dropped on a closed device (no delete is written:
@@ -12961,8 +13042,14 @@ async fn a_closed_device_sends_the_delete_over_a_hand_over_and_nothing_else() {
     laptop.sends().await;
     laptop.passes().await;
     let sent = pushed(&relay.requests());
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert!(sent[0].delete && sent[0].channel == pair && sent[0].author == laptop.key());
+    assert_eq!(
+        sent.len(),
+        1 + cordelia_core::protocol::HAND_OVER_PARTS,
+        "{sent:?}"
+    );
+    for entry in &sent {
+        assert!(entry.delete && entry.channel == pair && entry.author == laptop.key());
+    }
     assert_eq!(laptop.has_leave("relay"), Err(NoLeave::Closed));
 }
 

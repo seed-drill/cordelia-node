@@ -187,6 +187,20 @@ pub struct Written {
     pub parts: Vec<(String, Vec<u8>)>,
 }
 
+impl Written {
+    /// The hash that names the parts ([`part_name`]): that of the change
+    /// entry they hold, joined.
+    pub fn parts_of(&self) -> [u8; 32] {
+        crate::sha256(
+            &self
+                .parts
+                .iter()
+                .flat_map(|(_, part)| part.iter().copied())
+                .collect::<Vec<u8>>(),
+        )
+    }
+}
+
 impl fmt::Debug for Written {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Written")
@@ -387,11 +401,13 @@ impl HandOver {
     /// Read a hand-over, strictly, as the device `device` that it is for,
     /// from the device whose key is `adder`: `value` is the value of the
     /// entry `hand-over`, and `part` gives the value of the entry of a
-    /// name beside it, where there is one. The seal is opened with the
-    /// device's keys, for a hand-over from that adder to it; the change
-    /// entry is joined from its parts, and taken only where it has the hash
-    /// the hand-over names. And it is checked that it holds together
-    /// ([`HandOver::validate`]).
+    /// name beside it, where there is one. The change entry is joined from
+    /// its parts, and taken only where it has the hash the hand-over names;
+    /// then, and only then, the seal is opened with the device's keys, for
+    /// a hand-over from that adder to it, so that no secret is opened for a
+    /// hand-over that is refused for its form. And it is checked that it
+    /// holds together ([`HandOver::validate`]) and is for the device: where
+    /// it is not, what the seal held is wiped before it is refused.
     pub fn from_written(
         value: &[u8],
         part: impl Fn(&str) -> Option<Vec<u8>>,
@@ -410,26 +426,6 @@ impl HandOver {
         if !reader.is_empty() {
             return Err(HandOverError::TrailingBytes);
         }
-
-        let kem = device
-            .kem_secret_key()
-            .map_err(|e| HandOverError::Seal(e.to_string()))?;
-        let own = device.public_key();
-        let mut opened = hybrid::open(
-            &device.x25519_private_key(),
-            &kem,
-            &Purpose::hand_over(adder, &own),
-            sealed,
-        )
-        .map_err(|_| HandOverError::DidNotOpen)?;
-        if opened.len() != 64 {
-            opened.zeroize();
-            return Err(HandOverError::DidNotOpen);
-        }
-        let mut secret = [0u8; 32];
-        let mut statement_key = [0u8; 32];
-        secret.copy_from_slice(&opened[..32]);
-        statement_key.copy_from_slice(&opened[32..]);
 
         // The parts, in order, each within its bound, and the whole of the
         // hash named: the hand-over binds the change entry it brings.
@@ -456,21 +452,44 @@ impl HandOver {
             content: entry.rest().to_vec(),
         };
 
+        // The seal, last: what it holds goes straight into the hand-over,
+        // and is wiped there where the hand-over is refused.
+        let kem = device
+            .kem_secret_key()
+            .map_err(|e| HandOverError::Seal(e.to_string()))?;
+        let own = device.public_key();
+        let opened = hybrid::open(
+            &device.x25519_private_key(),
+            &kem,
+            &Purpose::hand_over(adder, &own),
+            sealed,
+        )
+        .map_err(|_| HandOverError::DidNotOpen)?;
+        if opened.len() != 64 {
+            return Err(HandOverError::DidNotOpen);
+        }
         let mut records = records.into_iter();
-        let hand_over = Self {
+        let mut hand_over = Self {
             made_at,
             statement,
-            secret,
-            statement_key,
+            secret: [0; 32],
+            statement_key: [0; 32],
             change_entry,
             addition: records.next(),
             adders_own: records.next(),
         };
-        secret.zeroize();
-        statement_key.zeroize();
-        hand_over.validate()?;
-        if !hand_over.is_for(&own) {
-            return Err(HandOverError::DidNotOpen);
+        hand_over.secret.copy_from_slice(&opened[..32]);
+        hand_over.statement_key.copy_from_slice(&opened[32..]);
+        drop(opened);
+        let refused = match hand_over.validate() {
+            Err(e) => Some(e),
+            Ok(()) if !hand_over.is_for(&own) => Some(HandOverError::DidNotOpen),
+            Ok(()) => None,
+        };
+        if let Some(e) = refused {
+            hand_over.secret.zeroize();
+            hand_over.statement_key.zeroize();
+            return Err(e);
         }
         Ok(hand_over)
     }
@@ -824,7 +843,9 @@ mod tests {
 
     /// Rule 16: the change entry is taken only whole and as the hand-over
     /// names it: a part missing, a part changed, parts in another order,
-    /// or another entry's parts, are each refused.
+    /// or another entry's parts, are each refused. They are judged before
+    /// the seal is opened: a device that the seal does not open for is
+    /// refused them for the part, and no secret is opened for them.
     #[test]
     fn the_change_entry_beside_a_hand_over_is_taken_only_as_it_names_it() {
         let phrase = phrase();
@@ -835,6 +856,10 @@ mod tests {
             parts.remove(gone);
             assert_eq!(
                 read_as(&written.value, &parts, 0, 7),
+                Err(HandOverError::PartMissing)
+            );
+            assert_eq!(
+                read_as(&written.value, &parts, 0, 8),
                 Err(HandOverError::PartMissing)
             );
         }

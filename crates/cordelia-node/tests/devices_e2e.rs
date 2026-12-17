@@ -3602,8 +3602,11 @@ fn a_message_goes(all: &[&Node], from: &Node, to: &Node, name: &str, body: &str)
 /// one stream (64), made through its own `/api/v1/channels/subscribe`, and
 /// publishes an item in each through its own `/api/v1/channels/publish`,
 /// which its outbox pushes to the relays it lists. A laptop of this build
-/// uses the relay of alpha.19 alone, and a desktop of alpha.19 the relay
-/// of this build alone.
+/// uses the relay of alpha.19 alone, and a desktop, of this build too, the
+/// relay of this build alone: a device of alpha.19 has no ML-KEM key, and
+/// nothing is sealed to it (decision 2026-12-16 (post-quantum seals), rule
+/// 9). The desktop's key crosses to the laptop in its key channel, between
+/// the two relays (rule 7).
 ///
 /// A file and a message go each way between the two devices, so each
 /// crosses between the two relays (0x14), as before. What the relay of
@@ -3613,12 +3616,7 @@ fn a_message_goes(all: &[&Node], from: &Node, to: &Node, name: &str, body: &str)
 /// What it pushes of that kind is refused: the relay of this build holds
 /// none of it. The two relays stay connected, and neither cuts the other
 /// off.
-//
-// The laptop, of this build, adds a desktop of alpha.19, which has no
-// ML-KEM key: nothing is sealed to it (decision 2026-12-16 (post-quantum
-// seals), rule 9). The version before changes at the switch.
 #[test]
-#[ignore = "slice 3: the switch"]
 fn a_relay_of_the_version_before_and_one_of_this_build_list_each_other() {
     const NOTES: &str = "lab";
     const CHANNELS: usize = 70;
@@ -3632,7 +3630,7 @@ fn a_relay_of_the_version_before_and_one_of_this_build_list_each_other() {
         "the version before is this build: {}",
         before.display()
     );
-    let mut older = relay_made_by(before.clone());
+    let mut older = relay_made_by(before);
     let mut relay = node("relay", "relay", None);
     let (older_key, relay_key) = (key_of(&older), key_of(&relay));
     let (older_at, relay_at) = (
@@ -3668,8 +3666,11 @@ fn a_relay_of_the_version_before_and_one_of_this_build_list_each_other() {
         &[(older_at.clone(), Some(older_key.clone()))],
     );
     laptop.start();
-    let mut desktop = node_run_by(before, "desktop", relay.p2p);
-    desktop.add_relay(&relay_at, Some(&relay_key));
+    let mut desktop = node_with_relays(
+        "desktop",
+        "personal",
+        &[(relay_at.clone(), Some(relay_key.clone()))],
+    );
     desktop.start();
     let all = [&older, &relay, &laptop, &desktop];
     wait_for("laptop healthy", &all, 30, || healthy(&laptop));

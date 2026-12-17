@@ -78,7 +78,7 @@ pub mod known;
 use rusqlite::Connection;
 
 use cordelia_core::protocol::{
-    ENTRY_WIRE_OVERHEAD_BYTES, PERSONAL_NAME_PREFIX, REACHED_WORD_MAX_COUNT,
+    ENTRY_WIRE_OVERHEAD_BYTES, HAND_OVER_PARTS, PERSONAL_NAME_PREFIX, REACHED_WORD_MAX_COUNT,
     REACHED_WORD_MAX_RELAYS,
 };
 use cordelia_core::revision::next_under;
@@ -759,9 +759,10 @@ pub struct Forgotten {
 ///   where every one of them is known: a relay's key is known while it
 ///   is connected. With `None` nothing is forgotten of any relay.
 /// - Everything kept of a pair channel of which the store holds only
-///   this device's delete, once every relay that was sent anything of
-///   the channel was sent the delete. The delete itself stays in the
-///   store: a hand-over made later for that key goes above it.
+///   this device's deletes, over a hand-over and over each of its parts,
+///   once every relay that was sent anything of the channel was sent
+///   them. The deletes stay in the store: a hand-over made later for that
+///   key goes above them.
 ///
 /// It is one transaction.
 pub fn forget_what_is_done(
@@ -779,12 +780,18 @@ pub fn forget_what_is_done(
                 continue;
             }
             // Of a pair channel a device's store holds what the device
-            // wrote there, and nothing else.
-            let held = entries::channel_entries_after(conn, &channel.id, 0, 2)?;
-            let [only] = held.as_slice() else {
+            // wrote there, and nothing else: once a hand-over has gone, the
+            // deletes over it and over each of its parts (decision
+            // 2026-12-16 (post-quantum seals), rule 16).
+            const MOST: usize = 1 + HAND_OVER_PARTS;
+            let held = entries::channel_entries_after(conn, &channel.id, 0, MOST as u32 + 1)?;
+            let Some(last) = held.iter().map(|held| held.seq).max() else {
                 continue;
             };
-            if only.entry.delete && kept_rows::sent_everywhere(conn, &channel.id, only.seq)? {
+            if held.len() <= MOST
+                && held.iter().all(|held| held.entry.delete)
+                && kept_rows::sent_everywhere(conn, &channel.id, last)?
+            {
                 kept_rows::forget_channel(conn, &channel.id)?;
                 forgotten.pairs += 1;
             }
@@ -1653,7 +1660,6 @@ mod tests {
 
     use std::collections::BTreeSet;
 
-    use cordelia_core::protocol::HAND_OVER_NAME;
     use cordelia_crypto::addition::Addition;
     use cordelia_crypto::entry::Value;
     use cordelia_storage::entries::Outcome;
@@ -3491,7 +3497,8 @@ mod tests {
         assert!(sends(on, &RELAY, &pair, Which::Carried).is_empty());
 
         // Two hours on, the hand-over goes from the store, and a delete
-        // is written over it, one revision above.
+        // is written over it and over each of its parts, one revision
+        // above.
         let later = made + 2 * 60 * 60;
         assert_eq!(drop_old_hand_overs(&on.conn, later).unwrap(), 1);
         assert_eq!(
@@ -3500,17 +3507,11 @@ mod tests {
         );
         let pair_secret = derive::pair_secret(&on.identity, &s.key(1)).unwrap();
         let over = on.stored_in(&pair_secret);
-        assert_eq!(over.len(), 1);
-        assert_eq!((over[0].rev, over[0].delete), (handed.rev + 1, true));
-        let inside = over[0].open(&pair_secret).unwrap();
-        assert_eq!(
-            (inside.name.as_str(), inside.value),
-            (HAND_OVER_NAME, Value::Delete)
-        );
+        let deletes = crate::several::deletes_over_a_hand_over(&over, &pair_secret, handed.rev + 1);
 
-        // The delete goes to the relay that was sent the hand-over.
+        // The deletes go to the relay that was sent the hand-over.
         let pair = channel_of(on, Kind::Pair);
-        assert_eq!(sends_all(on, &RELAY, &pair, Which::Since), [over[0].id()]);
+        assert_eq!(sends_all(on, &RELAY, &pair, Which::Since), deletes);
         // The other relay was sent nothing of the channel, though what
         // would have gone to it was read: it is not sent the delete, and
         // nothing is kept of that.
@@ -3565,11 +3566,13 @@ mod tests {
         let pairs = withdrawals(&on.conn, &on.identity).unwrap();
         assert_eq!(pairs.len(), 1);
         assert_eq!((&pairs[0].kind, pairs[0].id), (&Kind::Pair, pair.id));
-        // The delete alone goes, and only to the relay sent the hand-over.
+        // The deletes alone go, over the hand-over and its parts, and
+        // only to the relay sent the hand-over.
         let batch = sends(on, &RELAY, &pairs[0], Which::Since);
-        assert_eq!(batch.entries.len(), 1);
-        let delete = &batch.entries[0];
-        assert!(delete.delete && delete.author == on.identity.public_key());
+        assert_eq!(batch.entries.len(), 1 + HAND_OVER_PARTS);
+        for delete in &batch.entries {
+            assert!(delete.delete && delete.author == on.identity.public_key());
+        }
         assert!(sends(on, &OTHER_RELAY, &pairs[0], Which::Since).is_empty());
         // Stored as closed, as `fork`, the same.
         held_rows::set_state(&on.conn, State::Fork).unwrap();
@@ -3624,18 +3627,16 @@ mod tests {
             write_over_dropped(&on.conn, &on.identity, later).unwrap(),
             1
         );
-        let over = on.stored_in(&derive::pair_secret(&on.identity, &s.key(1)).unwrap());
-        assert!(over[0].delete);
+        let pair_secret = derive::pair_secret(&on.identity, &s.key(1)).unwrap();
+        let over = on.stored_in(&pair_secret);
+        let deletes = crate::several::deletes_over_a_hand_over(&over, &pair_secret, over[0].rev);
         // Nor while the delete waits for any relay that was sent
         // anything: for all three, then for two, then for the one whose
         // answer to the hand-over was lost.
         assert_eq!(forget(None), none);
-        assert_eq!(sends_all(on, &RELAY, &pair, Which::Since), [over[0].id()]);
+        assert_eq!(sends_all(on, &RELAY, &pair, Which::Since), deletes);
         assert_eq!(forget(None), none);
-        assert_eq!(
-            sends_all(on, &OTHER_RELAY, &pair, Which::Since),
-            [over[0].id()]
-        );
+        assert_eq!(sends_all(on, &OTHER_RELAY, &pair, Which::Since), deletes);
         assert_eq!(forget(None), none);
         assert_eq!(forget(Some(&[RELAY, OTHER_RELAY, THIRD_RELAY])), none);
         assert!(kept_rows::keeps_any(&on.conn, &RELAY, &pair.id).unwrap());

@@ -6473,6 +6473,39 @@ mod tests {
         assert_eq!((rooms(&conn), counted(&conn)), (0, 0));
     }
 
+    /// Rule 15 across the step (decision 2026-12-16 (post-quantum seals),
+    /// rule 15): a relay of alpha.19 counted the room it keeps for a head
+    /// that a slot lacks at a change entry of 32 KiB. Step 35 counts each
+    /// channel with room kept for heads again, at the change entry of 64
+    /// KiB, as `held_cost` counts it from then; a channel with no room
+    /// kept is as it was.
+    #[test]
+    fn step_35_counts_the_room_kept_for_a_head_again_at_64_kib() {
+        use cordelia_core::protocol::OLD_CHANGE_ENTRY_BYTES;
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::init_db_as_alpha_19(&conn).unwrap();
+        let mut room = Room::new(u64::MAX);
+        let [_, _, laptop, _, _] = the_fault(1);
+        assert_eq!(pushed(&conn, &mut room, &laptop), Taken::Stored);
+        assert_eq!(pushed(&conn, &mut room, &small(9, 1, 5)), Taken::Stored);
+        // As alpha.19 counted the channel of the change: one head lacking,
+        // at 32 KiB.
+        let less = entry_cost(CHANGE_ENTRY_BYTES) - entry_cost(OLD_CHANGE_ENTRY_BYTES);
+        conn.execute(
+            "UPDATE relay_channels SET bytes = bytes - ?2 WHERE channel_id = ?1",
+            params![channel(1).as_slice(), to_sql(less)],
+        )
+        .unwrap();
+        let bytes = |conn: &Connection, c: u16| -> u64 {
+            held_channel(conn, &channel(c)).unwrap().unwrap().bytes
+        };
+        let (change_before, small_before) = (bytes(&conn, 1), bytes(&conn, 9));
+        crate::schema::init_db(&conn).unwrap();
+        assert_eq!(bytes(&conn, 1), change_before + less);
+        assert_eq!(bytes(&conn, 9), small_before);
+        counted(&conn);
+    }
+
     /// Rule 15 at a full relay, during the change-over: the person's first
     /// change made on this version replaces the one of the version before,
     /// as any replacement that is no larger, counts nothing more and drops

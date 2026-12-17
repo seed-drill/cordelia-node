@@ -132,12 +132,15 @@ cargo nextest run -E 'package(cordelia-node)' --run-ignored only --no-fail-fast
 `CORDELIA_TEST_BINARY_BEFORE` names the binary of the version before:
 alpha.19, the one release this version works beside and takes over from
 (decision 2026-11-10 (older kind), rules 4 and 10). `devices_e2e.rs` runs
-it as a relay and as a device in
+it as a relay in
 `a_relay_of_the_version_before_and_one_of_this_build_list_each_other`,
 `shared_e2e.rs` as the relay in
 `a_relay_carries_a_shared_channel_with_no_change`, and `baseline_e2e.rs`
 in its two tests: its `init` makes the database that this build's baseline
-makes, and a device and a relay that ran it are taken over. Main's workspace may
+makes, and two devices and a relay that ran it, one device added to the
+other there, are taken over in place. A device of this build adds no
+device of it, which has no ML-KEM key (decision 2026-12-16 (post-quantum
+seals), rule 9). Main's workspace may
 say the same version as the release before until the next release is
 cut, so the relay's test tells the binary from this build by its bytes,
 not by the version it prints. CI downloads it from the release that

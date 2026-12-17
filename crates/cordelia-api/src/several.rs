@@ -1192,6 +1192,33 @@ pub(crate) fn entry_by(
         .unwrap()
 }
 
+/// The ids of `over`, what a pair channel of secret `pair` holds once a
+/// delete is written over a hand-over that has gone: one delete over the
+/// hand-over and one over each of its parts (decision 2026-12-16
+/// (post-quantum seals), rule 16), each at `rev`, one revision above
+/// them.
+pub(crate) fn deletes_over_a_hand_over(
+    over: &[CheckedEntry],
+    pair: &[u8; 32],
+    rev: u64,
+) -> Vec<[u8; 32]> {
+    use cordelia_core::protocol::{HAND_OVER_NAME, HAND_OVER_PART_PREFIX, HAND_OVER_PARTS};
+    assert_eq!(over.len(), 1 + HAND_OVER_PARTS);
+    let mut names = std::collections::BTreeSet::new();
+    for entry in over {
+        assert_eq!((entry.rev, entry.delete), (rev, true));
+        let inside = entry.open(pair).unwrap();
+        assert_eq!(inside.value, Value::Delete);
+        names.insert(inside.name);
+    }
+    assert!(names.contains(HAND_OVER_NAME), "{names:?}");
+    let parts = names
+        .iter()
+        .filter(|name| name.starts_with(HAND_OVER_PART_PREFIX));
+    assert_eq!(parts.count(), HAND_OVER_PARTS, "{names:?}");
+    over.iter().map(|entry| entry.id()).collect()
+}
+
 /// The twin of a device's key: the key with its top bit (bit 7 of byte
 /// 31, the sign of x) flipped, which is the key's point negated. To
 /// Ed25519 it is another key, and whoever holds the device's secret signs

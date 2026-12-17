@@ -1823,23 +1823,28 @@ a device of the version before stores it and reads nothing of it.
 counted in the personal channel's room at 1,280 bytes, as a word is: one
 for each channel made after a removal, until the next change.
 
-#### KEPT_OUT_PER_ADDER = 3
+#### KEPT_OUT_PER_ADDER = 7
 
-**Derivation:** the lesser of
+**Derivation:** `kept_out_per_adder(MAX_COUNTED_DEVICES)`: the lesser of
 `(MAX_NOT_COUNTED_RECORDS - (MAX_COUNTED_DEVICES - 1)) / MAX_COUNTED_DEVICES`
-(193 / 64 = 3) and
+(225 / 32 = 7) and
 `(RECOVERY_MAX_DEVICES_SHOWN - MAX_COUNTED_DEVICES) / MAX_COUNTED_DEVICES`
-(192 / 64 = 3), checked at compile time to be at least 1.
+(224 / 32 = 7), checked at compile time to be at least 1, and so where 64
+count (3).
 
-**Rationale:** How many keys that the 64 kept out each adder that may add
-keeps among the records a reader keeps, and among the rows a recovery
+**Rationale:** How many keys that the bound kept out each adder that may
+add keeps among the records a reader keeps, and among the rows a recovery
 shows, whatever another key signs, of the records the relays hold
 (decision 2026-10-17 §2.2). It is what is left of each bound once the
 records that let a key add, or the rows of the devices that count, have
-their places, shared among the 64 adders there can be. It is not chosen:
-it follows from the three bounds it is made of. A person who adds more
-than three devices from one device while 64 count is told what could not
-be shown.
+their places, shared among the adders there can be. It is not chosen: it
+follows from the three bounds it is made of. A person who adds more than
+seven devices from one device while 32 count is told what could not be
+shown. Since decision 2026-12-16 (post-quantum seals), rule 15, a change
+lists at most 32 devices; a statement of the old layout that lists more,
+up to 64, counts each of them until `renew`, and keeps fewer for each
+adder meanwhile: `kept_out_per_adder(64)` = 3, as before. A recovery says
+the floor that its statement gives.
 
 #### LEFT_SECRET_KEPT_DAYS = 90
 
@@ -3328,7 +3333,7 @@ reason there:
 
 ### 12.14 A Repository's List (decision 2026-11-06 (joining))
 
-**`MEMBERS_FILE_MAX_BYTES` = 16,384.** The most bytes of `.cordelia/members` a device reads. A channel line with two relays and a `without` of 64 keys is 4,769 bytes, and 64 devices' lines with labels of 32 characters are 6,656 bytes: 11.1 KiB together. 16 KiB holds both, with room for comments. A larger file is not read, and the last list read stands.
+**`MEMBERS_FILE_MAX_BYTES` = 16,384.** The most bytes of `.cordelia/members` a device reads. A channel line with two relays and a `without` of 48 keys is 3,633 bytes, and 48 devices' lines with labels of 32 characters are 4,992 bytes: 8.4 KiB together. 16 KiB holds both, with room for comments; it held 64 of each (11.1 KiB) before a list was bounded at 48 devices (`SHARED_MAX_KEYS`, decision 2026-12-16 (post-quantum seals), rule 15). A larger file is not read, and the last list read stands.
 
 **`MEMBERS_LABEL_MAX_CHARS` = 32.** A label is for people reading the file: short enough to stay on one line beside a key, long enough for `alice-laptop-2026` and the like. The characters are `a-z`, `0-9`, `.`, `_` and `-`, so a label needs no escaping anywhere it is shown.
 
@@ -3344,7 +3349,7 @@ reason there:
 
 **`MEMBERS_COMMIT_SHOWN_CHARS` = 12.** The characters of a commit that `cordelia status`, `shared list` and the status line show (rule 7): the start of its hex, as git's own short form. Seven, git's least, can name two commits of a large repository; twelve tell them apart in any repository a team shares, and keep a join's line short enough for a status bar. `--json` gives the whole commit, for a person or a program to check.
 
-**`MEMBERS_LABELS_SHOWN` = 6.** The labels of a list's members that the plain status shows of each repository, then "and <n> more" (rule 7). A list names up to 64 devices; six fit on one line of a terminal, and are enough to see who is in and who not yet. `--json` and `shared list` give every member. The line of the keys new on the list at a commit names as many, then "and <n> more" (rule 4.5); `--json` and `shared list` give each.
+**`MEMBERS_LABELS_SHOWN` = 6.** The labels of a list's members that the plain status shows of each repository, then "and <n> more" (rule 7). A list names up to 48 devices; six fit on one line of a terminal, and are enough to see who is in and who not yet. `--json` and `shared list` give every member. The line of the keys new on the list at a commit names as many, then "and <n> more" (rule 4.5); `--json` and `shared list` give each.
 
 ### 12.15 The Hybrid Seal, and a Device's ML-KEM Key (decision 2026-12-16 (post-quantum seals))
 
@@ -3372,7 +3377,7 @@ Every seal to a device is hybrid from this version on, and the limits grow or co
 
 **`HAND_OVER_SEALED_BYTES` = 1,212.** The person secret and the statement key, sealed to the device a hand-over is for in one hybrid seal (rule 16): 64 bytes and `HYBRID_SEAL_OVERHEAD_BYTES`. A pair channel's secret is X25519 of two public keys: with a quantum computer it opens, and nothing secret is in it but inside this seal.
 
-**`HAND_OVER_PARTS` = 3, `HAND_OVER_PART_PREFIX` = `hand-over/`, `HAND_OVER_PART_BYTES` = 21,910.** A change entry of 64 KB no longer fits in a hand-over, whose value is at most 60 KB; it goes beside it, cut in three, each in an entry of 32 KB named `hand-over/`, the hash of the change entry in hex, `/` and the part's number. Three, so that each part with its name is an entry of 32 KB, as the hand-over is: the four together are some 131 KB at a relay, where the hand-over alone was 64 KB. The parts hold nothing secret: a change entry's content is sealed, and is at the relays in the phrase's channel too, so they stay at a relay until the pair channel goes, where the hand-over is written over.
+**`HAND_OVER_PARTS` = 3, `HAND_OVER_PART_PREFIX` = `hand-over/`, `HAND_OVER_PART_BYTES` = 21,910.** A change entry of 64 KB no longer fits in a hand-over, whose value is at most 60 KB; it goes beside it, cut in three, each in an entry of 32 KB named `hand-over/`, the hash of the change entry in hex, `/` and the part's number. Three, so that each part with its name is an entry of 32 KB at most, as the largest hand-over is: the four together are at most some 131 KB at a relay, where the hand-over alone was 64 KB. A hand-over is an entry of 2 to 32 KB, by its statement. The parts hold nothing secret: a change entry's content is sealed, and is at the relays in the phrase's channel too. They are written over with the hand-over all the same, so that a pair channel holds nothing of a hand-over that has gone but its deletes.
 
 **`SHARED_CARD_MAX_BYTES` = 97, `SHARE_SEALED_CARD_BYTES` = 1,245.** A card at two relays, and the card sealed to the taker, filled with zeros to that size so that every share's seal is of one size whatever its card (rules 1 and 2).
 
@@ -3383,6 +3388,8 @@ Every seal to a device is hybrid from this version on, and the limits grow or co
 **`KEM_KEY_WAIT_SECS` = 60.** How long `add-device`, `share` and `accept --channel` wait for the typed key's ML-KEM key to be read at the relays before they refuse (rule 9). A device that runs this version pushes its key at its first pass, every ten seconds; a minute is six passes, room for a device that has just started, and no longer than a person waits at a prompt.
 
 **`KEM_KEYS_READ_PER_PASS` = 2.** The key channels a device reads at a relay in a pass, each a proof and a pull, counted against the shared pass's own count of requests: 24 requests a minute, beside the 592 of 600 that `MEMBERS_ASKED_PER_PASS` reasons; past the count a read waits for a later pass, so nothing is ever sent over it. A key a command waits for goes first.
+
+**`KEM_KEY_WANTED_SECS` = 3,600 (derived: `PAIR_KEY_TYPED_SECS`).** How long a key whose ML-KEM key the device does not hold stays wanted after anything last asked for it. A command's ask lasts this hour; the node asks again for each key it still wants at each whole pass (a minute) or at each read of a list (ten minutes), well within it. So a key that has gone from every list and every shared channel is wanted no more and its row goes, and the rows a device keeps of keys it wants are bounded by what it was asked for in the last hour. Among the keys that are wanted, those a command waits for are read first, then the node's in the order they were last read, a key never read first: a key that is read and holds nothing goes behind every other, so many keys whose channels hold nothing cannot keep one from its read.
 
 **`KEM_KEY_READ_AGAIN_SECS` = 600.** How long the node waits before it reads again the key channel of a key it found no ML-KEM key for, where no command asks for it: a key of a shared channel or of a repository's list. As a list is read again (`MEMBERS_READ_INTERVAL_SECS`): a key whose device has not updated is not asked of the relays at every pass.
 

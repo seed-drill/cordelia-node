@@ -66,8 +66,8 @@
 use rusqlite::Connection;
 
 use cordelia_core::protocol::{
-    HAND_OVER_KEPT_SECS, HAND_OVER_NAME, MAX_COUNTED_DEVICES, MAX_TYPED_KEYS, PAIR_KEY_TYPED_SECS,
-    TYPED_KEY_KEPT_SECS,
+    HAND_OVER_KEPT_SECS, HAND_OVER_NAME, HAND_OVER_PARTS, MAX_COUNTED_DEVICES, MAX_TYPED_KEYS,
+    PAIR_KEY_TYPED_SECS, TYPED_KEY_KEPT_SECS,
 };
 use cordelia_core::revision::next_under;
 use cordelia_crypto::addition::{Addition, SignedAddition};
@@ -410,6 +410,7 @@ fn hand_over_written(
         _ => made_at,
     };
     let written = hand_over.to_written(&identity.public_key(), new, kem)?;
+    let parts_of = written.parts_of();
     let mut parts = Vec::with_capacity(written.parts.len());
     for (name, part) in written.parts {
         let inside = Inside {
@@ -429,7 +430,7 @@ fn hand_over_written(
     let entry = Entry::seal(pair, identity, rev, &inside)?.check()?;
     entries::store(conn, &entry, now)?;
     let said = i64::try_from(hand_over.made_at).unwrap_or(i64::MAX);
-    held_rows::note_hand_over(conn, new, &entry.channel, rev, said)?;
+    held_rows::note_hand_over(conn, new, &entry.channel, rev, said, Some(&parts_of))?;
     Ok((entry, parts))
 }
 
@@ -477,9 +478,11 @@ pub fn drop_hand_overs_not_clear(conn: &Connection) -> Result<usize, PersonError
 /// Write a delete over each hand-over that this device made and that has
 /// gone from its store (decision 2026-10-04 §6): its own entry under the
 /// name `hand-over` in the pair channel, one revision above the
-/// hand-over. It waits in the store to be sent, and a relay that takes it
-/// holds the hand-over no longer. `now` is this device's clock, in
-/// seconds. Returns how many were written.
+/// hand-over, and one over each part of the change entry written beside
+/// it (decision 2026-12-16 (post-quantum seals), rule 16). They wait in
+/// the store to be sent, and a relay that takes them holds the hand-over
+/// and its parts no longer. `now` is this device's clock, in seconds.
+/// Returns how many hand-overs were written over.
 ///
 /// A hand-over holds the person secret, and goes from the store of the
 /// device that made it two hours after it was made, when that device
@@ -517,13 +520,20 @@ pub fn write_over_dropped(
             if derive::channel_id(&pair)? != gone.channel {
                 continue;
             }
-            let inside = Inside {
-                name: HAND_OVER_NAME.into(),
-                value: Value::Delete,
-                chain: Some(Vec::new()),
-            };
-            let entry = Entry::seal(&pair, identity, gone.rev.saturating_add(1), &inside)?;
-            entries::store(conn, &entry.check()?, now)?;
+            let parts = gone.parts_of.map_or_else(Vec::new, |hash| {
+                (0..HAND_OVER_PARTS)
+                    .map(|n| cordelia_crypto::hand_over::part_name(&hash, n))
+                    .collect()
+            });
+            for name in parts.into_iter().chain([HAND_OVER_NAME.to_string()]) {
+                let inside = Inside {
+                    name,
+                    value: Value::Delete,
+                    chain: Some(Vec::new()),
+                };
+                let entry = Entry::seal(&pair, identity, gone.rev.saturating_add(1), &inside)?;
+                entries::store(conn, &entry.check()?, now)?;
+            }
             written += 1;
         }
         Ok(written)
@@ -2931,30 +2941,32 @@ mod tests {
             NotAccepted::NotForThisDevice
         );
 
-        // A hand-over that is for another device: device 0 made it for
-        // device 2.
+        // A hand-over that is for another device, with its parts: device
+        // 0 made it for device 2. The parts are whole, so it is refused
+        // for its seal.
         let for_another = s.hand(0, 2);
         let theirs = derive::pair_secret(&s[0].identity, &s.key(2)).unwrap();
-        let moved = entry_by(
-            &s[0].identity,
-            &pair,
-            s.now as u64,
-            HAND_OVER_NAME,
-            Value::Other(bytes_in(&for_another.hand_over, &theirs)),
-            &[],
-        );
-        let (new, now) = (&s[1], s.now);
-        let refused = |typed: &[u8; 32], entry: &CheckedEntry| {
-            let outcome = accept(
-                &new.conn,
-                &new.identity,
-                typed,
-                now,
-                false,
-                std::slice::from_ref(entry),
-                now,
+        let moved_by_0 = |entry: &CheckedEntry| {
+            let inside = entry.open(&theirs).unwrap();
+            entry_by(
+                &s[0].identity,
+                &pair,
+                s.now as u64,
+                &inside.name,
+                inside.value,
+                &[],
             )
-            .unwrap();
+        };
+        let moved: Vec<CheckedEntry> = for_another
+            .parts
+            .iter()
+            .chain([&for_another.hand_over])
+            .map(moved_by_0)
+            .collect();
+        let (new, now) = (&s[1], s.now);
+        let refused = |typed: &[u8; 32], entries: &[CheckedEntry]| {
+            let outcome =
+                accept(&new.conn, &new.identity, typed, now, false, entries, now).unwrap();
             assert_eq!(new.everything(), empty);
             outcome
         };
@@ -3144,6 +3156,7 @@ mod tests {
             &first_of_them.hand_over.channel,
             first_of_them.hand_over.rev + 3_698,
             now + 59,
+            None,
         )
         .unwrap();
         let last = add(2, now + 60);
@@ -3483,11 +3496,14 @@ mod tests {
 
     /// A relay that was sent a hand-over holds it still when the device
     /// that made it has dropped it. So that device writes a delete over
-    /// it, one revision above, which waits in its store to be sent. None
-    /// is written over a hand-over that the store still holds, where no
-    /// relay was sent anything of the pair channel, or a second time.
+    /// it, one revision above, and one over each part of the change entry
+    /// beside it (decision 2026-12-16 (post-quantum seals), rule 16),
+    /// which wait in its store to be sent. None is written over a
+    /// hand-over that the store still holds, where no relay was sent
+    /// anything of the pair channel, or a second time.
     #[test]
     fn test_a_delete_is_written_over_a_hand_over_that_has_gone_where_a_relay_was_sent_it() {
+        use std::collections::BTreeSet;
         const RELAY: [u8; 32] = [0xa1; 32];
         let mut s = Several::new(4);
         s.make_phrase(0);
@@ -3506,24 +3522,38 @@ mod tests {
         assert_eq!(write_over(now + 60), 0);
         assert_eq!(adder.stored_in(&pair(1)), to_1.handed());
         // Two hours on both go, and a delete is written over the first:
-        // this device's own entry under the hand-over's name, one
-        // revision above it.
+        // this device's own entry under the hand-over's name, and under
+        // the name of each part beside it, one revision above them.
         let later = now + 2 * HOUR;
         assert_eq!(drop_old_hand_overs(&adder.conn, later).unwrap(), 2);
         assert!(adder.stored_in(&pair(1)).is_empty());
         assert_eq!(write_over(later), 1);
         let over = adder.stored_in(&pair(1));
-        assert_eq!(over.len(), 1);
-        assert_eq!(
-            (over[0].author, over[0].rev, over[0].delete),
-            (adder.key(), to_1.hand_over.rev + 1, true)
-        );
-        assert_eq!(over[0].slot, to_1.hand_over.slot);
-        let inside = over[0].open(&pair(1)).unwrap();
-        assert_eq!(
-            (inside.name.as_str(), inside.value),
-            (HAND_OVER_NAME, Value::Delete)
-        );
+        assert_eq!(over.len(), 1 + HAND_OVER_PARTS);
+        let slots = |entries: &[CheckedEntry]| -> BTreeSet<[u8; 32]> {
+            entries.iter().map(|entry| entry.slot).collect()
+        };
+        assert_eq!(slots(&over), slots(&to_1.handed()));
+        for entry in &over {
+            assert_eq!(
+                (entry.author, entry.rev, entry.delete),
+                (adder.key(), to_1.hand_over.rev + 1, true)
+            );
+            let inside = entry.open(&pair(1)).unwrap();
+            assert_eq!(inside.value, Value::Delete);
+            assert!(
+                inside.name == HAND_OVER_NAME
+                    || cordelia_crypto::hand_over::is_a_part(&inside.name),
+                "{}",
+                inside.name
+            );
+        }
+        let over_it = |over: &[CheckedEntry]| {
+            over.iter()
+                .find(|entry| entry.slot == to_1.hand_over.slot)
+                .cloned()
+                .unwrap()
+        };
         // Over the second, which no relay was sent, nothing is written.
         assert!(adder.stored_in(&pair(2)).is_empty());
         // And nothing a second time.
@@ -3542,11 +3572,8 @@ mod tests {
         // And once that one has gone, the delete over it is above it.
         assert_eq!(drop_old_hand_overs(&adder.conn, later).unwrap(), 1);
         assert_eq!(write_over(later), 1);
-        let over = adder.stored_in(&pair(1));
-        assert_eq!(
-            (over[0].rev, over[0].delete),
-            (to_1.hand_over.rev + 3, true)
-        );
+        let over = over_it(&adder.stored_in(&pair(1)));
+        assert_eq!((over.rev, over.delete), (to_1.hand_over.rev + 3, true));
 
         // A device that made none writes none.
         let other = &s[1];
@@ -3594,8 +3621,7 @@ mod tests {
         let on = &s[0];
         let pair = derive::pair_secret(&on.identity, &s.key(1)).unwrap();
         let over = on.stored_in(&pair);
-        assert_eq!(over.len(), 1);
-        assert_eq!((over[0].rev, over[0].delete), (sent.rev + 1, true));
+        crate::several::deletes_over_a_hand_over(&over, &pair, sent.rev + 1);
         // Nothing is written over the one that no relay was sent.
         let other_pair = derive::pair_secret(&on.identity, &s.key(3)).unwrap();
         assert!(on.stored_in(&other_pair).is_empty());

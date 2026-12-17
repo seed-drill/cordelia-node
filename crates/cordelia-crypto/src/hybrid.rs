@@ -882,14 +882,17 @@ pub(crate) mod tests {
     /// a hand-over's secret and statement key, a share's card, and an
     /// offer's seed for each key that stays. Each seal is of a hybrid seal's
     /// size, opens with the device's two secrets for its own purpose to
-    /// what was sealed, opens for no other purpose, and is no seal of
-    /// X25519 alone under that purpose: what the opener of the old layout
-    /// opens.
+    /// what was sealed, opens for no other purpose, and holds no seal of
+    /// X25519 alone at its start, under that purpose or the old seal's own
+    /// words: what the opener of the old layout opens, made to the hybrid
+    /// length.
     #[test]
     fn every_seal_to_a_device_is_hybrid() {
         use crate::addition::testing::added;
         use crate::change_entry::{self, ForPhrase};
-        use crate::ecies::{EciesEnvelope, ecies_decrypt_for};
+        use crate::ecies::{
+            EciesEnvelope, HKDF_INFO_FOR_TESTS, ecies_decrypt_for, ecies_encrypt_for,
+        };
         use crate::hand_over::HandOver;
         use crate::share::{Card, Relays, Share};
         use crate::shared::Offer;
@@ -898,6 +901,32 @@ pub(crate) mod tests {
         use cordelia_core::protocol::{
             CHANGE_ENTRY_DEVICES_PART_BYTES, LABEL_CHANGE_DEVICES, SHARE_SEALED_CARD_BYTES,
         };
+
+        // Whether the start of `sealed` is a seal of X25519 alone of a
+        // secret of `length` bytes, for the device `to`, under `purpose` or
+        // the old seal's own words.
+        let x25519_at_its_start = |sealed: &[u8], to: u16, purpose: &Purpose, length: usize| {
+            let x25519 = identity(to).x25519_private_key();
+            let old_length = 32 + 12 + length + 16;
+            [purpose.as_bytes(), HKDF_INFO_FOR_TESTS]
+                .iter()
+                .any(|info| {
+                    sealed.get(..old_length).is_some_and(|start| {
+                        EciesEnvelope::from_bytes(start, length).is_ok_and(|envelope| {
+                            ecies_decrypt_for(&x25519, &envelope, info).is_ok()
+                        })
+                    })
+                })
+        };
+        // The check finds one: a seal of X25519 alone, made to the hybrid
+        // length, as a fallback would make it.
+        let purpose = Purpose::of_bytes(b"cordelia v2 a seal for the check");
+        let to = identity(1).x25519_public_key();
+        for info in [purpose.as_bytes(), HKDF_INFO_FOR_TESTS] {
+            let mut old = ecies_encrypt_for(&to, &[7; 32], info).unwrap().to_bytes();
+            old.resize(HYBRID_SEAL_OVERHEAD_BYTES + 32, 0);
+            assert!(x25519_at_its_start(&old, 1, &purpose, 32));
+        }
 
         // Each seal, for the device `to`, of `secret`, for `purpose`.
         let holds = |sealed: &[u8], to: u16, purpose: &Purpose, secret: &[u8], site: &str| {
@@ -918,9 +947,10 @@ pub(crate) mod tests {
             );
             let other = Purpose::of_bytes(b"cordelia v2 no such seal");
             assert!(open(&x25519, &kem, &other, sealed).is_err(), "{site}");
-            let old = EciesEnvelope::from_bytes(sealed, secret.len())
-                .map(|envelope| ecies_decrypt_for(&x25519, &envelope, purpose.as_bytes()));
-            assert!(!matches!(old, Ok(Ok(_))), "{site}: an X25519 seal");
+            assert!(
+                !x25519_at_its_start(sealed, to, purpose, secret.len()),
+                "{site}: an X25519 seal"
+            );
         };
 
         // A change entry: the secret, to each device the statement lists.

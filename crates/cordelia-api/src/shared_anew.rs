@@ -702,10 +702,18 @@ fn staying_with_no_question(
                 .collect()
         }
     };
-    let mut stay = Holders::new();
+    // A key whose ML-KEM key this device does not hold is left out, and
+    // named, before the 48 that stay are counted, so that it takes no place
+    // among them (decision 2026-12-16 (post-quantum seals), rules 9 and 15).
+    let has_a_key =
+        |key: &[u8; 32]| Ok::<_, PersonError>(key == own || crate::kem::held(conn, key)?.is_some());
+    let (mut stay, mut no_new_key) = (Holders::new(), Holders::new());
     if own_devices {
         for key in listed.own_devices.keys() {
-            stay.add(key);
+            match has_a_key(key)? {
+                true => stay.add(key),
+                false => no_new_key.add(key),
+            };
         }
     }
     let mut past_64 = 0;
@@ -714,7 +722,12 @@ fn staying_with_no_question(
             || listed.own_devices.holds(key)
             || Holder::of(key) == Holder::of(own)
             || stay.holds(key)
+            || no_new_key.holds(key)
         {
+            continue;
+        }
+        if !has_a_key(key)? {
+            no_new_key.add(key);
             continue;
         }
         if stay.len() >= SHARED_MAX_KEYS {
@@ -723,15 +736,8 @@ fn staying_with_no_question(
         }
         stay.add(key);
     }
-    let mut no_new_key = Vec::new();
-    let mut with_a_key = Vec::new();
-    for key in stay.keys() {
-        match key == own || crate::kem::held(conn, key)?.is_some() {
-            true => with_a_key.push(*key),
-            false => no_new_key.push(*key),
-        }
-    }
-    let stay = with_a_key;
+    let stay: Vec<[u8; 32]> = stay.keys().copied().collect();
+    let no_new_key: Vec<[u8; 32]> = no_new_key.keys().copied().collect();
     let line = new_line_of(conn, held, &followed, &removing, &[], &stay)?;
     Ok((
         stay,
