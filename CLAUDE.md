@@ -14,8 +14,10 @@ There is one kind of channel: a channel from its secret (decision
 2026-10-04). "The older kind" (a random ID, a ring of keys, a list of
 members) is gone, with its tables and the first start: a node answers what
 an alpha.19 node asks of it with nothing (decision 2026-11-10 (older kind),
-rule 7). This version takes over only alpha.19's database, or makes a new
-one (rules 4 to 6).
+rule 7). This version takes over alpha.19's to alpha.23's database, or
+makes a new one (rules 4 to 6). Every seal to a device is hybrid, X25519
+and ML-KEM-768, and protocol version 2 refuses a node of alpha.23 at the
+handshake (decision 2026-12-16 (post-quantum seals)).
 
 ## Where things are
 
@@ -89,7 +91,7 @@ cargo nextest run --profile ci --partition slice:1/8  # one of CI's eight shards
 
 A pull request's gate (`ci.yml`) is fmt, clippy, the doc tests, the install script's tests (`sh scripts/test-install.sh`), and every other test that `cargo test --all` runs: built once, and run by cargo nextest in eight shards at once (`.config/nextest.toml`). The job `test` passes only when all of it passed and the shards ran every test listed. Beside them, the ignored tests of cordelia-node run in two shards of their own, and the job `out of reach` passes only when both passed; a merge waits for `test` and `out of reach`. Coverage runs on a push to main, each night and by hand, not on a pull request; when it fails, the run on main fails.
 
-The real-process tests are `crates/cordelia-node/tests/*_e2e.rs`, with `scale.rs` and `threat_model.rs`; each starts its own nodes and relay on localhost. `CORDELIA_E2E_KEEP=1` keeps the nodes' directories. Long tests there are `#[ignore]`d, and CI's "out of reach" jobs run them. A few tests need the binary of the version before, alpha.19 (`CORDELIA_TEST_BINARY_BEFORE`); without it they pass without running, except in CI. TESTING.md has the rest.
+The real-process tests are `crates/cordelia-node/tests/*_e2e.rs`, with `scale.rs` and `threat_model.rs`; each starts its own nodes and relay on localhost. `CORDELIA_E2E_KEEP=1` keeps the nodes' directories. Long tests there are `#[ignore]`d, and CI's "out of reach" jobs run them. A few tests need the binary of the version before, alpha.23 (`CORDELIA_TEST_BINARY_BEFORE`); without it they pass without running, except in CI. TESTING.md has the rest.
 
 ## Public text
 

@@ -845,10 +845,17 @@ impl DeviceEntries {
                 &self.state.identity,
                 now,
             );
-            match followed {
+            match &followed {
                 Ok(true) => self.state.own_channels.written(),
                 Ok(false) => {}
                 Err(e) => tracing::debug!(error = %e, "could not work the shared lists out"),
+            }
+            // Only now, with every channel of its own read to its end at
+            // each relay reached and the lists worked out under the change
+            // applied: a reset by another device of the person's is
+            // followed, and is not made twice.
+            if followed.is_ok() {
+                self.shared_reset_after_the_switch();
             }
         }
         self.say_no_place(&links);
@@ -2098,6 +2105,32 @@ impl DeviceEntries {
                 self.state.own_channels.written();
             }
             Err(e) => tracing::debug!(error = %e, "could not make a shared channel anew"),
+        }
+    }
+
+    /// After the switch, reset each shared channel the person made and owes
+    /// its reset, once it was read since the node started, on a device on a
+    /// hybrid change (decision 2026-12-16 (post-quantum seals), rule 13;
+    /// [`cordelia_api::shared_anew::reset_after_the_switch`]). At a whole
+    /// pass that read every channel of the device's own, once the lists are
+    /// worked out: a second device of the maker's has followed the first's
+    /// reset by then, and makes none of its own.
+    fn shared_reset_after_the_switch(&self) {
+        let fetched = cordelia_api::shared_sender::fetched_of(&self.state, self.clock.now());
+        let db = lock(&self.state.db);
+        let identity = &self.state.identity;
+        match cordelia_api::shared_anew::reset_after_the_switch(
+            &db,
+            identity,
+            self.unix(),
+            &fetched,
+        ) {
+            Ok(0) => {}
+            Ok(made) => {
+                tracing::info!(made, "reset shared channels after the update");
+                self.state.own_channels.written();
+            }
+            Err(e) => tracing::debug!(error = %e, "could not reset a shared channel"),
         }
     }
 

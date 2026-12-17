@@ -1,8 +1,9 @@
-//! alpha.19's schema as this build's baseline, and the takeover of what
-//! alpha.19 left (decision 2026-11-10 (older kind), rules 4, 5 and 10,
-//! tests (b) and (c)).
+//! alpha.19's schema as this build's baseline, as alpha.23 made a new
+//! database (decision 2026-11-10 (older kind), rule 5, test (b)), and
+//! the switch: a person's devices and a relay of alpha.23 updated in place
+//! (decision 2026-12-16 (post-quantum seals), rules 10, 12 and 14).
 //!
-//! Each runs the binary of alpha.19 (`CORDELIA_TEST_BINARY_BEFORE`):
+//! Each runs the binary of alpha.23 (`CORDELIA_TEST_BINARY_BEFORE`):
 //! without it, each passes without running, but in CI.
 
 mod common;
@@ -11,20 +12,6 @@ use std::path::Path;
 
 use common::*;
 use rusqlite::Connection;
-
-/// The tables of the older kind of channel, which step 34 drops.
-const OLDER_TABLES: [&str; 10] = [
-    "channel_members",
-    "channel_keys",
-    "dm_peers",
-    "items",
-    "search_content",
-    "search_fts",
-    "invites",
-    "state_offers",
-    "trusted_keys",
-    "channels",
-];
 
 fn path(p: &Path) -> String {
     p.display().to_string()
@@ -116,34 +103,14 @@ fn rows(conn: &Connection) -> Vec<String> {
     found
 }
 
-/// The tables of the older kind that a database holds, by name.
-fn older_tables(conn: &Connection) -> Vec<String> {
-    conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-        .unwrap()
-        .query_map([], |row| row.get::<_, String>(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .filter(|name| OLDER_TABLES.contains(&name.as_str()) || name.starts_with("search_fts"))
-        .collect()
-}
-
-/// A value of `node_meta`, where it is there.
-fn meta_of(conn: &Connection, key: &str) -> Option<String> {
-    use rusqlite::OptionalExtension;
-    conn.query_row("SELECT value FROM node_meta WHERE key = ?1", [key], |row| {
-        row.get(0)
-    })
-    .optional()
-    .unwrap()
-}
-
-/// Test (b). alpha.19's own `init` makes a database; this build's
-/// baseline, before step 34, makes the same: the same definitions, as a
-/// set, text for text, with what `ALTER TABLE` left; the same schema
-/// version; and the same rows, but the random mark (decision 2026-11-10
-/// (older kind), rule 5).
+/// Test (b). alpha.23's own `init` makes a database; this build's
+/// baseline and step 34 make the same: the same definitions, as a set,
+/// text for text, with what `ALTER TABLE` left; the same schema version;
+/// and the same rows, but the random mark (decision 2026-11-10 (older
+/// kind), rule 5). So the baseline is still alpha.19's schema, and step
+/// 34 is the one alpha.23 ran.
 #[test]
-fn a_new_database_is_alpha_19s_before_step_34() {
+fn a_new_database_of_alpha_23_is_the_baseline_and_step_34() {
     let Some(before) = binary_before() else {
         return;
     };
@@ -153,40 +120,52 @@ fn a_new_database_is_alpha_19s_before_step_34() {
 
     let dir = tempfile::tempdir().unwrap();
     let ours = Connection::open(dir.path().join("cordelia.db")).unwrap();
-    cordelia_storage::schema::init_db_as_alpha_19(&ours).unwrap();
+    cordelia_storage::schema::init_db_as_alpha_23(&ours).unwrap();
 
     assert_eq!(definitions(&ours), definitions(&theirs));
     assert_eq!(
         (version(&ours), version(&theirs)),
         (
-            cordelia_storage::schema::ALPHA_19_VERSION,
-            cordelia_storage::schema::ALPHA_19_VERSION
+            cordelia_storage::schema::ALPHA_23_VERSION,
+            cordelia_storage::schema::ALPHA_23_VERSION
         )
     );
     assert_eq!(rows(&ours), rows(&theirs));
     assert!(rows(&ours).contains(&"person_clear_mark: Integer(1), a mark of 16 bytes".into()));
 }
 
-/// Test (c). Two devices and a relay that ran alpha.19 are taken over by
-/// this build in place (decision 2026-11-10 (older kind), rules 4, 5 and
-/// 10; decision 2026-12-16 (post-quantum seals), rules 14 and 17). The
-/// relay holds items of the older kind in channels of its own, made
-/// through its own API. A person's desktop and laptop, both of alpha.19,
-/// one added to the other by alpha.19 under its change entry of the old
-/// layout, synced a file each way, and the laptop holds rows of the older
-/// kind in every table of that kind, put in once the guard of its first
-/// start is dropped. All three are stopped, and started on this build: no
-/// table of the older kind is left in either the laptop or the relay, the
-/// laptop keeps `sync.claude.activity` and `sync.claude.last_change` as
-/// they were, and a file goes each way again, under the change that
-/// alpha.19 made, which this build opens by its layout. How long step 34
-/// takes on the relay's database is said, as the node logs it and as it
-/// takes on a copy.
+/// What `cordelia status --json` on `n` says holds, each by its word and
+/// what it says.
+fn holds_of(n: &Node) -> Vec<(String, String)> {
+    let status: serde_json::Value = serde_json::from_str(&n.cli(&["status", "--json"])).unwrap();
+    status["holds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|holds| {
+            let text = |key: &str| holds[key].as_str().unwrap_or_default().to_string();
+            (text("what"), text("says"))
+        })
+        .collect()
+}
+
+/// Test (c), the switch in place (decision 2026-12-16 (post-quantum
+/// seals), rules 10, 12 and 14). A person's desktop and laptop and a relay
+/// run alpha.23: the desktop makes the phrase and adds the laptop, and a
+/// file goes each way. With the laptop stopped, the desktop renews under
+/// alpha.23, so the relay holds change 2, of the old layout of 32 KiB,
+/// sealed with X25519 alone. All three stop, and start on this build: the
+/// relay and the desktop take their databases over (steps 35 and 36), and
+/// the laptop, still on change 1, opens change 2 by the old opener, as a
+/// device on a change of the old layout may (rule 14). Each device is red
+/// until the person renews: `memory: finish the update: run cordelia
+/// renew` (rule 12). The desktop renews: change 3 is hybrid, both apply
+/// it, neither is red, every file is still there, and a file goes each way
+/// again. How long the steps take on a copy of the relay's database is
+/// said.
 #[test]
-fn a_device_and_a_relay_of_alpha_19_are_taken_over_and_sync_on() {
+fn a_persons_devices_and_a_relay_of_alpha_23_are_updated_in_place() {
     const NOTES: &str = "lab";
-    const CHANNELS: usize = 10;
-    const ITEMS_EACH: usize = 50;
     let Some(before) = binary_before() else {
         return;
     };
@@ -204,31 +183,9 @@ fn a_device_and_a_relay_of_alpha_19_are_taken_over_and_sync_on() {
         });
     }
 
-    // Items of the older kind at the relay, through its own API.
-    for n in 0..CHANNELS {
-        let channel = format!("older-{n:02}");
-        let made = relay.post(
-            "/api/v1/channels/subscribe",
-            serde_json::json!({ "channel": channel }),
-        );
-        assert_eq!(made["is_new"], true, "{made}");
-        for i in 0..ITEMS_EACH {
-            let published = relay.post(
-                "/api/v1/channels/publish",
-                serde_json::json!({
-                    "channel": channel,
-                    "content": { "text": format!("item {i} of the older kind") },
-                }),
-            );
-            assert!(published["item_id"].is_string(), "{published}");
-        }
-    }
-    let items = (CHANNELS * ITEMS_EACH) as i64;
-    assert_eq!(older_items_held(&relay), items);
-
     // One person's two devices, each with its notes folder mapped under
     // one name, and a file each way.
-    makes_a_phrase(&desktop, "desktop");
+    let words = makes_a_phrase(&desktop, "desktop");
     adds(&desktop, &laptop, "laptop");
     has_applied(&laptop, 1, &[&relay, &laptop, &desktop]);
     let memory_of = |n: &Node| {
@@ -239,7 +196,8 @@ fn a_device_and_a_relay_of_alpha_19_are_taken_over_and_sync_on() {
         claude_folder(&n.home(), &notes)
     };
     let (laptop_memory, desktop_memory) = (memory_of(&laptop), memory_of(&desktop));
-    let a_file_each_way = |all: &[&Node], round: &str| {
+    let mut written: Vec<(std::path::PathBuf, String)> = Vec::new();
+    let mut a_file_each_way = |all: &[&Node], round: &str| {
         for (from, to, file) in [
             (&laptop_memory, &desktop_memory, "from-the-laptop"),
             (&desktop_memory, &laptop_memory, "from-the-desktop"),
@@ -250,56 +208,23 @@ fn a_device_and_a_relay_of_alpha_19_are_taken_over_and_sync_on() {
             wait_for("the file reaches the other device", all, 180, || {
                 (read(&to.join(&file))? == text).then_some(())
             });
+            written.push((from.join(&file), text.clone()));
+            written.push((to.join(&file), text));
         }
     };
-    a_file_each_way(&[&relay, &laptop, &desktop], "alpha-19");
+    a_file_each_way(&[&relay, &laptop, &desktop], "alpha-23");
 
-    // All three stop. The laptop holds rows of the older kind in each of
-    // its tables, put in once the guard is dropped.
+    // With the laptop stopped, the desktop renews under alpha.23: change 2
+    // waits at the relay for the laptop, in the old layout.
     laptop.stop();
+    let mut at = renews(&desktop, &["stays"], &words);
+    at.says("The change is made (change 2).");
+    drop(at);
+    has_applied(&desktop, 2, &[&relay, &desktop]);
     desktop.stop();
     relay.stop();
-    let laptop_db = laptop.data_dir().join("cordelia.db");
-    let kept_by_the_laptop = {
-        let db = Connection::open(&laptop_db).unwrap();
-        assert_eq!(version(&db), cordelia_storage::schema::ALPHA_19_VERSION);
-        db.execute_batch(
-            "DROP TRIGGER moved_on_takes_no_channel;
-             INSERT INTO channels (channel_id, channel_type, mode, access, creator_id,
-                                   created_at, updated_at)
-                 VALUES ('grp_older', 'group', 'batch', 'open', zeroblob(32), 't', 't');
-             INSERT INTO channel_members (channel_id, entity_key, role, joined_at)
-                 VALUES ('grp_older', zeroblob(32), 'owner', 't');
-             INSERT INTO channel_keys (channel_id, encrypted_psk)
-                 VALUES ('grp_older', zeroblob(48));
-             INSERT INTO dm_peers (channel_id, peer_key) VALUES ('grp_older', zeroblob(32));
-             INSERT INTO items (item_id, channel_id, author_id, item_type, published_at,
-                                content_hash, signature, encrypted_blob, content_length)
-                 VALUES ('ci_one', 'grp_older', zeroblob(32), 'memory', 't', zeroblob(32),
-                         zeroblob(64), zeroblob(40), 40);
-             INSERT INTO search_content (item_id, channel_id, item_type, published_at, name)
-                 VALUES ('ci_one', 'grp_older', 'memory', 't', 'a word');
-             INSERT INTO invites (item_id, inviter, channel_id, status, received_at)
-                 VALUES ('ci_two', zeroblob(32), 'grp_older', 'pending', 't');
-             INSERT INTO state_offers (channel_id, member, epoch, item_id, sent_at,
-                                       last_offered_at)
-                 VALUES ('grp_older', zeroblob(32), 1, 'ci_three', 1, 1);
-             INSERT INTO trusted_keys (entity_key, kind, added_at)
-                 VALUES (zeroblob(32), 'device', 't');
-             INSERT INTO node_meta (key, value) VALUES ('personal_channel_id', 'grp_older');",
-        )
-        .unwrap();
-        let kept = ["sync.claude.activity", "sync.claude.last_change"].map(|key| {
-            let value = meta_of(&db, key);
-            assert!(value.is_some(), "{key}");
-            (key, value)
-        });
-        assert_eq!(older_tables(&db).len(), OLDER_TABLES.len() + 4);
-        kept
-    };
 
-    // How long step 34 takes on a copy of the relay's database.
-    let relay_db = relay.data_dir().join("cordelia.db");
+    // How long steps 35 and 36 take on a copy of the relay's database.
     let copy = tempfile::tempdir().unwrap();
     for ending in ["", "-wal", "-shm"] {
         let file = format!("cordelia.db{ending}");
@@ -307,14 +232,17 @@ fn a_device_and_a_relay_of_alpha_19_are_taken_over_and_sync_on() {
             std::fs::copy(relay.data_dir().join(&file), copy.path().join(&file)).unwrap();
         }
     }
+    assert_eq!(
+        version(&reading(&copy.path().join("cordelia.db"))),
+        cordelia_storage::schema::ALPHA_23_VERSION
+    );
     let bytes = std::fs::metadata(copy.path().join("cordelia.db"))
         .unwrap()
         .len();
     let began = std::time::Instant::now();
     drop(cordelia_storage::db::open_as(&copy.path().join("cordelia.db"), false).unwrap());
     eprintln!(
-        "step 34 on a copy of the relay's database ({items} items of the older kind, {bytes} \
-         bytes): {} ms",
+        "steps 35 and 36 on a copy of the relay's database ({bytes} bytes): {} ms",
         began.elapsed().as_millis()
     );
 
@@ -326,46 +254,78 @@ fn a_device_and_a_relay_of_alpha_19_are_taken_over_and_sync_on() {
     wait_for("relay healthy on this build", &[&relay], 30, || {
         healthy(&relay)
     });
-    for n in [&mut laptop, &mut desktop] {
-        n.start();
-    }
+    laptop.start();
+    desktop.start();
+    let all = [&relay, &laptop, &desktop];
     for n in [&laptop, &desktop] {
-        wait_for("device healthy on this build", &[&relay, n], 30, || {
-            healthy(n)
-        });
+        wait_for("device healthy on this build", &all, 30, || healthy(n));
     }
-    for (n, file) in [(&relay, &relay_db), (&laptop, &laptop_db)] {
-        let db = reading(file);
+    for n in [&relay, &laptop, &desktop] {
+        let db = reading(&n.data_dir().join("cordelia.db"));
         assert_eq!(
             version(&db),
             cordelia_storage::schema::SCHEMA_VERSION,
             "{}",
             n.name
         );
-        assert_eq!(older_tables(&db), Vec::<String>::new(), "{}", n.name);
-        assert_eq!(meta_of(&db, "personal_channel_id"), None, "{}", n.name);
     }
-    let db = reading(&laptop_db);
-    for (key, value) in &kept_by_the_laptop {
-        assert_eq!(&meta_of(&db, key), value, "{key}");
-    }
-    drop(db);
-    let log = std::fs::read_to_string(relay.log()).unwrap();
-    let said = log
-        .lines()
-        .find(|line| line.contains("applied schema step 34"))
-        .unwrap_or_else(|| panic!("{}", relay.log_tail()));
-    eprintln!("the relay's log: {said}");
-
-    // They sync on, under the change alpha.19 made.
+    // The laptop opens change 2, of the old layout, by the old opener: it
+    // stands on change 1, of that layout too.
+    has_applied(&laptop, 2, &all);
+    // Each is red until the person renews.
     for n in [&laptop, &desktop] {
-        wait_for(
-            "the device reaches its relay again",
-            &[&relay, n],
-            60,
-            || has_hot_peer(n),
-        );
+        wait_for("the device is red until renew", &all, 60, || {
+            holds_of(n)
+                .contains(&(
+                    "update".to_string(),
+                    "memory: finish the update: run cordelia renew".to_string(),
+                ))
+                .then_some(())
+        });
+        assert_eq!(person_of(n)["finish_update"], true, "{}", n.name);
     }
-    a_file_each_way(&[&relay, &laptop, &desktop], "this-build");
-    assert_eq!(person_of(&laptop)["change"], 1);
+
+    // The desktop renews, once it holds the laptop's new key: change 3 is
+    // hybrid, and neither is red.
+    wait_for("the desktop holds the laptop's new key", &all, 180, || {
+        holds_the_kem_keys_of(&desktop, &[&laptop])
+    });
+    let mut at = renews(&desktop, &[], &words);
+    at.says("The change is made (change 3).");
+    drop(at);
+    has_applied(&laptop, 3, &all);
+    for n in [&laptop, &desktop] {
+        wait_for("the red is gone", &all, 60, || {
+            (person_of(n)["finish_update"] == false
+                && holds_of(n).iter().all(|(what, _)| what != "update"))
+            .then_some(())
+        });
+    }
+    let latest = person_of(&desktop)["latest"].as_str().unwrap().to_string();
+    assert_eq!(person_of(&laptop)["latest"], latest.as_str());
+
+    // Memory syncs on, and is intact: every file written on alpha.23 is
+    // still there.
+    a_file_each_way(&all, "this-build");
+    assert_eq!(written.len(), 8);
+    for (file, text) in &written {
+        assert_eq!(read(file).as_ref(), Some(text), "{}", file.display());
+    }
+
+    // And it came through the databases and the relay, not only the
+    // disks: a phone added now, on this build, holds nothing of its own,
+    // and is handed every file, those written on alpha.23 among them.
+    let phone = device_started("phone", &relay);
+    let all = [&relay, &laptop, &desktop, &phone];
+    adds(&desktop, &phone, "phone");
+    wait_for("the phone stands applied", &all, 120, || {
+        (person_of(&phone)["state"] == "applied").then_some(())
+    });
+    let phone_memory = memory_of(&phone);
+    for (file, text) in written.iter().step_by(2) {
+        let name = file.file_name().unwrap();
+        wait_for("the phone is handed each file", &all, 180, || {
+            (read(&phone_memory.join(name))? == *text).then_some(())
+        });
+    }
 }

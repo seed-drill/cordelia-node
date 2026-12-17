@@ -244,11 +244,20 @@ fn validate_accept(
     accept: &HandshakeAccept,
     tls_peer_node_id: &[u8; 32],
 ) -> Result<HandshakeResult, HandshakeError> {
-    // Check for rejection
+    // Check for rejection. A peer that refuses the version refuses it as
+    // this end would (decision 2026-12-16 (post-quantum seals), rule 11):
+    // the two versions refuse each other both ways, alike.
     if accept.version == 0 {
-        return Err(HandshakeError::Rejected(
-            accept.reject_reason.clone().unwrap_or_default(),
-        ));
+        let reason = accept.reject_reason.clone().unwrap_or_default();
+        if reason == HandshakeError::IncompatibleVersion.reject_reason() {
+            return Err(HandshakeError::IncompatibleVersion);
+        }
+        return Err(HandshakeError::Rejected(reason));
+    }
+    // Only this end's own version is taken (§4.1.4): a peer that accepts
+    // another is refused as one that rejects it.
+    if accept.version != PROTOCOL_VERSION {
+        return Err(HandshakeError::IncompatibleVersion);
     }
 
     // Identity verification (§4.1.6)
@@ -372,8 +381,8 @@ mod tests {
             .unwrap();
         let bad_propose = WireMessage::HandshakePropose(HandshakePropose {
             magic: 0xDEADBEEF,
-            version_min: 1,
-            version_max: 1,
+            version_min: PROTOCOL_VERSION,
+            version_max: PROTOCOL_VERSION,
             node_id: node_a.to_vec(),
             timestamp: now_unix_secs(),
             channel_digest: vec![0; 32],
@@ -434,8 +443,8 @@ mod tests {
             .unwrap();
         let bad_propose = WireMessage::HandshakePropose(HandshakePropose {
             magic: HANDSHAKE_MAGIC,
-            version_min: 1,
-            version_max: 1,
+            version_min: PROTOCOL_VERSION,
+            version_max: PROTOCOL_VERSION,
             node_id: node_a.to_vec(),
             timestamp: now_unix_secs() - 600, // 600s in the past (>300s tolerance)
             channel_digest: vec![0; 32],
@@ -478,8 +487,8 @@ mod tests {
             .unwrap();
         let bad_propose = WireMessage::HandshakePropose(HandshakePropose {
             magic: HANDSHAKE_MAGIC,
-            version_min: 1,
-            version_max: 1,
+            version_min: PROTOCOL_VERSION,
+            version_max: PROTOCOL_VERSION,
             node_id: node_a.to_vec(),
             timestamp: now_unix_secs() + 600, // 600s in the future
             channel_digest: vec![0; 32],
@@ -512,7 +521,7 @@ mod tests {
         let bad_propose = WireMessage::HandshakePropose(HandshakePropose {
             magic: HANDSHAKE_MAGIC,
             version_min: 99,
-            version_max: 100, // We only support version 1
+            version_max: 100, // This end takes only its own version
             node_id: node_a.to_vec(),
             timestamp: now_unix_secs(),
             channel_digest: vec![0; 32],
@@ -538,6 +547,74 @@ mod tests {
         assert!(matches!(
             server_err,
             Err(HandshakeError::IncompatibleVersion)
+        ));
+    }
+
+    /// A node of the version before, at protocol version 1, and a node of
+    /// this one refuse each other both ways (decision 2026-12-16
+    /// (post-quantum seals), rule 11): this end refuses its propose, and
+    /// takes neither its refusal nor an accept of version 1 from it, each
+    /// as `IncompatibleVersion`.
+    #[tokio::test]
+    async fn a_node_of_the_version_before_is_refused_both_ways() {
+        assert_eq!(PROTOCOL_VERSION, 2);
+        let (old, new) = (test_node_id(), test_peer_id());
+        let propose_of_old = || {
+            WireMessage::HandshakePropose(HandshakePropose {
+                magic: HANDSHAKE_MAGIC,
+                version_min: 1,
+                version_max: 1,
+                node_id: old.to_vec(),
+                timestamp: now_unix_secs(),
+                channel_digest: vec![0; 32],
+                channel_count: 0,
+                roles: vec![],
+                p2p_port: 9474,
+            })
+        };
+        // The old node dials: this end refuses it.
+        let (mut client, mut server) = duplex(8192);
+        let server_task =
+            tokio::spawn(async move { accept_handshake(&mut server, &new, &[], &old, 9474).await });
+        write_protocol_byte(&mut client, Protocol::Handshake)
+            .await
+            .unwrap();
+        write_frame(&mut client, &propose_of_old()).await.unwrap();
+        match read_frame(&mut client, Protocol::Handshake).await.unwrap() {
+            WireMessage::HandshakeAccept(accept) => assert_eq!(accept.version, 0),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            server_task.await.unwrap(),
+            Err(HandshakeError::IncompatibleVersion)
+        ));
+
+        // This end dials: the old node refuses it, or accepts its own
+        // version, and either is refused here.
+        let accept_of_old = |version: u16, reject_reason: Option<String>| HandshakeAccept {
+            version,
+            node_id: old.to_vec(),
+            timestamp: now_unix_secs(),
+            channel_digest: vec![0; 32],
+            channel_count: 0,
+            roles: vec![],
+            reject_reason,
+            p2p_port: 9474,
+        };
+        let refused = accept_of_old(0, Some("incompatible version range".into()));
+        assert!(matches!(
+            validate_accept(&refused, &old),
+            Err(HandshakeError::IncompatibleVersion)
+        ));
+        assert!(matches!(
+            validate_accept(&accept_of_old(1, None), &old),
+            Err(HandshakeError::IncompatibleVersion)
+        ));
+        assert!(validate_accept(&accept_of_old(2, None), &old).is_ok());
+        // Any other refusal is said as it was given.
+        assert!(matches!(
+            validate_accept(&accept_of_old(0, Some("clock skew".into())), &old),
+            Err(HandshakeError::Rejected(_))
         ));
     }
 

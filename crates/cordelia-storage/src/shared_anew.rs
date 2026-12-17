@@ -15,6 +15,10 @@
 //!   key, or came to hold after one, with when; and whether this device
 //!   owes the channel its making anew itself, once it has read it (a
 //!   recovery).
+//! - **The channels owed a reset after the switch** (`shared_switch_owed`,
+//!   schema step 36; decision 2026-12-16 (post-quantum seals), rule 13):
+//!   each held, or past a bound, when this version took the database over,
+//!   and when a device of the maker first found its reset waiting.
 //!
 //! Nothing here judges an offer: that is done where these are read
 //! (`cordelia_api::shared_anew`). Every time here is the node's.
@@ -445,12 +449,53 @@ pub fn not_clean_where_clean(
     Ok(())
 }
 
+/// The channels owed a reset after the switch (rule 13), in order of
+/// their IDs.
+pub fn switch_owed(conn: &Connection) -> Result<Vec<[u8; 32]>, CordeliaError> {
+    let mut stmt = conn
+        .prepare("SELECT channel FROM shared_switch_owed ORDER BY channel")
+        .map_err(storage)?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, [u8; 32]>(0))
+        .map_err(storage)?;
+    rows.collect::<Result<_, _>>().map_err(storage)
+}
+
+/// A device of the maker found the reset of `channel`, owed after the
+/// switch, waiting for an ML-KEM key at `now` (rule 13): says whether it
+/// is the first time, when the keys it waits for are asked for.
+pub fn switch_waits(
+    conn: &Connection,
+    channel: &[u8; 32],
+    now: i64,
+) -> Result<bool, CordeliaError> {
+    let first = conn
+        .execute(
+            "UPDATE shared_switch_owed SET asked_at = ?2 WHERE channel = ?1 AND asked_at IS NULL",
+            params![&channel[..], now],
+        )
+        .map_err(storage)?;
+    Ok(first == 1)
+}
+
+/// `channel` is owed no reset after the switch any more: it was reset, or
+/// was dropped, moved from or forgotten here.
+pub fn switch_done(conn: &Connection, channel: &[u8; 32]) -> Result<(), CordeliaError> {
+    conn.execute(
+        "DELETE FROM shared_switch_owed WHERE channel = ?1",
+        [&channel[..]],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
 /// Everything of step 26 goes: the device leaves its person. So does what
-/// it kept of the channels it first held after a removal.
+/// it kept of the channels it first held after a removal, and of those
+/// owed a reset after the switch.
 pub fn forget_all(conn: &Connection) -> Result<(), CordeliaError> {
     conn.execute_batch(
         "DELETE FROM shared_anew_offers; DELETE FROM shared_anew_made;
-         DELETE FROM shared_anew_not_clean;",
+         DELETE FROM shared_anew_not_clean; DELETE FROM shared_switch_owed;",
     )
     .map_err(storage)?;
     crate::meta::remove(conn, crate::meta::SHARED_FIRST_HELD)

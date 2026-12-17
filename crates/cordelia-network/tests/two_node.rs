@@ -52,7 +52,10 @@ async fn test_two_node_connect_and_handshake() {
     assert_eq!(node_b_id.0, pk_b);
 
     let peer_a = mgr_a.get_peer(&node_b_id).unwrap();
-    assert_eq!(peer_a.handshake.negotiated_version, 1);
+    assert_eq!(
+        peer_a.handshake.negotiated_version,
+        cordelia_core::protocol::PROTOCOL_VERSION
+    );
     assert_eq!(peer_a.handshake.peer_roles, vec!["personal"]);
 
     let outcome = accept_task.await.unwrap();
@@ -60,7 +63,10 @@ async fn test_two_node_connect_and_handshake() {
     assert_eq!(node_a_id.0, pk_a);
 
     let peer_b = mgr_b.get_peer(&node_a_id).unwrap();
-    assert_eq!(peer_b.handshake.negotiated_version, 1);
+    assert_eq!(
+        peer_b.handshake.negotiated_version,
+        cordelia_core::protocol::PROTOCOL_VERSION
+    );
 
     mgr_a.shutdown();
 }
@@ -209,7 +215,10 @@ async fn test_two_node_full_lifecycle() {
     // Step 1: Connect + handshake
     let node_b_id = mgr_a.connect_to(b_addr).await.unwrap();
     let peer = mgr_a.get_peer(&node_b_id).unwrap();
-    assert_eq!(peer.handshake.negotiated_version, 1);
+    assert_eq!(
+        peer.handshake.negotiated_version,
+        cordelia_core::protocol::PROTOCOL_VERSION
+    );
     let outcome = accept_task.await.unwrap();
     mgr_b.register(outcome).unwrap();
 

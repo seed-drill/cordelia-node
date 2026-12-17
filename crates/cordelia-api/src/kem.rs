@@ -100,9 +100,9 @@ pub fn found(
     Ok(true)
 }
 
-/// A command typed `key` at `now` and waits for its ML-KEM key (rule 9):
-/// the node reads its key channel at each relay from its next pass, for an
-/// hour.
+/// A command typed `key` at `now` and waits for its ML-KEM key (rule 9),
+/// or a reset after the switch first waits for it (rule 13): the node
+/// reads its key channel at each relay from its next pass, for an hour.
 pub fn ask(conn: &Connection, key: &[u8; 32], now: i64) -> Result<(), PersonError> {
     Ok(rows::ask(conn, key, true, now)?)
 }

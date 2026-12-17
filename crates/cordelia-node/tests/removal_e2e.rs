@@ -1159,6 +1159,7 @@ fn two_removals_made_apart_close_both_sides_until_settle() {
             &following.phrase_channel,
             &following.statement_key,
             &identity,
+            change_entry::StandsOn::Hybrid,
         )
         .unwrap();
         assert!(

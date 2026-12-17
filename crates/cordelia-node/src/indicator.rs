@@ -270,6 +270,16 @@ pub struct Devices {
     /// (decision 2026-11-06 (joining), rules 4.5 to 4.7, 5 and 6): the
     /// joining record's ambers, by the person's ruling of 6 November.
     pub repository_ambers: Vec<String>,
+    /// Whether this device stands on a change of an old layout, until the
+    /// person renews (decision 2026-12-16 (post-quantum seals), rule 12).
+    pub finish_update: bool,
+    /// The person's other devices that have no new key at this device's
+    /// relays yet, as a line names a device ([`device_named`]; rule 9).
+    pub not_updated: Vec<String>,
+    /// Each shared channel that this device's person made and that waits
+    /// for its reset after the update, with the devices that have no new
+    /// key yet (rule 13).
+    pub reset_waits: Vec<HeldShared>,
 }
 
 /// A shared channel not yet clean, as the status names it: by its name,
@@ -401,7 +411,7 @@ pub fn without_shared(says: &str) -> &str {
 /// Whether `holds` is the one hold of a removed device that holds a shared
 /// channel.
 pub fn is_shared(holds: &Holds) -> bool {
-    holds.what == SHARED_HOLD
+    holds.what == SHARED_HOLD || holds.what == RESET_WAITS_HOLD
 }
 
 /// The word of each amber of a repository this device follows (decision
@@ -549,24 +559,56 @@ const NO_PHRASE_SAYS: &str = "memory stays here: no recovery phrase yet";
 const NOT_APPLIED_SAYS: &str =
     "memory not syncing: a change to your devices could not be used here";
 
+/// What the line says of a device that stands on a change of an old
+/// layout, until the person renews (decision 2026-12-16 (post-quantum
+/// seals), rule 12).
+pub const FINISH_UPDATE_SAYS: &str = "memory: finish the update: run cordelia renew";
+
+/// What the line says of the person's devices that have no new key yet
+/// (decision 2026-12-16 (post-quantum seals), rule 9): nothing is sealed
+/// to them until they update.
+pub fn not_updated_says(devices: &[String]) -> String {
+    let named = named_few(devices, devices.len(), "a device", "devices");
+    match devices.len() {
+        1 => format!("memory: {named} has not updated yet"),
+        _ => format!("memory: {named} have not updated yet"),
+    }
+}
+
+/// What the line says of a shared channel that the person made and that
+/// waits for its reset after the update (decision 2026-12-16
+/// (post-quantum seals), rule 13): it is reset once each device named has
+/// a new key. Said on the line `Shared:`, as [`SHARED_HOLD`] is.
+pub fn reset_waits_says(waits: &HeldShared) -> String {
+    format!(
+        "shared: {}",
+        cordelia_api::shared_anew::reset_waits_line(&waits.channel, &waits.devices)
+    )
+}
+
+/// The word of that amber.
+pub const RESET_WAITS_HOLD: &str = "shared_reset_waits";
+
 /// Everything that holds, of the two lists, in their order: red first
 /// (decision 2026-10-04 §10.1). None before any level: on a device that
 /// is not set up, beside a node that is stopped or was not asked, and on
 /// a relay or a bootnode.
 ///
-/// **Red,** in this order. The first two hold whatever sync says, and
+/// **Red,** in this order. The first three hold whatever sync says, and
 /// the rest with sync on:
 /// 1. this device has stopped: it was removed, or is in no list, or is
 ///    in a fork, or was answered with a change that it could not open or
 ///    apply;
 /// 2. the node is held up: its database is from a later version, or
 ///    from before alpha.19;
-/// 3. it follows no phrase, where something is mapped: nothing it holds
+/// 3. the device stands on a change of an old layout, and the person has
+///    not renewed (decision 2026-12-16 (post-quantum seals), rule 12);
+/// 4. it follows no phrase, where something is mapped: nothing it holds
 ///    syncs until a person acts;
-/// 4. sync errors, a file that could not be synced among them;
-/// 5. a cycle that has stalled;
-/// 6. conflict files;
-/// 7. files too large.
+/// 5. sync errors, a file that could not be synced among them;
+/// 6. a cycle that has stalled;
+/// 7. conflict files;
+/// 8. files too large.
 ///
 /// **Amber,** in this order. What is about folders holds only with sync
 /// on, something mapped and a report: with none of them, nothing would
@@ -588,7 +630,10 @@ const NOT_APPLIED_SAYS: &str =
 ///    from when this device applied that removal (decision 2026-10-10 §9):
 ///    the one fact of a shared channel that sets a level;
 /// 5. a device added since the last change that nobody has cleared;
-/// 6. a device that has said it left;
+/// 6. a device that has said it left; and each of the person's devices
+///    that has no new key yet (decision 2026-12-16 (post-quantum seals),
+///    rule 9), and each shared channel the person made that waits for
+///    its reset after the update, naming the devices (rule 13);
 /// 7. names that a recovery, or a carry by command, holds with no folder
 ///    mapped to them, and of which what was brought in is not yet sent,
 ///    for more than five minutes: a machine that has just recovered maps
@@ -662,6 +707,13 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
     }
     if let Some(by) = f.held.as_deref() {
         red("held", held_says(by).into());
+    }
+    // A device of the version before, taken over, on a change of an old
+    // layout: red until the person renews (decision 2026-12-16
+    // (post-quantum seals), rule 12). Not on one that has stopped, which
+    // cannot renew.
+    if f.stands == "applied" && !f.devices.not_applied && f.devices.finish_update {
+        red("update", FINISH_UPDATE_SAYS.into());
     }
     if on {
         if f.stands == "no_phrase" && f.mapped > 0 {
@@ -747,6 +799,11 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
                 amber(SHARED_HOLD, removed_holds_shared_says(held));
             }
         }
+        // A shared channel the person made that waits for its reset after
+        // the update (decision 2026-12-16 (post-quantum seals), rule 13).
+        for waits in &d.reset_waits {
+            amber(RESET_WAITS_HOLD, reset_waits_says(waits));
+        }
         // Said from this device's view: where it alone was added, that it
         // was; else the others, by name.
         let others =
@@ -776,6 +833,9 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
             0 => {}
             1 => amber("left", "memory: a device has left".into()),
             n => amber("left", format!("memory: {n} devices have left")),
+        }
+        if !d.not_updated.is_empty() {
+            amber("not_updated", not_updated_says(&d.not_updated));
         }
         // What a recovery, or a carry by command, brought in and has
         // not yet sent: no folder is mapped to those names, so nothing
@@ -960,6 +1020,20 @@ pub fn running(f: &mut Facts, live: &serde_json::Value) {
 /// holds. The line's count of messages unread by a person is read apart
 /// ([`unread_shared_says`]) and is in no fact.
 pub fn shared(devices: &mut Devices, shared: &serde_json::Value, now: i64) {
+    devices.reset_waits = shared["reset_waits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|waits| HeldShared {
+            channel: waits["channel"].as_str().unwrap_or_default().to_string(),
+            devices: waits["devices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|device| device.as_str().map(str::to_string))
+                .collect(),
+        })
+        .collect();
     devices.repository_ambers = shared["repositories"]
         .as_array()
         .into_iter()
@@ -1380,7 +1454,7 @@ mod tests {
 
     /// Each thing of the red list, alone: what makes it, its word, and
     /// what the line says of it.
-    const RED: [(Edit, &str, &str); 11] = [
+    const RED: [(Edit, &str, &str); 12] = [
         (
             &|f| f.stands = "removed".into(),
             "stopped",
@@ -1411,6 +1485,11 @@ mod tests {
             &|f| f.held = Some("earlier_database".into()),
             "held",
             "memory not syncing: the database is from before 0.2.0-alpha.19",
+        ),
+        (
+            &|f| f.devices.finish_update = true,
+            "update",
+            "memory: finish the update: run cordelia renew",
         ),
         (
             &|f| f.stands = "no_phrase".into(),
@@ -1660,6 +1739,14 @@ mod tests {
             f.devices.not_applied = true;
         });
         assert_eq!(whats(&not_applied)[..3], ["stopped", "held", "errors"]);
+        // A device on a change of an old layout: after the node's being
+        // held up, and ahead of what sync says (decision 2026-12-16
+        // (post-quantum seals), rule 12).
+        let update = with(&|f| {
+            everything(f);
+            f.stands = "applied".into();
+        });
+        assert_eq!(whats(&update)[..3], ["held", "update", "errors"]);
 
         // The amber list alone, in its order, says its first.
         let all_amber = with(&|f| {
@@ -1679,6 +1766,73 @@ mod tests {
                 "memory: 2 names synced by no device yet",
                 "memory: a relay out of reach for 7 minutes"
             ]
+        );
+    }
+
+    /// A device of the version before, taken over, stands on a change of
+    /// an old layout until the person renews, and is red all that time
+    /// (decision 2026-12-16 (post-quantum seals), rule 12): whatever sync
+    /// says, and not on a device that has stopped. The person's devices
+    /// that have no new key yet are amber, by name (rule 9), and so is a
+    /// shared channel the person made that waits for one (rule 13), on the
+    /// line `Shared:`.
+    #[test]
+    fn the_update_is_red_until_renew() {
+        let red = with(&|f| f.devices.finish_update = true);
+        assert_eq!(red.level, Some(Level::Red));
+        assert_eq!(whats(&red), ["update"]);
+        assert_eq!(red.summary, "memory: finish the update: run cordelia renew");
+        assert_eq!(red.summary, FINISH_UPDATE_SAYS);
+        let off = with(&|f| {
+            f.devices.finish_update = true;
+            f.sync_enabled = false;
+        });
+        assert_eq!(whats(&off), ["update"]);
+        // Renewed: nothing holds.
+        assert!(with(&|_| {}).holds.is_empty());
+        for stopped in ["removed", "not_listed", "fork", "not_opened", "no_phrase"] {
+            let shown = with(&|f| {
+                f.devices.finish_update = true;
+                f.stands = stopped.into();
+            });
+            assert!(!whats(&shown).contains(&"update"), "{stopped}");
+        }
+
+        let one = with(&|f| f.devices.not_updated = vec!["(a b c d) \"phone\"".into()]);
+        assert_eq!(one.level, Some(Level::Amber));
+        assert_eq!(whats(&one), ["not_updated"]);
+        assert_eq!(
+            one.summary,
+            "memory: (a b c d) \"phone\" has not updated yet"
+        );
+        let two = with(&|f| f.devices.not_updated = vec!["a".into(), "b".into()]);
+        assert_eq!(two.summary, "memory: a and b have not updated yet");
+
+        let waits = with(&|f| {
+            f.devices.reset_waits = vec![HeldShared {
+                channel: "ours".into(),
+                devices: vec!["(a b c d e f) \"alice\"".into()],
+            }]
+        });
+        assert_eq!(waits.level, Some(Level::Amber));
+        assert_eq!(whats(&waits), [RESET_WAITS_HOLD]);
+        assert!(is_shared(&waits.holds[0]));
+        assert_eq!(
+            waits.summary,
+            "shared: \"ours\" is not reset yet: (a b c d e f) \"alice\" has not updated"
+        );
+        // Read from the status's `shared` object.
+        let mut devices = Devices::default();
+        let object = serde_json::json!({ "reset_waits": [
+            { "channel": "ours", "devices": ["a", "b"], "says": "x" },
+        ]});
+        shared(&mut devices, &object, 0);
+        assert_eq!(
+            devices.reset_waits,
+            [HeldShared {
+                channel: "ours".into(),
+                devices: vec!["a".into(), "b".into()],
+            }]
         );
     }
 
@@ -2140,7 +2294,7 @@ mod tests {
         // Sync off with errors, conflicts and no relay:
         // nothing of folders holds, and the line says off.
         let off = with(&|f| {
-            for (edit, _, _) in RED.iter().skip(7).chain(&AMBER[..2]).chain(&AMBER[7..]) {
+            for (edit, _, _) in RED.iter().skip(8).chain(&AMBER[..2]).chain(&AMBER[7..]) {
                 edit(f);
             }
             f.sync_enabled = false;

@@ -1433,6 +1433,7 @@ pub(crate) fn set_aside_heads(
             &following.phrase_channel,
             &following.statement_key,
             identity,
+            stands_on(conn)?,
         )
         .map_err(|e| not_held(e.to_string()))?
         .statement;
@@ -1488,6 +1489,7 @@ pub fn shown(
             &following.phrase_channel,
             &following.statement_key,
             identity,
+            stands_on(conn)?,
         ) {
             Ok(opened) => opened,
             Err(e) => return Ok(Shown::Refused(Refused::NotAChangeEntry(e))),
@@ -1795,6 +1797,7 @@ fn best_to_move_to(
             &following.phrase_channel,
             &following.statement_key,
             identity,
+            stands_on(conn)?,
         );
         let Ok(opened) = opened else {
             continue;
@@ -2164,6 +2167,7 @@ pub fn know_what_is_shown(
             &following.phrase_channel,
             &following.statement_key,
             identity,
+            stands_on(conn)?,
         ) else {
             return Ok(false);
         };
@@ -2294,6 +2298,20 @@ pub(crate) fn kept_followed(conn: &Connection) -> Result<Option<CheckedEntry>, P
                 .map_err(|e| PersonError::Held(format!("a change entry that is kept: {e}")))
         })
         .transpose()
+}
+
+/// What this device stands on (decision 2026-12-16 (post-quantum seals),
+/// rules 12 and 14): the layout of the change entry it follows. A device
+/// of the version before, taken over, stands on an old one until the
+/// person renews; one that keeps no change entry stands on none of the
+/// old, and opens hybrid seals alone.
+pub fn stands_on(conn: &Connection) -> Result<change_entry::StandsOn, PersonError> {
+    let old = kept_followed(conn)?
+        .is_some_and(|entry| change_entry::layout(&entry.content).is_ok_and(|at| at.is_old()));
+    Ok(match old {
+        true => change_entry::StandsOn::Old,
+        false => change_entry::StandsOn::Hybrid,
+    })
 }
 
 // ── Applying ─────────────────────────────────────────────────────────
@@ -2444,6 +2462,7 @@ pub fn apply_made(
             &following.phrase_channel,
             &following.statement_key,
             identity,
+            stands_on(conn)?,
         )?;
         let DeviceSecret::Opened(secret) = opened.secret else {
             return Err(PersonError::SecretNotCommitted);
@@ -2563,6 +2582,7 @@ pub fn follow_first(
             &following.phrase_channel,
             &following.statement_key,
             identity,
+            stands_on(conn)?,
         )?;
         opened.statement.verify()?;
         let own = identity.public_key();
@@ -2635,6 +2655,7 @@ pub fn follow_recovered(
             &following.phrase_channel,
             &following.statement_key,
             identity,
+            stands_on(conn)?,
         )?;
         opened.statement.verify()?;
         let own = identity.public_key();
@@ -6889,19 +6910,28 @@ mod tests {
         assert_eq!(state(&conn), State::Applied);
 
         // With no lineage, as the version before made it, the entry is
-        // applied by its statement. In this version's layout, an entry
-        // with no lineage is no change entry.
+        // applied by its statement, on a device that stands on a change of
+        // an old layout; on a hybrid change, its seal does not open
+        // (decision 2026-12-16 (post-quantum seals), rule 14). In this
+        // version's layout, an entry with no lineage is no change entry.
         let mut content = good.content.clone();
         content[region..].fill(0);
         assert_eq!(
             shown(&conn, &device(1), &change_with(&phrase, 3, content), NOW).unwrap(),
             Shown::Refused(Refused::NotAChangeEntry(ChangeEntryError::Malformed))
         );
+        let old = db::open_in_memory().unwrap();
+        let two_before = made_before(&phrase, &two, secret(2));
+        follow_entry(&old, 1, &phrase, &two, secret(2), two_before);
         let made_before = made_before(&phrase, &three, secret(3));
         assert!(matches!(
-            shown(&conn, &device(1), &made_before, NOW).unwrap(),
+            shown(&old, &device(1), &made_before, NOW).unwrap(),
             Shown::Applied(_)
         ));
+        assert_eq!(
+            shown(&conn, &device(1), &made_before, NOW).unwrap(),
+            Shown::NotOpened
+        );
 
         // The control: the entry as it was made is applied on another
         // device.
@@ -8424,6 +8454,7 @@ mod tests {
             &now.following.phrase_channel,
             &now.following.statement_key,
             &device(0),
+            change_entry::StandsOn::Old,
         )
         .unwrap();
         assert_eq!(opened.statement, now.statement);

@@ -3560,66 +3560,23 @@ fn answers_a_request_for_peers(conn: &quinn::Connection) -> Option<()> {
     })
 }
 
-// ── Beside alpha.19 (decision 2026-11-10 (older kind), rules 8, 10) ──
+// ── Beside alpha.23 (decision 2026-12-16 (post-quantum seals)) ──────
 
-/// `cordelia msg` with `args` on `n`, in its folder `notes`, given `body`
-/// on its input: what it said.
-fn msg_in_notes(n: &Node, args: &[&str], body: &str) -> std::process::Output {
-    use std::io::Write;
-    let mut child = n
-        .command_for(&[], &[&["msg"], args].concat())
-        .current_dir(n.home().join("notes"))
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let _ = child.stdin.take().unwrap().write_all(body.as_bytes());
-    child.wait_with_output().unwrap()
-}
-
-/// A message sent by `from` to the name `name`, from its folder `notes`,
-/// is read by `to` in its own: through the relays, as each reaches them.
-fn a_message_goes(all: &[&Node], from: &Node, to: &Node, name: &str, body: &str) {
-    let said = wait_for("the message is sent", all, 120, || {
-        let said = msg_in_notes(from, &["send", "--to", name], body);
-        said.status.success().then_some(said)
-    });
-    let sent = String::from_utf8_lossy(&said.stdout).into_owned();
-    let id = sent.split_whitespace().nth(1).unwrap().to_string();
-    let read = wait_for("the message is read", all, 180, || {
-        let said = msg_in_notes(to, &["read", &id], "");
-        said.status.success().then_some(said)
-    });
-    let read = String::from_utf8_lossy(&read.stdout).into_owned();
-    assert!(read.contains(body), "{read}");
-}
-
-/// A relay of the version before (alpha.19, `CORDELIA_TEST_BINARY_BEFORE`)
-/// and a relay of this build list each other by key (decision 2026-11-10
-/// (older kind), rules 8 and 10, test (a)). The relay of alpha.19 holds
-/// more channels of the older kind than a node of this build answers on
-/// one stream (64), made through its own `/api/v1/channels/subscribe`, and
-/// publishes an item in each through its own `/api/v1/channels/publish`,
-/// which its outbox pushes to the relays it lists. A laptop of this build
-/// uses the relay of alpha.19 alone, and a desktop, of this build too, the
-/// relay of this build alone: a device of alpha.19 has no ML-KEM key, and
-/// nothing is sealed to it (decision 2026-12-16 (post-quantum seals), rule
-/// 9). The desktop's key crosses to the laptop in its key channel, between
-/// the two relays (rule 7).
-///
-/// A file and a message go each way between the two devices, so each
-/// crosses between the two relays (0x14), as before. What the relay of
-/// alpha.19 asks of the older kind, of the relay of this build and of the
-/// laptop, is answered with nothing; past 63 requests on one stream the
-/// stream ends, and the relay of alpha.19 says that a sync request failed.
-/// What it pushes of that kind is refused: the relay of this build holds
-/// none of it. The two relays stay connected, and neither cuts the other
-/// off.
+/// A node of alpha.23 is refused at the handshake, both ways (decision
+/// 2026-12-16 (post-quantum seals), rules 9 to 12; alpha.23 as
+/// `CORDELIA_TEST_BINARY_BEFORE`). A person's laptop and desktop and a
+/// relay run alpha.23, the desktop added by the laptop, with sync on. The
+/// relay and the laptop start on this build, and the laptop lists a second
+/// relay, of alpha.23; the desktop goes on on alpha.23. The desktop dials
+/// the relay of this build, and the laptop the relay of alpha.23: each
+/// relay refuses the other version, `incompatible version range`, and
+/// closes the connection, so neither connects there, and no hybrid seal is
+/// ever handed to the desktop. It reaches no relay: its
+/// status is `memory offline`, then amber, `memory: no relay for <n>
+/// minutes`. The laptop reaches the relay of this build, is red until its
+/// person renews, and names the desktop, which has not updated.
 #[test]
-fn a_relay_of_the_version_before_and_one_of_this_build_list_each_other() {
-    const NOTES: &str = "lab";
-    const CHANNELS: usize = 70;
+fn a_node_of_alpha_23_is_refused_at_the_handshake() {
     let Some(before) = binary_before() else {
         return;
     };
@@ -3630,162 +3587,150 @@ fn a_relay_of_the_version_before_and_one_of_this_build_list_each_other() {
         "the version before is this build: {}",
         before.display()
     );
-    let mut older = relay_made_by(before);
-    let mut relay = node("relay", "relay", None);
-    let (older_key, relay_key) = (key_of(&older), key_of(&relay));
-    let (older_at, relay_at) = (
-        format!("127.0.0.1:{}", older.p2p),
-        format!("127.0.0.1:{}", relay.p2p),
-    );
-    older.add_relay(&relay_at, Some(&relay_key));
-    relay.add_relay(&older_at, Some(&older_key));
-    // The relay of alpha.19 asks a device again soon after it is answered.
-    older.relay_ask_again_secs(5);
-    older.start();
+    let mut relay = relay_made_by(before.clone());
     relay.start();
-    for r in [&older, &relay] {
-        wait_for("relay healthy", &[&older, &relay], 30, || healthy(r));
-    }
-    // Each is the other's hot peer.
-    let hot = |r: &Node, key: &str| {
-        let peers = r.get("/api/v1/peers")?;
-        peers["peers"]
-            .as_array()?
-            .iter()
-            .any(|peer| peer["key"] == key && peer["state"] == "hot")
-            .then_some(())
-    };
-    wait_for("the relays list each other", &[&older, &relay], 90, || {
-        hot(&older, &relay_key)?;
-        hot(&relay, &older_key)
-    });
-
-    let mut laptop = node_with_relays(
-        "laptop",
-        "personal",
-        &[(older_at.clone(), Some(older_key.clone()))],
-    );
+    wait_for("relay healthy", &[&relay], 30, || healthy(&relay));
+    let mut laptop = node_run_by(before.clone(), "laptop", relay.p2p);
+    let mut desktop = node_run_by(before.clone(), "desktop", relay.p2p);
     laptop.start();
-    let mut desktop = node_with_relays(
-        "desktop",
-        "personal",
-        &[(relay_at.clone(), Some(relay_key.clone()))],
-    );
     desktop.start();
-    let all = [&older, &relay, &laptop, &desktop];
-    wait_for("laptop healthy", &all, 30, || healthy(&laptop));
-    wait_for("desktop healthy", &all, 30, || healthy(&desktop));
-    wait_for("the laptop reaches its relay", &all, 60, || {
-        has_hot_peer(&laptop)
-    });
-    wait_for("the desktop reaches its relay", &all, 60, || {
-        has_hot_peer(&desktop)
-    });
-
-    // The channels of the older kind at the relay of alpha.19, each with
-    // an item that its outbox pushes to the relay of this build.
-    for n in 0..CHANNELS {
-        let channel = format!("older-{n:02}");
-        let made = older.post(
-            "/api/v1/channels/subscribe",
-            serde_json::json!({ "channel": channel }),
-        );
-        assert_eq!(made["is_new"], true, "{made}");
-        let published = older.post(
-            "/api/v1/channels/publish",
-            serde_json::json!({ "channel": channel, "content": { "text": "of the older kind" } }),
-        );
-        assert!(published["item_id"].is_string(), "{published}");
-    }
-    assert_eq!(older_items_held(&older), CHANNELS as i64);
-
-    // The two devices are one person's, and each maps its notes folder
-    // under one name.
-    makes_a_phrase(&laptop, "laptop");
-    adds(&laptop, &desktop, "desktop");
-    has_applied(&desktop, 1, &all);
-    let memory_of = |n: &Node| {
-        let notes = n.home().join("notes");
-        std::fs::create_dir_all(&notes).unwrap();
-        n.cli(&["sync", "claude", "--dir", &path(&n.home().join(".claude"))]);
-        n.cli(&["sync", "map", &path(&notes), NOTES]);
-        claude_folder(&n.home(), &notes)
-    };
-    let (laptop_memory, desktop_memory) = (memory_of(&laptop), memory_of(&desktop));
-
-    // A file each way: the laptop and the desktop share no relay, so each
-    // crosses between the two.
-    for (from, to, file) in [
-        (&laptop_memory, &desktop_memory, "from-the-laptop.md"),
-        (&desktop_memory, &laptop_memory, "from-the-desktop.md"),
-    ] {
-        let text = format!("{file}: a thought.\n");
-        std::fs::write(from.join(file), &text).unwrap();
-        wait_for("the file reaches the other device", &all, 180, || {
-            (read(&to.join(file))? == text).then_some(())
+    for n in [&laptop, &desktop] {
+        wait_for("device healthy", &[&relay, n], 30, || healthy(n));
+        wait_for("the device reaches its relay", &[&relay, n], 60, || {
+            has_hot_peer(n)
         });
     }
-    // A message each way.
-    a_message_goes(&all, &laptop, &desktop, NOTES, "from the laptop\n");
-    a_message_goes(&all, &desktop, &laptop, NOTES, "from the desktop\n");
+    makes_a_phrase(&laptop, "laptop");
+    adds(&laptop, &desktop, "desktop");
+    has_applied(&desktop, 1, &[&relay, &laptop, &desktop]);
+    // The desktop syncs a folder, so that its status says what it lacks.
+    let notes = desktop.home().join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    desktop.cli(&[
+        "sync",
+        "claude",
+        "--dir",
+        &path(&desktop.home().join(".claude")),
+    ]);
+    desktop.cli(&["sync", "map", &path(&notes), NAME]);
 
-    // The relay of alpha.19 asked the relay of this build and the laptop of
-    // the older kind, and each answered with nothing; it pushed its items,
-    // and the relay of this build refused them, and holds none.
-    let says = |n: &Node, what: &str| {
-        let log = std::fs::read_to_string(n.log()).unwrap_or_default();
-        log.lines().filter(|line| line.contains(what)).count()
-    };
-    wait_for(
-        "the relay of this build is asked again and again",
-        &all,
-        90,
-        || (says(&relay, "answered a sync of the older kind with nothing") >= 3).then_some(()),
-    );
-    wait_for("the laptop is asked", &all, 90, || {
-        (says(&laptop, "answered a sync of the older kind with nothing") >= 1).then_some(())
+    // The relay and the laptop start on this build, and the laptop lists
+    // a relay of alpha.23 besides.
+    laptop.stop();
+    relay.stop();
+    let mut older = relay_made_by(before);
+    older.start();
+    wait_for("the relay of alpha.23 healthy", &[&older], 30, || {
+        healthy(&older)
+    });
+    laptop.add_relay(&format!("127.0.0.1:{}", older.p2p), Some(&key_of(&older)));
+    relay.bin = None;
+    laptop.bin = None;
+    relay.start();
+    wait_for("relay healthy on this build", &[&relay], 30, || {
+        healthy(&relay)
+    });
+    laptop.start();
+    let all = [&relay, &older, &laptop, &desktop];
+    wait_for("laptop healthy on this build", &all, 30, || {
+        healthy(&laptop)
     });
     wait_for(
-        "the relay of this build refuses a push of the older kind",
+        "the laptop reaches the relay of this build",
         &all,
-        90,
-        || {
-            let refused = "refused: no node carries a channel of the older kind";
-            let log = without_colour(&std::fs::read_to_string(relay.log()).ok()?);
-            log.lines()
-                .any(|line| line.contains(refused) && line.contains("protocol=\"item_push\""))
-                .then_some(())
-        },
+        60,
+        || has_hot_peer(&laptop),
     );
-    // It asked for more channels than are answered on one stream: past 63
-    // the stream ends, and it says so of the relay of this build.
-    let relay_id = hex::encode(cordelia_crypto::bech32::decode_public_key(&relay_key).unwrap());
-    wait_for(
-        "the relay of alpha.19 finds the stream ended",
-        &all,
-        90,
-        || {
-            let log = without_colour(&std::fs::read_to_string(older.log()).ok()?);
-            log.lines()
-                .any(|line| line.contains("sync request failed") && line.contains(&relay_id))
-                .then_some(())
-        },
-    );
-    assert_eq!(older_items_held(&relay), 0);
-    assert_eq!(older_items_held(&laptop), 0);
 
-    // The link stays up: each is still the other's hot peer, and neither
-    // cut the other off.
-    hot(&older, &relay_key).expect("the relay of alpha.19 lost the relay of this build");
-    hot(&relay, &older_key).expect("the relay of this build lost the relay of alpha.19");
-    for r in [&older, &relay] {
-        assert_eq!(
-            says(r, "over its rate limits again and again"),
-            0,
+    // Each is refused, both ways, and connects nowhere across: the relay
+    // that is dialled refuses the version, and closes the connection.
+    let refused = |relay: &Node, by: &Node| {
+        let key = cordelia_crypto::bech32::decode_public_key(&key_of(by)).unwrap();
+        let begun = format!("peer={}", hex::encode(key));
+        let log = without_colour(&std::fs::read_to_string(relay.log()).unwrap_or_default());
+        let mut lines = log.lines();
+        lines.find(|line| line.contains("starting app handshake") && line.contains(&begun))?;
+        lines
+            .any(|line| {
+                line.contains("inbound accept failed")
+                    && line.contains("incompatible version range")
+            })
+            .then_some(())
+    };
+    wait_for(
+        "the relay of this build refuses the desktop",
+        &all,
+        120,
+        || refused(&relay, &desktop),
+    );
+    wait_for(
+        "the relay of alpha.23 refuses the laptop",
+        &all,
+        120,
+        || refused(&older, &laptop),
+    );
+    for n in [&desktop, &laptop] {
+        let log = without_colour(&std::fs::read_to_string(n.log()).unwrap());
+        assert!(
+            log.lines()
+                .any(|line| line.contains("outbound connect failed")
+                    && line.contains("handshake error")),
             "{}",
-            r.name
+            n.name
         );
     }
+    let hot_with = |n: &Node, key: &str| {
+        let peers = n.get("/api/v1/peers").unwrap_or_default();
+        peers["peers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|peer| peer["key"] == key && peer["state"] == "hot")
+    };
+    assert!(!has_hot_peer(&desktop).is_some());
+    assert!(!hot_with(&laptop, &key_of(&older)));
+    assert!(!hot_with(&relay, &key_of(&desktop)));
+    assert!(!hot_with(&older, &key_of(&laptop)));
+
+    // The desktop reaches no relay: offline, then amber.
+    let status = |n: &Node| -> serde_json::Value {
+        serde_json::from_str(&n.cli(&["status", "--json"])).unwrap()
+    };
+    assert_eq!(status(&desktop)["state"], "offline", "{}", status(&desktop));
+    wait_for("the desktop says it has no relay", &all, 420, || {
+        let line = desktop.cli(&["status", "--line"]);
+        line.contains("memory: no relay for ").then_some(())
+    });
+
+    // The laptop is red until its person renews, and names the desktop.
+    let holds = |n: &Node| -> Vec<(String, String)> {
+        status(n)["holds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|holds| {
+                let text = |key: &str| holds[key].as_str().unwrap_or_default().to_string();
+                (text("what"), text("says"))
+            })
+            .collect()
+    };
+    let not_updated = format!(
+        "memory: {} has not updated yet",
+        named_in_a_line(&desktop, "desktop")
+    );
+    wait_for(
+        "the laptop is red, and names the desktop",
+        &all,
+        120,
+        || {
+            let holds = holds(&laptop);
+            (holds.contains(&(
+                "update".to_string(),
+                "memory: finish the update: run cordelia renew".to_string(),
+            )) && holds.contains(&("not_updated".to_string(), not_updated.clone())))
+            .then_some(())
+        },
+    );
 }
 
 // ── A device's relays and its connections (decision 2026-10-17) ─────

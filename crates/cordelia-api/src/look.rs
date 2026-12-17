@@ -509,6 +509,16 @@ pub struct Look {
     /// shared channels, a line each (decision 2026-10-10 §3.5): what
     /// `remove-device` says among the lines of its end.
     pub shared_made_anew: Vec<String>,
+    /// Whether this device stands on a change of an old layout, as a
+    /// device of the version before left it: it is red until the person
+    /// renews (decision 2026-12-16 (post-quantum seals), rule 12).
+    pub finish_update: bool,
+    /// The person's other devices whose ML-KEM key this device does not
+    /// hold: each has not updated yet, and nothing is sealed to it
+    /// (decision 2026-12-16 (post-quantum seals), rule 9). Those of the
+    /// statement, and those added since that count, but any that said it
+    /// left.
+    pub not_updated: Vec<Shown>,
 }
 
 impl Look {
@@ -614,6 +624,8 @@ pub fn look(
             woke_at: at_relays.woke_at,
             relays_known_since: relays_known_since(conn, now)?,
             shared_made_anew: Vec::new(),
+            finish_update: false,
+            not_updated: Vec::new(),
         };
         match held(conn)? {
             None => {
@@ -761,6 +773,29 @@ fn of_its_person(
             left: reader.left(conn, &shown.key)?.is_some(),
         });
     }
+
+    // Where the update stands (decision 2026-12-16 (post-quantum seals),
+    // rules 9 and 12): this device on a change of an old layout, and each
+    // other device of the person's that has no new key here yet.
+    look.finish_update =
+        crate::person::stands_on(conn)? == cordelia_crypto::change_entry::StandsOn::Old;
+    let listed = look
+        .devices
+        .iter()
+        .filter(|device| !device.left)
+        .map(|device| (&device.device, device.this_device));
+    let added = look
+        .added
+        .iter()
+        .filter(|device| device.counted && !device.left)
+        .map(|device| (&device.device, device.this_device));
+    let mut not_updated = Vec::new();
+    for (device, this_device) in listed.chain(added) {
+        if !this_device && crate::kem::held(conn, &Shown::key_of(device)?)?.is_none() {
+            not_updated.push(device.clone());
+        }
+    }
+    look.not_updated = not_updated;
 
     let never_shown = not_shown(conn)?;
     for shown in acts::left_out(conn)? {

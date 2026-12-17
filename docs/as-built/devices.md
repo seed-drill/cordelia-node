@@ -22,13 +22,21 @@ asks yes, and only then asks for the phrase, signs, and drops it
 
 ## The statement and the change
 
-A **statement** says which keys are your devices (at most 64, each with a
-label) and which keys are removed (at most 256). It carries a number, the
+A **statement** says which keys are your devices (at most 32, each with a
+label; 64 in a change of the old layout, which a device still reads) and
+which keys are removed (at most 256). It carries a number, the
 chain of earlier statements, and a commitment to the new secret. Only the
 phrase's key signs one. A phrase makes at most 256 statements.
 
 A **change entry** is what devices see: the statement, the new secret
-sealed to each listed device's key, and a part sealed to the phrase. It is
+sealed to each listed device's key, and a part sealed to the phrase. Each
+seal to a device is hybrid, X25519 and ML-KEM-768, and stays shut while
+either half holds (`crates/cordelia-crypto/src/hybrid.rs`). A device's
+ML-KEM key comes from the seed of its key, and travels signed: in its key
+channel at each of its relays, and in the personal channel. A device seals
+nothing to a key whose ML-KEM key it does not hold; it says that device
+`has not updated yet` (decision 2026-12-16 (post-quantum seals), rules 5
+to 9). It is
 written to the phrase's channel and shown to every relay. A device that
 sees a change applies it when it was made after the one it follows, lists
 this device, and is **clear** (no removed key holds its secret); otherwise
@@ -41,6 +49,7 @@ to seven set aside. Where it stands is one of: no phrase, applied, `fork`,
 - **Add** (`add-device`, then `accept`). No phrase. On a device that is in, you type the new machine's key; on the new machine you type the first device's key, within an hour. They meet in a pair channel derived from both keys. The first device writes a record of the addition in the personal channel and a hand-over (statement, secret, change) that goes away after two hours, with a delete written over it (`crates/cordelia-api/src/adding.rs`). A device counts if the applied statement lists it, or a record of its addition was signed by a listed device or by one such a device added (two steps at most). Each device shows amber until you run `devices --clear`.
 - **Remove** (`remove-device <key>`). Needs the phrase and a device that stays. You see the removed key and every device that stays, and answer for each device added since the last change. The change names a new secret and lists the removed key. You cannot remove the device you are on.
 - **Renew** (`renew`). A removal that removes no one: a new secret for the devices listed. Run it after adding your devices, and where a status says a removed device still holds your secret.
+- **The update from alpha.23.** Every device and relay is updated the same day. A device that ran alpha.23 is on a change of the old layout, its secret sealed with X25519 alone: it is red until you run `renew` (`memory: finish the update: run cordelia renew`), and files no shared channel's card: `shared new`, `accept --channel`, `shared reset`, `shared move` and `subscribe --new` refuse (`Finish the update first: run cordelia renew. Nothing was done.`; `standing_to_file` in `crates/cordelia-api/src/sharing.rs`). Until then it still opens a change of the old layout; once on a hybrid change, it opens none (`open_for_device` in `crates/cordelia-crypto/src/change_entry.rs`). The renewal makes no new phrase (decision 2026-12-16 (post-quantum seals), rules 12 and 14).
 - **Settle** (`settle`). Two changes made apart are a fork; settling makes one change that joins them.
 - **Recover** (`recover`). For when no device is left that you trust. On a machine with no phrase you type the phrase; the command reads the phrase's channel at every relay, finds the change with the highest number, and shows every device so you can mark each `have`, `lost` or `hands` (maybe in someone else's hands). It makes a change that lists only this machine. Every other device stops until you add it again. It brings back only what relays still hold (`crates/cordelia-api/src/recover.rs`).
 - **`init --new-key`** gives a device a new key. It leaves your devices and starts alone.

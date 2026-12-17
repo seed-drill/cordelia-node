@@ -21,6 +21,7 @@ pub(crate) fn memory_and_shared(
         .collect();
     let mut without = facts.clone();
     without.devices.removed_holds_shared.clear();
+    without.devices.reset_waits.clear();
     without.devices.repository_ambers.clear();
     without.held_pairs = 0;
     (indicator::shown(&without), shared)
@@ -460,6 +461,14 @@ pub(crate) fn node_lines(
     for shared in &shared {
         lines.push(shared_line(&shared.says));
     }
+    // Each shared channel another person made that waits for its reset
+    // after the update (decision 2026-12-16 (post-quantum seals), rule
+    // 13): no level.
+    for waits in person_cmd::list(&live["shared"], "reset_by_its_maker") {
+        if let Some(says) = waits["says"].as_str() {
+            lines.push(shared_line(says));
+        }
+    }
     for c in &status.facts.conflicts {
         lines.push(format!("    conflict: {c}"));
     }
@@ -839,6 +848,12 @@ pub(crate) fn devices_facts(person: &serde_json::Value, now: i64) -> indicator::
         removed_holds_shared_secs: None,
         removed_holds_shared: Vec::new(),
         repository_ambers: Vec::new(),
+        // Where the update stands (decision 2026-12-16 (post-quantum
+        // seals), rules 9 and 12).
+        finish_update: person["finish_update"] == true,
+        not_updated: list("not_updated").map(named).collect(),
+        // From the status's `shared` object ([`indicator::shared`]).
+        reset_waits: Vec::new(),
     }
 }
 

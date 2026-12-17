@@ -212,6 +212,11 @@ pub const ONE_OR_TWO_RELAYS: &str =
 /// The line of `bad_label`.
 pub const BAD_LABEL: &str = "A label is 1 to 64 bytes of text.";
 
+/// The line of `finish_update` ([`standing_to_file`]; decision 2026-12-16
+/// (post-quantum seals), rule 12).
+pub const FINISH_UPDATE_FIRST: &str = "Finish the update first: run cordelia renew. Nothing was \
+                                       done.";
+
 /// What the device is now, as `cordelia devices` says it first, for the
 /// line of `not_applied`.
 fn why_not_applied(conn: &Connection) -> Result<&'static str, PersonError> {
@@ -250,6 +255,23 @@ pub(crate) fn standing(conn: &Connection) -> Out<Held> {
         }
     }
     held(conn)?.ok_or(Failed::Error(PersonError::FollowsNoPhrase))
+}
+
+/// [`standing`], for a command that files a shared channel's card, and so
+/// its seed, in the person's lists: `shared new`, `accept --channel` and
+/// a share or hand taken, `shared reset`, `shared move`, and `subscribe
+/// --new` (decision 2026-12-16 (post-quantum seals), rule 12). A device
+/// still on a change of an old layout refuses: its personal channel's
+/// secret was sealed with X25519 alone, which a harvest opens, and so
+/// would the card. A share or hand waits, and is taken once the person has
+/// renewed. Every reset of a removal or a recovery, and the reset after
+/// the switch, comes here too, through the makers of a channel anew.
+pub(crate) fn standing_to_file(conn: &Connection) -> Out<Held> {
+    let held = standing(conn)?;
+    if crate::person::stands_on(conn)? == cordelia_crypto::change_entry::StandsOn::Old {
+        return refused("finish_update", FINISH_UPDATE_FIRST.into());
+    }
+    Ok(held)
 }
 
 // ── Keys, and how a key is shown ─────────────────────────────────────
@@ -743,7 +765,7 @@ pub fn new_plan(
     name: &str,
     named: &[String],
 ) -> Out<Plan<New>> {
-    standing(conn)?;
+    standing_to_file(conn)?;
     name_free(conn, name)?;
     let relays = relays_named(own, named)?;
     if filed(conn)?.len() >= SHARED_MAX_CHANNELS {
@@ -770,7 +792,7 @@ pub fn new_plan(
 /// its relays, filed in the person's list as made here, held, and its
 /// empty anew record written. Returns the line said after the yes.
 pub fn make_new(conn: &Connection, identity: &NodeIdentity, new: &New, now: i64) -> Out<String> {
-    let held = standing(conn)?;
+    let held = standing_to_file(conn)?;
     let keys: Vec<[u8; 32]> = new.relays.iter().map(|relay| relay.key).collect();
     let relays = Relays::new(&keys).map_err(|_| {
         Failed::Refused(Refusal {
@@ -1222,7 +1244,7 @@ pub fn accept_plan(
     name: &str,
     now: i64,
 ) -> Out<Plan<TypeFor>> {
-    let held = standing(conn)?;
+    let held = standing_to_file(conn)?;
     let own = identity.public_key();
     let key = key_typed(typed)?;
     another_persons(conn, &held, &own, &key, "accept")?;
@@ -1274,7 +1296,7 @@ pub fn accept_plan(
 /// person typed at `accept --channel` and said yes to. What was typed more
 /// than a day ago is forgotten. Returns when it stops being asked for.
 pub fn type_for_a_channel(conn: &Connection, typed: &TypeFor, now: i64) -> Out<i64> {
-    standing(conn)?;
+    standing_to_file(conn)?;
     in_one(conn, || {
         rows::forget_typed_keys(conn, now - TYPED_KEY_KEPT_SECS)?;
         rows::type_key(conn, &typed.key, &typed.name, now)?;
@@ -1462,8 +1484,9 @@ pub(crate) fn take_one(
     if filings.len() >= SHARED_MAX_CHANNELS {
         return keep("too_many_channels", TOO_MANY_CHANNELS.into());
     }
-    // Rule 10.
-    match standing(conn) {
+    // Rule 10, and a device on an old change takes nothing yet (decision
+    // 2026-12-16 (post-quantum seals), rule 12).
+    match standing_to_file(conn) {
         Ok(_) => {}
         Err(Failed::Refused(refusal)) => return keep(refusal.word, refusal.line),
         Err(Failed::Error(e)) => return Err(e),

@@ -764,9 +764,8 @@ fn a_channel_not_yet_clean_is_written_in_by_nobody() {
     assert_eq!(removed_device_holds(&s, 1, now), serde_json::json!([]));
 }
 
-/// The channels of each group of the status's `removed_device_holds` on
-/// device `n` of `s` at `now`.
-fn removed_device_holds(s: &Several, n: usize, now: i64) -> serde_json::Value {
+/// The status's `shared` object on device `n` of `s` at `now`.
+fn shared_status(s: &Several, n: usize, now: i64) -> serde_json::Value {
     let own = relays();
     let said = crate::state::SharedSaid::default();
     let beside = crate::shared_status::Beside {
@@ -775,9 +774,15 @@ fn removed_device_holds(s: &Several, n: usize, now: i64) -> serde_json::Value {
         said: &said,
         next_read: None,
     };
-    let shared = crate::shared_status::status_of(&s[n].conn, &s[n].identity, &beside, now)
+    crate::shared_status::status_of(&s[n].conn, &s[n].identity, &beside, now)
         .unwrap()
-        .unwrap();
+        .unwrap()
+}
+
+/// The channels of each group of the status's `removed_device_holds` on
+/// device `n` of `s` at `now`.
+fn removed_device_holds(s: &Several, n: usize, now: i64) -> serde_json::Value {
+    let shared = shared_status(s, n, now);
     shared["removed_device_holds"]
         .as_array()
         .unwrap()
@@ -4819,4 +4824,519 @@ fn a_device_seals_nothing_to_a_key_with_no_kem_key() {
         .unwrap_or_else(|| panic!("{said:?}"));
     assert!(named.contains(&six_words(&carol.public_key())), "{named}");
     assert!(!named.contains(&six_words(&alice.public_key())), "{named}");
+}
+
+/// Device `n` owes the channel `channel` a reset after the switch, as
+/// schema step 36 notes each channel held when this version took a
+/// database over (decision 2026-12-16 (post-quantum seals), rule 13).
+fn owes_the_switch(s: &Several, n: usize, channel: &Shared) {
+    s[n].conn
+        .execute(
+            "INSERT INTO shared_switch_owed (channel) VALUES (?1)",
+            [&channel.id[..]],
+        )
+        .unwrap();
+}
+
+/// Where each channel owed a reset after the switch stands on device `n`,
+/// by name.
+fn after_the_switch_on(s: &Several, n: usize) -> Vec<(String, &'static str)> {
+    after_the_switch(&s[n].conn, &s[n].identity)
+        .unwrap()
+        .into_iter()
+        .map(|owed| match owed {
+            AfterTheSwitch::Resets(row) => (row.name, "resets"),
+            AfterTheSwitch::Waits(row, _) => (row.name, "waits"),
+            AfterTheSwitch::ForItsMaker(row) => (row.name, "for_its_maker"),
+        })
+        .collect()
+}
+
+/// After the switch only the person who made a shared channel resets it,
+/// once (decision 2026-12-16 (post-quantum seals), rule 13). Bob made
+/// "ours", and took "theirs" from Alice's share before the switch. His
+/// laptop resets "ours" with no key asked about, sealed to each key that
+/// stays; his desktop, which follows the lists, resets nothing again. He
+/// is never asked to reset "theirs", whose status line says that its maker
+/// resets it until her offer reaches him, and he moves to it; he is asked
+/// nothing of the channel made anew, or of one shared after the switch.
+#[test]
+fn only_the_maker_resets_a_shared_channel_after_the_switch() {
+    let mut s = bob(2);
+    let now = s.now + 10;
+    let alice = member(1);
+    let ours = made_new(&s, 0, "ours", now);
+    let mut taken = filing(8, "theirs");
+    taken.came = Came::Taken(alice.public_key());
+    acts(&s, 0, Do::File(taken), now);
+    let theirs = Shared::of(8);
+    labels(&s, 0, &alice.public_key(), Some("alice"), now);
+    written_by(&s, 0, &ours, &[&alice], now);
+    written_by(&s, 0, &theirs, &[&alice], now);
+    s.meet(&[0, 1]);
+    for n in 0..2 {
+        crate::lists::follow(&s[n].conn, &s[n].identity, now).unwrap();
+        out(&s, n, now);
+        owes_the_switch(&s, n, &ours);
+        owes_the_switch(&s, n, &theirs);
+    }
+    // A channel shared after the switch is owed nothing.
+    holds(&s, 0, 9, "after", now);
+
+    let mut owed = after_the_switch_on(&s, 0);
+    owed.sort();
+    assert_eq!(
+        owed,
+        [
+            ("ours".to_string(), "resets"),
+            ("theirs".to_string(), "for_its_maker")
+        ]
+    );
+    let shared = shared_status(&s, 0, now);
+    assert_eq!(
+        shared["reset_by_its_maker"][0]["says"],
+        "\"theirs\" waits for the person who made it to reset it after the update. If they \
+         left it, reset it: cordelia shared reset theirs"
+    );
+    assert_eq!(shared["reset_by_its_maker"].as_array().unwrap().len(), 1);
+    assert_eq!(shared["reset_waits"], serde_json::json!([]));
+
+    let conn = &s[0].conn;
+    let all = |_: &Channel| true;
+    assert_eq!(
+        reset_after_the_switch(conn, &s[0].identity, now, &all).unwrap(),
+        1
+    );
+    let offer = st(rows::offer_from(conn, &ours.id, &s.key(0)))
+        .unwrap()
+        .unwrap();
+    assert!(offer.sealed_to.contains(&alice.public_key()));
+    assert!(offer.sealed_to.contains(&s.key(1)));
+    assert_eq!(row(&s, 0, &ours).state, State::Moved);
+    let new = filed_as(&s, 0, "ours");
+    assert_ne!(new.id, ours.id);
+    // Once: nothing is owed of "ours", or of the channel made anew.
+    assert_eq!(
+        after_the_switch_on(&s, 0),
+        [("theirs".to_string(), "for_its_maker")]
+    );
+    assert_eq!(
+        reset_after_the_switch(conn, &s[0].identity, now, &all).unwrap(),
+        0
+    );
+    // The desktop follows the laptop's lists, and resets nothing.
+    follows(&mut s, 0, 1, now);
+    assert_eq!(
+        reset_after_the_switch(&s[1].conn, &s[1].identity, now, &all).unwrap(),
+        0
+    );
+    assert_eq!(filed_as(&s, 1, "ours").id, new.id);
+    assert_eq!(
+        after_the_switch_on(&s, 1),
+        [("theirs".to_string(), "for_its_maker")]
+    );
+
+    // Alice resets "theirs": Bob moves to her offer, and is owed nothing.
+    stores(
+        &s,
+        0,
+        &offer_by(
+            &alice,
+            &theirs,
+            20,
+            &[alice.public_key(), s.key(0), s.key(1)],
+            now,
+            2,
+        ),
+        now,
+    );
+    // Once the offer is read, nothing more is said of the reset.
+    assert!(after_the_switch_on(&s, 0).is_empty());
+    let conn = &s[0].conn;
+    let plan = move_plan(conn, &s[0].identity, &relays(), "theirs", None, None, now).unwrap();
+    make_move(conn, &s[0].identity, &plan.what, now).unwrap();
+    assert_eq!(
+        reset_after_the_switch(conn, &s[0].identity, now, &all).unwrap(),
+        0
+    );
+    assert!(after_the_switch_on(&s, 0).is_empty());
+    assert!(st(rows::switch_owed(conn)).unwrap().is_empty());
+    let shared = shared_status(&s, 0, now);
+    assert_eq!(shared["reset_by_its_maker"], serde_json::json!([]));
+}
+
+/// The person who made a shared channel resets it after the switch only
+/// once every key that stays has an ML-KEM key (decision 2026-12-16
+/// (post-quantum seals), rules 9 and 13): until then it waits, and the
+/// maker's devices name each key that has none, in an amber line. Dave's
+/// key has none at the relays: nothing is reset, and no offer is written;
+/// once it has one, the reset seals to him.
+#[test]
+fn the_maker_waits_for_every_kem_key() {
+    use crate::sharing::six_words;
+    let s = bob(1);
+    let now = s.now + 10;
+    let ours = made_new(&s, 0, "ours", now);
+    let alice = member(1);
+    // No device of the tests: no ML-KEM key of it is at the relays.
+    let dave = NodeIdentity::generate().unwrap();
+    for member in [&alice, &dave] {
+        labels(&s, 0, &member.public_key(), Some("a member"), now);
+    }
+    written_by(&s, 0, &ours, &[&alice, &dave], now);
+    owes_the_switch(&s, 0, &ours);
+    let (conn, identity) = (&s[0].conn, &s[0].identity);
+
+    let owed = after_the_switch(conn, identity).unwrap();
+    assert!(
+        matches!(&owed[..], [AfterTheSwitch::Waits(row, keys)]
+            if row.name == "ours" && keys == &[dave.public_key()]),
+        "{owed:?}"
+    );
+    let all = |_: &Channel| true;
+    assert_eq!(
+        reset_after_the_switch(conn, identity, now, &all).unwrap(),
+        0
+    );
+    assert!(
+        st(rows::offer_from(conn, &ours.id, &s.key(0)))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(row(&s, 0, &ours).state, State::Held);
+    let shared = shared_status(&s, 0, now);
+    let dave_form = format!("({}) \"a member\"", six_words(&dave.public_key()));
+    assert_eq!(
+        shared["reset_waits"],
+        serde_json::json!([{
+            "channel": "ours",
+            "devices": [dave_form],
+            "says": format!("\"ours\" is not reset yet: {dave_form} has not updated"),
+        }])
+    );
+    assert_eq!(
+        reset_waits_line("ours", &["a".into(), "b".into()]),
+        "\"ours\" is not reset yet: a and b have not updated"
+    );
+
+    // Dave updates: his key is at the relays, and the reset seals to him.
+    crate::several::known(&dave);
+    assert_eq!(
+        reset_after_the_switch(conn, identity, now, &all).unwrap(),
+        1
+    );
+    let offer = st(rows::offer_from(conn, &ours.id, &s.key(0)))
+        .unwrap()
+        .unwrap();
+    assert!(offer.sealed_to.contains(&dave.public_key()));
+    assert!(offer.sealed_to.contains(&alice.public_key()));
+}
+
+/// A reset after the switch that waits for a key's ML-KEM key asks for it
+/// as a command asks, the first time this device finds it waiting
+/// (decision 2026-12-16 (post-quantum seals), rules 9 and 13). The node
+/// read Dave's key channel just before his device wrote its key there, and
+/// would read it again only in ten minutes; from the reset's first wait it
+/// is read at each pass for an hour, and then every ten minutes again: a
+/// later wait asks no more. Once it is read, the reset is made.
+#[test]
+fn a_reset_that_waits_reads_its_keys_at_each_pass_for_an_hour() {
+    use cordelia_core::protocol::{KEM_KEY_READ_AGAIN_SECS, PAIR_KEY_TYPED_SECS};
+    let s = bob(1);
+    let now = s.now + 10;
+    let ours = made_new(&s, 0, "ours", now);
+    let dave = NodeIdentity::generate().unwrap();
+    let key = dave.public_key();
+    labels(&s, 0, &key, Some("a member"), now);
+    written_by(&s, 0, &ours, &[&dave], now);
+    owes_the_switch(&s, 0, &ours);
+    let (conn, identity) = (&s[0].conn, &s[0].identity);
+    // The node asks for each key a channel shows, and read his: none.
+    let node_asks = |at: i64| cordelia_storage::kem_keys::ask(conn, &key, false, at).unwrap();
+    node_asks(now - 1);
+    crate::kem::not_found(conn, &key, now - 1).unwrap();
+    assert!(crate::kem::wanted(conn, now).unwrap().is_empty());
+
+    let all = |_: &Channel| true;
+    assert_eq!(
+        reset_after_the_switch(conn, identity, now, &all).unwrap(),
+        0
+    );
+    assert_eq!(crate::kem::wanted(conn, now + 1).unwrap(), [key]);
+    crate::kem::not_found(conn, &key, now + 60).unwrap();
+    assert_eq!(crate::kem::wanted(conn, now + 61).unwrap(), [key]);
+
+    // After the hour, every ten minutes: the reset, waiting still, asks no
+    // more.
+    let later = now + PAIR_KEY_TYPED_SECS + 1;
+    node_asks(later);
+    assert_eq!(
+        reset_after_the_switch(conn, identity, later, &all).unwrap(),
+        0
+    );
+    crate::kem::not_found(conn, &key, later).unwrap();
+    assert!(crate::kem::wanted(conn, later + 1).unwrap().is_empty());
+    assert_eq!(
+        crate::kem::wanted(conn, later + KEM_KEY_READ_AGAIN_SECS).unwrap(),
+        [key]
+    );
+
+    // His key is read: the reset is made.
+    crate::several::known(&dave);
+    assert_eq!(
+        reset_after_the_switch(conn, identity, later, &all).unwrap(),
+        1
+    );
+}
+
+/// Each of the person's devices whose ML-KEM key this device does not
+/// hold has not updated yet, and the look names it (decision 2026-12-16
+/// (post-quantum seals), rule 9), until its key is read; this device does
+/// not name itself. A device on a hybrid change has no update to finish
+/// (rule 12).
+#[test]
+fn a_device_with_no_new_key_is_named_until_it_updates() {
+    use crate::look::{Shown, look};
+    use crate::several::knows_kem_of;
+    use crate::state::AtRelays;
+
+    crate::several::only_what_was_read();
+    let s = bob(2);
+    let now = s.now + 10;
+    // The laptop read the desktop's in the personal channel: it is as if
+    // the desktop had not updated yet.
+    s[0].conn
+        .execute("DELETE FROM kem_keys WHERE key = ?1", [&s.key(1)[..]])
+        .unwrap();
+    let seen = look(&s[0].conn, &s[0].identity, &AtRelays::default(), now).unwrap();
+    assert!(!seen.finish_update);
+    // The desktop was added since the statement, and counts.
+    let desktop: &Shown = &seen
+        .added
+        .iter()
+        .find(|device| device.device.key == encode_public_key(&s.key(1)).unwrap())
+        .unwrap()
+        .device;
+    assert_eq!(seen.not_updated, std::slice::from_ref(desktop));
+    knows_kem_of(&s[0].conn, &s[1].identity);
+    let seen = look(&s[0].conn, &s[0].identity, &AtRelays::default(), now).unwrap();
+    assert!(seen.not_updated.is_empty());
+}
+
+/// The record of the switch, whose words the commands say.
+const SWITCH_RECORD: &str =
+    include_str!("../../../../docs/decisions/2026-12-16-post-quantum-seals.md");
+
+/// What a command refused on a device on a change of an old layout says.
+fn finish_update_first<T: std::fmt::Debug>(out: Out<T>, what: &str) {
+    match out {
+        Err(Failed::Refused(refusal)) => {
+            assert_eq!(refusal.word, "finish_update", "{what}");
+            assert_eq!(refusal.line, sharing::FINISH_UPDATE_FIRST, "{what}");
+        }
+        other => panic!("{what}: {other:?}"),
+    }
+}
+
+/// A share by `from` of `card` for `to`, made at `made`, in their share
+/// pair channel.
+fn share_of(from: &NodeIdentity, to: &[u8; 32], card: &Card, made: i64) -> CheckedEntry {
+    let (_, secret) = crate::shared_pass::share_pair(from, to).unwrap();
+    let share = cordelia_crypto::share::Share {
+        made: u64::try_from(made).unwrap(),
+        for_key: *to,
+        card: card.clone(),
+    };
+    let name = cordelia_crypto::share::share_name(&card.channel_id().unwrap());
+    let value = share
+        .to_value(&from.public_key(), &crate::several::kem_of(to))
+        .unwrap();
+    crate::several::entry_by(from, &secret, 1, &name, Value::Other(value), &[])
+}
+
+/// A device still on a change of an old layout files no shared channel's
+/// card, and resets none (decision 2026-12-16 (post-quantum seals), rules
+/// 12 and 13): its personal channel's secret was sealed with X25519 alone,
+/// which a harvest opens, and so would the card. `shared new`, `accept
+/// --channel`, `shared reset` and `shared move` refuse, before the yes and
+/// at it, in the record's words; a share typed for before is found and
+/// not taken; a channel owed its reset after the switch is neither reset
+/// nor said to wait. Each filing is as it was. Once the person renews, the
+/// move is made, the share is taken, and the reset is owed.
+#[test]
+fn on_an_old_change_no_card_is_filed() {
+    let mut s = bob(1);
+    let now = s.now + 10;
+    let alice = member(1);
+    let ours = made_new(&s, 0, "ours", now);
+    let mut taken = filing(8, "theirs");
+    taken.came = Came::Taken(alice.public_key());
+    acts(&s, 0, Do::File(taken), now);
+    let theirs = Shared::of(8);
+    labels(&s, 0, &alice.public_key(), Some("alice"), now);
+    written_by(&s, 0, &ours, &[&alice], now);
+    written_by(&s, 0, &theirs, &[&alice], now);
+    owes_the_switch(&s, 0, &ours);
+    // Alice resets "theirs": Bob may move to her offer.
+    let keys = [alice.public_key(), s.key(0)];
+    stores(&s, 0, &offer_by(&alice, &theirs, 20, &keys, now, 2), now);
+    let (conn, identity) = (&s[0].conn, &s[0].identity);
+    // Planned on the hybrid change, and made on the old; and a key typed
+    // for a channel, whose share is found on the old.
+    let moving = move_plan(conn, identity, &relays(), "theirs", None, None, now).unwrap();
+    let listed = asked_of(conn, identity, "ours", now);
+    let keep = Some((&[][..], &listed[..]));
+    let (_, anew) = anew_plan(conn, identity, &relays(), "ours", None, &[], keep, now).unwrap();
+    let anew = anew.unwrap();
+    let typed = sharing::TypeFor {
+        key: alice.public_key(),
+        name: "hers".into(),
+    };
+    sharing::type_for_a_channel(conn, &typed, now).unwrap();
+    let typing = cordelia_storage::shared_sharing::typed_key(conn, &typed.key)
+        .unwrap()
+        .unwrap();
+    let share = share_of(&alice, &s.key(0), &new_card(30), now);
+    let before = sharing::filed(conn).unwrap();
+
+    s.on_an_old_change(0);
+    let (conn, identity) = (&s[0].conn, &s[0].identity);
+    let new = sharing::New {
+        name: "later".into(),
+        relays: relays(),
+    };
+    finish_update_first(sharing::new_plan(conn, &relays(), "later", &[]), "new_plan");
+    finish_update_first(sharing::make_new(conn, identity, &new, now), "make_new");
+    let key = encode_public_key(&alice.public_key()).unwrap();
+    finish_update_first(
+        sharing::accept_plan(conn, identity, &relays(), &key, "hers", now),
+        "accept_plan",
+    );
+    finish_update_first(
+        sharing::type_for_a_channel(conn, &typed, now),
+        "type_for_a_channel",
+    );
+    let found = std::slice::from_ref(&share);
+    assert_eq!(
+        sharing::take_share(conn, identity, &typing, found, &relays(), now).unwrap(),
+        sharing::Became::Refused("finish_update")
+    );
+    finish_update_first(
+        anew_plan(conn, identity, &relays(), "ours", None, &[], keep, now),
+        "anew_plan",
+    );
+    finish_update_first(
+        make_anew(conn, identity, &relays(), &anew.what, now),
+        "make_anew",
+    );
+    finish_update_first(
+        move_plan(conn, identity, &relays(), "theirs", None, None, now),
+        "move_plan",
+    );
+    finish_update_first(make_move(conn, identity, &moving.what, now), "make_move");
+    assert!(SWITCH_RECORD.contains(sharing::FINISH_UPDATE_FIRST));
+
+    // Nothing owed is reset, or said to wait.
+    assert!(after_the_switch_on(&s, 0).is_empty());
+    let all = |_: &Channel| true;
+    assert_eq!(
+        reset_after_the_switch(conn, identity, now, &all).unwrap(),
+        0
+    );
+    assert_eq!(st(rows::switch_owed(conn)).unwrap(), [ours.id]);
+    assert!(
+        st(rows::offer_from(conn, &ours.id, &s.key(0)))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(sharing::filed(conn).unwrap(), before);
+
+    // The person renews: the move is made, the share is taken, and the
+    // reset is owed.
+    s.change(0, &[0], &[]);
+    let (conn, identity) = (&s[0].conn, &s[0].identity);
+    crate::lists::follow(conn, identity, now).unwrap();
+    out(&s, 0, now);
+    make_move(conn, identity, &moving.what, now).unwrap();
+    assert_eq!(filed_as(&s, 0, "theirs").id, moving.what.to.channel);
+    assert!(matches!(
+        sharing::take_share(conn, identity, &typing, found, &relays(), now).unwrap(),
+        sharing::Became::Taken(_)
+    ));
+    assert_eq!(
+        filed_as(&s, 0, "hers").id,
+        new_card(30).channel_id().unwrap()
+    );
+    assert_eq!(after_the_switch_on(&s, 0), [("ours".to_string(), "resets")]);
+}
+
+/// A channel the person made anew before the switch, at a removal or with
+/// `shared reset`, is filed as moved to, on the device that made it too;
+/// it is still the person's to reset after the switch (decision 2026-12-16
+/// (post-quantum seals), rule 13, as built), once the person has renewed:
+/// the device that made it anew keeps that it did, and the desktop, which
+/// held the channel and read the laptop's offer there before it moved by
+/// the person's list, knows the offer is by the laptop's key. A channel
+/// another person made anew, which the person moved to, is that person's
+/// to reset, whoever made it first: Alice's offer is in her own slot.
+#[test]
+fn a_channel_made_anew_before_the_switch_is_reset_by_whoever_made_it_anew() {
+    let mut s = bob(2);
+    let now = s.now + 10;
+    let alice = member(1);
+    labels(&s, 0, &alice.public_key(), Some("alice"), now);
+    // Bob made "ours" and "mine", and each device holds both.
+    let first = made_new(&s, 0, "ours", now);
+    let mine = made_new(&s, 0, "mine", now);
+    for channel in [&first, &mine] {
+        written_by(&s, 0, channel, &[&alice], now);
+    }
+    follows(&mut s, 0, 1, now);
+    // Before the switch the laptop made "ours" anew, and Alice made "mine"
+    // anew: the laptop moved to hers.
+    let ours = made_anew_on(&s, 0, "ours", now);
+    assert_ne!(ours.id, first.id);
+    assert!(matches!(row(&s, 0, &ours).came, kept::Came::Moved(from) if from == first.id));
+    let keys = [alice.public_key(), s.key(0), s.key(1)];
+    stores(&s, 0, &offer_by(&alice, &mine, 21, &keys, now, 2), now);
+    let conn = &s[0].conn;
+    let plan = move_plan(conn, &s[0].identity, &relays(), "mine", None, None, now).unwrap();
+    make_move(conn, &s[0].identity, &plan.what, now).unwrap();
+    out(&s, 0, now);
+    let hers = filed_as(&s, 0, "mine");
+    assert_ne!(hers.id, mine.id);
+    // Then the person renewed, on the laptop, and the desktop follows.
+    s.change(0, &[0, 1], &[]);
+    let now = s.now + 10;
+    for n in 0..2 {
+        if n == 1 {
+            follows(&mut s, 0, 1, now);
+        }
+        crate::lists::follow(&s[n].conn, &s[n].identity, now).unwrap();
+        out(&s, n, now);
+        assert_eq!(filed_as(&s, n, "ours").id, ours.id);
+        assert_eq!(filed_as(&s, n, "mine").id, hers.id);
+        owes_the_switch(&s, n, &ours);
+        owes_the_switch(&s, n, &hers);
+        let mut owed = after_the_switch_on(&s, n);
+        owed.sort();
+        assert_eq!(
+            owed,
+            [
+                ("mine".to_string(), "for_its_maker"),
+                ("ours".to_string(), "resets"),
+            ],
+            "{n}"
+        );
+    }
+    let all = |_: &Channel| true;
+    assert_eq!(
+        reset_after_the_switch(&s[0].conn, &s[0].identity, now, &all).unwrap(),
+        1
+    );
+    assert_ne!(filed_as(&s, 0, "ours").id, ours.id);
+    assert_eq!(
+        after_the_switch_on(&s, 0),
+        [("mine".to_string(), "for_its_maker")]
+    );
 }

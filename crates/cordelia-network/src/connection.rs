@@ -842,7 +842,10 @@ mod tests {
 
         // Check handshake result
         let peer = mgr_a.get_peer(&node_b_id).unwrap();
-        assert_eq!(peer.handshake.negotiated_version, 1);
+        assert_eq!(
+            peer.handshake.negotiated_version,
+            cordelia_core::protocol::PROTOCOL_VERSION
+        );
         assert_eq!(peer.handshake.peer_channel_count, 0);
         assert_eq!(peer.handshake.peer_roles, vec!["personal"]);
 

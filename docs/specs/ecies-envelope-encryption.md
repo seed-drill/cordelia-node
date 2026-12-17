@@ -1004,7 +1004,7 @@ The bearer token authenticates the SDK to the local node over localhost. It is N
 
 ### 12.5 Post-Quantum Migration
 
-Post-quantum migration: The cryptographic primitives (Ed25519, X25519, AES-256-GCM) are not quantum-resistant. Phase 5 should evaluate hybrid key exchange (X25519 + ML-KEM) per NIST PQC standards and UK NCSC guidance. No action required for Phase 1.
+Built, and replaced by [decision 2026-12-16 (post-quantum seals)](../decisions/2026-12-16-post-quantum-seals.md): every seal to a device is hybrid, X25519 and ML-KEM-768 (its rules 1 to 9), and this version seals nothing with X25519 alone. The switch raises the protocol version to 2, so a node of alpha.23 is refused at the handshake; a device of it, taken over, is red until `cordelia renew`; and the person who made a shared channel resets it once (rules 10 to 13). The ECIES opener of this section stays for one case: a change entry of an old layout, while the device's own change is of that layout (rule 14). Signatures (Ed25519) are not yet post-quantum (its section 3).
 
 ---
 

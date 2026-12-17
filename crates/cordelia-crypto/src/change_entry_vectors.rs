@@ -411,6 +411,7 @@ fn the_published_entries_open_in_each_layout() {
                 &channel,
                 &statement_key,
                 device,
+                change_entry::StandsOn::Old,
             )
             .unwrap();
             let then =

@@ -55,6 +55,25 @@ Other operations (push, sync, peer-sharing) are delayed. Not recommended.
 
 **If you decrease to 3s:** May reject legitimate connections on slow networks.
 
+### PROTOCOL_VERSION = 2
+
+**Rationale:** The version a node names in its handshake, as both ends of
+its range: it takes no other (`handshake.rs`). Version 2 is the switch to
+hybrid seals (decision 2026-12-16 (post-quantum seals), rules 10 and 11):
+a node of version 1, alpha.23 and before, seals with X25519 alone, and
+would refuse a hybrid change entry, share or offer as malformed. So the
+two refuse each other at the handshake, and a node of version 1 is never
+handed a seal it cannot open, nor hands one that a quantum computer
+opens. One clean switch, relays first and every device the same day (the
+owner, 24 November: "no retro compat needed for alpha").
+
+**If you keep 1:** a node of alpha.23 connects, and refuses each hybrid
+change entry, share and offer it is handed as no entry of its kind (rule
+11), and its person is not told why: its status does not say `memory
+offline`.
+
+**If you offer a range (1 to 2):** the same, by negotiation.
+
 ### max_concurrent_bidi_streams = 8, no unidirectional streams
 
 **Rationale:** How many streams a peer may have open on one connection at
@@ -3391,7 +3410,7 @@ Every seal to a device is hybrid from this version on, and the limits grow or co
 
 **`KEM_KEY_WANTED_SECS` = 3,600 (derived: `PAIR_KEY_TYPED_SECS`).** How long a key whose ML-KEM key the device does not hold stays wanted after anything last asked for it. A command's ask lasts this hour; the node asks again for each key it still wants at each whole pass (a minute) or at each read of a list (ten minutes), well within it. So a key that has gone from every list and every shared channel is wanted no more and its row goes, and the rows a device keeps of keys it wants are bounded by what it was asked for in the last hour. Among the keys that are wanted, those a command waits for are read first, then the node's in the order they were last read, a key never read first: a key that is read and holds nothing goes behind every other, so many keys whose channels hold nothing cannot keep one from its read.
 
-**`KEM_KEY_READ_AGAIN_SECS` = 600.** How long the node waits before it reads again the key channel of a key it found no ML-KEM key for, where no command asks for it: a key of a shared channel or of a repository's list. As a list is read again (`MEMBERS_READ_INTERVAL_SECS`): a key whose device has not updated is not asked of the relays at every pass.
+**`KEM_KEY_READ_AGAIN_SECS` = 600.** How long the node waits before it reads again the key channel of a key it found no ML-KEM key for, where no command asks for it: a key of a shared channel or of a repository's list. As a list is read again (`MEMBERS_READ_INTERVAL_SECS`): a key whose device has not updated is not asked of the relays at every pass. A key that a reset after the switch waits for is asked for as a command asks, once, when a device of the maker's first finds it waiting (decision 2026-12-16 (post-quantum seals), rule 13): the person waits from `renew`, and a read just before that key's device first wrote its key would hold the reset back these ten minutes.
 
 ## 13. Memory Across Connections (Change F)
 

@@ -7,12 +7,17 @@
 //! <https://github.com/seed-drill/cordelia-node/blob/c3cc5756/crates/cordelia-storage/src/schema.rs>.
 //! **Step 34 drops the older kind of channel** ([`STEP_34`]). **Step 35
 //! keeps the ML-KEM keys of other devices** ([`step_35`], decision
-//! 2026-12-16 (post-quantum seals), rules 7 and 9). A new database runs
-//! the baseline, then steps 34 and 35.
+//! 2026-12-16 (post-quantum seals), rules 7 and 9). **Step 36 notes each
+//! shared channel held, or past a bound, when this version took the
+//! database over** ([`STEP_36`], rule 13): each is reset once after the
+//! switch. A new database runs the baseline, then steps 34 to 36, and owes
+//! no reset.
 //!
-//! **Only alpha.19's database or a new one is taken** (rules 4 and 6): one
-//! at steps 1 to 32 is refused, as one from a later version is, before
-//! any pragma is set, and nothing of it is changed.
+//! **Only alpha.19's to alpha.23's database or a new one is taken** (rules
+//! 4 and 6; decision 2026-12-16 (post-quantum seals), rule 10): one at
+//! steps 1 to 32 is refused, as one from a later version is, before any
+//! pragma is set, and nothing of it is changed. alpha.23's, at step 34, is
+//! the one the switch takes over in place.
 //!
 //! Spec: seed-drill/specs/data-formats.md §3, §5
 
@@ -23,10 +28,15 @@ use rusqlite::Connection;
 use crate::StorageError;
 
 /// The schema's version: the last step's number.
-pub const SCHEMA_VERSION: u32 = 35;
+pub const SCHEMA_VERSION: u32 = 36;
 
 /// The step that alpha.19's schema, the baseline, is at.
 pub const ALPHA_19_VERSION: u32 = 33;
+
+/// The step that alpha.20 to alpha.23 left a database at: the baseline
+/// and step 34. This version takes it over in place (decision 2026-12-16
+/// (post-quantum seals), rules 10 and 12).
+pub const ALPHA_23_VERSION: u32 = 34;
 
 /// alpha.19's schema, and the rows its steps put in an empty database
 /// (decision 2026-11-10 (older kind), rule 5). It was made from alpha.19's
@@ -126,6 +136,24 @@ WHERE channel_id IN (SELECT channel_id FROM relay_head_rooms);
     )
 }
 
+/// Step 36, decision 2026-12-16 (post-quantum seals), rule 13: **each
+/// shared channel held when this version takes the database over**, or
+/// past a bound, which may come back into force, is owed one reset after
+/// the switch, a row each: its seed was sealed to X25519 alone. The person
+/// who made it resets it, from a device on a hybrid change, once every key
+/// that stays has an ML-KEM key; a row goes once the channel is dropped,
+/// moved from or forgotten here. `asked_at` is when a device of the maker
+/// first found it waiting for such a key, and asked for each as a command
+/// asks. A new database holds no channel, and so owes none.
+pub const STEP_36: &str = r#"
+CREATE TABLE shared_switch_owed (
+    channel  BLOB PRIMARY KEY NOT NULL CHECK(typeof(channel) = 'blob' AND length(channel) = 32),
+    asked_at INTEGER CHECK(asked_at IS NULL OR typeof(asked_at) = 'integer')
+) WITHOUT ROWID;
+
+INSERT INTO shared_switch_owed (channel) SELECT channel FROM shared_channels WHERE state IN (1, 4);
+"#;
+
 /// Run `sql` and set the schema version to `version` as one transaction:
 /// both happen, or neither. So a start cut short between the two leaves
 /// it to be run again from the beginning.
@@ -193,6 +221,10 @@ pub fn init_db(conn: &Connection) -> Result<(), StorageError> {
         migrate_in_one(conn, &step_35(), 35).map_err(|e| failed(35, e))?;
         tracing::info!("applied schema step 35 (the ML-KEM keys of other devices)");
     }
+    if current < 36 {
+        migrate_in_one(conn, STEP_36, 36).map_err(|e| failed(36, e))?;
+        tracing::info!("applied schema step 36 (the shared channels owed a reset)");
+    }
     Ok(())
 }
 
@@ -237,8 +269,9 @@ fn refuse_a_later_version(conn: &Connection, own: u32) -> Result<(), StorageErro
 
 /// Refuse a database from a Cordelia before alpha.19 (decision 2026-11-10
 /// (older kind), rules 4 and 6): one at steps 1 to 32, or at no step with
-/// anything in it. Only alpha.19's, at step 33, is taken over, and a new
-/// one made: a file with nothing in it, at no step, is new.
+/// anything in it. Only alpha.19's, at step 33, and alpha.20's to
+/// alpha.23's, at step 34, are taken over, and a new one made: a file with
+/// nothing in it, at no step, is new.
 ///
 /// The version and whether the file holds anything are read in one
 /// statement, so in one snapshot: another process that makes a new file
@@ -265,6 +298,14 @@ fn refuse_an_earlier_version(conn: &Connection) -> Result<(), StorageError> {
 pub fn init_db_as_alpha_19(conn: &Connection) -> Result<(), StorageError> {
     pragmas(conn)?;
     migrate_in_one(conn, BASELINE, ALPHA_19_VERSION)
+}
+
+/// Make `conn`, a database with nothing in it, one as alpha.23 made a new
+/// one: the pragmas, the baseline and step 34, at step 34, and no step
+/// after. For a test of what this version does with alpha.23's database.
+pub fn init_db_as_alpha_23(conn: &Connection) -> Result<(), StorageError> {
+    init_db_as_alpha_19(conn)?;
+    migrate_in_one(conn, STEP_34, ALPHA_23_VERSION)
 }
 
 #[cfg(test)]
@@ -381,18 +422,21 @@ mod tests {
     /// 2026-12-16 (post-quantum seals)).
     const CHANGED_AT_35: [&str; 2] = ["table|shared_anew_offers|", "table|person_hand_overs|"];
 
-    /// The definitions step 35 adds or changes: the table of other
+    /// The definitions steps 35 and 36 add or change: the table of other
     /// devices' ML-KEM keys, the table of offers read and that of
-    /// hand-overs made, which each gain a column (decision 2026-12-16
-    /// (post-quantum seals)).
+    /// hand-overs made, which each gain a column, and the table of the
+    /// shared channels owed a reset (decision 2026-12-16 (post-quantum
+    /// seals)).
     fn kem_keys_table(conn: &Connection) -> Vec<String> {
         definitions(conn)
             .into_iter()
             .filter(|definition| {
-                definition.split('|').nth(2) == Some("kem_keys")
-                    || CHANGED_AT_35
-                        .iter()
-                        .any(|table| definition.starts_with(table))
+                matches!(
+                    definition.split('|').nth(2),
+                    Some("kem_keys" | "shared_switch_owed")
+                ) || CHANGED_AT_35
+                    .iter()
+                    .any(|table| definition.starts_with(table))
             })
             .collect()
     }
@@ -409,7 +453,46 @@ mod tests {
             .collect()
     }
 
-    /// A new database is the baseline and then steps 34 and 35 (decision
+    /// Step 36 notes each shared channel held when this version takes a
+    /// database over (decision 2026-12-16 (post-quantum seals), rule 13):
+    /// one held or past a bound, and none dropped or moved from. A new
+    /// database owes none.
+    #[test]
+    fn step_36_notes_each_shared_channel_held() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db_as_alpha_19(&conn).unwrap();
+        migrate_in_one(&conn, STEP_34, 34).unwrap();
+        migrate_in_one(&conn, &step_35(), 35).unwrap();
+        for (n, state) in [(1u8, 1), (2, 2), (3, 3), (4, 4), (5, 1)] {
+            conn.execute(
+                "INSERT INTO shared_channels (channel, card, name, came, state, first_held)
+                     VALUES (?1, zeroblob(65), ?2, 1, ?3, 1)",
+                rusqlite::params![vec![n; 32], format!("c{n}"), state],
+            )
+            .unwrap();
+        }
+        init_db(&conn).unwrap();
+        assert_eq!(version(&conn), 36);
+        let owed: Vec<Vec<u8>> = conn
+            .prepare("SELECT channel FROM shared_switch_owed ORDER BY channel")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(owed, [vec![1u8; 32], vec![4u8; 32], vec![5u8; 32]]);
+
+        let new = Connection::open_in_memory().unwrap();
+        init_db(&new).unwrap();
+        let none: i64 = new
+            .query_row("SELECT COUNT(*) FROM shared_switch_owed", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(none, 0);
+    }
+
+    /// A new database is the baseline and then steps 34 to 36 (decision
     /// 2026-11-10 (older kind), rule 5): it holds nothing of the older
     /// kind, no table, trigger, counter or key, everything else that
     /// alpha.19's schema holds, and the table of other devices' ML-KEM keys
@@ -420,7 +503,7 @@ mod tests {
         init_db(&new).unwrap();
         let alpha_19 = Connection::open_in_memory().unwrap();
         init_db_as_alpha_19(&alpha_19).unwrap();
-        assert_eq!((version(&new), version(&alpha_19)), (35, 33));
+        assert_eq!((version(&new), version(&alpha_19)), (36, 33));
 
         let of_the_older_kind = |definition: &String| {
             let table = definition.split('|').nth(2).unwrap();
@@ -431,7 +514,7 @@ mod tests {
             .filter(|definition| !of_the_older_kind(definition))
             .collect();
         let added = kem_keys_table(&new);
-        assert_eq!(added.len(), 4, "{added:?}");
+        assert_eq!(added.len(), 5, "{added:?}");
         assert!(
             added
                 .iter()
@@ -558,7 +641,7 @@ mod tests {
         };
 
         let conn = crate::db::open(&path).unwrap();
-        assert_eq!(version(&conn), 35);
+        assert_eq!(version(&conn), 36);
         let mut kept_definitions = but_the_offers(kept_definitions);
         kept_definitions.extend(kem_keys_table(&conn));
         kept_definitions.sort();
@@ -617,6 +700,7 @@ mod tests {
         migrate_in_one(&second, BASELINE, ALPHA_19_VERSION).unwrap();
         migrate_in_one(&second, STEP_34, 34).unwrap();
         migrate_in_one(&second, &step_35(), 35).unwrap();
+        migrate_in_one(&second, STEP_36, 36).unwrap();
         assert_eq!(version(&second), SCHEMA_VERSION);
         assert_eq!(definitions(&first), definitions(&second));
     }
