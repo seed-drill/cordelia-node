@@ -7675,9 +7675,11 @@ mod tests {
         let heads: Vec<CheckedEntry> = (0..40u16)
             .map(|n| change(100 + n, 1, 3, 0x13, &[0x01, 0x02]))
             .collect();
-        for head in &heads {
+        // From four peers: 40 change entries of 64 KiB are more than one
+        // peer pushes in a minute (`PUSH_BYTES_PER_PEER_PER_MINUTE`).
+        for (n, head) in heads.iter().enumerate() {
             assert_eq!(
-                pushed(at.push(1, vec![head.to_wire()])),
+                pushed(at.push(1 + (n % 4) as u8, vec![head.to_wire()])),
                 [PushAnswer::Stored]
             );
         }

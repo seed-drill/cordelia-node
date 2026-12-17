@@ -2533,10 +2533,10 @@ fn an_act_is_refused_past_its_part_and_where_it_has_nothing_to_do() {
     let again = Do::Subscribe(subscription(1, "a0", false));
     assert_eq!(refused(&s, 0, again, now), Refused::NothingToUndo);
     on(&s, 0, Do::Subscribe(subscription(1, "a32", true)), now);
-    for k in 0..64u8 {
+    for k in 0..48u8 {
         on(&s, 0, Do::Label(label(k, Some("k"))), now);
     }
-    let more = Do::Label(label(64, Some("k")));
+    let more = Do::Label(label(48, Some("k")));
     assert_eq!(
         refused(&s, 0, more, now),
         Refused::Full {
@@ -2797,8 +2797,8 @@ fn an_act_made_with_no_relay_survives_coming_back() {
 /// What a thief past a bound leaves after its removal (decision
 /// 2026-10-10 §3.4, the costs, and §13, T23), alone and with a device it
 /// added by a record of addition (T20): with 14 channels, 25
-/// subscriptions and 60 labels of the person's, a stolen device that
-/// counts writes 16 filings, 32 subscriptions and 64 labels of its own,
+/// subscriptions and 44 labels of the person's, a stolen device that
+/// counts writes 16 filings, 32 subscriptions and 48 labels of its own,
 /// dated after them; on every device the person's items are pushed past
 /// the bounds and let go; the person removes the stolen device; its own
 /// items in force stay, named as a removed key's, and the person's acts go
@@ -2816,7 +2816,7 @@ fn what_a_thief_past_a_bound_leaves_after_its_removal() {
         for seed in 0..25 {
             on(&s, 0, Do::Subscribe(subscription(seed, "mine", true)), now);
         }
-        for key in 0..60 {
+        for key in 0..44 {
             on(&s, 0, Do::Label(label(key, Some("mine"))), now);
         }
         all_fetch(&s, &[0, 1, 2], now + 1, 1);
@@ -2841,7 +2841,7 @@ fn what_a_thief_past_a_bound_leaves_after_its_removal() {
             theirs[w].extend(
                 (a..b).map(|i| subscription(100 + i as u8, "theirs", true).by(by(*n), at_, 0)),
             );
-            let (a, b) = share(64);
+            let (a, b) = share(48);
             theirs[w]
                 .extend((a..b).map(|i| label(100 + i as u8, Some("theirs")).by(by(*n), at_, 0)));
         }
@@ -2873,7 +2873,7 @@ fn what_a_thief_past_a_bound_leaves_after_its_removal() {
                     .iter()
                     .all(|(_, m)| *m == Maker::Removed)
             );
-            assert_eq!(holds.labels.len(), 64, "device {n}");
+            assert_eq!(holds.labels.len(), 48, "device {n}");
             // The person's own pushed out: not carried, not named.
             assert!(
                 holds_worked_out(&s[n].conn, &s.key(n), now)
@@ -3914,7 +3914,14 @@ fn shared_move_past_a_bound_judges_the_offers_read_before() {
     let offer_of = |maker: &NodeIdentity, old: &Shared, seed: u8| {
         let card = filing(seed, "x").card;
         let keys = [maker.public_key(), s.key(laptop)];
-        let offer = Offer::make(s.now as u64, &old.id, &card, &keys).unwrap();
+        let offer = Offer::make(
+            s.now as u64,
+            &old.id,
+            &card,
+            &keys,
+            &crate::several::kem_for(&keys),
+        )
+        .unwrap();
         (
             card.channel_id().unwrap(),
             anew_of(maker, old, 2, Anew::Offer(offer).to_value().unwrap()),

@@ -49,6 +49,7 @@ pub mod fingerprint;
 pub mod hand_over;
 pub mod hybrid;
 pub mod identity;
+pub mod key_channel;
 pub mod message;
 pub mod phrase;
 pub mod proof;
@@ -68,7 +69,9 @@ mod change_entry_vectors;
 
 pub use aes_gcm::{item_decrypt, item_encrypt};
 pub use bech32::{bech32_decode, bech32_encode};
-pub use ecies::{EciesEnvelope, ecies_decrypt, ecies_encrypt, hkdf_sha256, hkdf_sha256_of};
+#[cfg(test)]
+pub use ecies::ecies_encrypt;
+pub use ecies::{EciesEnvelope, ecies_decrypt, hkdf_sha256, hkdf_sha256_of};
 pub use identity::{NodeIdentity, x25519_from_ed25519_seed};
 
 use ring::rand::{SecureRandom, SystemRandom};

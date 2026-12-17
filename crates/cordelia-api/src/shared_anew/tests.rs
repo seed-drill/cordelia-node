@@ -38,7 +38,14 @@ fn offer_by(
     made: i64,
     rev: u64,
 ) -> CheckedEntry {
-    let offer = Offer::make(made as u64, &old.id, &new_card(seed), keys).unwrap();
+    let offer = Offer::make(
+        made as u64,
+        &old.id,
+        &new_card(seed),
+        keys,
+        &crate::several::kem_for(keys),
+    )
+    .unwrap();
     anew_of(maker, old, rev, Anew::Offer(offer).to_value().unwrap())
 }
 
@@ -148,7 +155,14 @@ fn an_offer_leaves_out_or_is_a_fault_by_its_seals_and_your_statement_alone() {
         now,
     );
     // A seal for the laptop that does not open.
-    let mut offer = Offer::make(now as u64, &channel.id, &new_card(21), &[laptop]).unwrap();
+    let mut offer = Offer::make(
+        now as u64,
+        &channel.id,
+        &new_card(21),
+        &[laptop],
+        &crate::several::kem_for(&[laptop]),
+    )
+    .unwrap();
     offer.seals[0].sealed[40] ^= 1;
     stores(
         &s,
@@ -1073,6 +1087,7 @@ fn an_offer_whose_maker_is_not_in_the_channel_counts_for_nothing() {
         &channel.id,
         &new_card(21),
         &[alice.public_key(), s.key(0), dave.public_key()],
+        &crate::several::kem_for(&[alice.public_key(), s.key(0), dave.public_key()]),
     )
     .unwrap();
     let forged = Offer {
@@ -1631,7 +1646,7 @@ fn a_removal_says_how_many_keys_the_cap_and_the_rows_let_go_left_out() {
     )
     .unwrap();
     let said = anew_at_removal(conn, &s[0].identity, &relays(), now).unwrap();
-    let besides = "Left out besides: 1 key past the 64 that stay, and up to 3 keys no longer \
+    let besides = "Left out besides: 1 key past the 48 that stay, and up to 3 keys no longer \
                    known on this device.";
     assert!(said[0].ends_with(besides), "{said:?}");
     let at_the_end = made_at_the_last_removal(conn, Some(0)).unwrap();
@@ -1640,6 +1655,48 @@ fn a_removal_says_how_many_keys_the_cap_and_the_rows_let_go_left_out() {
         .unwrap()
         .unwrap();
     assert_eq!(offer.sealed_to.len(), SHARED_MAX_KEYS);
+}
+
+/// A removal's reset leaves out a key whose ML-KEM key this device does
+/// not hold before it counts the 48 that stay, so that the key takes no
+/// place among them (decision 2026-12-16 (post-quantum seals), rules 9 and
+/// 15): with 47 labelled keys, one of them a stranger's whose key the
+/// laptop has not read, the laptop's two devices and the 46 others stay,
+/// none is past the 48, and the stranger is named; the offer is sealed to
+/// 48, not 47 with one more past them.
+#[test]
+fn a_removal_leaves_out_a_key_with_no_kem_key_before_it_counts_the_48() {
+    use crate::sharing::six_words;
+    let mut s = bob(3);
+    let (channel, _) = removed_the_tablet(&mut s, 0);
+    let now = s.now + 20;
+    // No device of the tests: no ML-KEM key of it is at the relays.
+    let stranger = NodeIdentity::generate().unwrap();
+    let members: Vec<NodeIdentity> = (0..SHARED_MAX_KEYS as u32 - 2)
+        .map(|k| member(1_000 + k))
+        .collect();
+    let mut labelled: Vec<&NodeIdentity> = vec![&stranger];
+    labelled.extend(members.iter());
+    written_by(&s, 0, &channel, &labelled, now);
+    for member in &labelled {
+        labels(&s, 0, &member.public_key(), Some("a member"), now);
+    }
+    let conn = &s[0].conn;
+    let said = anew_at_removal(conn, &s[0].identity, &relays(), now).unwrap();
+    assert!(!said[0].contains("past the 48"), "{said:?}");
+    let named = said
+        .iter()
+        .find(|line| line.contains("has no new key at your relays yet"))
+        .unwrap_or_else(|| panic!("{said:?}"));
+    assert!(
+        named.contains(&six_words(&stranger.public_key())),
+        "{named}"
+    );
+    let offer = st(rows::offer_from(conn, &channel.id, &s.key(0)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(offer.sealed_to.len(), SHARED_MAX_KEYS);
+    assert!(!offer.sealed_to.contains(&stranger.public_key()));
 }
 
 /// The asked keys of `shared anew` are those it listed (the review of
@@ -1774,7 +1831,16 @@ fn an_older_revision_of_an_offer_is_ignored() {
     let conn = &s[0].conn;
     let alice = member(1);
     let offer = |seed: u8| {
-        Anew::Offer(Offer::make(now as u64, &channel.id, &new_card(seed), &[s.key(0)]).unwrap())
+        Anew::Offer(
+            Offer::make(
+                now as u64,
+                &channel.id,
+                &new_card(seed),
+                &[s.key(0)],
+                &crate::several::kem_for(&[s.key(0)]),
+            )
+            .unwrap(),
+        )
     };
     let held = row(&s, 0, &channel);
     read(
@@ -2658,10 +2724,18 @@ fn an_offer_made_past_the_bound_is_no_offer_and_stops_nothing() {
     let channel = holds(&s, 0, 7, "review", now);
     let carol = member(2);
     stores(&s, 0, &anew(&carol, &channel, 1), now);
-    let mut value =
-        Anew::Offer(Offer::make(9, &channel.id, &new_card(20), &[carol.public_key()]).unwrap())
-            .to_value()
-            .unwrap();
+    let mut value = Anew::Offer(
+        Offer::make(
+            9,
+            &channel.id,
+            &new_card(20),
+            &[carol.public_key()],
+            &crate::several::kem_for(&[carol.public_key()]),
+        )
+        .unwrap(),
+    )
+    .to_value()
+    .unwrap();
     value[1..9].copy_from_slice(&u64::MAX.to_be_bytes());
     let late = anew_of(&carol, &channel, 2, value);
     let taken = given(&s, 0, &late, now);
@@ -3054,7 +3128,14 @@ fn a_key_and_its_twin_left_out_are_kept_once() {
     written_by(&s, 0, &channel, &[&alice], now);
     let card = card_at_line_at(21);
     let sealed_to = [alice.public_key(), s.key(0), carol, twin(carol)];
-    let offer = Offer::make(now as u64, &channel.id, &card, &sealed_to).unwrap();
+    let offer = Offer::make(
+        now as u64,
+        &channel.id,
+        &card,
+        &sealed_to,
+        &crate::several::kem_for(&sealed_to),
+    )
+    .unwrap();
     let value = Anew::Offer(offer).to_value().unwrap();
     stores(&s, 0, &anew_of(&alice, &channel, 2, value), now);
     {
@@ -3366,23 +3447,24 @@ fn a_chain_of_makings_anew_carries_the_keys_left_out_along_it() {
 }
 
 /// A line longer than a list holds is cut, and says so (the review of slice
-/// 6, low 1): with 300 keys left out and no list, the line names as many as
+/// 6, low 1): with 250 keys left out and no list (as many as a channel's
+/// 16 MiB holds the anew records of, at 64 KiB each), the line names as many as
 /// fit in 16 KiB, and says how many it does not.
 #[test]
 fn a_line_longer_than_a_list_is_cut_and_says_so() {
     let s = bob(1);
     let now = s.now + 10;
     let channel = holds_at_line_at(&s, 0, 7, "review", now);
-    let members: Vec<NodeIdentity> = (0..300).map(|k| member(1_000 + k)).collect();
+    let members: Vec<NodeIdentity> = (0..250).map(|k| member(1_000 + k)).collect();
     let refs: Vec<&NodeIdentity> = members.iter().collect();
     written_by(&s, 0, &channel, &refs, now);
 
     let (said, left) = anew_keeping(&s, 0, "review", &[], now);
-    assert_eq!(left.len(), 300);
+    assert_eq!(left.len(), 250);
     let (line, read) = line_in(&said);
     assert!(line.len() <= MEMBERS_FILE_MAX_BYTES, "{}", line.len());
     assert!(line.len() + 71 > MEMBERS_FILE_MAX_BYTES, "as many as fit");
-    let cut = 300 - read.without.len();
+    let cut = 250 - read.without.len();
     assert!(cut > 0);
     assert_eq!(read.without, left[..read.without.len()]);
     let at = said.iter().position(|said| *said == line).unwrap();
@@ -3391,7 +3473,7 @@ fn a_line_longer_than_a_list_is_cut_and_says_so() {
         format!("The line is cut: {cut} keys left out are not on it.")
     );
     let kept = kept_of(&s, 0, &channel);
-    assert_eq!((kept.cut, kept.left_out.len()), (cut as u64, 300));
+    assert_eq!((kept.cut, kept.left_out.len()), (cut as u64, 250));
 }
 
 // ── A removed key's twin, and a key a thief made ─────────────────────
@@ -3529,7 +3611,14 @@ fn an_offer_by_or_to_a_removed_keys_twin_is_a_fault() {
     let (channel, alice) = removed_the_tablet(&mut s, 1);
     let now = s.now + 20;
     let twin = Twin::of(&crate::several::identity_of(2));
-    let offer = Offer::make(now as u64, &channel.id, &new_card(30), &[s.key(1)]).unwrap();
+    let offer = Offer::make(
+        now as u64,
+        &channel.id,
+        &new_card(30),
+        &[s.key(1)],
+        &crate::several::kem_for(&[s.key(1)]),
+    )
+    .unwrap();
     let value = Anew::Offer(offer).to_value().unwrap();
     let name = anew_name(&twin.key).unwrap();
     let by_twin = twin.entry(&channel.secret, 1, &name, Value::Other(value));
@@ -4562,4 +4651,172 @@ fn an_act_inside_the_margin_held_later_by_a_rename_is_not_clean() {
     assert_eq!(desktop.state, State::Held, "held by the rename");
     assert!(is_not_clean(&s[1].conn, &thief.id).unwrap());
     assert!(!writes_there(&s[1].conn, &s[1].identity, &desktop).unwrap());
+}
+
+/// Decision 2026-12-16 (post-quantum seals), rule 9: a device seals nothing
+/// to a key whose ML-KEM key it does not hold, at any of the four places a
+/// secret goes to a device, and never falls back to X25519 alone. The
+/// hand-over to a new device is refused, with nothing written; a share to
+/// another person's device is refused in the rule's words, with nothing
+/// written; a change whose device that stays has none is refused before
+/// the phrase, naming it, and no entry is built; a reset by hand that keeps
+/// a key with none is refused, naming it, and a removal's reset leaves it
+/// out and names it. Each, with the key read, goes on.
+#[test]
+fn a_device_seals_nothing_to_a_key_with_no_kem_key() {
+    use crate::adding::add_device;
+    use crate::several::{Machine, all_kem, knows_kem_of};
+    use crate::sharing::{NO_NEW_KEY, make_share, share_plan, six_words};
+    use cordelia_crypto::bech32::encode_public_key;
+    use cordelia_crypto::change_entry::{ChangeEntryError, ForPhrase};
+
+    crate::several::only_what_was_read();
+    let mut s = bob(2);
+    let now = s.now + 10;
+    let refused_in = |out: Result<Vec<String>, Failed>| match out {
+        Err(Failed::Refused(refusal)) => (refusal.word, refusal.line),
+        other => panic!("{other:?}"),
+    };
+
+    // The hand-over: a new install whose key device 0 has not read.
+    let new = Machine::new(7);
+    let before = s[0].everything();
+    let added = add_device(&s[0].conn, &s[0].identity, &new.key(), "phone", now);
+    assert!(
+        matches!(&added, Err(PersonError::NoKemKey(keys)) if keys == &[new.key()]),
+        "{added:?}"
+    );
+    assert_eq!(s[0].everything(), before);
+
+    // A share: to Alice, whose key device 0 has not read.
+    let channel = holds(&s, 0, 7, "review", now);
+    let alice = member(1);
+    let alice_typed = encode_public_key(&alice.public_key()).unwrap();
+    let plan = share_plan(
+        &s[0].conn,
+        &s[0].identity,
+        &relays(),
+        "review",
+        &alice_typed,
+        None,
+        now,
+    )
+    .unwrap();
+    let before = s[0].everything();
+    let (word, line) = refused_in(make_share(
+        &s[0].conn,
+        &s[0].identity,
+        &relays(),
+        &plan.what,
+        false,
+        now,
+    ));
+    assert_eq!(word, NO_NEW_KEY);
+    assert_eq!(
+        line,
+        format!(
+            "The device ({}) has no new key at your relays yet: update and start it, then \
+             try again. Nothing was done.",
+            six_words(&alice.public_key())
+        )
+    );
+    assert_eq!(s[0].everything(), before);
+
+    // A change: device 1 stays, and device 0 holds no ML-KEM key of it.
+    let applied = s[0].held().statement;
+    let mut without_1 = all_kem().clone();
+    without_1.remove(&s.key(1));
+    let refused =
+        crate::change::prepare_change(&applied, &s.key(0), s.listed(&[0, 1]), &[], &without_1);
+    assert!(
+        matches!(&refused, Err(PersonError::NoKemKey(keys)) if keys == &[s.key(1)]),
+        "{refused:?}"
+    );
+    let secret = cordelia_crypto::statement::new_secret().unwrap();
+    let next = applied
+        .statement
+        .next(s.key(0), &secret, s.listed(&[0, 1]), &[])
+        .unwrap()
+        .sign(&s.phrase.signing_key().unwrap())
+        .unwrap();
+    assert_eq!(
+        cordelia_crypto::change_entry::entry_of(
+            &s.phrase,
+            &next,
+            &ForPhrase::first(secret),
+            &without_1,
+            1
+        )
+        .map(|_| ()),
+        Err(ChangeEntryError::NoKemKey(1))
+    );
+
+    // A reset by hand that keeps Alice: refused, naming her; nothing is
+    // made anew.
+    written_by(&s, 0, &channel, &[&alice], now);
+    let asked = asked_of(&s[0].conn, &s[0].identity, "review", now);
+    assert!(asked.contains(&alice_typed), "{asked:?}");
+    let keeps = |keep: &[String]| {
+        anew_plan(
+            &s[0].conn,
+            &s[0].identity,
+            &relays(),
+            "review",
+            None,
+            &[],
+            Some((keep, &asked)),
+            now,
+        )
+        .unwrap()
+        .1
+        .unwrap()
+    };
+    let before = s[0].everything();
+    let (word, line) = refused_in(make_anew(
+        &s[0].conn,
+        &s[0].identity,
+        &relays(),
+        &keeps(std::slice::from_ref(&alice_typed)).what,
+        now,
+    ));
+    assert_eq!(word, NO_NEW_KEY);
+    assert!(
+        line.contains(&six_words(&alice.public_key()))
+            && line.contains("has no new key at your relays yet"),
+        "{line}"
+    );
+    assert_eq!(s[0].everything(), before);
+
+    // With the keys read, each goes on.
+    knows_kem_of(&s[0].conn, &new.identity);
+    assert!(add_device(&s[0].conn, &s[0].identity, &new.key(), "phone", now).is_ok());
+    knows_kem_of(&s[0].conn, &alice);
+    make_anew(
+        &s[0].conn,
+        &s[0].identity,
+        &relays(),
+        &keeps(std::slice::from_ref(&alice_typed)).what,
+        now,
+    )
+    .unwrap();
+
+    // A removal's reset: the channel made anew is shared with Alice, and
+    // Carol, whose key device 0 has not read, is left out and named.
+    let review = holds(&s, 0, 8, "design", now);
+    let carol = member(3);
+    knows_kem_of(&s[0].conn, &alice);
+    written_by(&s, 0, &review, &[&alice, &carol], now);
+    for n in 0..2 {
+        crate::lists::follow(&s[n].conn, &s[n].identity, now).unwrap();
+    }
+    labels(&s, 0, &alice.public_key(), Some("alice"), now);
+    labels(&s, 0, &carol.public_key(), Some("carol"), now);
+    s.change(0, &[0], &[1]);
+    let said = anew_at_removal(&s[0].conn, &s[0].identity, &relays(), s.now).unwrap();
+    let named = said
+        .iter()
+        .find(|line| line.contains("has no new key at your relays yet"))
+        .unwrap_or_else(|| panic!("{said:?}"));
+    assert!(named.contains(&six_words(&carol.public_key())), "{named}");
+    assert!(!named.contains(&six_words(&alice.public_key())), "{named}");
 }

@@ -244,8 +244,27 @@ pub enum PersonError {
     )]
     MayNotAdd,
 
-    #[error("this device counts 64 devices already: a statement makes room")]
+    #[error(
+        "this device counts {} devices already: a statement makes room",
+        MAX_COUNTED_DEVICES
+    )]
     NoRoom,
+
+    /// Decision 2026-12-16 (post-quantum seals), rule 9: nothing is sealed
+    /// to a key whose ML-KEM key this device does not hold, and nothing
+    /// falls back. Each such key.
+    #[error("{} of the devices to seal to have no new key at your relays yet", .0.len())]
+    NoKemKey(Vec<[u8; 32]>),
+
+    /// Rule 12 and 15: a change made on this version lists at most 32
+    /// devices. The label of each device it would list.
+    #[error(
+        "a change lists at most {} devices, and this one would list {}: {}",
+        cordelia_core::protocol::MAX_CHANGE_DEVICES,
+        .0.len(),
+        .0.join(", ")
+    )]
+    TooManyDevices(Vec<String>),
 
     #[error(
         "a device of the applied statement is neither among those that stay nor among the removed"
@@ -2360,7 +2379,12 @@ pub fn first_statement(
     if held_rows::person(conn)?.is_some() {
         return Err(PersonError::FollowsAPhrase);
     }
-    let made = first_entry(phrase, &identity.public_key(), label)?;
+    let made = first_entry(
+        phrase,
+        &identity.public_key(),
+        &identity.kem_public_key()?,
+        label,
+    )?;
     follow_first(conn, identity, &made.entry, &made.statement_key, now)
 }
 
@@ -2469,21 +2493,30 @@ pub struct FirstMade {
 }
 
 /// Make the first statement of `phrase` for the device whose key is
-/// `device`, under `label`, and its change entry (decision 2026-10-04
-/// §5.2): the part that needs the phrase, done where the phrase is. A new
-/// secret is made here, and is in the entry only sealed: to the device,
-/// and to the phrase.
+/// `device` and whose ML-KEM key is `kem`, under `label`, and its change
+/// entry (decision 2026-10-04 §5.2): the part that needs the phrase, done
+/// where the phrase is. A new secret is made here, and is in the entry
+/// only sealed: to the device, in a hybrid seal (decision 2026-12-16
+/// (post-quantum seals), rule 1), and to the phrase.
 pub fn first_entry(
     phrase: &Phrase,
     device: &[u8; 32],
+    kem: &cordelia_crypto::hybrid::KemPublicKey,
     label: &str,
 ) -> Result<FirstMade, PersonError> {
     let secret = Zeroizing::new(statement::new_secret()?);
     let device = Device::new(*device, label)?;
+    let kem: cordelia_crypto::hybrid::KemKeys = [(device.key, kem.clone())].into();
     let statement =
         Statement::first(device, &secret, phrase.public_key()?)?.sign(&phrase.signing_key()?)?;
     let mut for_phrase = ForPhrase::first(*secret);
-    let entry = change_entry::entry_of(phrase, &statement, &for_phrase, crate::change::made_now());
+    let entry = change_entry::entry_of(
+        phrase,
+        &statement,
+        &for_phrase,
+        &kem,
+        crate::change::made_now(),
+    );
     // The new secret is in the entry, sealed: what is left of it here is
     // overwritten.
     for_phrase.secret.zeroize();
@@ -3649,14 +3682,14 @@ mod tests {
     use cordelia_core::protocol::{
         CHANGE_ENTRY_BYTES, CHANGE_ENTRY_DEVICES_PART_BYTES, CHANGE_ENTRY_LINEAGE_BYTES,
         CHANGE_ENTRY_NAME, ITEM_SEAL_OVERHEAD_BYTES, KEPT_OUT_PER_ADDER, LABEL_CHANGE_DEVICES,
-        LABEL_CHANGE_SECRET, LABEL_ENTRY_AUTHOR, LABEL_ENTRY_CHANNEL, LABEL_ENTRY_CONTENT,
-        LABEL_STATEMENT, MAX_KNOWN_HOLDERS, MAX_KNOWN_REMOVED, MIN_ENTRY_CONTENT_BYTES,
-        REV_BAND_HALF, REV_COUNT_BITS,
+        LABEL_ENTRY_AUTHOR, LABEL_ENTRY_CHANNEL, LABEL_ENTRY_CONTENT, LABEL_STATEMENT,
+        MAX_KNOWN_HOLDERS, MAX_KNOWN_REMOVED, MIN_ENTRY_CONTENT_BYTES, REV_BAND_HALF,
+        REV_COUNT_BITS,
     };
     use cordelia_crypto::addition::Addition;
     use cordelia_crypto::aes_gcm::item_encrypt;
-    use cordelia_crypto::ecies::{ecies_encrypt, ecies_encrypt_for};
     use cordelia_crypto::entry::known_to_follow;
+    use cordelia_crypto::hybrid::{self, Purpose};
     use cordelia_crypto::identity::x25519_pub_from_ed25519_pub;
     use cordelia_storage::db;
     use rusqlite::types::ValueRef;
@@ -3750,6 +3783,7 @@ mod tests {
             phrase,
             &sign(statement, phrase),
             &ForPhrase::first(secret),
+            crate::several::all_kem(),
             NOW as u64,
         )
         .unwrap()
@@ -4098,26 +4132,20 @@ mod tests {
     }
 
     /// The change entry of `statement` as the version before
-    /// (`v0.2.0-alpha.17` and earlier) made it: the same part for the
-    /// devices, the part for the phrase in the last 4096 bytes, and no
-    /// lineage, so no time (decision 2026-10-24 (removal), rule 13).
+    /// (`v0.2.0-alpha.17` and earlier) made it: 32 KB, the secret sealed
+    /// to each device with X25519 alone, the part for the phrase in the
+    /// last 4096 bytes, and no lineage, so no time (decision 2026-10-24
+    /// (removal), rule 13). A device still opens one, by its layout
+    /// (decision 2026-12-16 (post-quantum seals), rule 14).
     fn made_before(phrase: &Phrase, statement: &Statement, secret: [u8; 32]) -> CheckedEntry {
-        use cordelia_core::protocol::{CHANGE_ENTRY_PHRASE_PART_BEFORE_BYTES, LABEL_CHANGE_PHRASE};
-        let entry = change(phrase, statement, secret);
-        // The secret, and a count of no earlier secrets.
-        let mut said = secret.to_vec();
-        said.extend_from_slice(&0u16.to_be_bytes());
-        said.resize(
-            CHANGE_ENTRY_PHRASE_PART_BEFORE_BYTES - ITEM_SEAL_OVERHEAD_BYTES,
-            0,
-        );
-        let mut bound = LABEL_CHANGE_PHRASE.to_vec();
-        bound.extend_from_slice(&entry.rev.to_be_bytes());
-        bound.extend_from_slice(&phrase.public_key().unwrap());
-        let mut content = entry.content[..CHANGE_ENTRY_DEVICES_PART_BYTES].to_vec();
-        content
-            .extend_from_slice(&item_encrypt(&phrase.seal_key().unwrap(), &said, &bound).unwrap());
-        let before = change_with(phrase, entry.rev, content);
+        let content = change_entry::old::before(
+            &sign(statement, phrase),
+            &ForPhrase::first(secret),
+            &phrase.statement_key().unwrap(),
+            &phrase.seal_key().unwrap(),
+        )
+        .unwrap();
+        let before = change_with(phrase, statement.number, content);
         assert_eq!(change_entry::lineage(&before.content).unwrap(), None);
         before
     }
@@ -4138,7 +4166,22 @@ mod tests {
         bound.extend_from_slice(&number.to_be_bytes());
         bound.extend_from_slice(&phrase.public_key().unwrap());
         let mut content = item_encrypt(&phrase.statement_key().unwrap(), &says, &bound).unwrap();
-        content.resize(CHANGE_ENTRY_BYTES, 0);
+        // The hybrid layout (decision 2026-12-16 (post-quantum seals), rule
+        // 15): the part for the phrase, of nothing here, and the lineage of
+        // the statement; of statement 3 where the bytes are no statement,
+        // which the device refuses before it reads a lineage.
+        let of = |statement: &Statement| {
+            cordelia_crypto::change_entry::Lineage::of(statement, NOW as u64).ok()
+        };
+        let lineage = SignedStatement::from_bytes(statement)
+            .ok()
+            .and_then(|signed| of(&signed.statement))
+            .or_else(|| of(&statements(phrase)[2]))
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+        content.resize(CHANGE_ENTRY_BYTES - lineage.len(), 0);
+        content.extend_from_slice(&lineage);
         content
     }
 
@@ -4160,18 +4203,19 @@ mod tests {
     /// `secret` sealed to device `n` as the secret of statement `number`
     /// of the phrase.
     fn sealed_for(number: u64, n: u16, secret: &[u8; 32]) -> Vec<u8> {
-        let mut info = LABEL_CHANGE_SECRET.to_vec();
-        info.extend_from_slice(&number.to_be_bytes());
-        info.extend_from_slice(&phrase().public_key().unwrap());
         let to = x25519_pub_from_ed25519_pub(&key(n)).unwrap();
-        ecies_encrypt_for(&to, secret, &info).unwrap().to_bytes()
+        let purpose = Purpose::change_secret(number, &phrase().public_key().unwrap());
+        let kem = device(n).kem_public_key().unwrap();
+        hybrid::seal(&to, &kem, &purpose, secret).unwrap()
     }
 
-    /// `secret` sealed to device `n` as the node seals to a key for any
-    /// other use.
+    /// `secret` sealed to device `n` as the node seals to a key for
+    /// another use: a hand-over from the device to itself.
     fn sealed_for_another_use(n: u16, secret: &[u8; 32]) -> Vec<u8> {
         let to = x25519_pub_from_ed25519_pub(&key(n)).unwrap();
-        ecies_encrypt(&to, secret).unwrap().to_bytes()
+        let purpose = Purpose::hand_over(&key(n), &key(n));
+        let kem = device(n).kem_public_key().unwrap();
+        hybrid::seal(&to, &kem, &purpose, secret).unwrap()
     }
 
     /// The change entry of `statement` with `after` its statement, in the
@@ -4348,14 +4392,16 @@ mod tests {
         assert_eq!(counting.keys(), [key(0), key(1)]);
     }
 
-    /// A reader counts at most 64 devices in all: those of the statement,
-    /// and those added since in the order it saw their records. The
-    /// record of the sixty-fifth is kept as not counted.
+    /// A reader counts at most 32 devices in all (64 before decision
+    /// 2026-12-16 (post-quantum seals), rule 15, whence the name): those
+    /// of the statement, and those added since in the order it saw their
+    /// records. The record of the thirty-third is kept as not counted.
     #[test]
     fn test_the_sixty_fifth_device_is_kept_as_not_counted() {
+        assert_eq!(MAX_COUNTED_DEVICES, 32);
         let conn = device_at(0, 1);
         let [one, ..] = statements(&phrase());
-        for n in 100..163 {
+        for n in 100..131 {
             assert_eq!(
                 see_addition(&conn, &added(&one, 0, n), NOW).unwrap(),
                 AdditionSeen::Counted,
@@ -4363,36 +4409,36 @@ mod tests {
             );
         }
         let counting = who_counts(&conn).unwrap();
-        assert_eq!(counting.devices(), 64);
-        assert!(counting.counts(&key(162)));
+        assert_eq!(counting.devices(), 32);
+        assert!(counting.counts(&key(130)));
 
         assert_eq!(
-            see_addition(&conn, &added(&one, 0, 163), NOW).unwrap(),
+            see_addition(&conn, &added(&one, 0, 131), NOW).unwrap(),
             AdditionSeen::NotCounted(NotCounted::NoRoom)
         );
         // Whoever signs it: a device that was added may add, and has no
         // room either.
         assert_eq!(
-            see_addition(&conn, &added(&one, 100, 164), NOW).unwrap(),
+            see_addition(&conn, &added(&one, 100, 132), NOW).unwrap(),
             AdditionSeen::NotCounted(NotCounted::NoRoom)
         );
         let counting = who_counts(&conn).unwrap();
-        assert_eq!(counting.devices(), 64);
-        assert!(!counting.counts(&key(163)) && !counting.counts(&key(164)));
+        assert_eq!(counting.devices(), 32);
+        assert!(!counting.counts(&key(131)) && !counting.counts(&key(132)));
         // Nor may it add, though a device of the statement signed for it.
-        assert!(!counting.may_add(&key(163)));
+        assert!(!counting.may_add(&key(131)));
         let kept = held_rows::additions(&conn).unwrap();
-        assert_eq!(kept.len(), 65);
-        assert_eq!(kept.iter().filter(|one| one.counted).count(), 63);
-        assert!(!kept[63].counted && !kept[64].counted);
+        assert_eq!(kept.len(), 33);
+        assert_eq!(kept.iter().filter(|one| one.counted).count(), 31);
+        assert!(!kept[31].counted && !kept[32].counted);
 
-        // A statement that lists 64 devices leaves no room for a record.
+        // A statement that lists 32 devices leaves no room for a record.
         let full = db::open_in_memory().unwrap();
         let phrase = phrase();
-        let numbers: Vec<u16> = (0..64).collect();
+        let numbers: Vec<u16> = (0..32).collect();
         let many = one.next(key(0), &secret(2), listed(&numbers), &[]).unwrap();
         follow(&full, 0, &phrase, &many, secret(2));
-        assert_eq!(who_counts(&full).unwrap().devices(), 64);
+        assert_eq!(who_counts(&full).unwrap().devices(), 32);
         assert_eq!(
             see_addition(&full, &added(&many, 0, 100), NOW).unwrap(),
             AdditionSeen::NotCounted(NotCounted::NoRoom)
@@ -4416,10 +4462,10 @@ mod tests {
             AdditionSeen::Counted
         );
 
-        // Three of the statement and two added: room for 59 more.
+        // Three of the statement and two added: room for 27 more.
         let records: Vec<SignedAddition> = (200..300).map(|n| added(&two, 2, n)).collect();
         for (place, record) in records.iter().enumerate() {
-            let expected = if place < 59 {
+            let expected = if place < 27 {
                 AdditionSeen::Counted
             } else {
                 AdditionSeen::NotCounted(NotCounted::NoRoom)
@@ -4431,7 +4477,7 @@ mod tests {
             );
         }
         let counting = who_counts(&conn).unwrap();
-        assert_eq!(counting.devices(), 64);
+        assert_eq!(counting.devices(), 32);
         // The keys counted before the hundred go on counting.
         for n in [0, 1, 2, 7, 8] {
             assert!(counting.counts(&key(n)), "{n}");
@@ -4439,7 +4485,7 @@ mod tests {
         assert!(counting.may_add(&key(7)) && !counting.may_add(&key(8)));
         // Of the hundred, those seen first count, and no other.
         for n in 200..300 {
-            assert_eq!(counting.counts(&key(n)), n < 259, "{n}");
+            assert_eq!(counting.counts(&key(n)), n < 227, "{n}");
         }
 
         // Another device's addition finds no room, and displaces nothing.
@@ -4931,15 +4977,15 @@ mod tests {
         let conn = device_at(0, 3);
         let seen = |record: &SignedAddition| see_addition(&conn, record, NOW).unwrap();
         let why = |not: NotCounted| AdditionSeen::NotCounted(not);
-        // Device 0 adds 7, which adds 8, and 60 more: 64 count, and 8 may
+        // Device 0 adds 7, which adds 8, and 28 more: 32 count, and 8 may
         // not add.
         for record in [added(&three, 0, 7), added(&three, 7, 8)] {
             assert_eq!(seen(&record), AdditionSeen::Counted);
         }
-        for n in 100..160 {
+        for n in 100..128 {
             assert_eq!(seen(&added(&three, 0, n)), AdditionSeen::Counted, "{n}");
         }
-        assert_eq!(who_counts(&conn).unwrap().devices(), 64);
+        assert_eq!(who_counts(&conn).unwrap().devices(), 32);
 
         // Device 1 signs a record for 7 first, and device 0 one that
         // says an older time: device 0's is the one that lets 7 add.
@@ -5057,14 +5103,14 @@ mod tests {
     #[test]
     fn test_within_a_turn_the_devices_of_the_statement_come_first_in_its_order() {
         let [_, two, ..] = statements(&phrase());
-        // Statement 2 lists 0, 1 and 2. Device 0 adds 100 to 160: 64
+        // Statement 2 lists 0, 1 and 2. Device 0 adds 100 to 128: 32
         // count.
         let conn = device_at(0, 2);
-        for n in 100..161 {
+        for n in 100..129 {
             see_addition(&conn, &added(&two, 0, n), NOW).unwrap();
         }
         // Two devices of the statement, and two keys that device 0 added
-        // in order of key, each sign 100 records whose keys the 64 keep
+        // in order of key, each sign 100 records whose keys the 32 keep
         // out.
         let mut others = [100u16, 101];
         others.sort_by_key(|n| key(*n));
@@ -5136,22 +5182,24 @@ mod tests {
     }
 
     /// A flood of records by one device of the statement takes from
-    /// another adder none of its first three keys that the 64 kept out
+    /// another adder none of its first keys that the bound kept out
     /// (decision 2026-10-17 §1, property 1), whether they were seen
-    /// before the flood or after it.
+    /// before the flood or after it: three where 64 counted, seven where
+    /// 32 count (decision 2026-12-16 (post-quantum seals), rule 15).
     #[test]
     fn test_a_flood_of_records_keeps_each_adders_first_three_kept_out() {
+        assert_eq!(KEPT_OUT_PER_ADDER, 7);
         let [_, two, ..] = statements(&phrase());
-        // Device 0 adds keys until 64 count.
+        // Device 0 adds keys until 32 count.
         let filled = || {
             let conn = device_at(0, 2);
-            for n in 100..161 {
+            for n in 100..129 {
                 see_addition(&conn, &added(&two, 0, n), NOW).unwrap();
             }
-            assert_eq!(who_counts(&conn).unwrap().devices(), 64);
+            assert_eq!(who_counts(&conn).unwrap().devices(), 32);
             conn
         };
-        // Device 1 adds three keys, which the 64 keep out, and device 0
+        // Device 1 adds seven keys, which the 32 keep out, and device 0
         // signs 300 more records, of 300 keys.
         let of_device_1: Vec<SignedAddition> = (500..500 + KEPT_OUT_PER_ADDER as u16)
             .map(|n| added(&two, 1, n))
@@ -5175,26 +5223,26 @@ mod tests {
                 );
             }
             assert_eq!(not_counted(&conn), 256);
-            // All three of device 1's are kept, and device 0 keeps its
-            // first 253 by the time each says.
+            // All seven of device 1's are kept, and device 0 keeps its
+            // first 249 by the time each says.
             assert!(of_device_1.iter().all(|one| keeps(&conn, one)));
             for (n, record) in flood.iter().enumerate() {
-                assert_eq!(keeps(&conn, record), n < 253, "{n}");
+                assert_eq!(keeps(&conn, record), n < 249, "{n}");
             }
             kept.push(kept_not_counted(&conn));
         }
         assert_eq!(kept[0], kept[1]);
     }
 
-    /// Statement 1, which lists device 0 alone, and the 64 adders that
-    /// may add there: device 0, and 63 keys that it added, 100 to 162.
-    /// Device 0 signs a second record for each of the 63, which is the
-    /// one that lets it add: 63 records that the device never drops. So
-    /// 193 places are left for keys that the 64 kept out.
+    /// Statement 1, which lists device 0 alone, and the 32 adders that
+    /// may add there: device 0, and 31 keys that it added, 100 to 130.
+    /// Device 0 signs a second record for each of the 31, which is the
+    /// one that lets it add: 31 records that the device never drops. So
+    /// 225 places are left for keys that the 32 kept out.
     fn at_the_floor() -> (Connection, Statement, Vec<u16>) {
         let [one, ..] = statements(&phrase());
         let conn = device_at(0, 1);
-        for n in 100..163 {
+        for n in 100..131 {
             see_addition(&conn, &added(&one, 0, n), NOW).unwrap();
             assert_eq!(
                 see_addition(&conn, &added_at(&one, 0, n, NOW + 1), NOW).unwrap(),
@@ -5202,32 +5250,35 @@ mod tests {
             );
         }
         let counting = who_counts(&conn).unwrap();
-        assert_eq!(counting.devices(), 64);
-        let adders: Vec<u16> = std::iter::once(0).chain(100..163).collect();
+        assert_eq!(counting.devices(), 32);
+        let adders: Vec<u16> = std::iter::once(0).chain(100..131).collect();
         assert!(adders.iter().all(|n| counting.may_add(&key(*n))));
         assert_eq!(adders.len(), MAX_COUNTED_DEVICES);
         (conn, one, adders)
     }
 
-    /// At every bound together: 63 records that let a key add, and 64
-    /// adders that may add, each of which signs five records that the 64
-    /// keep out. Each adder keeps its first three by the time each says
-    /// (`KEPT_OUT_PER_ADDER`), and device 0, the first of the statement,
-    /// the one place left over. In two orders of seeing, the same.
+    /// At every bound together: 31 records that let a key add, and 32
+    /// adders that may add, each of which signs nine records that the 32
+    /// keep out. Each adder keeps its first seven by the time each says
+    /// (`KEPT_OUT_PER_ADDER`; three where 64 counted, whence the name),
+    /// and device 0, the first of the statement, the one place left over.
+    /// In two orders of seeing, the same.
     #[test]
     fn test_at_every_bound_each_adder_that_may_add_keeps_its_first_three_kept_out() {
-        assert_eq!(MAX_NOT_COUNTED_RECORDS - (MAX_COUNTED_DEVICES - 1), 193);
+        assert_eq!(MAX_NOT_COUNTED_RECORDS - (MAX_COUNTED_DEVICES - 1), 225);
+        assert_eq!(KEPT_OUT_PER_ADDER * MAX_COUNTED_DEVICES, 224);
+        const SIGNS: usize = 9;
         let mut kept = Vec::new();
         for backwards in [false, true] {
             let (conn, one, adders) = at_the_floor();
-            // Adder `i`'s record `j` says the time NOW + 10 + 4 - j: its
+            // Adder `i`'s record `j` says the time NOW + 10 + 8 - j: its
             // records are signed newest first.
             let record = |i: usize, j: usize| {
-                let new = 1000 + (5 * i + j) as u16;
-                added_at(&one, adders[i], new, NOW + 14 - j as i64)
+                let new = 1000 + (SIGNS * i + j) as u16;
+                added_at(&one, adders[i], new, NOW + 18 - j as i64)
             };
             let mut all: Vec<(usize, usize)> = (0..adders.len())
-                .flat_map(|i| (0..5).map(move |j| (i, j)))
+                .flat_map(|i| (0..SIGNS).map(move |j| (i, j)))
                 .collect();
             if backwards {
                 all.reverse();
@@ -5240,15 +5291,15 @@ mod tests {
             }
             assert_eq!(not_counted(&conn), 256);
             for i in 0..adders.len() {
-                // Its oldest are its last two: j of 4, 3 and 2.
-                for j in 0..5 {
-                    let first = 4 - j < KEPT_OUT_PER_ADDER;
+                // Its oldest are its last seven: j of 8 to 2.
+                for j in 0..SIGNS {
+                    let first = SIGNS - 1 - j < KEPT_OUT_PER_ADDER;
                     let left_over = i == 0 && j == 1;
                     assert_eq!(keeps(&conn, &record(i, j)), first || left_over, "{i} {j}");
                 }
             }
             // The records that let a key add are all kept.
-            assert!((100..163).all(|n| keeps(&conn, &added_at(&one, 0, n, NOW + 1))));
+            assert!((100..131).all(|n| keeps(&conn, &added_at(&one, 0, n, NOW + 1))));
             kept.push(kept_not_counted(&conn));
         }
         assert_eq!(kept[0], kept[1]);
@@ -5256,34 +5307,37 @@ mod tests {
 
     /// An adder has one place for each key (decision 2026-10-17 §2.2):
     /// where it signs two records for one key, the second is among the
-    /// rest, and does not take the place of its third key.
+    /// rest, and does not take the place of its last key.
     #[test]
     fn test_an_adder_has_one_place_for_each_key() {
         let (conn, one, adders) = at_the_floor();
-        // Key 101 signs two records for one key, and one each for two
-        // more, in that order of time.
-        let of_101 = [
+        // Key 101 signs two records for one key, and one each for six
+        // more, in that order of time: a record for each of its seven
+        // places, and one over.
+        let mut of_101 = vec![
             added_at(&one, 101, 500, NOW + 10),
             added_at(&one, 101, 500, NOW + 11),
-            added_at(&one, 101, 501, NOW + 12),
-            added_at(&one, 101, 502, NOW + 13),
         ];
+        of_101.extend(
+            (1..KEPT_OUT_PER_ADDER as u16)
+                .map(|n| added_at(&one, 101, 500 + n, NOW + 11 + i64::from(n))),
+        );
         for record in &of_101 {
             see_addition(&conn, record, NOW).unwrap();
         }
         // Every other adder floods, with records saying older times.
         for (i, adder) in adders.iter().enumerate().filter(|(_, n)| **n != 101) {
-            for j in 0..5 {
-                let record = added_at(&one, *adder, 2000 + (5 * i + j) as u16, NOW);
+            for j in 0..9 {
+                let record = added_at(&one, *adder, 2000 + (9 * i + j) as u16, NOW);
                 see_addition(&conn, &record, NOW).unwrap();
             }
         }
         assert_eq!(not_counted(&conn), 256);
-        // Key 101 keeps a record for each of its three keys, and not the
+        // Key 101 keeps a record for each of its seven keys, and not the
         // second for the first.
-        let [first, second, third, fourth] = &of_101;
-        assert!(keeps(&conn, first) && keeps(&conn, third) && keeps(&conn, fourth));
-        assert!(!keeps(&conn, second));
+        let second = of_101.remove(1);
+        assert!(of_101.iter().all(|record| keeps(&conn, record)));
+        assert!(!keeps(&conn, &second));
     }
 
     /// The records that a reader keeps do not turn on the order in which
@@ -5293,15 +5347,15 @@ mod tests {
     #[test]
     fn test_the_records_kept_do_not_turn_on_the_order_they_were_seen() {
         let [_, two, ..] = statements(&phrase());
-        // Statement 2 lists 0, 1 and 2. Device 0 adds 100 to 159, and 100
-        // adds 200: 64 count, and 200 may not add.
+        // Statement 2 lists 0, 1 and 2. Device 0 adds 100 to 127, and 100
+        // adds 200: 32 count, and 200 may not add.
         let filled = || {
             let conn = device_at(0, 2);
-            for n in 100..160 {
+            for n in 100..128 {
                 see_addition(&conn, &added(&two, 0, n), NOW).unwrap();
             }
             see_addition(&conn, &added(&two, 100, 200), NOW).unwrap();
-            assert_eq!(who_counts(&conn).unwrap().devices(), 64);
+            assert_eq!(who_counts(&conn).unwrap().devices(), 32);
             conn
         };
         // Four adders: two of the statement, one that it added, and one
@@ -5454,22 +5508,24 @@ mod tests {
     fn test_a_key_whose_adder_comes_to_add_after_a_flood_keeps_its_first_three() {
         let [_, two, ..] = statements(&phrase());
         let conn = device_at(0, 2);
-        // Device 0 adds 7, which adds 8, and 59 more: 64 count, and 8 may
+        // Device 0 adds 7, which adds 8, and 27 more: 32 count, and 8 may
         // not add.
         let mut all = vec![added(&two, 0, 7), added(&two, 7, 8)];
-        all.extend((100..159).map(|n| added(&two, 0, n)));
-        // Key 8 adds three keys, and device 1 floods.
-        let of_8: Vec<SignedAddition> = (500..503).map(|n| added(&two, 8, n)).collect();
+        all.extend((100..127).map(|n| added(&two, 0, n)));
+        // Key 8 adds seven keys, and device 1 floods.
+        let of_8: Vec<SignedAddition> = (500..500 + KEPT_OUT_PER_ADDER as u16)
+            .map(|n| added(&two, 8, n))
+            .collect();
         all.extend(of_8.iter().cloned());
         all.extend((0..300).map(|n| added_at(&two, 1, 1000 + n, NOW)));
         for record in &all {
             see_addition(&conn, record, NOW).unwrap();
         }
-        assert_eq!(who_counts(&conn).unwrap().devices(), 64);
+        assert_eq!(who_counts(&conn).unwrap().devices(), 32);
         assert!(of_8.iter().all(|one| !keeps(&conn, one)));
 
         // Device 0 adds 8 too: it may add. The reader reads its channels
-        // again, and keeps each of the three.
+        // again, and keeps each of the seven.
         let lets_8_add = added(&two, 0, 8);
         see_addition(&conn, &lets_8_add, NOW).unwrap();
         assert!(who_counts(&conn).unwrap().may_add(&key(8)));
@@ -5487,8 +5543,8 @@ mod tests {
         }
     }
 
-    /// The bound of 64 stands where a record is judged again: one that
-    /// would count, and finds the device counting 64 already, stays not
+    /// The bound of 32 stands where a record is judged again: one that
+    /// would count, and finds the device counting 32 already, stays not
     /// counted. And no key that counted is displaced by it.
     #[test]
     fn test_a_record_judged_again_finds_no_room_beyond_the_bound() {
@@ -5500,16 +5556,16 @@ mod tests {
             see_addition(&conn, &added(&two, 8, 9), NOW).unwrap(),
             AdditionSeen::NotCounted(NotCounted::MayNotAdd)
         );
-        // Three of the statement and two added: 58 more make 63, and the
+        // Three of the statement and two added: 26 more make 31, and the
         // record that is judged again takes the last place.
-        for n in 100..158 {
+        for n in 100..126 {
             assert_eq!(
                 see_addition(&conn, &added(&two, 1, n), NOW).unwrap(),
                 AdditionSeen::Counted,
                 "{n}"
             );
         }
-        assert_eq!(who_counts(&conn).unwrap().devices(), 63);
+        assert_eq!(who_counts(&conn).unwrap().devices(), 31);
 
         // Device 2 fills the bound first, on another device of the person.
         let full = device_at(0, 2);
@@ -5518,7 +5574,7 @@ mod tests {
             see_addition(&full, &record, NOW).unwrap();
         }
         see_addition(&full, &added(&two, 2, 200), NOW).unwrap();
-        assert_eq!(who_counts(&full).unwrap().devices(), 64);
+        assert_eq!(who_counts(&full).unwrap().devices(), 32);
         let before = who_counts(&full).unwrap().keys();
         assert_eq!(
             see_addition(&full, &added(&two, 0, 8), NOW).unwrap(),
@@ -5528,7 +5584,7 @@ mod tests {
         let counting = who_counts(&full).unwrap();
         assert!(counting.may_add(&key(8)) && !counting.counts(&key(9)));
         assert_eq!(counting.keys(), before);
-        assert_eq!(counting.devices(), 64);
+        assert_eq!(counting.devices(), 32);
 
         // Where there is room for one, it is counted, and the bound is
         // reached by it.
@@ -5538,7 +5594,7 @@ mod tests {
         );
         let counting = who_counts(&conn).unwrap();
         assert!(counting.counts(&key(9)));
-        assert_eq!(counting.devices(), 64);
+        assert_eq!(counting.devices(), 32);
         assert_eq!(
             see_addition(&conn, &added(&two, 2, 200), NOW).unwrap(),
             AdditionSeen::NotCounted(NotCounted::NoRoom)
@@ -6735,8 +6791,18 @@ mod tests {
             ),
             (
                 "that does not open",
-                change_with(&phrase, 3, vec![0x5c; CHANGE_ENTRY_BYTES]),
+                change_with(&phrase, 3, {
+                    // Its lineage stands, which says its layout.
+                    let mut content = good.content.clone();
+                    content[..CHANGE_ENTRY_DEVICES_PART_BYTES].fill(0x5c);
+                    content
+                }),
                 Refused::NotAChangeEntry(ChangeEntryError::DidNotOpen),
+            ),
+            (
+                "of this version's size with no lineage",
+                change_with(&phrase, 3, vec![0x5c; CHANGE_ENTRY_BYTES]),
+                Refused::NotAChangeEntry(ChangeEntryError::Malformed),
             ),
             (
                 "at another number than it was sealed for",
@@ -6822,10 +6888,16 @@ mod tests {
         }
         assert_eq!(state(&conn), State::Applied);
 
-        // With no lineage, the entry is applied by its statement.
+        // With no lineage, as the version before made it, the entry is
+        // applied by its statement. In this version's layout, an entry
+        // with no lineage is no change entry.
         let mut content = good.content.clone();
         content[region..].fill(0);
-        let made_before = change_with(&phrase, 3, content);
+        assert_eq!(
+            shown(&conn, &device(1), &change_with(&phrase, 3, content), NOW).unwrap(),
+            Shown::Refused(Refused::NotAChangeEntry(ChangeEntryError::Malformed))
+        );
+        let made_before = made_before(&phrase, &three, secret(3));
         assert!(matches!(
             shown(&conn, &device(1), &made_before, NOW).unwrap(),
             Shown::Applied(_)
@@ -8158,9 +8230,9 @@ mod tests {
             refused(7, &two, &forged, None),
             PersonError::Addition(AdditionError::Signature)
         ));
-        // A statement that lists 64 devices has no room for one more: the
+        // A statement that lists 32 devices has no room for one more: the
         // record does not count, and the device is not in the statement.
-        let numbers: Vec<u16> = (0..64).collect();
+        let numbers: Vec<u16> = (0..32).collect();
         let many = one.next(key(0), &secret(2), listed(&numbers), &[]).unwrap();
         assert!(matches!(
             refused(100, &many, &added(&many, 0, 100), None),
@@ -8184,12 +8256,14 @@ mod tests {
     fn test_the_node_follows_a_first_statement_that_a_command_made() {
         let conn = db::open_in_memory().unwrap();
         let phrase = phrase();
-        let made = first_entry(&phrase, &key(0), "laptop").unwrap();
+        let made =
+            first_entry(&phrase, &key(0), &crate::several::kem_of(&key(0)), "laptop").unwrap();
         assert_eq!(made.statement_key, *phrase.statement_key().unwrap());
         assert_eq!(made.entry.author, phrase.public_key().unwrap());
         assert_eq!(made.entry.rev, 1);
         // Made again, it is another secret, and another entry.
-        let again = first_entry(&phrase, &key(0), "laptop").unwrap();
+        let again =
+            first_entry(&phrase, &key(0), &crate::several::kem_of(&key(0)), "laptop").unwrap();
         assert_ne!(again.entry.id(), made.entry.id());
 
         let applied = follow_first(&conn, &device(0), &made.entry, &made.statement_key, NOW);
@@ -8234,14 +8308,16 @@ mod tests {
         let statement_key = phrase.statement_key().unwrap();
 
         // Made for another device.
-        let for_another = first_entry(&phrase, &key(1), "laptop").unwrap();
+        let for_another =
+            first_entry(&phrase, &key(1), &crate::several::kem_of(&key(1)), "laptop").unwrap();
         assert!(matches!(
             refused(&for_another.entry, &statement_key),
             PersonError::NotAFirstStatement
         ));
         // Another statement key than the phrase's: the entry does not
         // open.
-        let made = first_entry(&phrase, &key(0), "laptop").unwrap();
+        let made =
+            first_entry(&phrase, &key(0), &crate::several::kem_of(&key(0)), "laptop").unwrap();
         assert!(matches!(
             refused(&made.entry, &[7; 32]),
             PersonError::ChangeEntry(ChangeEntryError::DidNotOpen)
@@ -9002,7 +9078,13 @@ mod tests {
         // A first statement, on a device that keeps its own key as removed.
         let conn = db::open_in_memory().unwrap();
         held_rows::keep_removed(&conn, &[key(0)], NOW).unwrap();
-        let made = first_entry(&phrase, &key(0), "device 0").unwrap();
+        let made = first_entry(
+            &phrase,
+            &key(0),
+            &crate::several::kem_of(&key(0)),
+            "device 0",
+        )
+        .unwrap();
         assert!(matches!(
             follow_first(&conn, &device(0), &made.entry, &made.statement_key, NOW),
             Err(PersonError::RemovedAsKnown)
@@ -9144,6 +9226,7 @@ mod tests {
                 &on.key(),
                 stay,
                 removed,
+                crate::several::all_kem(),
                 s.now as u64,
             )
         };
@@ -9286,6 +9369,7 @@ mod tests {
             phrase,
             &sign(statement, phrase),
             &ForPhrase::first(secret),
+            crate::several::all_kem(),
             made_at as u64,
         )
         .unwrap()

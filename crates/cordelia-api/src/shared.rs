@@ -1420,7 +1420,7 @@ pub fn judge_share(
     typed_at: i64,
     entry: &CheckedEntry,
 ) -> Result<Judged, PersonError> {
-    use cordelia_crypto::share::{Share, share_name};
+    use cordelia_crypto::share::{Share, ShareError, share_name};
     let not = |why: NotAShare| Ok(Judged::Not(why));
     // Rule 2: the share pair channel of the typed key and this device.
     let Some((pair, secret)) = crate::shared_pass::share_pair(identity, key) else {
@@ -1439,32 +1439,24 @@ pub fn judge_share(
     let Ok(inside) = entry.open(&secret) else {
         return not(NotAShare::NotThePairChannel);
     };
-    // Rule 4.
-    let Ok(share) = Share::from_value(&inside.value) else {
+    // Rule 4: a share's name, and a value of its form whose card opens
+    // with this device's keys as a share from the typed key of the channel
+    // the name names (decision 2026-12-16 (post-quantum seals), rules 1
+    // and 2). Rule 6: one sealed for another device is not for this one.
+    // Rule 8: a card of another channel than its name's.
+    let Some(named) = Share::channel_named(&inside.name) else {
         return not(NotAShare::NotAShare);
     };
-    let Some(named) = inside
-        .name
-        .strip_prefix(cordelia_core::protocol::SHARE_PREFIX)
-        .and_then(|id| hex::decode(id).ok())
-        .and_then(|id| <[u8; 32]>::try_from(id).ok())
-    else {
-        return not(NotAShare::NotAShare);
+    debug_assert_eq!(inside.name, share_name(&named));
+    let share = match Share::from_value(&inside.value, &named, key, identity) {
+        Ok(share) => share,
+        Err(ShareError::NotForThisDevice) => return not(NotAShare::NotForThisDevice),
+        Err(ShareError::AnotherChannel) => return not(NotAShare::AnotherChannel),
+        Err(_) => return not(NotAShare::NotAShare),
     };
-    if inside.name != share_name(&named) {
-        return not(NotAShare::NotAShare);
-    }
     // Rule 5.
     if !crate::adding::made_within_the_hour(share.made, typed_at) {
         return not(NotAShare::NotMadeWithinTheHour);
-    }
-    // Rule 6.
-    if share.for_key != identity.public_key() {
-        return not(NotAShare::NotForThisDevice);
-    }
-    // Rule 8.
-    if share.card.channel_id()? != named {
-        return not(NotAShare::AnotherChannel);
     }
     Ok(Judged::Share(Box::new(entry.clone())))
 }
@@ -1487,8 +1479,14 @@ pub(crate) mod tests {
     pub(crate) const MESSAGE_COST: u64 = entry_cost(AGENT_MESSAGE_CONTENT_BYTES);
     pub(crate) const ANEW_COST: u64 = entry_cost(SHARED_ANEW_CONTENT_BYTES);
 
-    /// What is left of a channel's room when [`fill_to`] fills it full: 963
-    /// anew records and four messages, with no room for a fifth.
+    /// How many anew records of keys the person does not know fill a
+    /// channel's room, with a message after them: 252 of 64 KB (decision
+    /// 2026-12-16 (post-quantum seals), rule 15), a multiple of three, so
+    /// that what is left is [`FULL`] as it was with 963 of 16 KB.
+    pub(crate) const FILLED: u32 = 252;
+
+    /// What is left of a channel's room when [`fill_to`] fills it full:
+    /// [`FILLED`] anew records and one message, with no room for a second.
     pub(crate) const FULL: u64 = 1_024;
 
     /// A shared channel, as a test writes in it: its secret and its ID.
@@ -1513,7 +1511,9 @@ pub(crate) mod tests {
     pub(crate) fn member(n: u32) -> NodeIdentity {
         let mut seed = [0x4d; 32];
         seed[..4].copy_from_slice(&n.to_be_bytes());
-        NodeIdentity::from_seed(seed).unwrap()
+        let identity = NodeIdentity::from_seed(seed).unwrap();
+        crate::several::known(&identity);
+        identity
     }
 
     /// `count` devices of one person, Bob's, each with sync on.
@@ -1755,11 +1755,11 @@ pub(crate) mod tests {
     }
 
     /// Fill `channel` on device `n` with keys the person does not know, to
-    /// within `left` bytes of its room: 963 anew records, and as many
-    /// messages of the first of them as fit. Members from 100 000.
+    /// within `left` bytes of its room: [`FILLED`] anew records, and as
+    /// many messages of the first of them as fit. Members from 100 000.
     pub(crate) fn fill_to(s: &Several, n: usize, channel: &Shared, left: u64, now: i64) {
-        fill(s, n, channel, 100_000, 963, now);
-        let mut room = MAX_ENTRY_CHANNEL_BYTES_AT_RELAY - 963 * ANEW_COST;
+        fill(s, n, channel, 100_000, FILLED, now);
+        let mut room = MAX_ENTRY_CHANNEL_BYTES_AT_RELAY - u64::from(FILLED) * ANEW_COST;
         let mut number = 1;
         while room >= left + MESSAGE_COST {
             stores(
@@ -2020,17 +2020,20 @@ pub(crate) mod tests {
             let name = anew_name(&member(k).public_key()).unwrap();
             entry_by(&member(k), &channel.secret, 2, &name, Value::Delete, &[])
         };
-        for k in 100_000..100_963 {
+        for k in 100_000..100_000 + FILLED {
             assert_eq!(
                 given(&s, 0, &deleted(k), now),
                 Taken::Refused(NotTaken::NotAShared)
             );
         }
-        let at_r1: Vec<CheckedEntry> = (200_000..200_963)
+        let at_r1: Vec<CheckedEntry> = (200_000..200_000 + FILLED)
             .map(|k| anew(&member(k), &channel, 1))
             .collect();
         let dave = member(9);
-        let mut at_r2: Vec<CheckedEntry> = (300_000..300_050)
+        // Forty keys, so that with Bob's own and Dave's the reader shows
+        // each (48 at most: decision 2026-12-16 (post-quantum seals), rule
+        // 15).
+        let mut at_r2: Vec<CheckedEntry> = (300_000..300_040)
             .map(|k| anew(&member(k), &channel, 1))
             .collect();
         // Sent when it is next read: what is shown of it then has not
@@ -2053,15 +2056,18 @@ pub(crate) mod tests {
             (dave_row.bytes_refused, dave_row.bytes_stored),
             (MESSAGE_COST, 0)
         );
-        // 963 keys refused at the first relay and 51 at the second: every
+        // 252 keys refused at the first relay and 41 at the second: every
         // row is kept, within the 1,024 of keys that store nothing.
-        assert_eq!(key_rows(&s, 0, &channel).len(), 963 + 963 + 51);
+        assert_eq!(key_rows(&s, 0, &channel).len(), 2 * FILLED as usize + 41);
 
         // The member stops. Thirty days on, its keys are let go, and the
         // channel is read again.
         let later = now + 30 * DAY;
         assert!(read_again_due(&s[0].conn, later).unwrap().is_empty());
-        assert_eq!(hourly(&s[0].conn, &s.key(0), later).unwrap().let_go, 963);
+        assert_eq!(
+            hourly(&s[0].conn, &s.key(0), later).unwrap().let_go,
+            FILLED as usize
+        );
         assert_eq!(held_of_others(&s, 0, &channel, &known), 0);
         assert_eq!(read_again_due(&s[0].conn, later).unwrap(), [channel.id]);
         read_again_begun(&s[0].conn, &channel.id, later).unwrap();
@@ -2070,7 +2076,7 @@ pub(crate) mod tests {
         for entry in &at_r2 {
             stores(&s, 0, entry, later);
         }
-        for k in 100_000..100_963 {
+        for k in 100_000..100_000 + FILLED {
             assert_eq!(
                 given(&s, 0, &deleted(k), later),
                 Taken::Refused(NotTaken::NotAShared)
@@ -2203,7 +2209,7 @@ pub(crate) mod tests {
     }
 
     /// A quiet key is let go by first holding alone (decision 2026-10-10
-    /// §6.3, T23): a member writes under 963 keys an anew record each, some
+    /// §6.3, T23): a member writes under 252 keys an anew record each, some
     /// not of form 5 and some offers that say they were made at
     /// `SHARED_ACT_TIME_MAX`, and stops; one key writes its record again
     /// twenty days on. Thirty days after this device last first held an
@@ -2221,7 +2227,7 @@ pub(crate) mod tests {
         let now = s.now + 10;
         let channel = holds(&s, 0, 1, "review", now);
         let mut records = Vec::new();
-        for k in 0..963u32 {
+        for k in 0..FILLED {
             let author = member(1_000 + k);
             let value = match k {
                 0..10 => {
@@ -2232,8 +2238,14 @@ pub(crate) mod tests {
                 10..20 => {
                     let card = Card::make(Relays::new(&[[3; 32]]).unwrap()).unwrap();
                     let keys = [author.public_key()];
-                    let offer =
-                        Offer::make(SHARED_ACT_TIME_MAX, &channel.id, &card, &keys).unwrap();
+                    let offer = Offer::make(
+                        SHARED_ACT_TIME_MAX,
+                        &channel.id,
+                        &card,
+                        &keys,
+                        &crate::several::kem_for(&keys),
+                    )
+                    .unwrap();
                     Anew::Offer(offer).to_value().unwrap()
                 }
                 _ => Anew::Empty.to_value().unwrap(),
@@ -2245,13 +2257,13 @@ pub(crate) mod tests {
             match k {
                 0..10 => assert!(matches!(read, Read::NotAMessage(_)), "{read:?}"),
                 10..20 => assert!(matches!(read, Read::Anew(Anew::Offer(_))), "{read:?}"),
-                // Bob's own device and 63 of the keys are shown: the rest
+                // Bob's own device and 47 of the keys are shown: the rest
                 // are stored and counted, and not read.
-                _ if k < 63 => assert_eq!(read, Read::Anew(Anew::Empty)),
+                _ if k < SHARED_MAX_KEYS - 1 => assert_eq!(read, Read::Anew(Anew::Empty)),
                 _ => assert_eq!(read, Read::NotShown),
             }
         }
-        for number in 1..=4 {
+        for number in 1..=1 {
             stores(
                 &s,
                 0,
@@ -2267,7 +2279,7 @@ pub(crate) mod tests {
         );
         // One key writes its record again twenty days on: its first holding
         // is then.
-        let again = anew(&member(1_500), &channel, 2);
+        let again = anew(&member(1_200), &channel, 2);
         stores(&s, 0, &again, now + 20 * DAY);
 
         assert_eq!(
@@ -2288,19 +2300,19 @@ pub(crate) mod tests {
                 .iter()
                 .any(|(waiting, _)| waiting == key)
         };
-        assert!(waits(&member(1_500).public_key()));
+        assert!(waits(&member(1_200).public_key()));
         assert_eq!(
             hourly(&s[0].conn, &s.key(0), now + 30 * DAY)
                 .unwrap()
                 .let_go,
-            962
+            FILLED as usize - 1
         );
         // The key that wrote again is now shown, and what waited of it was
         // opened.
-        assert!(!waits(&member(1_500).public_key()));
+        assert!(!waits(&member(1_200).public_key()));
         assert_eq!(
             shown_keys(&s[0].conn, &channel.id).unwrap(),
-            [s.key(0), member(1_500).public_key()]
+            [s.key(0), member(1_200).public_key()]
         );
         assert_eq!(held_of_others(&s, 0, &channel, &[s.key(0)]), ANEW_COST);
         let let_go = key_row(&s, 0, &channel, &member(1_010).public_key()).unwrap();
@@ -2323,7 +2335,7 @@ pub(crate) mod tests {
         let rows = key_rows(&s, 0, &channel);
         for (k, record) in records.iter().enumerate() {
             let taken = given(&s, 0, record, later);
-            if k == 500 {
+            if k == 200 {
                 assert!(matches!(
                     taken,
                     Taken::Shared {
@@ -2530,7 +2542,9 @@ pub(crate) mod tests {
     /// A reader shows 64 keys, and 64 places an hour for the keys the
     /// person has not labelled (decision 2026-10-10 §1, property 23; §2.4,
     /// T23): a member makes 100 keys and writes two messages from each, and
-    /// Bob has labelled four of them. The reader shows 64 by the one order:
+    /// Bob has labelled four of them. The reader shows 48 (64 before
+    /// decision 2026-12-16 (post-quantum seals), rule 15, whence the name)
+    /// by the one order:
     /// the labelled keys in the order the labels were made, Bob's own
     /// devices, and then the keys first held first, whatever they write
     /// later; it stores and counts the rest, and opens nothing of them; it
@@ -2560,7 +2574,7 @@ pub(crate) mod tests {
                 let sent = now - 1_000 + i64::from(k) * 2 + i64::try_from(number).unwrap();
                 let entry = message(&key(k), &channel, number, &format!("{k}.{number}"), sent);
                 let read = stores(&s, laptop, &entry, now).unwrap();
-                let shown = k < 58 || is_labelled(k);
+                let shown = k < 42 || is_labelled(k);
                 assert_eq!(read == Read::NotShown, !shown, "{k}");
             }
         }
@@ -2576,15 +2590,15 @@ pub(crate) mod tests {
 
         let mut order = labelled.to_vec();
         order.extend([s.key(laptop), s.key(desktop)]);
-        order.extend(others[..58].iter().map(|k| key(*k).public_key()));
+        order.extend(others[..42].iter().map(|k| key(*k).public_key()));
         assert_eq!(shown_keys(&s[laptop].conn, &channel.id).unwrap(), order);
         let id = row(&s, laptop, &channel).id;
         let waiting = kept::waiting_to_open(&s[laptop].conn, id).unwrap();
-        assert_eq!(waiting.len(), 38);
+        assert_eq!(waiting.len(), 54);
         assert!(waiting.iter().all(|(_, count)| *count == 2));
 
         let shown = bodies(&s, laptop, &channel, now);
-        // The newest 64 of the 117 messages of the 58 keys unlabelled.
+        // The newest 64 of the 85 messages of the 42 keys unlabelled.
         let of_a_labelled = |body: &String| {
             [95, 96, 97, 99]
                 .iter()
@@ -2596,7 +2610,7 @@ pub(crate) mod tests {
             .cloned()
             .collect();
         unlabelled.sort();
-        let mut newest: Vec<String> = (26..58)
+        let mut newest: Vec<String> = (10..42)
             .flat_map(|k| [format!("{k}.1"), format!("{k}.2")])
             .collect();
         newest.sort();
@@ -2606,11 +2620,11 @@ pub(crate) mod tests {
         assert_eq!(shown.len(), 64 + 8 + 1);
         // Within the hour no more; after it, the rest.
         assert_eq!(bodies(&s, laptop, &channel, now + HOUR - 1).len(), 73);
-        assert_eq!(bodies(&s, laptop, &channel, now + HOUR).len(), 117 + 9);
+        assert_eq!(bodies(&s, laptop, &channel, now + HOUR).len(), 85 + 9);
 
         // Bob labels key 70: it is shown, after the keys labelled before
         // and before his own devices, and what waited of it is opened; key
-        // 57, the last, is shown no more.
+        // 41, the last, is shown no more.
         labels(
             &s,
             laptop,
@@ -2621,13 +2635,13 @@ pub(crate) mod tests {
         let keys = shown_keys(&s[laptop].conn, &channel.id).unwrap();
         assert_eq!(keys[4], key(70).public_key());
         assert_eq!(keys[5], s.key(laptop));
-        assert!(!keys.contains(&key(57).public_key()));
+        assert!(!keys.contains(&key(41).public_key()));
         let shown = bodies(&s, laptop, &channel, now + HOUR);
         assert!(shown.contains(&"70.1".to_string()) && shown.contains(&"70.2".to_string()));
-        assert!(!shown.contains(&"57.1".to_string()));
+        assert!(!shown.contains(&"41.1".to_string()));
         assert_eq!(
             kept::waiting_to_open(&s[laptop].conn, id).unwrap().len(),
-            37
+            53
         );
     }
 
@@ -2669,7 +2683,7 @@ pub(crate) mod tests {
 
     /// A full channel still takes a slot written again (decision
     /// 2026-10-10 §2.3, rule 4; §6.3, T3): the room takes the entry that
-    /// fills it to its last byte, 962 anew records and ten messages; with
+    /// fills it to its last byte, 251 anew records and 23 messages; with
     /// the room full, a key of the room writes its anew record over its
     /// empty one and its next message over a slot it holds, and each is
     /// taken; a new slot is refused, and the room is as it was.
@@ -2678,13 +2692,13 @@ pub(crate) mod tests {
         let s = bob(1);
         let now = s.now + 10;
         let channel = holds(&s, 0, 1, "review", now);
-        fill(&s, 0, &channel, 100_000, 962, now);
+        fill(&s, 0, &channel, 100_000, FILLED - 1, now);
         let first = member(100_000);
-        for number in 1..=10 {
+        for number in 1..=23 {
             stores(&s, 0, &message(&first, &channel, number, "fill", now), now);
         }
         assert_eq!(
-            962 * ANEW_COST + 10 * MESSAGE_COST,
+            u64::from(FILLED - 1) * ANEW_COST + 23 * MESSAGE_COST,
             MAX_ENTRY_CHANNEL_BYTES_AT_RELAY
         );
         let room = row(&s, 0, &channel).room;
@@ -2927,8 +2941,8 @@ pub(crate) mod tests {
         let s = bob(1);
         let now = s.now + 10;
         let (channel, other) = (holds(&s, 0, 1, "a", now), holds(&s, 0, 2, "b", now));
-        // 963 keys, one first held each hour from now; and Dave refused.
-        for k in 0..963u32 {
+        // 252 keys, one first held each hour from now; and Dave refused.
+        for k in 0..FILLED {
             stores(
                 &s,
                 0,
@@ -2936,7 +2950,7 @@ pub(crate) mod tests {
                 now + i64::from(k) * HOUR,
             );
         }
-        for number in 1..=4 {
+        for number in 1..=1 {
             stores(
                 &s,
                 0,
@@ -2945,7 +2959,7 @@ pub(crate) mod tests {
             );
         }
         let dave = member(9_999);
-        let at = now + 963 * HOUR;
+        let at = now + i64::from(FILLED) * HOUR;
         assert_eq!(
             given(&s, 0, &message(&dave, &channel, 1, "dave's", at), at),
             Taken::Refused(NotTaken::SharedFull)
@@ -3137,7 +3151,7 @@ pub(crate) mod tests {
 
     /// **A take-out holds the lock one key at a time** (decision 2026-10-10
     /// §6.3, "taken out in steps"; §13; §19, item 19): a drop of a channel
-    /// at 42 MiB, and the hourly task letting 5,461 quiet keys go, each take
+    /// at 36 MiB, and the hourly task letting 5,461 quiet keys go, each take
     /// the lock once for each key, and no hold of it is over 100 ms (bar 5
     /// of the scale test, decision 2026-10-22). A hold the test takes is
     /// timed by the time this thread ran in it, not by how long it held the
@@ -3163,10 +3177,11 @@ pub(crate) mod tests {
         use cordelia_core::load::Kind;
         use cordelia_core::lock::{LockWhole, TimedLock, taking};
         use cordelia_core::protocol::{
-            AGENT_MESSAGE_CONTENT_BYTES as MESSAGE, MAX_ENTRY_CHANNEL_BYTES_AT_RELAY as ROOM,
+            AGENT_MESSAGE_CONTENT_BYTES as MESSAGE, MAX_COUNTED_DEVICES,
+            MAX_ENTRY_CHANNEL_BYTES_AT_RELAY as ROOM, SHARED_MAX_LABELS,
         };
 
-        // ── A drop of a channel at 42 MiB ──
+        // ── A drop of a channel at 36 MiB ──
         let mut s = bob(1);
         let now = s.now + 10;
         let own = s.key(0);
@@ -3179,9 +3194,12 @@ pub(crate) mod tests {
             let entry = message(&member(10_000 + k), &channel, 1, "m", now);
             entries::store(&s[0].conn, &entry, now).unwrap();
         }
-        // And 128 keys at their whole 214,016 bytes each: as many as the
-        // person's own devices and labelled keys can be.
-        for k in 0..128 {
+        // And 80 keys at their whole 263,168 bytes each: as many as the
+        // person's own devices and labelled keys can be (32 and 48:
+        // decision 2026-12-16 (post-quantum seals), rule 15).
+        let most = (MAX_COUNTED_DEVICES + SHARED_MAX_LABELS) as u32;
+        assert_eq!(most, 80);
+        for k in 0..most {
             let key = member(20_000 + k);
             for number in 1..=AGENT_MESSAGE_RING as u64 {
                 let entry = message(&key, &channel, number, "m", now);
@@ -3190,8 +3208,11 @@ pub(crate) mod tests {
             entries::store(&s[0].conn, &anew(&key, &channel, 1), now).unwrap();
         }
         let held = entries::channel_cost(&s[0].conn, &channel.id).unwrap();
-        assert_eq!(held, unknown * entry_cost(MESSAGE) + 128 * 214_016);
-        assert!(held > 42 * 1024 * 1024, "{held}");
+        assert_eq!(
+            held,
+            unknown * entry_cost(MESSAGE) + u64::from(most) * 263_168
+        );
+        assert!(held > 36 * 1024 * 1024, "{held}");
         // The drop is made: its first step, under the act's hold.
         let done = act(&s[0].conn, &s[0].identity, Do::Drop(channel.id), now + 1).unwrap();
         assert!(matches!(done, Done::Made(_)), "{done:?}");
@@ -3215,7 +3236,7 @@ pub(crate) mod tests {
             take_out_in_steps(&db, &own, now + 2).unwrap();
         }
         let (takes, over) = holds_since(&db, Kind::Pass, &before);
-        assert!(takes >= unknown + 128, "{takes}");
+        assert!(takes >= unknown + u64::from(most), "{takes}");
         assert_eq!(over, 0, "a hold of the take-out was over 250 ms");
         let conn = db.lock_whole();
         assert_eq!(entries::channel_cost(&conn, &channel.id).unwrap(), 0);

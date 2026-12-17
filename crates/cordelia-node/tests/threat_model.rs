@@ -595,7 +595,8 @@ fn has_sent_everything(n: &Node) -> Option<()> {
 /// what its form has. The device announces no channel at all: it opens no
 /// stream of the older kind (decision 2026-10-04 §2.3, §2.4). The channels
 /// it names are its own: its messages channel among them, since sync is
-/// on (decision 2026-10-09 §2.1).
+/// on (decision 2026-10-09 §2.1), and its key channel, which holds its
+/// ML-KEM key (decision 2026-12-16 (post-quantum seals), rule 7).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t01_a_device_tells_a_relay_only_a_channels_id() {
     const PROJECT: &str = "t01-canary-project-name";
@@ -630,7 +631,9 @@ async fn t01_a_device_tells_a_relay_only_a_channels_id() {
     // §2.1), last in each pass.
     let messages =
         channel_of(&cordelia_crypto::derive::messages_secret(&person_secret_of(&a)).unwrap());
-    let own = [change, personal, named, messages];
+    let its_key = cordelia_crypto::bech32::decode_public_key(&key_of(&a)).unwrap();
+    let key_channel = cordelia_crypto::key_channel::id(&its_key).unwrap();
+    let own = [change, personal, named, messages, key_channel];
 
     // The relay hears of each of them: it is sent what the node holds of
     // each.

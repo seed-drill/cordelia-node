@@ -216,6 +216,14 @@ fn key_off(seed: u8) -> String {
     encode_public_key(&identity.public_key()).unwrap()
 }
 
+/// `node` holds the ML-KEM key of the device off whose seed is `seed`, as
+/// it would have read it at the relay while that device was on (decision
+/// 2026-12-16 (post-quantum seals), rules 7 and 9): a list's key whose it
+/// does not hold is handed nothing.
+fn knows_the_key_off(node: &Node, seed: u8) {
+    knows_the_kem_key_of(node, &NodeIdentity::from_seed([seed; 32]).unwrap());
+}
+
 /// A list's line for the key `key`, labelled `label`.
 fn line_for(key: &str, label: &str) -> String {
     format!("{key}   {label}\n")
@@ -1026,6 +1034,9 @@ fn only_the_named_channel_is_taken_and_only_keys_on_the_list_are_handed_it() {
     let all = [&relay, &alice, &bob];
     let (alice_key, bob_key) = (key_of(&alice), key_of(&bob));
     let (carol, dave, erin) = (key_off(0xC0), key_off(0xD0), key_off(0xE0));
+    for seed in [0xC0, 0xD0, 0xE0] {
+        knows_the_key_off(&bob, seed);
+    }
 
     let bob_clone = host.clone_for(&bob);
     let (line, bobs) = makes_the_channel(&bob, &bob_clone);
@@ -1125,6 +1136,9 @@ fn nine_new_keys_with_eight_off_the_ninth_is_handed_the_channel_at_the_third_rea
     let all = [&relay, &alice, &bob];
     let alice_key = key_of(&alice);
     let off: Vec<String> = (1..=8).map(key_off).collect();
+    for seed in 1..=8 {
+        knows_the_key_off(&bob, seed);
+    }
 
     let bob_clone = host.clone_for(&bob);
     let (line, bobs) = makes_the_channel(&bob, &bob_clone);
@@ -1213,6 +1227,7 @@ fn leaving_by_hand_and_coming_back_by_a_pull_request() {
     let all = [&relay, &alice, &bob, &carol];
     let (alice_key, carol_key) = (key_of(&alice), key_of(&carol));
     let dave = key_off(0xD0);
+    knows_the_key_off(&bob, 0xD0);
     let (alices, carols, daves) = (
         line_for(&alice_key, "alice-laptop"),
         line_for(&carol_key, "carol-tablet"),
@@ -1520,6 +1535,8 @@ fn a_removed_device_still_listed_is_never_handed_the_new_channel() {
 
     // A pull request deletes the tablet's line and adds Dave's.
     let dave = key_off(0xD0);
+    knows_the_key_off(&desktop, 0xD0);
+    knows_the_key_off(&bob, 0xD0);
     let without_tablet: String = alices
         .lines()
         .filter(|line| !line.starts_with(&tablet_key))

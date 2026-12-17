@@ -83,9 +83,9 @@ use cordelia_api::look::{CarriedWordLook, held_named, joined, lists_of};
 use cordelia_api::person::PersonError;
 use cordelia_api::recover::{self, Answer, Candidate, Generation, Judged, Row};
 use cordelia_core::protocol::{
-    CARRY_PROOFS_MADE_AGAIN, CARRY_READ_MAX_SECS, KEPT_OUT_PER_ADDER, MAX_COUNTED_DEVICES,
+    CARRY_PROOFS_MADE_AGAIN, CARRY_READ_MAX_SECS, MAX_COUNTED_DEVICES,
     MAX_ENTRY_CHANNEL_BYTES_AT_RELAY, MAX_STATEMENT_REMOVED, RECOVERY_MAX_DEVICES_SHOWN,
-    RECOVERY_MAX_NAMES, RECOVERY_READ_ON_READS,
+    RECOVERY_MAX_NAMES, RECOVERY_READ_ON_READS, kept_out_per_adder,
 };
 use cordelia_crypto::entry::CheckedEntry;
 use cordelia_crypto::statement::{Device, Statement, StatementError};
@@ -324,8 +324,10 @@ fn not_shown_says(not_shown: usize) -> Option<String> {
 /// ([`removed_afterwards`]), and one that the person still has is added
 /// again by hand. **What is kept, and shown, leaves each adder that may
 /// add its first `KEPT_OUT_PER_ADDER` such keys** (decision 2026-10-17
-/// §2.2, §2.5): it says so, so that a person knows that only an adder
-/// that added more than that can have left one of theirs out.
+/// §2.2, §2.5), or fewer where a statement of the old layout counts more
+/// than 32 devices ([`kept_out_per_adder`]): it says so, with the floor of
+/// its statement, so that a person knows that only an adder that added
+/// more than that can have left one of theirs out.
 ///
 /// It is said before the first question ([`said_first`]), and again
 /// before the yes ([`will_do_lines`]).
@@ -363,16 +365,38 @@ fn no_row_says(generation: &Generation, number: u64) -> Option<String> {
              back, and its line gives its key.",
         );
     }
+    // The floor is that of the statement: one of the old layout may list,
+    // and count, more devices than MAX_COUNTED_DEVICES until a change is
+    // made on this version, and keeps fewer for each adder meanwhile
+    // (decision 2026-12-16 (post-quantum seals), rule 15).
+    let counted = counted_of(generation);
+    let floor = kept_out_per_adder(counted);
     Some(format!(
         "{}, because more were written than a recovery keeps. Each device that may add keeps a \
-         row for at least the first {KEPT_OUT_PER_ADDER} devices that it added since change \
-         {number} and that {MAX_COUNTED_DEVICES} devices counted already kept out: a device that \
+         row for at least the first {floor} devices that it added since change {number} and \
+         that {counted} devices counted already kept out: a device that \
          added more than that may have left one of them here. A device of yours that was added \
          since change {number} may be among them.{of_each} If it is a device of yours that is \
          gone, {}. One that you still have is added again by hand.",
         found.join(", and "),
         removed_afterwards("<key>")
     ))
+}
+
+/// How many devices count under the generation's statement, as the bound
+/// of [`no_row_says`] and [`row_says`] says it: MAX_COUNTED_DEVICES, or more
+/// where a statement of the old layout lists and counts more (decision
+/// 2026-12-16 (post-quantum seals), rule 15).
+fn counted_of(generation: &Generation) -> usize {
+    counted_in(&generation.rows)
+}
+
+/// [`counted_of`], of `rows`.
+fn counted_in(rows: &[Row]) -> usize {
+    rows.iter()
+        .filter(|row| row.counts)
+        .count()
+        .max(MAX_COUNTED_DEVICES)
 }
 
 /// How many of the rows that are shown do not count and are of a key
@@ -1238,8 +1262,10 @@ fn row_says(rows: &[Row], answers: &[Answer], at: usize, number: u64) -> String 
         let known = rows.iter().find(|row| row.key == *key);
         known.map(|row| row.label.clone()).unwrap_or_default()
     };
-    let for_room =
-        format!(", by a record that does not count: {MAX_COUNTED_DEVICES} devices counted already");
+    let for_room = format!(
+        ", by a record that does not count: {} devices counted already",
+        counted_in(rows)
+    );
     let label = recover::label_shown(rows, answers, row);
     let (shown, hidden) = recover::adders_shown(rows, answers, row);
     let mut more = Vec::new();
@@ -1777,11 +1803,17 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
     let gone = recover::gone(rows, &answers);
 
     // 4. The statement, shown from the bytes that the phrase will sign.
+    // The secret is sealed to this machine in a hybrid seal, under its
+    // ML-KEM key from its key file (decision 2026-12-16 (post-quantum
+    // seals), rule 1).
+    let kem: cordelia_crypto::hybrid::KemKeys =
+        [(own, crate::person_cmd::own_kem(config_path)?)].into();
     let prepared = changes_read.prepare(
         &from.statement,
         apart.as_ref().map(|other| &other.statement),
         maker,
         &gone,
+        &kem,
     )?;
     let signs = Statement::from_bytes(prepared.bytes())?;
     println!(
@@ -3052,7 +3084,7 @@ mod tests {
             says,
             format!(
                 "\n({}) \"watch\", added since change 7, from ({}) \"laptop\" at 2027-01-15 08:00 \
-                 UTC, by a record that does not count: 64 devices counted already. It signed 5 \
+                 UTC, by a record that does not count: 32 devices counted already. It signed 5 \
                  entries in the personal channel of that change.",
                 fingerprint::shown(&[5; 32]),
                 fingerprint::shown(&[1; 32])
@@ -3193,7 +3225,7 @@ mod tests {
             format!(
                 "\n({w6}) \"phone\", added since change 3, from ({w1}) \"laptop\" at 2027-01-15 \
                  08:00 UTC as \"phone\", and from ({w2}) \"desktop\" at 2027-01-16 18:16 UTC as \
-                 \"kitchen tablet\", by a record that does not count: 64 devices counted \
+                 \"kitchen tablet\", by a record that does not count: 32 devices counted \
                  already. It signed 4 entries in the personal channel of that change.\
                  \n{labels_differ}\n{added_one}"
             )
@@ -3207,7 +3239,7 @@ mod tests {
             format!(
                 "\n({w6}) \"kitchen tablet\", added since change 3, from ({w2}) \"desktop\" at \
                  2027-01-16 18:16 UTC as \"kitchen tablet\", and 1 more added it, which may be in \
-                 someone else's hands, by a record that does not count: 64 devices counted \
+                 someone else's hands, by a record that does not count: 32 devices counted \
                  already. It signed 4 entries in the personal channel of that change.\
                  \n{added_one}"
             )
@@ -3219,7 +3251,7 @@ mod tests {
             says,
             format!(
                 "\nthe device ({w6}), added since change 3 by 2 devices that may be in someone \
-                 else's hands, by a record that does not count: 64 devices counted already. It \
+                 else's hands, by a record that does not count: 32 devices counted already. It \
                  signed 4 entries in the personal channel of that change.\n{added_one}"
             )
         );
@@ -3255,7 +3287,7 @@ mod tests {
             row_says(&rows, &[Answer::OtherHands], 6, 3),
             format!(
                 "\nthe device ({}), added since change 3 by 1 device that may be in someone \
-                 else's hands, by a record that does not count: 64 devices counted already. It \
+                 else's hands, by a record that does not count: 32 devices counted already. It \
                  signed 8 entries in the personal channel of that change.",
                 fingerprint::shown(&[8; 32])
             )
@@ -3264,7 +3296,7 @@ mod tests {
         assert!(
             shown_alone.contains(&format!(
                 "\"pager\", added since change 3, from ({w1}) \"laptop\" at 2027-01-15 08:00 \
-                 UTC, by a record that does not count: 64"
+                 UTC, by a record that does not count: 32"
             )),
             "{shown_alone}"
         );
@@ -3994,10 +4026,11 @@ mod tests {
     /// afterwards where its device is gone; and that one the person
     /// still has is added again by hand. After its first sentence it
     /// says that each device that may add keeps a row for at least its
-    /// first three that the 64 kept out (decision 2026-10-17 §2.5). It
-    /// is said where either number
-    /// is not 0: before the first question, after what is said where the
-    /// answers could not all be kept, and again before the yes.
+    /// first seven that the 32 kept out (decision 2026-10-17 §2.5), or
+    /// three where a statement of the old layout counts 64 (decision
+    /// 2026-12-16 (post-quantum seals), rule 15). It is said where either
+    /// number is not 0: before the first question, after what is said
+    /// where the answers could not all be kept, and again before the yes.
     #[test]
     fn test_what_is_said_of_the_keys_whose_record_was_read_and_that_have_no_row() {
         let ends = "If it is a device of yours that is gone, its key is removed afterwards, on \
@@ -4009,8 +4042,8 @@ mod tests {
         let of_a_row = "Where nothing is asked of such a row, nothing that its device wrote is \
                         brought back, and its line gives its key.";
         let because = "because more were written than a recovery keeps. Each device that may add \
-                       keeps a row for at least the first 3 devices that it added since change 7 \
-                       and that 64 devices counted already kept out: a device that added more \
+                       keeps a row for at least the first 7 devices that it added since change 7 \
+                       and that 32 devices counted already kept out: a device that added more \
                        than that may have left one of them here. A device of yours that was added \
                        since change 7 may be among them.";
         // The rows of a test, with `let_go` more: each a row that does
@@ -4047,8 +4080,20 @@ mod tests {
             "{one}"
         );
         assert!(
-            one.contains("the first 3 devices that it added since change 3 and that 64"),
+            one.contains("the first 7 devices that it added since change 3 and that 32"),
             "{one}"
+        );
+        // Under a statement of the old layout that counts 64 devices, the
+        // floor is that of 64, until a change is made on this version.
+        let mut old = of(1, 0);
+        for n in 0..61 {
+            old.rows.push(row(100 + n, "counted", None, true));
+        }
+        assert_eq!(counted_of(&old), 64);
+        let under_old = no_row_says(&old, 3).unwrap();
+        assert!(
+            under_old.contains("the first 3 devices that it added since change 3 and that 64"),
+            "{under_old}"
         );
         // Such a row, and every key has a row: the sentence is said for
         // the row alone.

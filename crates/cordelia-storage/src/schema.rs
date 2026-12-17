@@ -5,8 +5,10 @@
 //! that release's own database): what its 33 steps left, at step 33. What
 //! each of its tables holds is said where those steps made them:
 //! <https://github.com/seed-drill/cordelia-node/blob/c3cc5756/crates/cordelia-storage/src/schema.rs>.
-//! **Step 34 drops the older kind of channel** ([`STEP_34`]). A new
-//! database runs the baseline, then step 34.
+//! **Step 34 drops the older kind of channel** ([`STEP_34`]). **Step 35
+//! keeps the ML-KEM keys of other devices** ([`step_35`], decision
+//! 2026-12-16 (post-quantum seals), rules 7 and 9). A new database runs
+//! the baseline, then steps 34 and 35.
 //!
 //! **Only alpha.19's database or a new one is taken** (rules 4 and 6): one
 //! at steps 1 to 32 is refused, as one from a later version is, before
@@ -21,7 +23,7 @@ use rusqlite::Connection;
 use crate::StorageError;
 
 /// The schema's version: the last step's number.
-pub const SCHEMA_VERSION: u32 = 34;
+pub const SCHEMA_VERSION: u32 = 35;
 
 /// The step that alpha.19's schema, the baseline, is at.
 pub const ALPHA_19_VERSION: u32 = 33;
@@ -62,6 +64,67 @@ DELETE FROM node_meta WHERE key IN (
     'sync.claude.notice'
 );
 "#;
+
+/// Step 35, decision 2026-12-16 (post-quantum seals):
+///
+/// - **The ML-KEM keys of other devices** (rules 7 and 9). A row for each
+///   key whose ML-KEM key the device holds, or wants: `signed` is the key
+///   as it travels, signed by its device, once read and checked, and empty
+///   while it is wanted; `asked_at` is when a command typed the key last
+///   asked for it (0 where only the node wants it, for a shared channel or
+///   a list); `wanted_at` when anything last asked for it, so that a key
+///   nothing asks for any more is forgotten; and `tried_at` when its key
+///   channel was last read and held none. A key is derived from its
+///   device's seed, so one read is the key for good.
+/// - **An offer's seal for this device is a hybrid seal** of 1,180 bytes
+///   (rules 1 and 15), kept in a column of its own, `hybrid_seal`, beside
+///   `own_seal`, whose check holds it to the 92 bytes of the old seal: a
+///   row kept before keeps that. SQLite changes no check of a column in
+///   place, and a column added changes no page but the schema's.
+/// - **A hand-over names the change entry beside it** (rule 16): the hash
+///   that names its parts, in `person_hand_overs.parts_of`, so that the
+///   delete written over a hand-over that has gone is written over its
+///   parts too. A row kept before has none: it had no parts.
+/// - **A relay counts a head's room at the change entry of 64 KiB** (rule
+///   15): each channel it holds with room kept for heads is counted again,
+///   its entries and the heads its slots lack, as `held_cost` counts it
+///   from now; alpha.19 counted each lacking head at 32 KiB.
+fn step_35() -> String {
+    use cordelia_core::protocol::{
+        CHANGE_ENTRY_BYTES, CHANGE_HEADS_ROOM, ENTRY_OVERHEAD_BYTES, entry_cost,
+    };
+    format!(
+        r#"
+CREATE TABLE kem_keys (
+    key BLOB PRIMARY KEY NOT NULL,
+    signed BLOB,
+    asked_at INTEGER NOT NULL DEFAULT 0,
+    wanted_at INTEGER NOT NULL DEFAULT 0,
+    tried_at INTEGER
+);
+
+ALTER TABLE shared_anew_offers ADD COLUMN hybrid_seal BLOB
+    CHECK(hybrid_seal IS NULL OR (typeof(hybrid_seal) = 'blob' AND length(hybrid_seal) = 1180));
+
+ALTER TABLE person_hand_overs ADD COLUMN parts_of BLOB
+    CHECK(parts_of IS NULL OR (typeof(parts_of) = 'blob' AND length(parts_of) = 32));
+
+UPDATE relay_channels SET bytes =
+    (SELECT COALESCE(SUM(length(content)), 0) + COUNT(*) * {overhead} FROM entries
+     WHERE entries.channel_id = relay_channels.channel_id)
+    + {head} * (SELECT COALESCE(SUM(MAX(0, {room} - heads)), 0) FROM (
+        SELECT (SELECT COUNT(*) FROM entries AS held
+                WHERE held.channel_id = room.channel_id AND held.slot = room.slot
+                  AND held.author = room.author AND length(held.head) = 32) AS heads
+        FROM relay_head_rooms AS room WHERE room.channel_id = relay_channels.channel_id)
+      WHERE heads >= 1)
+WHERE channel_id IN (SELECT channel_id FROM relay_head_rooms);
+"#,
+        overhead = ENTRY_OVERHEAD_BYTES,
+        head = entry_cost(CHANGE_ENTRY_BYTES),
+        room = CHANGE_HEADS_ROOM,
+    )
+}
 
 /// Run `sql` and set the schema version to `version` as one transaction:
 /// both happen, or neither. So a start cut short between the two leaves
@@ -125,6 +188,10 @@ pub fn init_db(conn: &Connection) -> Result<(), StorageError> {
             ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
             "applied schema step 34 (the older kind of channel dropped)"
         );
+    }
+    if current < 35 {
+        migrate_in_one(conn, &step_35(), 35).map_err(|e| failed(35, e))?;
+        tracing::info!("applied schema step 35 (the ML-KEM keys of other devices)");
     }
     Ok(())
 }
@@ -310,26 +377,69 @@ mod tests {
         assert_eq!(version(&conn), SCHEMA_VERSION);
     }
 
-    /// A new database is the baseline and then step 34 (decision
+    /// The tables step 35 changes: each gains a column (decision
+    /// 2026-12-16 (post-quantum seals)).
+    const CHANGED_AT_35: [&str; 2] = ["table|shared_anew_offers|", "table|person_hand_overs|"];
+
+    /// The definitions step 35 adds or changes: the table of other
+    /// devices' ML-KEM keys, the table of offers read and that of
+    /// hand-overs made, which each gain a column (decision 2026-12-16
+    /// (post-quantum seals)).
+    fn kem_keys_table(conn: &Connection) -> Vec<String> {
+        definitions(conn)
+            .into_iter()
+            .filter(|definition| {
+                definition.split('|').nth(2) == Some("kem_keys")
+                    || CHANGED_AT_35
+                        .iter()
+                        .any(|table| definition.starts_with(table))
+            })
+            .collect()
+    }
+
+    /// `definitions` but those step 35 changes.
+    fn but_the_offers(definitions: Vec<String>) -> Vec<String> {
+        definitions
+            .into_iter()
+            .filter(|definition| {
+                !CHANGED_AT_35
+                    .iter()
+                    .any(|table| definition.starts_with(table))
+            })
+            .collect()
+    }
+
+    /// A new database is the baseline and then steps 34 and 35 (decision
     /// 2026-11-10 (older kind), rule 5): it holds nothing of the older
-    /// kind, no table, trigger, counter or key, and everything else that
-    /// alpha.19's schema holds.
+    /// kind, no table, trigger, counter or key, everything else that
+    /// alpha.19's schema holds, and the table of other devices' ML-KEM keys
+    /// (decision 2026-12-16 (post-quantum seals)).
     #[test]
     fn a_new_database_is_the_baseline_and_then_step_34() {
         let new = Connection::open_in_memory().unwrap();
         init_db(&new).unwrap();
         let alpha_19 = Connection::open_in_memory().unwrap();
         init_db_as_alpha_19(&alpha_19).unwrap();
-        assert_eq!((version(&new), version(&alpha_19)), (34, 33));
+        assert_eq!((version(&new), version(&alpha_19)), (35, 33));
 
         let of_the_older_kind = |definition: &String| {
             let table = definition.split('|').nth(2).unwrap();
             OLDER_TABLES.contains(&table) || table.starts_with("search_fts_")
         };
-        let kept: Vec<String> = definitions(&alpha_19)
+        let mut kept: Vec<String> = but_the_offers(definitions(&alpha_19))
             .into_iter()
             .filter(|definition| !of_the_older_kind(definition))
             .collect();
+        let added = kem_keys_table(&new);
+        assert_eq!(added.len(), 4, "{added:?}");
+        assert!(
+            added
+                .iter()
+                .any(|definition| definition.contains("length(hybrid_seal) = 1180")),
+            "{added:?}"
+        );
+        kept.extend(added);
+        kept.sort();
         assert_eq!(definitions(&new), kept);
         assert!(definitions(&alpha_19).iter().any(of_the_older_kind));
         for table in ["entries", "person", "relay_channels", "shared_follows"] {
@@ -448,7 +558,10 @@ mod tests {
         };
 
         let conn = crate::db::open(&path).unwrap();
-        assert_eq!(version(&conn), 34);
+        assert_eq!(version(&conn), 35);
+        let mut kept_definitions = but_the_offers(kept_definitions);
+        kept_definitions.extend(kem_keys_table(&conn));
+        kept_definitions.sort();
         assert_eq!(definitions(&conn), kept_definitions);
         let tables = tables_but(&conn, &[]);
         assert!(
@@ -503,6 +616,7 @@ mod tests {
         pragmas(&second).unwrap();
         migrate_in_one(&second, BASELINE, ALPHA_19_VERSION).unwrap();
         migrate_in_one(&second, STEP_34, 34).unwrap();
+        migrate_in_one(&second, &step_35(), 35).unwrap();
         assert_eq!(version(&second), SCHEMA_VERSION);
         assert_eq!(definitions(&first), definitions(&second));
     }
@@ -781,16 +895,19 @@ mod tests {
     /// The bounds that step 27 wrote as numbers in its SQL are those of
     /// protocol.rs (decision 2026-10-10 §3.4): a list's value at every
     /// bound and an empty list, a revision's most, and the last statement.
+    /// A list's bound came down with its labels, from 64 to 48 (decision
+    /// 2026-12-16 (post-quantum seals), rule 15), and the baseline is never
+    /// edited: its bound, alpha.19's, holds every list at the bound of now.
     #[test]
     fn the_bounds_of_step_27_are_those_of_protocol_rs() {
         use cordelia_core::protocol::{MAX_REV, MAX_STATEMENT_NUMBER, SHARED_LIST_MAX_VALUE_BYTES};
         let made = made_for(&["shared_lists", "shared_list_taken"]);
         let count = |text: &str| made.matches(text).count();
-        assert_eq!(
-            count(&format!("length(list) <= {SHARED_LIST_MAX_VALUE_BYTES})")),
-            1
-        );
-        assert_eq!(count(&SHARED_LIST_MAX_VALUE_BYTES.to_string()), 1);
+        const ALPHA_19S: usize = 41_333;
+        assert_eq!(count(&format!("length(list) <= {ALPHA_19S})")), 1);
+        assert_eq!(count(&ALPHA_19S.to_string()), 1);
+        const { assert!(SHARED_LIST_MAX_VALUE_BYTES <= ALPHA_19S) };
+        assert_eq!(SHARED_LIST_MAX_VALUE_BYTES, ALPHA_19S - 16 * 210);
         // An empty list: its form and four counts of nothing.
         assert_eq!(count("length(list) >= 5 "), 1);
         assert_eq!(count(&format!("rev <= {MAX_REV})")), 1);

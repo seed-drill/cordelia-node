@@ -178,8 +178,8 @@ use cordelia_storage::relay::{Mark, NO_MARK};
 use rusqlite::Connection;
 
 pub use leave::{
-    Asked, Clock, Leave, LeftPage, LeftRefused, Link, LinkId, NoLeave, PairRead, Refused,
-    SharePairRead, SharedAsk, SharedDone, SharedRefused,
+    Asked, Clock, KeyChannelRead, Leave, LeftPage, LeftRefused, Link, LinkId, NoLeave, PairRead,
+    Refused, SharePairRead, SharedAsk, SharedDone, SharedRefused,
 };
 pub use reach::{Reach, Said};
 
@@ -430,6 +430,10 @@ struct OfLink {
     /// the device no longer proves hold places there that its own need
     /// ([`DeviceEntries::make_again_where_full`]), and what it answered.
     made_again: Option<MadeAgain>,
+    /// Whether the relay answered that it holds this device's signed
+    /// ML-KEM key in its key channel (decision 2026-12-16 (post-quantum
+    /// seals), rule 7): it is pushed on each connection until it does.
+    kem_held: bool,
 }
 
 /// A connection that the device asked the node to make again (decision
@@ -775,6 +779,25 @@ impl DeviceEntries {
             .collect();
         let mut asking = tokio::task::JoinSet::new();
         if whole {
+            // This device's ML-KEM key at each relay, and the keys of others
+            // it wants (decision 2026-12-16 (post-quantum seals), rules 7
+            // and 9): on any device, one that follows no phrase among them.
+            for link in &links {
+                let (engine, link) = (Arc::clone(self), (*link).clone());
+                asking.spawn(take_as(TakeKind::Pass, async move {
+                    engine.kem_keys_at(&link).await
+                }));
+            }
+            let at_a_pass = cordelia_api::kem::at_a_whole_pass(
+                &lock(&self.state.db),
+                &self.state.identity,
+                self.unix(),
+            );
+            match at_a_pass {
+                Ok(true) => self.state.own_channels.written(),
+                Ok(false) => {}
+                Err(e) => tracing::debug!(error = %e, "could not write this device's ML-KEM key"),
+            }
             let typed = adding::keys_that_read(&lock(&self.state.db), self.unix());
             let typed = typed.unwrap_or_default();
             for link in links.iter().filter(|_| !typed.is_empty()) {
@@ -4150,6 +4173,124 @@ impl DeviceEntries {
         (found, read_any)
     }
 
+    /// At the relay of `link`, at a whole pass (decision 2026-12-16
+    /// (post-quantum seals), rules 7 and 9): push this device's own signed
+    /// ML-KEM key in its key channel, where the relay has not answered on
+    /// this connection that it holds it; and read the key channel of each
+    /// key this device wants a key of ([`cordelia_api::kem::wanted`]),
+    /// keeping each key found, and saying of each read that found none that
+    /// it did. A key channel is proved only where the connection has room
+    /// for its proof beside every channel of the device's own, and what the
+    /// relay hands is counted in the shared pass's quarter. Says whether a
+    /// key was found: a command may wait for it. Nothing is said of the
+    /// status.
+    async fn kem_keys_at(&self, link: &Link) -> bool {
+        let id = link.id();
+        let held = lock(&self.kept)
+            .links
+            .get(&id)
+            .is_some_and(|of| of.kem_held);
+        if !held {
+            match self.leave.key_channel_push(&self.state, link).await {
+                Ok(Pushed::Holds | Pushed::HoldsLater | Pushed::HoldsAnother) => {
+                    lock(&self.kept).links.entry(id).or_default().kem_held = true;
+                }
+                Ok(other) => tracing::debug!(
+                    relay = link.name(),
+                    answer = ?other,
+                    "this device's ML-KEM key was not taken in its key channel"
+                ),
+                Err(refused) => self.shared_refused(link, &refused),
+            }
+        }
+        let wanted = cordelia_api::kem::wanted(&lock(&self.state.db), self.unix());
+        let wanted = match wanted {
+            Ok(wanted) => wanted,
+            Err(e) => {
+                tracing::debug!(error = %e, "could not read which ML-KEM keys are wanted");
+                return false;
+            }
+        };
+        let largest = entry_cost(MAX_ITEM_BYTES);
+        let mut found = false;
+        for key in wanted {
+            let Ok(channel) = cordelia_crypto::key_channel::id(&key) else {
+                continue;
+            };
+            if !self.room_for_a_proof(link, &channel) {
+                continue;
+            }
+            // The read is of one entry, which may be of the largest size
+            // where the key wrote something else there first: the room for
+            // that is asked before it, as for any page of a shared pass.
+            if !self.room_to_take(link) || self.shared_room_to_take(link) < largest {
+                break;
+            }
+            let counted = |handed: u64| {
+                self.took(link, handed);
+                let mut kept = lock(&self.kept);
+                let of = kept.relays.entry(link.name().to_string()).or_default();
+                shared_taken_from(of).record(handed);
+            };
+            let read = self
+                .leave
+                .key_channel(&self.state, link, &key, counted)
+                .await;
+            let now = self.unix();
+            match read {
+                Ok(KeyChannelRead::Read(Some(signed))) => {
+                    self.proved_on(link, &channel);
+                    match cordelia_api::kem::found(&lock(&self.state.db), &key, &signed) {
+                        Ok(kept) => found |= kept,
+                        Err(e) => tracing::debug!(error = %e, "could not keep an ML-KEM key"),
+                    }
+                }
+                Ok(KeyChannelRead::Read(None) | KeyChannelRead::NotHeld) => {
+                    self.proved_on(link, &channel);
+                    if let Err(e) = cordelia_api::kem::not_found(&lock(&self.state.db), &key, now) {
+                        tracing::debug!(error = %e, "could not note a key channel read");
+                    }
+                }
+                Err(refused) => self.shared_refused(link, &refused),
+            }
+        }
+        found
+    }
+
+    /// Whether the connection at `link` has room for the proof of
+    /// `channel`, a channel that is none of the device's own (decision
+    /// 2026-10-10 §8.4, §19 item 29): one proved there already has its
+    /// place; otherwise a place is kept back for each channel of the
+    /// device's own not yet proved there.
+    fn room_for_a_proof(&self, link: &Link, channel: &[u8; 32]) -> bool {
+        let own: Vec<[u8; 32]> = at_relays::channels(&lock(&self.state.db), &self.state.identity)
+            .unwrap_or_default()
+            .iter()
+            .filter(|own| own.is_pulled())
+            .map(|own| own.id)
+            .collect();
+        let kept = lock(&self.kept);
+        let none = HashMap::new();
+        let proved = kept.links.get(&link.id()).map_or(&none, |of| &of.proved);
+        if proved.contains_key(channel) {
+            return true;
+        }
+        let own_not_proved = own.iter().filter(|own| !proved.contains_key(*own)).count();
+        proved.len() + own_not_proved < self.most_proved
+    }
+
+    /// `channel`, none of the device's own, was proved on the connection at
+    /// `link`: it keeps its place among the connection's proofs.
+    fn proved_on(&self, link: &Link, channel: &[u8; 32]) {
+        let now = self.clock.now();
+        lock(&self.kept)
+            .links
+            .entry(link.id())
+            .or_default()
+            .proved
+            .insert(*channel, now);
+    }
+
     /// Whether the connection at `link` has room for the proof of the share
     /// pair channel of `key` (decision 2026-10-10 §8.4, §19 item 29): one
     /// proved there already has its place; otherwise a place is kept back for
@@ -5047,15 +5188,40 @@ mod tests {
                 .public_key()
         };
         let (k, x) = (key(0x4b), key(0x58));
+        // The ML-KEM key of each device a statement lists (decision
+        // 2026-12-16 (post-quantum seals), rule 1): this node's, and those
+        // of the seeds of one repeated byte.
+        let kem_of = |key: &[u8; 32]| {
+            if *key == own {
+                return state.identity.kem_public_key().unwrap();
+            }
+            (0..=u8::MAX)
+                .map(|seed| cordelia_crypto::identity::NodeIdentity::from_seed([seed; 32]).unwrap())
+                .find(|device| device.public_key() == *key)
+                .unwrap()
+                .kem_public_key()
+                .unwrap()
+        };
         let entry = |statement: &cordelia_crypto::statement::Statement, secret: [u8; 32]| {
             let signed = statement
                 .clone()
                 .sign(&phrase.signing_key().unwrap())
                 .unwrap();
-            let entry = entry_of(&phrase, &signed, &ForPhrase::first(secret), 1_800_000_000)
-                .unwrap()
-                .check()
-                .unwrap();
+            let kem: cordelia_crypto::hybrid::KemKeys = statement
+                .devices
+                .iter()
+                .map(|device| (device.key, kem_of(&device.key)))
+                .collect();
+            let entry = entry_of(
+                &phrase,
+                &signed,
+                &ForPhrase::first(secret),
+                &kem,
+                1_800_000_000,
+            )
+            .unwrap()
+            .check()
+            .unwrap();
             (signed, entry)
         };
         // It follows change 2, which lists K and removes X.

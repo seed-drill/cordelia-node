@@ -136,10 +136,20 @@
 //! held back by the device's pace. A request that a relay refuses for now is
 //! counted for the relay as every door counts one.
 //!
+//! **And two doors are for the key channels** (decision 2026-12-16
+//! (post-quantum seals), rules 7 and 8), opened without a show and without
+//! leave, on any device, one that follows no phrase among them:
+//! [`Leave::key_channel_push`] pushes this device's own signed ML-KEM key in
+//! its own key channel, made there from its key; and [`Leave::key_channel`]
+//! is given a key and nothing else, derives that key's key channel, proves
+//! and reads it, and gives back the key's own signed ML-KEM key. Each
+//! counts against the shared pass's counter.
+//!
 //! A connection is a [`Link`], which keeps the connection to itself:
 //! outside this file there is no way to open a stream on one but
 //! [`Leave::show`], [`Leave::open`], [`Leave::pair`], [`Leave::left`],
-//! [`Leave::shared`], [`Leave::share_pair`] and [`Leave::share_pair_push`].
+//! [`Leave::shared`], [`Leave::share_pair`], [`Leave::share_pair_push`],
+//! [`Leave::key_channel`] and [`Leave::key_channel_push`].
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -539,6 +549,17 @@ pub enum SharePairRead<A> {
     /// What the judge made of each entry that the relay handed and that the
     /// typed key signed, in the relay's order.
     Read(Vec<A>),
+}
+
+/// What a relay handed of a device's key channel ([`Leave::key_channel`],
+/// decision 2026-12-16 (post-quantum seals), rule 7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyChannelRead {
+    /// The relay does not hold the channel, as it answered the proof.
+    NotHeld,
+    /// The relay holds it: the device's signed ML-KEM key, where the key
+    /// wrote one there that is its own.
+    Read(Option<cordelia_crypto::identity::SignedKemKey>),
 }
 
 /// What a relay handed of a channel of a generation that the device has
@@ -1243,10 +1264,13 @@ impl Leave {
         // The channel is read from the start, and on from the place that
         // each page reaches, until a page says there is no more (decision
         // 2026-10-22 (memory), rule 3): a page for a device holds one entry
-        // of the largest size, and a pair channel can hold more than one (a
-        // hand-over is padded to that size), so the typed key's hand-over
-        // may be on a later page. At most RELAY_ENTRY_PULL_PAGES pages are
-        // read, and none once the key reads nothing more.
+        // of the largest size, and a pair channel holds more than one (a
+        // hand-over, and the change entry beside it in parts: decision
+        // 2026-12-16 (post-quantum seals), rule 16), so what the typed key
+        // wrote may be on several pages. At most RELAY_ENTRY_PULL_PAGES
+        // pages are read; then the hand-over is judged with what was read
+        // beside it, once.
+        let mut written: Vec<CheckedEntry> = Vec::new();
         let mut place = (NO_MARK, 0);
         for _ in 0..RELAY_ENTRY_PULL_PAGES {
             let pull = WireMessage::EntryPull(EntryPull {
@@ -1255,79 +1279,76 @@ impl Leave {
                 after: place.1,
                 limit: ENTRY_PAGE_MAX_ENTRIES,
             });
-            // A page that fails after another was read ends the read with
-            // what that one gave: what was accepted is not undone.
+            // A page that fails after the typed key's entries were read
+            // ends the read with what was read: they are judged, and what
+            // is judged is not undone.
             let page = match self.asks(link, Protocol::EntryPull, &pull).await {
                 Ok(WireMessage::EntryPulled(page)) => page,
-                Ok(_) if read.is_empty() => {
+                Ok(_) if written.is_empty() => {
                     return Err(not("a pull was not answered with a page"));
                 }
-                Err(refused) if read.is_empty() => return Err(refused),
+                Err(refused) if written.is_empty() => return Err(refused),
                 _ => break,
             };
             // Each entry is checked as whatever a device is sent is checked,
             // with no database held.
-            let handed: Vec<CheckedEntry> = page
-                .entries
-                .iter()
-                .take(ENTRY_PAGE_MAX_ENTRIES as usize)
-                .filter_map(|bytes| Entry::from_wire(bytes).ok()?.check().ok())
-                .filter(|entry| entry.channel == channel && entry.author == typed.key)
-                .collect();
-            for entry in &handed {
-                let now = unix();
-                // What the hand-over says of removals commits first, with
-                // the close it brings: a move waits for the cycle's turn
-                // below, and the device sends nothing meanwhile under a
-                // change it knows not to be clear (decision 2026-10-24
-                // (removal), rule 5).
-                let known = adding::know_what_is_handed(&lock(db), identity, typed, entry, now);
-                if let Err(e) = known {
-                    return Err(not(&format!("could not judge a hand-over: {e}")));
-                }
-                // It is a change of settings only where the hand-over was
-                // taken: a statement was applied, or the device's state
-                // changed. A device that is moved has left the phrase it
-                // followed: the node then keeps no note of which relays had
-                // handed the channels it held.
-                let (accepted, _) = state.as_a_change_where(
-                    |conn| {
-                        at_relays::telling_a_change(conn, |conn| {
-                            let sync_on = sync_on(conn);
-                            adding::accept_typed(
-                                conn, identity, typed, sync_on, entry, &set_up, now,
-                            )
-                        })
-                    },
-                    |(accepted, changed)| match accepted {
-                        Ok(Some(Accepted::Moved(_))) => Came::Left,
-                        // A head set aside, a close, or a refusal that
-                        // kept a removed key, commits at once: a closed
-                        // device seals nothing from that commit (decision
-                        // 2026-10-24 (removal), rules 5 and 10).
-                        Ok(Some(Accepted::SetAside | Accepted::Closed | Accepted::Refused(_))) => {
-                            Came::Nothing
-                        }
-                        _ if *changed => Came::Changed,
-                        _ => Came::Nothing,
-                    },
-                );
-                match accepted {
-                    Ok(Some(accepted)) => read.push(accepted),
-                    // The key reads nothing more: it was spent, or typed
-                    // again, or its hour went by.
-                    Ok(None) => return Ok(PairRead::Read(read)),
-                    Err(e) => return Err(not(&format!("could not judge a hand-over: {e}"))),
-                }
-            }
+            written.extend(
+                page.entries
+                    .iter()
+                    .take(ENTRY_PAGE_MAX_ENTRIES as usize)
+                    .filter_map(|bytes| Entry::from_wire(bytes).ok()?.check().ok())
+                    .filter(|entry| entry.channel == channel && entry.author == typed.key),
+            );
             // A page that holds nothing, or that leaves the place where it
-            // was, is the channel's end. And a key that was spent by what
-            // this page held reads nothing more.
+            // was, is the channel's end.
             let reached = (page.mark, page.next);
-            if page.entries.is_empty() || reached == place || !reads(&lock(db), unix()) {
+            if page.entries.is_empty() || reached == place {
                 break;
             }
             place = reached;
+        }
+        if written.is_empty() || !reads(&lock(db), unix()) {
+            return Ok(PairRead::Read(read));
+        }
+        let now = unix();
+        // What the hand-over says of removals commits first, with the close
+        // it brings: a move waits for the cycle's turn below, and the
+        // device sends nothing meanwhile under a change it knows not to be
+        // clear (decision 2026-10-24 (removal), rule 5).
+        let known = adding::know_what_is_handed(&lock(db), identity, typed, &written, now);
+        if let Err(e) = known {
+            return Err(not(&format!("could not judge a hand-over: {e}")));
+        }
+        // It is a change of settings only where the hand-over was taken: a
+        // statement was applied, or the device's state changed. A device
+        // that is moved has left the phrase it followed: the node then
+        // keeps no note of which relays had handed the channels it held.
+        let (accepted, _) = state.as_a_change_where(
+            |conn| {
+                at_relays::telling_a_change(conn, |conn| {
+                    let sync_on = sync_on(conn);
+                    adding::accept_typed(conn, identity, typed, sync_on, &written, &set_up, now)
+                })
+            },
+            |(accepted, changed)| match accepted {
+                Ok(Some(Accepted::Moved(_))) => Came::Left,
+                // A head set aside, a close, or a refusal that kept a
+                // removed key, commits at once: a closed device seals
+                // nothing from that commit (decision 2026-10-24 (removal),
+                // rules 5 and 10).
+                Ok(Some(Accepted::SetAside | Accepted::Closed | Accepted::Refused(_))) => {
+                    Came::Nothing
+                }
+                _ if *changed => Came::Changed,
+                _ => Came::Nothing,
+            },
+        );
+        match accepted {
+            Ok(Some(accepted)) => read.push(accepted),
+            // The key reads nothing more: it was spent, or typed again, or
+            // its hour went by.
+            Ok(None) => {}
+            Err(e) => return Err(not(&format!("could not judge a hand-over: {e}"))),
         }
         Ok(PairRead::Read(read))
     }
@@ -1828,6 +1849,121 @@ impl Leave {
         let still = || may(&lock(&state.db)).unwrap_or(false);
         match self
             .asks_shared(link, Protocol::EntryPush, &push, still)
+            .await?
+        {
+            WireMessage::EntryPushed(pushed) if pushed.answers.len() == 1 => {
+                Ok(pushed_as(&pushed.answers[0]))
+            }
+            _ => Err(not("a push was not answered for its entry")),
+        }
+    }
+
+    /// The door of a device's key channel (decision 2026-12-16 (post-quantum
+    /// seals), rules 7 and 8): read, on `link`, the key channel of `key`,
+    /// and give back the signed ML-KEM key that `key` wrote there. No show
+    /// is made and no leave asked: a device that follows no phrase reads a
+    /// key channel too. It does that and nothing else:
+    ///
+    /// - The channel is derived here, from `key` alone; no caller names a
+    ///   channel. Anyone can derive it, so a proof of it proves nothing,
+    ///   and is made as any proof is, for the relay's rule.
+    /// - The requests are made here, each counted against the shared pass's
+    ///   own counter: a proof, and one pull of one entry from the start.
+    ///   A key channel holds its key's entries alone (rule 8), and a device
+    ///   writes one there, `kem`, so the first is the one; a key whose
+    ///   channel holds anything else first, however much, costs one page
+    ///   of one entry, and no more. Nothing is pushed.
+    /// - `counted` is given what the relay handed in that page, as it
+    ///   counts it, before the page is read, as [`Leave::share_pair`] gives
+    ///   it.
+    /// - Of what comes back, only an entry of that channel that `key`
+    ///   signed, named `kem`, whose value is a key that `key` signed, is
+    ///   the key ([`cordelia_crypto::key_channel::read`]). Every other is
+    ///   dropped, whoever wrote it. Nothing is stored here, and no place is
+    ///   kept.
+    pub async fn key_channel(
+        &self,
+        state: &AppState,
+        link: &Link,
+        key: &[u8; 32],
+        counted: impl FnOnce(u64),
+    ) -> Result<KeyChannelRead, SharedRefused> {
+        use cordelia_crypto::key_channel;
+        let not = |why: &str| SharedRefused::NotAnswered(why.to_string());
+        let secret = key_channel::secret(key).map_err(|_| not("no key channel"))?;
+        let channel = derive::channel_id(&secret).map_err(|_| not("no key channel"))?;
+        let session = link.session().ok_or_else(|| not("no session"))?;
+        let proof = proof::make(&secret, &session, &state.identity.public_key())
+            .map_err(|_| not("no proof"))?;
+        let prove = WireMessage::ChannelProve(ChannelProve { channel, proof });
+        if !lock(&self.inner).may_ask_shared(link.name()) {
+            return Err(SharedRefused::AskedEnough);
+        }
+        let proved = match self
+            .asks_shared(link, Protocol::ChannelProve, &prove, || true)
+            .await?
+        {
+            WireMessage::ChannelProved(proved) => proved.proved,
+            _ => return Err(not("a proof was not answered as one")),
+        };
+        if !proved {
+            return Ok(KeyChannelRead::NotHeld);
+        }
+        if !lock(&self.inner).may_ask_shared(link.name()) {
+            return Err(SharedRefused::AskedEnough);
+        }
+        let pull = WireMessage::EntryPull(EntryPull {
+            channel,
+            mark: NO_MARK,
+            after: 0,
+            limit: 1,
+        });
+        let page = match self
+            .asks_shared(link, Protocol::EntryPull, &pull, || true)
+            .await?
+        {
+            WireMessage::EntryPulled(page) => page,
+            _ => return Err(not("a pull was not answered with a page")),
+        };
+        counted(
+            page.entries
+                .iter()
+                .map(|bytes| entry_cost(bytes.len().saturating_sub(ENTRY_WIRE_OVERHEAD_BYTES)))
+                .sum(),
+        );
+        // One entry was asked for: a page that holds more is not read.
+        let found = match page.entries.as_slice() {
+            [one] => Entry::from_wire(one)
+                .ok()
+                .and_then(|entry| entry.check().ok())
+                .and_then(|entry| key_channel::read(&entry, key)),
+            _ => None,
+        };
+        Ok(KeyChannelRead::Read(found))
+    }
+
+    /// Push, on `link`, this device's own entry `kem` in its key channel:
+    /// its signed ML-KEM key (decision 2026-12-16 (post-quantum seals),
+    /// rule 7), made here from its key, and nothing else. No show is made
+    /// and no leave asked: a device that follows no phrase publishes its
+    /// key too, so that a device can add it. Counted against the shared
+    /// pass's own counter. Returns what the relay answered of it.
+    pub async fn key_channel_push(
+        &self,
+        state: &AppState,
+        link: &Link,
+    ) -> Result<Pushed, SharedRefused> {
+        let not = |why: &str| SharedRefused::NotAnswered(why.to_string());
+        let entry = cordelia_crypto::key_channel::entry(&state.identity)
+            .map_err(|e| not(&format!("no entry of its key: {e}")))?;
+        if !lock(&self.inner).may_ask_shared(link.name()) {
+            return Err(SharedRefused::AskedEnough);
+        }
+        let push = WireMessage::EntryPush(EntryPush {
+            entries: vec![entry.to_wire().into()],
+        });
+        match self
+            .asks_shared(link, Protocol::EntryPush, &push, || true)
             .await?
         {
             WireMessage::EntryPushed(pushed) if pushed.answers.len() == 1 => {

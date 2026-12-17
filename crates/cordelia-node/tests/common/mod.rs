@@ -1570,6 +1570,59 @@ pub fn key_of(node: &Node) -> String {
     node.cli(&["id"]).trim().to_string()
 }
 
+/// The ML-KEM key of `node`, from the seed in its key file (decision
+/// 2026-12-16 (post-quantum seals), rule 5): what a command that makes a
+/// change with the phrase there seals its secret to.
+#[allow(dead_code)]
+pub fn kem_of(node: &Node) -> cordelia_crypto::hybrid::KemPublicKey {
+    cordelia_crypto::identity::NodeIdentity::from_file(&node.data_dir().join("identity.key"))
+        .unwrap()
+        .kem_public_key()
+        .unwrap()
+}
+
+/// `node` holds the signed ML-KEM key of `device`, as it would have read
+/// it in the device's key channel at a relay (decision 2026-12-16
+/// (post-quantum seals), rule 7): for a key that no node of the test runs.
+#[allow(dead_code)]
+pub fn knows_the_kem_key_of(node: &Node, device: &cordelia_crypto::identity::NodeIdentity) {
+    let db = rusqlite::Connection::open(node.data_dir().join("cordelia.db")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    let signed = device.signed_kem_key().unwrap().to_bytes();
+    cordelia_storage::kem_keys::keep(&db, &device.public_key(), &signed).unwrap();
+}
+
+/// [`knows_the_kem_key_of`] the device of `other`, from the key in its
+/// directory: a node that reaches no relay, or never starts.
+#[allow(dead_code)]
+pub fn knows_the_kem_key_of_node(node: &Node, other: &Node) {
+    let identity =
+        cordelia_crypto::identity::NodeIdentity::from_file(&other.data_dir().join("identity.key"))
+            .unwrap();
+    knows_the_kem_key_of(node, &identity);
+}
+
+/// `Some` where `node` holds the ML-KEM key of each of `others` (decision
+/// 2026-12-16 (post-quantum seals), rule 9): it seals nothing to a key
+/// whose it does not, and a reset by hand that keeps one is refused.
+#[allow(dead_code)]
+pub fn holds_the_kem_keys_of(node: &Node, others: &[&Node]) -> Option<()> {
+    let db = rusqlite::Connection::open_with_flags(
+        node.data_dir().join("cordelia.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    db.busy_timeout(std::time::Duration::from_secs(10)).ok()?;
+    for other in others {
+        let identity = cordelia_crypto::identity::NodeIdentity::from_file(
+            &other.data_dir().join("identity.key"),
+        )
+        .ok()?;
+        cordelia_storage::kem_keys::signed(&db, &identity.public_key()).ok()??;
+    }
+    Some(())
+}
+
 /// `node` as a line of the status names a device: the words of its key's
 /// fingerprint, then the name `label`, quoted (decision 2026-11-11 (plain
 /// words), rule 4).
@@ -1683,10 +1736,13 @@ pub fn words_shown(said: &str) -> String {
 
 /// `cordelia phrase` on a device that follows none: an Enter to see the
 /// words, which are read off the terminal, as a person writes them down,
-/// and typed back. Returns the words.
+/// and typed back. Returns the words. A device of the version before
+/// ([`node_run_by`]) shows the words with no Enter first.
 pub fn makes_a_phrase(device: &Node, label: &str) -> String {
     let mut at = device.at_terminal(&["phrase", "--name", label]);
-    at.says("press Enter to see your new phrase").types("");
+    if device.bin.is_none() {
+        at.says("press Enter to see your new phrase").types("");
+    }
     at.says("Press Enter when you have");
     let words = words_shown(&at.said);
     at.types("");

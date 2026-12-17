@@ -42,6 +42,20 @@
 //! a stranger's are kept the same way, within the caps of its channel and
 //! of the relay, and its allowances.
 //!
+//! **In a key channel, only its key's entries** (decision 2026-12-16
+//! (post-quantum seals), rule 8). A device's key channel is derived from
+//! its public key alone, so anyone can write there; it is where the
+//! device publishes its ML-KEM key. An entry whose channel is its own
+//! author's key channel marks the channel as that key's: the relay deletes
+//! every other author's entry there, with its rows of room for heads, and
+//! counts the channel's bytes again, before it counts room for the entry;
+//! and from then on it takes no other author's entry there, whichever way
+//! it comes: a push, a show, or a relay that the operator lists. So a
+//! stranger can neither fill the channel first, nor bury the key's entry,
+//! nor hold its room. A channel holds an entry of its key exactly where it
+//! is marked: it is asked of the first entry it holds, as every other
+//! author's has gone.
+//!
 //! ## Its room
 //!
 //! Room is counted by what entries are counted at
@@ -195,6 +209,7 @@ use cordelia_core::protocol::{
 };
 use cordelia_crypto::change_entry::{self, Lineage};
 use cordelia_crypto::entry::{CheckedEntry, Entry, EntryError};
+use cordelia_crypto::key_channel;
 use cordelia_crypto::proof;
 use cordelia_crypto::wire::WireError;
 
@@ -265,7 +280,16 @@ pub struct Room {
     /// ([`Room::written`]), and are taken back where it is undone
     /// ([`Room::undone`]).
     not_yet: Vec<(IpAddr, i64)>,
+    /// The key channel of each author the relay has asked of lately
+    /// (decision 2026-12-16 (post-quantum seals), rule 8): each take asks
+    /// it of the entry's author, and a derivation is a key pair's.
+    key_channels: HashMap<[u8; 32], Option<[u8; 32]>>,
 }
+
+/// How many authors' key channels a relay keeps in memory before it
+/// forgets them all and derives them again: a cache, which changes no
+/// answer.
+const KEY_CHANNELS_KEPT: usize = 4096;
 
 impl Room {
     /// For a relay that may hold `max_bytes` of channels from their
@@ -276,7 +300,22 @@ impl Room {
             max_channel_bytes: MAX_ENTRY_CHANNEL_BYTES_AT_RELAY,
             new_channels: HashMap::new(),
             not_yet: Vec::new(),
+            key_channels: HashMap::new(),
         }
+    }
+
+    /// Whether `channel` is the key channel of `key` (rule 8), as
+    /// [`key_channel::is_key_channel_of`] says, with what was derived
+    /// lately kept.
+    fn is_key_channel_of(&mut self, channel: &[u8; 32], key: &[u8; 32]) -> bool {
+        if self.key_channels.len() >= KEY_CHANNELS_KEPT && !self.key_channels.contains_key(key) {
+            self.key_channels.clear();
+        }
+        let id = *self
+            .key_channels
+            .entry(*key)
+            .or_insert_with(|| key_channel::id(key).ok());
+        id == Some(*channel)
     }
 
     /// Whether `address` may make the relay take a channel it does not
@@ -386,6 +425,10 @@ pub enum Refused {
     /// The asker's address has made the relay take as many new channels
     /// as one address may in an hour.
     OverAllowance,
+    /// The entry's channel is another key's key channel, which holds that
+    /// key's entries alone (decision 2026-12-16 (post-quantum seals), rule
+    /// 8). On the wire it is said as no room: the channel has none for it.
+    NotTheKeys,
 }
 
 /// What became of an entry that a relay was asked to take.
@@ -828,6 +871,59 @@ fn held_cost(conn: &Connection, channel: &[u8; 32]) -> Result<u64, CordeliaError
     Ok(entries::channel_cost(conn, channel)? + head_cost() * lacking.max(0) as u64)
 }
 
+/// Whether `channel` is marked as a key channel (decision 2026-12-16
+/// (post-quantum seals), rule 8): its first entry's author is the key it
+/// is derived from. Once one entry of the key is taken there, every other
+/// author's is gone and none is taken again, so the first is the key's
+/// wherever the channel is marked, and no other author's where it is not.
+fn marked_as_a_key_channel(
+    conn: &Connection,
+    room: &mut Room,
+    channel: &[u8; 32],
+) -> Result<bool, CordeliaError> {
+    let first: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT author FROM entries WHERE channel_id = ?1 ORDER BY seq LIMIT 1",
+            params![channel.as_slice()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage)?;
+    Ok(first
+        .and_then(|author| <[u8; 32]>::try_from(author).ok())
+        .is_some_and(|author| room.is_key_channel_of(channel, &author)))
+}
+
+/// Mark `channel` as the key channel of `key` (decision 2026-12-16
+/// (post-quantum seals), rule 8): delete every other author's entry there,
+/// with its rows of room for heads, and count the channel's bytes again.
+/// Nothing is done where no other author has one.
+fn kept_for_its_key(
+    conn: &Connection,
+    channel: &[u8; 32],
+    key: &[u8; 32],
+) -> Result<(), CordeliaError> {
+    let others = conn
+        .execute(
+            "DELETE FROM entries WHERE channel_id = ?1 AND author != ?2",
+            params![channel.as_slice(), key.as_slice()],
+        )
+        .map_err(storage)?;
+    conn.execute(
+        "DELETE FROM relay_head_rooms WHERE channel_id = ?1 AND author != ?2",
+        params![channel.as_slice(), key.as_slice()],
+    )
+    .map_err(storage)?;
+    if others > 0 {
+        conn.execute(
+            "UPDATE relay_channels SET bytes = ?2 WHERE channel_id = ?1",
+            params![channel.as_slice(), to_sql(held_cost(conn, channel)?)],
+        )
+        .map_err(storage)?;
+    }
+    Ok(())
+}
+
 /// [`take`], inside what the caller began.
 fn taken(
     conn: &Connection,
@@ -837,6 +933,15 @@ fn taken(
     now: i64,
 ) -> Result<Taken, CordeliaError> {
     let (channel, slot, author) = (&entry.channel, &entry.slot, &entry.author);
+    // A key channel keeps its key's entries alone (decision 2026-12-16
+    // (post-quantum seals), rule 8): an entry of the key marks it, and
+    // what others wrote there goes before room is counted; another's is
+    // never taken there.
+    if room.is_key_channel_of(channel, author) {
+        kept_for_its_key(conn, channel, author)?;
+    } else if marked_as_a_key_channel(conn, room, channel)? {
+        return Ok(Taken::Refused(Refused::NotTheKeys));
+    }
     let kept = kept_of(conn, channel, slot, author)?;
     let lineage = lineage_of(&entry.content);
     // An entry that the rules do not store is answered by them, whatever
@@ -2938,10 +3043,11 @@ mod tests {
     /// personal channel holds what can arrive before a person acts
     /// (decision 2026-10-19 §2, §6), by the relay's own count. A channel of
     /// 9,831 words, 12,583,680 bytes, is the first count past the line
-    /// that a store can hold. It then takes 64 `applied/` words, 64
-    /// `left/` words, 320 records of 512 bytes, 2,048 words (a recovery's
-    /// names and a joining device's), and then 716 words more; and
-    /// refuses the 717th.
+    /// that a store can hold. It then takes 32 `applied/` words, 32
+    /// `left/` words, 288 records of 512 bytes (with the 32 devices that
+    /// count of decision 2026-12-16 (post-quantum seals), rule 15), 2,048
+    /// words (a recovery's names and a joining device's), and then 818
+    /// words more; and refuses the 819th.
     #[test]
     fn the_headroom_holds_what_can_arrive() {
         use cordelia_core::protocol::{
@@ -2987,20 +3093,20 @@ mod tests {
         for _ in 0..2 * RECOVERY_MAX_NAMES {
             assert_eq!(word(&mut takes), Taken::Stored);
         }
-        // And 716 words for names added meanwhile.
-        for _ in 0..716 {
+        // And 818 words for names added meanwhile.
+        for _ in 0..818 {
             assert_eq!(word(&mut takes), Taken::Stored);
         }
-        // 256 bytes are left, less than a word: the headroom, from the
+        // 768 bytes are left, less than a word: the headroom, from the
         // first count past the line, is spent to the last word that fits.
-        let full = MAX_ENTRY_CHANNEL_BYTES_AT_RELAY - 256;
+        let full = MAX_ENTRY_CHANNEL_BYTES_AT_RELAY - 768;
         assert_eq!(held(&conn), full);
         assert_eq!(
             full - 12_583_680,
-            PERSONAL_CHANNEL_HEADROOM_BYTES - 768 - 256
+            PERSONAL_CHANNEL_HEADROOM_BYTES - 768 - 768
         );
         assert_eq!(word(&mut takes), Taken::Refused(Refused::ChannelFull));
-        assert_eq!(held(&conn), MAX_ENTRY_CHANNEL_BYTES_AT_RELAY - 256);
+        assert_eq!(held(&conn), MAX_ENTRY_CHANNEL_BYTES_AT_RELAY - 768);
         counted(&conn);
     }
 
@@ -6367,6 +6473,39 @@ mod tests {
         assert_eq!((rooms(&conn), counted(&conn)), (0, 0));
     }
 
+    /// Rule 15 across the step (decision 2026-12-16 (post-quantum seals),
+    /// rule 15): a relay of alpha.19 counted the room it keeps for a head
+    /// that a slot lacks at a change entry of 32 KiB. Step 35 counts each
+    /// channel with room kept for heads again, at the change entry of 64
+    /// KiB, as `held_cost` counts it from then; a channel with no room
+    /// kept is as it was.
+    #[test]
+    fn step_35_counts_the_room_kept_for_a_head_again_at_64_kib() {
+        use cordelia_core::protocol::OLD_CHANGE_ENTRY_BYTES;
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::init_db_as_alpha_19(&conn).unwrap();
+        let mut room = Room::new(u64::MAX);
+        let [_, _, laptop, _, _] = the_fault(1);
+        assert_eq!(pushed(&conn, &mut room, &laptop), Taken::Stored);
+        assert_eq!(pushed(&conn, &mut room, &small(9, 1, 5)), Taken::Stored);
+        // As alpha.19 counted the channel of the change: one head lacking,
+        // at 32 KiB.
+        let less = entry_cost(CHANGE_ENTRY_BYTES) - entry_cost(OLD_CHANGE_ENTRY_BYTES);
+        conn.execute(
+            "UPDATE relay_channels SET bytes = bytes - ?2 WHERE channel_id = ?1",
+            params![channel(1).as_slice(), to_sql(less)],
+        )
+        .unwrap();
+        let bytes = |conn: &Connection, c: u16| -> u64 {
+            held_channel(conn, &channel(c)).unwrap().unwrap().bytes
+        };
+        let (change_before, small_before) = (bytes(&conn, 1), bytes(&conn, 9));
+        crate::schema::init_db(&conn).unwrap();
+        assert_eq!(bytes(&conn, 1), change_before + less);
+        assert_eq!(bytes(&conn, 9), small_before);
+        counted(&conn);
+    }
+
     /// Rule 15 at a full relay, during the change-over: the person's first
     /// change made on this version replaces the one of the version before,
     /// as any replacement that is no larger, counts nothing more and drops
@@ -6407,5 +6546,175 @@ mod tests {
             Taken::Stored
         );
         assert_eq!(counted(&conn), 2 * HEAD + SMALL);
+    }
+
+    // ── A key channel (decision 2026-12-16 (post-quantum seals), rule 8) ─
+
+    /// An entry of the key channel of device `k`, by device `d`, in slot
+    /// `slot` at `rev`, whose content is `content`: anyone can derive the
+    /// channel's secret from the key, and sign there.
+    fn in_key_channel(k: u8, d: u8, slot: [u8; 32], rev: u64, content: Vec<u8>) -> CheckedEntry {
+        let secret = key_channel::secret(&device(k).public_key()).unwrap();
+        let key = derive::signing_key(&secret).unwrap();
+        let mut entry = Entry {
+            channel: key.public_key(),
+            slot,
+            author: device(d).public_key(),
+            rev,
+            delete: false,
+            content,
+            author_signature: [0; 64],
+            channel_signature: [0; 64],
+        };
+        let form = entry.signed_bytes();
+        entry.author_signature = device(d).sign(&[LABEL_ENTRY_AUTHOR, form.as_slice()].concat());
+        entry.channel_signature = key.sign(&[LABEL_ENTRY_CHANNEL, form.as_slice()].concat());
+        entry.check().unwrap()
+    }
+
+    /// A stranger's entry of a change entry's size that ends with a
+    /// lineage, in the key channel of device `k`: it would hold room for
+    /// two heads.
+    fn change_shaped(k: u8, d: u8) -> CheckedEntry {
+        let lineage = Lineage {
+            made_at: NOW as u64,
+            statement: [d; 8],
+            chain: Vec::new(),
+        }
+        .to_bytes()
+        .unwrap();
+        let mut content = vec![0u8; CHANGE_ENTRY_BYTES - lineage.len()];
+        content.extend(lineage);
+        in_key_channel(k, d, [0x33; 32], 1, content)
+    }
+
+    /// Decision 2026-12-16 (post-quantum seals), rule 8: a relay keeps in a
+    /// key channel only its key's entries. Strangers fill device 40's key
+    /// channel to its cap, with small entries and one of a change entry's
+    /// shape that holds room for two heads; then the device's own entry
+    /// `kem` comes, by a push, by a show and from a relay that the operator
+    /// lists. Each way it is taken: every stranger's entry goes first, with
+    /// its row of room for heads, and the channel is counted again, at the
+    /// device's entry alone. From then no stranger's entry is taken there,
+    /// by any way, while the device's own still are. In a channel that is
+    /// no key channel, every author's entries stay.
+    #[test]
+    fn a_relay_keeps_only_its_keys_entries_in_a_key_channel() {
+        let owner = device(40).public_key();
+        let channel = key_channel::id(&owner).unwrap();
+        let kem = key_channel::entry(&device(40)).unwrap();
+        assert_eq!(kem.channel, channel);
+        let small_by = |d: u8| in_key_channel(40, d, [d; 32], 1, vec![d; 256]);
+        let rooms = |conn: &Connection| -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM relay_head_rooms WHERE channel_id = ?1",
+                params![channel.as_slice()],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let authors = |conn: &Connection| -> Vec<[u8; 32]> {
+            entries::channel_entries_after(conn, &channel, 0, u32::MAX)
+                .unwrap()
+                .into_iter()
+                .map(|held| held.entry.author)
+                .collect()
+        };
+        for way in ["a push", "a show", "a listed relay"] {
+            let (conn, mut room) = relay();
+            room.max_channel_bytes = 2 * entry_cost(CHANGE_ENTRY_BYTES) + 4 * SMALL;
+            // Strangers fill it.
+            assert_eq!(
+                take(&conn, &mut room, &change_shaped(40, 41), &from(1), NOW).unwrap(),
+                Taken::Stored
+            );
+            assert_eq!(rooms(&conn), 1);
+            for d in 42..46 {
+                assert_eq!(
+                    take(&conn, &mut room, &small_by(d), &from(1), NOW).unwrap(),
+                    Taken::Stored,
+                    "{d}"
+                );
+            }
+            assert_eq!(
+                take(&conn, &mut room, &small_by(46), &from(1), NOW).unwrap(),
+                Taken::Refused(Refused::ChannelFull)
+            );
+            assert_eq!(authors(&conn).len(), 5);
+            assert!(!marked_as_a_key_channel(&conn, &mut room, &channel).unwrap());
+
+            // The key's own entry.
+            match way {
+                "a push" => assert_eq!(
+                    take(&conn, &mut room, &kem, &from(1), NOW + 1).unwrap(),
+                    Taken::Stored
+                ),
+                "a show" => assert_eq!(
+                    show(&conn, &mut room, &kem, &from(1), NOW + 1).unwrap(),
+                    Shown::Taken
+                ),
+                _ => assert_eq!(
+                    take(&conn, &mut room, &kem, &LISTED, NOW + 1).unwrap(),
+                    Taken::Stored
+                ),
+            }
+            assert_eq!(authors(&conn), [owner], "{way}");
+            assert_eq!(rooms(&conn), 0, "{way}");
+            assert_eq!(
+                held_channel(&conn, &channel).unwrap().unwrap().bytes,
+                entry_cost(kem.content.len()),
+                "{way}"
+            );
+            assert_eq!(counted(&conn), entry_cost(kem.content.len()), "{way}");
+            assert!(marked_as_a_key_channel(&conn, &mut room, &channel).unwrap());
+
+            // No stranger's entry is taken there again, by any way, not
+            // even one that would fit.
+            room.max_channel_bytes = MAX_ENTRY_CHANNEL_BYTES_AT_RELAY;
+            for stranger in [small_by(47), change_shaped(40, 48), small_by(41)] {
+                assert_eq!(
+                    take(&conn, &mut room, &stranger, &from(1), NOW + 2).unwrap(),
+                    Taken::Refused(Refused::NotTheKeys),
+                    "{way}"
+                );
+                assert_eq!(
+                    show(&conn, &mut room, &stranger, &from(1), NOW + 2).unwrap(),
+                    Shown::Refused(Refused::NotTheKeys),
+                    "{way}"
+                );
+                assert_eq!(
+                    take(&conn, &mut room, &stranger, &LISTED, NOW + 2).unwrap(),
+                    Taken::Refused(Refused::NotTheKeys),
+                    "{way}"
+                );
+            }
+            assert_eq!(authors(&conn), [owner], "{way}");
+            // The key's own entries still are.
+            let more = in_key_channel(40, 40, [0x40; 32], 1, vec![1; 256]);
+            assert_eq!(
+                take(&conn, &mut room, &more, &from(1), NOW + 3).unwrap(),
+                Taken::Stored
+            );
+            assert_eq!(authors(&conn), [owner, owner]);
+        }
+
+        // The control: device 40's key channel is no other key's, and in a
+        // channel that is no key channel every author's entries stay.
+        let (conn, mut room) = relay();
+        for d in 41..44 {
+            assert_eq!(
+                take(&conn, &mut room, &small(1, d, 1), &from(1), NOW).unwrap(),
+                Taken::Stored
+            );
+        }
+        assert_eq!(
+            take(&conn, &mut room, &small(1, 40, 1), &from(1), NOW).unwrap(),
+            Taken::Stored
+        );
+        assert_eq!(ids(&conn, 1).len(), 4);
+        assert!(!key_channel::is_key_channel_of(
+            &channel,
+            &device(41).public_key()
+        ));
     }
 }

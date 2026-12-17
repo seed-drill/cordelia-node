@@ -82,13 +82,58 @@ fn another_key() -> String {
     encode_public_key(&NodeIdentity::generate().unwrap().public_key()).unwrap()
 }
 
+/// The key of another device, as `cordelia id` prints it there, whose
+/// ML-KEM key the node of `state` has read at its relays (decision
+/// 2026-12-16 (post-quantum seals), rule 7).
+fn another_key_with_its_kem(state: &AppState) -> String {
+    let device = NodeIdentity::generate().unwrap();
+    let found = cordelia_api::kem::found(
+        &state.db.lock().unwrap(),
+        &device.public_key(),
+        &device.signed_kem_key().unwrap(),
+    );
+    assert!(found.unwrap());
+    encode_public_key(&device.public_key()).unwrap()
+}
+
+/// The ML-KEM keys that the node `handed` a command that makes a change,
+/// each checked as its device's own as the command checks it, and the
+/// node's own (decision 2026-12-16 (post-quantum seals), rules 1 and 9).
+fn kem_handed(handed: &Value, state: &AppState) -> cordelia_crypto::hybrid::KemKeys {
+    let mut kem: cordelia_crypto::hybrid::KemKeys = handed["kem_keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|held| {
+            let key =
+                cordelia_crypto::bech32::decode_public_key(held["key"].as_str().unwrap()).unwrap();
+            let signed = cordelia_crypto::identity::SignedKemKey::from_bytes(
+                &hex::decode(held["signed"].as_str().unwrap()).unwrap(),
+            )
+            .unwrap();
+            (key, signed.key_of(&key).unwrap())
+        })
+        .collect();
+    kem.insert(
+        state.identity.public_key(),
+        state.identity.kem_public_key().unwrap(),
+    );
+    kem
+}
+
 /// Make the phrase of [`WORDS`] on the node, as `cordelia phrase` does:
 /// the node is handed the first statement's change entry and the
 /// statement key.
 macro_rules! makes_the_phrase {
     ($app:expr, $state:expr) => {{
         let phrase = Phrase::parse(WORDS).unwrap();
-        let made = first_entry(&phrase, &$state.identity.public_key(), "laptop").unwrap();
+        let made = first_entry(
+            &phrase,
+            &$state.identity.public_key(),
+            &$state.identity.kem_public_key().unwrap(),
+            "laptop",
+        )
+        .unwrap();
         let body = json!({
             "entry": hex::encode(made.entry.to_wire()),
             "statement_key": hex::encode(made.statement_key),
@@ -172,7 +217,7 @@ async fn test_a_phrase_an_addition_and_a_change_each_wake_the_node() {
     assert_eq!(place(&state), Some((mark, 4)));
     // What adding would do is asked with nothing written, and wakes
     // nothing.
-    let new = another_key();
+    let new = another_key_with_its_kem(&state);
     let body = json!({ "device": new, "label": "desktop" });
     let (status, would) = asks!(app, "/api/v1/devices/add/look", body.clone());
     assert_eq!((status, &would["would"]), (200, &json!("add")), "{would}");
@@ -226,7 +271,7 @@ async fn test_a_phrase_an_addition_and_a_change_each_wake_the_node() {
     let mut stay = applied.statement.devices.clone();
     stay.push(record.addition.device.clone());
     let phrase = Phrase::parse(WORDS).unwrap();
-    let entry = prepare_change(&applied, &own, stay, &[])
+    let entry = prepare_change(&applied, &own, stay, &[], &kem_handed(&handed, &state))
         .unwrap()
         .sign(&phrase, &held, &[])
         .unwrap();
@@ -278,7 +323,13 @@ async fn test_a_device_that_leaves_its_phrase_keeps_no_note_of_what_was_fetched(
 
     // The phrase is replaced: the device has left the one it followed.
     let other = Phrase::generate().unwrap();
-    let made = first_entry(&other, &state.identity.public_key(), "laptop").unwrap();
+    let made = first_entry(
+        &other,
+        &state.identity.public_key(),
+        &state.identity.kem_public_key().unwrap(),
+        "laptop",
+    )
+    .unwrap();
     let body = json!({
         "entry": hex::encode(made.entry.to_wire()),
         "statement_key": hex::encode(made.statement_key),
@@ -539,10 +590,16 @@ async fn test_a_carry_by_command_holds_the_name_and_reads_each_generation_that_w
         .unwrap();
     let own = state.identity.public_key();
     let phrase = Phrase::parse(WORDS).unwrap();
-    let entry = prepare_change(&applied, &own, applied.statement.devices.clone(), &[])
-        .unwrap()
-        .sign(&phrase, &kept, &[])
-        .unwrap();
+    let entry = prepare_change(
+        &applied,
+        &own,
+        applied.statement.devices.clone(),
+        &[],
+        &kem_handed(&handed, &state),
+    )
+    .unwrap()
+    .sign(&phrase, &kept, &[])
+    .unwrap();
     let body = json!({ "entry": hex::encode(entry.to_wire()), "over": handed["over"] });
     let (status, made) = asks!(app, "/api/v1/change/make", body);
     assert_eq!(status, 200, "{made}");
@@ -799,15 +856,31 @@ async fn test_a_recovery_is_made_at_the_route_and_its_look_is_begun() {
     // What the command makes with the phrase: the statement after the
     // first one of a device that is gone, with this machine alone.
     let phrase = Phrase::parse(WORDS).unwrap();
-    let gone = NodeIdentity::generate().unwrap().public_key();
-    let first = first_entry(&phrase, &gone, "laptop").unwrap();
+    let gone_device = NodeIdentity::generate().unwrap();
+    let gone = gone_device.public_key();
+    let first = first_entry(
+        &phrase,
+        &gone,
+        &gone_device.kem_public_key().unwrap(),
+        "laptop",
+    )
+    .unwrap();
     let (statement, for_phrase) = read_with(&phrase, &first.entry).unwrap();
     let own = state.identity.public_key();
     let maker = Device::new(own, "new").unwrap();
-    let entry = prepare_recovery(&statement, None, &[&statement.statement], maker, &[gone])
-        .unwrap()
-        .sign(&phrase, &first.entry, &[])
-        .unwrap();
+    let own_kem: cordelia_crypto::hybrid::KemKeys =
+        [(own, state.identity.kem_public_key().unwrap())].into();
+    let entry = prepare_recovery(
+        &statement,
+        None,
+        &[&statement.statement],
+        maker,
+        &[gone],
+        &own_kem,
+    )
+    .unwrap()
+    .sign(&phrase, &first.entry, &[])
+    .unwrap();
     let allows = Allows::Look {
         names: vec!["lab".into()],
         takes: vec![hex::encode(gone)],

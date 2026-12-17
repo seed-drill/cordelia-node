@@ -13,7 +13,7 @@
 //!
 //! ```text
 //! msg/<the signer's key>/<n>   a message of form 6, or its clearing: 2,048 bytes
-//! anew/<the signer's key>      the device's anew record, an offer or empty: 16,384
+//! anew/<the signer's key>      the device's anew record, an offer or empty: 65,536
 //! ```
 //!
 //! A message's slot and revisions are the messages record's
@@ -41,8 +41,8 @@
 //!
 //! ## An anew record (form 5)
 //!
-//! Of kind 2 and of exactly `SHARED_ANEW_VALUE_BYTES` (16,274) bytes, so
-//! that it seals at 16,384. Empty, it is the byte 5 and zeros. An offer:
+//! Of kind 2 and of exactly `SHARED_ANEW_VALUE_BYTES` (61,365) bytes, so
+//! that it seals at 65,536. Empty, it is the byte 5 and zeros. An offer:
 //!
 //! ```text
 //! form       1    5
@@ -54,15 +54,19 @@
 //!                 #281 for the shared gate, high)
 //! new        32   the new channel's ID
 //! relays     1 + 32 or 64     the new card's relays, as a card holds them
-//! seals      1    a count, 1 to 64; then for each key that stays: the key,
-//!                 32, and the new seed sealed to it, 92
+//! seals      1    a count, 1 to 48; then for each key that stays: the key,
+//!                 32, and the new seed sealed to it, 1,180
 //! fill       the rest, zeros
 //! ```
 //!
-//! A seed is sealed to a key's X25519 form under `cordelia v2 anew seal`,
-//! the old channel's ID and the new one's ([`seal_info`]), as a change
-//! entry seals a secret to each device. At 64 keys the record's fields are
-//! 8,043 bytes.
+//! A seed is sealed to each key that stays in a hybrid seal, X25519 and
+//! ML-KEM-768 (decision 2026-12-16 (post-quantum seals), rules 1 and 2),
+//! for the purpose `cordelia v2 anew seal`, the old channel's ID and the
+//! new one's ([`seal_info`]), as a change entry seals a secret to each
+//! device: to the key's X25519 form and its ML-KEM key, which whoever makes
+//! the offer is given. A key whose ML-KEM key is not given has nothing
+//! sealed to it, and the offer is not made (rule 9). At 48 keys the
+//! record's fields are 58,283 bytes.
 
 use cordelia_core::protocol::{
     AGENT_MESSAGE_BODY_MAX_BYTES, AGENT_MESSAGE_ID_BYTES, AGENT_MESSAGE_LINK_MAX_BYTES,
@@ -72,8 +76,8 @@ use cordelia_core::protocol::{
 
 use crate::CryptoError;
 use crate::bech32::encode_public_key;
-use crate::ecies::{EciesEnvelope, ecies_decrypt_for, ecies_encrypt_for};
 use crate::entry::Value;
+use crate::hybrid::{self, KemKeys, Purpose};
 use crate::identity::{NodeIdentity, is_usable_public_key, x25519_pub_from_ed25519_pub};
 use crate::message::{
     FLAG_ASKS, NotAMessage, Place, byte, filled, is_a_link, is_clearing, place_of, whole,
@@ -216,7 +220,7 @@ pub enum AnewError {
     #[error("an anew record holds a value that is not of kind 2")]
     Kind,
 
-    #[error("an anew record's value is 16274 bytes, and this is {0}")]
+    #[error("an anew record's value is 61365 bytes, and this is {0}")]
     Length(usize),
 
     #[error("an anew record is of form 5, and this is of form {0}")]
@@ -231,8 +235,11 @@ pub enum AnewError {
     #[error("an offer seals the new seed to one key at least")]
     NoKey,
 
-    #[error("an offer seals the new seed to 64 keys at most, and this to {0}")]
+    #[error("an offer seals the new seed to 48 keys at most, and this to {0}")]
     TooManyKeys(usize),
+
+    #[error("a key that stays has no ML-KEM key, and nothing is sealed to it")]
+    NoKemKey([u8; 32]),
 
     #[error("an offer seals to one key twice")]
     KeyTwice,
@@ -301,27 +308,34 @@ pub struct Offer {
 impl Offer {
     /// The offer that makes the channel `old_channel` anew as `card`, with
     /// the new seed sealed to each of `keys` (decision 2026-10-10 §7, step
-    /// 2). At least one key, at most 64, each once and each usable; and a
-    /// card of another channel than the old one.
+    /// 2), in a hybrid seal to its X25519 form and its ML-KEM key in `kem`
+    /// (decision 2026-12-16 (post-quantum seals), rules 1 and 2). At least
+    /// one key, at most 48, each once and each usable, each with its
+    /// ML-KEM key (rule 9: nothing falls back to X25519 alone); and a card
+    /// of another channel than the old one.
     pub fn make(
         made: u64,
         old_channel: &[u8; 32],
         card: &Card,
         keys: &[[u8; 32]],
+        kem: &KemKeys,
     ) -> Result<Self, AnewError> {
         check_keys(keys.iter())?;
+        if let Some(lacking) = keys.iter().find(|key| !kem.contains_key(*key)) {
+            return Err(AnewError::NoKemKey(*lacking));
+        }
         let new_channel = card.channel_id().map_err(crypto)?;
         if new_channel == *old_channel {
             return Err(AnewError::SameChannel);
         }
-        let info = seal_info(old_channel, &new_channel);
+        let purpose = Purpose::anew(old_channel, &new_channel);
         let seals = keys
             .iter()
             .map(|key| {
                 let to = x25519_pub_from_ed25519_pub(key).ok_or(AnewError::KeyNotUsable)?;
-                let envelope = ecies_encrypt_for(&to, card.seed(), &info).map_err(crypto)?;
-                let sealed = envelope
-                    .to_bytes()
+                let to_kem = kem.get(key).ok_or(AnewError::NoKemKey(*key))?;
+                let sealed = hybrid::seal(&to, to_kem, &purpose, card.seed())
+                    .map_err(crypto)?
                     .try_into()
                     .map_err(|_| AnewError::Crypto("a seal of another length".into()))?;
                 Ok(Seal { key: *key, sealed })
@@ -356,16 +370,15 @@ impl Offer {
             .iter()
             .find(|seal| seal.key == key)
             .ok_or(AnewError::NotSealedToThisKey)?;
-        let envelope =
-            EciesEnvelope::from_bytes(&seal.sealed, 32).map_err(|_| AnewError::DidNotOpen)?;
-        let seed: [u8; 32] = ecies_decrypt_for(
+        let kem = device.kem_secret_key().map_err(crypto)?;
+        let opened = hybrid::open(
             &device.x25519_private_key(),
-            &envelope,
-            &seal_info(old_channel, &self.new_channel),
+            &kem,
+            &Purpose::anew(old_channel, &self.new_channel),
+            &seal.sealed,
         )
-        .map_err(|_| AnewError::DidNotOpen)?
-        .try_into()
         .map_err(|_| AnewError::DidNotOpen)?;
+        let seed: [u8; 32] = opened[..].try_into().map_err(|_| AnewError::DidNotOpen)?;
         let card = Card::of(seed, self.relays.clone());
         if card.channel_id().map_err(crypto)? != self.new_channel {
             return Err(AnewError::AnotherChannel);
@@ -399,7 +412,7 @@ impl Anew {
 
     /// Read a record from an entry's value, as a reader does (decision
     /// 2026-10-10 §2.3): of kind 2, of its one length and form; empty, or
-    /// an offer whose relays are a card's and whose seals are 1 to 64, each
+    /// an offer whose relays are a card's and whose seals are 1 to 48, each
     /// for another key; and a fill of zeros.
     pub fn from_value(value: &Value) -> Result<Self, AnewError> {
         let Value::Other(bytes) = value else {
@@ -444,7 +457,7 @@ impl Anew {
     }
 }
 
-/// The keys an offer seals to: 1 to 64, each once, and each a usable
+/// The keys an offer seals to: 1 to 48, each once, and each a usable
 /// public key, made or read: a key of no device is no one who stays.
 fn check_keys<'a>(keys: impl ExactSizeIterator<Item = &'a [u8; 32]>) -> Result<(), AnewError> {
     let count = keys.len();
@@ -548,6 +561,7 @@ mod tests {
     use super::*;
     use crate::ecies::ecies_decrypt;
     use crate::entry::{Entry, Inside};
+    use crate::identity::x25519_pub_from_ed25519_pub;
     use crate::message::{
         Message, ReadMarks, To, clearing_rev, clearing_value, message_name, message_rev, read_name,
     };
@@ -558,6 +572,20 @@ mod tests {
 
     fn device(seed: u8) -> NodeIdentity {
         NodeIdentity::from_seed([seed; 32]).unwrap()
+    }
+
+    /// The ML-KEM key of every device of these tests, as the maker of an
+    /// offer is given them: made once for a run.
+    fn kem() -> &'static KemKeys {
+        static KEYS: std::sync::OnceLock<KemKeys> = std::sync::OnceLock::new();
+        KEYS.get_or_init(|| {
+            (0..=u8::MAX)
+                .map(|seed| {
+                    let device = device(seed);
+                    (device.public_key(), device.kem_public_key().unwrap())
+                })
+                .collect()
+        })
     }
 
     fn card(relays: &[[u8; 32]]) -> Card {
@@ -593,10 +621,10 @@ mod tests {
         }
     }
 
-    /// An offer from the maker to 64 keys: what the largest record holds.
+    /// An offer from the maker to 48 keys: what the largest record holds.
     fn full_offer(card: &Card) -> Offer {
-        let keys: Vec<[u8; 32]> = (0..64u8).map(|n| device(100 + n).public_key()).collect();
-        Offer::make(SHARED_ACT_TIME_MAX, &OLD, card, &keys).unwrap()
+        let keys: Vec<[u8; 32]> = (0..48u8).map(|n| device(100 + n).public_key()).collect();
+        Offer::make(SHARED_ACT_TIME_MAX, &OLD, card, &keys, kem()).unwrap()
     }
 
     fn sealed(signer: &NodeIdentity, name: String, rev: u64, value: Vec<u8>) -> Entry {
@@ -642,11 +670,11 @@ mod tests {
         for record in [Anew::Empty, Anew::Offer(full_offer(&card))] {
             let value = record.to_value().unwrap();
             assert_eq!(value.len(), SHARED_ANEW_VALUE_BYTES);
-            assert_eq!(value.len(), 16_274);
+            assert_eq!(value.len(), 61_365);
             let name = anew_name(&key).unwrap();
             let entry = sealed(&laptop, name.clone(), 1, value);
             assert_eq!(entry.content.len(), SHARED_ANEW_CONTENT_BYTES);
-            assert_eq!(entry.content.len(), 16_384);
+            assert_eq!(entry.content.len(), 65_536);
             let opened = entry.check().unwrap().open(&SECRET).unwrap();
             assert_eq!(
                 take(&name, &key, 1, &opened.value),
@@ -816,7 +844,10 @@ mod tests {
     /// 2026-10-10 §1, property 1, and §7): its bytes are its form, its
     /// time, the new ID, the relays, a count and, for each key that stays,
     /// the key and a seal that opens, for that key and under the label and
-    /// both IDs, to the new seed; its fields at 64 keys are 8,043 bytes.
+    /// both IDs, to the new seed; its fields at 48 keys are 58,283 bytes.
+    /// Each seal is hybrid (decision 2026-12-16 (post-quantum seals), rule
+    /// 1): it opens with the key's X25519 secret and its ML-KEM key
+    /// together, and not with X25519 alone.
     #[test]
     fn an_anew_record_seals_only_the_new_seed() {
         let card = card(&[[3; 32], [4; 32]]);
@@ -830,10 +861,10 @@ mod tests {
         expected.push(2);
         expected.extend_from_slice(&[3; 32]);
         expected.extend_from_slice(&[4; 32]);
-        expected.push(64);
+        expected.push(48);
         assert_eq!(&value[..expected.len()], &expected[..]);
-        let fields = expected.len() + 64 * (32 + SEALED_SECRET_BYTES);
-        assert_eq!(fields, 8_043);
+        let fields = expected.len() + 48 * (32 + SEALED_SECRET_BYTES);
+        assert_eq!(fields, 58_283);
         assert!(value[fields..].iter().all(|byte| *byte == 0));
 
         let info = seal_info(&OLD, &new);
@@ -841,20 +872,36 @@ mod tests {
         label.extend_from_slice(&OLD);
         label.extend_from_slice(&new);
         assert_eq!(info, label);
-        for (n, at) in (0..64u8).zip((expected.len()..fields).step_by(124)) {
+        assert_eq!(Purpose::anew(&OLD, &new).as_bytes(), &label[..]);
+        let stride = 32 + SEALED_SECRET_BYTES;
+        for (n, at) in (0..48u8).zip((expected.len()..fields).step_by(stride)) {
             let device = device(100 + n);
             assert_eq!(value[at..at + 32], device.public_key());
-            let envelope = EciesEnvelope::from_bytes(&value[at + 32..at + 124], 32).unwrap();
+            let sealed = &value[at + 32..at + stride];
             let private = device.x25519_private_key();
+            let kem = device.kem_secret_key().unwrap();
             assert_eq!(
-                ecies_decrypt_for(&private, &envelope, &info).unwrap(),
+                hybrid::open(&private, &kem, &Purpose::anew(&OLD, &new), sealed)
+                    .unwrap()
+                    .to_vec(),
                 card.seed().to_vec()
             );
-            // Under no other purpose, and for no other key.
-            assert!(ecies_decrypt(&private, &envelope).is_err());
-            assert!(ecies_decrypt_for(&private, &envelope, &seal_info(&new, &OLD)).is_err());
-            let other = self::device(99).x25519_private_key();
-            assert!(ecies_decrypt_for(&other, &envelope, &info).is_err());
+            // Under no other purpose, for no other key, and not as a seal
+            // of X25519 alone.
+            assert!(hybrid::open(&private, &kem, &Purpose::anew(&new, &OLD), sealed).is_err());
+            let other = self::device(99);
+            assert!(
+                hybrid::open(
+                    &other.x25519_private_key(),
+                    &other.kem_secret_key().unwrap(),
+                    &Purpose::anew(&OLD, &new),
+                    sealed
+                )
+                .is_err()
+            );
+            if let Ok(envelope) = crate::EciesEnvelope::from_bytes(sealed, 32) {
+                assert!(ecies_decrypt(&private, &envelope).is_err());
+            }
             assert_eq!(offer.open(&device, &OLD).unwrap(), card);
         }
         assert_eq!(
@@ -875,8 +922,14 @@ mod tests {
     fn an_offer_opens_only_for_a_key_it_seals_to_and_to_its_new_channel() {
         let (laptop, desktop, phone) = (device(1), device(2), device(3));
         let card = card(&[[3; 32]]);
-        let offer =
-            Offer::make(9, &OLD, &card, &[laptop.public_key(), desktop.public_key()]).unwrap();
+        let offer = Offer::make(
+            9,
+            &OLD,
+            &card,
+            &[laptop.public_key(), desktop.public_key()],
+            kem(),
+        )
+        .unwrap();
         assert!(offer.seals_to(&laptop.public_key()));
         assert!(!offer.seals_to(&phone.public_key()));
         assert_eq!(offer.open(&laptop, &OLD).unwrap(), card);
@@ -889,17 +942,17 @@ mod tests {
         // to the channel it makes anew, and is a fault.
         let old = card.channel_id().unwrap();
         assert_eq!(
-            Offer::make(9, &old, &card, &[laptop.public_key()]),
+            Offer::make(9, &old, &card, &[laptop.public_key()], kem()),
             Err(AnewError::SameChannel)
         );
         let to = x25519_pub_from_ed25519_pub(&laptop.public_key()).unwrap();
+        let laptop_kem = &kem()[&laptop.public_key()];
         let same = Offer {
             new_channel: old,
             seals: vec![Seal {
                 key: laptop.public_key(),
-                sealed: ecies_encrypt_for(&to, card.seed(), &seal_info(&old, &old))
+                sealed: hybrid::seal(&to, laptop_kem, &Purpose::anew(&old, &old), card.seed())
                     .unwrap()
-                    .to_bytes()
                     .try_into()
                     .unwrap(),
             }],
@@ -914,10 +967,9 @@ mod tests {
         let other = self::card(&[[3; 32]]);
         let mut forged = offer.clone();
         let to = x25519_pub_from_ed25519_pub(&laptop.public_key()).unwrap();
-        let info = seal_info(&OLD, &offer.new_channel);
-        forged.seals[0].sealed = ecies_encrypt_for(&to, other.seed(), &info)
+        let purpose = Purpose::anew(&OLD, &offer.new_channel);
+        forged.seals[0].sealed = hybrid::seal(&to, laptop_kem, &purpose, other.seed())
             .unwrap()
-            .to_bytes()
             .try_into()
             .unwrap();
         assert_eq!(forged.open(&laptop, &OLD), Err(AnewError::AnotherChannel));
@@ -929,28 +981,51 @@ mod tests {
         moved.relays = Relays::new(&[[4; 32]]).unwrap();
         assert_eq!(moved.open(&laptop, &OLD), Err(AnewError::AnotherChannel));
 
-        // What may not be made: no key, a key twice, more than 64, a key
-        // that is not usable.
-        assert_eq!(Offer::make(9, &OLD, &card, &[]), Err(AnewError::NoKey));
+        // What may not be made: no key, a key twice, more than 48, a key
+        // that is not usable, and a key whose ML-KEM key is not given
+        // (decision 2026-12-16 (post-quantum seals), rule 9).
         assert_eq!(
-            Offer::make(9, &OLD, &card, &[laptop.public_key(); 2]),
+            Offer::make(9, &OLD, &card, &[], kem()),
+            Err(AnewError::NoKey)
+        );
+        assert_eq!(
+            Offer::make(9, &OLD, &card, &[laptop.public_key(); 2], kem()),
             Err(AnewError::KeyTwice)
         );
         let many: Vec<[u8; 32]> = (0..65u8).map(|n| device(100 + n).public_key()).collect();
         assert_eq!(
-            Offer::make(9, &OLD, &card, &many),
+            Offer::make(9, &OLD, &card, &many, kem()),
             Err(AnewError::TooManyKeys(65))
         );
-        assert!(Offer::make(9, &OLD, &card, &many[..64]).is_ok());
         assert_eq!(
-            Offer::make(9, &OLD, &card, &[[0; 32]]),
+            Offer::make(9, &OLD, &card, &many[..49], kem()),
+            Err(AnewError::TooManyKeys(49))
+        );
+        assert!(Offer::make(9, &OLD, &card, &many[..48], kem()).is_ok());
+        assert_eq!(
+            Offer::make(9, &OLD, &card, &[[0; 32]], kem()),
             Err(AnewError::KeyNotUsable)
+        );
+        let without_the_laptop: KemKeys = kem()
+            .iter()
+            .filter(|(key, _)| **key != laptop.public_key())
+            .map(|(key, kem)| (*key, kem.clone()))
+            .collect();
+        assert_eq!(
+            Offer::make(
+                9,
+                &OLD,
+                &card,
+                &[desktop.public_key(), laptop.public_key()],
+                &without_the_laptop
+            ),
+            Err(AnewError::NoKemKey(laptop.public_key()))
         );
     }
 
     /// A reader refuses an anew record of another kind, length or form,
     /// with a time past `SHARED_ACT_TIME_MAX`, with relays that are not a
-    /// card's, with no seal, more than 64 or a key twice, or with a fill
+    /// card's, with no seal, more than 48 or a key twice, or with a fill
     /// that is not zeros; and no offer past that time is written.
     #[test]
     fn a_reader_refuses_each_anew_record_that_is_not_one() {
@@ -960,16 +1035,17 @@ mod tests {
             &OLD,
             &card,
             &[device(1).public_key(), device(2).public_key()],
+            kem(),
         )
         .unwrap();
         let value = Anew::Offer(offer).to_value().unwrap();
         let read = |value: Vec<u8>| Anew::from_value(&Value::Other(value));
         assert!(read(value.clone()).is_ok());
         assert_eq!(
-            Anew::from_value(&Value::Text("a".repeat(16_274))),
+            Anew::from_value(&Value::Text("a".repeat(61_365))),
             Err(AnewError::Kind)
         );
-        for length in [16_273, 16_275, 1_936] {
+        for length in [61_364, 61_366, 16_274, 1_936] {
             let mut changed = value.clone();
             changed.resize(length, 0);
             assert_eq!(read(changed), Err(AnewError::Length(length)));
@@ -997,7 +1073,7 @@ mod tests {
                 other => panic!("{made}: {other:?}"),
             }
         }
-        let late = Offer::make(u64::MAX, &OLD, &card, &[device(1).public_key()]).unwrap();
+        let late = Offer::make(u64::MAX, &OLD, &card, &[device(1).public_key()], kem()).unwrap();
         assert_eq!(
             Anew::Offer(late).to_value(),
             Err(AnewError::MadeTooLate(u64::MAX))
@@ -1012,19 +1088,19 @@ mod tests {
         let mut changed = value.clone();
         changed[41] = 0;
         assert_eq!(read(changed), Err(AnewError::Relays(ShareError::NoRelay)));
-        // The seals' count at 106: none, and more than 64.
+        // The seals' count at 106: none, and more than 48.
         let mut changed = value.clone();
         changed[106] = 0;
         assert_eq!(read(changed), Err(AnewError::NoKey));
         let mut changed = value.clone();
-        changed[106] = 65;
-        assert_eq!(read(changed), Err(AnewError::TooManyKeys(65)));
-        // The second seal's key the first's.
+        changed[106] = 49;
+        assert_eq!(read(changed), Err(AnewError::TooManyKeys(49)));
+        // The second seal's key the first's: each seal is 1,212 bytes.
         let mut changed = value.clone();
         let first = changed[107..139].to_vec();
-        changed[231..263].copy_from_slice(&first);
+        changed[1319..1351].copy_from_slice(&first);
         assert_eq!(read(changed), Err(AnewError::KeyTwice));
-        for at in [355, 16_273] {
+        for at in [2531, 61_364] {
             let mut changed = value.clone();
             changed[at] = 1;
             assert_eq!(read(changed), Err(AnewError::Fill), "{at}");
@@ -1033,13 +1109,13 @@ mod tests {
         // point.
         for key in [[0; 32], [0xff; 32]] {
             let mut changed = value.clone();
-            changed[231..263].copy_from_slice(&key);
+            changed[1319..1351].copy_from_slice(&key);
             assert_eq!(read(changed), Err(AnewError::KeyNotUsable), "{key:?}");
         }
         // An empty record whose fill is not all zeros is read as an offer,
         // and refused as one.
         let mut empty = Anew::Empty.to_value().unwrap();
-        empty[16_273] = 1;
+        empty[61_364] = 1;
         assert!(read(empty).is_err());
     }
 

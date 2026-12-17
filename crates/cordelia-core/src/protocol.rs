@@ -827,8 +827,23 @@ pub const MAX_STATEMENT_NUMBER: u64 = 256;
 // Checked at compile time: every statement's number is a band.
 const _: () = assert!(MAX_STATEMENT_NUMBER < 1 << REV_BAND_BITS);
 
-/// The most devices a statement may list (decision 2026-10-04 §4.1).
+/// The most devices a statement may list (decision 2026-10-04 §4.1): 64,
+/// as a change entry of the old layout may list, which a device still
+/// reads (decision 2026-12-16 (post-quantum seals), rule 15). A change
+/// this version makes lists at most [`MAX_CHANGE_DEVICES`].
 pub const MAX_STATEMENT_DEVICES: usize = 64;
+
+/// The most devices a change made on this version lists (decision
+/// 2026-12-16 (post-quantum seals), rule 15): 32. Each is sealed a hybrid
+/// seal of 1,180 bytes, and the part for the devices of a change entry has
+/// room for 36 with a statement at its bounds; 64 would need 96,336 bytes,
+/// more than an entry holds. A change that would list more is refused,
+/// naming the devices, for the person to remove some (rule 12).
+pub const MAX_CHANGE_DEVICES: usize = 32;
+
+// Checked at compile time: a change lists no more devices than a statement
+// may.
+const _: () = assert!(MAX_CHANGE_DEVICES <= MAX_STATEMENT_DEVICES);
 
 /// The most removed keys a statement may list (decision 2026-10-04 §4.1).
 /// A statement lists every key removed so far, so this is also the most
@@ -862,42 +877,69 @@ pub const MAX_STATEMENT_BYTES: usize = 8 // number
     + 2 // the reserved field, which is empty
     + 64; // signature
 
-/// The size of a change entry's content, always: 32 KB (decision
-/// 2026-10-04 §4.6). One size, so that the entry of one statement takes
+/// The most a statement of a change made on this version takes, with its
+/// signature: as [`MAX_STATEMENT_BYTES`], with [`MAX_CHANGE_DEVICES`]
+/// devices (decision 2026-12-16 (post-quantum seals), rule 15). Derived:
+/// 17,648 bytes.
+pub const MAX_CHANGE_STATEMENT_BYTES: usize = MAX_STATEMENT_BYTES
+    - (MAX_STATEMENT_DEVICES - MAX_CHANGE_DEVICES) * (32 + 2 + MAX_DEVICE_LABEL_BYTES);
+
+/// The size of a change entry's content, always: 64 KB, the most an entry
+/// holds (decision 2026-10-04 §4.6; decision 2026-12-16 (post-quantum
+/// seals), rule 15). One size, so that the entry of one statement takes
 /// the room of the one before it at a relay, and its size says nothing.
-pub const CHANGE_ENTRY_BYTES: usize = 32 * 1024;
+/// Every change made on this version is of this layout, the hybrid one:
+/// the secret is sealed to each device with X25519 and ML-KEM-768.
+pub const CHANGE_ENTRY_BYTES: usize = 64 * 1024;
+
+/// The size of a change entry's content in the old layout, 32 KB: each
+/// device's secret sealed with X25519 alone, as the versions before this
+/// one made it (decision 2026-10-04 §4.6). A device still opens one, by
+/// its layout (decision 2026-12-16 (post-quantum seals), rule 14), and a
+/// relay keeps one as a head. Nothing on this version makes one.
+pub const OLD_CHANGE_ENTRY_BYTES: usize = 32 * 1024;
 
 // Checked at compile time: a change entry is one entry. Its content is a
 // power of two, as every entry's is, and within the size every entry must
-// fit in.
+// fit in. The old layout is the smaller.
 const _: () = assert!(CHANGE_ENTRY_BYTES.is_power_of_two());
 const _: () = assert!(CHANGE_ENTRY_BYTES <= MAX_ITEM_BYTES);
+const _: () = assert!(OLD_CHANGE_ENTRY_BYTES.is_power_of_two());
+const _: () = assert!(OLD_CHANGE_ENTRY_BYTES < CHANGE_ENTRY_BYTES);
 
 /// How much of a change entry's content is the part for the devices,
-/// sealed: the first 28 KB (decision 2026-10-04 §4.6). **Fixed, and never
-/// derived** (decision 2026-10-24 rule 13): a device of the version before
-/// (v0.2.0-alpha.17 and earlier) opens this part at this place and of
-/// this size, so it does not move or grow when the parts after it change.
-pub const CHANGE_ENTRY_DEVICES_PART_BYTES: usize = 28_672;
+/// sealed: the first 60 KB (decision 2026-12-16 (post-quantum seals), rule
+/// 15). At [`MAX_CHANGE_DEVICES`] devices, with a statement at its bounds,
+/// it says 55,440 bytes sealed; it has room for 36.
+pub const CHANGE_ENTRY_DEVICES_PART_BYTES: usize = 61_440;
+
+/// How much of a change entry's content of the old layout is the part for
+/// the devices, sealed: the first 28 KB (decision 2026-10-04 §4.6).
+/// **Fixed, and never derived** (decision 2026-10-24 rule 13): a device of
+/// v0.2.0-alpha.17 and earlier opened this part at this place and of this
+/// size.
+pub const OLD_CHANGE_ENTRY_DEVICES_PART_BYTES: usize = 28_672;
 
 /// How much of a change entry's content is the part for the phrase, sealed:
-/// 1 KB after the part for the devices (decision 2026-10-24 rule 13). At
-/// every bound it says 354 bytes, and is 382 sealed.
+/// 1 KB after the part for the devices, in either layout with a lineage
+/// (decision 2026-10-24 rule 13). At every bound it says 354 bytes, and is
+/// 382 sealed.
 pub const CHANGE_ENTRY_PHRASE_PART_BYTES: usize = 1024;
 
 /// How much of a change entry's content is the lineage, in the clear: the
-/// last 3 KB (decision 2026-10-24 rule 13). A relay reads it.
+/// last 3 KB, in either layout with one (decision 2026-10-24 rule 13). A
+/// relay reads it.
 /// Derived: what the two parts leave of CHANGE_ENTRY_BYTES.
 pub const CHANGE_ENTRY_LINEAGE_BYTES: usize =
     CHANGE_ENTRY_BYTES - CHANGE_ENTRY_DEVICES_PART_BYTES - CHANGE_ENTRY_PHRASE_PART_BYTES;
 
 /// How much of a change entry's content was the part for the phrase in the
-/// layout of the version before (v0.2.0-alpha.17 and earlier), which had
-/// no lineage: the last 4 KB (decision 2026-10-04 §4.6). A change entry made there is
-/// opened for the phrase with it (decision 2026-10-24 rule 13).
-/// Derived: what the part for the devices leaves of CHANGE_ENTRY_BYTES.
+/// layout of v0.2.0-alpha.17 and earlier, which had no lineage: the last
+/// 4 KB of the old layout (decision 2026-10-04 §4.6). A change entry made
+/// there is opened for the phrase with it (decision 2026-10-24 rule 13).
+/// Derived: what the part for the devices leaves of OLD_CHANGE_ENTRY_BYTES.
 pub const CHANGE_ENTRY_PHRASE_PART_BEFORE_BYTES: usize =
-    CHANGE_ENTRY_BYTES - CHANGE_ENTRY_DEVICES_PART_BYTES;
+    OLD_CHANGE_ENTRY_BYTES - OLD_CHANGE_ENTRY_DEVICES_PART_BYTES;
 
 /// How much of a statement's hash names it in a lineage: its first 8
 /// bytes (decision 2026-10-24 rule 13). A relay uses them only to tell
@@ -918,15 +960,23 @@ pub const LINEAGE_MARK_BYTES: usize = 8;
 pub const MAX_LINEAGE_BYTES: usize =
     LINEAGE_MARK_BYTES + 8 + LINEAGE_HASH_BYTES + 2 + MAX_STATEMENT_CHAIN * LINEAGE_HASH_BYTES;
 
-// Checked at compile time (decision 2026-10-24 rule 13): the part for the
-// devices is where and as large as the version before has it; the three
-// parts are the whole content; and the lineage of a chain at its bound
-// fits its share. A lineage's hash is no longer than the statement's own.
-const _: () = assert!(CHANGE_ENTRY_DEVICES_PART_BYTES == 28 * 1024);
+// Checked at compile time (decision 2026-10-24 rule 13; decision 2026-12-16
+// (post-quantum seals), rule 15): the part for the devices of the old
+// layout is where and as large as v0.2.0-alpha.17 had it; in each layout
+// the three parts are the whole content, with the lineage last and of one
+// size; and the lineage of a chain at its bound fits its share. A
+// lineage's hash is no longer than the statement's own.
+const _: () = assert!(OLD_CHANGE_ENTRY_DEVICES_PART_BYTES == 28 * 1024);
 const _: () = assert!(CHANGE_ENTRY_PHRASE_PART_BEFORE_BYTES == 4096);
 const _: () = assert!(
     CHANGE_ENTRY_DEVICES_PART_BYTES + CHANGE_ENTRY_PHRASE_PART_BYTES + CHANGE_ENTRY_LINEAGE_BYTES
         == CHANGE_ENTRY_BYTES
+);
+const _: () = assert!(
+    OLD_CHANGE_ENTRY_DEVICES_PART_BYTES
+        + CHANGE_ENTRY_PHRASE_PART_BYTES
+        + CHANGE_ENTRY_LINEAGE_BYTES
+        == OLD_CHANGE_ENTRY_BYTES
 );
 const _: () = assert!(CHANGE_ENTRY_LINEAGE_BYTES == 3072);
 const _: () = assert!(MAX_LINEAGE_BYTES == 2074);
@@ -934,26 +984,62 @@ const _: () = assert!(MAX_LINEAGE_BYTES <= CHANGE_ENTRY_LINEAGE_BYTES);
 const _: () = assert!(LINEAGE_HASH_BYTES <= STATEMENT_HASH_BYTES);
 const _: () = assert!(LINEAGE_MARK_BYTES <= 32);
 
-/// The size of a secret sealed to one device's key, as the node seals to a
-/// key: an ephemeral key, a nonce, the 32 bytes and a tag.
-pub const SEALED_SECRET_BYTES: usize = 32 + 12 + 32 + 16;
+/// The size of a secret sealed to one device's key (decision 2026-12-16
+/// (post-quantum seals), rules 1 and 15): a hybrid seal of 32 bytes, an
+/// ephemeral X25519 key, an ML-KEM ciphertext, a nonce, the 32 bytes and
+/// a tag. 1,088 bytes more than the old layout's.
+pub const SEALED_SECRET_BYTES: usize = HYBRID_SEAL_OVERHEAD_BYTES + 32;
+
+/// The size of a secret sealed to one device's key in a change entry of
+/// the old layout: an ephemeral X25519 key, a nonce, the 32 bytes and a
+/// tag. A device still opens one there (rule 14), and seals none.
+pub const OLD_SEALED_SECRET_BYTES: usize = 32 + 12 + 32 + 16;
 
 /// The most secrets of earlier generations that a change entry carries for
 /// the phrase (decision 2026-10-04 §4.6).
 pub const MAX_EARLIER_SECRETS: usize = 8;
 
 // Checked at compile time: at every bound together, each part of a change
-// entry fits its share of the 32 KB. The part for the devices is the
-// statement with its length, and a count and a sealed secret for each
-// device. The part for the phrase is a secret, and a count and the
-// earlier secrets with their numbers.
+// entry fits its share. The part for the devices is the statement with its
+// length, and a count and a sealed secret for each device: 32 devices of
+// the hybrid layout, with room for 36 and not for 37, and 64 of the old.
+// The part for the phrase is a secret, and a count and the earlier
+// secrets with their numbers.
+const _: () = assert!(SEALED_SECRET_BYTES == 1180);
+const _: () = assert!(MAX_CHANGE_STATEMENT_BYTES == 17_648);
+const _: () = assert!(
+    ITEM_SEAL_OVERHEAD_BYTES
+        + 2
+        + MAX_CHANGE_STATEMENT_BYTES
+        + 2
+        + MAX_CHANGE_DEVICES * SEALED_SECRET_BYTES
+        == 55_440
+);
+const _: () = assert!(
+    ITEM_SEAL_OVERHEAD_BYTES
+        + 2
+        + MAX_CHANGE_STATEMENT_BYTES
+        + 4 * (32 + 2 + MAX_DEVICE_LABEL_BYTES)
+        + 2
+        + 36 * SEALED_SECRET_BYTES
+        <= CHANGE_ENTRY_DEVICES_PART_BYTES
+);
+const _: () = assert!(
+    ITEM_SEAL_OVERHEAD_BYTES
+        + 2
+        + MAX_CHANGE_STATEMENT_BYTES
+        + 5 * (32 + 2 + MAX_DEVICE_LABEL_BYTES)
+        + 2
+        + 37 * SEALED_SECRET_BYTES
+        > CHANGE_ENTRY_DEVICES_PART_BYTES
+);
 const _: () = assert!(
     ITEM_SEAL_OVERHEAD_BYTES
         + 2
         + MAX_STATEMENT_BYTES
         + 2
-        + MAX_STATEMENT_DEVICES * SEALED_SECRET_BYTES
-        <= CHANGE_ENTRY_DEVICES_PART_BYTES
+        + MAX_STATEMENT_DEVICES * OLD_SEALED_SECRET_BYTES
+        <= OLD_CHANGE_ENTRY_DEVICES_PART_BYTES
 );
 const _: () = assert!(
     ITEM_SEAL_OVERHEAD_BYTES + 32 + 2 + MAX_EARLIER_SECRETS * (8 + 32)
@@ -1210,36 +1296,81 @@ pub const HAND_OVER_KEPT_SECS: i64 = 2 * PAIR_KEY_TYPED_SECS;
 /// addition. A chain of additions is two long at most.
 pub const MAX_HAND_OVER_RECORDS: usize = 2;
 
-/// What a hand-over takes for the change entry it carries: the channel's
-/// ID, the slot, the two signatures, and the content at its one size. The
-/// entry's author and its revision are the statement's phrase key and
-/// number, and are not written twice.
+/// What a hand-over seals to the device it is for, in one hybrid seal
+/// (decision 2026-12-16 (post-quantum seals), rule 16): the person secret
+/// and the statement key, 64 bytes, sealed to 1,212. Nothing of either is
+/// in the clear in a pair channel, whose secret is X25519 of two public
+/// keys.
+pub const HAND_OVER_SEALED_BYTES: usize = HYBRID_SEAL_OVERHEAD_BYTES + 32 + 32;
+
+/// The change entry that a hand-over brings, as it goes beside the
+/// hand-over: the channel's ID, the slot, the two signatures, and the
+/// content, at most a change entry's size. The entry's author and its
+/// revision are the statement's phrase key and number, and are not written
+/// twice.
 pub const HAND_OVER_CHANGE_ENTRY_BYTES: usize = 32 + 32 + 64 + 64 + CHANGE_ENTRY_BYTES;
 
-/// The most a hand-over takes (decision 2026-10-04 §6): the time it was
-/// made, the statement behind its length, the secret, the statement key,
-/// the change entry, a count of records, and each record behind its
-/// length.
+/// How many entries the change entry that a hand-over brings goes beside
+/// it in, in the pair channel (decision 2026-12-16 (post-quantum seals),
+/// rule 16): three. A change entry of 64 KB no longer fits in the
+/// hand-over, whose value is at most 60 KB; in three, each is an entry of
+/// 32 KB.
+pub const HAND_OVER_PARTS: usize = 3;
+
+/// The first part of the name of each of those entries: the SHA-256 of
+/// the change entry, as they carry it, follows it in hex, and then `/` and
+/// the part's number from 0. The hand-over names the hash.
+pub const HAND_OVER_PART_PREFIX: &str = "hand-over/";
+
+/// The most one of those entries carries of the change entry: a third,
+/// rounded up.
+/// Derived: HAND_OVER_CHANGE_ENTRY_BYTES / HAND_OVER_PARTS, rounded up.
+pub const HAND_OVER_PART_BYTES: usize = HAND_OVER_CHANGE_ENTRY_BYTES.div_ceil(HAND_OVER_PARTS);
+
+/// The most a hand-over takes (decision 2026-10-04 §6; decision 2026-12-16
+/// (post-quantum seals), rule 16): the time it was made, the statement
+/// behind its length, the seal of the secret and the statement key, the
+/// hash of the change entry that goes beside it, a count of records, and
+/// each record behind its length. A statement handed may be of the old
+/// layout, of 64 devices, until the person renews: 22,495 bytes. With a
+/// statement of 32 devices it is 19,359.
 pub const MAX_HAND_OVER_BYTES: usize = 8
     + 2
     + MAX_STATEMENT_BYTES
+    + HAND_OVER_SEALED_BYTES
     + 32
-    + 32
-    + HAND_OVER_CHANGE_ENTRY_BYTES
     + 1
     + MAX_HAND_OVER_RECORDS * (2 + MAX_ADDITION_BYTES);
 
 // Checked at compile time: at every bound together a hand-over, with its
-// name, is within what one entry may hold. It is the value of one entry.
+// name, is within what one entry may hold, and is an entry of 32 KB: the
+// nonce and the tag, the seven bytes of an entry's form around its name
+// and value, and both. So is each part of the change entry beside it, with
+// its name. The sizes are the record's.
 const _: () = assert!(HAND_OVER_NAME.len() + MAX_HAND_OVER_BYTES <= MAX_ENTRY_NAME_AND_VALUE_BYTES);
+const _: () =
+    assert!(ITEM_SEAL_OVERHEAD_BYTES + 7 + HAND_OVER_NAME.len() + MAX_HAND_OVER_BYTES <= 32 * 1024);
+const _: () = assert!(
+    ITEM_SEAL_OVERHEAD_BYTES + 7 + HAND_OVER_PART_PREFIX.len() + 64 + 2 + HAND_OVER_PART_BYTES
+        <= 32 * 1024
+);
+const _: () = assert!(HAND_OVER_SEALED_BYTES == 1212);
+const _: () = assert!(MAX_HAND_OVER_BYTES == 22_495);
+const _: () =
+    assert!(MAX_HAND_OVER_BYTES - (MAX_STATEMENT_BYTES - MAX_CHANGE_STATEMENT_BYTES) == 19_359);
+const _: () = assert!(HAND_OVER_PARTS < 10);
 
 /// The most devices a reader counts in all (decision 2026-10-04 §6): those
 /// of the statement it has applied, and those added since in the order it
 /// saw their records. A record beyond that is kept as not counted, and a
 /// statement makes room.
-/// Derived: what a statement may list, so that the next statement can list
-/// every device that counts.
-pub const MAX_COUNTED_DEVICES: usize = MAX_STATEMENT_DEVICES;
+/// Derived: what a change made on this version may list, so that the next
+/// change can list every device that counts: 32 (decision 2026-12-16
+/// (post-quantum seals), rule 15). A statement of the old layout that a
+/// device applied may list up to 64, all of which count: no record of an
+/// addition counts then, and the next change is refused until the person
+/// removes some (rule 12).
+pub const MAX_COUNTED_DEVICES: usize = MAX_CHANGE_DEVICES;
 
 /// The most records of additions a reader keeps as not counted (decision
 /// 2026-10-04 §6). A device that counts can sign any number of records,
@@ -1250,24 +1381,32 @@ pub const MAX_COUNTED_DEVICES: usize = MAX_STATEMENT_DEVICES;
 /// given again. A record that counts is never dropped for room.
 pub const MAX_NOT_COUNTED_RECORDS: usize = 256;
 
-/// How many keys that the 64 kept out each adder that may add keeps among
-/// the records a reader keeps, and among the rows a recovery shows,
+/// How many keys that the bound kept out each adder that may add keeps
+/// among the records a reader keeps, and among the rows a recovery shows,
 /// whatever another key signs, of the records the relays hold (decision
-/// 2026-10-17 §2.2). It is what is left of each bound once the records
-/// that let a key add, or the rows of the devices that count, have their
-/// places, shared among the 64 adders there can be.
-/// Derived: the lesser of (MAX_NOT_COUNTED_RECORDS - (MAX_COUNTED_DEVICES -
-/// 1)) / MAX_COUNTED_DEVICES and (RECOVERY_MAX_DEVICES_SHOWN -
-/// MAX_COUNTED_DEVICES) / MAX_COUNTED_DEVICES.
-pub const KEPT_OUT_PER_ADDER: usize = {
-    let kept = (MAX_NOT_COUNTED_RECORDS - (MAX_COUNTED_DEVICES - 1)) / MAX_COUNTED_DEVICES;
-    let shown = (RECOVERY_MAX_DEVICES_SHOWN - MAX_COUNTED_DEVICES) / MAX_COUNTED_DEVICES;
+/// 2026-10-17 §2.2), where `counted` devices count. It is what is left of
+/// each bound once the records that let a key add, or the rows of the
+/// devices that count, have their places, shared among the `counted`
+/// adders there can be: the lesser of (MAX_NOT_COUNTED_RECORDS - (counted
+/// - 1)) / counted and (RECOVERY_MAX_DEVICES_SHOWN - counted) / counted.
+pub const fn kept_out_per_adder(counted: usize) -> usize {
+    let kept = (MAX_NOT_COUNTED_RECORDS - (counted - 1)) / counted;
+    let shown = (RECOVERY_MAX_DEVICES_SHOWN - counted) / counted;
     if kept < shown { kept } else { shown }
-};
+}
+
+/// [`kept_out_per_adder`] where MAX_COUNTED_DEVICES count: 7. A statement
+/// of the old layout that lists more devices, up to MAX_STATEMENT_DEVICES,
+/// counts each of them until a change is made on this version, and keeps
+/// fewer for each adder meanwhile: 3 where 64 count (decision 2026-12-16
+/// (post-quantum seals), rule 15).
+pub const KEPT_OUT_PER_ADDER: usize = kept_out_per_adder(MAX_COUNTED_DEVICES);
 
 // Checked at compile time: each adder that may add keeps at least one key
-// that the 64 kept out, in both bounds.
+// that the bound kept out, in both bounds, also where a statement of the
+// old layout counts as many devices as a statement may list.
 const _: () = assert!(KEPT_OUT_PER_ADDER >= 1);
+const _: () = assert!(kept_out_per_adder(MAX_STATEMENT_DEVICES) >= 1);
 
 /// The heads of a person's changes that a device keeps, and that a relay
 /// keeps in a slot (decision 2026-10-24 (removal), rules 1 and 14): the
@@ -2542,8 +2681,10 @@ pub const SHARED_MAX_DROPPED: usize = 64;
 pub const SHARED_MAX_SUBSCRIPTIONS: usize = 32;
 
 /// The most labels of keys a person keeps (decision 2026-10-10 §3.4): as
-/// many as the keys a channel shows.
-pub const SHARED_MAX_LABELS: usize = 64;
+/// many as the keys a channel shows, 48 (decision 2026-12-16 (post-quantum
+/// seals), rule 15).
+/// Derived: SHARED_MAX_KEYS.
+pub const SHARED_MAX_LABELS: usize = SHARED_MAX_KEYS;
 
 /// The most bytes of a label that a person gives a key (decision 2026-10-10
 /// §5.2).
@@ -2587,10 +2728,12 @@ pub const SHARED_LIST_MAX_VALUE_BYTES: usize = 1
 pub const SHARED_ACT_TIME_MAX: u64 = 1 << 40;
 
 /// The most keys a device shows in one shared channel, and the most that
-/// stay when it is made anew (decision 2026-10-10 §2.4, §6.3, §7): as many
-/// as a person's devices that count, and what fits in a channel's 16 MiB
-/// at a relay.
-pub const SHARED_MAX_KEYS: usize = 64;
+/// stay when it is made anew (decision 2026-10-10 §2.4, §6.3, §7; decision
+/// 2026-12-16 (post-quantum seals), rule 15): 48. What 48 keys write, a
+/// ring of messages and an anew record of 64 KB each, is 12.0 MiB of a
+/// channel's 16 at a relay; 64 is over. No longer tied to a person's
+/// devices that count, which are 32.
+pub const SHARED_MAX_KEYS: usize = 48;
 
 /// The most rows a device keeps, in a shared channel's table of keys, of
 /// keys that store nothing (decision 2026-10-10 §6.3). A key that stores an
@@ -2653,8 +2796,11 @@ pub const SHARED_KEY_WORDS_SHOWN: usize = 6;
 
 /// The content of a device's anew record in a shared channel, an offer or
 /// empty (decision 2026-10-10 §2.3, §7): one size class, so that an offer
-/// written over the empty record is never larger.
-pub const SHARED_ANEW_CONTENT_BYTES: usize = 16_384;
+/// written over the empty record is never larger. 64 KB (decision
+/// 2026-12-16 (post-quantum seals), rule 15): an offer seals the new seed
+/// to each key that stays in a hybrid seal of 1,180 bytes, 58,283 bytes at
+/// 48 keys.
+pub const SHARED_ANEW_CONTENT_BYTES: usize = 64 * 1024;
 
 /// The first part of the name of a device's anew record in a shared
 /// channel (decision 2026-10-10 §2.3): the device's key follows it, as a
@@ -2662,23 +2808,39 @@ pub const SHARED_ANEW_CONTENT_BYTES: usize = 16_384;
 pub const SHARED_ANEW_PREFIX: &str = "anew/";
 
 /// The value of an anew record (decision 2026-10-10 §2.3).
-/// Derived: SHARED_ANEW_CONTENT_BYTES, less the seal
-/// (ITEM_SEAL_OVERHEAD_BYTES), less the 7 bytes of an entry's form around
-/// its name and value, less its name: `anew/` and a key as it is written
-/// (70 bytes). So it seals at its one size through `Entry::seal` as it is.
+/// Derived: the most an entry's name and value may be together
+/// (MAX_ENTRY_NAME_AND_VALUE_BYTES), less its name: `anew/` and a key as
+/// it is written (70 bytes). So it seals at its one size,
+/// SHARED_ANEW_CONTENT_BYTES, through `Entry::seal` as it is: 61,365
+/// bytes, of which an offer's fields take 60,707 at 50 keys.
 pub const SHARED_ANEW_VALUE_BYTES: usize =
-    SHARED_ANEW_CONTENT_BYTES - ITEM_SEAL_OVERHEAD_BYTES - 7 - (SHARED_ANEW_PREFIX.len() + 70);
+    MAX_ENTRY_NAME_AND_VALUE_BYTES - (SHARED_ANEW_PREFIX.len() + 70);
 
 /// The first part of the name of a share in a share pair channel (decision
 /// 2026-10-10 §3.1): the channel's ID follows it, in hex.
 pub const SHARE_PREFIX: &str = "share/";
 
+/// The content of a share (decision 2026-10-10 §3.1; decision 2026-12-16
+/// (post-quantum seals), rule 15): 2 KB. The card it hands is sealed to
+/// the taker in a hybrid seal.
+pub const SHARE_CONTENT_BYTES: usize = 2048;
+
 /// The value of a share (decision 2026-10-10 §3.1).
-/// Derived: a content of 512 bytes, less the seal, less the 7 bytes of an
+/// Derived: SHARE_CONTENT_BYTES, less the seal, less the 7 bytes of an
 /// entry's form, less its name: `share/` and a channel's ID in hex (64
-/// bytes).
+/// bytes). 1,943 bytes, of which 1,286 are used.
 pub const SHARE_VALUE_BYTES: usize =
-    512 - ITEM_SEAL_OVERHEAD_BYTES - 7 - (SHARE_PREFIX.len() + 2 * 32);
+    SHARE_CONTENT_BYTES - ITEM_SEAL_OVERHEAD_BYTES - 7 - (SHARE_PREFIX.len() + 2 * 32);
+
+/// The most a card takes (decision 2026-10-10 §2.1): its seed, and two
+/// relays behind their count.
+pub const SHARED_CARD_MAX_BYTES: usize = SHARED_SEED_BYTES + 1 + SHARED_MAX_RELAYS * 32;
+
+/// The card a share hands, sealed to the taker (decision 2026-12-16
+/// (post-quantum seals), rules 1, 2 and 15): a hybrid seal of the card,
+/// filled with zeros to its largest, so that every share's seal is of one
+/// size whatever its card.
+pub const SHARE_SEALED_CARD_BYTES: usize = HYBRID_SEAL_OVERHEAD_BYTES + SHARED_CARD_MAX_BYTES;
 
 /// The first part of the name, in the messages channel, of a device's list
 /// of the shared messages its agents read and sent (decision 2026-10-10
@@ -2785,19 +2947,37 @@ pub const MEMBERS_LABELS_SHOWN: usize = 6;
 // the key it is for, it fits a share; and it fits an anew record, whose
 // largest offer, the form, the time, the new ID, the relays, a count and
 // a seal for each key that stays, fits too.
-const _: () =
-    assert!(1 + 8 + 32 + (SHARED_SEED_BYTES + 1 + SHARED_MAX_RELAYS * 32) <= SHARE_VALUE_BYTES);
-const _: () = assert!(SHARED_SEED_BYTES + 1 + SHARED_MAX_RELAYS * 32 <= SHARED_ANEW_VALUE_BYTES);
+const _: () = assert!(1 + 8 + 32 + SHARE_SEALED_CARD_BYTES <= SHARE_VALUE_BYTES);
+const _: () = assert!(1 + 8 + 32 + SHARE_SEALED_CARD_BYTES == 1286);
+const _: () = assert!(SHARE_VALUE_BYTES == 1943);
+const _: () = assert!(SHARED_CARD_MAX_BYTES <= SHARED_ANEW_VALUE_BYTES);
 const _: () = assert!(
     1 + 8 + 32 + (1 + SHARED_MAX_RELAYS * 32) + 1 + SHARED_MAX_KEYS * (32 + SEALED_SECRET_BYTES)
+        == 58_283
+);
+const _: () = assert!(
+    1 + 8 + 32 + (1 + SHARED_MAX_RELAYS * 32) + 1 + 50 * (32 + SEALED_SECRET_BYTES)
         <= SHARED_ANEW_VALUE_BYTES
 );
-// A share and an anew record each seal at their size with their name.
-const _: () =
-    assert!(7 + SHARE_PREFIX.len() + 2 * 32 + SHARE_VALUE_BYTES + ITEM_SEAL_OVERHEAD_BYTES == 512);
+const _: () = assert!(
+    1 + 8 + 32 + (1 + SHARED_MAX_RELAYS * 32) + 1 + 51 * (32 + SEALED_SECRET_BYTES)
+        > SHARED_ANEW_VALUE_BYTES
+);
+// A share and an anew record each seal at their size with their name: a
+// share at exactly its size, and an anew record within its own and above
+// the size below it, which Entry::seal fills up to it.
+const _: () = assert!(
+    7 + SHARE_PREFIX.len() + 2 * 32 + SHARE_VALUE_BYTES + ITEM_SEAL_OVERHEAD_BYTES
+        == SHARE_CONTENT_BYTES
+);
+const _: () = assert!(SHARE_CONTENT_BYTES.is_power_of_two());
 const _: () = assert!(
     7 + SHARED_ANEW_PREFIX.len() + 70 + SHARED_ANEW_VALUE_BYTES + ITEM_SEAL_OVERHEAD_BYTES
-        == SHARED_ANEW_CONTENT_BYTES
+        <= SHARED_ANEW_CONTENT_BYTES
+);
+const _: () = assert!(
+    7 + SHARED_ANEW_PREFIX.len() + 70 + SHARED_ANEW_VALUE_BYTES + ITEM_SEAL_OVERHEAD_BYTES
+        > SHARED_ANEW_CONTENT_BYTES / 2
 );
 const _: () = assert!(SHARED_ANEW_CONTENT_BYTES.is_power_of_two());
 // A list at its bounds, with its name, is one entry.
@@ -2805,15 +2985,21 @@ const _: () = assert!(
     PERSONAL_SHARED_PREFIX.len() + 70 + SHARED_LIST_MAX_VALUE_BYTES
         <= MAX_ENTRY_NAME_AND_VALUE_BYTES
 );
-// What 64 devices write in a shared channel, a ring and an anew record
-// each; the 66 slots of each of 64 devices in the messages channel (above);
-// and 64 lists, each counted as the largest entry: each within one channel
-// at a relay.
+// What 48 keys write in a shared channel, a ring and an anew record each
+// (decision 2026-12-16 (post-quantum seals), rule 15), and not 64; the 66
+// slots of each of a person's devices in the messages channel (above); and
+// a list of each, counted as the largest entry: each within one channel at
+// a relay.
 const _: () = assert!(
     SHARED_MAX_KEYS as u64
         * (AGENT_MESSAGE_RING as u64 * entry_cost(AGENT_MESSAGE_CONTENT_BYTES)
             + entry_cost(SHARED_ANEW_CONTENT_BYTES))
         <= MAX_ENTRY_CHANNEL_BYTES_AT_RELAY
+);
+const _: () = assert!(
+    64 * (AGENT_MESSAGE_RING as u64 * entry_cost(AGENT_MESSAGE_CONTENT_BYTES)
+        + entry_cost(SHARED_ANEW_CONTENT_BYTES))
+        > MAX_ENTRY_CHANNEL_BYTES_AT_RELAY
 );
 const _: () = assert!(
     MAX_COUNTED_DEVICES as u64 * entry_cost(MAX_ITEM_BYTES) <= MAX_ENTRY_CHANNEL_BYTES_AT_RELAY
@@ -2916,12 +3102,78 @@ const _: () = assert!(ML_KEM_768_KEY_BYTES == 1184);
 const _: () = assert!(ML_KEM_768_CIPHERTEXT_BYTES == 1088);
 const _: () = assert!(ML_KEM_SEED_BYTES == 64);
 const _: () = assert!(HYBRID_SEAL_OVERHEAD_BYTES == 1148);
-const _: () =
-    assert!(HYBRID_SEAL_OVERHEAD_BYTES + 32 == SEALED_SECRET_BYTES + ML_KEM_768_CIPHERTEXT_BYTES);
+const _: () = assert!(
+    HYBRID_SEAL_OVERHEAD_BYTES + 32 == OLD_SEALED_SECRET_BYTES + ML_KEM_768_CIPHERTEXT_BYTES
+);
 const _: () = assert!(KEM_KEY_VALUE_BYTES == 1185);
 
+// ── The key channel (decision 2026-12-16 (post-quantum seals)) ─────────
+
+/// The label of a device's key channel (rule 7): its secret is HKDF-SHA256
+/// of the device's public key under this label. Anyone can derive it: it
+/// is a place to publish, and a relay keeps there only the entries of the
+/// key it is derived from (rule 8).
+pub const LABEL_KEY_CHANNEL: &[u8] = b"cordelia v2 key channel";
+
+/// The name of the one entry a device writes in its key channel (rule 7):
+/// its signed ML-KEM key.
+pub const KEM_ENTRY_NAME: &str = "kem";
+
+/// The first part of the name, in the personal channel, of a device's
+/// signed ML-KEM key (rule 7): the device's key follows it, as a device's
+/// key is written. The person's own devices read each other's there.
+pub const PERSONAL_KEM_PREFIX: &str = "kem/";
+
+/// A device's ML-KEM key as an entry carries it (rule 6): its value, the
+/// form byte and the key, then the device's signature.
+pub const SIGNED_KEM_KEY_BYTES: usize = KEM_KEY_VALUE_BYTES + 64;
+
+/// The content of the entry that carries a device's signed ML-KEM key, in
+/// its key channel or the personal channel (rule 15): 2 KB, one entry a
+/// device at a relay.
+pub const KEM_ENTRY_CONTENT_BYTES: usize = 2048;
+
+/// How long a command that is typed a key waits for that device's ML-KEM
+/// key to be read at the relays, before it refuses (rule 9): a minute.
+/// `add-device`, `share` and `accept --channel` wait so; a device that
+/// runs this version publishes its key at its first pass.
+pub const KEM_KEY_WAIT_SECS: u64 = 60;
+
+/// How many keys' key channels a device reads at a relay in a pass, at
+/// most (rule 7): two, each a proof and a pull, counted against the shared
+/// pass's own count of requests. A key a command waits for goes first.
+pub const KEM_KEYS_READ_PER_PASS: usize = 2;
+
+/// How long a device waits before it reads again the key channel of a key
+/// it found no ML-KEM key for, where no command asks for it (rule 9): ten
+/// minutes, as a repository's list is read again
+/// ([`MEMBERS_READ_INTERVAL_SECS`]).
+pub const KEM_KEY_READ_AGAIN_SECS: i64 = MEMBERS_READ_INTERVAL_SECS as i64;
+
+/// How long a key that is not held stays wanted after it was last asked
+/// for (rule 9): an hour, as long as a command's ask lasts
+/// ([`PAIR_KEY_TYPED_SECS`]). The node asks again for each key it still
+/// wants at each whole pass, or at each read of a list, so a key that has
+/// gone from every list and every channel is wanted no more, and its row
+/// goes.
+pub const KEM_KEY_WANTED_SECS: i64 = PAIR_KEY_TYPED_SECS;
+
+// Checked at compile time: the signed key, with its name, is one entry of
+// 2 KB in its key channel, and with its name in the personal channel too.
+const _: () = assert!(SIGNED_KEM_KEY_BYTES == 1249);
+const _: () = assert!(
+    ITEM_SEAL_OVERHEAD_BYTES + 7 + KEM_ENTRY_NAME.len() + SIGNED_KEM_KEY_BYTES
+        > KEM_ENTRY_CONTENT_BYTES / 2
+);
+const _: () = assert!(
+    ITEM_SEAL_OVERHEAD_BYTES + 7 + PERSONAL_KEM_PREFIX.len() + 70 + SIGNED_KEM_KEY_BYTES
+        <= KEM_ENTRY_CONTENT_BYTES
+);
+const _: () = assert!(KEM_ENTRY_CONTENT_BYTES.is_power_of_two());
+const _: () = assert!(KEM_KEYS_READ_PER_PASS >= 1);
+
 /// Every label above, for the tests that set one against another.
-pub const LABELS: [&[u8]; 40] = [
+pub const LABELS: [&[u8]; 41] = [
     LABEL_ENTRY_KEY,
     LABEL_SLOT_KEY,
     LABEL_CHANNEL_SIGN,
@@ -2962,6 +3214,7 @@ pub const LABELS: [&[u8]; 40] = [
     LABEL_SHARE_SEAL,
     LABEL_KEM_SEED,
     LABEL_KEM_KEY,
+    LABEL_KEY_CHANNEL,
 ];
 
 // ── Assertion tests ──────────────────────────────────────────────────
@@ -3489,17 +3742,27 @@ mod tests {
     fn test_statement_bounds_decision_2026_10_04_4_1() {
         assert_eq!(MAX_STATEMENT_NUMBER, 256);
         assert_eq!(MAX_STATEMENT_DEVICES, 64);
+        assert_eq!(MAX_CHANGE_DEVICES, 32);
         assert_eq!(MAX_STATEMENT_REMOVED, 256);
         assert_eq!(MAX_STATEMENT_CHAIN, 256);
         assert_eq!(MAX_DEVICE_LABEL_BYTES, 64);
         assert_eq!(STATEMENT_HASH_BYTES, 16);
-        // About 21 KB at every bound together.
+        // About 21 KB at every bound together; 17,648 bytes with 32
+        // devices, as a change made on this version lists at most.
         assert_eq!(MAX_STATEMENT_BYTES, 20_784);
+        assert_eq!(MAX_CHANGE_STATEMENT_BYTES, 17_648);
+        assert_eq!(
+            MAX_STATEMENT_BYTES - MAX_CHANGE_STATEMENT_BYTES,
+            32 * (32 + 2 + MAX_DEVICE_LABEL_BYTES)
+        );
     }
 
     #[test]
     fn test_change_entry_decision_2026_10_04_4_6() {
-        assert_eq!(CHANGE_ENTRY_BYTES, 32_768);
+        // 64 KB in the hybrid layout, and 32 in the old (decision
+        // 2026-12-16 (post-quantum seals), rule 15).
+        assert_eq!(CHANGE_ENTRY_BYTES, 65_536);
+        assert_eq!(OLD_CHANGE_ENTRY_BYTES, 32_768);
         // The two sealed parts, and the lineage of decision 2026-10-24
         // rule 13.
         assert_eq!(
@@ -3508,7 +3771,9 @@ mod tests {
                 + CHANGE_ENTRY_LINEAGE_BYTES,
             CHANGE_ENTRY_BYTES
         );
-        assert_eq!(SEALED_SECRET_BYTES, 92);
+        assert_eq!(SEALED_SECRET_BYTES, 1_180);
+        assert_eq!(OLD_SEALED_SECRET_BYTES, 92);
+        assert_eq!(SEALED_SECRET_BYTES - OLD_SEALED_SECRET_BYTES, 1_088);
         assert_eq!(MAX_EARLIER_SECRETS, 8);
         // The three labels of a change entry: of each part, and of the
         // secret sealed to each device.
@@ -3523,7 +3788,19 @@ mod tests {
     /// left, which holds a chain at its bound.
     #[test]
     fn test_change_entry_lineage_decision_2026_10_24_13() {
-        assert_eq!(CHANGE_ENTRY_DEVICES_PART_BYTES, 28_672);
+        // The hybrid layout (decision 2026-12-16 (post-quantum seals), rule
+        // 15): 60 KB for the devices, 55,440 used at 32 devices, 96,336
+        // needed at 64.
+        assert_eq!(CHANGE_ENTRY_DEVICES_PART_BYTES, 61_440);
+        assert_eq!(
+            28 + 2 + MAX_CHANGE_STATEMENT_BYTES + 2 + 32 * SEALED_SECRET_BYTES,
+            55_440
+        );
+        assert_eq!(
+            28 + 2 + MAX_STATEMENT_BYTES + 2 + 64 * SEALED_SECRET_BYTES,
+            96_336
+        );
+        assert_eq!(OLD_CHANGE_ENTRY_DEVICES_PART_BYTES, 28_672);
         assert_eq!(CHANGE_ENTRY_PHRASE_PART_BYTES, 1024);
         assert_eq!(CHANGE_ENTRY_LINEAGE_BYTES, 3072);
         assert_eq!(CHANGE_ENTRY_PHRASE_PART_BEFORE_BYTES, 4096);
@@ -3534,8 +3811,14 @@ mod tests {
             CHANGE_ENTRY_BYTES
         );
         assert_eq!(
-            CHANGE_ENTRY_DEVICES_PART_BYTES + CHANGE_ENTRY_PHRASE_PART_BEFORE_BYTES,
-            CHANGE_ENTRY_BYTES
+            OLD_CHANGE_ENTRY_DEVICES_PART_BYTES
+                + CHANGE_ENTRY_PHRASE_PART_BYTES
+                + CHANGE_ENTRY_LINEAGE_BYTES,
+            OLD_CHANGE_ENTRY_BYTES
+        );
+        assert_eq!(
+            OLD_CHANGE_ENTRY_DEVICES_PART_BYTES + CHANGE_ENTRY_PHRASE_PART_BEFORE_BYTES,
+            OLD_CHANGE_ENTRY_BYTES
         );
         assert_eq!(LINEAGE_HASH_BYTES, 8);
         assert_eq!(LINEAGE_MARK_BYTES, 8);
@@ -3634,21 +3917,30 @@ mod tests {
         // The device that adds keeps a hand-over for two hours.
         assert_eq!(HAND_OVER_KEPT_SECS, 7_200);
         assert_eq!(MAX_HAND_OVER_RECORDS, 2);
-        assert_eq!(HAND_OVER_CHANGE_ENTRY_BYTES, 192 + 32_768);
-        assert_eq!(MAX_HAND_OVER_BYTES, 54_275);
+        // The hand-over seals the secret and the statement key in one
+        // hybrid seal, and names the change entry that goes beside it in
+        // three parts (decision 2026-12-16 (post-quantum seals), rule 16).
+        assert_eq!(HAND_OVER_SEALED_BYTES, 1_212);
+        assert_eq!(HAND_OVER_CHANGE_ENTRY_BYTES, 192 + 65_536);
+        assert_eq!(HAND_OVER_PARTS, 3);
+        assert_eq!(HAND_OVER_PART_PREFIX, "hand-over/");
+        assert_eq!(HAND_OVER_PART_BYTES, 21_910);
+        assert_eq!(MAX_HAND_OVER_BYTES, 22_495);
         assert_eq!(
             MAX_HAND_OVER_BYTES,
-            8 + 2 + MAX_STATEMENT_BYTES + 64 + 192 + CHANGE_ENTRY_BYTES + 1 + 2 * 228
+            8 + 2 + MAX_STATEMENT_BYTES + 1_212 + 32 + 1 + 2 * 228
         );
+        // With a statement of 32 devices, as the record gives it.
         assert_eq!(
-            MAX_ENTRY_NAME_AND_VALUE_BYTES - HAND_OVER_NAME.len() - MAX_HAND_OVER_BYTES,
-            7_156
+            8 + 2 + MAX_CHANGE_STATEMENT_BYTES + 1_212 + 32 + 1 + 2 * 228,
+            19_359
         );
-        // A reader counts as many devices as a statement may list, and
+        assert!(HAND_OVER_NAME.len() + MAX_HAND_OVER_BYTES <= MAX_ENTRY_NAME_AND_VALUE_BYTES);
+        // A reader counts as many devices as a change may list, and
         // keeps a bounded number of records that do not count.
         assert_eq!(MAX_NOT_COUNTED_RECORDS, 256);
-        assert_eq!(MAX_COUNTED_DEVICES, 64);
-        assert_eq!(MAX_COUNTED_DEVICES, MAX_STATEMENT_DEVICES);
+        assert_eq!(MAX_COUNTED_DEVICES, 32);
+        assert_eq!(MAX_COUNTED_DEVICES, MAX_CHANGE_DEVICES);
     }
 
     /// What a device keeps of removals (decision 2026-10-24 (removal),
@@ -3676,18 +3968,19 @@ mod tests {
         const { assert!(MAX_KNOWN_HOLDERS > MAX_NOT_COUNTED_RECORDS + MAX_COUNTED_DEVICES) };
     }
 
-    /// Each adder that may add keeps its first three keys that the 64
-    /// kept out (decision 2026-10-17 §2.2): the lesser of what is left of
-    /// each bound of 256, shared among 64 adders.
+    /// Each adder that may add keeps its first seven keys that the 32
+    /// kept out (decision 2026-10-17 §2.2, with the 32 devices of decision
+    /// 2026-12-16 (post-quantum seals), rule 15): the lesser of what is
+    /// left of each bound of 256, shared among 32 adders.
     #[test]
-    fn test_each_adder_keeps_its_first_three_kept_out_decision_2026_10_17_2_2() {
-        assert_eq!(KEPT_OUT_PER_ADDER, 3);
-        // What a reader keeps: 256, less the 63 that let a key add.
-        assert_eq!(MAX_NOT_COUNTED_RECORDS - (MAX_COUNTED_DEVICES - 1), 193);
-        assert_eq!(193 / MAX_COUNTED_DEVICES, 3);
-        // What a recovery shows: 256 rows, less the 64 that count.
-        assert_eq!(RECOVERY_MAX_DEVICES_SHOWN - MAX_COUNTED_DEVICES, 192);
-        assert_eq!(192 / MAX_COUNTED_DEVICES, 3);
+    fn test_each_adder_keeps_its_first_seven_kept_out_decision_2026_10_17_2_2() {
+        assert_eq!(KEPT_OUT_PER_ADDER, 7);
+        // What a reader keeps: 256, less the 31 that let a key add.
+        assert_eq!(MAX_NOT_COUNTED_RECORDS - (MAX_COUNTED_DEVICES - 1), 225);
+        assert_eq!(225 / MAX_COUNTED_DEVICES, 7);
+        // What a recovery shows: 256 rows, less the 32 that count.
+        assert_eq!(RECOVERY_MAX_DEVICES_SHOWN - MAX_COUNTED_DEVICES, 224);
+        assert_eq!(224 / MAX_COUNTED_DEVICES, 7);
         // At the floor, every adder's share fits each bound.
         const {
             assert!(
@@ -3732,7 +4025,7 @@ mod tests {
         assert_eq!(LABEL_CHANNEL_PROOF, b"cordelia v2 proof");
         assert_eq!(SESSION_VALUE_BYTES, 32);
         assert!(LABELS.contains(&LABEL_CHANNEL_PROOF));
-        assert_eq!(LABELS.len(), 40);
+        assert_eq!(LABELS.len(), 41);
     }
 
     /// What the commands a person types go by: the place of a device's
@@ -4227,7 +4520,8 @@ mod tests {
     /// The line past which the status warns of the personal channel, and
     /// the room below the cap after it (decision 2026-10-19 §2, §6): 12
     /// MiB and 4 MiB, the headroom no less than what can arrive before a
-    /// person acts, 3,276,800 bytes, and 716 words more.
+    /// person acts, 3,145,728 bytes with 32 devices that count (decision
+    /// 2026-12-16 (post-quantum seals), rule 15), and 819 words more.
     #[test]
     fn test_the_line_of_the_personal_channel_decision_2026_10_19_6() {
         assert_eq!(PERSONAL_CHANNEL_HEADROOM_BYTES, 4 * 1024 * 1024);
@@ -4241,12 +4535,12 @@ mod tests {
         let whatever = 2 * MAX_COUNTED_DEVICES as u64 * word
             + (MAX_COUNTED_DEVICES + MAX_NOT_COUNTED_RECORDS) as u64
                 * entry_cost(2 * MIN_ENTRY_CONTENT_BYTES);
-        assert_eq!(whatever, 640 * 1024);
+        assert_eq!(whatever, 512 * 1024);
         let before_a_read = 2 * RECOVERY_MAX_NAMES as u64 * word;
-        assert_eq!(whatever + before_a_read, 3_276_800);
+        assert_eq!(whatever + before_a_read, 3_145_728);
         assert_eq!(
             (PERSONAL_CHANNEL_HEADROOM_BYTES - whatever - before_a_read) / word,
-            716
+            819
         );
     }
 
@@ -4319,7 +4613,7 @@ mod tests {
         );
         let room = (AGENT_MESSAGE_RING as u64 + 3) * entry_cost(AGENT_MESSAGE_CONTENT_BYTES);
         assert_eq!(room, 205_824);
-        assert_eq!(room * MAX_COUNTED_DEVICES as u64, 13_172_736);
+        assert_eq!(room * MAX_COUNTED_DEVICES as u64, 6_586_368);
         assert!(room * MAX_COUNTED_DEVICES as u64 <= MAX_ENTRY_CHANNEL_BYTES_AT_RELAY);
         // The highest bound is one lap of a device's ring, and the usual
         // hold is below it.
@@ -4377,12 +4671,12 @@ mod tests {
             );
         }
         // 67 slots of 3,072 bytes for each device, with its three lists
-        // (decision 2026-10-25), and 64 devices'.
+        // (decision 2026-10-25), and 32 devices'.
         assert_eq!(AGENT_MESSAGE_RING, 64);
         assert_eq!(entry_cost(AGENT_MESSAGE_CONTENT_BYTES), 3_072);
         let room = (AGENT_MESSAGE_RING as u64 + 3) * entry_cost(AGENT_MESSAGE_CONTENT_BYTES);
         assert_eq!(room, 205_824);
-        assert_eq!(room * MAX_COUNTED_DEVICES as u64, 13_172_736);
+        assert_eq!(room * MAX_COUNTED_DEVICES as u64, 6_586_368);
         assert!(room * MAX_COUNTED_DEVICES as u64 <= MAX_ENTRY_CHANNEL_BYTES_AT_RELAY);
         // The highest number, whose clearing is the last revision in the
         // bottom half of band 0.
@@ -4467,7 +4761,7 @@ mod tests {
                 String::from_utf8_lossy(label)
             );
         }
-        assert_eq!(LABELS.len(), 40);
+        assert_eq!(LABELS.len(), 41);
     }
 
     /// The five labels of the hybrid seal and a device's ML-KEM key are
@@ -4483,6 +4777,7 @@ mod tests {
             (LABEL_SHARE_SEAL, b"cordelia v2 share seal"),
             (LABEL_KEM_SEED, b"cordelia v2 kem seed"),
             (LABEL_KEM_KEY, b"cordelia v2 kem key"),
+            (LABEL_KEY_CHANNEL, b"cordelia v2 key channel"),
         ] {
             assert_eq!(label, spelled);
             assert_eq!(LABELS.iter().filter(|one| **one == label).count(), 1);
@@ -4490,9 +4785,10 @@ mod tests {
     }
 
     /// A card and a share (decision 2026-10-10 §2.1, §3.1): a seed of 32
-    /// bytes and one or two relays by key, 65 or 97 bytes; a share of 407
-    /// bytes, which seals at 512, and whose fields at the largest card are
-    /// 138.
+    /// bytes and one or two relays by key, 65 or 97 bytes; a share of 1,943
+    /// bytes, which seals at 2,048, and whose fields, with the card sealed
+    /// to the taker at its largest, are 1,286 (decision 2026-12-16
+    /// (post-quantum seals), rule 15).
     #[test]
     fn test_a_card_and_a_share_decision_2026_10_10_2_1_and_3_1() {
         assert_eq!(SHARED_SEED_BYTES, 32);
@@ -4502,14 +4798,16 @@ mod tests {
         assert_eq!(card(SHARED_MAX_RELAYS), 97);
         assert_eq!(SHARE_PREFIX, "share/");
         assert_eq!(SHARE_PREFIX.len() + 64, 70);
-        assert_eq!(SHARE_VALUE_BYTES, 407);
-        assert_eq!(SHARE_VALUE_BYTES, 512 - 28 - 7 - 70);
-        let fields = 1 + 8 + 32 + card(SHARED_MAX_RELAYS);
-        assert_eq!(fields, 138);
+        assert_eq!(SHARED_CARD_MAX_BYTES, card(SHARED_MAX_RELAYS));
+        assert_eq!(SHARE_VALUE_BYTES, 1_943);
+        assert_eq!(SHARE_VALUE_BYTES, 2_048 - 28 - 7 - 70);
+        assert_eq!(SHARE_SEALED_CARD_BYTES, 1_148 + 97);
+        let fields = 1 + 8 + 32 + SHARE_SEALED_CARD_BYTES;
+        assert_eq!(fields, 1_286);
         assert!(fields <= SHARE_VALUE_BYTES);
         assert_eq!(
             (7 + 70 + SHARE_VALUE_BYTES + ITEM_SEAL_OVERHEAD_BYTES).next_power_of_two(),
-            512
+            SHARE_CONTENT_BYTES
         );
         // The words of another person's key: six, 66 bits, within the
         // hash, and as many as name a removed key at a carry.
@@ -4524,20 +4822,21 @@ mod tests {
 
     /// The two sizes of an entry of a shared channel (decision 2026-10-10
     /// §2.3, §6.3): a message or a clearing of 2,048 bytes, whose value is
-    /// 1,936, and an anew record of 16,384, whose value is 16,274. A
-    /// device's room is 214,016 bytes as counted, 64 devices take
-    /// 13,697,024, and 14 more fit; a full offer's fields are 8,043 bytes.
+    /// 1,936, and an anew record of 65,536, whose value is 61,365 (decision
+    /// 2026-12-16 (post-quantum seals), rule 15). A device's room is
+    /// 263,168 bytes as counted, 48 keys take 12,632,064, and 15 more fit;
+    /// a full offer's fields are 58,283 bytes.
     #[test]
     fn test_the_entries_of_a_shared_channel_decision_2026_10_10_2_3() {
         assert_eq!(AGENT_MESSAGE_CONTENT_BYTES, 2_048);
         assert_eq!(AGENT_MESSAGE_VALUE_BYTES, 1_936);
-        assert_eq!(SHARED_ANEW_CONTENT_BYTES, 16_384);
+        assert_eq!(SHARED_ANEW_CONTENT_BYTES, 65_536);
         assert_eq!(SHARED_ANEW_PREFIX, "anew/");
         assert_eq!(SHARED_ANEW_PREFIX.len() + 70, 75);
-        assert_eq!(SHARED_ANEW_VALUE_BYTES, 16_274);
-        assert_eq!(SHARED_ANEW_VALUE_BYTES, 16_384 - 28 - 7 - 75);
+        assert_eq!(SHARED_ANEW_VALUE_BYTES, 61_365);
+        assert_eq!(SHARED_ANEW_VALUE_BYTES, MAX_ENTRY_NAME_AND_VALUE_BYTES - 75);
         assert_eq!(
-            7 + 75 + SHARED_ANEW_VALUE_BYTES + ITEM_SEAL_OVERHEAD_BYTES,
+            (7 + 75 + SHARED_ANEW_VALUE_BYTES + ITEM_SEAL_OVERHEAD_BYTES).next_power_of_two(),
             SHARED_ANEW_CONTENT_BYTES
         );
         assert!(!AGENT_MESSAGE_PREFIX.starts_with(SHARED_ANEW_PREFIX));
@@ -4545,32 +4844,37 @@ mod tests {
 
         let offer = 1 + 8 + 32 + (1 + SHARED_MAX_RELAYS * 32) + 1;
         let seals = SHARED_MAX_KEYS * (32 + SEALED_SECRET_BYTES);
-        assert_eq!(seals, 7_936);
-        assert_eq!(offer + seals, 8_043);
+        assert_eq!(SHARED_MAX_KEYS, 48);
+        assert_eq!(seals, 58_176);
+        assert_eq!(offer + seals, 58_283);
         assert!(offer + seals <= SHARED_ANEW_VALUE_BYTES);
+        // 50 keys' seals fit, with the name; 51 do not.
+        assert!(offer + 50 * (32 + SEALED_SECRET_BYTES) <= SHARED_ANEW_VALUE_BYTES);
+        assert!(offer + 51 * (32 + SEALED_SECRET_BYTES) > SHARED_ANEW_VALUE_BYTES);
 
         let device = AGENT_MESSAGE_RING as u64 * entry_cost(AGENT_MESSAGE_CONTENT_BYTES)
             + entry_cost(SHARED_ANEW_CONTENT_BYTES);
-        assert_eq!(entry_cost(SHARED_ANEW_CONTENT_BYTES), 17_408);
-        assert_eq!(device, 214_016);
-        assert_eq!(device * SHARED_MAX_KEYS as u64, 13_697_024);
+        assert_eq!(entry_cost(SHARED_ANEW_CONTENT_BYTES), 66_560);
+        assert_eq!(device, 263_168);
+        assert_eq!(device * SHARED_MAX_KEYS as u64, 12_632_064);
         assert!(device * SHARED_MAX_KEYS as u64 <= MAX_ENTRY_CHANNEL_BYTES_AT_RELAY);
+        assert!(device * 64 > MAX_ENTRY_CHANNEL_BYTES_AT_RELAY);
         let more = (MAX_ENTRY_CHANNEL_BYTES_AT_RELAY - device * SHARED_MAX_KEYS as u64) / device;
-        assert_eq!(more, 14);
+        assert_eq!(more, 15);
     }
 
     /// A device's list in the personal channel (decision 2026-10-10 §3.4):
     /// a filing of 475 bytes, a drop of 144, a subscription of 346 and a
-    /// label of 210, each with its act of 112; at every bound 41,333
-    /// bytes, which seal at 65,536 and are counted at 66,560; 64 lists are
-    /// 4,259,840 bytes as counted.
+    /// label of 210, each with its act of 112; at every bound, with 48
+    /// labels, 37,973 bytes, which seal at 65,536 and are counted at
+    /// 66,560; 32 lists are 2,129,920 bytes as counted.
     #[test]
     fn test_the_persons_list_decision_2026_10_10_3_4() {
         assert_eq!(SHARED_MAX_CHANNELS, 16);
         assert_eq!(SHARED_MAX_DROPPED, 64);
         assert_eq!(SHARED_MAX_DROPPED, 4 * SHARED_MAX_CHANNELS);
         assert_eq!(SHARED_MAX_SUBSCRIPTIONS, 32);
-        assert_eq!(SHARED_MAX_LABELS, 64);
+        assert_eq!(SHARED_MAX_LABELS, 48);
         assert_eq!(SHARED_MAX_LABELS, SHARED_MAX_KEYS);
         assert_eq!(SHARED_LABEL_MAX_BYTES, 64);
         assert_eq!(SHARED_LABEL_MAX_BYTES, MAX_DEVICE_LABEL_BYTES);
@@ -4596,9 +4900,9 @@ mod tests {
             1 + SHARED_MAX_SUBSCRIPTIONS * subscription,
             1 + SHARED_MAX_LABELS * label,
         ];
-        assert_eq!(parts, [1, 7_601, 9_217, 11_073, 13_441]);
+        assert_eq!(parts, [1, 7_601, 9_217, 11_073, 10_081]);
         assert_eq!(parts.iter().sum::<usize>(), SHARED_LIST_MAX_VALUE_BYTES);
-        assert_eq!(SHARED_LIST_MAX_VALUE_BYTES, 41_333);
+        assert_eq!(SHARED_LIST_MAX_VALUE_BYTES, 37_973);
 
         assert_eq!(PERSONAL_SHARED_PREFIX, "shared/");
         let name = PERSONAL_SHARED_PREFIX.len() + 70;
@@ -4610,7 +4914,7 @@ mod tests {
         assert_eq!(content, MAX_ITEM_BYTES);
         assert_eq!(entry_cost(content), 66_560);
         let lists = MAX_COUNTED_DEVICES as u64 * entry_cost(content);
-        assert_eq!(lists, 4_259_840);
+        assert_eq!(lists, 2_129_920);
         assert!(lists <= MAX_ENTRY_CHANNEL_BYTES_AT_RELAY);
         // Its prefix begins no other of the personal channel, and none
         // begins it.
@@ -4690,27 +4994,29 @@ mod tests {
         );
         let device = (AGENT_MESSAGE_RING as u64 + 4) * entry_cost(AGENT_MESSAGE_CONTENT_BYTES);
         assert_eq!(device, 208_896);
-        assert_eq!(device * MAX_COUNTED_DEVICES as u64, 13_369_344);
+        assert_eq!(device * MAX_COUNTED_DEVICES as u64, 6_684_672);
         assert!(device * MAX_COUNTED_DEVICES as u64 <= MAX_ENTRY_CHANNEL_BYTES_AT_RELAY);
     }
 
     /// A device's store of one shared channel (decision 2026-10-10 §6.3):
-    /// 64 keys shown, 1,024 rows kept of keys that store nothing, 5,461
+    /// 48 keys shown, 1,024 rows kept of keys that store nothing, 5,461
     /// keys of one message each in the room for keys the person does not
-    /// know, and 44,171,264 bytes of one channel at worst, 706,740,224 of
-    /// a person's 16.
+    /// know, and 42,041,344 bytes of one channel at worst, 672,661,504 of
+    /// a person's 16. The tie of the keys shown to a person's devices that
+    /// count is broken: 48 and 32 (decision 2026-12-16 (post-quantum
+    /// seals), rule 15).
     #[test]
     fn test_a_devices_store_of_a_shared_channel_decision_2026_10_10_6_3() {
-        assert_eq!(SHARED_MAX_KEYS, 64);
-        assert_eq!(SHARED_MAX_KEYS, MAX_COUNTED_DEVICES);
+        assert_eq!(SHARED_MAX_KEYS, 48);
+        assert_eq!((SHARED_MAX_KEYS, MAX_COUNTED_DEVICES), (48, 32));
         assert_eq!(SHARED_KEYS_KEPT, 1_024);
-        // A take-out's step is one key's entries: 65, and 214,016 bytes as
+        // A take-out's step is one key's entries: 65, and 263,168 bytes as
         // a relay counts them at most.
         assert_eq!(SHARED_TAKE_OUT_STEP_ENTRIES, 65);
         assert_eq!(
             AGENT_MESSAGE_RING as u64 * entry_cost(AGENT_MESSAGE_CONTENT_BYTES)
                 + entry_cost(SHARED_ANEW_CONTENT_BYTES),
-            214_016
+            263_168
         );
         let message = entry_cost(AGENT_MESSAGE_CONTENT_BYTES);
         let keys = MAX_ENTRY_CHANNEL_BYTES_AT_RELAY / message;
@@ -4718,8 +5024,8 @@ mod tests {
         assert_eq!(keys * message, 16_776_192);
         let device = AGENT_MESSAGE_RING as u64 * message + entry_cost(SHARED_ANEW_CONTENT_BYTES);
         let one = MAX_ENTRY_CHANNEL_BYTES_AT_RELAY + 2 * SHARED_MAX_KEYS as u64 * device;
-        assert_eq!(one, 44_171_264);
-        assert_eq!(SHARED_MAX_CHANNELS as u64 * one, 706_740_224);
+        assert_eq!(one, 42_041_344);
+        assert_eq!(SHARED_MAX_CHANNELS as u64 * one, 672_661_504);
     }
 
     /// The shared pass's own counters at each relay (decision 2026-10-10

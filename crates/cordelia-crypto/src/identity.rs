@@ -13,6 +13,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use cordelia_core::protocol::{
     KEM_FORM_ML_KEM_768, KEM_KEY_VALUE_BYTES, LABEL_KEM_KEY, LABEL_KEM_SEED, ML_KEM_SEED_BYTES,
+    SIGNED_KEM_KEY_BYTES,
 };
 
 use crate::CryptoError;
@@ -203,6 +204,26 @@ pub struct SignedKemKey {
 }
 
 impl SignedKemKey {
+    /// The signed key as an entry carries it (decision 2026-12-16
+    /// (post-quantum seals), rule 7): its value, then the signature.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        [&self.value[..], &self.signature[..]].concat()
+    }
+
+    /// Read a signed key from the bytes an entry carries: exactly
+    /// `SIGNED_KEM_KEY_BYTES`, or none. What it says is not yet checked:
+    /// [`SignedKemKey::key_of`] checks it.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != SIGNED_KEM_KEY_BYTES {
+            return None;
+        }
+        let (value, signature) = bytes.split_at(KEM_KEY_VALUE_BYTES);
+        Some(Self {
+            value: value.to_vec(),
+            signature: signature.try_into().ok()?,
+        })
+    }
+
     /// The ML-KEM key, if `signer` signed it: `None` where the signer is no
     /// key that only its holder can sign for, the signature is not
     /// `signer`'s over this value, the form is not ML-KEM-768's, the key

@@ -87,11 +87,11 @@ const KEY_TWICE: &str = "gives a key a second time";
 const DEVICE_LINE: &str = "is not a key and a label";
 const LABEL: &str = "gives a label that is not 1 to 32 of a-z, 0-9, . _ and -";
 const LABEL_TWICE: &str = "gives a label a second time";
-const TOO_MANY: &str = "names more than 64 devices";
+const TOO_MANY: &str = "names more than 48 devices";
 
 // The words above spell these numbers out.
 const _: () = assert!(
-    MEMBERS_FILE_MAX_BYTES == 16_384 && SHARED_MAX_KEYS == 64 && MEMBERS_LABEL_MAX_CHARS == 32
+    MEMBERS_FILE_MAX_BYTES == 16_384 && SHARED_MAX_KEYS == 48 && MEMBERS_LABEL_MAX_CHARS == 32
 );
 
 /// The file `file`, read as a list (rule 1).

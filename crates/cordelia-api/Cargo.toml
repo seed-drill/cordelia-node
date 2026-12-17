@@ -35,6 +35,7 @@ subtle = "2.6.1"
 libc = "0.2"
 
 [dev-dependencies]
+cordelia-crypto = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
 # The statements a test counts, to bound the work of a request.
 rusqlite = { workspace = true, features = ["trace"] }

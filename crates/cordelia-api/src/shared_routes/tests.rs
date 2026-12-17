@@ -1053,6 +1053,7 @@ fn a_send_waits_where_the_channel_is_not_clean_or_paused() {
         &channel.id,
         &card,
         &[alice.public_key(), s.key(0)],
+        &crate::several::kem_for(&[alice.public_key(), s.key(0)]),
     )
     .unwrap();
     given(
@@ -1226,8 +1227,9 @@ impl RelayStore {
 }
 
 /// The room of one device in a shared channel, as a relay counts it: 64
-/// messages and one anew record (decision 2026-10-10 §6.3).
-const ROOM: u64 = 214_016;
+/// messages and one anew record (decision 2026-10-10 §6.3), of 64 KiB
+/// (decision 2026-12-16 (post-quantum seals), rule 15).
+const ROOM: u64 = 263_168;
 
 /// A device never has more than its room in a shared channel (decision
 /// 2026-10-10 §1, property 21; §6.3; T23): whatever it sends, every entry
@@ -1238,7 +1240,7 @@ const ROOM: u64 = 214_016;
 /// messages than its ring holds, from two agents over many hours; a relay
 /// answers that it holds another entry at a third of them, so each is
 /// written again under the next number; at 30 days it clears what it sent;
-/// and it makes the channel anew with 63 keys of others and its own, an
+/// and it makes the channel anew with 47 keys of others and its own, an
 /// offer at its largest, over its empty anew record. Its room is whole from
 /// its first message on.
 #[test]
@@ -1331,9 +1333,9 @@ fn a_device_never_has_more_than_its_room_in_a_shared_channel() {
     assert!(crate::shared_sender::clear_expired(conn, identity, t, &|_| true).unwrap() > 0);
     relay.pushed(&s, &channel.id, false, t);
 
-    // Made anew with 63 other keys staying: its offer at its largest, over
+    // Made anew with 47 other keys staying: its offer at its largest, over
     // its empty anew record.
-    for k in 0..63 {
+    for k in 0..47 {
         given(
             &s,
             0,
@@ -1350,7 +1352,7 @@ fn a_device_never_has_more_than_its_room_in_a_shared_channel() {
         .iter()
         .map(|key| encode_public_key(key).unwrap())
         .collect();
-    assert_eq!(listed.len(), 63);
+    assert_eq!(listed.len(), 47);
     let (_, plan) = crate::shared_anew::anew_plan(
         conn,
         identity,
@@ -1363,7 +1365,7 @@ fn a_device_never_has_more_than_its_room_in_a_shared_channel() {
     )
     .unwrap();
     let plan = plan.unwrap();
-    assert_eq!(plan.what.stay.len(), 64);
+    assert_eq!(plan.what.stay.len(), 48);
     crate::shared_anew::make_anew(conn, identity, &own_relays, &plan.what, t).unwrap();
     assert_eq!(relay.pushed(&s, &channel.id, false, t + 1), 1, "the offer");
     assert!(relay.held_of(&channel.id, &own) <= ROOM);

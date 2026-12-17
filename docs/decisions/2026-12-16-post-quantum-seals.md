@@ -1,7 +1,7 @@
 # Decision: post-quantum hybrid seals
 
 **Date**: 2026-12-16
-**Status**: Proposed. The owner agreed on 16 December: hybrid seals before secrets (`docs/vision.md`), both before R1. Revised after review the same day, which settled 32 devices, 48 keys, red until `renew`, and rule 8. The owner ruled on question 2 the same day: no new phrase at the switch. Built: slice 1 of section 5 (the seal and the key, nothing on the wire). Not built: slices 2 and 3. Amends decision 2026-10-04 §4.1, §4.6, §6; decision 2026-10-10 §3.1, §6.3, §7; decision 2026-10-24 (removal), rule 13; decision 2026-11-06 (joining), rule 1.
+**Status**: Proposed. The owner agreed on 16 December: hybrid seals before secrets (`docs/vision.md`), both before R1. Revised after review the same day, which settled 32 devices, 48 keys, red until `renew`, and rule 8. The owner ruled on question 2 the same day: no new phrase at the switch. Built: slices 1 and 2 of section 5 (the seal and the key; every seal to a device hybrid, the key channel and the relay's rule 8, rules 9, 15 and 16). Not built: slice 3 (the switch). Amends decision 2026-10-04 §4.1, §4.6, §6; decision 2026-10-10 §3.1, §6.3, §7; decision 2026-10-24 (removal), rule 13; decision 2026-11-06 (joining), rule 1.
 **Cited as**: "decision 2026-12-16 (post-quantum seals), rule 5".
 
 ## 0. Why
@@ -39,7 +39,7 @@ Nothing else: the rest derives from the person secret or the phrase by HKDF alon
 
 **Rule 6. It travels signed.** Its value is a form byte, 1, naming ML-KEM-768, then the key. The device signs `cordelia v2 kem key`, its Ed25519 key and that value. A bad signature, another form, or a key that fails FIPS 203's check: no key. A person still copies and checks only the short key.
 
-**Rule 7. Where it is published.** **In the device's key channel**, whose secret is HKDF-SHA256 of its public key under `cordelia v2 key channel`: one entry, `kem`, written at its first start on this version at each of its relays, and proved as its own channels are. A device not yet added, and other people's, read it there with a pull that keeps only that key's entries, as `Leave::pair` keeps only the typed key's. Enough: the handshake needs an exact version (`handshake.rs`), so version 2 never meets a relay without rule 8. **In the personal channel**, as `kem/<key>`, for the person's own devices. **Not in `.cordelia/members`:** 48 signed keys are some 80 KB, five times its 16 KiB.
+**Rule 7. Where it is published.** **In the device's key channel**, whose secret is HKDF-SHA256 of its public key under `cordelia v2 key channel`: one entry, `kem`, written at its first start on this version at each of its relays, and proved as its own channels are. A device not yet added, and other people's, read it there with a pull that keeps only that key's entries, as `Leave::pair` keeps only the typed key's. Enough: the handshake needs an exact version (`handshake.rs`), so version 2 never meets a relay without rule 8. **In the personal channel**, as `kem/<key>`, for the person's own devices; one of them whose `kem/` entry is missing there (it stopped before it wrote it) is read in its key channel, as another person's is. **Not in `.cordelia/members`:** 48 signed keys are some 80 KB, five times its 16 KiB.
 
 **Rule 8. A relay keeps in a key channel only its key's entries.** The check is in `relay.rs: taken`, which every store goes through (a push, `shown`, a listed relay). An entry of any slot whose channel is its author K's key channel marks the channel: the relay deletes every other author's entry there, with its `relay_head_rooms` rows, recounts the channel's bytes (`held_cost`), and only then counts room; it takes no other author's entry there again. So a stranger cannot fill it, bury `kem`, or hold its room with change-shaped entries.
 
@@ -74,7 +74,7 @@ Nothing else: the rest derives from the person secret or the phrase by HKDF alon
 
 The tie `SHARED_MAX_KEYS` = `MAX_COUNTED_DEVICES` is broken (48 and 32), with its test; `SHARED_MAX_LABELS` stays equal to `SHARED_MAX_KEYS`. `Offer::make` refuses above 48 keys.
 
-**Rule 16. The hand-over seals the secret and the statement key in one hybrid seal** (1,212 bytes, for 64 in the clear). The 64 KiB change entry no longer fits in it (a value is at most 60 KiB): it goes beside it, in three 32 KiB entries named by its hash. The hand-over is 19,359 bytes at its bound, for 54,275.
+**Rule 16. The hand-over seals the secret and the statement key in one hybrid seal** (1,212 bytes, for 64 in the clear). The 64 KiB change entry no longer fits in it (a value is at most 60 KiB): it goes beside it, in three entries named by its hash, each of 32 KiB (16 KiB with a change entry of the old layout). The hand-over is at most 22,495 bytes (`MAX_HAND_OVER_BYTES`), with a statement of the old layout of 64 devices, which a device hands over until it renews; 19,359 with one of 32; it was 54,275. At a relay it is an entry of 2 to 32 KiB, by its statement, where it was 64 KiB.
 
 ## 3. Not in scope
 

@@ -46,6 +46,34 @@ pub(crate) fn answer_of(failed: Failed) -> Result<HttpResponse, ApiError> {
     }
 }
 
+/// Where a plan that `look` asks for would hand something to, or take
+/// something from, the device whose key is `key` (`None` where the plan is
+/// refused, which [`asked_then`] answers), wait for that device's ML-KEM
+/// key (decision 2026-12-16 (post-quantum seals), rule 9): the node reads
+/// its key channel at the relays, a minute at most. The refusal to answer
+/// where it has none by then, with nothing done.
+async fn waited_for_its_key(
+    state: &AppState,
+    look: bool,
+    key: Option<[u8; 32]>,
+) -> Result<Option<HttpResponse>, ApiError> {
+    let Some(key) = key.filter(|_| look) else {
+        return Ok(None);
+    };
+    if crate::kem::waited_for(state, &key)
+        .await
+        .map_err(crate::commands::refused)?
+    {
+        return Ok(None);
+    }
+    let line = crate::kem::no_new_key(&format!("The device ({})", sharing::six_words(&key)));
+    answer_of(Failed::Refused(sharing::Refusal {
+        word: sharing::NO_NEW_KEY,
+        line,
+    }))
+    .map(Some)
+}
+
 /// What a command says where what it asked a yes for is now another thing.
 pub const CHANGED: &str = "What this would do changed while you were answering: nothing was done.";
 
@@ -172,6 +200,22 @@ pub async fn share(
 ) -> Result<HttpResponse, ApiError> {
     crate::commands::asked(&req, &state)?;
     let identity = &state.identity;
+    let key = {
+        let own = sharing::own_relays(&state);
+        let plan = sharing::share_plan(
+            &db(&state),
+            identity,
+            &own,
+            &body.name,
+            &body.key,
+            body.words.as_deref(),
+            state.sync_control.now(),
+        );
+        plan.ok().map(|plan| plan.what.key)
+    };
+    if let Some(refused) = waited_for_its_key(&state, body.look, key).await? {
+        return Ok(refused);
+    }
     asked_then(
         &state,
         body.look,
@@ -217,6 +261,21 @@ pub async fn accept(
 ) -> Result<HttpResponse, ApiError> {
     crate::commands::asked(&req, &state)?;
     let identity = &state.identity;
+    let key = {
+        let own = sharing::own_relays(&state);
+        let plan = sharing::accept_plan(
+            &db(&state),
+            identity,
+            &own,
+            &body.key,
+            &body.name,
+            state.sync_control.now(),
+        );
+        plan.ok().map(|plan| plan.what.key)
+    };
+    if let Some(refused) = waited_for_its_key(&state, body.look, key).await? {
+        return Ok(refused);
+    }
     let answered = asked_then(
         &state,
         body.look,

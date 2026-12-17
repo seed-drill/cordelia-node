@@ -416,7 +416,11 @@ fn each_command_that_takes_something_in_asks_at_a_terminal() {
     let relay = relay_started();
     let alice = person("laptop", &relay);
     makes(&alice, "design-review", &[]);
-    let other = key_of(&relay_started_device_key());
+    // A device that reaches no relay: Alice holds its ML-KEM key as if
+    // she had read it there.
+    let other_device = relay_started_device_key();
+    knows_the_kem_key_of_node(&alice, &other_device);
+    let other = key_of(&other_device);
     let commands: [Vec<&str>; 5] = [
         vec!["shared", "new", "review"],
         vec!["share", "design-review", &other],
@@ -691,6 +695,10 @@ async fn more_than_one_waiting_share_takes_none() {
     .await
     .unwrap();
     let bob_key = cordelia_crypto::bech32::decode_public_key(&key_of(&bob)).unwrap();
+    let bob_kem = kem_of(&bob);
+    // Alice runs no node: Bob holds her ML-KEM key as if he had read it at
+    // the stand-in.
+    knows_the_kem_key_of(&bob, &alice);
     let pair_secret = derive::share_pair_secret(&alice, &bob_key).unwrap();
     let pair = derive::channel_id(&pair_secret).unwrap();
     let card = |seed: u8| {
@@ -708,7 +716,8 @@ async fn more_than_one_waiting_share_takes_none() {
                     for_key: bob_key,
                     card: card.clone(),
                 }
-                .to_value(),
+                .to_value(&alice.public_key(), &bob_kem)
+                .unwrap(),
             ),
         };
         let inside = Inside {
@@ -2446,7 +2455,15 @@ fn no_move_goes_into_a_channel_a_removed_key_reads() {
     // channel anew.
     removed_device_holds_review(&laptop, "tablet", Named::Always);
 
-    // Bob makes the channel anew, keeping the laptop and the tablet.
+    // Bob makes the channel anew, keeping the laptop and the tablet, once
+    // his node has read their ML-KEM keys (decision 2026-12-16
+    // (post-quantum seals), rule 9).
+    wait_for(
+        "Bob holds the keys of the laptop and the tablet",
+        &after,
+        120,
+        || holds_the_kem_keys_of(&bob, &[&laptop, &tablet]),
+    );
     makes_anew(
         &bob,
         "review",
@@ -3194,6 +3211,12 @@ fn a_channel_made_by_a_device_that_had_not_read_the_removal_is_not_clean() {
         has_applied(device, 1, &all);
         sync_on(device);
     }
+    // The change keeps the phone, so its ML-KEM key must be at the relay
+    // before the phone stops (decision 2026-12-16 (post-quantum seals),
+    // rule 9): the desktop holds it once it is.
+    wait_for("the desktop holds the phone's ML-KEM key", &all, 90, || {
+        holds_the_kem_keys_of(&desktop, &[&phone])
+    });
     phone.stop();
     let mut at = desktop.at_terminal(&["remove-device", &key_of(&tablet)]);
     at.says("Type `list` to list this machine").types("list");

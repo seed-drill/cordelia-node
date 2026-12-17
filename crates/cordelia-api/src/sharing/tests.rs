@@ -46,7 +46,10 @@ fn share_by(
     let name = name
         .map(str::to_string)
         .unwrap_or_else(|| share_name(&card.channel_id().unwrap()));
-    entry_by(from, &secret, 1, &name, Value::Other(share.to_value()), &[])
+    let value = share
+        .to_value(&from.public_key(), &crate::several::kem_of(&share.for_key))
+        .unwrap();
+    entry_by(from, &secret, 1, &name, Value::Other(value), &[])
 }
 
 /// Bob's device `n` types Alice's key for a channel as `name` at `now`.
@@ -133,7 +136,11 @@ fn accept_takes_only_the_typed_keys_share_for_this_device_within_the_hour_at_its
         &secret,
         1,
         &name,
-        Value::Other(share.to_value()),
+        Value::Other(
+            share
+                .to_value(&carol.public_key(), &crate::several::kem_of(&bob_key))
+                .unwrap(),
+        ),
         &[],
     );
     assert_eq!(
@@ -150,7 +157,14 @@ fn accept_takes_only_the_typed_keys_share_for_this_device_within_the_hour_at_its
         hex::encode_upper(good_card.channel_id().unwrap())
     );
     let spelled = share_by(&alice, &bob_key, &good_card, now, Some(&upper));
-    let no_share = entry_by(&alice, &secret, 1, &name, Value::Other(vec![1; 407]), &[]);
+    let no_share = entry_by(
+        &alice,
+        &secret,
+        1,
+        &name,
+        Value::Other(vec![1; cordelia_core::protocol::SHARE_VALUE_BYTES]),
+        &[],
+    );
     let delete = entry_by(&alice, &secret, 2, &name, Value::Delete, &[]);
     for entry in [&named, &spelled, &no_share, &delete] {
         assert_eq!(
@@ -176,19 +190,30 @@ fn accept_takes_only_the_typed_keys_share_for_this_device_within_the_hour_at_its
         &secret,
         1,
         &name,
-        Value::Other(for_carol.to_value()),
+        Value::Other(
+            for_carol
+                .to_value(
+                    &alice.public_key(),
+                    &crate::several::kem_of(&carol.public_key()),
+                )
+                .unwrap(),
+        ),
         &[],
     );
     assert_eq!(
         judge(&s, 0, &typing, &not_ours, now),
         Some(Judged::Not(NotAShare::NotForThisDevice))
     );
-    // Rule 8: a card of another ID than its name says.
+    // Rule 8: a card of another ID than its name says. Its seal is a
+    // share of the channel its card is of, and opens for no other
+    // (decision 2026-12-16 (post-quantum seals), rule 2): under another
+    // name it is no share. One sealed for the name with another card in
+    // it is refused for the card (`cordelia_crypto::share`'s tests).
     let other_id = share_name(&card(8, &[AT]).channel_id().unwrap());
     let misnamed = share_by(&alice, &bob_key, &good_card, now, Some(&other_id));
     assert_eq!(
         judge(&s, 0, &typing, &misnamed, now),
-        Some(Judged::Not(NotAShare::AnotherChannel))
+        Some(Judged::Not(NotAShare::NotAShare))
     );
 
     // More than one share: none is taken, and why is kept. The same share
@@ -426,7 +451,9 @@ fn a_share_waits_for_one_key_at_a_time_and_goes_after_two_hours() {
         .unwrap()
         .unwrap();
     let opened = held.entry.check().unwrap().open(&secret).unwrap();
-    assert_eq!(Share::from_value(&opened.value).unwrap().for_key, alice);
+    let to_alice = crate::several::identity_with(&alice);
+    let read = Share::from_value(&opened.value, &review, &s.key(0), &to_alice).unwrap();
+    assert_eq!(read.for_key, alice);
 
     // Another channel to the same key: the first is written over.
     let design = plan("design", &alice_typed, &relays()).unwrap();
@@ -978,8 +1005,8 @@ fn a_device_that_leaves_keeps_no_share_and_no_typed_key() {
 fn a_filing_and_a_label_past_a_bound_are_still_acted_on() {
     let mut s = bob(2);
     let now = s.now + 10;
-    // Device 1 files 16 and labels 64; device 0 then files 16 and labels
-    // 64 that are newer, which push device 1's past the bounds on device
+    // Device 1 files 16 and labels 48; device 0 then files 16 and labels
+    // 48 that are newer, which push device 1's past the bounds on device
     // 0. Device 1's own list still carries them.
     for (n, at) in [(1, now), (0, now + 100)] {
         let conn = &s[n].conn;
@@ -987,7 +1014,7 @@ fn a_filing_and_a_label_past_a_bound_are_still_acted_on() {
             let plan = new_plan(conn, &relays(), &format!("d{n}-{i}"), &[]).unwrap();
             make_new(conn, &s[n].identity, &plan.what, at).unwrap();
         }
-        for i in 0..64u32 {
+        for i in 0..cordelia_core::protocol::SHARED_MAX_LABELS as u32 {
             let key = member(1000 * (n as u32 + 1) + i).public_key();
             crate::shared::tests::labels(&s, n, &key, Some("someone"), at);
         }
@@ -1093,7 +1120,7 @@ fn accept_asks_for_eight_channels_at_most() {
     assert_eq!(word(9, now + HOUR + 1), "ok");
 }
 
-/// `share` refuses a new key where the channel shows 64 keys on this
+/// `share` refuses a new key where the channel shows 48 keys on this
 /// device, and not a key among them (§5.5, `channel_full`).
 #[test]
 fn share_refuses_a_new_key_where_the_channel_shows_64() {
@@ -1117,7 +1144,7 @@ fn share_refuses_a_new_key_where_the_channel_shows_64() {
         let entry = crate::shared::tests::message(&member(n), &shared, 1, "hello", now);
         crate::take::take(conn, identity, &entry, now).unwrap();
         n += 1;
-        assert!(n < 200, "the channel never showed 64 keys");
+        assert!(n < 200, "the channel never showed {SHARED_MAX_KEYS} keys");
     }
     let shown = crate::shared::shown_keys(conn, &filing.channel).unwrap();
     let word = |key: &[u8; 32]| {
@@ -1132,7 +1159,7 @@ fn share_refuses_a_new_key_where_the_channel_shows_64() {
         word(&member(500).public_key()),
         (
             "channel_full",
-            "\"review\" shows 64 keys on this device, which is the most: make it anew without \
+            "\"review\" shows 48 keys on this device, which is the most: make it anew without \
              some (cordelia shared reset)."
                 .to_string()
         )

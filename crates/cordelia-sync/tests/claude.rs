@@ -332,6 +332,10 @@ fn add(first: &Device, new: &Device, label: &str) {
     let at = now();
     let added = {
         let db = first.state.db.lock().unwrap();
+        // It has read the new device's ML-KEM key at the relays (decision
+        // 2026-12-16 (post-quantum seals), rule 7).
+        let signed = new.state.identity.signed_kem_key().unwrap();
+        cordelia_api::kem::found(&db, &new.pk(), &signed).unwrap();
         adding::add_device(&db, &first.state.identity, &new.pk(), label, at).unwrap()
     };
     let db = new.state.db.lock().unwrap();
@@ -342,7 +346,7 @@ fn add(first: &Device, new: &Device, label: &str) {
         &first.pk(),
         at,
         sync_on,
-        &added.hand_over,
+        &added.handed(),
         at,
     )
     .unwrap();

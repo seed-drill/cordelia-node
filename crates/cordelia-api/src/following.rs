@@ -381,15 +381,16 @@ pub fn plan(
         }
         let name = name_of(&read.identity);
         name_free(conn, &name)?;
-        // The lines it says to add must leave a list of at most 64 (rule 1).
+        // The lines it says to add must leave a list of at most 48 (rule 1;
+        // decision 2026-12-16 (post-quantum seals), rule 15).
         let would = members.devices.len() + to_add(conn, &members)?.len();
         if would > SHARED_MAX_KEYS {
             return sharing::refused(
                 "channel_full",
                 format!(
                     "With your devices, the list of {repository} would name {would}, and a list \
-                     names 64 at most: delete some lines in a pull request first. Nothing was \
-                     made."
+                     names {SHARED_MAX_KEYS} at most: delete some lines in a pull request first. \
+                     Nothing was made."
                 ),
             );
         }

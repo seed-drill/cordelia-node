@@ -61,6 +61,7 @@ pub mod found;
 pub mod git_list;
 pub mod handlers;
 pub mod history;
+pub mod kem;
 pub mod leaving;
 pub mod let_go;
 pub mod lists;

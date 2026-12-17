@@ -281,7 +281,14 @@ pub(crate) fn offer_by(
     keys: &[[u8; 32]],
     made: i64,
 ) -> CheckedEntry {
-    let offer = Offer::make(made as u64, &old.id, &filing(seed, "x").card, keys).unwrap();
+    let offer = Offer::make(
+        made as u64,
+        &old.id,
+        &filing(seed, "x").card,
+        keys,
+        &crate::several::kem_for(keys),
+    )
+    .unwrap();
     anew_of(maker, old, 2, Anew::Offer(offer).to_value().unwrap())
 }
 
@@ -1469,7 +1476,10 @@ pub(crate) fn share_of(s: &Several, from: &NodeIdentity, seed: u8, made: i64) ->
         card: card.clone(),
     };
     let name = share_name(&card.channel_id().unwrap());
-    entry_by(from, &secret, 1, &name, Value::Other(share.to_value()), &[])
+    let value = share
+        .to_value(&from.public_key(), &crate::several::kem_of(&share.for_key))
+        .unwrap();
+    entry_by(from, &secret, 1, &name, Value::Other(value), &[])
 }
 
 /// The keys the node typed on device 0 for the follow, by key.

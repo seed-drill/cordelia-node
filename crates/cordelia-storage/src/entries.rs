@@ -265,6 +265,22 @@ pub fn channel_entries_after(
     rows.collect::<Result<Vec<_>, _>>().map_err(storage)
 }
 
+/// Where the store holds entries of `channel` and every one is a delete,
+/// the place of the last one in this node's own order; otherwise `None`.
+/// It counts no entries, so it holds however many deletes there are.
+pub fn only_deletes_up_to(
+    conn: &Connection,
+    channel: &[u8; 32],
+) -> Result<Option<i64>, CordeliaError> {
+    conn.query_row(
+        "SELECT CASE WHEN COUNT(*) > 0 AND MIN(is_delete = 1) THEN MAX(seq) END
+         FROM entries WHERE channel_id = ?1",
+        params![channel.as_slice()],
+        |row| row.get(0),
+    )
+    .map_err(storage)
+}
+
 /// Whether the store still holds, of `channel`, the entry that it took at
 /// the place `seq` in its own order. An entry that was replaced by a
 /// higher revision has gone from that place: the one that replaced it has
@@ -1403,6 +1419,32 @@ mod tests {
     /// A device's sweep takes of a slot only its old deletes (decision
     /// 2026-10-04 §16): a text in the slot stays, a delete that the store
     /// took since stays, and so does every other slot and channel.
+    /// A channel holds only deletes however many there are: eight, more
+    /// than the deletes over one hand-over and its parts (decision
+    /// 2026-12-16 (post-quantum seals), rule 16). One text, or nothing
+    /// stored, is not only deletes.
+    #[test]
+    fn test_a_channel_of_only_deletes_is_found_however_many_there_are() {
+        let conn = db::open_in_memory().unwrap();
+        assert_eq!(only_deletes_up_to(&conn, &channel()).unwrap(), None);
+        for n in 0..8u8 {
+            let name = format!("part-{n}");
+            let entry = made(&SECRET, 1, 1, &name, Value::Delete);
+            assert_eq!(store(&conn, &entry, NOW).unwrap(), Outcome::Stored);
+        }
+        let last = channel_entries_after(&conn, &channel(), 0, 100)
+            .unwrap()
+            .iter()
+            .map(|held| held.seq)
+            .max();
+        assert!(last.is_some());
+        assert_eq!(only_deletes_up_to(&conn, &channel()).unwrap(), last);
+        assert_eq!(only_deletes_up_to(&conn, &other_channel()).unwrap(), None);
+        let text = text(1, 1, "kept.md", "a text");
+        assert_eq!(store(&conn, &text, NOW).unwrap(), Outcome::Stored);
+        assert_eq!(only_deletes_up_to(&conn, &channel()).unwrap(), None);
+    }
+
     #[test]
     fn test_only_the_old_deletes_of_a_slot_are_removed() {
         let conn = db::open_in_memory().unwrap();
