@@ -249,7 +249,10 @@ pub fn plan(
     read: &ClonedRead,
     new: bool,
 ) -> Out<Plan<Following>> {
-    sharing::standing(conn)?;
+    match new {
+        true => sharing::standing_to_file(conn)?,
+        false => sharing::standing(conn)?,
+    };
     // The agent is the one mapped at the clone's top, the folder the
     // follow keeps: so the agent the yes names is the one the node
     // subscribes when it takes the channel (decision 2026-11-06 (joining),

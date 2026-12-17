@@ -496,6 +496,54 @@ impl Several {
         numbers.iter().map(|n| self[*n].listed()).collect()
     }
 
+    /// Device `n` stands on a change of an old layout, as a device of
+    /// alpha.23 that this version took over does until its person renews
+    /// (decision 2026-12-16 (post-quantum seals), rule 12): the change
+    /// entry it follows is made again as the version before made it, of the
+    /// same statement and secret, in the same slot at the same revision.
+    pub(crate) fn on_an_old_change(&self, n: usize) {
+        let conn = &self[n].conn;
+        let kept = held_rows::followed_entry(conn).unwrap().unwrap();
+        let kept = kept.check().unwrap();
+        let held = crate::person::held(conn).unwrap().unwrap();
+        let phrase = &self.phrase;
+        let for_phrase = change_entry::open_for_phrase(
+            &kept,
+            &held.following.phrase_key,
+            &held.following.phrase_channel,
+            &phrase.seal_key().unwrap(),
+        )
+        .unwrap();
+        let content = change_entry::old::before(
+            &held.statement,
+            &for_phrase,
+            &phrase.statement_key().unwrap(),
+            &phrase.seal_key().unwrap(),
+        )
+        .unwrap();
+        let old = signed_in(
+            &phrase.channel_secret().unwrap(),
+            &phrase.signing_key().unwrap(),
+            kept.slot,
+            kept.rev,
+            content,
+        );
+        conn.execute(
+            "UPDATE person_change_entries SET content = ?1, author_sig = ?2, channel_sig = ?3
+                 WHERE followed = 1",
+            rusqlite::params![
+                &old.content,
+                &old.author_signature[..],
+                &old.channel_signature[..]
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            crate::person::stands_on(conn).unwrap(),
+            change_entry::StandsOn::Old
+        );
+    }
+
     /// The fixture's phrase is made on device `n`, which follows it.
     pub(crate) fn make_phrase(&mut self, n: usize) -> Applied {
         let now = self.tick();

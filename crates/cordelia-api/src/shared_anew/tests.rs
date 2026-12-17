@@ -5065,3 +5065,180 @@ fn a_device_with_no_new_key_is_named_until_it_updates() {
     let seen = look(&s[0].conn, &s[0].identity, &AtRelays::default(), now).unwrap();
     assert!(seen.not_updated.is_empty());
 }
+
+/// The record of the switch, whose words the commands say.
+const SWITCH_RECORD: &str =
+    include_str!("../../../../docs/decisions/2026-12-16-post-quantum-seals.md");
+
+/// What a command refused on a device on a change of an old layout says.
+fn finish_update_first<T: std::fmt::Debug>(out: Out<T>, what: &str) {
+    match out {
+        Err(Failed::Refused(refusal)) => {
+            assert_eq!(refusal.word, "finish_update", "{what}");
+            assert_eq!(refusal.line, sharing::FINISH_UPDATE_FIRST, "{what}");
+        }
+        other => panic!("{what}: {other:?}"),
+    }
+}
+
+/// A device still on a change of an old layout files no shared channel's
+/// card, and resets none (decision 2026-12-16 (post-quantum seals), rules
+/// 12 and 13): its personal channel's secret was sealed with X25519 alone,
+/// which a harvest opens, and so would the card. `shared new`, `accept
+/// --channel`, `shared reset` and `shared move` refuse, before the yes and
+/// at it, in the record's words; a channel owed its reset after the switch
+/// is neither reset nor said to wait. Each filing is as it was. Once the
+/// person renews, the move is made.
+#[test]
+fn on_an_old_change_no_card_is_filed() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let alice = member(1);
+    let ours = made_new(&s, 0, "ours", now);
+    let mut taken = filing(8, "theirs");
+    taken.came = Came::Taken(alice.public_key());
+    acts(&s, 0, Do::File(taken), now);
+    let theirs = Shared::of(8);
+    labels(&s, 0, &alice.public_key(), Some("alice"), now);
+    written_by(&s, 0, &ours, &[&alice], now);
+    written_by(&s, 0, &theirs, &[&alice], now);
+    owes_the_switch(&s, 0, &ours);
+    // Alice resets "theirs": Bob may move to her offer.
+    let keys = [alice.public_key(), s.key(0)];
+    stores(&s, 0, &offer_by(&alice, &theirs, 20, &keys, now, 2), now);
+    let (conn, identity) = (&s[0].conn, &s[0].identity);
+    // Planned on the hybrid change, and made on the old.
+    let moving = move_plan(conn, identity, &relays(), "theirs", None, None, now).unwrap();
+    let listed = asked_of(conn, identity, "ours", now);
+    let keep = Some((&[][..], &listed[..]));
+    let (_, anew) = anew_plan(conn, identity, &relays(), "ours", None, &[], keep, now).unwrap();
+    let anew = anew.unwrap();
+    let before = sharing::filed(conn).unwrap();
+
+    s.on_an_old_change(0);
+    let new = sharing::New {
+        name: "later".into(),
+        relays: relays(),
+    };
+    finish_update_first(sharing::new_plan(conn, &relays(), "later", &[]), "new_plan");
+    finish_update_first(sharing::make_new(conn, identity, &new, now), "make_new");
+    let typed = sharing::TypeFor {
+        key: alice.public_key(),
+        name: "hers".into(),
+    };
+    finish_update_first(
+        sharing::accept_plan(
+            conn,
+            identity,
+            &relays(),
+            &encode_public_key(&alice.public_key()).unwrap(),
+            "hers",
+            now,
+        ),
+        "accept_plan",
+    );
+    finish_update_first(
+        sharing::type_for_a_channel(conn, &typed, now),
+        "type_for_a_channel",
+    );
+    finish_update_first(
+        anew_plan(conn, identity, &relays(), "ours", None, &[], keep, now),
+        "anew_plan",
+    );
+    finish_update_first(
+        make_anew(conn, identity, &relays(), &anew.what, now),
+        "make_anew",
+    );
+    finish_update_first(
+        move_plan(conn, identity, &relays(), "theirs", None, None, now),
+        "move_plan",
+    );
+    finish_update_first(make_move(conn, identity, &moving.what, now), "make_move");
+    assert!(SWITCH_RECORD.contains(sharing::FINISH_UPDATE_FIRST));
+
+    // Nothing owed is reset, or said to wait.
+    assert!(after_the_switch_on(&s, 0).is_empty());
+    let all = |_: &Channel| true;
+    assert_eq!(
+        reset_after_the_switch(conn, identity, now, &all).unwrap(),
+        0
+    );
+    assert_eq!(st(rows::switch_owed(conn)).unwrap(), [ours.id]);
+    assert!(
+        st(rows::offer_from(conn, &ours.id, &s.key(0)))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(sharing::filed(conn).unwrap(), before);
+}
+
+/// A channel the person made anew before the switch, at a removal or with
+/// `shared reset`, is filed as moved to, on the device that made it too;
+/// it is still the person's to reset after the switch (decision 2026-12-16
+/// (post-quantum seals), rule 13, as built), once the person has renewed:
+/// the device that made it anew keeps that it did, and the desktop, which
+/// held the channel and read the laptop's offer there before it moved by
+/// the person's list, knows the offer is by the laptop's key. A channel
+/// another person made anew, which the person moved to, is that person's
+/// to reset, whoever made it first: Alice's offer is in her own slot.
+#[test]
+fn a_channel_made_anew_before_the_switch_is_reset_by_whoever_made_it_anew() {
+    let mut s = bob(2);
+    let now = s.now + 10;
+    let alice = member(1);
+    labels(&s, 0, &alice.public_key(), Some("alice"), now);
+    // Bob made "ours" and "mine", and each device holds both.
+    let first = made_new(&s, 0, "ours", now);
+    let mine = made_new(&s, 0, "mine", now);
+    for channel in [&first, &mine] {
+        written_by(&s, 0, channel, &[&alice], now);
+    }
+    follows(&mut s, 0, 1, now);
+    // Before the switch the laptop made "ours" anew, and Alice made "mine"
+    // anew: the laptop moved to hers.
+    let ours = made_anew_on(&s, 0, "ours", now);
+    assert_ne!(ours.id, first.id);
+    assert!(matches!(row(&s, 0, &ours).came, kept::Came::Moved(from) if from == first.id));
+    let keys = [alice.public_key(), s.key(0), s.key(1)];
+    stores(&s, 0, &offer_by(&alice, &mine, 21, &keys, now, 2), now);
+    let conn = &s[0].conn;
+    let plan = move_plan(conn, &s[0].identity, &relays(), "mine", None, None, now).unwrap();
+    make_move(conn, &s[0].identity, &plan.what, now).unwrap();
+    out(&s, 0, now);
+    let hers = filed_as(&s, 0, "mine");
+    assert_ne!(hers.id, mine.id);
+    // Then the person renewed, on the laptop, and the desktop follows.
+    s.change(0, &[0, 1], &[]);
+    let now = s.now + 10;
+    for n in 0..2 {
+        if n == 1 {
+            follows(&mut s, 0, 1, now);
+        }
+        crate::lists::follow(&s[n].conn, &s[n].identity, now).unwrap();
+        out(&s, n, now);
+        assert_eq!(filed_as(&s, n, "ours").id, ours.id);
+        assert_eq!(filed_as(&s, n, "mine").id, hers.id);
+        owes_the_switch(&s, n, &ours);
+        owes_the_switch(&s, n, &hers);
+        let mut owed = after_the_switch_on(&s, n);
+        owed.sort();
+        assert_eq!(
+            owed,
+            [
+                ("mine".to_string(), "for_its_maker"),
+                ("ours".to_string(), "resets"),
+            ],
+            "{n}"
+        );
+    }
+    let all = |_: &Channel| true;
+    assert_eq!(
+        reset_after_the_switch(&s[0].conn, &s[0].identity, now, &all).unwrap(),
+        1
+    );
+    assert_ne!(filed_as(&s, 0, "ours").id, ours.id);
+    assert_eq!(
+        after_the_switch_on(&s, 0),
+        [("mine".to_string(), "for_its_maker")]
+    );
+}

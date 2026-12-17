@@ -311,4 +311,21 @@ fn a_persons_devices_and_a_relay_of_alpha_23_are_updated_in_place() {
     for (file, text) in &written {
         assert_eq!(read(file).as_ref(), Some(text), "{}", file.display());
     }
+
+    // And it came through the databases and the relay, not only the
+    // disks: a phone added now, on this build, holds nothing of its own,
+    // and is handed every file, those written on alpha.23 among them.
+    let phone = device_started("phone", &relay);
+    let all = [&relay, &laptop, &desktop, &phone];
+    adds(&desktop, &phone, "phone");
+    wait_for("the phone stands applied", &all, 120, || {
+        (person_of(&phone)["state"] == "applied").then_some(())
+    });
+    let phone_memory = memory_of(&phone);
+    for (file, text) in written.iter().step_by(2) {
+        let name = file.file_name().unwrap();
+        wait_for("the phone is handed each file", &all, 180, || {
+            (read(&phone_memory.join(name))? == *text).then_some(())
+        });
+    }
 }

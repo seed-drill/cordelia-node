@@ -347,6 +347,8 @@ belongs to something that is not built or designed in public yet.
 - `crates/cordelia-api/src/shared_anew/tests.rs`: `only_the_maker_resets_a_shared_channel_after_the_switch`
 - `crates/cordelia-api/src/shared_anew/tests.rs`: `the_maker_waits_for_every_kem_key`
 - `crates/cordelia-node/tests/shared_e2e.rs`: `a_shared_channel_of_alpha_23_is_reset_once_by_its_maker`
+- `crates/cordelia-api/src/shared_anew/tests.rs`: `on_an_old_change_no_card_is_filed`
+- `crates/cordelia-api/src/shared_anew/tests.rs`: `a_channel_made_anew_before_the_switch_is_reset_by_whoever_made_it_anew`
 
 ## How CI checks this
 

@@ -2901,8 +2901,10 @@ fn the_status_carries_the_shared_object_and_no_level_of_it() {
 /// (post-quantum seals), rules 11 to 13; decision 2026-10-10 §7). Bob's
 /// desktop and Alice's laptop, each a person of their own, and a relay run
 /// alpha.23: Bob makes "design-review" and shares it with Alice, who
-/// takes it as "review-with-bob", and labels her key. All three start on
-/// this build, and each device owes the channel its reset. Alice renews
+/// takes it as "review-with-bob", and labels her key; then he makes it
+/// anew, keeping her, and she moves, so that each device files it as moved
+/// to. All three start on this build, and each device owes the channel
+/// its reset, which is Bob's to make: his device made it anew. Alice renews
 /// first: she is asked to reset nothing, and her status says, with no
 /// level, that its maker resets it. Bob renews, and his device, which
 /// holds her new key, resets it once, sealed hybrid to her; Alice moves to
@@ -2954,8 +2956,21 @@ fn a_shared_channel_of_alpha_23_is_reset_once_by_its_maker() {
         },
     );
     labels_key(&bob, &key_of(&alice), "alice");
+    let first = id_filed(&bob, "design-review").unwrap();
+    makes_anew(&bob, "design-review", &[(key_of(&alice), "keep")], &[]);
+    moves(&[&relay, &bob, &alice], &alice, "review-with-bob", None);
     let old = id_filed(&bob, "design-review").unwrap();
-    assert_eq!(id_filed(&alice, "review-with-bob"), Some(old));
+    assert_ne!(old, first);
+    wait_for(
+        "each holds the other's key in the channel made anew",
+        &[&relay, &bob, &alice],
+        300,
+        || {
+            let b = channel_of(&bob, "design-review")?;
+            let a = channel_of(&alice, "review-with-bob")?;
+            (id_of(&a) == old && a["keys"] == 1 && b["keys"] == 1).then_some(())
+        },
+    );
 
     // All three start on this build.
     for n in [&mut bob, &mut alice, &mut relay] {
