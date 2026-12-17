@@ -5081,17 +5081,34 @@ fn finish_update_first<T: std::fmt::Debug>(out: Out<T>, what: &str) {
     }
 }
 
+/// A share by `from` of `card` for `to`, made at `made`, in their share
+/// pair channel.
+fn share_of(from: &NodeIdentity, to: &[u8; 32], card: &Card, made: i64) -> CheckedEntry {
+    let (_, secret) = crate::shared_pass::share_pair(from, to).unwrap();
+    let share = cordelia_crypto::share::Share {
+        made: u64::try_from(made).unwrap(),
+        for_key: *to,
+        card: card.clone(),
+    };
+    let name = cordelia_crypto::share::share_name(&card.channel_id().unwrap());
+    let value = share
+        .to_value(&from.public_key(), &crate::several::kem_of(to))
+        .unwrap();
+    crate::several::entry_by(from, &secret, 1, &name, Value::Other(value), &[])
+}
+
 /// A device still on a change of an old layout files no shared channel's
 /// card, and resets none (decision 2026-12-16 (post-quantum seals), rules
 /// 12 and 13): its personal channel's secret was sealed with X25519 alone,
 /// which a harvest opens, and so would the card. `shared new`, `accept
 /// --channel`, `shared reset` and `shared move` refuse, before the yes and
-/// at it, in the record's words; a channel owed its reset after the switch
-/// is neither reset nor said to wait. Each filing is as it was. Once the
-/// person renews, the move is made.
+/// at it, in the record's words; a share typed for before is found and
+/// not taken; a channel owed its reset after the switch is neither reset
+/// nor said to wait. Each filing is as it was. Once the person renews, the
+/// move is made, the share is taken, and the reset is owed.
 #[test]
 fn on_an_old_change_no_card_is_filed() {
-    let s = bob(1);
+    let mut s = bob(1);
     let now = s.now + 10;
     let alice = member(1);
     let ours = made_new(&s, 0, "ours", now);
@@ -5107,39 +5124,45 @@ fn on_an_old_change_no_card_is_filed() {
     let keys = [alice.public_key(), s.key(0)];
     stores(&s, 0, &offer_by(&alice, &theirs, 20, &keys, now, 2), now);
     let (conn, identity) = (&s[0].conn, &s[0].identity);
-    // Planned on the hybrid change, and made on the old.
+    // Planned on the hybrid change, and made on the old; and a key typed
+    // for a channel, whose share is found on the old.
     let moving = move_plan(conn, identity, &relays(), "theirs", None, None, now).unwrap();
     let listed = asked_of(conn, identity, "ours", now);
     let keep = Some((&[][..], &listed[..]));
     let (_, anew) = anew_plan(conn, identity, &relays(), "ours", None, &[], keep, now).unwrap();
     let anew = anew.unwrap();
+    let typed = sharing::TypeFor {
+        key: alice.public_key(),
+        name: "hers".into(),
+    };
+    sharing::type_for_a_channel(conn, &typed, now).unwrap();
+    let typing = cordelia_storage::shared_sharing::typed_key(conn, &typed.key)
+        .unwrap()
+        .unwrap();
+    let share = share_of(&alice, &s.key(0), &new_card(30), now);
     let before = sharing::filed(conn).unwrap();
 
     s.on_an_old_change(0);
+    let (conn, identity) = (&s[0].conn, &s[0].identity);
     let new = sharing::New {
         name: "later".into(),
         relays: relays(),
     };
     finish_update_first(sharing::new_plan(conn, &relays(), "later", &[]), "new_plan");
     finish_update_first(sharing::make_new(conn, identity, &new, now), "make_new");
-    let typed = sharing::TypeFor {
-        key: alice.public_key(),
-        name: "hers".into(),
-    };
+    let key = encode_public_key(&alice.public_key()).unwrap();
     finish_update_first(
-        sharing::accept_plan(
-            conn,
-            identity,
-            &relays(),
-            &encode_public_key(&alice.public_key()).unwrap(),
-            "hers",
-            now,
-        ),
+        sharing::accept_plan(conn, identity, &relays(), &key, "hers", now),
         "accept_plan",
     );
     finish_update_first(
         sharing::type_for_a_channel(conn, &typed, now),
         "type_for_a_channel",
+    );
+    let found = std::slice::from_ref(&share);
+    assert_eq!(
+        sharing::take_share(conn, identity, &typing, found, &relays(), now).unwrap(),
+        sharing::Became::Refused("finish_update")
     );
     finish_update_first(
         anew_plan(conn, identity, &relays(), "ours", None, &[], keep, now),
@@ -5170,6 +5193,24 @@ fn on_an_old_change_no_card_is_filed() {
             .is_none()
     );
     assert_eq!(sharing::filed(conn).unwrap(), before);
+
+    // The person renews: the move is made, the share is taken, and the
+    // reset is owed.
+    s.change(0, &[0], &[]);
+    let (conn, identity) = (&s[0].conn, &s[0].identity);
+    crate::lists::follow(conn, identity, now).unwrap();
+    out(&s, 0, now);
+    make_move(conn, identity, &moving.what, now).unwrap();
+    assert_eq!(filed_as(&s, 0, "theirs").id, moving.what.to.channel);
+    assert!(matches!(
+        sharing::take_share(conn, identity, &typing, found, &relays(), now).unwrap(),
+        sharing::Became::Taken(_)
+    ));
+    assert_eq!(
+        filed_as(&s, 0, "hers").id,
+        new_card(30).channel_id().unwrap()
+    );
+    assert_eq!(after_the_switch_on(&s, 0), [("ours".to_string(), "resets")]);
 }
 
 /// A channel the person made anew before the switch, at a removal or with

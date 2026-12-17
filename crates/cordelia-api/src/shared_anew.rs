@@ -1117,7 +1117,12 @@ pub fn after_the_switch(
 /// device of the person's did where the offer that made it, read in the
 /// channel it was moved from, is by that device's key. An offer is in its
 /// maker's own slot, which no other key writes: a channel another person
-/// made, or made anew, is never the person's.
+/// made, or made anew, is never the person's. The lists cannot say more: a
+/// move to another person's offer is the same act, by a device of the
+/// person's, as a making anew. So a device that moved by the lists before
+/// it read the offer says that the maker resets it; the device that made
+/// it anew does, a removal of that device makes every channel anew, and
+/// otherwise the line says to reset it by hand.
 fn made_by_the_person(
     conn: &Connection,
     held: &Held,
