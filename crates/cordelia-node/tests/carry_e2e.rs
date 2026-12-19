@@ -165,12 +165,12 @@ fn what_a_device_that_never_returned_had_sent_is_carried_by_command() {
     println!("{said}");
     assert!(
         said.contains(
-            "lab: 1 version brought in, each as this device's own entry at the revision it had."
+            "lab: 1 version copied in. Each is now this device's own, with its old version number."
         ),
         "{said}"
     );
     assert!(!said.contains("Could not read"), "{said}");
-    assert!(!said.contains("now holds"), "{said}");
+    assert!(!said.contains("now has"), "{said}");
     assert_eq!(held(&laptop), at_the_desktop);
     wait_for("the file is in the laptop's folder", &all, 120, || {
         (read(&l_mem.join("late.md"))?.as_str() == "the desktop's last words\n").then_some(())
@@ -188,7 +188,7 @@ fn what_a_device_that_never_returned_had_sent_is_carried_by_command() {
     // nothing more to bring.
     let said = laptop.cli(&["sync", "carry"]);
     assert!(
-        said.contains("lab: nothing to bring in from what was read."),
+        said.contains("lab: nothing to copy in from what was read."),
         "{said}"
     );
     assert_eq!(held(&laptop), at_the_desktop);
@@ -263,7 +263,8 @@ fn a_device_that_comes_to_sync_a_name_carries_it_first() {
     assert!(out.contains("Mapped ~/notes to lab."), "{out}");
     assert!(
         out.contains(
-            "lab: 2 versions brought in, each as this device's own entry at the revision it had."
+            "lab: 2 versions copied in. Each is now this device's own, with its old version \
+             number."
         ),
         "{out}"
     );
@@ -377,9 +378,9 @@ fn from_holds_a_name_only_once_something_is_taken_and_unmap_lets_go_of_it() {
     // What the removed key signed is said, and a no takes nothing: the
     // laptop holds no name for having looked.
     let mut at = laptop.at_terminal(&["sync", "carry", "lab", "--from", "desktop"]);
-    at.says("What this removed key signed in lab:")
-        .says("2 versions would go into slots where the new channel holds nothing.")
-        .says("Bring in 2 versions into slots where the new channel holds nothing?")
+    at.says("What this removed device wrote in lab:")
+        .says("2 versions can go where the new channel has nothing.")
+        .says("Copy in 2 versions where the new channel has nothing?")
         .types("no");
     let said = at.done();
     assert!(
@@ -394,18 +395,18 @@ fn from_holds_a_name_only_once_something_is_taken_and_unmap_lets_go_of_it() {
     // With a yes and the phrase the files come in, and the laptop holds
     // the name and lists it.
     let mut at = laptop.at_terminal(&["sync", "carry", "lab", "--from", "desktop"]);
-    at.says("Bring in 2 versions into slots").types("yes");
+    at.says("Copy in 2 versions where").types("yes");
     at.says("Type your recovery phrase, one word at a time")
         .types(&words);
     let said = at.done();
     println!("{said}");
-    assert!(said.contains("lab: 2 versions brought in"), "{said}");
+    assert!(said.contains("lab: 2 versions copied in"), "{said}");
     assert!(
-        said.contains("This device now holds lab and lists it, with no folder mapped to it"),
+        said.contains("This device now has lab and lists it, with no folder mapped to it"),
         "{said}"
     );
     assert!(
-        said.contains("To let go of it: cordelia sync unmap lab"),
+        said.contains("To remove it from this device: cordelia sync unmap lab"),
         "{said}"
     );
     assert_eq!(names_held(&laptop), ["lab"]);
@@ -430,13 +431,14 @@ fn from_holds_a_name_only_once_something_is_taken_and_unmap_lets_go_of_it() {
     assert!(out.contains("Mapped ~/notes to lab."), "{out}");
     let said = laptop.cli(&["sync", "unmap", &path(&l_notes)]);
     assert!(
-        said.contains("No longer synced from this device: ~/notes (lab)."),
+        said.contains("This device no longer syncs ~/notes (lab)."),
         "{said}"
     );
     assert!(
         said.contains(
-            "This device still holds lab, since a carry or a recovery brought versions into \
-             it: `cordelia sync unmap lab` lets it go, once a relay holds each of its versions."
+            "This device still has lab, because sync carry or a recovery copied versions into it. \
+             To remove it from this device, run cordelia sync unmap lab. That command removes it \
+             once a relay has each of its versions."
         ),
         "{said}"
     );
@@ -454,8 +456,8 @@ fn from_holds_a_name_only_once_something_is_taken_and_unmap_lets_go_of_it() {
     let said = laptop.cli(&["sync", "unmap", "lab"]);
     assert_eq!(
         said.trim_end(),
-        "This device holds lab no longer. It held it by a carry, with no folder mapped to it: a \
-         relay held each of its 2 versions when it was read just now, so nothing is lost by it.",
+        "This device no longer has lab. It had it from sync carry, with no folder mapped to it. A \
+         relay had each of its 2 versions just now, so nothing is lost.",
         "{said}"
     );
     assert!(names_held(&laptop).is_empty(), "{:?}", names_held(&laptop));
@@ -555,9 +557,9 @@ fn what_a_removed_device_wrote_comes_in_only_by_from_with_the_phrase() {
 
     // The plain command takes nothing that the removed key signed.
     let said = laptop.cli(&["sync", "carry", "lab"]);
-    assert!(said.contains("lab: nothing to bring in"), "{said}");
+    assert!(said.contains("lab: nothing to copy in"), "{said}");
     assert!(
-        said.contains("2 entries that other keys signed were left behind"),
+        said.contains("2 entries from other devices were left behind"),
         "{said}"
     );
     assert!(said.contains("cordelia sync carry lab --from"), "{said}");
@@ -568,14 +570,14 @@ fn what_a_removed_device_wrote_comes_in_only_by_from_with_the_phrase() {
     let listed = laptop.cli(&["sync", "carry", "lab", "--from"]);
     println!("{listed}");
     assert!(
-        listed.contains("Removed keys that signed in lab"),
+        listed.contains("Removed devices that wrote in lab"),
         "{listed}"
     );
     assert!(
         listed.contains(&format!("({six_words}) \"desktop\": 2 entries")),
         "{listed}"
     );
-    assert!(listed.contains("Nothing was taken."), "{listed}");
+    assert!(listed.contains("Nothing was copied in."), "{listed}");
     assert_eq!(held(&laptop), before);
 
     // With the key named, it asks for the phrase: not without a
@@ -583,37 +585,37 @@ fn what_a_removed_device_wrote_comes_in_only_by_from_with_the_phrase() {
     let no_terminal = laptop.refused(&["sync", "carry", "lab", "--from", "desktop"]);
     assert!(no_terminal.contains("terminal"), "{no_terminal}");
     let no_name = laptop.refused(&["sync", "carry", "--phrase"]);
-    assert!(no_name.contains("is for one name"), "{no_name}");
+    assert!(no_name.contains("needs a name"), "{no_name}");
     let both = laptop.refused(&["sync", "carry", "lab", "--from", "desktop", "--phrase"]);
-    assert!(both.contains("are two carries"), "{both}");
+    assert!(both.contains("are two different copies"), "{both}");
     // A label that names no removed key.
     let nobody = laptop
         .at_terminal(&["sync", "carry", "lab", "--from", "phone"])
         .refused();
-    assert!(nobody.contains("names no removed key"), "{nobody}");
-    assert!(nobody.contains("Nothing was taken."), "{nobody}");
+    assert!(nobody.contains("names no removed device"), "{nobody}");
+    assert!(nobody.contains("Nothing was copied in."), "{nobody}");
 
     // What it found is said before anything is asked. A phrase that is
     // not this device's takes nothing.
     let another = "legal winner thank year wave sausage worth useful legal winner thank yellow";
     let mut at = laptop.at_terminal(&["sync", "carry", "lab", "--from", "desktop"]);
-    at.says("What this removed key signed in lab:")
+    at.says("What this removed device wrote in lab:")
         .says(&format!("({six_words}) \"desktop\""))
-        .says("1 version would go into a slot where the new channel holds nothing.")
-        .says("1 version stands above a version that the new channel holds: first.md.")
-        .says("Those come in only on a second yes, which names them.")
-        .says("A device in someone else's hands may have written any of these since")
-        .says("say no unless you know it was not.")
-        .says("Bring in 1 version into the slot where the new channel holds nothing?")
+        .says("1 version can go where the new channel has nothing.")
+        .says("1 version is newer than the version in the new channel: first.md.")
+        .says("Those come in only after a second yes, which names them.")
+        .says("If someone else had a device, they may have written any of these after")
+        .says("Say no unless you know that it was not in someone else's hands.")
+        .says("Copy in 1 version where the new channel has nothing?")
         .types("yes");
     // Before the second yes it says what becomes of the text that the
     // version replaces: a conflict copy, which the status shows until it
     // is deleted.
-    at.says("Also bring in 1 version above the version that the new channel holds?")
+    at.says("Also copy in 1 version newer than the version in the new channel?")
         .says("first.md")
-        .says("The text that each replaces is kept beside its file as a conflict copy")
+        .says("The text that each replaces stays as a conflict copy beside its file")
         .says("The status shows a conflict until you delete that copy.")
-        .says("Merge what you want from it into the file first.")
+        .says("First, merge what you want from it into the file.")
         .says("Type yes to go on")
         .types("no");
     at.says("Those stay where they are.")
@@ -621,16 +623,16 @@ fn what_a_removed_device_wrote_comes_in_only_by_from_with_the_phrase() {
         .types(another);
     let refused = at.refused();
     assert!(
-        refused.contains("it is not the one that this device follows: nothing was taken."),
+        refused.contains("but not the one that this device is under. Nothing was copied in."),
         "{refused}"
     );
     assert_eq!(held(&laptop), before);
 
     // The removed device is named by its key, written whole, too.
     let mut at = laptop.at_terminal(&["sync", "carry", "lab", "--from", &desktop_key]);
-    at.says("What this removed key signed in lab:")
+    at.says("What this removed device wrote in lab:")
         .says(&format!("({six_words}) \"desktop\""))
-        .says("Bring in 1 version into the slot")
+        .says("Copy in 1 version where")
         .types("no");
     let said = at.done();
     assert!(
@@ -640,7 +642,7 @@ fn what_a_removed_device_wrote_comes_in_only_by_from_with_the_phrase() {
 
     // Anything but a yes takes nothing, and asks for no phrase.
     let mut at = laptop.at_terminal(&["sync", "carry", "lab", "--from", "desktop"]);
-    at.says("Bring in 1 version into the slot").types("y");
+    at.says("Copy in 1 version where").types("y");
     let said = at.done();
     assert!(
         said.contains("That was not a yes. Nothing was done."),
@@ -658,20 +660,23 @@ fn what_a_removed_device_wrote_comes_in_only_by_from_with_the_phrase() {
     let through = PassesOn::to(laptop.http);
     let mut at =
         laptop.at_terminal_through(through.port, &["sync", "carry", "lab", "--from", "desktop"]);
-    at.says("Bring in 1 version into the slot").types("yes");
-    at.says("Also bring in 1 version above").types("no");
+    at.says("Copy in 1 version where").types("yes");
+    at.says("Also copy in 1 version newer").types("no");
     at.says("Type your recovery phrase, one word at a time")
         .types(&words);
     let said = at.done();
     println!("{said}");
     assert!(
         said.contains(
-            "lab: 1 version brought in, each as this device's own entry at the revision it had."
+            "lab: 1 version copied in. Each is now this device's own, with its old version number."
         ),
         "{said}"
     );
     assert!(
-        said.contains("1 version left: it stands above a version that the new channel holds"),
+        said.contains(
+            ". It is newer than the version in the new channel. It comes in only after \
+                       a second yes"
+        ),
         "{said}"
     );
     wait_for("the new file is in the laptop's folder", &all, 120, || {
@@ -694,7 +699,7 @@ fn what_a_removed_device_wrote_comes_in_only_by_from_with_the_phrase() {
     assert!(
         refused
             .to_string()
-            .contains("was taken before: a word is taken once"),
+            .contains("signed this once already, and each signature works once"),
         "{refused}"
     );
     assert_eq!(held(&laptop), held_now);
@@ -702,13 +707,13 @@ fn what_a_removed_device_wrote_comes_in_only_by_from_with_the_phrase() {
     // Named by its six words, with the second yes: the version comes in
     // above the laptop's, and the laptop's text is kept beside the file.
     let mut at = laptop.at_terminal(&["sync", "carry", "lab", "--from", &six_words]);
-    at.says("0 versions would go into slots where the new channel holds nothing.")
-        .says("Also bring in 1 version above the version that the new channel holds?")
+    at.says("0 versions can go where the new channel has nothing.")
+        .says("Also copy in 1 version newer than the version in the new channel?")
         .types("yes");
     at.says("Type your recovery phrase, one word at a time")
         .types(&words);
     let said = at.done();
-    assert!(said.contains("lab: 1 version brought in"), "{said}");
+    assert!(said.contains("lab: 1 version copied in"), "{said}");
     wait_for("the folder takes the version", &all, 120, || {
         (read(&l_mem.join("first.md"))?.as_str() == "edited on the desktop\n").then_some(())
     });
@@ -721,9 +726,9 @@ fn what_a_removed_device_wrote_comes_in_only_by_from_with_the_phrase() {
 
     // Run again, there is nothing more of that key's to bring.
     let mut at = laptop.at_terminal(&["sync", "carry", "lab", "--from", "desktop"]);
-    at.says("0 versions would go into slots where the new channel holds nothing.");
+    at.says("0 versions can go where the new channel has nothing.");
     let said = at.done();
-    assert!(said.contains("Nothing was taken."), "{said}");
+    assert!(said.contains("Nothing was copied in."), "{said}");
     assert!(
         !said.contains("Type your recovery phrase, one word at a time"),
         "{said}"
@@ -734,7 +739,7 @@ fn what_a_removed_device_wrote_comes_in_only_by_from_with_the_phrase() {
     let signed = format!("({six_words}) \"desktop\": 2 entries");
     let listed = laptop.cli(&["sync", "carry", "lab", "--from"]);
     assert!(
-        listed.contains(&format!("{signed}, already brought back")),
+        listed.contains(&format!("{signed}, already copied back")),
         "{listed}"
     );
     // The laptop writes over the desktop's last file. The removed key's
@@ -751,7 +756,7 @@ fn what_a_removed_device_wrote_comes_in_only_by_from_with_the_phrase() {
     });
     let listed = laptop.cli(&["sync", "carry", "lab", "--from"]);
     assert!(listed.contains(&signed), "{listed}");
-    assert!(!listed.contains("already brought back"), "{listed}");
+    assert!(!listed.contains("already copied back"), "{listed}");
 }
 
 /// A generation whose secret a device never held is read with the
@@ -834,22 +839,22 @@ fn a_generation_that_a_device_never_held_is_read_with_the_phrase() {
     // The plain command reads the generation that the desktop left: the
     // phone's file is not there.
     let said = desktop.cli(&["sync", "carry", "lab"]);
-    assert!(said.contains("lab: nothing to bring in"), "{said}");
+    assert!(said.contains("lab: nothing to copy in"), "{said}");
 
     // With the phrase: not without a terminal, and not with another's.
     let no_terminal = desktop.refused(&["sync", "carry", "lab", "--phrase"]);
     assert!(no_terminal.contains("terminal"), "{no_terminal}");
     let another = "legal winner thank year wave sausage worth useful legal winner thank yellow";
     let mut at = desktop.at_terminal(&["sync", "carry", "lab", "--phrase"]);
-    at.says("the generations whose secret this device never held")
-        .says("it was off through two changes or more, or was added after a change")
-        .says("Read those generations of lab")
+    at.says("changes that this device missed")
+        .says("it was off through two changes or more, or was added after it")
+        .says("Read those changes of lab")
         .types("yes");
     at.says("Type your recovery phrase, one word at a time")
         .types(another);
     let refused = at.refused();
     assert!(
-        refused.contains("it is not the one that this device follows: nothing was taken."),
+        refused.contains("but not the one that this device is under. Nothing was copied in."),
         "{refused}"
     );
     assert_eq!(read(&d_mem.join("late.md")), None);
@@ -859,14 +864,14 @@ fn a_generation_that_a_device_never_held_is_read_with_the_phrase() {
     // and kept.)
     let through = PassesOn::to(desktop.http);
     let mut at = desktop.at_terminal_through(through.port, &["sync", "carry", "lab", "--phrase"]);
-    at.says("Read those generations of lab").types("yes");
+    at.says("Read those changes of lab").types("yes");
     at.says("Type your recovery phrase, one word at a time")
         .types(&words);
     let said = at.done();
     println!("{said}");
     assert!(
         said.contains(
-            "lab: 1 version brought in, each as this device's own entry at the revision it had."
+            "lab: 1 version copied in. Each is now this device's own, with its old version number."
         ),
         "{said}"
     );
@@ -890,7 +895,7 @@ fn a_generation_that_a_device_never_held_is_read_with_the_phrase() {
     assert!(
         again
             .to_string()
-            .contains("was taken before under this word"),
+            .contains("already copied in that batch of versions under this signature"),
         "{again}"
     );
     let mut its_own = seen[0].clone();
@@ -904,7 +909,7 @@ fn a_generation_that_a_device_never_held_is_read_with_the_phrase() {
         assert!(
             refused
                 .to_string()
-                .contains("is not signed by the key that the word"),
+                .contains("is not signed for this use of the recovery phrase"),
             "{refused}"
         );
     }
@@ -912,11 +917,11 @@ fn a_generation_that_a_device_never_held_is_read_with_the_phrase() {
 
     // Run again, the new channel holds it.
     let mut at = desktop.at_terminal(&["sync", "carry", "lab", "--phrase"]);
-    at.says("Read those generations of lab").types("yes");
+    at.says("Read those changes of lab").types("yes");
     at.says("Type your recovery phrase, one word at a time")
         .types(&words);
     let said = at.done();
-    assert!(said.contains("lab: nothing to bring in"), "{said}");
+    assert!(said.contains("lab: nothing to copy in"), "{said}");
 }
 
 // ── The read before a carried name is let go (decision 2026-10-17 §4.2) ──
@@ -1031,7 +1036,7 @@ fn a_carried_name_is_not_let_go_while_no_relay_holds_what_it_brought() {
         120,
         || {
             let said = laptop.cli(&["sync", "carry", "lab"]);
-            said.contains("lab: 2 versions brought in").then_some(())
+            said.contains("lab: 2 versions copied in").then_some(())
         },
     );
     wait_for(
@@ -1087,8 +1092,8 @@ fn a_carried_name_is_not_let_go_while_no_relay_holds_what_it_brought() {
     let said = lets_go_once_the_relay_is_read(&laptop);
     assert!(
         said.starts_with(
-            "This device holds lab no longer. It held it by a carry, with no folder mapped to \
-             it: a relay held each of its 2 versions when it was read just now"
+            "This device no longer has lab. It had it from sync carry, with no folder mapped to \
+             it. A relay had each of its 2 versions just now, so nothing is lost."
         ),
         "{said}"
     );
@@ -1106,7 +1111,7 @@ fn a_carried_name_is_not_let_go_while_no_relay_holds_what_it_brought() {
 fn a_relay_that_dropped_a_carried_channel_keeps_the_name_held() {
     let (mut relay, laptop, _desktop, _) = the_desktop_wrote_lab_and_left();
     let said = laptop.cli(&["sync", "carry", "lab"]);
-    assert!(said.contains("lab: 2 versions brought in"), "{said}");
+    assert!(said.contains("lab: 2 versions copied in"), "{said}");
     wait_for(
         "the laptop has sent what it carried",
         &[&relay, &laptop],
@@ -1182,10 +1187,7 @@ fn a_relay_that_dropped_a_carried_channel_keeps_the_name_held() {
         },
     );
     let said = lets_go_once_the_relay_is_read(&laptop);
-    assert!(
-        said.starts_with("This device holds lab no longer."),
-        "{said}"
-    );
+    assert!(said.starts_with("This device no longer has lab."), "{said}");
     assert!(names_held(&laptop).is_empty(), "{:?}", names_held(&laptop));
 }
 
@@ -1212,7 +1214,7 @@ fn lab_is_carried_where_no_relay_takes_it(relay: &mut Node, laptop: &Node) -> u6
         120,
         || {
             let said = laptop.cli(&["sync", "carry", "lab"]);
-            said.contains("lab: 2 versions brought in").then_some(())
+            said.contains("lab: 2 versions copied in").then_some(())
         },
     );
     wait_for(
@@ -1246,11 +1248,12 @@ fn a_carried_name_that_no_relay_takes_is_let_go_on_a_typed_discard() {
             .contains("To let it go now, with them, run `cordelia sync unmap lab` at a terminal."),
         "{refused}"
     );
-    assert!(!refused.contains("Type `discard`"), "{refused}");
+    assert!(!refused.contains("Type discard"), "{refused}");
     assert_eq!(held(&laptop).len(), 2);
 
-    let asks = |at: &mut AtTerminal| {
-        at.says(
+    let asks =
+        |at: &mut AtTerminal| {
+            at.says(
             "lab is not let go: no relay that this device is set up with held 2 of its versions \
              when it was read just now.",
         )
@@ -1258,15 +1261,16 @@ fn a_carried_name_that_no_relay_takes_is_let_go_on_a_typed_discard() {
         .says("Letting lab go now drops those 2 versions from this device.")
         .says("in the channel it was carried from, for 90 more days at most")
         .says("is on this device alone, and goes for good")
-        .says("Type `discard` to let lab go with them. Anything else keeps it:");
-    };
+        .says("Type discard to remove lab from this device, and them with it. Anything else keeps \
+               it:");
+        };
     for not_the_word in ["yes", ""] {
         let mut at = laptop.at_terminal(&["sync", "unmap", "lab"]);
         asks(&mut at);
         at.types(not_the_word);
         let said = at.done();
         assert!(
-            said.contains("lab is still held. Nothing was changed."),
+            said.contains("This device still has lab. Nothing changed."),
             "{said}"
         );
         assert!(!said.contains("To let it go now"), "{said}");
@@ -1278,7 +1282,7 @@ fn a_carried_name_that_no_relay_takes_is_let_go_on_a_typed_discard() {
     let said = at.done();
     assert!(
         said.contains(
-            "This device holds lab no longer, and 2 versions that no relay held went with it."
+            "This device no longer has lab, and 2 versions that no relay had went with it."
         ),
         "{said}"
     );
@@ -1362,13 +1366,16 @@ fn a_removed_device_lets_go_of_a_carried_name_only_on_a_typed_discard() {
     at.says("It cannot read the relays to learn whether they hold lab.")
         .says("Letting lab go now drops those 2 versions from this device.")
         .says("This device carries nothing while it has stopped: on another of your devices,")
-        .says("Type `discard` to let lab go with them. Anything else keeps it:")
+        .says(
+            "Type discard to remove lab from this device, and them with it. Anything else keeps \
+               it:",
+        )
         .types("discard");
     let said = at.done();
     assert!(
         said.contains(
-            "This device holds lab no longer, and 2 versions that its own notes said it sent to \
-             no relay went with it."
+            "This device no longer has lab, and 2 versions that its own notes said it sent to no \
+             relay went with it."
         ),
         "{said}"
     );

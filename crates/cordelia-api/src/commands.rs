@@ -139,8 +139,8 @@ pub fn stop_command(os: &str) -> &'static str {
 /// node says this.
 pub fn start_says(os: &str) -> String {
     format!(
-        "Start it with `{}`, or with `cordelia start` where it does not run as the service \
-         that the install script set up.",
+        "Start it with {}. Where it does not run as the service that the install script set \
+         up, run cordelia start.",
         start_command(os)
     )
 }
@@ -152,8 +152,8 @@ pub fn start_says(os: &str) -> String {
 /// started by whatever started it.
 pub fn restart_says(os: &str) -> String {
     format!(
-        "  {}\nThen run `cordelia status`.\nWhere the node does not run as the service that \
-         the install script set up, stop it and start it again with whatever started it.",
+        "  {}\nThen run cordelia status.\nWhere the node does not run as the service that the \
+         install script set up, stop it. Then start it again in the same way as before.",
         restart_command(os)
     )
 }
@@ -164,7 +164,7 @@ pub fn restart_says(os: &str) -> String {
 /// ([`restart_says`]).
 fn under_the_old_key_says(os: &str) -> String {
     format!(
-        "this device was given a new key, and the node still runs under the old one. Restart \
+        "this device has a new device ID, but the node still runs under the old one. Restart \
          the node:\n{}",
         restart_says(os)
     )
@@ -190,46 +190,44 @@ fn says(e: &PersonError) -> String {
         // has lost every device is pointed to `cordelia recover`, and
         // not to a new phrase.
         PersonError::FollowsNoPhrase => format!(
-            "this device follows no recovery phrase yet.\n{}",
+            "this device is not under a recovery phrase yet.\n{}",
             crate::look::WAYS_ON
         ),
         // A head set aside, or a closed device (decision 2026-10-24
         // (removal), rules 10 and 11).
-        PersonError::Stopped(State::Fork) => "two changes were made apart, and this device has \
-                                              seen both, or a device that was removed holds the \
-                                              secret of the change it follows: `cordelia \
-                                              devices` says the way on (a change made with the \
-                                              recovery phrase, `cordelia renew`, joins two \
-                                              changes made apart)."
+        PersonError::Stopped(State::Fork) => "two changes were made separately, neither \
+                                              knowing of the other, and this device has seen \
+                                              both. Or a removed device has the secret of the \
+                                              change that this device is on. Run cordelia \
+                                              devices to see the way on. A change with the \
+                                              recovery phrase (cordelia renew) joins two \
+                                              separate changes."
             .into(),
-        PersonError::Stopped(State::Removed) => "this device was removed. `cordelia init \
-                                                 --new-key` gives it a new key; it is then \
-                                                 added as a new device."
+        PersonError::Stopped(State::Removed) => "this device was removed. Run cordelia init \
+                                                 --new-key to make it a new device. Then add \
+                                                 it as a new device."
             .into(),
-        PersonError::Stopped(State::NotListed) => "this device is not in the last change: add \
+        PersonError::Stopped(State::NotListed) => "this device is not in the last change. Add \
                                                    it again from a device that is."
             .into(),
-        PersonError::Stopped(State::NotOpened) => "a change could not be opened on this \
-                                                   device: add it again from a device that has \
-                                                   the change."
+        PersonError::Stopped(State::NotOpened) => "this device could not open a change. Add it \
+                                                   again from a device that has the change."
             .into(),
-        PersonError::KeyRemoved => "that key was removed, and a removed key is not added again. \
-                                    `cordelia init --new-key` on that device gives it a new \
-                                    one."
+        PersonError::KeyRemoved => "that device was removed, and you cannot add a removed \
+                                    device again. Run cordelia init --new-key on that device to \
+                                    make it a new device."
             .into(),
-        PersonError::TwinOfADevice => "that key is a twin of the key of one of your devices: \
-                                       the two are one device, so it is not added."
+        PersonError::TwinOfADevice => "that device ID is a twin of one of your devices. The two \
+                                       are one device, so it is not added."
             .into(),
-        PersonError::MayNotAdd => "this device may not add another yet: it was itself added, \
-                                   since the last change, by a device added since. Add from \
-                                   another device, or make a change first (`cordelia renew`)."
+        PersonError::MayNotAdd => "this device cannot add another yet. A device added since the \
+                                   last change added it. Add from another device, or run \
+                                   cordelia renew first."
             .into(),
-        PersonError::NoRoom => {
-            "32 devices count already: a change makes room (`cordelia renew`).".into()
-        }
-        PersonError::Derive(_) => "that is this device's own key, or no device's key.".into(),
-        PersonError::ChangedSincePrompt => "what this device holds changed while you were \
-                                            answering: nothing was made."
+        PersonError::NoRoom => "32 devices count already. Run cordelia renew to make room.".into(),
+        PersonError::Derive(_) => "that is the ID of this device, or of no device.".into(),
+        PersonError::ChangedSincePrompt => "something on this device changed while you \
+                                            answered. Nothing was made."
             .into(),
         other => other.to_string(),
     }
@@ -746,7 +744,7 @@ pub async fn add(
             Some(yes_was_for) if yes_was_for == would => {}
             Some("add" | "hand_again") => {
                 return Err(ApiError::Conflict(
-                    "what adding that key would do changed while you were answering: nothing \
+                    "what happens when you add that device changed while you answered. Nothing \
                      was done."
                         .into(),
                 ));
@@ -1066,8 +1064,8 @@ fn not_fetched(fetched: Waited, cycled: Waited, fork: bool) -> Vec<String> {
         Waited::Done => {}
         Waited::EndedEarly if fork => {}
         Waited::EndedEarly => lines.push(
-            "the fetch ended before every channel was read to its end at every relay: a relay \
-             gave no leave or stopped answering, or holds more of a channel than one pass takes"
+            "the fetch ended before it read every channel to its end at every relay. A relay \
+             refused, did not answer to the end, or has more of a channel than one pass reads"
                 .to_string(),
         ),
         Waited::NotEnded => lines.push(format!(
@@ -1077,13 +1075,13 @@ fn not_fetched(fetched: Waited, cycled: Waited, fork: bool) -> Vec<String> {
     match cycled {
         Waited::Done => {}
         Waited::EndedEarly => lines.push(
-            "the sync cycle stopped before its end: the folders here may not hold what was \
+            "the sync cycle stopped before its end. The folders here may not have what was \
              fetched"
                 .to_string(),
         ),
         Waited::NotEnded => lines.push(format!(
-            "no sync cycle ended within {CHANGE_FETCH_MAX_SECS} seconds: the folders here may \
-             not hold what was fetched"
+            "no sync cycle ended within {CHANGE_FETCH_MAX_SECS} seconds. The folders here may \
+             not have what was fetched"
         )),
     }
     lines
@@ -1188,13 +1186,13 @@ pub async fn change_prepare(
                 Err(refused(PersonError::RemovedAsKnown))
             }
             (State::Applied | State::Fork, _, _) if too_many => Err(ApiError::BadRequest(format!(
-                "this device knows {} keys to be removed, and a change lists every one of them: \
-                 a change lists at most {MAX_STATEMENT_REMOVED}. No change can be made on this \
+                "this device knows of {} removed devices, and a change lists all of them. A \
+                 change lists at most {MAX_STATEMENT_REMOVED}. No change can be made on this \
                  device. Nothing was done.",
                 removed.len()
             ))),
             (State::Applied | State::Fork, false, true) => Err(ApiError::BadRequest(
-                "this device has seen no two changes made apart: there is nothing to settle."
+                "this device has seen no two changes made separately. There is nothing to settle."
                     .into(),
             )),
             (State::Applied | State::Fork, _, _) => Ok(held.state),
@@ -1802,10 +1800,10 @@ mod tests {
             assert_eq!(
                 says,
                 format!(
-                    "this device was given a new key, and the node still runs under the old \
-                     one. Restart the node:\n  {restart}\nThen run `cordelia status`.\nWhere \
-                     the node does not run as the service that the install script set up, stop \
-                     it and start it again with whatever started it."
+                    "this device has a new device ID, but the node still runs under the old one. \
+                     Restart the node:\n  {restart}\nThen run cordelia status.\nWhere the node \
+                     does not run as the service that the install script set up, stop it. Then \
+                     start it again in the same way as before."
                 )
             );
             assert!(!says.contains("cordelia start"), "{says}");
@@ -1949,11 +1947,11 @@ exit 0"#,
             assert_eq!(
                 start_says(os),
                 format!(
-                    "Start it with `{start}`, or with `cordelia start` where it does not run \
-                     as the service that the install script set up."
+                    "Start it with {start}. Where it does not run as the service that the install \
+                     script set up, run cordelia start."
                 )
             );
-            assert!(!start_says(os).starts_with("Start it with `cordelia start`"));
+            assert!(!start_says(os).starts_with("Start it with cordelia start"));
         }
     }
 
@@ -2436,7 +2434,7 @@ exit 0"#,
         assert_eq!(early.len(), 2, "{early:?}");
         assert!(
             early[0].starts_with(
-                "the fetch ended before every channel was read to its end at every relay"
+                "the fetch ended before it read every channel to its end at every relay"
             ),
             "{early:?}"
         );
@@ -2560,7 +2558,7 @@ exit 0"#,
         for settle in [false, true] {
             match prepared(&state, settle).await {
                 Err(ApiError::BadRequest(said)) => {
-                    assert!(said.contains("knows 257 keys to be removed"), "{said}")
+                    assert!(said.contains("knows of 257 removed devices"), "{said}")
                 }
                 other => panic!("{other:?}"),
             }

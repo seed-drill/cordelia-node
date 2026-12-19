@@ -667,7 +667,7 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
     // refusal says the way on.
     let said = laptop.at_terminal(&["add-device", &other]).refused();
     assert!(
-        said.contains("this device follows no recovery phrase yet.\r\n  - This is your first"),
+        said.contains("this device is not under a recovery phrase yet.\r\n  - This is your first"),
         "{said}"
     );
     assert!(
@@ -677,7 +677,10 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
     // Nor removed, renewed or settled.
     for args in [&["renew"][..], &["remove-device", &other], &["settle"]] {
         let said = laptop.at_terminal(args).refused();
-        assert!(said.contains("follows no recovery phrase yet"), "{said}");
+        assert!(
+            said.contains("is not under a recovery phrase yet"),
+            "{said}"
+        );
     }
 
     // The routes behind the commands refuse what the commands refuse,
@@ -695,7 +698,7 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
         let (status, said) = asks(&laptop, path, body);
         assert_eq!(status, 400, "{path}: {said}");
         assert!(
-            said.contains("follows no recovery phrase yet"),
+            said.contains("is not under a recovery phrase yet"),
             "{path}: {said}"
         );
     }
@@ -1027,8 +1030,7 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
         .refused();
     assert!(
         said.contains(
-            "this device may not add another yet: it was itself added, since the last change, \
-             by a device added since"
+            "this device cannot add another yet. A device added since the last change added it."
         ),
         "{said}"
     );
@@ -1268,7 +1270,7 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
         .at_terminal(&["add-device", &desktop_key, "--name", "desktop"])
         .refused();
     assert!(
-        said.contains("that key was removed, and a removed key is not added again"),
+        said.contains("that device was removed, and you cannot add a removed device again"),
         "{said}"
     );
     // And when it is removed again.
@@ -1376,7 +1378,7 @@ fn a_key_that_no_device_knows_is_removed_by_key_and_refused_for_good() {
             .at_terminal(&["add-device", &old_key, "--name", "tablet"])
             .refused();
         assert!(
-            said.contains("that key was removed, and a removed key is not added again"),
+            said.contains("that device was removed, and you cannot add a removed device again"),
             "{said}"
         );
     }
@@ -1472,7 +1474,7 @@ fn a_renewal_lists_who_stays_and_a_record_that_arrives_after_the_prompt_restarts
     );
     let said = tablet.at_terminal(&["add-device", &desktop_key]).refused();
     assert!(
-        said.contains("this device is not in the last change: add it again from a device that is"),
+        said.contains("this device is not in the last change. Add it again from a device that is"),
         "{said}"
     );
 
@@ -1890,7 +1892,7 @@ fn a_device_that_leaves_says_so_and_a_new_key_starts_it_afresh() {
     assert!(
         said.contains(&format!(
             "The node still runs under the old key. Before anything else, restart the \
-             node:\r\n  {restart}\r\nThen run `cordelia status`.\r\n"
+             node:\r\n  {restart}\r\nThen run cordelia status.\r\n"
         )),
         "{said}"
     );
@@ -1900,8 +1902,8 @@ fn a_device_that_leaves_says_so_and_a_new_key_starts_it_afresh() {
     let said = tablet.refused(&["devices"]);
     assert!(
         said.contains(&format!(
-            "this device was given a new key, and the node still runs under the old one. \
-             Restart the node:\n  {restart}\nThen run `cordelia status`.\n"
+            "this device has a new device ID, but the node still runs under the old one. Restart \
+             the node:\n  {restart}\nThen run cordelia status.\n"
         )),
         "{said}"
     );
@@ -1996,7 +1998,10 @@ fn two_changes_made_apart_are_settled_with_the_phrase() {
     // nothing to settle.
     let said = laptop.at_terminal(&["settle"]).refused();
     assert!(
-        said.contains("this device has seen no two changes made apart: there is nothing to settle"),
+        said.contains(
+            "this device has seen no two changes made separately. There is nothing to \
+                       settle"
+        ),
         "{said}"
     );
 
@@ -4560,10 +4565,10 @@ fn a_command_that_changes_anything_refuses_a_node_whose_version_it_cannot_learn(
             .at_terminal_through(silent.port, args)
             .refused_within(soon);
         assert!(
-            said.contains("The running node's version could not be learned."),
+            said.contains("Cordelia could not find the version of the running node."),
             "{args:?}: {said}"
         );
-        assert!(said.contains("nothing was done."), "{args:?}: {said}");
+        assert!(said.contains("Nothing was done."), "{args:?}: {said}");
         assert!(
             said.contains("cannot reach the local node at"),
             "{args:?}: {said}"
@@ -4622,7 +4627,7 @@ fn a_command_of_a_phrase_shows_no_word_where_the_node_is_held_up() {
             .refused_within(soon);
         assert!(said.contains(why), "{args:?}: {said}");
         assert!(
-            said.contains("no recovery phrase was shown or asked for, and nothing was done."),
+            said.contains("No recovery phrase was shown or asked for, and nothing was done."),
             "{args:?}: {said}"
         );
         for shown in [
@@ -4706,7 +4711,10 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
             .refused_within(soon);
         assert!(said.contains(note), "{args:?}: {said}");
         assert!(
-            said.contains("is not sent to a node of another version: nothing was done."),
+            said.contains(
+                "so Cordelia does not send it to a node of another version. Nothing was \
+                           done."
+            ),
             "{args:?}: {said}"
         );
         assert!(said.contains("restart"), "{args:?}: {said}");
@@ -4743,10 +4751,10 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
             .at_terminal_through(another.port, args)
             .refused_within(soon);
         assert!(
-            said.contains("only mapped folders sync"),
+            said.contains("Only mapped folders sync"),
             "{args:?}: {said}"
         );
-        assert!(said.contains("nothing was changed"), "{args:?}: {said}");
+        assert!(said.contains("nothing changed"), "{args:?}: {said}");
         assert!(!said.contains(note), "{args:?}: {said}");
         assert_eq!(another.asked().len(), before, "{args:?} asked the node");
     }
@@ -4764,7 +4772,10 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
             .at_terminal_through(another.port, args)
             .ends_within(soon);
         assert!(said.contains(note), "{args:?}: {said}");
-        assert!(!said.contains("is not sent to a node"), "{args:?}: {said}");
+        assert!(
+            !said.contains("does not send it to a node"),
+            "{args:?}: {said}"
+        );
         // `cordelia history` of a name that keeps nothing says so, and
         // is not refused for the node's version.
         if args != ["history", "notes"] {
@@ -4813,7 +4824,7 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
         .at_terminal_through(same.port, &["sync", "claude", "--mapped-only"])
         .done();
     assert!(
-        said.contains("Only mapped folders sync: that is the only scope there is."),
+        said.contains("Only mapped folders sync. There is no other scope."),
         "{said}"
     );
     let sent: Vec<Value> = same
@@ -5011,7 +5022,10 @@ fn a_command_that_opens_the_database_asks_the_data_directorys_lock() {
         assert!(!out.status.success(), "{args:?}: {said}");
         assert!(said.contains(note), "{args:?}: {said}");
         assert!(
-            said.contains("does not open it beside a node of another version: nothing was opened."),
+            said.contains(
+                "It does not do that while a node of another version runs. Nothing was \
+                           opened."
+            ),
             "{args:?}: {said}"
         );
         assert!(
@@ -5076,22 +5090,25 @@ fn a_command_that_opens_the_database_asks_the_data_directorys_lock() {
         (
             &["init", "--force"],
             format!(
-                "a node is running on the data directory {directory}, and this command opens \
-                 the node's database itself: nothing was opened, and nothing was changed. Stop \
-                 the node first (`{stop}`"
+                "a node runs on the data directory {directory}, and this command opens the \
+                 node's database itself. Nothing was opened, and nothing was changed. Stop the \
+                 node first, then run this command again. Where the node runs as the service \
+                 that the install script set up, this command stops it:\n  {stop}"
             ),
         ),
         (
             &["stats"],
-            format!("a node of another version is running on the data directory {directory}"),
+            format!("a node of another version runs on the data directory {directory}"),
         ),
         (
             &["stats", "--json"],
-            "does not open it beside a node of another version: nothing was opened.".into(),
+            "It does not do that while a node of another version runs. Nothing was opened.".into(),
         ),
         (
             &["channels"],
-            format!("or restart the node, so that it runs this command's version (`{restart}`)"),
+            format!(
+                "Or restart the node, so that it runs the version of this command:\n  {restart}"
+            ),
         ),
     ];
     for (args, says) in &refusals {
@@ -5110,7 +5127,7 @@ fn a_command_that_opens_the_database_asks_the_data_directorys_lock() {
     assert!(out.status.success(), "{said}");
     assert!(
         said.contains(&format!(
-            "Storage:\n  Not read:  a node of another version is running on the data directory \
+            "Storage:\n  Not read:  a node of another version runs on the data directory \
              {directory}"
         )),
         "{said}"
@@ -5132,13 +5149,13 @@ fn a_command_that_opens_the_database_asks_the_data_directorys_lock() {
     let refused = laptop.refused(&["init", "--force"]);
     assert!(
         refused.contains(&format!(
-            "a node is running on the data directory {}",
+            "a node runs on the data directory {}",
             laptop.data_dir().display()
         )),
         "{refused}"
     );
     assert!(
-        refused.contains("nothing was opened, and nothing was changed."),
+        refused.contains("Nothing was opened, and nothing was changed."),
         "{refused}"
     );
     assert_eq!(

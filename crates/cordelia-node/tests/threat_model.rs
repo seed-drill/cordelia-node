@@ -753,7 +753,7 @@ fn t19_a_device_refuses_another_key_at_its_relays_address() {
         "it must not use that relay"
     );
     let said = fooled.cli(&["peers"]);
-    assert!(said.contains("No peers connected."), "{said}");
+    assert!(said.contains("No peers are connected."), "{said}");
     assert!(said.contains("wrong key"), "{said}");
 
     // With the key that really is at that address, the relay is accepted.
@@ -1186,7 +1186,7 @@ fn t20_a_key_that_is_no_devices_is_not_added_accepted_or_removed() {
 
     // It is not added: the device that is in refuses it before it asks
     // its yes, and writes nothing.
-    let no_devices_key = "that is this device's own key, or no device's key";
+    let no_devices_key = "that is the ID of this device, or of no device";
     let said = a
         .at_terminal(&["add-device", &listed_as, "--name", "laptop"])
         .refused();
@@ -1855,10 +1855,10 @@ async fn a_message_that_a_relay_refuses_for_room_leaves_the_level_and_the_line()
     });
     assert!(
         said.lines().nth(1).is_some_and(|line| line.starts_with(
-            "A relay has no room for more messages of yours in this generation: \"laptop\" \
-             fills it with "
+            "A relay has no room for more of your messages since the last change of your \
+             devices. \"laptop\" fills that room with "
         ) && line
-            .ends_with(" entries. This message waits, and may not be taken there.")),
+            .ends_with(" entries. This message waits, and that relay may never receive it.")),
         "{said}"
     );
     // Passes go on, and what was refused is offered again.

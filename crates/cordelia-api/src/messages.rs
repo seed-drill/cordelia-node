@@ -786,7 +786,7 @@ pub async fn read(
     asked(&req, &state)?;
     if !is_an_id(&body.id) {
         return Err(ApiError::BadRequest(format!(
-            "{} is not a message's ID: give 8 to 32 of its hex characters",
+            "{} is not a message ID. Give 8 to 32 of its hex characters",
             body.id
         )));
     }
@@ -865,7 +865,7 @@ fn step_2(request: &SendRequest) -> Result<(), NotSentHere> {
         + usize::from(request.reply.is_some());
     if request.reply.is_some() && addressed > 1 {
         return Err(NotSentHere::Asked(
-            "--reply sends to the agent that sent the message it answers: give no --to or \
+            "--reply sends to the agent that sent the message it answers. Do not give --to or \
              --all with it"
                 .into(),
         ));
@@ -879,7 +879,7 @@ fn step_2(request: &SendRequest) -> Result<(), NotSentHere> {
         && !is_an_id(reply)
     {
         return Err(NotSentHere::Asked(format!(
-            "{reply} is not a message's ID: give 8 to 32 of its hex characters"
+            "{reply} is not a message ID. Give 8 to 32 of its hex characters"
         )));
     }
     if let Some(link) = &request.link
@@ -2046,7 +2046,7 @@ pub fn allow_of(
         .is_some_and(|bound| bound == 0 || usize::from(bound) > AGENT_MESSAGE_RING)
     {
         return Err(NotSentHere::Asked(format!(
-            "{} is not a number you can allow: give 1 to 64, or any",
+            "{} is not a number that you can allow. Give 1 to 64, or any",
             asked.bound.unwrap_or(0)
         )));
     }
@@ -2054,7 +2054,7 @@ pub fn allow_of(
         .contains(&asked.for_secs)
     {
         return Err(NotSentHere::Asked(format!(
-            "{} seconds is not a time you can allow it for: give 60 to 604800",
+            "{} seconds is not a time that you can allow. Give 60 to 604800",
             asked.for_secs
         )));
     }
@@ -2179,7 +2179,7 @@ fn refusal(conn: &Connection, why: &Refused) -> Result<HttpResponse, ApiError> {
 /// first.
 fn why_not_applied(conn: &Connection) -> Result<&'static str, PersonError> {
     Ok(match stands(conn)? {
-        Stands::NoPhrase => "this device follows no recovery phrase yet",
+        Stands::NoPhrase => "this device is not under a recovery phrase yet",
         Stands::Stopped(state) => crate::look::short_why(state),
         Stands::Closed => crate::look::CLOSED_SHORT,
         Stands::Applied => crate::look::short_why(cordelia_storage::person::State::Applied),
@@ -3192,12 +3192,12 @@ mod tests {
         odd.reply = Some("xyz".into());
         assert!(matches!(
             sends(&s, 1, &odd, now),
-            Err(NotSentHere::Asked(says)) if says.starts_with("xyz is not a message's ID")
+            Err(NotSentHere::Asked(says)) if says.starts_with("xyz is not a message ID")
         ));
         odd.reply = Some("ghijklmn".into());
         assert!(matches!(
             sends(&s, 1, &odd, now),
-            Err(NotSentHere::Asked(says)) if says.starts_with("ghijklmn is not a message's ID")
+            Err(NotSentHere::Asked(says)) if says.starts_with("ghijklmn is not a message ID")
         ));
         // A signer that no longer counts is in no summary.
         let summarised = summary_on(&s, 1, "work", now).unwrap();
@@ -3833,7 +3833,7 @@ mod tests {
         let body = refusal_said(&none[0].conn, &Refused::NotApplied);
         assert_eq!(
             body["refused"]["why"],
-            "this device follows no recovery phrase yet"
+            "this device is not under a recovery phrase yet"
         );
     }
 

@@ -413,7 +413,7 @@ async fn test_sync_settings_survive_being_turned_on_again() {
     );
     assert_eq!(code, 400, "{body}");
     assert!(
-        body.to_string().contains("only mapped folders sync"),
+        body.to_string().contains("Only mapped folders sync"),
         "{body}"
     );
 

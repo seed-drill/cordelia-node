@@ -48,8 +48,8 @@ fn now() -> i64 {
 fn refused(e: PersonError) -> ApiError {
     match e {
         PersonError::FollowsNoPhrase => ApiError::BadRequest(format!(
-            "this device follows no recovery phrase yet, and publishes nothing: memory stays on \
-             this machine.\n{}",
+            "this device is not under a recovery phrase yet, and publishes nothing: memory stays \
+             on this machine.\n{}",
             crate::look::WAYS_ON
         )),
         PersonError::Stopped(State::Fork) => ApiError::BadRequest(
@@ -622,7 +622,7 @@ mod tests {
         assert!(
             said["error"]["message"]
                 .as_str()
-                .is_some_and(|m| m.contains("follows no recovery phrase yet")),
+                .is_some_and(|m| m.contains("is not under a recovery phrase yet")),
             "{said}"
         );
         assert_eq!(lists(&state).await.0, 400);

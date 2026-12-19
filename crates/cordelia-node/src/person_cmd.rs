@@ -6519,9 +6519,9 @@ mod tests {
         ];
         for (os, restart) in systems {
             let how = format!(
-                "\n  {restart}\nThen run `cordelia status`.\nWhere the node does not run as \
-                 the service that the install script set up, stop it and start it again with \
-                 whatever started it."
+                "\n  {restart}\nThen run cordelia status.\nWhere the node does not run as the \
+                 service that the install script set up, stop it. Then start it again in the same \
+                 way as before."
             );
             assert_eq!(
                 how,
@@ -6583,10 +6583,10 @@ mod tests {
                 format!(
                     "It follows no recovery phrase. Its memory folders and their mappings are \
                      as they were.\nThe node still runs under the old key. Before anything \
-                     else, restart the node:\n  {restart}\nThen run `cordelia status`.\nWhere \
-                     the node does not run as the service that the install script set up, stop \
-                     it and start it again with whatever started it.\nThe status then names \
-                     the ways on."
+                     else, restart the node:\n  {restart}\nThen run cordelia status.\nWhere the \
+                     node does not run as the service that the install script set up, stop it. \
+                     Then start it again in the same way as before.\nThe status then names the \
+                     ways on."
                 )
             );
             assert!(!says.contains("cordelia start"), "{says}");

@@ -68,7 +68,7 @@ fn main() -> anyhow::Result<()> {
         }) => cmd_status(&cli.config, line, json, waybar, verbose),
         Some(Commands::Start) => cmd_start(&cli.config),
         Some(Commands::Stop) => {
-            println!("cordelia stop: not yet implemented (requires PID file / signal)");
+            println!("cordelia stop does not work yet. It needs a PID file or a signal.");
             Ok(())
         }
         Some(Commands::Peers { json }) => cmd_peers(&cli.config, json),
@@ -234,7 +234,7 @@ fn main() -> anyhow::Result<()> {
             println!("Cordelia v{}", env!("CARGO_PKG_VERSION"));
             println!("{ABOUT}");
             println!();
-            println!("Run `cordelia --help` for usage.");
+            println!("Run cordelia --help to see how to use it.");
             Ok(())
         }
     }
@@ -338,16 +338,16 @@ mod tests {
     fn test_a_folders_row_says_how_many_files_failed() {
         use serde_json::json;
         let state = |folder: serde_json::Value| super::folder_state(&folder);
-        assert_eq!(state(json!({})), "syncing");
-        assert_eq!(state(json!({ "failed": [], "failed_more": 0 })), "syncing");
+        assert_eq!(state(json!({})), "syncs");
+        assert_eq!(state(json!({ "failed": [], "failed_more": 0 })), "syncs");
         let one = json!({ "name": "a.md", "error": "why" });
         assert_eq!(
             state(json!({ "failed": [one] })),
-            "syncing, but 1 file could not be synced"
+            "syncs, but 1 file did not sync"
         );
         assert_eq!(
             state(json!({ "failed": [one, one], "failed_more": 3 })),
-            "syncing, but 5 files could not be synced"
+            "syncs, but 5 files did not sync"
         );
         // Why the folder does not sync at all comes first.
         assert_eq!(
@@ -356,7 +356,7 @@ mod tests {
         );
         assert_eq!(
             state(json!({ "waiting": true })),
-            "waiting for its channel to be fetched from a relay"
+            "waits for its channel from a relay"
         );
     }
 
@@ -549,7 +549,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            why.contains("not told to stop") && why.contains("it broke"),
+            why.contains("nothing told the node to stop. The HTTP server failed: it broke"),
             "{why}"
         );
     }
@@ -711,8 +711,8 @@ mod tests {
             &["claude", "--all", "--exclude", "x"],
         ] {
             let said = asked(everything).unwrap_or_else(|| panic!("{everything:?} is sent"));
-            assert!(said.contains("only mapped folders sync"), "{said}");
-            assert!(said.contains("nothing was changed"), "{said}");
+            assert!(said.contains("Only mapped folders sync"), "{said}");
+            assert!(said.contains("nothing changed"), "{said}");
             assert!(said.contains("cordelia sync map <folder>"), "{said}");
         }
         for exclusion in [
@@ -722,7 +722,7 @@ mod tests {
             &["include", "github.com/client-co/app"],
         ] {
             let said = asked(exclusion).unwrap_or_else(|| panic!("{exclusion:?} is sent"));
-            assert!(said.contains("nothing left to exclude"), "{said}");
+            assert!(said.contains("there is nothing to exclude"), "{said}");
             assert!(said.contains("cordelia sync unmap <folder>"), "{said}");
             assert!(said.contains("cordelia sync map <folder>"), "{said}");
         }
@@ -739,7 +739,7 @@ mod tests {
         ] {
             assert_eq!(asked(sent), None, "{sent:?}");
         }
-        assert!(ONLY_MAPPED_FOLDERS_SYNC.contains("the only scope there is"));
+        assert!(ONLY_MAPPED_FOLDERS_SYNC.contains("There is no other scope."));
     }
 
     /// The list of what is found prints `cordelia sync map` only where it
@@ -1570,7 +1570,7 @@ mod tests {
         assert!(
             other.contains("node is version 0.2.0-alpha.5")
                 && other.contains("command is version 0.2.0-alpha.6")
-                && other.contains(&format!("restart it with `{restart}`")),
+                && other.contains(&format!("restart it with this command:\n  {restart}\n")),
             "{other}"
         );
         // A node from before it said its version.
@@ -1578,7 +1578,7 @@ mod tests {
         assert!(
             older.contains("from before nodes said their version")
                 && older.contains("command is version 0.2.0-alpha.6")
-                && older.contains(&format!("restart it with `{restart}`")),
+                && older.contains(&format!("restart it with this command:\n  {restart}\n")),
             "{older}"
         );
     }
@@ -1604,10 +1604,10 @@ mod tests {
             "{refused}"
         );
         assert!(
-            refused.contains("The running node's version could not be learned."),
+            refused.contains("Cordelia could not find the version of the running node."),
             "{refused}"
         );
-        assert!(refused.ends_with("nothing was done."), "{refused}");
+        assert!(refused.ends_with("Nothing was done."), "{refused}");
 
         let another = Ok(serde_json::json!({ "version": "0.0.0-another" }));
         let refused = refuse_by_version(&another).unwrap_err().to_string();
@@ -1616,7 +1616,7 @@ mod tests {
             "{refused}"
         );
         assert!(
-            refused.contains("is not sent to a node of another version"),
+            refused.contains("does not send it to a node of another version"),
             "{refused}"
         );
         // What answers and says no version is a node from before nodes
@@ -1648,13 +1648,16 @@ mod tests {
         let refused = refuse_by_how_it_stands(&held).unwrap_err().to_string();
         assert!(refused.starts_with(&format!("{why}\n")), "{refused}");
         assert!(
-            refused.contains("no recovery phrase was shown or asked for"),
+            refused.contains("No recovery phrase was shown or asked for"),
             "{refused}"
         );
         // Held up, and saying nothing of why.
         let held = stands(serde_json::json!({ "by": "something" }));
         let refused = refuse_by_how_it_stands(&held).unwrap_err().to_string();
-        assert!(refused.contains("The node is held up"), "{refused}");
+        assert!(
+            refused.starts_with("The node does not say why.\nThe node cannot go on"),
+            "{refused}"
+        );
 
         // The version comes first.
         let another = Ok(serde_json::json!({
@@ -1663,7 +1666,7 @@ mod tests {
         }));
         let refused = refuse_by_how_it_stands(&another).unwrap_err().to_string();
         assert!(
-            refused.contains("is not sent to a node of another version"),
+            refused.contains("does not send it to a node of another version"),
             "{refused}"
         );
         assert!(!refused.contains("The node is held up"), "{refused}");
@@ -1671,7 +1674,7 @@ mod tests {
         let refused = refuse_by_how_it_stands(&not_reached)
             .unwrap_err()
             .to_string();
-        assert!(refused.contains("could not be learned"), "{refused}");
+        assert!(refused.contains("could not find the version"), "{refused}");
     }
 
     /// `cordelia stats` on a relay says its room against its cap
@@ -1727,9 +1730,9 @@ mod tests {
              gui/$(id -u) {plist} || (sleep 30; launchctl bootstrap gui/$(id -u) {plist})"
         );
         let after = format!(
-            "They should be the same: a node goes on running the version it was started as \
-             until it is restarted. Where it runs as the service that the install script set \
-             up, restart it with `{restart}`; otherwise stop it and start it again."
+            "They must be the same. A node keeps the version that it started with until it \
+             restarts. Where it runs as the service that the install script set up, restart it \
+             with this command:\n  {restart}\nOr stop it and start it again."
         );
         let other = version_note_on(Some("0.2.0-alpha.11"), "0.2.0-alpha.12", "macos").unwrap();
         assert_eq!(
@@ -2158,7 +2161,7 @@ mod tests {
         assert!(held.is_some());
         let second = lock_data_dir(dir.path()).unwrap_err().to_string();
         assert!(
-            second.starts_with("another node is running on the data directory"),
+            second.starts_with("another node runs on the data directory"),
             "{second}"
         );
         assert!(second.contains("Nothing was changed."), "{second}");
@@ -2332,13 +2335,13 @@ mod tests {
         for os in ["linux", "macos"] {
             let stop = cordelia_api::commands::stop_command(os);
             let restart = cordelia_api::commands::restart_command(os);
-            assert!(not_opened_beside_its_node(dir.path(), os).contains(&format!("(`{stop}`")));
+            assert!(not_opened_beside_its_node(dir.path(), os).ends_with(&format!(":\n  {stop}")));
             let said = not_read_beside_another_version(dir.path(), 10, 19, os);
             assert!(
-                said.contains("`cordelia status` asks the node itself"),
+                said.contains("Run cordelia status to ask the node itself."),
                 "{said}"
             );
-            assert!(said.contains(&format!("(`{restart}`)")), "{said}");
+            assert!(said.ends_with(&format!(":\n  {restart}")), "{said}");
         }
     }
 
@@ -2361,10 +2364,10 @@ mod tests {
             assert_eq!(not_running_line(os), format!("  Running:   no. {start}"));
             for said in [not_running_line(os), cannot_reach_says("u", &"e", os)] {
                 assert!(
-                    said.contains(&format!("Start it with `{service}`")),
+                    said.contains(&format!("Start it with {service}.")),
                     "{said}"
                 );
-                assert!(!said.contains("Start it with `cordelia start`"), "{said}");
+                assert!(!said.contains("Start it with cordelia start"), "{said}");
             }
             assert_eq!(
                 cannot_reach_says("http://127.0.0.1:1/api/v1/status", &"refused", os),
@@ -2411,41 +2414,41 @@ mod tests {
         let said = let_go_says("lab", false, None);
         assert!(
             said.starts_with(
-                "This device holds lab no longer. It held it by a carry, with no folder mapped \
-                 to it: nothing more of lab is sent from here or fetched"
+                "This device no longer has lab. It had it from sync carry, with no folder mapped \
+                 to it. This device no longer sends or fetches lab."
             ),
             "{said}"
         );
         assert!(
-            said.contains("what it had brought in and had not yet sent to a relay is not sent"),
+            said.contains("What it copied in and did not send to a relay is not sent."),
             "{said}"
         );
-        assert!(said.ends_with("Your other devices keep what they hold of it."));
+        assert!(said.ends_with("Your other devices keep what they have of it."));
         // Where the statement lists this device alone there is no other
         // device, and nothing is said of one.
         let alone = let_go_says("lab", true, None);
         assert!(!alone.contains("other devices"), "{alone}");
         assert!(
-            alone.ends_with("had not yet sent to a relay is not sent."),
+            alone.ends_with("did not send to a relay is not sent."),
             "{alone}"
         );
         // Where the node read the relays before it let go (decision
         // 2026-10-17 §4.6): a relay held each version that it asked about.
         assert_eq!(
             let_go_says("lab", false, Some(12)),
-            "This device holds lab no longer. It held it by a carry, with no folder mapped to \
-             it: a relay held each of its 12 versions when it was read just now, so nothing is \
-             lost by it. Your other devices keep what they hold of it."
+            "This device no longer has lab. It had it from sync carry, with no folder mapped to \
+             it. A relay had each of its 12 versions just now, so nothing is lost. Your other \
+             devices keep what they have of it."
         );
         assert_eq!(
             let_go_says("lab", true, Some(1)),
-            "This device holds lab no longer. It held it by a carry, with no folder mapped to \
-             it: a relay held its 1 version when it was read just now, so nothing is lost by it."
+            "This device no longer has lab. It had it from sync carry, with no folder mapped to \
+             it. A relay had its 1 version just now, so nothing is lost."
         );
         assert_eq!(
             let_go_says("~", true, Some(0)),
-            "This device holds home memory no longer. It held it by a carry, with no folder \
-             mapped to it: this device wrote none of its versions, so nothing is lost by it."
+            "This device no longer has home memory. It had it from sync carry, with no folder \
+             mapped to it. This device wrote none of its versions, so nothing is lost."
         );
     }
 
@@ -2464,8 +2467,8 @@ mod tests {
         assert_eq!(
             reading_says("lab", &reading),
             [
-                "Reading lab at relay-one: 4.0 MiB so far.",
-                "Reading lab at relay-two: 8.1 MiB so far.",
+                "relay-one: 4.0 MiB of lab read so far.",
+                "relay-two: 8.1 MiB of lab read so far.",
             ]
         );
         assert!(reading_says("lab", &serde_json::json!({ "read": "00" })).is_empty());
@@ -2503,8 +2506,8 @@ mod tests {
         assert_eq!(
             said,
             [
-                "Reading lab at relay-one: 4.0 MiB so far.",
-                "Reading lab at relay-one: 8.0 MiB so far.",
+                "relay-one: 4.0 MiB of lab read so far.",
+                "relay-one: 8.0 MiB of lab read so far.",
             ]
         );
         // A refusal ends it. With no terminal, the node is told that the
@@ -2579,21 +2582,21 @@ mod tests {
         let said = still_held_says(&after("lab", true)).unwrap();
         assert_eq!(
             said,
-            "This device still holds lab, since a carry or a recovery brought versions into it. \
-             This device has stopped, and sends nothing more: `cordelia sync unmap lab` lets it \
-             go, and asks first where this device's own notes say that it sent a version of lab \
-             to no relay."
+            "This device still has lab, because sync carry or a recovery copied versions into \
+             it. This device has stopped, and sends nothing more. To remove lab from this device, \
+             run cordelia sync unmap lab. Where this device's notes say that a version of lab \
+             went to no relay, that command asks first."
         );
         assert!(!said.contains("waits to be sent") && !said.contains("once a relay"));
         assert!(
             still_held_says(&after("~", true))
                 .unwrap()
-                .contains("`cordelia sync unmap '~'` lets it go")
+                .contains("run cordelia sync unmap '~'.")
         );
         // On a device that sends, the line of a device that sends.
         let sends = still_held_says(&after("lab", false)).unwrap();
         assert!(
-            sends.ends_with("once a relay holds each of its versions."),
+            sends.ends_with("once a relay has each of its versions."),
             "{sends}"
         );
     }
@@ -2615,32 +2618,32 @@ mod tests {
         assert_eq!(
             discard_asks("lab", &not_let_go),
             "lab is not let go: no relay held 3 of its versions.\n\nLetting lab go now drops \
-             those 3 versions from this device.\n  Type `discard` to let lab go with them. \
-             Anything else keeps it: "
+             those 3 versions from this device.\n  Type discard to remove lab from this device, \
+             and them with it. Anything else keeps it: "
         );
         let one = serde_json::json!({ "versions": 1, "said": "a", "where": "b" });
-        assert!(discard_asks("lab", &one).ends_with("go with it. Anything else keeps it: "));
+        assert!(discard_asks("lab", &one).ends_with("and it with it. Anything else keeps it: "));
         assert_eq!(
             discarded_says("lab", 3, false, false),
-            "This device holds lab no longer, and 3 versions that no relay held went with it. \
-             Your other devices keep what they hold of it."
+            "This device no longer has lab, and 3 versions that no relay had went with it. Your \
+             other devices keep what they have of it."
         );
         assert_eq!(
             discarded_says("lab", 1, true, false),
-            "This device holds lab no longer, and 1 version that no relay held went with it."
+            "This device no longer has lab, and 1 version that no relay had went with it."
         );
         // A device that has stopped read no relay: what went is what its
         // own notes said.
         let noted = discarded_says("lab", 2, true, true);
         assert_eq!(
             noted,
-            "This device holds lab no longer, and 2 versions that its own notes said it sent to \
-             no relay went with it."
+            "This device no longer has lab, and 2 versions that its own notes said it sent to no \
+             relay went with it."
         );
         assert!(!noted.contains("no relay held"), "{noted}");
         assert_eq!(
             kept_on_another_word_says("lab"),
-            "lab is still held. Nothing was changed."
+            "This device still has lab. Nothing changed."
         );
     }
 
@@ -2654,16 +2657,17 @@ mod tests {
         let after = |still_held: serde_json::Value| serde_json::json!({ "enabled": true, "generation": 4, "still_held": still_held });
         assert_eq!(
             still_held_says(&after("lab".into())).unwrap(),
-            "This device still holds lab, since a carry or a recovery brought versions into \
-             it: `cordelia sync unmap lab` lets it go, once a relay holds each of its versions."
+            "This device still has lab, because sync carry or a recovery copied versions into it. \
+             To remove it from this device, run cordelia sync unmap lab. That command removes it \
+             once a relay has each of its versions."
         );
         // Home memory is said as that, and its name is one that a shell
         // would read: it is quoted in the command to copy.
         assert_eq!(
             still_held_says(&after("~".into())).unwrap(),
-            "This device still holds home memory, since a carry or a recovery brought versions \
-             into it: `cordelia sync unmap '~'` lets it go, once a relay holds each of its \
-             versions."
+            "This device still has home memory, because sync carry or a recovery copied versions \
+             into it. To remove it from this device, run cordelia sync unmap '~'. That command \
+             removes it once a relay has each of its versions."
         );
         // The name went with its folder: the answer names none.
         let gone = serde_json::json!({ "enabled": true, "generation": 4 });
@@ -2856,7 +2860,7 @@ mod tests {
         assert!(!refused.contains("0.2.0-alpha.6"), "{refused}");
         let was_taken = not_the_nodes_own("localhost");
         assert!(
-            was_taken.contains("0.2.0-alpha.6") && was_taken.contains("write `127.0.0.1`"),
+            was_taken.contains("0.2.0-alpha.6") && was_taken.contains("Write 127.0.0.1."),
             "{was_taken}"
         );
         assert!(!not_the_nodes_own("LOCALHOST").contains("0.2.0-alpha.6"));
@@ -3128,8 +3132,8 @@ mod tests {
         assert_eq!(
             private_data_dir(&data, owners_alone).unwrap(),
             Some(format!(
-                "the data directory {} could be read, written or entered by others than its \
-                 owner and its group: it is now its owner's alone (mode 0700).",
+                "Others than its owner and its group could read, write or enter the data \
+                 directory {}. Now only its owner can use it (mode 0700).",
                 data.display()
             ))
         );
@@ -3247,9 +3251,9 @@ mod tests {
             assert_eq!(
                 cannot_listen_says("127.0.0.1:9473", &taken, os),
                 format!(
-                    "the node's API cannot listen at 127.0.0.1:9473: {taken}\nA node is \
-                     probably running already, as the service: `cordelia status` says. To \
-                     restart it:\n  {restart}"
+                    "the node's API cannot listen at 127.0.0.1:9473: {taken}\nA node probably \
+                     runs already, as the service. Run cordelia status to see. To restart \
+                     it:\n  {restart}"
                 )
             );
         }
@@ -3899,15 +3903,7 @@ mod tests {
         (
             "cordelia-node/src/main.rs",
             include_str!("main.rs"),
-            &[
-                "fn memory_line(",
-                "fn shared_line(",
-                "fn messages_line(",
-                "fn cmd_channels(",
-                "fn names_held(",
-                "fn cmd_stats(",
-                "fn storage_line(",
-            ],
+            &["fn memory_line(", "fn shared_line(", "fn messages_line("],
         ),
         (
             "cordelia-node/src/status_cmd.rs",
@@ -3945,6 +3941,303 @@ mod tests {
                 "pub(crate) fn could_not_go_on(",
             ],
         ),
+        // The words of sync, history, messages, carry and the other
+        // commands (decision 2026-12-19 (one model), section 5, the fourth
+        // area). The lines of `main.rs` that are not the status are under a
+        // name of their own, so that the status's lines can join later.
+        (
+            "cordelia-node/src/msg_cmd.rs",
+            include_str!("msg_cmd.rs"),
+            &[
+                "fn summary_header(",
+                "const TYPE_THE_MESSAGE:",
+                "const ASKS_FOR_AN_ANSWER:",
+                "const ASKS_FOR_NOTHING:",
+                "const NOT_INTO_MEMORY:",
+                "const THE_SENDERS_LINK:",
+                "const FOR_A_PERSON:",
+                "const NOT_MARKED:",
+                "const NOT_SET:",
+                "fn log_question(",
+                "const FROM_A_REMOVED_DEVICE:",
+                "const SEEN_AT_A_TERMINAL:",
+                "pub mod says {",
+                "fn subject_shown(",
+                "fn start_line(",
+                "fn end_line(",
+                "fn body_and_link(",
+                "fn fenced(",
+                "fn time_of(",
+                "fn of(config_path: &str)",
+                "fn status(&self)",
+                "fn asked_first(",
+                "fn held_up(",
+                "fn refusal_line(",
+                "fn pair_said(",
+                "fn refused_by(",
+                "fn shared_summary_line(",
+                "fn summary_for(",
+                "fn shared_framed(",
+                "fn answers_and_read_on(",
+                "fn asks_said(",
+                "fn shared_readout_for(",
+                "fn not_an_id(",
+                "fn framed(",
+                "fn on_device(",
+                "fn readout_for(",
+                "fn flags_refused(",
+                "fn shared_sent_says(",
+                "fn sent_says(",
+                "fn log(",
+                "fn shared_log_question(",
+                "fn shared_marked_says(",
+                "fn shared_log_says(",
+                "fn marked_says(",
+                "fn where_read(",
+                "fn device_named(",
+                "fn already_read_says(",
+                "fn log_says(",
+                "fn allow_asked(",
+                "fn set_on_said(",
+                "fn allow_look_says(",
+                "fn allow_question(",
+                "fn allow_done_says(",
+                "fn allow(",
+                "fn status_bound_lines(",
+            ],
+        ),
+        (
+            "cordelia-node/src/sync_cmd.rs",
+            include_str!("sync_cmd.rs"),
+            &[
+                "fn home_offer(",
+                "fn home_on_offer(",
+                "fn sync_settings(",
+                "fn let_go_says(",
+                "fn reading_says(",
+                "fn discard_asks(",
+                "fn kept_on_another_word_says(",
+                "fn discarded_says(",
+                "fn still_held_says(",
+                "fn mapping_meant<",
+                "fn cmd_sync(",
+                "const ONLY_MAPPED_FOLDERS_SYNC:",
+                "const NOTHING_LEFT_TO_EXCLUDE:",
+                "fn setting_changes(",
+                "fn folder_activity(",
+                "fn sync_label(",
+                "fn found_row_as_stored(",
+                "fn map_would_sync_another(",
+                "fn print_sync_scope(",
+                "fn folder_state(",
+            ],
+        ),
+        (
+            "cordelia-node/src/history_cmd.rs",
+            include_str!("history_cmd.rs"),
+            &[
+                "fn list(",
+                "fn restore(",
+                "fn drop(",
+                "fn since_time(",
+                "const ESCAPED:",
+                "fn size(",
+                "fn when(",
+                "fn device(",
+                "fn change(",
+                "fn summary(",
+                "fn records(",
+                "fn envelope(",
+                "fn shown(",
+                "const WHEN_IT_SYNCS:",
+                "fn restored(",
+                "fn dropped(",
+                "const WHAT_STAYS:",
+            ],
+        ),
+        (
+            "cordelia-node/src/carry_cmd.rs",
+            include_str!("carry_cmd.rs"),
+            &[
+                "fn carry(",
+                "fn of_the_keys_that_count(",
+                "fn told(",
+                "fn bytes_of(",
+                "const MAY_HAVE_CHANGED:",
+                "const MAY_HAVE_CHANGED_SEVERAL:",
+                "fn from_keys(",
+                "fn above_asks(",
+                "fn word_for(",
+                "fn new_not_read_says(",
+                "fn of(found",
+                "fn lines(&self, name",
+                "fn signed_lines(",
+                "fn not_read_lines(",
+                "fn with_the_phrase_says(",
+                "fn with_the_phrase(",
+                "fn left_out_line(",
+                "fn minutes(",
+                "fn carried_lines(",
+            ],
+        ),
+        (
+            "cordelia-node/src/init_cmd.rs",
+            include_str!("init_cmd.rs"),
+            &[
+                "fn from_a_later_version(",
+                "fn from_an_earlier_version(",
+                "fn a_step_did_not_finish(",
+                "fn init_says(",
+                "fn was_open_says(",
+                "fn not_private_says(",
+                "fn private_data_dir(",
+                "fn cmd_init(",
+            ],
+        ),
+        (
+            "cordelia-node/src/start_cmd.rs",
+            include_str!("start_cmd.rs"),
+            &[
+                "fn lock_data_dir(",
+                "fn cannot_listen_says(",
+                "fn cmd_start(",
+                "fn result(self)",
+                "fn p2p_bind_addr(",
+                "fn home_memory_elsewhere(",
+            ],
+        ),
+        (
+            "cordelia-node/src/info_cmd.rs",
+            include_str!("info_cmd.rs"),
+            &[
+                "fn cmd_peers(",
+                "fn relay_line(",
+                "fn cmd_channels(",
+                "fn names_held(",
+                "fn cmd_stats(",
+                "fn storage_line(",
+                "fn format_bytes(",
+                "fn cmd_pubkey(",
+            ],
+        ),
+        (
+            "cordelia-node/src/local_api.rs",
+            include_str!("local_api.rs"),
+            &[
+                "fn not_the_nodes_own(",
+                "fn cannot_reach_says(",
+                "fn local_api(",
+                "fn still_waiting(",
+                "fn api_post_within(",
+                "fn api_post_told_of(",
+                "const NOT_SENT_TO_ANOTHER_VERSION:",
+                "const VERSION_NOT_LEARNED:",
+                "const NOT_WHILE_HELD_UP:",
+                "fn refuse_by_how_it_stands(",
+                "const NOT_OPENED_BESIDE_ANOTHER_VERSION:",
+                "fn not_opened_beside_its_node(",
+                "fn not_read_beside_another_version(",
+                "fn version_note_on(",
+            ],
+        ),
+        (
+            "cordelia-node/src/main.rs, its commands",
+            include_str!("main.rs"),
+            &["fn main()"],
+        ),
+        (
+            "cordelia-api/src/commands.rs",
+            include_str!("../../cordelia-api/src/commands.rs"),
+            &[
+                "fn start_says(",
+                "fn restart_says(",
+                "fn under_the_old_key_says(",
+                "fn says(e: &PersonError)",
+                "fn list(",
+                "fn clear(",
+                "fn add(",
+                "fn not_fetched(",
+                "fn change_prepare(",
+            ],
+        ),
+        (
+            "cordelia-api/src/sync.rs",
+            include_str!("../../cordelia-api/src/sync.rs"),
+            &[
+                "const EVERYTHING_FOUND_IS_REFUSED:",
+                "fn set_claude(",
+                "fn check_mapping(",
+                "fn add_mapping_looked(",
+                "const SETTINGS_CHANGED_UNDER_MAP:",
+                "fn remove_mapping(",
+                "fn unmapped(",
+                "fn discarded(",
+            ],
+        ),
+        (
+            "cordelia-api/src/messages.rs",
+            include_str!("../../cordelia-api/src/messages.rs"),
+            &[
+                "fn read(",
+                "fn step_2(",
+                "fn log(",
+                "fn allow_of(",
+                "fn why_not_applied(",
+            ],
+        ),
+        (
+            "cordelia-api/src/sender.rs",
+            include_str!("../../cordelia-api/src/sender.rs"),
+            &["pub enum Refused"],
+        ),
+        (
+            "cordelia-api/src/history.rs",
+            include_str!("../../cordelia-api/src/history.rs"),
+            &[
+                "fn store_of(",
+                "fn id_of(",
+                "fn show(",
+                "fn turn(",
+                "fn text_now(",
+                "fn set_aside_refusal(",
+                "fn refused_by_history(",
+                "fn holds_a_text_set_aside<",
+                "const FROM:",
+                "fn refusal_of(",
+                "fn restore_one(",
+                "fn drop_with(",
+            ],
+        ),
+        (
+            "cordelia-api/src/carry.rs",
+            include_str!("../../cordelia-api/src/carry.rs"),
+            &[
+                "const WORD_TAKEN:",
+                "const BATCH_TAKEN:",
+                "const BATCH_NOT_SIGNED:",
+                "const REVISION_MAY_NOT_BE:",
+                "fn named_key(",
+            ],
+        ),
+        (
+            "cordelia-api/src/carrying.rs",
+            include_str!("../../cordelia-api/src/carrying.rs"),
+            &[
+                "const CONNECTION_CHANGED:",
+                "const NEW_CHANNEL_NOT_READ:",
+                "fn handed(",
+                "const HOLDS_NO_LEFT_SECRET:",
+                "fn carry_name(",
+                "const NO_FOLDER_FOR_ABOVE:",
+                "fn take_from(",
+                "fn read_proved(",
+            ],
+        ),
+        (
+            "cordelia-api/src/error.rs",
+            include_str!("../../cordelia-api/src/error.rs"),
+            &["pub enum ApiError", "fn from("],
+        ),
     ];
 
     /// The sources whose words follow ASD-STE100 (decision 2026-12-19 (one
@@ -3970,6 +4263,24 @@ mod tests {
         "cordelia-node/src/device_entries/leave.rs",
         "cordelia-node/src/indicator.rs",
         "cordelia-node/src/status_cmd.rs",
+        "cordelia-node/src/msg_cmd.rs",
+        "cordelia-node/src/sync_cmd.rs",
+        "cordelia-node/src/history_cmd.rs",
+        "cordelia-node/src/carry_cmd.rs",
+        "cordelia-node/src/init_cmd.rs",
+        "cordelia-node/src/start_cmd.rs",
+        "cordelia-node/src/info_cmd.rs",
+        "cordelia-node/src/local_api.rs",
+        "cordelia-node/src/main.rs, its commands",
+        "cordelia-api/src/commands.rs",
+        "cordelia-api/src/sync.rs",
+        "cordelia-api/src/messages.rs",
+        "cordelia-api/src/sender.rs",
+        "cordelia-api/src/history.rs",
+        "cordelia-api/src/carry.rs",
+        "cordelia-api/src/carrying.rs",
+        "cordelia-api/src/error.rs",
+        "cordelia-node/src/main.rs",
     ];
 
     /// The most words in a sentence (decision 2026-12-19 (one model), rule
@@ -5145,10 +5456,10 @@ mod tests {
         assert_eq!(
             msg_cmd::status_bound_lines(&messages, now),
             [
-                "  Messages:  between notes and work, sending stops at 20 until 09:00 UTC (you \
+                "  Messages:  between notes and work, the limit is 20 unread until 09:00 UTC (you \
                  set it on this device)",
-                "  Messages:  from plans to every agent, only the hourly limits stop sending \
-                 until 08:00 UTC on 2027-01-18 (you set it on \"laptop\")",
+                "  Messages:  from plans to every agent, only the hourly limits apply until 08:00 \
+                 UTC on 2027-01-18 (you set it on \"laptop\")",
             ]
         );
         // The usual hold says nothing: no bound, or no object at all.
@@ -5251,20 +5562,20 @@ mod tests {
         let says = |made| init_says(made, "~/.cordelia", false).unwrap();
         assert_eq!(
             says(all),
-            "Made this device's key and database in ~/.cordelia. Run `cordelia start` to begin."
+            "Made the ID and database of this device in ~/.cordelia. Run cordelia start to begin."
         );
         assert_eq!(
             says(forced),
             "Made a new node token, and wrote this device's configuration file again. Run \
-             `cordelia start` to begin."
+             cordelia start to begin."
         );
         assert_eq!(
             says(a_database_put_back),
-            "Made this device's database. Run `cordelia start` to begin."
+            "Made this device's database. Run cordelia start to begin."
         );
         assert_eq!(
             says(Made::default()),
-            "This device has its key and database already: nothing changed."
+            "This device has its ID and database already. Nothing changed."
         );
     }
 
@@ -5503,7 +5814,10 @@ mod tests {
         let said = from_an_earlier_version(std::path::Path::new("<data directory>"));
         assert_eq!(said.lines().count(), 3, "{said}");
         let said = from_an_earlier_version(std::path::Path::new("/home/sam/.cordelia"));
-        assert!(said.contains("move /home/sam/.cordelia aside"), "{said}");
+        assert!(
+            said.contains("Move /home/sam/.cordelia to another place"),
+            "{said}"
+        );
     }
 
     #[test]
