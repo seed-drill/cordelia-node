@@ -17,10 +17,6 @@ use crate::shared::tests::{Shared, bob, holds, member, stores};
 use crate::shared_anew::tests::{anew_keeping, filed_as, holds_at_line_at, written_by};
 use cordelia_storage::shared_anew::MadeRow;
 
-/// The record, as it is in the repository.
-const RECORD: &str =
-    include_str!("../../../../docs/decisions/2026-11-06-joining-by-pull-request.md");
-
 /// The view on device 0 of the repository `repository` at `now`.
 fn view_of(s: &Several, repository: &str, now: i64) -> Value {
     views(&s[0].conn, &s[0].identity, &own_relays(), None, None, now)
@@ -353,7 +349,6 @@ fn a_view_is_in_step_only_where_nothing_waits_on_the_list() {
             .contains("Read 20 minutes ago"),
         "{view}"
     );
-    assert!(RECORD.contains("older than two read intervals (`MEMBERS_READ_OVERDUE_SECS`)"));
     // A read that counts for nothing is a line, with every member in.
     let behind = after_read(
         &s[0].conn,
@@ -409,12 +404,9 @@ fn the_read_says_how_old_the_clones_copy_is_or_that_it_is_not_known() {
         )
     );
     assert!(!unknown.contains("stale") && !unknown.contains("old"));
-    // Rule 3's own words.
-    assert!(RECORD.contains("list of <identity> read from your clone, fetched 2 hours ago"));
     // Where something waits on the list, its line ends with when the next
     // read is (#323 item 1), in rule 3's words.
     assert_eq!(next_read_line(140), "Next read in about 2 minutes.");
-    assert!(RECORD.contains("Next read in about 2 minutes."));
     assert_eq!(next_read_line(80), "Next read in about 1 minute.");
     assert_eq!(next_read_line(600), "Next read in about 10 minutes.");
     for due in [29, 0, -5] {
@@ -1520,41 +1512,6 @@ fn a_making_anew_at_a_removal_shows_its_line_until_the_list_names_the_new_channe
         follows::made_lines(&s[0].conn).unwrap()[0].named_at,
         Some(now + 4)
     );
-}
-
-// ── The words ────────────────────────────────────────────────────────
-
-/// Each line of rules 4.5 to 4.7, 5 and 6 that is said here as the record
-/// writes it, the record says.
-#[test]
-fn the_record_says_each_line() {
-    let lines = [
-        format!(
-            "{}<label>, <label> and <n> more",
-            joined_line("<name>", "<commit>", &[], 0)
-        ),
-        dropped_line("<label>", "<name>").replace("'<name>'", "<name>"),
-        gate_line("<label>", "<name>"),
-        line_changed_line("<identity>", "<name>", "<commit>"),
-        handing_line("<name>", "<label>"),
-        put_the_line("<name>", true),
-        not_said_line("<label>", "<name>"),
-        not_followed_line("<name>"),
-    ];
-    for line in lines {
-        assert!(RECORD.contains(&line), "the record does not say: {line}");
-    }
-    // The table's line of a member who cannot, in its parts.
-    for part in [
-        "has not been reset since you removed",
-        "To reset it: cordelia shared reset <name>",
-        "not reached at its relays",
-        "full",
-        "this device shares it with no one new until then.",
-    ] {
-        assert!(RECORD.contains(part), "{part}");
-    }
-    assert!(FOLDER.starts_with('/'));
 }
 
 // ── What it costs ────────────────────────────────────────────────────

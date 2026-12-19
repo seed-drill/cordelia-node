@@ -1,12 +1,11 @@
 //! The test of the commands' words (decision 2026-10-10 §13, "The
 //! commands' words"): the texts of §5.2 to §5.5 that the node words, byte
-//! for byte. Each text is written here as the record writes it, with its
-//! placeholders in angle brackets; the test checks that the record says
-//! each line of it, and that the node says it, filled in. A text the record
-//! changes, or the node, fails here until the other follows. The command's
-//! own lines (the summary, `accept`'s wait, `shared anew`'s question and
-//! the help of `cordelia channels`) are tested beside the command
-//! (`cordelia-node/src/shared_cmd.rs`).
+//! for byte. Each text is written here with its placeholders in angle
+//! brackets, and the test checks that the node says it, filled in. The
+//! words are in the code, and no record is read (decision 2026-12-19 (one
+//! model), rule 6). The command's own lines (the summary, `accept`'s wait,
+//! `shared anew`'s question and the help of `cordelia channels`) are tested
+//! beside the command (`cordelia-node/src/shared_cmd.rs`).
 
 use super::*;
 use crate::several::Several;
@@ -14,10 +13,6 @@ use crate::shared::tests::{bob, member};
 use crate::shared_routes::{UnsubscribeRequest, subscribe_plan, unsubscribe_of};
 use cordelia_storage::meta;
 use serde_json::json;
-
-/// The record, as it is in the repository.
-const RECORD: &str =
-    include_str!("../../../../docs/decisions/2026-10-10-a-shared-channel-for-messages.md");
 
 /// The relay of the record's examples, known by its key.
 const AT: [u8; 32] = [3; 32];
@@ -29,14 +24,10 @@ fn relays() -> Vec<OwnRelay> {
     }]
 }
 
-/// `template`, a text as the record writes it, with each placeholder in
-/// angle brackets filled by `values` in turn: a value that is the
-/// placeholder itself leaves it as it is, as the node prints it. Each line
-/// of the template must be in the record.
+/// `template`, a text with each placeholder in angle brackets filled by
+/// `values` in turn: a value that is the placeholder itself leaves it as
+/// it is, as the node prints it.
 fn says(template: &str, values: &[&str]) -> String {
-    for line in template.lines() {
-        assert!(RECORD.contains(line), "the record does not say: {line}");
-    }
     let mut out = String::new();
     let mut rest = template;
     let mut values = values.iter();

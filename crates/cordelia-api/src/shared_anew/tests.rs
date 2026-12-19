@@ -5265,10 +5265,6 @@ fn a_device_with_no_new_key_is_named_until_it_updates() {
     assert!(seen.not_updated.is_empty());
 }
 
-/// The record of the switch, whose words the commands say.
-const SWITCH_RECORD: &str =
-    include_str!("../../../../docs/decisions/2026-12-16-post-quantum-seals.md");
-
 /// What a command refused on a device on a change of an old layout says.
 fn finish_update_first<T: std::fmt::Debug>(out: Out<T>, what: &str) {
     match out {
@@ -5376,7 +5372,6 @@ fn on_an_old_change_no_card_is_filed() {
         "move_plan",
     );
     finish_update_first(make_move(conn, identity, &moving.what, now), "make_move");
-    assert!(SWITCH_RECORD.contains(sharing::FINISH_UPDATE_FIRST));
 
     // Nothing owed is reset, or said to wait.
     assert!(after_the_switch_on(&s, 0).is_empty());

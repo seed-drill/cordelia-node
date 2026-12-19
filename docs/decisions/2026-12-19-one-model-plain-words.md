@@ -1,7 +1,7 @@
 # Decision: one model of what holds, and its words in ASD-STE100
 
 **Date**: 2026-12-19
-**Status**: Proposed. The owner asked for both on 19 December, and to build them now. Revised after a review the same day: the simpler shape (keep `holds`, words where they are, the scan extended), and the shared hold of a removed device stays amber. Slice 1 built.
+**Status**: Proposed. The owner asked for both on 19 December, and to build them now. Revised after a review the same day: the simpler shape (keep `holds`, words where they are, the scan extended), and the shared hold of a removed device stays amber. The owner agreed the design, and rule 1's departure, the same day. Slice 1 and slice 2's first step built. A limit found in the build: the reset's listing reads two keys at each pass, so where many keys are missing, some can come after its minute; the check after the yes refuses then.
 **Cited as**: "decision 2026-12-19 (one model), rule 2".
 **Amends**: decision 2026-12-16 (post-quantum seals), rule 13 (the maker's amber, for another person's device); the owner's ruling of 6 November on the joining record's ambers (`repository_status.rs`), for `left_out` and `left_out_of_it`; decision 2026-11-11 (plain words) §4 and §8 (the records quote the words; the scan); decision 2026-10-10 §13 (the commands' words test). It keeps decision 2026-11-11's rules 1 to 6 and its glossary, and adds to them.
 

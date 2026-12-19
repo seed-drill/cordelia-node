@@ -28,10 +28,6 @@ fn relay() -> [u8; 32] {
     NodeIdentity::from_seed([0x52; 32]).unwrap().public_key()
 }
 
-/// The record, as it is in the repository.
-const RECORD: &str =
-    include_str!("../../../../docs/decisions/2026-11-06-joining-by-pull-request.md");
-
 /// The yes's last line, as rules 2.2 and 2.3 give it: who reads the
 /// channel, every device of each person on the list (decision 2026-10-10,
 /// property 19).
@@ -134,13 +130,10 @@ fn follows_from(commit: &str) -> String {
     )
 }
 
-/// `template`, a line as rule 2.2 or 2.4 writes it, which the record must
-/// say, with each placeholder in angle brackets filled by `values` in turn.
+/// `template`, a line of rule 2.2 or 2.4, with each placeholder in angle
+/// brackets filled by `values` in turn. The words are in the code, and no
+/// record is read (decision 2026-12-19 (one model), rule 6).
 fn says(template: &str, values: &[&str]) -> String {
-    assert!(
-        RECORD.contains(template),
-        "the record does not say: {template}"
-    );
     let mut out = String::new();
     let mut rest = template;
     let mut values = values.iter();

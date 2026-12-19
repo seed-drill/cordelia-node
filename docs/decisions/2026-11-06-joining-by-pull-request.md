@@ -2,6 +2,7 @@
 
 **Date**: 2026-11-06
 **Status**: Accepted on 6 November, and built for `v0.2.0-alpha.19`. Its quoted lines amended by decision 2026-11-11 (plain words). Amended by the person's rulings of 7, 8, 10 and 11 November (section 14); the last two (rule 4.5, and the one line of rule 7) come after alpha.19. It replaces the members record's command, and overturns property 16 of the shared channels record (section 7).
+The words are now in the code (decision 2026-12-19 (one model), rule 6).
 **Cited as**: "decision 2026-11-06 (joining), rule 4". The numbers do not change.
 
 Words used throughout:

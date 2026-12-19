@@ -3630,13 +3630,10 @@ mod tests {
         "letter advice cage absurd amount doctor acoustic avoid letter advice cage above";
 
     /// `add-device`'s yes counts the shared channels the person holds, in
-    /// one line, as the record writes it (decision 2026-10-10 §5.2, made
-    /// terser on 11 November 2026, issue #338), and says nothing of them
-    /// where the person holds none.
+    /// one line (decision 2026-10-10 §5.2, made terser on 11 November 2026,
+    /// issue #338), and says nothing of them where the person holds none.
     #[test]
     fn add_device_counts_the_shared_channels_in_its_one_line() {
-        const RECORD: &str =
-            include_str!("../../../docs/decisions/2026-10-10-a-shared-channel-for-messages.md");
         let yes = |would: &Value| add_device_yes("<device>", would);
         let none = yes(&json!({ "shared": [] }));
         assert_eq!(none, yes(&json!({})));
@@ -3645,15 +3642,20 @@ mod tests {
             { "name": "review-with-alice", "keys": 3 },
             { "name": "design", "keys": 1 },
         ] }));
-        for line in [&none, &one, &two.replace("the 2 ", "the <n> ")] {
-            assert!(
-                RECORD.contains(line.as_str()),
-                "the record does not say: {line}"
-            );
-        }
-        assert!(
-            one.contains(", the shared channel you are in, and"),
-            "{one}"
+        assert_eq!(
+            none,
+            "This gives <device> every name's memory, and the means to read what your devices \
+             write from now on."
+        );
+        assert_eq!(
+            one,
+            "This gives <device> every name's memory, the shared channel you are in, and the \
+             means to read what your devices write from now on."
+        );
+        assert_eq!(
+            two,
+            "This gives <device> every name's memory, the 2 shared channels you are in, and the \
+             means to read what your devices write from now on."
         );
     }
 

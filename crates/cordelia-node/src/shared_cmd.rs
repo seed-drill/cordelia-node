@@ -829,17 +829,10 @@ mod tests {
     use crate::{Cli, Commands, SharedCommand};
     use clap::{CommandFactory, Parser};
 
-    /// The record, as it is in the repository.
-    const RECORD: &str =
-        include_str!("../../../docs/decisions/2026-10-10-a-shared-channel-for-messages.md");
-
-    /// `template` as the record writes it, each placeholder in angle
-    /// brackets filled by `values` in turn; the record must say it.
+    /// `template`, each placeholder in angle brackets filled by `values`
+    /// in turn. The words are in the code, and no record is read
+    /// (decision 2026-12-19 (one model), rule 6).
     fn says(template: &str, values: &[&str]) -> String {
-        assert!(
-            RECORD.contains(template),
-            "the record does not say: {template}"
-        );
         let mut out = String::new();
         let mut rest = template;
         let mut values = values.iter();
@@ -855,8 +848,7 @@ mod tests {
 
     /// The command's own lines of §5.2 to §5.5, byte for byte (decision
     /// 2026-10-10 §13, "The commands' words"), beside the node's, which
-    /// `cordelia-api/src/sharing/words.rs` tests; and the changed help of
-    /// `cordelia channels`.
+    /// `cordelia-api/src/sharing/words.rs` tests.
     #[test]
     fn the_shared_commands_say_what_this_record_says_at_the_command() {
         let six = "able bake cold dune east fair";
@@ -908,11 +900,7 @@ mod tests {
             crate::person_cmd::NOT_A_YES,
             says("That was not a yes. Nothing was done.", &[])
         );
-        // §5.3, the line for one message, as the record words it.
-        says(
-            "Where N is 1, it says `1 message in shared channels waits for this agent.`",
-            &[],
-        );
+        // §5.3, the line for one message.
         assert_eq!(
             crate::msg_cmd::shared_summary_line(&serde_json::json!({ "count": 1 })),
             Some(
@@ -945,14 +933,6 @@ mod tests {
             crate::msg_cmd::says::TO_OR_CHANNEL,
             "Give one of --to <name>, --all and --channel <name>."
         );
-        assert!(RECORD.contains(crate::msg_cmd::says::TO_OR_CHANNEL));
-        // §5.1, the help of `cordelia channels`.
-        let help = Cli::command()
-            .find_subcommand("channels")
-            .and_then(|command| command.get_about().map(|about| about.to_string()))
-            .unwrap();
-        assert!(RECORD.contains(&format!("\"{help}\"")), "{help}");
-        assert!(RECORD.contains("Its help says today \"List subscribed channels\""));
     }
 
     /// `cordelia accept <key>` and `cordelia accept <key> --channel <name>`
