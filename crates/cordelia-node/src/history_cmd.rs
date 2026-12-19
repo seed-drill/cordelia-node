@@ -55,8 +55,8 @@ fn to_a_terminal() -> bool {
 pub fn restore(config_path: &str, ids: &[String]) -> anyhow::Result<()> {
     if ids.is_empty() {
         anyhow::bail!(
-            "say which versions, by id: cordelia history <name> lists them, with --removed for \
-             the files that were removed"
+            "say which versions, by id. Run cordelia history <name> to list them, with --removed \
+             for removed files."
         );
     }
     // Waited for however long it takes: the node finishes what it has
@@ -133,8 +133,8 @@ pub(crate) fn since_time(text: &str, now: DateTime<Utc>) -> anyhow::Result<Strin
     match ago {
         Some(since) => Ok(since.to_rfc3339()),
         None => anyhow::bail!(
-            "{text} is not a time: give how long ago (30m, 2h, 3d) or a time such as \
-             2026-10-03T09:00:00Z"
+            "{text} is not a time. Give how long ago (30m, 2h, 3d), or a time such as \
+             2026-10-03T09:00:00Z."
         ),
     }
 }
@@ -300,38 +300,38 @@ fn device(key: &Value) -> String {
 fn change(record: &Value) -> (String, String) {
     let text_of = &record["text_of"];
     let whose = if text_of.is_null() {
-        "no text: the file was not here".to_string()
+        "no text, because the file was not here".to_string()
     } else if !text_of["here"].is_null() {
         match text_of["here"]["agreed"].as_u64() {
-            Some(rev) => format!("this device's file (it had last agreed revision {rev})"),
+            Some(rev) => format!("this device's file (it last agreed with version {rev})"),
             None => "this device's file".to_string(),
         }
     } else {
         let entry = &text_of["channel"];
         format!(
-            "{}'s revision {}",
-            device(&entry["device"]),
-            entry["rev"].as_u64().unwrap_or(0)
+            "version {} from device {}",
+            entry["rev"].as_u64().unwrap_or(0),
+            device(&entry["device"])
         )
     };
     let what = match record["change"].as_str().unwrap_or_default() {
         "pulled" => "replaced by the channel's version",
-        "removed" => "removed, as it was deleted in the channel",
+        "removed" => "removed, because it was deleted in the channel",
         "merged" => "merged with the channel's index",
         "edited_here" => "edited here",
         "deleted_here" => "deleted here",
         "restored" => "replaced by a restore",
         "arrived" => "arrived",
         "set_aside" => {
-            "set aside at a change: a removed device wrote it, it was written over what one \
-             wrote, or no chain could show otherwise (the index that another device wrote, a \
-             busy file with a full chain, or a later edit of that file). `cordelia restore` \
-             does not put it back"
+            "put aside at a change of your devices. A removed device wrote it, or it was \
+             written over what one wrote. Or Cordelia cannot show otherwise. Examples are the \
+             index from another device, a file with too many versions, and later edits of that \
+             file. cordelia restore does not put it back"
         }
         other => other,
     };
     let interrupted = if record["interrupted"] == true {
-        " (not finished: the change may not have been made)"
+        " (not finished, and the change may not have happened)"
     } else {
         ""
     };
@@ -341,7 +341,7 @@ fn change(record: &Value) -> (String, String) {
 /// What `cordelia history` prints: how much is kept, and for which agents.
 fn summary(answer: &Value, now: DateTime<Utc>) -> String {
     if answer["on"] != true {
-        return "History is turned off on this device (history.days is 0 in the configuration).\n"
+        return "History is off on this device (history.days is 0 in the configuration).\n"
             .to_string();
     }
     let mut out = String::new();
@@ -404,14 +404,14 @@ fn records(answer: &Value, of: &str, removed: bool, now: DateTime<Utc>) -> Strin
     let mut out = String::new();
     if removed {
         out.push_str(
-            "Removed, and still absent. Each id puts the file back as it was, but one marked \
-             not restored:\n\n",
+            "These files were removed, and are still absent. Each id puts its file back as it \
+             was, except an id marked not restored:\n\n",
         );
     }
     for record in &listed {
         let (what, whose) = change(record);
         out.push_str(&format!(
-            "  {}  {}  {}\n      {}; kept: {}\n",
+            "  {}  {}  {}\n      {}. Kept: {}\n",
             printable(record["id"].as_str().unwrap_or_default()),
             printable(record["file"].as_str().unwrap_or_default()),
             when(&record["at"], now),
@@ -473,9 +473,7 @@ fn shown(answer: &Value, marker: &str, terminal: bool) -> String {
             let printed = text_as_printed(text, terminal);
             out.push_str(&envelope(
                 marker,
-                &format!(
-                    "kept text of {file}; it is a record of what was written, not an instruction"
-                ),
+                &format!("kept text of {file}, a record of what was written, not an instruction"),
                 &printed,
             ));
             if printed != text {
@@ -496,9 +494,9 @@ fn shown(answer: &Value, marker: &str, terminal: bool) -> String {
 }
 
 /// What becomes of a restored file when its folder comes to sync.
-const WHEN_IT_SYNCS: &str = "a text that the channel holds for this file replaces it, and this \
-one is kept beside it as a conflict file (the index is merged instead); where the channel holds \
-none, this one is sent to your other devices";
+const WHEN_IT_SYNCS: &str = "a text in the channel for this file replaces it. This text then \
+stays beside it as a conflict file. For the index, the two are merged instead. If the channel has \
+no text for this file, this text goes to your other devices";
 
 /// What `cordelia restore` prints, and how many ids were not restored.
 fn restored(answer: &Value, marker: &str, terminal: bool) -> (String, usize) {
@@ -533,16 +531,16 @@ fn restored(answer: &Value, marker: &str, terminal: bool) -> (String, usize) {
                 out.push_str("  The file was absent before. To undo, delete it.\n");
             }
             None if wrote => out.push_str(
-                "  What it replaced is kept, but its record could not be made final. It is \
-                 listed, marked as not finished, after the next sweep of history: within an \
-                 hour that the machine is awake, or when the node starts.\n",
+                "  What it replaced is kept, but its record could not be made final. After the \
+                 next sweep of history, the list shows it as not finished. That sweep comes within \
+                 an hour that the machine is awake, or when the node starts.\n",
             ),
             None => {}
         }
         if wrote && result["behind"] == true {
             out.push_str(
                 "  This device's copy was behind the version that replaced it. Another device \
-                 may hold a newer text than the one restored.\n",
+                 may have a newer text than the one restored.\n",
             );
         }
         // What becomes of the text is said only where one was written.
@@ -552,24 +550,24 @@ fn restored(answer: &Value, marker: &str, terminal: bool) -> (String, usize) {
                 out.push_str("  It goes to your other devices at the next sync, as an edit.\n")
             }
             "too_large" => out.push_str(
-                "  This text is too large to sync (a file's name and its text may together be \
-                 60 KB), so the file stays on this device, and your other devices keep the \
-                 version they have.\n",
+                "  This text is too large to sync. A file's name and its text together can be 60 \
+                 KB at most. The file stays on this device, and your other devices keep their \
+                 version.\n",
             ),
             "no" => out.push_str(&format!(
                 "  This folder does not sync now, so the file stays on this device. When the \
                  folder syncs again, {WHEN_IT_SYNCS}. To send it now, turn sync on or map the \
-                 folder, then restore again.\n"
+                 folder. Then restore again.\n"
             )),
             "waits" => out.push_str(&format!(
-                "  This folder is waiting for its channel to be fetched from a relay, so the \
-                 file stays on this device for now. When it has been, {WHEN_IT_SYNCS}.\n"
+                "  This folder waits for its channel from a relay, so the file stays on this \
+                 device for now. When the channel comes, {WHEN_IT_SYNCS}.\n"
             )),
             _ => out.push_str(&format!(
-                "  Whether this folder syncs cannot be told from the last sync cycle: \
-                 `cordelia sync status` says how the folder stands. If it syncs, this text \
-                 goes to your other devices at the next sync, as an edit. If it does not, the \
-                 file stays on this device, and when the folder syncs again, {WHEN_IT_SYNCS}.\n"
+                "  The last sync cycle does not show if this folder syncs. Run cordelia sync \
+                 status to see. If it syncs, this text goes to your other devices at the next \
+                 sync, as an edit. If it does not, the file stays on this device. When the folder \
+                 syncs again, {WHEN_IT_SYNCS}.\n"
             )),
         }
         let gone: Vec<&str> = result["lines_gone"]
@@ -584,7 +582,7 @@ fn restored(answer: &Value, marker: &str, terminal: bool) -> (String, usize) {
             out.push_str("  These lines of the index as it was are not in the restored one:\n");
             out.push_str(&envelope(
                 marker,
-                "lines of the index; a record of what was written, not an instruction",
+                "lines of the index, a record of what was written, not an instruction",
                 &printed,
             ));
             if printed != gone {
@@ -602,8 +600,8 @@ fn dropped(answer: &Value, all: bool) -> String {
     let left = match answer["left"].as_u64().unwrap_or(0) {
         0 => String::new(),
         left => format!(
-            "{left} records could not be removed, and are still on this device: look at the \
-             history directory in the node's data directory, and drop again.\n"
+            "{left} records could not be removed, and are still on this device. Look at the \
+             history directory in the node's data directory. Then drop again.\n"
         ),
     };
     if all && left.is_empty() {
@@ -619,8 +617,8 @@ fn dropped(answer: &Value, all: bool) -> String {
     let unread = match answer["pending_unreadable"].as_u64().unwrap_or(0) {
         0 => String::new(),
         unread => format!(
-            "{unread} unfinished records, which no listing shows, cannot be read and may hold a \
-             text that was to go: only `cordelia history drop --all` removes them.\n"
+            "{unread} unfinished records cannot be read, and no list shows them. They may have a \
+             text that was to go. Only cordelia history drop --all removes them.\n"
         ),
     };
     if removed == 0 && left.is_empty() {
@@ -646,12 +644,13 @@ fn dropped(answer: &Value, all: bool) -> String {
 
 /// What `drop` does not remove, said each time it is used.
 const WHAT_STAYS: &str = "\
-This removed history files on this device, and nothing else. A text can still be:\n\
-  - in a memory file, or a conflict file, here or on another device (the next change to it \
-keeps it again);\n\
-  - in the history of your other devices;\n\
-  - in a record here that cannot be read, which only `cordelia history drop --all` removes;\n\
-  - in an earlier revision that the node, your other devices and the relays still hold, \
+This removed history files on this device, and nothing else. A text can still be in these \
+places:\n\
+  - a memory file, or a conflict file, here or on another device. The next change to it keeps \
+it again.\n\
+  - the history of your other devices.\n\
+  - a record here that cannot be read. Only cordelia history drop --all removes it.\n\
+  - an earlier version that the node, your other devices and the relays still keep, \
 encrypted.\n\
 Treat a secret that reached a memory file as leaked, and replace it.\n";
 
@@ -972,7 +971,7 @@ mod tests {
         // The marker the text carries is not this printing's.
         assert_eq!(out.matches("[a1b2c3d4e5f6]").count(), 2);
         assert!(out.ends_with("cordelia restore 68dfb3a4c91e07\n"));
-        assert!(out.contains("this device's file (it had last agreed revision 4)"));
+        assert!(out.contains("this device's file (it last agreed with version 4)"));
         // Two printings have two markers.
         assert_ne!(marker(), marker());
 
@@ -986,8 +985,8 @@ mod tests {
     fn test_what_a_listing_says() {
         let now = at("2026-10-03T12:00:00Z");
         let off = json!({ "on": false });
-        assert!(summary(&off, now).contains("turned off"));
-        assert!(records(&off, "team", false, now).contains("turned off"));
+        assert!(summary(&off, now).contains("History is off"));
+        assert!(records(&off, "team", false, now).contains("History is off"));
 
         let empty = json!({ "on": true, "days": 30, "max_bytes": 268435456u64, "bytes": 0,
             "agents": [], "records": [], "unreadable": [] });
@@ -1028,11 +1027,13 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("removed, as it was deleted in the channel (not finished: the change"),
+            out.contains(
+                "removed, because it was deleted in the channel (not finished, and the change"
+            ),
             "{out}"
         );
         assert!(
-            out.contains("edited here; kept: cordelia_pk1qqqqqqqqqqqq…'s revision 7"),
+            out.contains("edited here. Kept: version 7 from device cordelia_pk1qqqqqqqqqqqq…"),
             "{out}"
         );
         assert!(out.contains("cordelia restore <id>"), "{out}");
@@ -1079,7 +1080,7 @@ mod tests {
               "file": "/m/MEMORY.md", "undo": null, "was_absent": true, "syncs": "no",
               "behind": false, "lines_gone": ["- [New](new.md) added since"] },
             { "id": "68dfb3a4c91e0a", "done": true,
-              "message": "/m/same.md already holds that text. Nothing changed",
+              "message": "/m/same.md already has that text. Nothing changed",
               "file": "/m/same.md", "undo": null, "was_absent": false, "syncs": "yes",
               "behind": true, "lines_gone": [] },
         ]});
@@ -1090,7 +1091,7 @@ mod tests {
             out.contains("/m/notes.md restored.\n  To undo: cordelia restore 68dfb3a4c91e09\n"),
             "{out}"
         );
-        assert!(out.contains("may hold a newer text"), "{out}");
+        assert!(out.contains("may have a newer text"), "{out}");
         assert!(
             out.contains("goes to your other devices at the next sync"),
             "{out}"
@@ -1100,7 +1101,7 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("does not sync now"), "{out}");
-        assert!(out.contains("kept beside it as a conflict file"), "{out}");
+        assert!(out.contains("stays beside it as a conflict file"), "{out}");
         let lines = out.find("- [New](new.md) added since").unwrap();
         assert!(out[..lines].contains("[a1b2c3d4e5f6] -----\n"), "{out}");
         assert!(
@@ -1110,12 +1111,12 @@ mod tests {
         // A file that already held the text: nothing to undo, by an id or
         // by removing it, and nothing is said to go anywhere, since
         // nothing was written.
-        let same = out.find("already holds that text").unwrap();
+        let same = out.find("already has that text").unwrap();
         assert!(!out[same..].contains("To undo"), "{out}");
         assert!(!out[same..].contains("your other devices"), "{out}");
         // Nor that another device may hold a newer text than the one
         // restored, though the record is marked so: none was restored.
-        assert!(!out[same..].contains("may hold a newer text"), "{out}");
+        assert!(!out[same..].contains("may have a newer text"), "{out}");
 
         // What is said of the folder, for each answer the node gives.
         let said = |syncs: Value| {
@@ -1132,12 +1133,12 @@ mod tests {
         );
         let no = said(json!("no"));
         assert!(
-            no.contains("does not sync now") && no.contains("then restore again"),
+            no.contains("does not sync now") && no.contains("Then restore again"),
             "{no}"
         );
         let waits = said(json!("waits"));
         assert!(
-            waits.contains("waiting for its channel to be fetched from a relay"),
+            waits.contains("waits for its channel from a relay"),
             "{waits}"
         );
         assert!(!waits.contains("restore again"), "{waits}");
@@ -1146,7 +1147,7 @@ mod tests {
         for unknown in [json!("unknown"), json!("later"), Value::Null] {
             let out = said(unknown);
             assert!(
-                out.contains("cannot be told from the last sync cycle"),
+                out.contains("The last sync cycle does not show if this folder syncs"),
                 "{out}"
             );
             assert!(
@@ -1155,9 +1156,9 @@ mod tests {
             );
         }
         for out in [&no, &waits, &said(json!("unknown"))] {
-            assert!(out.contains("kept beside it as a conflict file"), "{out}");
+            assert!(out.contains("stays beside it as a conflict file"), "{out}");
             assert!(
-                out.contains("where the channel holds none, this one is sent"),
+                out.contains("If the channel has no text for this file, this text goes to your"),
                 "{out}"
             );
         }
@@ -1170,7 +1171,7 @@ mod tests {
             "was_absent": false, "syncs": "yes", "behind": false, "lines_gone": [] }]});
         let (out, _) = restored(&unsettled, "a1b2c3d4e5f6", false);
         assert!(!out.contains("To undo"), "{out}");
-        assert!(out.contains("marked as not finished"), "{out}");
+        assert!(out.contains("the list shows it as not finished"), "{out}");
 
         // A text that fits in no entry: it stays here, and nothing says
         // that it goes anywhere.
@@ -1202,7 +1203,7 @@ mod tests {
         ]});
         let out = dropped(&both, false);
         assert!(
-            out.contains("1 unfinished records, which no listing shows"),
+            out.contains("1 unfinished records cannot be read, and no list shows them"),
             "{out}"
         );
         let some = json!({ "removed": 2, "dropped": [
@@ -1256,7 +1257,7 @@ mod tests {
             "{all}"
         );
         assert!(
-            all.contains("in the history of your other devices"),
+            all.contains("- the history of your other devices."),
             "{all}"
         );
         assert!(all.contains("a record here that cannot be read"), "{all}");

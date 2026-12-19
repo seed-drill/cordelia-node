@@ -93,7 +93,7 @@ fn a_node_that_cannot_bind_its_port_changes_nothing() {
     let restart = cordelia_api::commands::restart_command(std::env::consts::OS);
     assert!(
         log.contains(&format!(
-            "A node is probably running already, as the service: `cordelia status` says. To \
+            "A node probably runs already, as the service. Run cordelia status to see. To \
              restart it:\n  {restart}"
         )),
         "{log}"
@@ -204,7 +204,7 @@ fn a_second_node_on_the_same_data_directory_says_so_and_changes_nothing() {
     let (ended, said) = device.second_on_its_data_dir();
     assert_eq!(ended, Some(false), "{said}");
     assert!(
-        said.contains("another node is running on the data directory"),
+        said.contains("another node runs on the data directory"),
         "{said}"
     );
     assert!(said.contains("Nothing was changed."), "{said}");
@@ -277,10 +277,8 @@ fn a_database_from_a_later_version_is_refused_by_the_node_and_by_each_command() 
     let own = cordelia_storage::schema::SCHEMA_VERSION;
     let named = |said: &str| {
         for words in [
-            format!(
-                "is from a later version of Cordelia than this one: it is at schema version {later}"
-            ),
-            format!("this is Cordelia {VERSION}, which knows schema version {own} and none after"),
+            format!("is from a later version of Cordelia. It is at schema version {later}."),
+            format!("This is Cordelia {VERSION}, which knows schema version {own} and none after."),
             "Nothing was changed.".to_string(),
         ] {
             assert!(said.contains(&words), "{words:?} is not in:\n{said}");
@@ -388,14 +386,13 @@ fn a_database_from_before_alpha_19_is_refused_by_the_node_and_by_each_command() 
             "This database is from a Cordelia before 0.2.0-alpha.19. This version cannot open \
              it, and changed nothing."
                 .to_string(),
-            "To keep it: install 0.2.0-alpha.19 (`CORDELIA_VERSION=v0.2.0-alpha.19`, for the \
-             install command or a relay's image), start it once, then install this version \
-             again."
+            "To keep it, install 0.2.0-alpha.19 (CORDELIA_VERSION=v0.2.0-alpha.19, for the \
+             install command or a relay's image). Start it once. Then install this version again."
                 .to_string(),
             format!(
-                "Or start afresh: move {} aside and run `cordelia init`. Then run `cordelia \
-                 phrase` on your first device, add this one from another of yours, or run \
-                 `cordelia recover`.",
+                "Or start again with no data. Move {} to another place, and run cordelia init. \
+                 Then run cordelia phrase on your first device. Or add this device from another \
+                 device of yours. Or run cordelia recover.",
                 data.display()
             ),
         ] {

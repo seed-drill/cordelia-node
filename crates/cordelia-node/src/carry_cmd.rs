@@ -66,6 +66,7 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use cordelia_api::carry::{self, Allows, Handed, Word};
+use cordelia_api::carrying;
 use cordelia_api::change::read_with;
 use cordelia_api::person::PersonError;
 use cordelia_core::protocol::{
@@ -107,15 +108,15 @@ pub(crate) fn carry(
     let name = name.map(|name| cordelia_core::sync_name::tidy(&name));
     let needs_a_name = |with: &str| {
         anyhow::anyhow!(
-            "`cordelia sync carry {with}` is for one name: cordelia sync carry <name> {with}"
+            "cordelia sync carry {with} needs a name: cordelia sync carry <name> {with}"
         )
     };
     match (from, phrase) {
         (Some(_), true) => anyhow::bail!(
-            "`--from` and `--phrase` are two carries, and each is run by itself: `--from` takes \
-             what a removed device wrote, from the generations that this device left; `--phrase` \
-             takes what your devices that count wrote, from the generations whose secret this \
-             device never held. Nothing was done."
+            "--from and --phrase are two different copies. Run each by itself. --from copies in \
+             what a removed device wrote, from changes that this device was in. --phrase copies \
+             in what your devices that are not removed wrote, from changes that this device \
+             missed. Nothing was done."
         ),
         (Some(named), false) => {
             let name = name.ok_or_else(|| needs_a_name("--from"))?;
@@ -153,8 +154,8 @@ fn of_the_keys_that_count(config_path: &str, name: Option<String>) -> anyhow::Re
             held.dedup();
             if held.is_empty() {
                 println!(
-                    "This device holds no name. `cordelia sync carry <name>` carries one by its \
-                     name; `cordelia devices` lists the names that no device lists yet."
+                    "This device has no name. Run cordelia sync carry <name> to copy one over by \
+                     its name. Run cordelia devices to see the names that no device lists yet."
                 );
                 return Ok(());
             }
@@ -162,8 +163,9 @@ fn of_the_keys_that_count(config_path: &str, name: Option<String>) -> anyhow::Re
         }
     };
     println!(
-        "Asking the relays for what your devices had sent before the last change, in each \
-         generation that this device left in the last 90 days (up to {} for a name)...",
+        "Cordelia now asks the relays for what your devices sent before each change of the last \
+         90 days. It reads only the changes that this device was in. This takes up to {} for \
+         each name...",
         minutes(CARRY_READ_MAX_SECS)
     );
     for name in names {
@@ -185,24 +187,24 @@ fn of_the_keys_that_count(config_path: &str, name: Option<String>) -> anyhow::Re
 fn told(asked: anyhow::Result<Told>) -> anyhow::Result<Value> {
     match asked? {
         Told::Yes(answer) => Ok(answer),
-        Told::No { message, .. } => anyhow::bail!("{message}\nNothing was taken."),
+        Told::No { message, .. } => anyhow::bail!("{message}\nNothing was copied in."),
     }
 }
 
 /// 32 bytes, from their hex.
 fn bytes_of(hex_bytes: &str, what: &str) -> anyhow::Result<[u8; 32]> {
     carry::key_named(hex_bytes)
-        .ok_or_else(|| anyhow::anyhow!("the node handed {what} that is not 32 bytes in hex"))
+        .ok_or_else(|| anyhow::anyhow!("the node sent {what} that is not 32 bytes in hex"))
 }
 
 /// What is said of a removed device before anything of it is taken
 /// (decision 2026-10-04 §7.3), and of several.
-const MAY_HAVE_CHANGED: &str = "This is what that device wrote, as the relays hold it now. If it \
-    was in someone else's hands, they may have changed it since: say no unless you know it was \
-    not.";
-const MAY_HAVE_CHANGED_SEVERAL: &str = "This is what those devices wrote, as the relays hold it \
-    now. If one of them was in someone else's hands, they may have changed it since: say no \
-    unless you know that none was.";
+const MAY_HAVE_CHANGED: &str = "This is what that device wrote, as the relays have it now. If \
+    someone else had that device, they may have changed it since. Say no unless you know that it \
+    was not in someone else's hands.";
+const MAY_HAVE_CHANGED_SEVERAL: &str = "This is what those devices wrote, as the relays have it \
+    now. If someone else had one of them, they may have changed it since. Say no unless you know \
+    that none was in someone else's hands.";
 
 /// `cordelia sync carry <name> --from [<key>]...`: what the named removed
 /// devices signed in the name's channel, in the generations that this
@@ -224,8 +226,8 @@ fn from_keys(config_path: &str, name: &str, named: &[String]) -> anyhow::Result<
     };
     let own = own_key(config_path)?;
     println!(
-        "Asking the relays for what they hold of {} in each generation that this device left in \
-         the last 90 days (up to {})...",
+        "Cordelia now asks the relays for what they have of {} before each change of the last 90 \
+         days. It reads only the changes that this device was in. This takes up to {}...",
         file_shown(name),
         minutes(CARRY_READ_MAX_SECS)
     );
@@ -237,7 +239,7 @@ fn from_keys(config_path: &str, name: &str, named: &[String]) -> anyhow::Result<
     ))?;
     names_this_device(&found, &own)?;
     if let Some(nothing) = found["nothing"].as_str() {
-        println!("{}: nothing can be read: {nothing}.", file_shown(name));
+        println!("{}: nothing can be read. {nothing}.", file_shown(name));
         return Ok(());
     }
     for line in not_read_lines(&found) {
@@ -248,8 +250,8 @@ fn from_keys(config_path: &str, name: &str, named: &[String]) -> anyhow::Result<
     }
     let Some(at) = at else {
         println!(
-            "Nothing was taken. To bring in what one of them wrote: cordelia sync carry {} \
-             --from \"<its label, those six words, or its key>\"",
+            "Nothing was copied in. To copy in what one of them wrote: cordelia sync carry {} \
+             --from \"<its name, those fingerprint words, or its device ID>\"",
             file_shown(name)
         );
         return Ok(());
@@ -268,7 +270,7 @@ fn from_keys(config_path: &str, name: &str, named: &[String]) -> anyhow::Result<
         println!("{line}");
     }
     if found.empty == 0 && (found.above.is_empty() || !found.has_folder) {
-        println!("Nothing was taken.");
+        println!("Nothing was copied in.");
         return Ok(());
     }
     println!(
@@ -280,12 +282,8 @@ fn from_keys(config_path: &str, name: &str, named: &[String]) -> anyhow::Result<
     );
     if found.empty > 0
         && !at.yes(&format!(
-            "\nBring in {} into {} where the new channel holds nothing?",
-            counted(found.empty, "version"),
-            match found.empty {
-                1 => "the slot",
-                _ => "slots",
-            }
+            "\nCopy in {} where the new channel has nothing?",
+            counted(found.empty, "version")
         ))?
     {
         println!("{NOT_A_YES}");
@@ -335,10 +333,10 @@ fn from_keys(config_path: &str, name: &str, named: &[String]) -> anyhow::Result<
 /// and deleting the copy does.
 fn above_asks(files: &[String]) -> String {
     format!(
-        "\nAlso bring in {} above {} that the new channel holds?\n  {}\nThe text that each \
-         replaces is kept beside its file as a conflict copy, here and on each device that \
-         holds it.\nThe status shows a conflict until you delete that copy. Merge what you \
-         want from it into the file first.",
+        "\nAlso copy in {} newer than {} in the new channel?\n  {}\nThe text that each \
+         replaces stays as a conflict copy beside its file, on each device with that file.\nThe \
+         status shows a conflict until you delete that copy. First, merge what you want from it \
+         into the file.",
         counted(files.len(), "version"),
         match files.len() {
             1 => "the version",
@@ -368,8 +366,8 @@ fn word_for(
     let follows = look(config_path)?;
     if text(&follows, "phrase_words") != fingerprint::shown(&phrase.public_key()?) {
         anyhow::bail!(
-            "that is a recovery phrase, and it is not the one that this device follows: nothing \
-             was taken."
+            "that is a recovery phrase, but not the one that this device is under. Nothing was \
+             copied in."
         );
     }
     let now = chrono::Utc::now().timestamp();
@@ -385,9 +383,9 @@ fn new_not_read_says(found: &Value, name: &str) -> Option<String> {
         return None;
     }
     Some(format!(
-        "The new channel of {} could not be read at a relay: no relay answered, or the read did \
-         not end. Which of its slots hold nothing is not known, so nothing is taken. Run this \
-         again once a relay can be read.",
+        "Cordelia could not read the new channel of {} at a relay. No relay answered, or the read \
+         did not end. Cordelia cannot tell where the new channel has nothing, so nothing is copied \
+         in. Run this again when a relay can be read.",
         file_shown(name)
     ))
 }
@@ -426,7 +424,7 @@ impl Found {
         let mut keys = Vec::new();
         let mut labels = Vec::new();
         for key in list(found, "keys") {
-            keys.push(bytes_of(text(key, "key"), "a key")?);
+            keys.push(bytes_of(text(key, "key"), "a device ID")?);
             labels.push(text(key, "label").to_string());
         }
         let number = |field: &str| found[field].as_u64().unwrap_or(0) as usize;
@@ -438,7 +436,7 @@ impl Found {
         Ok(Self {
             keys,
             labels,
-            under: bytes_of(text(found, "under"), "what its change entry is named by")?,
+            under: bytes_of(text(found, "under"), "the ID of the change")?,
             empty: number("empty"),
             above: files("above"),
             deletes: number("deletes"),
@@ -458,10 +456,9 @@ impl Found {
     fn lines(&self, name: &str) -> Vec<String> {
         let name = file_shown(name);
         let mut lines = vec![match self.keys.len() {
-            1 => format!("\nWhat this removed key signed in {name}:"),
+            1 => format!("\nWhat this removed device wrote in {name}:"),
             _ => format!(
-                "\nWhat these removed keys signed in {name} (of each file, the newest version \
-                 among them):"
+                "\nWhat these removed devices wrote in {name} (the newest version of each file):"
             ),
         }];
         for (key, label) in self.keys.iter().zip(&self.labels) {
@@ -471,35 +468,31 @@ impl Found {
             ));
         }
         lines.push(format!(
-            "  {} would go into {} where the new channel holds nothing.",
-            counted(self.empty, "version"),
-            match self.empty {
-                1 => "a slot",
-                _ => "slots",
-            }
+            "  {} can go where the new channel has nothing.",
+            counted(self.empty, "version")
         ));
         if !self.above.is_empty() {
             let files: Vec<String> = self.above.iter().map(|file| file_shown(file)).collect();
             lines.push(format!(
-                "  {} above a version that the new channel holds: {}.",
+                "  {} newer than the version in the new channel: {}.",
                 match files.len() {
-                    1 => "1 version stands".to_string(),
-                    n => format!("{n} versions stand"),
+                    1 => "1 version is".to_string(),
+                    n => format!("{n} versions are"),
                 },
                 files.join(", ")
             ));
             lines.push(match self.has_folder {
-                true => "    Those come in only on a second yes, which names them.".to_string(),
+                true => "    Those come in only after a second yes, which names them.".to_string(),
                 false => format!(
-                    "    Those are not brought in: no folder of this device's is mapped to \
-                     {name}, so nothing would be kept of the text that each replaces. Map a \
-                     folder to it first (`cordelia sync map`)."
+                    "    Those are not copied in. No folder of this device is mapped to {name}, \
+                     so the text that each replaces would be lost. First, map a folder to it \
+                     with cordelia sync map."
                 ),
             });
         }
         if self.deletes > 0 {
             lines.push(format!(
-                "  {} not taken: a delete that a removed key signed never is.",
+                "  {} not copied in. Cordelia never copies in a delete from a removed device.",
                 match self.deletes {
                     1 => "1 delete is".to_string(),
                     n => format!("{n} deletes are"),
@@ -508,9 +501,9 @@ impl Found {
         }
         if self.cut > 0 {
             lines.push(format!(
-                "  {} out: another removed device wrote {}, or what {} written over. Name that \
-                 device too to bring {}. A version of the index, or one with a full chain, names \
-                 every removed key, so each removed key cut there must be named.",
+                "  {} out. Another removed device wrote {}, or what {} written over. Name that \
+                 device too to copy {} in. For the index, or a file with many versions, name \
+                 every removed device that wrote there.",
                 match self.cut {
                     1 => "1 version is left".to_string(),
                     n => format!("{n} versions are left"),
@@ -532,7 +525,7 @@ impl Found {
         let there = self.held + self.higher + self.ties.len();
         if there > 0 {
             lines.push(format!(
-                "  {} nothing to bring: the new channel holds {}, or a higher revision.",
+                "  {} not needed. The new channel has {}, or a newer version.",
                 match there {
                     1 => "1 version is".to_string(),
                     n => format!("{n} versions are"),
@@ -544,8 +537,8 @@ impl Found {
             ));
         }
         lines.push(
-            "  A device in someone else's hands may have written any of these since it was \
-             removed: a relay keeps what a key last sent it."
+            "  If someone else had a device, they may have written any of these after you \
+             removed it. A relay keeps what a device last sent it."
                 .to_string(),
         );
         lines
@@ -571,13 +564,14 @@ fn signed_lines(found: &Value, name: &str) -> Vec<String> {
         // What the new channel holds already, all of it, is said to be
         // so: nothing of that key's is missing.
         if signed["brought_back"] == true {
-            line.push_str(", already brought back");
+            line.push_str(", already copied back");
         }
         // Where the node says that those words name another removed key
         // too, the key is given written whole: that names it alone.
         if signed["by_words"] == false {
             line.push_str(&format!(
-                ". Those words name another removed key here too: name this one by its key, {}",
+                ". Those words name another removed device here too. Name this one by its \
+                 device ID, {}",
                 key_written(&key)
             ));
         }
@@ -585,13 +579,13 @@ fn signed_lines(found: &Value, name: &str) -> Vec<String> {
     }
     match lines.is_empty() {
         true => vec![format!(
-            "No removed key signed anything that the relays hold of {name}, in the generations \
-             that this device can read."
+            "No removed device wrote anything in {name} that the relays have and this device can \
+             read."
         )],
         false => {
             let says = format!(
-                "Removed keys that signed in {name}, in the generations that this device can \
-                 read, each by the first six words of its key's fingerprint:"
+                "Removed devices that wrote in {name}, as this device can read it, each by its \
+                 first six fingerprint words:"
             );
             lines.insert(0, says);
             lines
@@ -611,19 +605,19 @@ fn not_read_lines(done: &Value) -> Vec<String> {
         let change = generation["number"].as_u64().unwrap_or(0);
         for relay in list(generation, "relays") {
             let read = text(relay, "read");
-            if matches!(read, "whole" | "not held") {
+            if matches!(read, "whole" | carrying::NOT_HELD) {
                 continue;
             }
             lines.push(format!(
-                "  Could not read change {change} at {} to its end ({read}): run this again \
-                 once it can be.",
+                "  Could not read all of change {change} at {} ({read}). Run this again when it \
+                 can be read.",
                 text(relay, "relay")
             ));
         }
         if list(generation, "relays").next().is_none() {
             lines.push(format!(
-                "  Could not read change {change}: no relay was reached. Run this again once \
-                 one is."
+                "  Could not read change {change}, because Cordelia reached no relay. Run this \
+                 again when it can reach one."
             ));
         }
     }
@@ -639,11 +633,11 @@ fn not_read_lines(done: &Value) -> Vec<String> {
 /// secret alone, and the earlier ones are in the part for the phrase.
 fn with_the_phrase_says(shown: &str) -> String {
     format!(
-        "With the recovery phrase, this reads what the relays hold of {shown} in the generations \
-         whose secret this device never held: it was off through two changes or more, or was \
-         added after a change. From those it takes what your devices that count signed, as \
-         `cordelia sync carry {shown}` does from the generations that this device left: what \
-         your own devices wrote, as the relays hold it now."
+        "With the recovery phrase, this reads what the relays have of {shown} from changes that \
+         this device missed. A device misses a change when it was off through two changes or \
+         more, or was added after it. From those changes, this copies in what your devices that \
+         are not removed wrote. cordelia sync carry {shown} does the same for the changes that \
+         this device was in. It copies what your own devices wrote, as the relays have it now."
     )
 }
 
@@ -660,12 +654,12 @@ fn with_the_phrase(config_path: &str, name: &str) -> anyhow::Result<()> {
     let shown = file_shown(name);
     println!("{}", with_the_phrase_says(&shown));
     if !at.yes(&format!(
-        "\nRead those generations of {shown}, and bring in what the new channel lacks?"
+        "\nRead those changes of {shown}, and copy in what the new channel does not have?"
     ))? {
         println!("{NOT_A_YES}");
         return Ok(());
     }
-    println!("Fetching what the relays hold of the new channel first...");
+    println!("First, Cordelia fetches what the relays have of the new channel...");
     let handed = told(api_post_told(
         config_path,
         "/api/v1/carry/phrase/look",
@@ -684,7 +678,7 @@ fn with_the_phrase(config_path: &str, name: &str) -> anyhow::Result<()> {
         .collect();
     let mut sessions = sessions_of(&handed);
     if sessions.is_empty() {
-        anyhow::bail!("no relay is connected: nothing can be read. Nothing was taken.");
+        anyhow::bail!("No relay is connected, so nothing can be read. Nothing was copied in.");
     }
 
     // The key of this run, which the word names: each batch that is
@@ -700,10 +694,10 @@ fn with_the_phrase(config_path: &str, name: &str) -> anyhow::Result<()> {
             Ok(read) => read,
             Err(PersonError::Statement(StatementError::AnotherPhrase))
             | Err(PersonError::ChangeEntry(_)) => anyhow::bail!(
-                "that is a recovery phrase, and it is not the one that this device follows: \
-                 nothing was taken."
+                "that is a recovery phrase, but not the one that this device is under. Nothing \
+                 was copied in."
             ),
-            Err(e) => anyhow::bail!("{e}: nothing was taken."),
+            Err(e) => anyhow::bail!("{e}. Nothing was copied in."),
         };
         let allows = Allows::Handed {
             name: name.to_string(),
@@ -738,10 +732,10 @@ fn with_the_phrase(config_path: &str, name: &str) -> anyhow::Result<()> {
         let (entries, relays) = read_with_secret(config_path, secret, &mut sessions, &own)?;
         for relay in &relays {
             let read = text(relay, "read");
-            if !matches!(read, "whole" | "not held") {
+            if !matches!(read, "whole" | carrying::NOT_HELD) {
                 println!(
-                    "  Could not read change {number} at {} to its end ({read}): run this again \
-                     once it can be.",
+                    "  Could not read all of change {number} at {} ({read}). Run this again when \
+                     it can be read.",
                     text(relay, "relay")
                 );
             }
@@ -753,8 +747,8 @@ fn with_the_phrase(config_path: &str, name: &str) -> anyhow::Result<()> {
     drop(generations);
     if !read_any {
         println!(
-            "{shown}: this device holds the secret of every generation that its change entry \
-             gives the phrase. `cordelia sync carry {shown}` reads those."
+            "{shown}: this device already has the secret of each of those changes. Run \
+             cordelia sync carry {shown} to read them."
         );
         return Ok(());
     }
@@ -949,7 +943,7 @@ fn connection_changed(said: &Value) -> bool {
 /// Whether what the node says of a relay is that nothing more could be
 /// had there: it handed the channel whole, or holds none of it.
 fn read_to_its_end(said: &Value) -> bool {
-    matches!(text(said, "read"), "whole" | "not held")
+    matches!(text(said, "read"), "whole" | carrying::NOT_HELD)
 }
 
 /// How many entries of the channel the node says that a relay handed
@@ -1137,10 +1131,10 @@ fn add_to(total: &mut Value, done: &Value) {
 /// device wrote.
 pub(crate) fn left_out_line(how_many: usize, name: &str) -> String {
     format!(
-        "  {} left out: a removed device wrote {}, or what {} written over, or no chain can \
-         show otherwise (the index, and a busy file with a full chain). Another device's version \
-         comes in with that device's own carry; what a removed device wrote, with the recovery \
-         phrase: `cordelia sync carry {name} --from <its label>`.",
+        "  {} left out. A removed device wrote {}, or what {} written over. Or Cordelia cannot \
+         show otherwise, as for the index and a file with many versions. A version from another \
+         device comes in when that device runs sync carry. To copy in what a removed device \
+         wrote, use the recovery phrase: cordelia sync carry {name} --from <its name>",
         counted(how_many, "version"),
         match how_many {
             1 => "it",
@@ -1178,26 +1172,26 @@ pub(crate) fn carried_lines(done: &Value) -> Vec<String> {
     let number = |field: &str| done[field].as_u64().unwrap_or(0) as usize;
     let mut lines = Vec::new();
     if let Some(nothing) = done["nothing"].as_str() {
-        lines.push(format!("{name}: nothing was carried: {nothing}."));
+        lines.push(format!("{name}: nothing was copied in. {nothing}."));
         return lines;
     }
     lines.push(match number("carried") {
-        0 => format!("{name}: nothing to bring in from what was read."),
+        0 => format!("{name}: nothing to copy in from what was read."),
         carried => format!(
-            "{name}: {} brought in, each as this device's own entry at the revision it had.",
+            "{name}: {} copied in. Each is now this device's own, with its old version number.",
             counted(carried, "version")
         ),
     });
     if done["held_anew"] == true {
         lines.push(format!(
-            "  This device now holds {name} and lists it, with no folder mapped to it: it \
-             sends what it carried, and carries the name at each later change. To let go of \
-             it: cordelia sync unmap {name}"
+            "  This device now has {name} and lists it, with no folder mapped to it. It sends \
+             what it copied in, and copies the name over at each later change. To remove it from \
+             this device: cordelia sync unmap {name}"
         ));
     }
     if number("higher") > 0 {
         lines.push(format!(
-            "  {} left: the new channel holds a higher revision of {}.",
+            "  {} left out. The new channel has a newer version of {}.",
             counted(number("higher"), "version"),
             match number("higher") {
                 1 => "that file",
@@ -1211,25 +1205,25 @@ pub(crate) fn carried_lines(done: &Value) -> Vec<String> {
         .collect();
     if !ties.is_empty() {
         lines.push(format!(
-            "  {} left: {} with an entry of this device's own at that revision, and a device \
-             has one entry for a file. Another device of yours can bring {}: {}.",
+            "  {} left out: {}. This device has its own version of {} at the same number. \
+             Another device of yours can copy {} in.",
             counted(ties.len(), "version"),
+            ties.join(", "),
             match ties.len() {
-                1 => "it ties",
-                _ => "they tie",
+                1 => "that file",
+                _ => "those files",
             },
             match ties.len() {
                 1 => "it",
                 _ => "them",
-            },
-            ties.join(", ")
+            }
         ));
     }
     if number("by_other_keys") > 0 {
         lines.push(format!(
-            "  {} that other keys signed {} left behind. What a removed device wrote comes in \
-             only with the recovery phrase: `cordelia sync carry {name} --from <its label, or \
-             the first six words of its key's fingerprint>`.",
+            "  {} from other devices {} left behind. What a removed device wrote comes in only \
+             with the recovery phrase: cordelia sync carry {name} --from <its name, or its first \
+             six fingerprint words>",
             counted(number("by_other_keys"), "entry").replace("entrys", "entries"),
             match number("by_other_keys") {
                 1 => "was",
@@ -1243,23 +1237,23 @@ pub(crate) fn carried_lines(done: &Value) -> Vec<String> {
         .collect();
     if !above.is_empty() {
         lines.push(format!(
-            "  {} left: {} above a version that the new channel holds, and {} in only on a \
-             second yes, for a name that has a folder here: {}.",
+            "  {} left out: {}. {} newer than the version in the new channel. {} in only after a \
+             second yes, for a name with a folder here.",
             counted(above.len(), "version"),
+            above.join(", "),
             match above.len() {
-                1 => "it stands",
-                _ => "they stand",
+                1 => "It is",
+                _ => "They are",
             },
             match above.len() {
-                1 => "comes",
-                _ => "come",
-            },
-            above.join(", ")
+                1 => "It comes",
+                _ => "They come",
+            }
         ));
     }
     if number("deletes") > 0 {
         lines.push(format!(
-            "  {} not taken: a delete that a removed key signed never is.",
+            "  {} not copied in. Cordelia never copies in a delete from a removed device.",
             match number("deletes") {
                 1 => "1 delete was".to_string(),
                 n => format!("{n} deletes were"),
@@ -1287,10 +1281,10 @@ mod tests {
         assert_eq!(new_not_read_says(&json!({}), "lab"), None);
         let says = new_not_read_says(&json!({ "new_read": false }), "lab").unwrap();
         assert!(
-            says.starts_with("The new channel of lab could not be read at a relay"),
+            says.starts_with("Cordelia could not read the new channel of lab at a relay."),
             "{says}"
         );
-        assert!(says.contains("so nothing is taken"), "{says}");
+        assert!(says.contains("so nothing is copied in"), "{says}");
     }
 
     /// What a carry of one name did is said in lines (decision 2026-10-04
@@ -1320,44 +1314,51 @@ mod tests {
         let all = lines.join("\n");
         assert_eq!(
             lines[0],
-            "lab: 3 versions brought in, each as this device's own entry at the revision it had."
+            "lab: 3 versions copied in. Each is now this device's own, with its old version \
+             number."
         );
         assert!(
-            all.contains("This device now holds lab and lists it"),
+            all.contains("This device now has lab and lists it"),
             "{all}"
         );
         assert!(
-            all.contains("To let go of it: cordelia sync unmap lab"),
+            all.contains("To remove it from this device: cordelia sync unmap lab"),
             "{all}"
         );
         assert!(
             all.contains(
-                "2 versions left: the new channel holds a higher revision of those files."
+                "2 versions left out. The new channel has a newer version of those files."
             ),
             "{all}"
         );
         assert!(
-            all.contains("1 version left: it ties with an entry of this device's own"),
+            all.contains("1 version left out: notes.md. This device has its own version of that"),
             "{all}"
         );
-        assert!(all.contains("can bring it: notes.md."), "{all}");
         assert!(
-            all.contains("4 entries that other keys signed were left behind"),
+            all.contains("Another device of yours can copy it in."),
             "{all}"
         );
-        assert!(all.contains("`cordelia sync carry lab --from"), "{all}");
+        assert!(
+            all.contains("4 entries from other devices were left behind"),
+            "{all}"
+        );
+        assert!(
+            all.contains("phrase: cordelia sync carry lab --from"),
+            "{all}"
+        );
         // What was read to its end is not said: what was not, is.
         assert!(!all.contains("change 3"), "{all}");
         assert!(
-            all.contains("Could not read change 2 at one to its end (part)"),
+            all.contains("Could not read all of change 2 at one (part)"),
             "{all}"
         );
         assert!(
-            all.contains("Could not read change 2 at two to its end (not reached)"),
+            all.contains("Could not read all of change 2 at two (not reached)"),
             "{all}"
         );
         assert!(
-            all.contains("Could not read change 1: no relay was reached."),
+            all.contains("Could not read change 1, because Cordelia reached no relay."),
             "{all}"
         );
 
@@ -1367,29 +1368,35 @@ mod tests {
             "higher": 1, "ties": ["a.md", "b.md"], "by_other_keys": 1, "nothing": null,
         });
         let all = carried_lines(&one).join("\n");
-        assert!(all.contains("lab: 1 version brought in"), "{all}");
+        assert!(all.contains("lab: 1 version copied in"), "{all}");
         assert!(
-            all.contains("1 version left: the new channel holds a higher revision of that file.")
+            all.contains("1 version left out. The new channel has a newer version of that file.")
         );
-        assert!(all.contains("2 versions left: they tie with"), "{all}");
-        assert!(all.contains("can bring them: a.md, b.md."), "{all}");
         assert!(
-            all.contains("1 entry that other keys signed was left behind"),
+            all.contains("2 versions left out: a.md, b.md. This device"),
             "{all}"
         );
-        assert!(!all.contains("now holds"), "{all}");
+        assert!(
+            all.contains("Another device of yours can copy them in."),
+            "{all}"
+        );
+        assert!(
+            all.contains("1 entry from other devices was left behind"),
+            "{all}"
+        );
+        assert!(!all.contains("now has"), "{all}");
         let none = json!({
             "name": "lab", "generations": [], "carried": 0, "higher": 0, "ties": [],
             "by_other_keys": 0, "nothing": null,
         });
         assert_eq!(
             carried_lines(&none),
-            ["lab: nothing to bring in from what was read."]
+            ["lab: nothing to copy in from what was read."]
         );
         let nothing = json!({ "name": "lab", "nothing": "this device holds no secret" });
         assert_eq!(
             carried_lines(&nothing),
-            ["lab: nothing was carried: this device holds no secret."]
+            ["lab: nothing was copied in. this device holds no secret."]
         );
         // A name, and a file's name, are printed safely.
         let odd = json!({
@@ -1429,8 +1436,8 @@ mod tests {
         // (the third read of slice 8, its first low finding).
         assert!(
             read.lines("lab").join("\n").contains(
-                "1 version is left out: another removed device wrote it, or what it was \
-                 written over. Name that device too to bring it."
+                "1 version is left out. Another removed device wrote it, or what it was written \
+                 over. Name that device too to copy it in."
             ),
             "{:?}",
             read.lines("lab")
@@ -1440,30 +1447,32 @@ mod tests {
         assert_eq!((read.empty, read.deletes), (2, 1));
         let all = read.lines("lab").join("\n");
         assert!(
-            all.contains("What this removed key signed in lab:"),
+            all.contains("What this removed device wrote in lab:"),
             "{all}"
         );
         assert!(all.contains(&carry::naming_words(&key)), "{all}");
         assert!(!all.contains("not these words"), "{all}");
         assert!(
-            all.contains("2 versions would go into slots where the new channel holds nothing."),
+            all.contains("2 versions can go where the new channel has nothing."),
             "{all}"
         );
         assert!(
-            all.contains("2 versions stand above a version that the new channel holds: a.md,"),
+            all.contains("2 versions are newer than the version in the new channel: a.md,"),
             "{all}"
         );
         assert!(
-            all.contains("Those come in only on a second yes, which names them."),
+            all.contains("Those come in only after a second yes, which names them."),
             "{all}"
         );
         assert!(
-            all.contains("1 delete is not taken: a delete that a removed key signed never is."),
+            all.contains(
+                "1 delete is not copied in. Cordelia never copies in a delete from a removed device."
+            ),
             "{all}"
         );
-        assert!(all.contains("3 versions are nothing to bring"), "{all}");
+        assert!(all.contains("3 versions are not needed"), "{all}");
         assert!(
-            all.contains("A device in someone else's hands may have written any of these since"),
+            all.contains("If someone else had a device, they may have written any of these after"),
             "{all}"
         );
         // A label, and a file's name, are printed safely.
@@ -1474,8 +1483,8 @@ mod tests {
         // is said.
         let no_folder = Found::of(&found(json!(["a.md"]), false)).unwrap();
         let all = no_folder.lines("lab").join("\n");
-        assert!(all.contains("1 version stands above a version"), "{all}");
-        assert!(all.contains("Those are not brought in: no folder"), "{all}");
+        assert!(all.contains("1 version is newer than the version"), "{all}");
+        assert!(all.contains("Those are not copied in. No folder"), "{all}");
         assert!(!all.contains("second yes"), "{all}");
         // Two keys: the newest version of each file among them.
         let mut two = found(json!([]), true);
@@ -1486,12 +1495,11 @@ mod tests {
         let all = Found::of(&two).unwrap().lines("lab").join("\n");
         assert!(
             all.contains(
-                "What these removed keys signed in lab (of each file, the newest version among \
-                 them):"
+                "What these removed devices wrote in lab (the newest version of each file):"
             ),
             "{all}"
         );
-        assert!(!all.contains("stand above"), "{all}");
+        assert!(!all.contains("newer than"), "{all}");
         // A key, or what the word is given under, that is none is
         // refused.
         let mut bad = found(json!([]), true);
@@ -1520,7 +1528,7 @@ mod tests {
         assert_eq!(
             lines[1],
             format!(
-                "  ({}) \"desktop\": 2 entries, already brought back",
+                "  ({}) \"desktop\": 2 entries, already copied back",
                 carry::naming_words(&[7u8; 32])
             )
         );
@@ -1533,7 +1541,7 @@ mod tests {
         );
         assert!(
             lines[3].contains(
-                "\"old\": 4 entries, already brought back. Those words name another removed key"
+                "\"old\": 4 entries, already copied back. Those words name another removed device"
             ),
             "{lines:?}"
         );
@@ -1548,16 +1556,16 @@ mod tests {
     fn test_the_second_yes_says_what_becomes_of_the_text_that_is_replaced() {
         assert_eq!(
             above_asks(&["notes.md".to_string()]),
-            "\nAlso bring in 1 version above the version that the new channel holds?\n  \
-             notes.md\nThe text that each replaces is kept beside its file as a conflict copy, \
-             here and on each device that holds it.\nThe status shows a conflict until you \
-             delete that copy. Merge what you want from it into the file first."
+            "\nAlso copy in 1 version newer than the version in the new channel?\n  notes.md\nThe \
+             text that each replaces stays as a conflict copy beside its file, on each device \
+             with that file.\nThe status shows a conflict until you delete that copy. First, \
+             merge what you want from it into the file."
         );
         assert!(!above_asks(&["notes.md".to_string()]).contains("merged"));
         let two = above_asks(&["a.md".to_string(), "b.md".to_string()]);
         assert!(
             two.starts_with(
-                "\nAlso bring in 2 versions above the versions that the new channel holds?\n  \
+                "\nAlso copy in 2 versions newer than the versions in the new channel?\n  \
                  a.md\n  b.md\nThe text"
             ),
             "{two}"
@@ -1571,14 +1579,14 @@ mod tests {
     fn test_that_nothing_was_carried_is_said_once() {
         let done = json!({
             "name": "lab",
-            "nothing": "the new channel holds something for this name already",
+            "nothing": "The new channel already has something for this name",
         });
         let lines = carried_lines(&done);
         assert_eq!(
             lines,
-            ["lab: nothing was carried: the new channel holds something for this name already."]
+            ["lab: nothing was copied in. The new channel already has something for this name."]
         );
-        assert_eq!(lines[0].matches("nothing was carried").count(), 1);
+        assert_eq!(lines[0].matches("nothing was copied in").count(), 1);
     }
 
     /// `--phrase` says which devices never held a secret as the code has
@@ -1590,14 +1598,14 @@ mod tests {
         let says = with_the_phrase_says("lab");
         assert!(
             says.contains(
-                "in the generations whose secret this device never held: it was off through \
-                 two changes or more, or was added after a change. From those"
+                "from changes that this device missed. A device misses a change when it was off \
+                 through two changes or more, or was added after it. From those changes"
             ),
             "{says}"
         );
         assert!(!says.contains("off through a change"), "{says}");
         assert!(
-            says.starts_with("With the recovery phrase, this reads what the relays hold of lab ")
+            says.starts_with("With the recovery phrase, this reads what the relays have of lab ")
         );
     }
 
@@ -1622,13 +1630,13 @@ mod tests {
         assert_eq!(
             lines[3],
             format!(
-                "  ({}) \"old\": 4 entries. Those words name another removed key here too: \
-                 name this one by its key, {whole}",
+                "  ({}) \"old\": 4 entries. Those words name another removed device here too. \
+                 Name this one by its device ID, {whole}",
                 carry::naming_words(&[9u8; 32])
             )
         );
         assert!(
-            lines[0].starts_with("Removed keys that signed in lab"),
+            lines[0].starts_with("Removed devices that wrote in lab"),
             "{lines:?}"
         );
         assert_eq!(
@@ -1645,7 +1653,7 @@ mod tests {
         let none = signed_lines(&json!({ "signed": [] }), "lab");
         assert_eq!(none.len(), 1);
         assert!(
-            none[0].starts_with("No removed key signed anything"),
+            none[0].starts_with("No removed device wrote anything"),
             "{none:?}"
         );
     }
@@ -2028,16 +2036,16 @@ mod tests {
         let all = carried_lines(&done).join("\n");
         assert!(
             all.contains(
-                "  2 versions left out: a removed device wrote them, or what they were written \
-                 over, or no chain can show otherwise (the index, and a busy file with a full \
-                 chain). Another device's version comes in with that device's own carry; what a \
-                 removed device wrote, with the recovery phrase: `cordelia sync carry lab --from \
-                 <its label>`."
+                "  2 versions left out. A removed device wrote them, or what they were written \
+                 over. Or Cordelia cannot show otherwise, as for the index and a file with many \
+                 versions. A version from another device comes in when that device runs sync \
+                 carry. To copy in what a removed device wrote, use the recovery phrase: cordelia \
+                 sync carry lab --from <its name>"
             ),
             "{all}"
         );
         let one = left_out_line(1, "lab");
-        assert!(one.contains("1 version left out: a removed device wrote it, or what it was"));
+        assert!(one.contains("1 version left out. A removed device wrote it, or what it was"));
         let none = json!({ "name": "lab", "carried": 1, "cut": 0, "nothing": null });
         assert!(!carried_lines(&none).join("\n").contains("left out"));
     }
@@ -2054,13 +2062,16 @@ mod tests {
         let all = carried_lines(&done).join("\n");
         assert!(
             all.contains(
-                "2 versions left: they stand above a version that the new channel holds, and \
-                 come in only on a second yes, for a name that has a folder here: a.md, b.md."
+                "2 versions left out: a.md, b.md. They are newer than the version in the new \
+                 channel. They come in only after a second yes, for a name with a folder here."
             ),
             "{all}"
         );
         assert!(
-            all.contains("2 deletes were not taken: a delete that a removed key signed never is."),
+            all.contains(
+                "2 deletes were not copied in. Cordelia never copies in a delete from a removed \
+                 device."
+            ),
             "{all}"
         );
         let one = json!({
@@ -2068,8 +2079,11 @@ mod tests {
             "above": ["a.md"], "deletes": 1, "by_other_keys": 0, "nothing": null,
         });
         let all = carried_lines(&one).join("\n");
-        assert!(all.contains("1 version left: it stands above"), "{all}");
-        assert!(all.contains("and comes in only on a second yes"), "{all}");
-        assert!(all.contains("1 delete was not taken"), "{all}");
+        assert!(
+            all.contains("1 version left out: a.md. It is newer"),
+            "{all}"
+        );
+        assert!(all.contains("It comes in only after a second yes"), "{all}");
+        assert!(all.contains("1 delete was not copied in"), "{all}");
     }
 }

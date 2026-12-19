@@ -416,7 +416,7 @@ async fn test_a_change_is_prepared_after_a_whole_pass_that_the_node_was_asked_fo
     assert_eq!(state.own_channels.whole_passes(), (1 + asked, 1 + asked));
     let could_not = handed["could_not_fetch"].to_string();
     assert!(
-        could_not.contains("the fetch ended before every channel was read to its end"),
+        could_not.contains("the fetch ended before it read every channel to its end"),
         "{could_not}"
     );
 }
@@ -992,7 +992,7 @@ async fn test_a_node_under_a_key_that_is_the_devices_no_longer_makes_nothing_for
         let (status, said) = asks!(app, path, body);
         assert_eq!(status, 409, "{path}: {said}");
         assert!(
-            said.to_string().contains("this device was given a new key"),
+            said.to_string().contains("this device has a new device ID"),
             "{path}: {said}"
         );
         // It names the command that restarts the service on this
@@ -1000,7 +1000,7 @@ async fn test_a_node_under_a_key_that_is_the_devices_no_longer_makes_nothing_for
         let says = said["error"]["message"].as_str().unwrap_or_default();
         let restart = cordelia_api::commands::restart_command(std::env::consts::OS);
         assert!(
-            says.contains(&format!("\n  {restart}\nThen run `cordelia status`.\n")),
+            says.contains(&format!("\n  {restart}\nThen run cordelia status.\n")),
             "{path}: {said}"
         );
         assert!(!says.contains("cordelia start"), "{path}: {said}");

@@ -749,22 +749,22 @@ pub fn batch_holds(run: &[u8; 32], number: u64, versions: &[Handed], signature: 
 }
 
 /// What is said where a word was taken before.
-pub const WORD_TAKEN: &str = "that word of the recovery phrase was taken before: a word is taken \
-    once. Nothing was taken. Run the command again: it asks for the phrase again";
+pub const WORD_TAKEN: &str = "The recovery phrase signed this once already, and each signature \
+    works once. Nothing was copied in. Run the command again. It asks for the phrase again";
 
 /// What is said where a batch was taken before under its word.
-pub const BATCH_TAKEN: &str = "that batch of versions was taken before under this word of the \
-    recovery phrase: each is taken once. Nothing was taken";
+pub const BATCH_TAKEN: &str = "Cordelia already copied in that batch of versions under this \
+    signature of the recovery phrase. Each batch is copied once. Nothing was copied in";
 
 /// What is said where the key that a word names for its run did not sign
 /// a batch.
-pub const BATCH_NOT_SIGNED: &str = "that batch of versions is not signed by the key that the \
-    word of the recovery phrase names for its run. Nothing was taken";
+pub const BATCH_NOT_SIGNED: &str = "That batch of versions is not signed for this use of the \
+    recovery phrase. Nothing was copied in";
 
 /// What is said where a version is handed at a revision that no entry
 /// may have under the statement applied.
-pub const REVISION_MAY_NOT_BE: &str = "a version was handed at a revision that no entry may have \
-    under the change that this device has applied. Nothing was taken";
+pub const REVISION_MAY_NOT_BE: &str = "A version came with a number that is not possible after \
+    the last change of your devices. Nothing was copied in";
 
 /// A word that this device has taken, for as long as the word stands.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -919,14 +919,14 @@ pub fn named_key(named: &str, removed: &[Removed]) -> Result<[u8; 32], String> {
     match matched.as_slice() {
         [only] => Ok(*only),
         [] => Err(format!(
-            "{named:?} names no removed key that this device knows of: give its label, the \
-             first {CARRY_FROM_WORDS} words of its key's fingerprint, or its key written whole. \
-             `--from` with no key lists the removed keys that signed there."
+            "{named:?} names no removed device that this device knows of. Give its name, its \
+             first {CARRY_FROM_WORDS} fingerprint words, or its device ID. --from with no device \
+             lists the removed devices that wrote there."
         )),
         _ => Err(format!(
-            "{named:?} names {} removed keys: name the one that is meant by its key, written \
-             whole. `--from` with no key lists the removed keys that signed there, and \
-             `cordelia devices` shows each removed key with its key.",
+            "{named:?} names {} removed devices. Name the one that you mean by its device ID. \
+             --from with no device lists the removed devices that wrote there. cordelia devices \
+             shows each removed device with its device ID.",
             matched.len()
         )),
     }
@@ -1616,7 +1616,7 @@ mod tests {
         // A label that two removed keys go by is refused, and each is
         // still named by its words.
         let two = named_key("desktop", &removed).unwrap_err();
-        assert!(two.contains("names 2 removed keys"), "{two}");
+        assert!(two.contains("names 2 removed devices"), "{two}");
         assert_eq!(named_key(&naming_words(&[9; 32]), &removed), Ok([9; 32]));
         // What names none: another label, fewer words than six, a label
         // in another case, and an empty one.
@@ -1624,7 +1624,7 @@ mod tests {
         for none in ["phone", four.as_str(), "Laptop", ""] {
             let refused = named_key(none, &removed).unwrap_err();
             assert!(
-                refused.contains("names no removed key"),
+                refused.contains("names no removed device"),
                 "{none}: {refused}"
             );
         }
@@ -1639,8 +1639,8 @@ mod tests {
             label: naming_words(&s.key(0)),
         });
         let two = named_key(&naming_words(&s.key(0)), &removed).unwrap_err();
-        assert!(two.contains("names 2 removed keys"), "{two}");
-        assert!(two.contains("by its key, written whole"), "{two}");
+        assert!(two.contains("names 2 removed devices"), "{two}");
+        assert!(two.contains("by its device ID"), "{two}");
         assert!(!words_tell(&s.key(0), &removed));
         assert!(words_tell(&s.key(1), &removed) && words_tell(&[8; 32], &removed));
         for one in &removed {
@@ -1652,8 +1652,8 @@ mod tests {
         // taken for a label: a removed key that is labelled with another
         // key, written whole, is not named by it.
         let refused = named_key(&written(&[7; 32]), &removed).unwrap_err();
-        assert!(refused.contains("names no removed key"), "{refused}");
-        assert!(refused.contains("or its key written whole"), "{refused}");
+        assert!(refused.contains("names no removed device"), "{refused}");
+        assert!(refused.contains("or its device ID"), "{refused}");
         removed.push(Removed {
             key: [6; 32],
             label: written(&s.key(1)),

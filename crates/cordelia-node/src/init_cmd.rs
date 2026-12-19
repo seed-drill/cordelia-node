@@ -8,10 +8,10 @@ use super::*;
 /// was changed, and the way on.
 pub(crate) fn from_a_later_version(db_path: &std::path::Path, found: u32, own: u32) -> String {
     format!(
-        "the database at {} is from a later version of Cordelia than this one: it is at schema \
-         version {found}, and this is Cordelia {}, which knows schema version {own} and none \
-         after. Nothing was changed. Install the later version again; or, to go back to this \
-         one, put back the copy that the later version made, as its release notes say.",
+        "the database at {} is from a later version of Cordelia. It is at schema version \
+         {found}. This is Cordelia {}, which knows schema version {own} and none after. Nothing \
+         was changed. Install the later version again. Or, to go back to this version, put back \
+         the copy that the later version made. Its release notes say how.",
         db_path.display(),
         env!("CARGO_PKG_VERSION"),
     )
@@ -25,11 +25,11 @@ pub(crate) fn from_an_earlier_version(data_dir: &std::path::Path) -> String {
     format!(
         "This database is from a Cordelia before 0.2.0-alpha.19. This version cannot open it, \
          and changed nothing.\n\
-         To keep it: install 0.2.0-alpha.19 (`CORDELIA_VERSION=v0.2.0-alpha.19`, for the \
-         install command or a relay's image), start it once, then install this version \
-         again.\n\
-         Or start afresh: move {} aside and run `cordelia init`. Then run `cordelia phrase` on \
-         your first device, add this one from another of yours, or run `cordelia recover`.",
+         To keep it, install 0.2.0-alpha.19 (CORDELIA_VERSION=v0.2.0-alpha.19, for the install \
+         command or a relay's image). Start it once. Then install this version again.\n\
+         Or start again with no data. Move {} to another place, and run cordelia init. Then run \
+         cordelia phrase on your first device. Or add this device from another device of yours. \
+         Or run cordelia recover.",
         data_dir.display()
     )
 }
@@ -47,10 +47,10 @@ pub(crate) fn a_step_did_not_finish(db_path: &std::path::Path, step: u32, why: &
         })
         .sum();
     format!(
-        "the database at {} could not be brought to this version: schema step {step} did not \
-         finish ({why}). Nothing was changed. The step needs free room on the disk of about \
-         the size of the database, {} MB. Make that room, then start the node again: it tries \
-         again when it starts.",
+        "the database at {} could not move to this version. Schema step {step} did not finish \
+         ({why}). Nothing was changed. The step needs free space on the disk of about the size of \
+         the database, {} MB. Make that space, then start the node again. It tries again when it \
+         starts.",
         db_path.display(),
         bytes.div_ceil(1_000_000).max(1),
     )
@@ -198,15 +198,15 @@ pub(crate) fn init_says(made: Made, dir: &str, by_a_script: bool) -> Option<Stri
     if by_a_script {
         return None;
     }
-    let start = "Run `cordelia start` to begin.";
+    let start = "Run cordelia start to begin.";
     if made.key && made.database {
         return Some(format!(
-            "Made this device's key and database in {dir}. {start}"
+            "Set up this device and its database in {dir}. {start}"
         ));
     }
     let mut new: Vec<String> = Vec::new();
     let mut again: Vec<String> = Vec::new();
-    for (it, what) in [(made.key, "key"), (made.database, "database")] {
+    for (it, what) in [(made.key, "ID"), (made.database, "database")] {
         if it {
             new.push(format!("this device's {what}"));
         }
@@ -226,7 +226,7 @@ pub(crate) fn init_says(made: Made, dir: &str, by_a_script: bool) -> Option<Stri
         cordelia_api::look::joined(&again),
     );
     Some(match (new.is_empty(), again.is_empty()) {
-        (true, true) => "This device has its key and database already: nothing changed.".into(),
+        (true, true) => "This device has its ID and database already. Nothing changed.".into(),
         (false, true) => format!("Made {new}. {start}"),
         (true, false) => format!("Wrote {again} again. {start}"),
         (false, false) => format!("Made {new}, and wrote {again} again. {start}"),
@@ -253,8 +253,7 @@ pub(crate) fn open_to_others(_: &std::path::Path) -> bool {
 /// ([`open_to_others`]), before what was done of it.
 pub(crate) fn was_open_says(dir: &std::path::Path) -> String {
     format!(
-        "the data directory {} could be read, written or entered by others than its owner \
-         and its group",
+        "Others than its owner and its group could read, write or enter the data directory {}",
         dir.display()
     )
 }
@@ -327,7 +326,7 @@ pub(crate) fn private_data_dir(
     match set(dir) {
         Ok(()) if !there => Ok(None),
         Ok(()) => Ok(Some(format!(
-            "{}: it is now its owner's alone (mode 0700).",
+            "{}. Now only its owner can use it (mode 0700).",
             was_open_says(dir)
         ))),
         Err(why) => Ok(Some(not_private_says(dir, &why))),
@@ -358,7 +357,13 @@ pub(crate) fn keep_private(
     if !open_to_others(data_dir) {
         return None;
     }
-    let mut says = was_open_says(data_dir);
+    // The node's log keeps its words: only what a command prints is
+    // written to rule 4 of decision 2026-12-19 (one model).
+    let mut says = format!(
+        "the data directory {} could be read, written or entered by others than its owner \
+         and its group",
+        data_dir.display()
+    );
     match owners_alone(data_dir) {
         Ok(()) => says.push_str(": it is now its owner's alone (mode 0700)"),
         Err(e) => says.push_str(&format!(

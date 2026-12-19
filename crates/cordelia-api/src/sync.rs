@@ -110,9 +110,9 @@ fn status(state: &AppState) -> Result<SyncStatusResponse, ApiError> {
 
 /// What a request that asks for everything found to sync is told. The
 /// command line says the same before it sends anything.
-pub const EVERYTHING_FOUND_IS_REFUSED: &str = "syncing everything found is no more: only mapped \
-    folders sync, and nothing was changed. `cordelia sync status` lists what is found on this \
-    machine, with the command that maps each folder (`cordelia sync map <folder>`).";
+pub const EVERYTHING_FOUND_IS_REFUSED: &str = "Cordelia no longer syncs every folder that it \
+    finds. Only mapped folders sync, and nothing changed. Run cordelia sync status to see what is \
+    on this machine. It shows the command that maps each folder (cordelia sync map <folder>).";
 
 /// A name a folder can sync under: `~` for home memory, or 1 to 200
 /// characters of lower-case letters, digits and `. _ - / ~ + % @`. That
@@ -259,7 +259,7 @@ pub fn set_claude(
             (None, Some(d)) if !body.reset => d,
             _ => std::env::var("HOME")
                 .map(|h| format!("{h}/.claude"))
-                .map_err(|_| ApiError::BadRequest("HOME is not set; pass dir".into()))?,
+                .map_err(|_| ApiError::BadRequest("HOME is not set. Give dir.".into()))?,
         };
         if !std::path::Path::new(&dir).is_absolute() {
             return Err(ApiError::BadRequest("dir must be an absolute path".into()));
@@ -500,8 +500,8 @@ pub fn check_mapping(
     }
     if !valid_sync_name(name) {
         return Err(format!(
-            "{name:?} is not a usable name: use lower-case letters, digits and . _ - / ~ + % @, \
-             and do not start it with - or ~"
+            "{name:?} is not a usable name. Use lower-case letters, digits and . _ - / ~ + % @. \
+             Do not start it with - or ~"
         ));
     }
     // A name has its channel by its one spelling (decision 2026-10-04
@@ -509,19 +509,19 @@ pub fn check_mapping(
     let tidy = cordelia_core::sync_name::tidy(name);
     if tidy != name {
         return Err(format!(
-            "{name:?} is not a name in its one spelling: map the folder as {tidy:?}"
+            "{name:?} is not in the standard form of a name. Map the folder as {tidy:?}"
         ));
     }
     if name == HOME_NAME && !is_home {
         return Err(format!(
             "{name:?} is the name of home memory, which every device maps from its home \
-             directory: give this folder another name"
+             directory. Give this folder another name"
         ));
     }
 
     if let Some(mapped) = existing.iter().find(|m| m.name == name) {
         return Err(format!(
-            "{name:?} is already mapped from {}: one folder per name on a device",
+            "{name:?} is already mapped from {}. A device maps one folder to each name",
             mapped.folder
         ));
     }
@@ -538,7 +538,7 @@ pub fn check_mapping(
     }
     if let Some(mapped) = mapped {
         return Err(format!(
-            "{folder} is already mapped to {:?}: unmap it first",
+            "{folder} is already mapped to {:?}. Unmap it first",
             mapped.name
         ));
     }
@@ -620,7 +620,7 @@ pub fn add_mapping_looked(
 ) -> Result<(), ApiError> {
     let Some(claude_dir) = meta::get(db, meta::SYNC_CLAUDE_DIR)? else {
         return Err(ApiError::BadRequest(
-            "sync is off: turn it on with `cordelia sync claude` first".into(),
+            "sync is off. Run cordelia sync claude first".into(),
         ));
     };
     let mut list = mappings(db)?;
@@ -632,8 +632,8 @@ pub fn add_mapping_looked(
             .map_err(|e| ApiError::Internal(format!("the person's lists: {e}")))?;
         if filed {
             return Err(ApiError::BadRequest(format!(
-                "{:?} is the name a shared channel of yours is filed under: give this folder \
-                 another name",
+                "{:?} is the name of one of your shared channels. Give this folder another \
+                 name",
                 mapping.name
             )));
         }
@@ -675,8 +675,8 @@ pub fn add_mapping_looked(
 
 /// What a mapping is refused with where a setting changed between its
 /// check and the moment it would be stored.
-pub const SETTINGS_CHANGED_UNDER_MAP: &str = "the sync settings changed while this mapping was \
-    being checked: nothing was mapped. Run it again.";
+pub const SETTINGS_CHANGED_UNDER_MAP: &str = "the sync settings changed while Cordelia checked \
+    this mapping. Nothing was mapped. Run it again.";
 
 /// The folders that were found and are not mapped, as the last stored
 /// report lists them: each as Claude Code's folder, its directory, and
@@ -1374,8 +1374,8 @@ fn discarded(
 ) -> Result<SyncStatusResponse, ApiError> {
     let (Some(read), Some(versions), "discard") = (read, versions, word) else {
         return Err(ApiError::BadRequest(
-            "a name is let go with what no relay holds on the word `discard`, sent with the ID \
-             of its read and the number of versions found"
+            "to remove a name with versions that no relay has, send the word discard with the \
+             ID of its read. Send the number of versions found too"
                 .into(),
         ));
     };
@@ -1595,7 +1595,7 @@ mod tests {
             // A name has its channel by its one spelling.
             (
                 request("/home/sam/Work", "github.com/sam/work.git", false),
-                "in its one spelling: map the folder as \"github.com/sam/work\"",
+                "is not in the standard form of a name. Map the folder as \"github.com/sam/work\"",
             ),
             // Nothing outside the home directory.
             (request("/srv/code/app", "app", false), "outside the home"),
@@ -1661,9 +1661,9 @@ mod tests {
                 "already mapped from /home/sam/Work",
             ),
             // Nothing else refuses these.
-            (request("/home/sam/notes", "other", false), "unmap it first"),
-            (request("/home/sam", "other", true), "unmap it first"),
-            (request("/home/sam", "~", true), "unmap it first"),
+            (request("/home/sam/notes", "other", false), "Unmap it first"),
+            (request("/home/sam", "other", true), "Unmap it first"),
+            (request("/home/sam", "~", true), "Unmap it first"),
         ] {
             let got = check_mapping(&req, home, &existing).unwrap_err();
             assert!(got.contains(why), "{} as {:?}: {got}", req.folder, req.name);
@@ -2463,7 +2463,7 @@ mod tests {
                 let refused = asks(&s, body).unwrap_err();
                 assert!(matches!(refused, ApiError::BadRequest(_)), "{with}");
                 assert!(
-                    refused.to_string().contains("only mapped folders sync"),
+                    refused.to_string().contains("Only mapped folders sync"),
                     "{refused}"
                 );
                 assert_eq!(everything(&s), before, "{with}, sync on: {sync_on}");
@@ -4455,7 +4455,7 @@ mod tests {
         assert!(
             refused
                 .to_string()
-                .contains("a shared channel of yours is filed under"),
+                .contains("is the name of one of your shared channels"),
             "{refused}"
         );
         assert!(s.names().is_empty());

@@ -183,7 +183,7 @@ pub(crate) fn map_step(
 pub(crate) fn sync_settings(config_path: &str) -> anyhow::Result<serde_json::Value> {
     let current = api_post(config_path, "/api/v1/sync/status", serde_json::json!({}))?;
     if current["enabled"].as_bool() != Some(true) {
-        anyhow::bail!("Sync is off. Turn it on with `cordelia sync claude`.");
+        anyhow::bail!("Sync is off. Run cordelia sync claude to turn it on.");
     }
     Ok(current)
 }
@@ -243,26 +243,20 @@ pub(crate) fn let_go_says(name: &str, alone: bool, versions: Option<u64>) -> Str
     let name = sync_label(name);
     let others = match alone {
         true => "",
-        false => " Your other devices keep what they hold of it.",
+        false => " Your other devices keep what they have of it.",
     };
     let held = match versions {
-        Some(0) => "this device wrote none of its versions, so nothing is lost by it.".to_string(),
-        Some(1) => {
-            "a relay held its 1 version when it was read just now, so nothing is lost by it."
-                .to_string()
-        }
-        Some(n) => format!(
-            "a relay held each of its {n} versions when it was read just now, so nothing is \
-             lost by it."
-        ),
+        Some(0) => "This device wrote none of its versions, so nothing is lost.".to_string(),
+        Some(1) => "A relay had its 1 version just now, so nothing is lost.".to_string(),
+        Some(n) => format!("A relay had each of its {n} versions just now, so nothing is lost."),
         None => format!(
-            "nothing more of {name} is sent from here or fetched, and what it had brought in \
-             and had not yet sent to a relay is not sent."
+            "This device no longer sends or fetches {name}. What it copied in and did not send \
+             to a relay is not sent."
         ),
     };
     format!(
-        "This device holds {name} no longer. It held it by a carry, with no folder mapped to \
-         it: {held}{others}"
+        "This device no longer has {name}. It had it from sync carry, with no folder mapped to \
+         it. {held}{others}"
     )
 }
 
@@ -278,8 +272,8 @@ pub(crate) fn reading_says(name: &str, reading: &serde_json::Value) -> Vec<Strin
         .map(|relay| {
             let bytes = relay["bytes"].as_u64().unwrap_or(0);
             format!(
-                "Reading {name} at {}: {:.1} MiB so far.",
-                relay["relay"].as_str().unwrap_or("a relay"),
+                "{}: {:.1} MiB of {name} read so far.",
+                relay["relay"].as_str().unwrap_or("A relay"),
                 bytes as f64 / (1024.0 * 1024.0)
             )
         })
@@ -326,7 +320,8 @@ pub(crate) fn discard_asks(name: &str, not_let_go: &serde_json::Value) -> String
         _ => "them",
     };
     format!(
-        "{}\n\n{}\n  Type `discard` to let {} go with {them}. Anything else keeps it: ",
+        "{}\n\n{}\n  Type discard to remove {} from this device, and {them} with it. Anything \
+         else keeps it: ",
         not_let_go["said"].as_str().unwrap_or_default(),
         not_let_go["where"].as_str().unwrap_or_default(),
         sync_label(name)
@@ -337,7 +332,10 @@ pub(crate) fn discard_asks(name: &str, not_let_go: &serde_json::Value) -> String
 /// `discard` was typed (decision 2026-10-17 §5.3), as for any yes not
 /// given.
 pub(crate) fn kept_on_another_word_says(name: &str) -> String {
-    format!("{} is still held. Nothing was changed.", sync_label(name))
+    format!(
+        "This device still has {}. Nothing changed.",
+        sync_label(name)
+    )
 }
 
 /// What `cordelia sync unmap <name>` says where the node let go of the
@@ -348,7 +346,7 @@ pub(crate) fn kept_on_another_word_says(name: &str) -> String {
 /// are what its own notes said it sent to none.
 pub(crate) fn discarded_says(name: &str, gone: u64, alone: bool, stopped: bool) -> String {
     let which = match stopped {
-        false => "that no relay held",
+        false => "that no relay had",
         true => "that its own notes said it sent to no relay",
     };
     let went = match gone {
@@ -357,10 +355,10 @@ pub(crate) fn discarded_says(name: &str, gone: u64, alone: bool, stopped: bool) 
     };
     let others = match alone {
         true => "",
-        false => " Your other devices keep what they hold of it.",
+        false => " Your other devices keep what they have of it.",
     };
     format!(
-        "This device holds {} no longer, and {went} with it.{others}",
+        "This device no longer has {}, and {went} with it.{others}",
         sync_label(name)
     )
 }
@@ -412,17 +410,18 @@ pub(crate) fn still_held_says(after: &serde_json::Value) -> Option<String> {
     let name = after["still_held"].as_str()?;
     if after["still_held_stopped"] == true {
         return Some(format!(
-            "This device still holds {0}, since a carry or a recovery brought versions into it. \
-             This device has stopped, and sends nothing more: `cordelia sync unmap {1}` lets it \
-             go, and asks first where this device's own notes say that it sent a version of {0} \
-             to no relay.",
+            "This device still has {0}, because sync carry or a recovery copied versions into \
+             it. This device has stopped, and sends nothing more. To remove {0} from this device, \
+             run cordelia sync unmap {1}. Where this device's notes say that a version of {0} \
+             went to no relay, that command asks first.",
             sync_label(name),
             shell_word(name)
         ));
     }
     Some(format!(
-        "This device still holds {}, since a carry or a recovery brought versions into it: \
-         `cordelia sync unmap {}` lets it go, once a relay holds each of its versions.",
+        "This device still has {}, because sync carry or a recovery copied versions into it. To \
+         remove it from this device, run cordelia sync unmap {}. That command removes it once a \
+         relay has each of its versions.",
         sync_label(name),
         shell_word(name)
     ))
@@ -475,7 +474,7 @@ pub(crate) fn mapping_meant<'a>(
         ),
         (Some(found), _) | (None, Some(found)) => Ok(found),
         (None, None) => anyhow::bail!(
-            "{word} is not mapped on this device. `cordelia sync status` shows what is."
+            "{word} is not mapped on this device. Run cordelia sync status to see what is mapped."
         ),
     }
 }
@@ -570,8 +569,8 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
             // place.
             let not_in_time = || {
                 anyhow::anyhow!(
-                    "git did not answer in time, so the folder that holds the memory of {} is not \
-                     known, and nothing was mapped.",
+                    "git did not answer in time, so Cordelia cannot find the folder with the \
+                     memory of {}. Nothing was mapped.",
                     short_path(&given.display().to_string())
                 )
             };
@@ -648,10 +647,10 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                     };
                     let command = home_offer(typed, &home_dir).map_err(|name| {
                         anyhow::anyhow!(
-                            "that is your home directory, and {name:?} is not a name it can \
-                             sync under: use lower-case letters, digits and . _ - / ~ + % @, \
-                             and do not start it with - or ~. To sync home memory under a \
-                             name: cordelia sync map ~ <name> --home"
+                            "that is your home directory, and it cannot sync under the name \
+                             {name:?}. Use lower-case letters, digits and . _ - / ~ + % @. Do \
+                             not start the name with - or ~. To sync home memory under a name: \
+                             cordelia sync map ~ <name> --home"
                         )
                     })?;
                     // The command offered is one the node would take: it
@@ -671,8 +670,8 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                     {
                         anyhow::bail!(
                             "that is your home directory, and it is already mapped to {}. To \
-                             sync home memory under another name, unmap it and then map it \
-                             with --home:\n  cordelia sync unmap {}\n  {command}",
+                             sync home memory under another name, run these two commands:\n  \
+                             cordelia sync unmap {}\n  {command}",
                             sync_label(&mapped),
                             shell_arg(&mapped_folder)
                         );
@@ -765,8 +764,9 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                 let claude_dir = settings["dir"].as_str().unwrap_or_default();
                 if discover::memory_root_is_assumed(&given) {
                     println!(
-                        "Note: this is a submodule, or a worktree of a bare repository. Where Claude \
-                         Code keeps memory for those is not confirmed: check that it uses {}.",
+                        "Note: this is a submodule, or a worktree of a bare repository. Cordelia \
+                         does not know where Claude Code keeps memory for those. Make sure that \
+                         it uses {}.",
                         discover::claude_folder(std::path::Path::new(claude_dir), &root)
                             .map(|f| short_path(&f.display().to_string()))
                             .unwrap_or_default()
@@ -844,7 +844,7 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
             }
             // A folder is unmapped with sync on.
             if settings["enabled"].as_bool() != Some(true) {
-                anyhow::bail!("Sync is off. Turn it on with `cordelia sync claude`.");
+                anyhow::bail!("Sync is off. Run cordelia sync claude to turn it on.");
             }
             // A word that ends in `/` is a folder. If it is not a mapped
             // one, and is a mapping's name without the `/`, say so.
@@ -854,8 +854,8 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                 && by_name.is_none()
             {
                 anyhow::bail!(
-                    "{folder} is taken for a folder, and it is not mapped on this device. To \
-                     unmap {}, which syncs as {}: cordelia sync unmap {}",
+                    "{folder} ends with /, so it names a folder. That folder is not mapped on \
+                     this device. To unmap {}, which syncs as {}: cordelia sync unmap {}",
                     short_path(named),
                     sync_label(name),
                     shell_word(name)
@@ -868,7 +868,7 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                 serde_json::json!({ "folder": mapped }),
             )?;
             println!(
-                "No longer synced from this device: {} ({}). Its files stay where they are.",
+                "This device no longer syncs {} ({}). Its files stay where they are.",
                 short_path(mapped),
                 sync_label(name)
             );
@@ -885,8 +885,8 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
             println!("Sync is off. Files already synced stay where they are.");
             println!(
                 "When you turn sync on again, what you changed or deleted here meanwhile goes to \
-                 your other devices. To change a folder on this machine only, unmap it: \
-                 `cordelia sync unmap <folder>`."
+                 your other devices. To change a folder on this machine only, unmap it with \
+                 cordelia sync unmap <folder>."
             );
             return Ok(());
         }
@@ -935,8 +935,8 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                 Some(_) if on => println!("Home-folder memory syncs on this device."),
                 None if !on => println!("Home-folder memory is not synced on this device."),
                 Some(name) => anyhow::bail!(
-                    "home memory is still mapped on this device (as {}): the node did not \
-                     unmap it. To stop it syncing: cordelia sync unmap {}",
+                    "home memory is still mapped on this device (as {}). The node did not unmap \
+                     it. To unmap it: cordelia sync unmap {}",
                     sync_label(&name),
                     shell_word(&name)
                 ),
@@ -964,11 +964,11 @@ pub(crate) fn printable_row(row: Vec<String>) -> Vec<String> {
 
 /// What `--mapped-only` says: it is taken, and changes nothing that syncs.
 pub(crate) const ONLY_MAPPED_FOLDERS_SYNC: &str =
-    "Only mapped folders sync: that is the only scope there is.";
+    "Only mapped folders sync. There is no other scope.";
 
 /// What is said in the place of an exclusion, where one is asked for.
-pub(crate) const NOTHING_LEFT_TO_EXCLUDE: &str = "there is nothing left to exclude: only mapped folders \
-    sync, and nothing was changed. To stop a mapped folder syncing: cordelia sync unmap \
+pub(crate) const NOTHING_LEFT_TO_EXCLUDE: &str = "there is nothing to exclude. Only mapped folders \
+    sync, and nothing changed. To stop the sync of a mapped folder: cordelia sync unmap \
     <folder>. To sync one: cordelia sync map <folder>.";
 
 /// What a `sync` command asks for that is no more, where it does
@@ -1180,9 +1180,8 @@ pub(crate) fn found_row_as_stored(
         }
         // An entry that says nothing of whether it can be mapped is from
         // a node that does not say: no command is made up for it.
-        let reason = says.unwrap_or(
-            "the node does not say whether `cordelia sync map` would sync it: restart the node",
-        );
+        let reason = says
+            .unwrap_or("the node does not say if cordelia sync map can sync it. Restart the node.");
         return match found["directory"].as_str().or(found["cwd"].as_str()) {
             Some(directory) => vec![
                 short_path(directory),
@@ -1347,7 +1346,7 @@ pub(crate) fn sync_status_since(
 pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow::Result<()> {
     let resp = sync_status_since(config_path, since)?;
     if resp["enabled"].as_bool() != Some(true) {
-        println!("Sync is off. Turn it on with `cordelia sync claude`.");
+        println!("Sync is off. Run cordelia sync claude to turn it on.");
         return Ok(());
     }
 
@@ -1355,12 +1354,12 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
     let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
 
     println!(
-        "Syncing Claude Code memory in {}",
+        "Cordelia syncs Claude Code memory in {}",
         short_path(&text(&resp["dir"]))
     );
     let report = &resp["report"];
     if !report_since(&resp, since) {
-        println!("  (still working on it: try `cordelia sync status` in a few seconds)");
+        println!("  (Not finished. Run cordelia sync status again in a few seconds.)");
         return Ok(());
     }
 
@@ -1413,15 +1412,14 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
     for f in &folders {
         for s in list(&f["skipped"]) {
             println!(
-                "  not synced (not a plain text file Cordelia can carry): {}/memory/{}",
+                "  not synced (not a plain text file that Cordelia can sync): {}/memory/{}",
                 short_path(&text(&f["folder"])),
                 text(&s)
             );
         }
         for s in list(&f["too_large"]) {
             println!(
-                "  not synced (too large: a file's name and its text may together be 60 KB): \
-                 {}/memory/{}",
+                "  not synced (its name and its text are larger than 60 KB): {}/memory/{}",
                 short_path(&text(&f["folder"])),
                 text(&s)
             );
@@ -1437,7 +1435,7 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
     let unmapped = list(&report["unmapped"]);
     if !unmapped.is_empty() {
         println!();
-        println!("Found on this machine, not syncing:");
+        println!("Found on this machine, not synced:");
         let rows: Vec<Vec<String>> = unmapped
             .iter()
             .map(|found| found_row(found, resp["home_name"].as_str(), &available))
@@ -1476,7 +1474,7 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
     // there is then one to map.
     if folders.is_empty() || !unmapped.is_empty() {
         println!();
-        println!("Only mapped folders sync. `cordelia sync map <folder>` syncs one.");
+        println!("Only mapped folders sync. Run cordelia sync map <folder> to sync one.");
     }
     for e in list(&report["errors"]) {
         println!("error: {}", text(&e));
@@ -1494,12 +1492,12 @@ pub(crate) fn folder_state(folder: &serde_json::Value) -> String {
         return format!("error: {error}");
     }
     if folder["waiting"].as_bool() == Some(true) {
-        return "waiting for its channel to be fetched from a relay".to_string();
+        return "waits for its channel from a relay".to_string();
     }
     let listed = folder["failed"].as_array().map_or(0, Vec::len) as u64;
     match listed + folder["failed_more"].as_u64().unwrap_or(0) {
-        0 => "syncing".to_string(),
-        1 => "syncing, but 1 file could not be synced".to_string(),
-        n => format!("syncing, but {n} files could not be synced"),
+        0 => "syncs".to_string(),
+        1 => "syncs, but 1 file did not sync".to_string(),
+        n => format!("syncs, but {n} files did not sync"),
     }
 }

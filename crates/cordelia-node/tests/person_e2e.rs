@@ -667,7 +667,7 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
     // refusal says the way on.
     let said = laptop.at_terminal(&["add-device", &other]).refused();
     assert!(
-        said.contains("this device follows no recovery phrase yet.\r\n  - This is your first"),
+        said.contains("this device is under no recovery phrase yet.\r\n  - This is your first"),
         "{said}"
     );
     assert!(
@@ -1890,7 +1890,7 @@ fn a_device_that_leaves_says_so_and_a_new_key_starts_it_afresh() {
     assert!(
         said.contains(&format!(
             "The node still runs under the old key. Before anything else, restart the \
-             node:\r\n  {restart}\r\nThen run `cordelia status`.\r\n"
+             node:\r\n  {restart}\r\nThen run cordelia status.\r\n"
         )),
         "{said}"
     );
@@ -1900,8 +1900,8 @@ fn a_device_that_leaves_says_so_and_a_new_key_starts_it_afresh() {
     let said = tablet.refused(&["devices"]);
     assert!(
         said.contains(&format!(
-            "this device was given a new key, and the node still runs under the old one. \
-             Restart the node:\n  {restart}\nThen run `cordelia status`.\n"
+            "this device has a new device ID, but the node still runs under the old one. Restart \
+             the node:\n  {restart}\nThen run cordelia status.\n"
         )),
         "{said}"
     );
@@ -4813,7 +4813,7 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
         .at_terminal_through(same.port, &["sync", "claude", "--mapped-only"])
         .done();
     assert!(
-        said.contains("Only mapped folders sync: that is the only scope there is."),
+        said.contains("Only mapped folders sync. There is no other scope."),
         "{said}"
     );
     let sent: Vec<Value> = same
@@ -5076,22 +5076,25 @@ fn a_command_that_opens_the_database_asks_the_data_directorys_lock() {
         (
             &["init", "--force"],
             format!(
-                "a node is running on the data directory {directory}, and this command opens \
-                 the node's database itself: nothing was opened, and nothing was changed. Stop \
-                 the node first (`{stop}`"
+                "a node runs on the data directory {directory}, and this command opens the \
+                 node's database itself. Nothing was opened, and nothing was changed. Stop the \
+                 node first, then run this command again. Where the node runs as the service \
+                 that the install script set up, this command stops it:\n  {stop}"
             ),
         ),
         (
             &["stats"],
-            format!("a node of another version is running on the data directory {directory}"),
+            format!("a node of another version runs on the data directory {directory}"),
         ),
         (
             &["stats", "--json"],
-            "does not open it beside a node of another version: nothing was opened.".into(),
+            "It does not do that while a node of another version runs. Nothing was opened.".into(),
         ),
         (
             &["channels"],
-            format!("or restart the node, so that it runs this command's version (`{restart}`)"),
+            format!(
+                "Or restart the node, so that it runs the version of this command:\n  {restart}"
+            ),
         ),
     ];
     for (args, says) in &refusals {
@@ -5110,7 +5113,7 @@ fn a_command_that_opens_the_database_asks_the_data_directorys_lock() {
     assert!(out.status.success(), "{said}");
     assert!(
         said.contains(&format!(
-            "Storage:\n  Not read:  a node of another version is running on the data directory \
+            "Storage:\n  Not read:  a node of another version runs on the data directory \
              {directory}"
         )),
         "{said}"
@@ -5132,7 +5135,7 @@ fn a_command_that_opens_the_database_asks_the_data_directorys_lock() {
     let refused = laptop.refused(&["init", "--force"]);
     assert!(
         refused.contains(&format!(
-            "a node is running on the data directory {}",
+            "a node runs on the data directory {}",
             laptop.data_dir().display()
         )),
         "{refused}"

@@ -77,11 +77,11 @@ pub enum Refused {
     #[error("this folder is not mapped")]
     NotMapped,
     /// The folder's rate is set to 0 (step 7, §6).
-    #[error("sending is off for this folder")]
+    #[error("messages are off for this folder")]
     SendingOff,
     /// The messages channel has not been fetched since the node started
     /// (step 8, §2.3).
-    #[error("the messages channel has not been fetched since the node started")]
+    #[error("the node has not fetched the messages channel since it started")]
     NotFetched,
     /// The next number would be above 2^42 - 1 (step 8, §2.3).
     #[error("this device has used every number a message can have")]
@@ -92,7 +92,7 @@ pub enum Refused {
     ClockBehind,
     /// The ID, as it was given, begins no message that the agent of the
     /// folder may read (step 9, §4.1).
-    #[error("no message {0} that this agent can read is held here")]
+    #[error("this device has no message {0} that this agent can read")]
     NoSuchMessage(String),
     /// The ID, as it was given, begins more than one message: their IDs,
     /// whole, in hex (step 9).
@@ -102,7 +102,7 @@ pub enum Refused {
     #[error("message {0} is from a device that is no longer one of the person's")]
     SignerRemoved(String),
     /// A reply names a message that asks for nothing (step 9, C7).
-    #[error("message {0} asks for nothing, and is not answered")]
+    #[error("message {0} asks for nothing, so no answer goes to it")]
     AsksNothing(String),
     /// The recipient is no name the personal channel lists (step 10).
     #[error("no device of the person's syncs {0}")]
@@ -127,7 +127,7 @@ pub enum Refused {
     /// is the pair's count and `bound` the bound in force (decision
     /// 2026-10-25, rule 4), which the count can be above where a bound was
     /// lowered or messages came from another device.
-    #[error("messages between {from} and another agent wait to be read by a person")]
+    #[error("messages between {from} and another agent wait for a person to read them")]
     PairHeld {
         from: String,
         other: held::Other,
@@ -150,7 +150,7 @@ pub enum Refused {
     NotSubscribed,
     /// The shared channel is held and not reached from this device: none of
     /// its card's relays is, by key, one of the device's own (§8.3).
-    #[error("the shared channel is not reached from this device")]
+    #[error("this device cannot reach the shared channel")]
     NotReached,
     /// A reply to a message of another kind of address than the one given
     /// (decision 2026-10-10 §4.2): of the shared channel `channel`, or of
@@ -172,17 +172,17 @@ pub enum Refused {
     /// The agent's loop in the shared channel is held (decision 2026-10-10
     /// §6.4): `waiting` of its own messages there, and of those answering
     /// it or in its threads, wait to be read by a person on this device.
-    #[error("messages of this agent's loop in the channel wait to be read by a person")]
+    #[error("messages of this agent's loop in the channel wait for a person to read them")]
     SharedHeld { from: String, waiting: u64 },
     /// The shared channel is not yet made anew on this device since a
     /// removal (decision 2026-10-24, rules 23 and 25).
-    #[error("the shared channel is not made anew on this device since a removal")]
+    #[error("the shared channel is not reset on this device since you removed a device")]
     NotClean,
     /// An offer that seals to this person and leaves out a key was read in
     /// the shared channel, and the person has neither moved nor stayed
     /// (decision 2026-10-24, rule 26): who made it, when, and how many keys
     /// it leaves out.
-    #[error("the shared channel was made anew without some keys")]
+    #[error("the shared channel was reset without some devices")]
     Paused {
         maker: [u8; 32],
         made: u64,
@@ -190,7 +190,7 @@ pub enum Refused {
     },
     /// A reply to a message of a channel this person moved away from
     /// (decision 2026-10-10 §5.5).
-    #[error("message {id} is of a channel that was made anew")]
+    #[error("message {id} is from a channel that was reset")]
     Moved { id: String, channel: [u8; 32] },
 }
 

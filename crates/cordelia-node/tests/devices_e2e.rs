@@ -1262,7 +1262,10 @@ fn a_node_with_no_identity_stops_before_it_dials() {
     };
     assert!(!status.success());
     let log = std::fs::read_to_string(n.log()).unwrap();
-    assert!(log.contains("Node not initialised"), "{log}");
+    assert!(
+        log.contains("The node is not initialised. Run cordelia init first."),
+        "{log}"
+    );
     // It got no further: not to the line that says it is starting, once
     // it has its identity, not to its endpoint, and not to the relays it
     // would then have worked out. (The harness's configuration logs at
@@ -1858,7 +1861,7 @@ fn cli_reports_when_the_node_is_not_running() {
             "{args:?}: {stderr}"
         );
         assert!(
-            !stderr.contains("Start it with `cordelia start`"),
+            !stderr.contains("Start it with cordelia start"),
             "{args:?}: {stderr}"
         );
     }
@@ -1920,11 +1923,11 @@ fn init_run_by_a_script_does_not_say_how_to_start_the_node() {
     let by_a_person = home.join("by-a-person");
     assert_eq!(
         init_in(&by_a_person, &["init"]),
-        "Made this device's key and database in ~/by-a-person. Run `cordelia start` to begin.\n"
+        "Set up this device and its database in ~/by-a-person. Run cordelia start to begin.\n"
     );
     assert_eq!(
         init_in(&by_a_person, &["init"]),
-        "This device has its key and database already: nothing changed.\n"
+        "This device has its ID and database already. Nothing changed.\n"
     );
     assert_eq!(init_in(&by_a_person, &["init", "--non-interactive"]), "");
 }
@@ -2002,8 +2005,8 @@ fn a_map_whose_git_does_not_answer_is_refused_in_time_and_maps_nothing() {
     let refused = String::from_utf8_lossy(&said.stderr);
     assert!(
         refused.contains(
-            "git did not answer in time, so the folder that holds the memory of ~/work/tools/src \
-             is not known, and nothing was mapped."
+            "git did not answer in time, so Cordelia cannot find the folder with the memory of \
+             ~/work/tools/src. Nothing was mapped."
         ),
         "{refused}"
     );
@@ -2064,7 +2067,7 @@ fn a_map_with_no_name_whose_git_does_not_give_the_remote_is_refused_in_time() {
     assert!(!on.contains("Found on this machine"), "{on}");
     assert!(
         on.contains("Nothing syncs yet.")
-            && on.contains("Only mapped folders sync. `cordelia sync map <folder>` syncs one."),
+            && on.contains("Only mapped folders sync. Run cordelia sync map <folder> to sync one."),
         "{on}"
     );
     let repo = clone_at(&laptop.home(), "work/tools");
@@ -2080,8 +2083,8 @@ fn a_map_with_no_name_whose_git_does_not_give_the_remote_is_refused_in_time() {
     let refused = String::from_utf8_lossy(&said.stderr);
     assert!(
         refused.contains(
-            "git did not answer in time, so the folder that holds the memory of ~/work/tools \
-             is not known, and nothing was mapped."
+            "git did not answer in time, so Cordelia cannot find the folder with the memory of \
+             ~/work/tools. Nothing was mapped."
         ),
         "{refused}"
     );
@@ -2533,7 +2536,7 @@ fn claude_memory_syncs_between_two_machines() {
     let out = a.cli(&["sync", "claude", "--mapped-only"]);
     assert!(out.starts_with("No settings changed.\n"), "{out}");
     assert!(
-        out.contains("Only mapped folders sync: that is the only scope there is."),
+        out.contains("Only mapped folders sync. There is no other scope."),
         "{out}"
     );
     a.cli(&["sync", "home", "on"]);
@@ -2565,8 +2568,7 @@ fn claude_memory_syncs_between_two_machines() {
     let out = a.cli(&["sync", "unmap", "lab-notes"]);
     assert_eq!(
         out,
-        "No longer synced from this device: ~/notes (lab-notes). Its files stay where they \
-         are.\n"
+        "This device no longer syncs ~/notes (lab-notes). Its files stay where they are.\n"
     );
     let found = a.cli(&["sync", "status"]);
     assert!(
@@ -2772,7 +2774,7 @@ fn home_memory_syncs_under_any_name() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{said}");
     assert!(
-        said.contains("No longer synced from this device: ~/lab (elsewhere)."),
+        said.contains("This device no longer syncs ~/lab (elsewhere)."),
         "{said}"
     );
     assert_eq!(mapped_names(&state(&a)), ["lab", "team"]);
@@ -2877,7 +2879,7 @@ fn home_memory_syncs_under_any_name() {
     // under the name it had before.
     let out = a.cli(&["sync", "unmap", "~"]);
     assert!(
-        out.contains("No longer synced from this device: ~ (crew)."),
+        out.contains("This device no longer syncs ~ (crew)."),
         "{out}"
     );
     a.cli(&["sync", "map", &path(&a.home()), "team", "--home"]);
@@ -2918,7 +2920,7 @@ fn home_memory_syncs_under_any_name() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{said}");
     assert!(
-        said.contains("No longer synced from this device: ~/notes (lab)."),
+        said.contains("This device no longer syncs ~/notes (lab)."),
         "{said}"
     );
     assert_eq!(mapped_names(&state(&a)), ["team"]);

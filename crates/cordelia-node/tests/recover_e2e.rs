@@ -641,19 +641,19 @@ fn nothing_of_a_device_in_someone_elses_hands_comes_in_but_by_from() {
     // 2026-10-24 (removal), the third read of slice 8, its first low
     // finding): naming the laptop too brings it.
     let mut at = new.at_terminal(&["sync", "carry", "lab", "--from", "desktop"]);
-    at.says("1 version would go into a slot where the new channel holds nothing.")
+    at.says("1 version can go where the new channel has nothing.")
         .says(
-            "1 version is left out: another removed device wrote it, or what it was written \
-             over. Name that device too to bring it.",
+            "1 version is left out. Another removed device wrote it, or what it was written over. \
+             Name that device too to copy it in.",
         )
-        .says("say no unless you know it was not.")
-        .says("Bring in 1 version into the slot where the new channel holds nothing?")
+        .says("Say no unless you know that it was not in someone else's hands.")
+        .says("Copy in 1 version where the new channel has nothing?")
         .types("yes");
     at.says("Type your recovery phrase, one word at a time")
         .types(&two.words);
     let said = at.done();
     assert!(said.contains("lab: 1 version brought in"), "{said}");
-    assert!(!said.contains("Also bring in"), "{said}");
+    assert!(!said.contains("Also copy in"), "{said}");
     assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
     assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
 }
@@ -1168,9 +1168,9 @@ fn a_device_added_since_is_asked_about_where_only_the_bound_of_64_kept_it_out() 
     // Its key is a removed key: what it wrote comes in by the command
     // that names it, with the phrase.
     let mut at = new.at_terminal(&["sync", "carry", "lab", "--from", "phone"]);
-    at.says("What this removed key signed in lab:")
-        .says("1 version would go into a slot where the new channel holds nothing.")
-        .says("Bring in 1 version into the slot where the new channel holds nothing?")
+    at.says("What this removed device wrote in lab:")
+        .says("1 version can go where the new channel has nothing.")
+        .says("Copy in 1 version where the new channel has nothing?")
         .types("yes");
     at.says("Type your recovery phrase, one word at a time")
         .types(&two.words);
@@ -1271,9 +1271,9 @@ fn a_device_that_the_64_kept_out_and_was_not_asked_about_is_removed_by_its_key()
     // Its key is a removed key now: what it wrote comes in by the
     // command that names it by that same key, with the phrase.
     let mut at = new.at_terminal(&["sync", "carry", "lab", "--from", &phone_key]);
-    at.says("What this removed key signed in lab:")
-        .says("1 version would go into a slot where the new channel holds nothing.")
-        .says("Bring in 1 version into the slot where the new channel holds nothing?")
+    at.says("What this removed device wrote in lab:")
+        .says("1 version can go where the new channel has nothing.")
+        .says("Copy in 1 version where the new channel has nothing?")
         .types("yes");
     at.says("Type your recovery phrase, one word at a time")
         .types(&two.words);
@@ -1710,7 +1710,7 @@ fn a_recovery_that_was_cut_short_is_recovered_from_and_the_rest_comes_by_from() 
     let by_label = second
         .at_terminal(&["sync", "carry", "lab", "--from", "laptop"])
         .refused();
-    assert!(by_label.contains("names no removed key"), "{by_label}");
+    assert!(by_label.contains("names no removed device"), "{by_label}");
     // With no key, each removed key that signed there is listed.
     let listed = second.cli(&["sync", "carry", "lab", "--from"]);
     assert!(
@@ -1732,10 +1732,10 @@ fn a_recovery_that_was_cut_short_is_recovered_from_and_the_rest_comes_by_from() 
         "--from",
         &desktop_words,
     ]);
-    at.says("What these removed keys signed in lab (of each file, the newest version among them):")
-        .says("2 versions would go into slots where the new channel holds nothing.")
+    at.says("What these removed devices wrote in lab (the newest version of each file):")
+        .says("2 versions can go where the new channel has nothing.")
         .says("If one of them was in someone else's hands")
-        .says("Bring in 2 versions into slots where the new channel holds nothing?")
+        .says("Copy in 2 versions where the new channel has nothing?")
         .types("yes");
     at.says("Type your recovery phrase, one word at a time")
         .types(&two.words);
