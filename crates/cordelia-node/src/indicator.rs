@@ -2070,7 +2070,7 @@ mod tests {
         assert!(is_shared(&waits.holds[0]));
         assert_eq!(
             waits.summary,
-            "shared: \"ours\" is not reset yet: your own device (a b c d e f) \"phone\" has not \
+            "shared: \"ours\" is not reset yet: your own device (a b c d e f) \"phone\" is not \
              updated"
         );
         // Read from the status's `shared` object, with whether each device
@@ -2368,7 +2368,7 @@ mod tests {
         assert_eq!(another.notes[0].acts, Acts::Other(vec![ALICE.into()]));
         assert_eq!(
             another.notes[0].says,
-            format!("shared: \"ours\" is not reset yet: {ALICE} has not updated")
+            format!("shared: \"ours\" is not reset yet: {ALICE} is not updated")
         );
         // A node that does not say whose devices they are: amber.
         let not_said = of(serde_json::json!({ "reset_waits": [
@@ -4636,10 +4636,10 @@ mod tests {
         // device of yours may have its name (decision 2026-11-11 (plain
         // words), rule 4).
         let review = "shared: \"review\": (a b c d) \"tablet\", which you removed, can still read \
-                      new messages there, and this device sends nothing there until you reset \
-                      it. To stop that: cordelia shared reset review. If a device there is not \
-                      updated, type out for it at the reset. You can also wait until it is \
-                      updated.";
+                      new messages there. This device sends nothing there until you reset it. To \
+                      stop that, run cordelia shared reset review. If a device there is not \
+                      updated, type out for it at the reset. Or wait until it is updated before \
+                      you reset.";
         let six = with_shared(&holding(6, &["review", "design"]), &|_| {});
         assert_eq!(six.level, Some(Level::Amber));
         assert_eq!(whats(&six), [SHARED_HOLD, SHARED_HOLD]);
@@ -4696,14 +4696,14 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "shared: \"design review\": the device (i j k l), which you removed, can still \
-                 read new messages there, and this device sends nothing there until you reset \
-                 it. To stop that: cordelia shared reset 'design review'. If a device there is \
-                 not updated, type out for it at the reset. You can also wait until it is \
-                 updated.",
-                "shared: \"later\" has not been reset on this device since you removed a device, \
-                 so this device sends nothing there until you reset it: cordelia shared reset \
-                 later. If a device there is not updated, type out for it at the reset. You can \
-                 also wait until it is updated.",
+                 read new messages there. This device sends nothing there until you reset it. To \
+                 stop that, run cordelia shared reset 'design review'. If a device there is not \
+                 updated, type out for it at the reset. Or wait until it is updated before you \
+                 reset.",
+                "shared: \"later\" was not reset on this device after you removed a device. This \
+                 device sends nothing there until you reset it. To reset it, run cordelia shared \
+                 reset later. If a device there is not updated, type out for it at the reset. Or \
+                 wait until it is updated before you reset.",
             ]
         );
         // Of eight days, it is in `cordelia devices` only.

@@ -3366,9 +3366,9 @@ mod tests {
         assert_eq!(
             line,
             "shared: \"design-review\": (a b c d) \"old laptop\", which you removed, can still \
-             read new messages there, and this device sends nothing there until you reset it. To \
-             stop that: cordelia shared reset design-review. If a device there is not updated, \
-             type out for it at the reset. You can also wait until it is updated."
+             read new messages there. This device sends nothing there until you reset it. To stop \
+             that, run cordelia shared reset design-review. If a device there is not updated, \
+             type out for it at the reset. Or wait until it is updated before you reset."
         );
         // The summary (`--line`) says it short.
         assert_eq!(
@@ -3468,7 +3468,7 @@ mod tests {
                 "command": "cordelia shared reset design-review",
             })]
         );
-        let waits = format!("shared: \"ours\" is not reset yet: {alice} has not updated");
+        let waits = format!("shared: \"ours\" is not reset yet: {alice} is not updated");
         let by_its_maker = indicator::reset_by_its_maker_says("theirs");
         assert_eq!(
             notes,
@@ -3576,6 +3576,9 @@ mod tests {
             "a relay's key is its setting's name",
         ),
         ("that relay's key", "a relay's key is its setting's name"),
+        ("relays with a key", "a relay's key is its setting's name"),
+        ("a relay's key", "a relay's key is its setting's name"),
+        ("relays' keys", "a relay's key is its setting's name"),
     ];
 
     /// The sources of slice 1's lines (decision 2026-11-11 (plain words),
@@ -3618,6 +3621,36 @@ mod tests {
                 "pub fn not_clean_named_line(",
                 "pub fn removed_act_line(",
                 "pub(crate) fn notices(",
+                "pub fn left_out_with_no_new_key_line(",
+                "fn made_anew_line(",
+                "fn could_not_be_made_anew(",
+                "pub fn made_anew_past_a_bound_line(",
+                "pub fn reset_waits_line(",
+                "pub fn reset_by_its_maker_line(",
+                "pub const PUT_THE_LINE",
+                "fn line_said(",
+                "pub const LABEL_FIRST",
+                "pub const A_PERSONS_DEVICES",
+                "fn listing_of(",
+                "pub fn past_a_bound_line(",
+                "fn not_listed(",
+                "pub fn anew_plan(",
+                "pub const STAY_PAST_64",
+                "pub fn make_anew(",
+                "fn offer_line(",
+                "pub fn move_plan(",
+                "pub fn make_move(",
+                "pub(crate) fn after_who_wrote(",
+                "pub fn log_lines(",
+                "pub fn stay_plan(",
+                "pub fn make_stay(",
+                "impl Named {",
+                "fn channel_named(",
+                "pub(crate) fn described(",
+                "pub fn recovery_lines(",
+                "fn past_a_bound_at_a_recovery(",
+                "pub fn not_clean_line(",
+                "pub const NOT_UPDATED_WAYS",
             ],
         ),
         (
@@ -3633,6 +3666,17 @@ mod tests {
                 "pub fn still_shown_line(",
                 "pub const DROPPED_STAYS",
                 "pub fn seen(",
+                "pub fn read_line(",
+                "pub fn next_read_line(",
+                "pub fn not_read_line(",
+                "pub fn joined_line(",
+                "pub fn line_changed_line(",
+                "pub fn not_said_line(",
+                "fn lines_of(",
+                "fn typed_lines(",
+                "fn made_lines(",
+                "fn not_worked_out(",
+                "pub fn not_followed_line(",
             ],
         ),
         (
@@ -3661,6 +3705,171 @@ mod tests {
                 "fn folders_after(",
                 "pub fn derive(",
                 "fn of_its_folders(",
+            ],
+        ),
+        // Shared channels and repositories (decision 2026-12-19 (one
+        // model), §5 item 2).
+        (
+            "cordelia-api/src/sharing.rs",
+            include_str!("../../cordelia-api/src/sharing.rs"),
+            &[
+                "pub fn relay_shown(",
+                "fn and(",
+                "pub const CHANGED_KEYS",
+                "pub const TOO_MANY_CHANNELS",
+                "pub const NO_KEYED_RELAY",
+                "pub const ONE_OR_TWO_RELAYS",
+                "pub const BAD_LABEL",
+                "pub const FINISH_UPDATE_FIRST",
+                "fn why_not_applied(",
+                "pub(crate) fn standing(",
+                "fn key_typed(",
+                "fn label_part(",
+                "pub fn sender_form(",
+                "fn another_persons(",
+                "pub(crate) fn find(",
+                "fn name_free(",
+                "fn act_refused(",
+                "pub fn counted(",
+                "pub fn who_wrote(",
+                "fn relays_named(",
+                "pub fn new_plan(",
+                "pub fn make_new(",
+                "pub fn share_plan(",
+                "fn check_line(",
+                "pub(crate) fn may_share(",
+                "fn not_written_there(",
+                "pub fn make_share(",
+                "pub fn accept_plan(",
+                "pub(crate) fn take_one(",
+                "pub fn label_plan(",
+                "pub fn make_label(",
+                "pub fn rename(",
+                "pub fn drop_plan(",
+                "pub fn make_drop(",
+            ],
+        ),
+        (
+            "cordelia-api/src/sharing_routes.rs",
+            include_str!("../../cordelia-api/src/sharing_routes.rs"),
+            &[
+                "async fn waited_for_its_key(",
+                "pub const CHANGED",
+                "pub async fn anew(",
+            ],
+        ),
+        (
+            "cordelia-api/src/shared_routes.rs",
+            include_str!("../../cordelia-api/src/shared_routes.rs"),
+            &[
+                "fn not_mapped_line(",
+                "pub fn subscribe_plan(",
+                "pub async fn subscribe(",
+                "pub fn unsubscribe_of(",
+                "fn read_in(",
+                "fn refusal_of(",
+                "pub async fn read(",
+                "pub fn send_of(",
+            ],
+        ),
+        (
+            "cordelia-api/src/shared_status.rs",
+            include_str!("../../cordelia-api/src/shared_status.rs"),
+            &["pub fn status_of("],
+        ),
+        (
+            "cordelia-api/src/following.rs",
+            include_str!("../../cordelia-api/src/following.rs"),
+            &[
+                "pub fn late_line(",
+                "pub const NOT_IN_A_CLONE",
+                "pub const MOVED_FROM",
+                "pub fn read_with(",
+                "fn not_read<T>(",
+                "pub(crate) fn no_channel_line(",
+                "pub fn plan(",
+                "const MAPPED",
+                "fn subscribed(",
+                "pub(crate) const WHO_READS",
+                "pub(crate) const WHO_READS_NEW",
+                "pub(crate) fn too_many_follows_line(",
+                "pub(crate) fn twin_line(",
+                "pub(crate) fn name_free_in(",
+                "pub(crate) fn stops_following_line(",
+                "pub(crate) fn followed_from_line(",
+                "pub(crate) fn channel_named(",
+                "pub const NOT_IN_A_CLONE_TO_STOP",
+                "pub fn unfollow(",
+                "pub fn make(",
+                "fn make_channel(",
+            ],
+        ),
+        (
+            "cordelia-api/src/members.rs",
+            include_str!("../../cordelia-api/src/members.rs"),
+            &[
+                "impl std::fmt::Display for NotAList {",
+                "const TOO_LARGE",
+                "const NOT_PLAIN",
+                "const TAB",
+                "const CARRIAGE",
+                "const COMMENT_AFTER",
+                "const SECOND_CHANNEL",
+                "const NOT_A_CHANNEL",
+                "const RELAYS",
+                "const NO_WITHOUT",
+                "const NOT_A_COUNT",
+                "const COUNT",
+                "const NOT_A_KEY",
+                "const KEY_TWICE",
+                "const DEVICE_LINE",
+                "const LABEL",
+                "const LABEL_TWICE",
+                "const TOO_MANY",
+            ],
+        ),
+        (
+            "cordelia-api/src/members_read.rs",
+            include_str!("../../cordelia-api/src/members_read.rs"),
+            &[
+                "fn read_clone(",
+                "fn latest_of(",
+                "pub(crate) fn takes_in_with(",
+                "pub fn waiting_line(",
+                "fn subscribe_once(",
+            ],
+        ),
+        (
+            "cordelia-api/src/git_list.rs",
+            include_str!("../../cordelia-api/src/git_list.rs"),
+            &[
+                "impl NotAnIdentity {",
+                "impl RemoteRefused {",
+                "impl ListFailed {",
+                "impl Outcome {",
+            ],
+        ),
+        (
+            "cordelia-node/src/shared_cmd.rs",
+            include_str!("shared_cmd.rs"),
+            &[
+                "pub fn accept(",
+                "fn asking_line(",
+                "fn taken_line(",
+                "fn nothing_taken_line(",
+                "fn stays_asked(",
+                "pub const OUT_FOR_THE_REST",
+                "pub const KEEP_OR_OUT",
+                "fn not_updated_asked(",
+                "fn not_updated_kept(",
+                "fn not_updated_left_out(",
+                "fn own_not_updated(",
+                "pub(crate) fn answers(",
+                "pub fn show(",
+                "pub fn repository_lines(",
+                "fn in_step_line(",
+                "pub const SEEN_AT_A_TERMINAL",
+                "pub fn list_lines(",
             ],
         ),
         (
@@ -3710,7 +3919,19 @@ mod tests {
     /// when its words are written: a source not yet in `PLAIN_SOURCES` goes
     /// there too. The last slice of that record adds the test that
     /// `STE_SOURCES` equals `PLAIN_SOURCES`.
-    const STE_SOURCES: &[&str] = &[];
+    const STE_SOURCES: &[&str] = &[
+        "cordelia-api/src/sharing.rs",
+        "cordelia-api/src/sharing_routes.rs",
+        "cordelia-api/src/shared_anew.rs",
+        "cordelia-api/src/shared_routes.rs",
+        "cordelia-api/src/shared_status.rs",
+        "cordelia-api/src/following.rs",
+        "cordelia-api/src/repository_status.rs",
+        "cordelia-api/src/members.rs",
+        "cordelia-api/src/members_read.rs",
+        "cordelia-api/src/git_list.rs",
+        "cordelia-node/src/shared_cmd.rs",
+    ];
 
     /// The most words in a sentence (decision 2026-12-19 (one model), rule
     /// 4).
@@ -4414,7 +4635,7 @@ mod tests {
         );
         assert!(
             not_clean.contains("(a b c d) \"old laptop\", which you removed, can still read")
-                && not_clean.contains("this device sends nothing there until you reset it"),
+                && not_clean.contains("This device sends nothing there until you reset it"),
             "{not_clean}"
         );
         let after = plain_status(&well, &people[1], &[]);

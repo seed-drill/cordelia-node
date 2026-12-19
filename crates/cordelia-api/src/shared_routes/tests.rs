@@ -282,7 +282,7 @@ fn only_subscribe_subscribes() {
         .unwrap();
     assert!(
         plan.asks
-            .contains("other people's agents: 1 key wrote there, 1 of them labelled by you."),
+            .contains("the agents of other people. 1 device wrote there, 1 of them named by you."),
         "{}",
         plan.asks
     );
@@ -302,7 +302,7 @@ fn only_subscribe_subscribes() {
         "{wrote:?}"
     );
     assert!(
-        wrote[1].starts_with("  new: (") && wrote[1].contains(") \"alice\", first held"),
+        wrote[1].starts_with("  new: (") && wrote[1].contains(") \"alice\", first on this device"),
         "{wrote:?}"
     );
     assert_eq!(plan.what.agent, "notes");
@@ -317,7 +317,7 @@ fn only_subscribe_subscribes() {
     };
     let said = unsubscribe_of(conn, identity, &ended, now + 5).unwrap();
     assert!(
-        said.starts_with("Unsubscribed: notes from \"review\"."),
+        said.starts_with("Unsubscribed notes from \"review\"."),
         "{said}"
     );
     let holds = crate::lists::holds(conn).unwrap();
@@ -971,7 +971,7 @@ fn send_says_what_came_since_this_folder_last_wrote() {
             "{lines:?}"
         );
         assert!(
-            lines[1].starts_with(&format!("  new: {carol}, first held")),
+            lines[1].starts_with(&format!("  new: {carol}, first on this device")),
             "{lines:?}"
         );
     };
@@ -1560,7 +1560,8 @@ fn a_refusals_counts_are_said_with_their_nouns() {
         next_at: 0,
     });
     assert!(
-        rate.starts_with("This device has written 1 message, and 0 again"),
+        rate.starts_with("In the last hour, this device wrote 1 message in ")
+            && rate.contains(", and 0 again after a relay's answer."),
         "{rate}"
     );
     let paused = line_of(Refused::Paused {
@@ -1569,7 +1570,7 @@ fn a_refusals_counts_are_said_with_their_nouns() {
         left_out: 1,
     });
     assert!(
-        paused.contains(" without 1 key, so your devices send nothing more there"),
+        paused.contains(" without 1 device. Your devices send nothing more there."),
         "{paused}"
     );
 }
@@ -1592,7 +1593,7 @@ fn subscribe_counts_no_device_of_your_own_among_other_peoples_agents() {
         .unwrap();
     assert!(
         plan.asks
-            .contains("other people's agents: 0 keys wrote there, 0 of them labelled by you."),
+            .contains("the agents of other people. 0 devices wrote there, 0 of them named by you."),
         "{}",
         plan.asks
     );

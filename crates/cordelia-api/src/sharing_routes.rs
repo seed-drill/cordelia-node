@@ -75,7 +75,7 @@ async fn waited_for_its_key(
 }
 
 /// What a command says where what it asked a yes for is now another thing.
-pub const CHANGED: &str = "What this would do changed while you were answering: nothing was done.";
+pub const CHANGED: &str = "What this does changed while you answered. Nothing was done.";
 
 /// A route asked a yes for: with `look`, what the yes is for; otherwise,
 /// where the person said yes to what the plan asks now, `then` it.
@@ -600,7 +600,7 @@ pub async fn anew(
             (_, Some(plan)) => Ok(plan),
             (_, None) => Err(Failed::Refused(sharing::Refusal {
                 word: "",
-                line: "No key was answered.".into(),
+                line: "You answered for no device. Nothing was done.".into(),
             })),
         },
         |conn, own, of, now| {
