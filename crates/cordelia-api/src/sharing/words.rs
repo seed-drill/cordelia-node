@@ -84,11 +84,11 @@ fn the_shared_commands_say_what_this_record_says() {
     assert_eq!(
         plan.asks,
         says(
-            "This makes \"design-review\" at relay.example.org:9474 (<four words>): a shared \
-             channel that carries messages between your agents and other people's, and never \
-             memory.\n\
-             Who reads it: whoever you share it with, and whoever they share it with. Only making \
-             it anew takes anyone out.",
+            "This makes the shared channel \"design-review\" at relay.example.org:9474 (<four \
+             words>). It carries messages between your agents and the agents of other people. It \
+             never carries memory.\n\
+             Who reads it: anyone you share it with, and anyone they share it with. Only a reset \
+             takes anyone out.",
             &[&relay_words]
         )
     );
@@ -98,8 +98,9 @@ fn the_shared_commands_say_what_this_record_says() {
     assert_eq!(
         made,
         says(
-            "Made \"design-review\": channel <four words>. No folder subscribes to it: in a \
-             folder, run cordelia subscribe design-review",
+            "Made \"design-review\". It is channel <four words>. No agent subscribes to it yet. \
+             To subscribe the agent of a folder, run cordelia subscribe design-review in that \
+             folder.",
             &[&words]
         )
     );
@@ -118,15 +119,15 @@ fn the_shared_commands_say_what_this_record_says() {
     assert_eq!(
         plan.asks,
         says(
-            "This hands \"design-review\" (channel <four words>, a name that proves nothing) to \
-             the device (<six words>) <\"label\", or no label of yours>: whoever holds it reads \
-             and writes there from now on, and can hand it on, until the channel is made anew \
-             without it.\n\
-             Check first: have its person read you the six words that cordelia id --words prints \
-             there, by another way than the one the key came by, such as a call or in person. \
-             They must be: <six words>. If not, someone put their own key in its place: stop \
-             here.",
-            &[&words, &alice_six, "no label of yours", &alice_six]
+            "This shares \"design-review\" (channel <four words>, a name that proves nothing) \
+             with the device (<six words>) <\"name\", or with no name from you>. From now on, \
+             whoever has that device reads and writes there. They can share it on. Only a reset \
+             that leaves that device out stops this.\n\
+             Check first. Ask its person to read you the fingerprint words that cordelia id \
+             --words prints on that device. Use another way than the one the device ID came by, \
+             such as a call. The words must be: <six words>. If they are not, someone put their \
+             own device ID in its place. Stop here.",
+            &[&words, &alice_six, "with no name from you", &alice_six]
         )
     );
     // The person's choices of 11 November 2026 (issue #338): nothing is
@@ -138,12 +139,12 @@ fn the_shared_commands_say_what_this_record_says() {
     assert_eq!(
         lines[..4].join("\n"),
         says(
-            "Handed over. On the other device, within the hour, run:\n  cordelia accept <this \
-             device's key> --channel <a name of their choosing>\n\
-             It lives at relay.example.org:9474 (<four words>). The other device takes it only \
-             where that relay, by its key, is one of its own.\n\
-             It prints these words for the channel once it has taken it: <four words>.",
-            &[&own, "<a name of their choosing>", &relay_words, &words]
+            "Shared. On the other device, run this within the hour:\n  cordelia accept <this \
+             device's ID> --channel <a name they choose>\n\
+             It lives at relay.example.org:9474 (<four words>). The other device receives it only \
+             if its configuration has that relay's key.\n\
+             When it receives the channel, it prints these words for it: <four words>.",
+            &[&own, "<a name they choose>", &relay_words, &words]
         )
     );
     // Said at the yes, and not after it (issue #338). Word by word: a
@@ -171,16 +172,22 @@ fn the_shared_commands_say_what_this_record_says() {
     assert_eq!(
         plan.asks,
         says(
-            "This device takes, within the hour, the shared channel that the device (<six \
-             words>) <\"label\", or no label of yours> hands it, and files it as \
-             \"review-with-alice\" on every device of yours. It is asked for at your relays \
-             that have a key, relay.example.org:9474 (<four words>), and taken only where it \
-             lives at them. The words it prints for the channel are a name that proves nothing.\n\
-             Check first: have its person read you the six words that cordelia id --words prints \
-             there, by another way than the one the key came by, such as a call or in person. \
-             They must be: <six words>. If not, someone put their own key in its place: stop \
-             here.",
-            &[&alice_six, "no label of yours", &relay_words, &alice_six]
+            "Within the hour, this device receives the shared channel that the device (<six \
+             words>) <\"name\", or with no name from you> shares with it. It files the channel \
+             as \"review-with-alice\" on each of your devices. It asks for the channel at your \
+             relays with a key: relay.example.org:9474 (<four words>). It receives the channel \
+             only if it lives at those relays. The words that it prints for the channel are a \
+             name that proves nothing.\n\
+             Check first. Ask its person to read you the fingerprint words that cordelia id \
+             --words prints on that device. Use another way than the one the device ID came by, \
+             such as a call. The words must be: <six words>. If they are not, someone put their \
+             own device ID in its place. Stop here.",
+            &[
+                &alice_six,
+                "with no name from you",
+                &relay_words,
+                &alice_six
+            ]
         )
     );
 
@@ -191,18 +198,18 @@ fn the_shared_commands_say_what_this_record_says() {
     assert_eq!(
         plan.asks,
         says(
-            "Your devices will show the device (<six words>) as \"bob\" in every shared \
-             channel, show its messages before those of keys you have not labelled, and keep \
+            "Your devices will show the device (<six words>) as \"bob\" in each shared channel. \
+             They will show its messages before those of devices that you did not name, and keep \
              room for them.\n\
-             Label a key only once its person has read you these six words by another way than \
-             the one the key came by.",
+             Name a device only after its person reads you these fingerprint words. They must use \
+             another way than the one the device ID came by.",
             &[&alice_six]
         )
     );
     assert_eq!(
         make_label(conn, identity, &plan.what, now).unwrap(),
         says(
-            "Labelled (<six words>) \"bob\" on every device of yours.",
+            "The device (<six words>) is now \"bob\" on each of your devices.",
             &[&alice_six]
         )
     );
@@ -226,13 +233,14 @@ fn the_shared_commands_say_what_this_record_says() {
     assert_eq!(
         plan.asks,
         says(
-            "The agent of this folder, github.com/owner/repo, will be shown a count of the \
-             messages in the shared channel \"review-with-alice\", on every device of yours \
+            "The agent of this folder, github.com/owner/repo, will see a count of the messages \
+             in the shared channel \"review-with-alice\". It sees this on each of your devices \
              where github.com/owner/repo is mapped. It can read them, and write there with \
              --channel review-with-alice.\n\
-             They come from other people's agents: <n keys> wrote there, <m> of them labelled \
-             by you. Anyone a member handed the channel to reads it too, unseen.",
-            &["0 keys", "0"]
+             They come from the agents of other people. <n devices> wrote there, <m> of them \
+             named by you. Anyone that a member shared the channel with also reads it, and you \
+             cannot see them.",
+            &["0 devices", "0"]
         )
     );
     act(
@@ -264,8 +272,8 @@ fn the_shared_commands_say_what_this_record_says() {
     assert_eq!(
         unsubscribe_of(conn, identity, &unsubscribing, now).unwrap(),
         says(
-            "Unsubscribed: github.com/owner/repo from \"review-with-alice\". This agent is \
-             shown nothing from it from now on, on every device of yours.",
+            "Unsubscribed github.com/owner/repo from \"review-with-alice\". From now on, this \
+             agent sees nothing from it on any of your devices.",
             &[]
         )
     );
@@ -283,9 +291,9 @@ fn the_shared_commands_say_what_this_record_says() {
             .unwrap()
             .asks,
         says(
-            "This stops every device of yours holding the shared channel \"review-with-alice\". \
-             Its other members are not told, and still hold it. What it held is taken off your \
-             devices.",
+            "This drops the shared channel \"review-with-alice\" from each of your devices. Its \
+             other members are not told, and they keep it. Your devices remove what they have of \
+             it.",
             &[]
         )
     );
@@ -298,7 +306,7 @@ fn the_shared_commands_say_what_this_record_says() {
         got(line_of(new_plan(conn, &relays(), "review-with-alice", &[]))),
         refusal(
             "name_taken",
-            "\"<name>\" is already a name of yours: give the shared channel another.",
+            "\"<name>\" is already a name of yours. Give the shared channel another name.",
             &["review-with-alice"]
         )
     );
@@ -306,7 +314,7 @@ fn the_shared_commands_say_what_this_record_says() {
         got(line_of(new_plan(conn, &relays(), "Not A Name!", &[]))),
         refusal(
             "not_a_name",
-            "\"<name>\" is not a name: use letters, digits and / . _ - only.",
+            "\"<name>\" is not a name. Use only letters, digits and the characters / . _ -",
             &["Not A Name!"]
         )
     );
@@ -319,8 +327,8 @@ fn the_shared_commands_say_what_this_record_says() {
         ))),
         refusal(
             "not_own_relay",
-            "<relay> is not one of your relays known by its key, and a shared channel lives \
-             only at those: nothing was done.",
+            "<relay> is not one of your relays with a key. A shared channel lives only at \
+             those. Nothing was done.",
             &["relay.other.org:9474"]
         )
     );
@@ -328,8 +336,8 @@ fn the_shared_commands_say_what_this_record_says() {
         got(line_of(new_plan(conn, &[], "other", &[]))),
         refusal(
             "no_keyed_relay",
-            "None of your relays is set up with its key, and a shared channel lives only at \
-             relays known by their key: add a relay's key to your configuration.",
+            "A shared channel lives only at your relays with a key. None of your relays has \
+             one. Add a relay's key to your configuration.",
             &[]
         )
     );
@@ -338,7 +346,7 @@ fn the_shared_commands_say_what_this_record_says() {
         got(line_of(new_plan(conn, &relays(), "other", &twice))),
         refusal(
             "",
-            "A shared channel lives at one or two of your relays, each once.",
+            "A shared channel lives at one or two of your relays. Name each relay only once.",
             &[]
         )
     );
@@ -354,9 +362,8 @@ fn the_shared_commands_say_what_this_record_says() {
         ))),
         refusal(
             "own_name",
-            "\"<name>\" is a name of your own. Nothing of your own is ever shared: only a \
-             channel made with cordelia shared new, or taken with cordelia accept --channel, \
-             is.",
+            "\"<name>\" is a name of your own. Nothing of your own is ever shared. You can \
+             share only a channel from cordelia shared new or cordelia accept --channel.",
             &["github.com/owner/repo"]
         )
     );
@@ -405,7 +412,7 @@ fn the_shared_commands_say_what_this_record_says() {
         got(line_of(share_own)),
         refusal(
             "own_device",
-            "<sender form> is one of your devices, and holds every shared channel of yours \
+            "<sender form> is one of your devices. It has each of your shared channels \
              already.",
             &["this device"]
         )
@@ -415,8 +422,8 @@ fn the_shared_commands_say_what_this_record_says() {
         got(line_of(label_own)),
         refusal(
             "own_device",
-            "<sender form> is one of your devices: it has the label you gave it as a device, \
-             and is not labelled here.",
+            "<sender form> is one of your devices. It has the name you gave it as a device. You \
+             cannot name it here.",
             &["this device"]
         )
     );
@@ -425,8 +432,8 @@ fn the_shared_commands_say_what_this_record_says() {
         got(line_of(accept_own)),
         refusal(
             "own_device",
-            "<sender form> is one of your devices: a shared channel is handed to you by \
-             another person's device.",
+            "<sender form> is one of your devices. Only another person's device can share a \
+             channel with you.",
             &["this device"]
         )
     );
@@ -441,7 +448,8 @@ fn the_shared_commands_say_what_this_record_says() {
         ))),
         refusal(
             "",
-            "<key> is not a device's key: give the whole key, as cordelia id prints it.",
+            "<device ID> is not a device ID. Give the whole device ID, as cordelia id prints \
+             it.",
             &["cordelia_pk1xyz"]
         )
     );
@@ -449,10 +457,14 @@ fn the_shared_commands_say_what_this_record_says() {
     let bad = label_plan(conn, identity, &alice_key, Some(&long), now).map(|plan| plan.map(|_| ()));
     assert_eq!(
         got(line_of(bad)),
-        refusal("bad_label", "A label is 1 to 64 bytes of text.", &[])
+        refusal(
+            "bad_label",
+            "A name for a device is 1 to 64 bytes of text.",
+            &[]
+        )
     );
     // `label --none` of a key with no label: its words alone stand for the
-    // sender form, which would say "no label of yours" twice.
+    // sender form, which would say "with no name from you" twice.
     let carol = member(2);
     let carol_key = encode_public_key(&carol.public_key()).unwrap();
     let Err(no_label) = label_plan(conn, identity, &carol_key, None, now).unwrap() else {
@@ -461,7 +473,7 @@ fn the_shared_commands_say_what_this_record_says() {
     assert_eq!(
         no_label,
         says(
-            "<sender form> has no label of yours.",
+            "<sender form> has no name from you.",
             &[&format!("({})", six_words(&carol.public_key()))]
         )
     );
@@ -478,8 +490,8 @@ fn the_shared_commands_say_what_this_record_says() {
         ))),
         refusal(
             "not_reached",
-            "\"<name>\" is held on this device but not reached from it: write there from a \
-             device of yours that reaches its relays.",
+            "This device has \"<name>\", but it cannot reach its relays. Do this on a device of \
+             yours that reaches them.",
             &["review-with-alice"]
         )
     );
@@ -511,8 +523,8 @@ fn the_shared_commands_say_what_this_record_says() {
         ))),
         refusal(
             "too_many_shares",
-            "This device has 8 shares waiting to be taken, which is the most: wait for one to be \
-             taken, or for its two hours to end.",
+            "This device has 8 shares that wait for the other device, which is the most. Wait \
+             until one is received, or until its two hours end.",
             &[]
         )
     );
@@ -535,8 +547,8 @@ fn the_shared_commands_say_what_this_record_says() {
         ))),
         refusal(
             "too_many_typed",
-            "This device is asking for 8 shared channels already: wait for one, or for its hour \
-             to end.",
+            "This device asks for 8 shared channels already, which is the most. Wait until one \
+             arrives, or until its hour ends.",
             &[]
         )
     );
@@ -549,7 +561,7 @@ fn the_shared_commands_say_what_this_record_says() {
         got(line_of(new_plan(conn, &relays(), "c16", &[]))),
         refusal(
             "too_many_channels",
-            "Your devices hold 16 shared channels, which is the most: drop one first with \
+            "Your devices have 16 shared channels, which is the most. Drop one first with \
              cordelia shared drop <name>.",
             &["<name>"]
         )
@@ -558,20 +570,21 @@ fn the_shared_commands_say_what_this_record_says() {
     assert_eq!(
         crate::shared_anew::not_clean_line("review-with-alice"),
         says(
-            "\"<name>\" has not been reset on this device since you removed a device, so this \
-             device sends nothing there until you reset it: cordelia shared reset <name>",
+            "\"<name>\" was not reset on this device after you removed a device. This device \
+             sends nothing there until you reset it. To reset it, run cordelia shared reset \
+             <name>",
             &["review-with-alice", "review-with-alice"]
         )
     );
     // `shared anew` on a channel past a bound (§3.4, §7), with rows let go
     // and with none.
-    for (let_go, n) in [(1, "1 key"), (3, "3 keys")] {
+    for (let_go, n) in [(1, "1 device"), (3, "3 devices")] {
         assert_eq!(
             crate::shared_anew::past_a_bound_line("review-with-alice", let_go),
             says(
-                "You could not list everyone in \"<name>\" since it went past a bound: up to <n \
-                 keys> you no longer hold, and anyone who wrote there since. Share the new \
-                 channel with them again.",
+                "This device cannot list everyone in \"<name>\". It was pushed off your list of \
+                 16 shared channels. Not listed: up to <n devices> that you no longer have, and \
+                 anyone who wrote there since then. Share the new channel with them again.",
                 &["review-with-alice", n]
             )
         );
@@ -579,8 +592,9 @@ fn the_shared_commands_say_what_this_record_says() {
     assert_eq!(
         crate::shared_anew::past_a_bound_line("review-with-alice", 0),
         says(
-            "You could not list everyone in \"<name>\" since it went past a bound: anyone who \
-             wrote there since. Share the new channel with them again.",
+            "This device cannot list everyone in \"<name>\". It was pushed off your list of 16 \
+             shared channels. Not listed: anyone who wrote there since then. Share the new \
+             channel with them again.",
             &["review-with-alice"]
         )
     );
@@ -602,7 +616,7 @@ fn the_shared_commands_say_what_this_record_says() {
         now + 1,
     );
     let held = crate::person::held(conn).unwrap().unwrap();
-    let carol_form = format!("({}) no label of yours", six_words(&carol.public_key()));
+    let carol_form = format!("({}) with no name from you", six_words(&carol.public_key()));
     assert_eq!(
         who_wrote(
             conn,
@@ -619,7 +633,7 @@ fn the_shared_commands_say_what_this_record_says() {
                 &["review-with-alice", &date_of(now)]
             ),
             says(
-                "  new: <sender form>, first held on this device on <date>",
+                "  new: <sender form>, first on this device on <date>",
                 &[&carol_form, &date_of(now + 1)]
             ),
         ]
@@ -658,8 +672,8 @@ fn a_removed_key_is_refused_in_the_records_words() {
     assert_eq!(
         line,
         says(
-            "<sender form> is a device you removed: nothing is handed to it, taken from it or \
-             labelled.",
+            "<sender form> is a device you removed. You cannot share with it, receive from it or \
+             name it.",
             &[&format!("({})", six_words(&s.key(1)))]
         )
     );

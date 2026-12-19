@@ -155,7 +155,7 @@ fn a_members_view_says_the_list_its_members_and_who_it_hands_the_channel_to() {
     assert_eq!(
         view["read"]["says"],
         format!(
-            "List of {REPOSITORY} read from your clone; your clone's last fetch is not known. \
+            "List of {REPOSITORY} read from your clone. The time of its last fetch is not known. \
              Read 2 minutes ago, at commit {}.",
             short_of('a')
         )
@@ -183,7 +183,8 @@ fn a_members_view_says_the_list_its_members_and_who_it_hands_the_channel_to() {
         lines(&view),
         [(
             "handing".to_string(),
-            "Sharing review with carol-laptop: waiting for that device to receive it.".to_string(),
+            "This device shares review with carol-laptop. It waits until that device receives it."
+                .to_string(),
             false
         )]
     );
@@ -398,7 +399,7 @@ fn the_read_says_how_old_the_clones_copy_is_or_that_it_is_not_known() {
     assert_eq!(
         unknown,
         format!(
-            "List of {REPOSITORY} read from your clone; your clone's last fetch is not known. \
+            "List of {REPOSITORY} read from your clone. The time of its last fetch is not known. \
              Read 5 minutes ago, at commit {}.",
             short_of('a')
         )
@@ -480,9 +481,9 @@ fn a_read_that_counted_for_nothing_says_why_before_anything_else() {
     assert_eq!(
         lines(&view)[0].1,
         format!(
-            "Your clone of {REPOSITORY} is behind: your clone is at commit {}, which does not come \
-             after commit {}, the last one read. The last list read stands. Run git pull there; if \
-             its history was rewritten, run cordelia subscribe there again.",
+            "Your clone of {REPOSITORY} is behind. Your clone is at commit {}, which does not come \
+             after commit {}, the last one that this device read. The last list read stands. Run \
+             git pull there. If its history was rewritten, run cordelia subscribe there again.",
             short_of('c'),
             short_of('b')
         )
@@ -510,7 +511,8 @@ fn a_read_that_counted_for_nothing_says_why_before_anything_else() {
     assert_eq!(
         lines(&view)[0].1,
         format!(
-            "The list of {REPOSITORY} was not read from your clone: {}. The last list read stands.",
+            "This device did not read the list of {REPOSITORY} from your clone. {} The last list \
+             read stands.",
             failed.says()
         )
     );
@@ -520,8 +522,8 @@ fn a_read_that_counted_for_nothing_says_why_before_anything_else() {
     assert_eq!(
         lines(&view_of(&s, REPOSITORY, now + 4 * READ))[0].1,
         format!(
-            "The list of {REPOSITORY} in your clone cannot be read: line 3 of the list is not a \
-             key and a label. Fix it in a pull request. The last list read stands."
+            "This device cannot read the list of {REPOSITORY} in your clone. Line 3 of the list \
+             is not a device ID and a name. Fix it in a pull request. The last list read stands."
         )
     );
 
@@ -558,8 +560,8 @@ fn a_list_that_names_a_channel_another_follow_names_says_so() {
         [(
             "followed_elsewhere".to_string(),
             format!(
-                "The list of {REPOSITORY} names \"review\", which this device follows from \
-                 {other}: run cordelia subscribe in a clone of the one it should follow."
+                "The list of {REPOSITORY} names \"review\", but this device has it through \
+                 {other}. Run cordelia subscribe in a clone of the correct repository."
             ),
             false
         )]
@@ -582,9 +584,9 @@ fn a_joiners_lines_say_the_wait_or_why_it_takes_nothing() {
         lines(&view),
         [(
             "waiting".to_string(),
-            "Waiting for a member's device to hand you team/project. Your list was read 2 \
-             minutes ago. A member's device hands it over once a member's clone has the merged \
-             list: a member runs git pull there."
+            "This device waits until a member's device shares team/project with you. Your list \
+             was read 2 minutes ago. A member's device shares it only when their clone has the \
+             merged list. A member must run git pull in their clone."
                 .to_string(),
             false
         )]
@@ -597,7 +599,7 @@ fn a_joiners_lines_say_the_wait_or_why_it_takes_nothing() {
         [(
             "not_listed".to_string(),
             format!(
-                "Your key is not on the list of {REPOSITORY} at {}.",
+                "This device is not on the list of {REPOSITORY} at {}.",
                 short_of('b')
             ),
             false
@@ -631,8 +633,8 @@ fn a_joiners_lines_say_the_wait_or_why_it_takes_nothing() {
             (
                 "left_out_of_it".to_string(),
                 format!(
-                    "The list of {REPOSITORY} at {} names channel {}, which no device of yours \
-                     holds or can move to.",
+                    "The list of {REPOSITORY} at {} names channel {}. No device of yours has it \
+                     or can move to it.",
                     short_of('d'),
                     channel_words(&channel.id)
                 ),
@@ -683,8 +685,8 @@ fn a_member_says_why_it_hands_nothing_over() {
         lines(&view_now(&s, now + 1)),
         [(
             "offer_read".to_string(),
-            "review was reset by alice-laptop: this device shares it with no one new until the \
-             list names the new channel."
+            "alice-laptop reset review. This device shares it with no one new until the list \
+             names the new channel."
                 .to_string(),
             false
         )]
@@ -719,8 +721,8 @@ fn a_member_whose_channel_is_not_reached_says_so() {
         lines(&views[0]),
         [(
             "not_reached".to_string(),
-            "review is not reached at its relays: this device shares it with no one new until \
-             then."
+            "This device cannot reach review at its relays. This device shares it with no one \
+             new until then."
                 .to_string(),
             false
         )]
@@ -745,8 +747,8 @@ fn rule_1s_gate_is_amber_on_a_member() {
     let list = list_named(&channel.id, &[carol.public_key()], &devices);
     follows_at(&s, &list, &commit('a'), now);
     reads(&s, &list, &commit('a'), now + 1);
-    let gate = "carol-laptop is on the list of review but was left out of the channel: delete its \
-                line in a pull request, or wait for that device to write in the channel";
+    let gate = "carol-laptop is on the list of review, but it was left out of the channel. Delete \
+                its line in a pull request. Or wait until that device writes in the channel";
     assert_eq!(
         lines(&view_now(&s, now + 1)),
         [("left_out".to_string(), gate.to_string(), true)]
@@ -832,7 +834,7 @@ fn the_notices_are_amber_and_seen_clears_the_new_keys_and_the_changed_line_alone
                 short_of('b')
             ),
             "carol-laptop is no longer on the list of review, but can still read new messages \
-             there. To stop that: cordelia shared reset review"
+             there. To stop that, run cordelia shared reset review"
                 .to_string(),
         ]
     );
@@ -1002,7 +1004,7 @@ fn seen_where_this_device_follows_no_list_of_the_name_says_so() {
         seen_on(&s, "review"),
         Err((
             "not_followed",
-            "This device follows no repository whose channel is review.".to_string()
+            "This device is not subscribed to a repository whose channel is review.".to_string()
         ))
     );
 }
@@ -1084,7 +1086,7 @@ fn a_making_anew_here_shows_its_line_and_then_each_key_left_out_the_line_does_no
         lines(&view),
         [(
             "put_the_line".to_string(),
-            "review was reset on this device: put its new channel line in .cordelia/members, in a \
+            "review was reset on this device. Put its new channel line in .cordelia/members, in a \
              pull request"
                 .to_string(),
             true
@@ -1116,8 +1118,8 @@ fn a_making_anew_here_shows_its_line_and_then_each_key_left_out_the_line_does_no
     // new on the list (rule 4.5), and he is handed the channel.
     let back = list_of_line_at(&new.id, &[carol.public_key()], &[devices[0], devices[2]]);
     reads(&s, &back, &commit('c'), now + 7);
-    let gone_amiss = "dave-laptop was left out of review, but its channel line does not say so: \
-                      add it after without, or delete its line";
+    let gone_amiss = "dave-laptop was left out of review, but its channel line does not say so. \
+                      Add it after without. Or delete its line";
     let new_on =
         |c: char, label: &str| format!("New on the list of review at {}: {label}", short_of(c));
     let view = view_now(&s, now + 8);
@@ -1485,7 +1487,7 @@ fn a_making_anew_at_a_removal_shows_its_line_until_the_list_names_the_new_channe
         amber,
         [(
             "made_anew_at_removal".to_string(),
-            "review was reset when you removed a device: put its new channel line in \
+            "review was reset when you removed a device. Put its new channel line in \
              .cordelia/members"
                 .to_string(),
             true

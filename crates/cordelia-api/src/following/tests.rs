@@ -31,11 +31,11 @@ fn relay() -> [u8; 32] {
 /// The yes's last line, as rules 2.2 and 2.3 give it: who reads the
 /// channel, every device of each person on the list (decision 2026-10-10,
 /// property 19).
-const WHO_READS: &str = "Who reads it: every device of each person on the list. Anyone in it \
-                         can hand it on, and a device that only reads shows nowhere.";
+const WHO_READS: &str = "Who reads it: each device of each person on the list. Anyone in it \
+                         can share it on. A device that only reads does not show anywhere.";
 
 /// What the yes says subscribing does, as `subscribe <name>` says it.
-const READ_AND_WRITE: &str = "project is subscribed, on every device of yours where it is \
+const READ_AND_WRITE: &str = "project is subscribed, on each of your devices where it is \
                               mapped, to read and write in it.";
 
 fn own_relays() -> Vec<OwnRelay> {
@@ -152,10 +152,11 @@ fn says(template: &str, values: &[&str]) -> String {
 /// channel of `words`, as rule 2.2 writes it, of the list at `commit`.
 fn waits_for(commit: &str, words: &str) -> String {
     says(
-        "This follows <identity> from your clone at <clone> (<remote>, commit <commit>), whose \
-         list names channel <four words>, which you do not hold, and your key as <label>. A \
-         member's device hands it to you once it reads the list; then <agent> is subscribed, on \
-         every device of yours where it is mapped, to read and write in it.",
+        "This subscribes this device to <identity> from your clone at <clone> (<remote>, commit \
+         <commit>), whose list names channel <four words>, which you do not have, and this device \
+         as <label>. When a member's device reads the list, it shares the channel with you. Then \
+         <agent> is subscribed, on each of your devices where it is mapped, to read and write in \
+         it.",
         &[
             REPOSITORY,
             FOLDER,
@@ -209,9 +210,9 @@ fn a_list_that_names_this_device_and_no_channel_is_followed_and_waits() {
         planned.asks,
         [
             &format!(
-                "This follows {}, whose list names no channel yet, and your key as bob-laptop. A \
-                 member's device hands you its channel once the list names one; then \
-                 {READ_AND_WRITE}",
+                "This subscribes this device to {}, whose list names no channel yet, and this \
+                 device as bob-laptop. When the list names a channel, a member's device shares it \
+                 with you. Then {READ_AND_WRITE}",
                 follows_from(FIRST)
             ),
             WHO_READS,
@@ -223,8 +224,8 @@ fn a_list_that_names_this_device_and_no_channel_is_followed_and_waits() {
     assert_eq!(
         said,
         [format!(
-            "Following {REPOSITORY}, from its list at commit {FIRST}. cordelia status shows how \
-             it goes."
+            "Subscribed this device to {REPOSITORY}, from its list at commit {FIRST}. Run \
+             cordelia status to see how it goes."
         )]
     );
     let row = follow_row(&s).unwrap();
@@ -281,8 +282,8 @@ fn a_device_not_on_the_list_is_refused_and_nothing_is_done() {
     let channel = Shared::of(9);
     let alice = format!("{} alice-laptop\n", id(&member(1).public_key()));
     let line = format!(
-        "Your key is not on the list of {REPOSITORY} at {FIRST}. Add it with a pull request, \
-         then run this again."
+        "This device is not on the list of {REPOSITORY} at {FIRST}. Add it with a pull request. \
+         Then run this command again."
     );
     for list in [
         Some(format!("{}\n{alice}", channel_line(&channel, &[]))),
@@ -306,8 +307,8 @@ fn a_twin_of_this_devices_key_on_the_list_is_refused_plainly() {
     let mut twin = s.key(0);
     twin[31] ^= 0x80;
     let line = format!(
-        "The list of {REPOSITORY} names your key in another form: list it as cordelia id prints \
-         it, {}.",
+        "The list of {REPOSITORY} names this device in another form. Give its device ID as \
+         cordelia id prints it: {}.",
         id(&s.key(0))
     );
     let list = format!("{} bob-laptop\n", id(&twin));
@@ -326,7 +327,7 @@ fn a_twin_of_this_devices_key_on_the_list_is_refused_plainly() {
     let list = format!("{} bob-laptop\n", id(&s.key(0)));
     let planned = planned(&s, Some(&list), FIRST, false).unwrap();
     assert!(
-        planned.asks.contains(", and your key as bob-laptop."),
+        planned.asks.contains(", and this device as bob-laptop."),
         "{}",
         planned.asks
     );
@@ -352,10 +353,10 @@ fn a_holder_follows_and_its_agent_is_subscribed() {
         first.asks,
         [
             says(
-                "This subscribes <agent>, on every device of yours where it is mapped, to read and \
-                 write in \"<name>\", which you hold, and follows <identity> from your clone at \
-                 <clone> (<remote>, commit <commit>), whose list names it, and your key as \
-                 <label>.",
+                "This subscribes <agent>, on each of your devices where it is mapped, to read and \
+                 write in \"<name>\", which you have. It also subscribes this device to \
+                 <identity> from your clone at <clone> (<remote>, commit <commit>), whose list \
+                 names it, and this device as <label>.",
                 &[
                     "project",
                     "review",
@@ -373,7 +374,7 @@ fn a_holder_follows_and_its_agent_is_subscribed() {
     assert!(!subscribed(&s, &channel));
     let said = yes(&s, &first, now + 1);
     assert!(
-        said[0].starts_with("Subscribed: project to \"review\", from now on."),
+        said[0].starts_with("Subscribed project to \"review\" from now on."),
         "{said:?}"
     );
     assert!(subscribed(&s, &channel));
@@ -387,12 +388,12 @@ fn a_holder_follows_and_its_agent_is_subscribed() {
         again.asks,
         [
             format!(
-                "This follows {}, whose list names \"review\", which you hold, and your key as \
-                 bob-laptop. project subscribes to \"review\" already.",
+                "This subscribes this device to {}, whose list names \"review\", which you \
+                 have, and this device as bob-laptop. project subscribes to \"review\" already.",
                 follows_from(SECOND)
             ),
             format!(
-                "This device follows {REPOSITORY} already, from {FOLDER} at {}.",
+                "This device is subscribed to {REPOSITORY} already, from {FOLDER} at {}.",
                 &FIRST[..12]
             ),
             WHO_READS.into(),
@@ -425,7 +426,7 @@ fn a_holder_follows_and_its_agent_is_subscribed() {
     assert!(
         unlisted
             .asks
-            .contains(", whose list names \"review\", which you hold, but not your key."),
+            .contains(", whose list names \"review\", which you have, but not this device."),
         "{}",
         unlisted.asks
     );
@@ -451,7 +452,7 @@ fn a_dropped_channel_is_refused() {
         (
             "dropped",
             format!(
-                "You dropped channel {}, and a dropped channel is not taken again.",
+                "You dropped channel {}. This device does not receive a dropped channel again.",
                 channel_words(&channel.id)
             )
         )
@@ -513,8 +514,8 @@ fn a_channel_another_follow_names_replaces_that_follow() {
         follows::read_done(conn, other, &read, line_of(channel).as_bytes(), None).unwrap();
         let planned = planned(&s, Some(&line_of(channel)), FIRST, false).unwrap();
         let stops = format!(
-            "This stops following {other}, whose list names {name} too: a channel follows one \
-             repository."
+            "This ends the subscription of this device to {other}, whose list also names {name}. \
+             A channel belongs to one repository only."
         );
         assert!(planned.asks.contains(&stops), "{}", planned.asks);
         assert!(
@@ -536,7 +537,7 @@ fn a_channel_another_follow_names_replaces_that_follow() {
     );
     let again = planned(&s, Some(&list), SECOND, false).unwrap();
     assert!(
-        !again.asks.contains("This stops following"),
+        !again.asks.contains("This ends the subscription"),
         "{}",
         again.asks
     );
@@ -546,8 +547,8 @@ fn a_channel_another_follow_names_replaces_that_follow() {
 /// The gate line of rule 6, for `label` on the list of `name`.
 fn gate_line(label: &str, name: &str) -> String {
     format!(
-        "{label} is on the list of {name} but was left out of it: nothing is handed over until \
-         its line goes, or it writes in the channel."
+        "{label} is on the list of {name}, but it was left out of the channel. Until its line is \
+         deleted, or it writes in the channel, this device shares the channel with no one."
     )
 }
 
@@ -573,9 +574,9 @@ fn a_key_left_out_and_still_listed_holds_the_list_back() {
         held_back.asks,
         [
             format!(
-                "This subscribes project, on every device of yours where it is mapped, to read and \
-                 write in \"review\", which you hold, and follows {}, whose list names it, and \
-                 your key as bob-laptop.",
+                "This subscribes project, on each of your devices where it is mapped, to read and \
+                 write in \"review\", which you have. It also subscribes this device to {}, whose \
+                 list names it, and this device as bob-laptop.",
                 follows_from(FIRST)
             ),
             gate_line("alice-laptop", "review"),
@@ -630,8 +631,9 @@ fn the_cases_of_rule_2_3_are_taken_on_the_line_whatever_the_gate_says() {
         planned.asks,
         [
             format!(
-                "This follows {}, whose list names channel {words}, which you do not hold, and \
-                 your key as bob-laptop. Once this device takes it, {READ_AND_WRITE}",
+                "This subscribes this device to {}, whose list names channel {words}, which you \
+                 do not have, and this device as bob-laptop. When this device receives it, \
+                 {READ_AND_WRITE}",
                 follows_from(FIRST)
             ),
             gate_line("alice-laptop", &format!("channel {words}")),
@@ -692,12 +694,12 @@ fn a_holder_of_the_channel_it_was_made_anew_from_is_told_to_move() {
         planned.asks,
         [
             format!(
-                "This follows {}, whose list names channel {}, which you do not hold, and your key \
-                 as bob-laptop.",
+                "This subscribes this device to {}, whose list names channel {}, which you do not \
+                 have, and this device as bob-laptop.",
                 follows_from(FIRST),
                 channel_words(&new.id)
             ),
-            "Run cordelia shared move review: the list names the channel it was made anew as."
+            "The list names the channel after its reset. Run cordelia shared move review."
                 .to_string(),
         ]
         .join("\n")
@@ -744,7 +746,10 @@ fn following_again_says_where_it_read_last_and_whether_the_clone_goes_back() {
     let back = plan_of(&s, &read_on(&s, Some(&list), FIRST, false), false).unwrap();
     let asks: Vec<&str> = back.asks.lines().collect();
     assert!(
-        asks[0].starts_with(&format!("This follows {},", follows_from(FIRST))),
+        asks[0].starts_with(&format!(
+            "This subscribes this device to {},",
+            follows_from(FIRST)
+        )),
         "{}",
         back.asks
     );
@@ -752,13 +757,13 @@ fn following_again_says_where_it_read_last_and_whether_the_clone_goes_back() {
         asks[1..],
         [
             says(
-                "This device follows <identity> already, from <clone> at <commit>.",
+                "This device is subscribed to <identity> already, from <clone> at <commit>.",
                 &[REPOSITORY, FOLDER, &SECOND[..12]]
             )
             .as_str(),
             &says(
-                "Your clone is at <commit>, which does not come after it: you would read an older \
-                 or another list.",
+                "Your clone is at <commit>, which does not come after that commit. With a yes, \
+                 this device reads an older list, or another list.",
                 &[&FIRST[..12]]
             ),
             WHO_READS,
@@ -841,8 +846,9 @@ fn a_list_that_does_not_parse_is_refused_naming_its_line() {
         (
             "not_a_list",
             format!(
-                "The list of {REPOSITORY} at commit {FIRST} cannot be read: line 2 of the list \
-                 is not a key and a label. Fix it in a pull request. Nothing was done."
+                "This device cannot read the list of {REPOSITORY} at commit {FIRST}. Line 2 of \
+                 the list is not a device ID and a name. Fix it in a pull request. Nothing was \
+                 done."
             )
         )
     );
@@ -858,7 +864,7 @@ fn a_folder_that_is_not_mapped_is_refused() {
     let (word, line) = refusal(planned(&s, Some(&list), FIRST, false));
     assert_eq!(word, "not_mapped");
     assert!(
-        line.ends_with("Map it with: cordelia sync map /home/bob/Work/project <name>"),
+        line.ends_with("Map it with cordelia sync map /home/bob/Work/project <name>"),
         "{line}"
     );
 }
@@ -888,11 +894,12 @@ fn new_makes_the_channel_follows_and_says_the_lines_to_add() {
         planned.asks,
         [
             says(
-                "This makes the shared channel \"<owner/name>\" at <relay>, which carries messages \
-                 between your agents and other people's and never memory; subscribes <agent>, on \
-                 every device of yours where it is mapped, to read and write in it; and follows \
-                 <identity> from your clone at <clone> (<remote>, commit <commit>), whose list \
-                 names no channel yet, and your key as <label>.",
+                "This makes the shared channel \"<owner/name>\" at <relay>. It carries messages \
+                 between your agents and the agents of other people. It never carries memory. It \
+                 subscribes <agent>, on each of your devices where it is mapped, to read and write \
+                 in it. It also subscribes this device to <identity> from your clone at <clone> \
+                 (<remote>, commit <commit>), whose list names no channel yet, and this device as \
+                 <label>.",
                 &[
                     "team/project",
                     &relay_shown,
@@ -904,11 +911,11 @@ fn new_makes_the_channel_follows_and_says_the_lines_to_add() {
                     "<label>",
                 ],
             )
-            .replace(", and your key as <label>.", ", but not your key."),
+            .replace(", and this device as <label>.", ", but not this device."),
             says(
-                "Who reads it: your devices now, and every device of each person on the list once \
-                 your pull request is merged. Anyone in it can hand it on, and a device that only \
-                 reads shows nowhere. Only making it anew takes anyone out.",
+                "Who reads it: your devices now. When your pull request is merged, each device of \
+                 each person on the list reads it too. Anyone in it can share it on. A device that \
+                 only reads does not show anywhere. Only a reset takes anyone out.",
                 &[]
             ),
         ]
@@ -929,11 +936,11 @@ fn new_makes_the_channel_follows_and_says_the_lines_to_add() {
     assert_eq!(
         said[0],
         format!(
-            "Made \"team/project\": channel {}, and subscribed project to it.",
+            "Made \"team/project\". It is channel {}. Subscribed project to it.",
             channel_words(&channel.id)
         )
     );
-    assert!(said[1].starts_with("Following example.org/team/project"));
+    assert!(said[1].starts_with("Subscribed this device to example.org/team/project"));
     assert_eq!(
         said[2],
         "Add these lines to .cordelia/members in a pull request:"
@@ -975,7 +982,7 @@ fn new_is_refused_where_the_list_names_a_channel_or_the_name_is_taken() {
                 "names_a_channel",
                 format!(
                     "The list of {REPOSITORY} at commit {FIRST} names a channel already, so \
-                     --new makes none: run cordelia subscribe without --new."
+                     --new makes no channel. Run cordelia subscribe without --new."
                 )
             )
         );
@@ -990,8 +997,8 @@ fn new_is_refused_where_the_list_names_a_channel_or_the_name_is_taken() {
         refusal(planned(&s, Some(&me), FIRST, true)),
         (
             "name_taken",
-            "You sync a folder as team/project: to free the name, unmap it with cordelia sync \
-             unmap /home/bob/notes, then map it under another name."
+            "You sync a folder as team/project. To free the name, unmap it with cordelia sync \
+             unmap /home/bob/notes. Then map it under another name."
                 .to_string()
         )
     );
@@ -1002,7 +1009,8 @@ fn new_is_refused_where_the_list_names_a_channel_or_the_name_is_taken() {
         refusal(planned(&s, Some(&me), FIRST, true)),
         (
             "name_taken",
-            "You file another channel as team/project: rename it with cordelia shared rename."
+            "Another channel of yours has the name team/project. Rename it with cordelia shared \
+             rename."
                 .to_string()
         )
     );
@@ -1058,8 +1066,8 @@ fn new_is_refused_where_the_list_would_pass_64_devices() {
         (
             "channel_full",
             format!(
-                "With your devices, the list of {REPOSITORY} would name 49, and a list names 48 \
-                 at most: delete some lines in a pull request first. Nothing was made."
+                "With your devices added, the list of {REPOSITORY} names 49 devices. A list names \
+                 48 at most. First delete some lines in a pull request. Nothing was made."
             )
         )
     );
@@ -1076,7 +1084,7 @@ fn a_read_past_its_deadline_is_refused_plainly() {
         refusal(read_with(&git, tmp.path(), None, &[], past, 20)),
         (
             "late",
-            "git did not answer in 20 seconds, so nothing was done.".to_string()
+            "Git did not answer in 20 seconds, so nothing was done.".to_string()
         )
     );
 }
@@ -1346,8 +1354,8 @@ async fn a_clone_on_the_disk_is_followed_through_the_route() {
     let asks = looked["asks"].as_str().unwrap().to_string();
     assert!(
         asks.starts_with(&format!(
-            "This follows {REPOSITORY} from your clone at {top} (origin, commit {}), whose list \
-             names no channel yet, and your key as bob-laptop.",
+            "This subscribes this device to {REPOSITORY} from your clone at {top} (origin, commit \
+             {}), whose list names no channel yet, and this device as bob-laptop.",
             &first[..12]
         )),
         "{asks}"
@@ -1390,7 +1398,7 @@ async fn a_clone_on_the_disk_is_followed_through_the_route() {
     let (_, looked) = asked(&state, json!({ "folder": top, "look": true })).await;
     let again = looked["asks"].as_str().unwrap().to_string();
     let follows_already = format!(
-        "This device follows {REPOSITORY} already, from {top} at {}.",
+        "This device is subscribed to {REPOSITORY} already, from {top} at {}.",
         &first[..12]
     );
     assert!(again.contains(&second[..12]), "{again}");
@@ -1403,8 +1411,8 @@ async fn a_clone_on_the_disk_is_followed_through_the_route() {
     let back = looked["asks"].as_str().unwrap();
     assert!(
         back.contains(&format!(
-            "{follows_already}\nYour clone is at {}, which does not come after it: you would \
-             read an older or another list.",
+            "{follows_already}\nYour clone is at {}, which does not come after that commit. \
+             With a yes, this device reads an older list, or another list.",
             &side[..12]
         )),
         "{back}"
@@ -1433,7 +1441,7 @@ async fn a_clone_on_the_disk_is_followed_through_the_route() {
     let asks = looked["asks"].as_str().unwrap().to_string();
     // The agent the yes names is the one mapped at the top, which a take
     // subscribes, and not that of the folder given (rule 4.4).
-    assert!(asks.contains(&format!("; then {READ_AND_WRITE}")), "{asks}");
+    assert!(asks.contains(&format!(" Then {READ_AND_WRITE}")), "{asks}");
     let yes = json!({ "folder": docs, "said_yes_to": asks, "commit": looked["commit"] });
     let (status, done) = asked(&state, yes).await;
     assert_eq!(status, 200, "{done}");
@@ -1480,8 +1488,8 @@ fn a_seventeenth_follow_is_refused() {
         refusal(planned(&s, Some(&list), FIRST, false)),
         (
             "too_many_follows",
-            "This device follows 16 repositories, the most it can. To follow another, first run \
-             cordelia unsubscribe in a clone of one it follows. Nothing was done."
+            "This device is subscribed to 16 repositories, which is the most. To subscribe to \
+             another, first run cordelia unsubscribe in a clone of one of them. Nothing was done."
                 .to_string()
         )
     );
@@ -1517,7 +1525,9 @@ fn unsubscribe_in_a_clone_stops_the_follow_of_its_repository() {
     };
     assert_eq!(
         unfollow(conn, &here).unwrap(),
-        [format!("This device follows {REPOSITORY} no more.")]
+        [format!(
+            "This device is no longer subscribed to {REPOSITORY}."
+        )]
     );
     assert!(follow_row(&s).is_none());
     assert!(follows::notices(conn, REPOSITORY).unwrap().is_empty());
@@ -1526,7 +1536,7 @@ fn unsubscribe_in_a_clone_stops_the_follow_of_its_repository() {
         refusal(unfollow(conn, &here)),
         (
             "not_followed",
-            format!("This device follows no repository from your clone at {FOLDER}.")
+            format!("This device is not subscribed to a repository from your clone at {FOLDER}.")
         )
     );
     // A clone elsewhere whose remote names the repository followed.
@@ -1536,7 +1546,7 @@ fn unsubscribe_in_a_clone_stops_the_follow_of_its_repository() {
     };
     assert_eq!(
         unfollow(conn, &moved).unwrap(),
-        [format!("This device follows {other} no more.")]
+        [format!("This device is no longer subscribed to {other}.")]
     );
     assert!(follows::follows(conn).unwrap().is_empty());
 }

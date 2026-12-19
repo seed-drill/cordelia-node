@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use cordelia_core::protocol::{MEMBERS_LABELS_SHOWN, SHARED_MAX_KEYS};
+use cordelia_core::protocol::{MEMBERS_LABELS_SHOWN, SHARED_MAX_CHANNELS, SHARED_MAX_KEYS};
 use cordelia_crypto::bech32::decode_public_key;
 
 use crate::person_cmd::{NOT_A_YES, list, own_key, text, time_of};
@@ -189,7 +189,7 @@ pub fn accept(config_path: &str, key: &str, name: &str) -> anyhow::Result<()> {
         });
         let Some(of_the_key) = of_the_key else {
             anyhow::bail!(
-                "the node keeps that key no longer: type it again (cordelia accept --channel)"
+                "The node no longer keeps that device ID. Run cordelia accept --channel again."
             );
         };
         if let Some(words) = of_the_key["taken"].as_str() {
@@ -221,7 +221,10 @@ pub fn accept(config_path: &str, key: &str, name: &str) -> anyhow::Result<()> {
 /// What `accept --channel` says once it has its yes (§5.2): `words` are
 /// the six of the typed key, `until` when it stops asking.
 fn asking_line(words: &str, until: &str) -> String {
-    format!("Asking your relays for what ({words}) hands over, until {until}.")
+    format!(
+        "This device asks your relays for the channel that ({words}) shares. It asks until \
+         {until}."
+    )
 }
 
 /// What `accept --channel` says of a share it took (§5.2): the name it is
@@ -232,11 +235,12 @@ fn asking_line(words: &str, until: &str) -> String {
 fn taken_line(name: Option<&str>, words: &str, relays: &[&str]) -> String {
     match name {
         Some(name) => format!(
-            "Taken: \"{name}\" is channel {words}, at {}. No folder subscribes to it: in a \
-             folder, run cordelia subscribe {name}",
-            relays.join(" and ")
+            "Received \"{name}\". It is channel {words}, at {}. No agent subscribes to it yet. \
+             To subscribe the agent of a folder, run cordelia subscribe {} in that folder.",
+            relays.join(" and "),
+            cordelia_api::shared_routes::shell_word(name)
         ),
-        None => format!("Taken: channel {words}."),
+        None => format!("Received channel {words}."),
     }
 }
 
@@ -244,8 +248,8 @@ fn taken_line(name: Option<&str>, words: &str, relays: &[&str]) -> String {
 /// (§5.5): on standard output, and it exits 0.
 fn nothing_taken_line(until: &str) -> String {
     format!(
-        "Nothing was taken yet. This device goes on asking until {until}: cordelia shared list \
-         says what became of it."
+        "Nothing was received yet. This device continues to ask until {until}. To see what \
+         became of it, run cordelia shared list."
     )
 }
 
@@ -329,13 +333,23 @@ pub fn unfollow(config_path: &str) -> anyhow::Result<()> {
 
 // ── cordelia shared anew, move and stay ──────────────────────────────
 
-/// What `shared anew` asks of each key (decision 2026-10-10 §7).
-fn stays_asked(form: &str) -> String {
-    format!("Does {form} stay? Type keep or out, or out for the rest: ")
+/// What `shared anew` asks of each key in `channel` (decision 2026-10-10
+/// §7; decision 2026-12-19 (one model), §3).
+fn stays_asked(form: &str, channel: &str) -> String {
+    format!(
+        "Keep {form} in \"{}\"? Type keep or out: ",
+        cordelia_api::messages::cleaned(channel)
+    )
 }
 
+/// What `shared anew` says once, before its first question (decision
+/// 2026-12-19 (one model), §3): the third answer, which each question
+/// takes.
+pub const OUT_FOR_THE_REST: &str =
+    "Type out for the rest to leave out this device and every device after it.";
+
 /// What `shared anew` says to an answer it does not take (§5.5).
-pub const KEEP_OR_OUT: &str = "Type keep or out, or out for the rest.";
+pub const KEEP_OR_OUT: &str = "Type keep, out, or out for the rest.";
 
 /// A key that `shared anew` asks about: as `cordelia id` writes it, as a
 /// sender is named, and whether it is updated, as the listing says
@@ -352,7 +366,7 @@ pub(crate) struct Asked {
 /// that only out goes on now.
 fn not_updated_asked(form: &str, channel: &str) -> String {
     format!(
-        "{form} is not updated, so the reset can only leave it out. Keep it in \"{}\"? Type keep \
+        "{form} is not updated. The reset can only leave it out. Keep it in \"{}\"? Type keep \
          or out: ",
         cordelia_api::messages::cleaned(channel)
     )
@@ -361,13 +375,13 @@ fn not_updated_asked(form: &str, channel: &str) -> String {
 /// What `shared anew` says where a device that is not updated is answered
 /// `keep`: it stops at once, with nothing done (rule 3).
 fn not_updated_kept(form: &str) -> String {
-    format!("{form} is not updated, so nothing was done. Reset again when it is updated.")
+    format!("{form} is not updated. Nothing was done. Reset again when it is updated.")
 }
 
 /// What `shared anew` says, before its yes, of a device that is not
 /// updated and is left out (rule 3).
 fn not_updated_left_out(form: &str) -> String {
-    format!("{form} is not updated, so it is left out.")
+    format!("{form} is not updated, so the reset leaves it out.")
 }
 
 /// What `shared anew` refuses with, before its first question, where a
@@ -385,8 +399,8 @@ fn own_not_updated(listed: &Value, name: &str) -> Option<String> {
         _ => ("are", "them"),
     };
     Some(format!(
-        "{} {are} not updated, so nothing was done. Update {them}, then run cordelia shared reset \
-         {} again.",
+        "{} {are} not updated. Nothing was done. Update {them}. Then run cordelia shared reset {} \
+         again.",
         cordelia_api::look::named_few(&devices, devices.len(), "", "devices"),
         cordelia_api::shared_routes::shell_word(name)
     ))
@@ -409,7 +423,7 @@ pub(crate) fn answers(
     'keys: for one in asked {
         loop {
             let question = match one.updated {
-                true => stays_asked(&one.form),
+                true => stays_asked(&one.form, channel),
                 false => not_updated_asked(&one.form, channel),
             };
             let typed = answer(&question)?;
@@ -426,7 +440,7 @@ pub(crate) fn answers(
                 Some("out for the rest") => break 'keys,
                 Some(_) => println!("{KEEP_OR_OUT}"),
                 None => anyhow::bail!(
-                    "the input ended before every key was answered. Nothing was made."
+                    "The input ended before you answered for each device. Nothing was done."
                 ),
             }
         }
@@ -462,6 +476,9 @@ fn answered(
         })
         .collect();
     let own_devices = listed["own_devices"].as_u64().unwrap_or(0) as usize;
+    if !ask.is_empty() {
+        say(OUT_FOR_THE_REST.to_string());
+    }
     let keep = answers(&ask, name, own_devices, answer)?;
     for one in ask.iter().filter(|one| !one.updated) {
         say(not_updated_left_out(&one.form));
@@ -563,7 +580,7 @@ pub fn show(config_path: &str, keys: bool, verbose: bool) -> anyhow::Result<()> 
     let mut lines = list_lines(&listed);
     let repositories: Vec<&Value> = list(&listed, "repositories").collect();
     if !repositories.is_empty() {
-        lines.push("Repositories this device follows:".into());
+        lines.push("Repositories this device is subscribed to:".into());
     }
     let now = chrono::Utc::now().timestamp();
     for repository in repositories {
@@ -609,7 +626,7 @@ pub fn repository_lines(repository: &Value, verbose: bool, every: bool, now: i64
     let mut lines = vec![head];
     let read = match repository["read"]["says"].as_str() {
         Some(says) => format!("  {says}"),
-        None => "  The list has not been read yet.".into(),
+        None => "  This device did not read the list yet.".into(),
     };
     let next = repository["next_read"]
         .as_str()
@@ -698,15 +715,15 @@ fn in_step_line(repository: &Value) -> String {
     let (by_you, by_an_agent) = (unread("unread_by_a_person"), unread("unread_by_an_agent"));
     if repository["held"] == true && by_you + by_an_agent > 0 {
         line.push_str(&format!(
-            "; {by_you} unread by you, {by_an_agent} by an agent"
+            ". Unread: {by_you} by you, {by_an_agent} by an agent."
         ));
     }
     line
 }
 
 /// What `cordelia shared seen` says where its input is not a terminal.
-pub const SEEN_AT_A_TERMINAL: &str = "Run cordelia shared seen in a terminal: you clear these \
-                                      notices, not an agent. Nothing was cleared.";
+pub const SEEN_AT_A_TERMINAL: &str = "Run cordelia shared seen in a terminal. You mark these \
+                                      notices seen, not an agent. Nothing was marked seen.";
 
 /// `cordelia shared seen <name> [<label>]` (decision 2026-11-06 (joining),
 /// rules 4.5, 5 and 6): at a terminal, and with no yes, it clears on this
@@ -730,7 +747,7 @@ pub fn list_lines(listed: &Value) -> Vec<String> {
     let mut lines = Vec::new();
     let channels: Vec<&Value> = list(listed, "channels").collect();
     match channels.len() {
-        0 => lines.push("No shared channel is held on your devices.".to_string()),
+        0 => lines.push("Your devices have no shared channel.".to_string()),
         n => lines.push(format!("Shared channels: {n} of 16.")),
     }
     for channel in channels {
@@ -738,34 +755,33 @@ pub fn list_lines(listed: &Value) -> Vec<String> {
             .map(|relay| text(relay, "shown"))
             .collect();
         let mut line = format!(
-            "  \"{}\": channel {}, {} wrote there, {} labelled by you; at {}",
+            "  \"{}\": channel {}, at {}. {} wrote there, {} named by you.",
             text(channel, "name"),
             text(channel, "words"),
-            cordelia_api::sharing::counted(channel["keys"].as_u64().unwrap_or(0), "key"),
-            channel["labelled"].as_u64().unwrap_or(0),
             relays.join(" and "),
+            cordelia_api::sharing::counted(channel["keys"].as_u64().unwrap_or(0), "device"),
+            channel["labelled"].as_u64().unwrap_or(0),
         );
         if channel["reached"] != true {
-            line.push_str("; held, not reached from this device");
+            line.push_str(" This device cannot reach its relays.");
         }
         if channel["also_a_name"] == true {
-            line.push_str("; also a name you sync");
+            line.push_str(" It is also a name that you sync.");
         }
         lines.push(line);
         if let Some(from) = channel["came"]["taken_from"].as_str() {
-            lines.push(format!("    taken from {from}"));
+            lines.push(format!("    received from {from}"));
         }
         for key in list(channel, "table") {
             if let Some(first) = key["first_held"].as_str() {
                 lines.push(format!(
-                    "    {}: first held on this device on {first}",
+                    "    {}: first on this device on {first}",
                     text(key, "form")
                 ));
             }
             if let Some(first) = key["first_refused"].as_str() {
                 lines.push(format!(
-                    "    refused for room: {}, first refused on this device on {first}, {} bytes, \
-                     key {}",
+                    "    no room on this device for {}, since {first}: {} bytes, device ID {}",
                     text(key, "form"),
                     key["bytes_refused"].as_u64().unwrap_or(0),
                     text(key, "key")
@@ -778,24 +794,27 @@ pub fn list_lines(listed: &Value) -> Vec<String> {
             // since is in the table and counted here too (§6.3).
             lines.push(format!(
                 "    no longer known on this device: up to {}",
-                cordelia_api::sharing::counted(let_go, "key")
+                cordelia_api::sharing::counted(let_go, "device")
             ));
         }
     }
     for name in list(listed, "past_a_bound").filter_map(Value::as_str) {
-        lines.push(format!("  \"{name}\": past a bound, and not held"));
+        lines.push(format!(
+            "  \"{name}\": pushed off your list of {SHARED_MAX_CHANNELS} shared channels. Your \
+             devices do not have it."
+        ));
     }
     let typed: Vec<&Value> = list(listed, "typed").collect();
     if !typed.is_empty() {
-        lines.push("Keys typed for a shared channel:".into());
+        lines.push("Device IDs typed for a shared channel:".into());
     }
     for row in typed {
         let until = time_of(row["until"].as_u64().unwrap_or(0));
         let became = match (row["taken"].as_str(), row["says"].as_str()) {
-            (Some(words), _) => format!("taken: channel {words}"),
-            (None, Some(says)) => format!("nothing taken: {says}"),
-            (None, None) if row["asking"] == true => format!("asking until {until}"),
-            (None, None) => "nothing was taken within its hour".into(),
+            (Some(words), _) => format!("received channel {words}"),
+            (None, Some(says)) => format!("nothing received. {says}"),
+            (None, None) if row["asking"] == true => format!("this device asks until {until}"),
+            (None, None) => "nothing was received within its hour".into(),
         };
         lines.push(format!(
             "  {} for \"{}\": {became}",
@@ -810,9 +829,9 @@ pub fn list_lines(listed: &Value) -> Vec<String> {
     for share in shares {
         let until = time_of(share["until"].as_u64().unwrap_or(0));
         let state = match (share["taken"] == true, share["waiting"] == true) {
-            (true, _) => "taken".to_string(),
-            (false, true) => format!("waiting until {until}"),
-            (false, false) => "the key took nothing".into(),
+            (true, _) => "received".to_string(),
+            (false, true) => format!("it waits until {until}"),
+            (false, false) => "nothing was received".into(),
         };
         let name = match share["channel"].as_str() {
             Some(name) => format!("\"{name}\""),
@@ -857,16 +876,18 @@ mod tests {
         assert_eq!(
             asking_line(six, "14:00"),
             says(
-                "Asking your relays for what (<six words>) hands over, until <time>.",
+                "This device asks your relays for the channel that (<six words>) shares. It asks \
+                 until <time>.",
                 &[six, "14:00"]
             )
         );
         assert_eq!(
             taken_line(Some("review-with-alice"), four, &[relay]),
             says(
-                "Taken: \"review-with-alice\" is channel <four words>, at relay.example.org:9474 \
-                 (<four words>). No folder subscribes to it: in a folder, run cordelia subscribe \
-                 review-with-alice",
+                "Received \"review-with-alice\". It is channel <four words>, at \
+                 relay.example.org:9474 (<four words>). No agent subscribes to it yet. To \
+                 subscribe the agent of a folder, run cordelia subscribe review-with-alice in \
+                 that folder.",
                 &[four, "kind lamp mint nest"]
             )
         );
@@ -875,26 +896,33 @@ mod tests {
         // 2026, issue #338).
         assert_eq!(
             taken_line(None, four, &[]),
-            format!("Taken: channel {four}.")
+            format!("Received channel {four}.")
         );
         assert_eq!(
             nothing_taken_line("14:00"),
             says(
-                "Nothing was taken yet. This device goes on asking until <time>: cordelia shared \
-                 list says what became of it.",
+                "Nothing was received yet. This device continues to ask until <time>. To see \
+                 what became of it, run cordelia shared list.",
                 &["14:00"]
             )
         );
         assert_eq!(
-            stays_asked("(able bake cold dune east fair) no label of yours"),
+            stays_asked(
+                "(able bake cold dune east fair) with no name from you",
+                "review"
+            ),
             says(
-                "Does <sender form> stay? Type keep or out, or out for the rest: ",
-                &["(able bake cold dune east fair) no label of yours"]
+                "Keep <sender form> in \"review\"? Type keep or out: ",
+                &["(able bake cold dune east fair) with no name from you"]
             )
         );
         assert_eq!(
+            OUT_FOR_THE_REST,
+            "Type out for the rest to leave out this device and every device after it."
+        );
+        assert_eq!(
             KEEP_OR_OUT,
-            says("Type keep or out, or out for the rest.", &[])
+            says("Type keep, out, or out for the rest.", &[])
         );
         assert_eq!(
             crate::person_cmd::NOT_A_YES,
@@ -1049,15 +1077,12 @@ mod tests {
         };
         let (keep, questions) = script(vec!["", "yes", "keep", "out", "out for the rest"]);
         assert_eq!(keep, ["key0"]);
-        assert_eq!(
-            questions[0],
-            "Does form0 stay? Type keep or out, or out for the rest: "
-        );
+        assert_eq!(questions[0], "Keep form0 in \"ours\"? Type keep or out: ");
         // Asked of form0 three times, then form1, then form2.
         assert_eq!(questions.len(), 5);
-        assert!(questions[2].starts_with("Does form0 stay?"));
-        assert!(questions[3].starts_with("Does form1 stay?"));
-        assert!(questions[4].starts_with("Does form2 stay?"));
+        assert!(questions[2].starts_with("Keep form0 in"));
+        assert!(questions[3].starts_with("Keep form1 in"));
+        assert!(questions[4].starts_with("Keep form2 in"));
         let (keep, _) = script(vec!["out for the rest"]);
         assert!(keep.is_empty());
         // 46 kept beside 2 of the person's own (48 stay at most: decision
@@ -1067,8 +1092,8 @@ mod tests {
         typed.push("out for the rest");
         let (keep, questions) = script(typed);
         assert_eq!(keep.len(), 46);
-        assert!(questions[46].starts_with("Does form46 stay?"));
-        assert!(questions[47].starts_with("Does form46 stay?"));
+        assert!(questions[46].starts_with("Keep form46 in"));
+        assert!(questions[47].starts_with("Keep form46 in"));
         // The input ends: nothing is made.
         let mut none = answers(&asked, "ours", 2, |_| Ok(None));
         assert!(none.as_mut().is_err());
@@ -1085,7 +1110,7 @@ mod tests {
         let carol = "(gift hand iron jazz kind lamp) \"carol\"";
         let listing = |own_not_updated: &[&str], alice_updated: bool| {
             json!({
-                "listing": ["Every key this device has held or refused in \"review\":"],
+                "listing": ["Each device that this device knows in \"review\":"],
                 "ask": [
                     { "key": "cordelia_pk1alice", "form": alice, "updated": alice_updated },
                     { "key": "cordelia_pk1carol", "form": carol, "updated": true },
@@ -1118,7 +1143,7 @@ mod tests {
         assert_eq!(
             done,
             Err(format!(
-                "{phone} is not updated, so nothing was done. Update it, then run cordelia shared \
+                "{phone} is not updated. Nothing was done. Update it. Then run cordelia shared \
                  reset review again."
             ))
         );
@@ -1131,7 +1156,7 @@ mod tests {
         assert!(
             done.as_ref().is_err_and(|e| e
                 .starts_with(&format!("{phone} and {tablet} are not updated"))
-                && e.contains("Update them,")),
+                && e.contains("Update them.")),
             "{done:?}"
         );
 
@@ -1140,13 +1165,20 @@ mod tests {
         assert_eq!(
             questions[0],
             format!(
-                "{alice} is not updated, so the reset can only leave it out. Keep it in \
-                 \"review\"? Type keep or out: "
+                "{alice} is not updated. The reset can only leave it out. Keep it in \"review\"? \
+                 Type keep or out: "
             )
         );
         assert_eq!(
             questions[1],
-            format!("Does {carol} stay? Type keep or out, or out for the rest: ")
+            format!("Keep {carol} in \"review\"? Type keep or out: ")
+        );
+        // The third answer is said once, before the first question.
+        assert_eq!(
+            said.iter()
+                .filter(|line| line.as_str() == OUT_FOR_THE_REST)
+                .count(),
+            1
         );
         // Out goes on, and she is named as left out before the yes.
         assert_eq!(
@@ -1161,28 +1193,28 @@ mod tests {
         );
         assert_eq!(
             said.last().unwrap(),
-            &format!("{alice} is not updated, so it is left out.")
+            &format!("{alice} is not updated, so the reset leaves it out.")
         );
         // Left out by out for the rest, she is named too.
         let (done, _, said) = run(&listing(&[], false), vec!["out for the rest"]);
         assert_eq!(done.unwrap().0, Vec::<String>::new());
         assert_eq!(
             said.last().unwrap(),
-            &format!("{alice} is not updated, so it is left out.")
+            &format!("{alice} is not updated, so the reset leaves it out.")
         );
         // Keep stops at once: no more questions, nothing done.
         let (done, questions, _) = run(&listing(&[], false), vec!["keep", "keep"]);
         assert_eq!(
             done,
             Err(format!(
-                "{alice} is not updated, so nothing was done. Reset again when it is updated."
+                "{alice} is not updated. Nothing was done. Reset again when it is updated."
             ))
         );
         assert_eq!(questions.len(), 1);
         // Updated, she is asked as any key, and keep keeps her.
         let (done, questions, said) = run(&listing(&[], true), vec!["keep", "out"]);
         assert_eq!(done.unwrap().0, ["cordelia_pk1alice"]);
-        assert!(questions[0].starts_with(&format!("Does {alice} stay?")));
+        assert!(questions[0].starts_with(&format!("Keep {alice} in")));
         assert!(
             !said.iter().any(|line| line.contains("not updated")),
             "{said:?}"
@@ -1212,10 +1244,10 @@ mod tests {
                 "name": "review", "words": "a b c d", "keys": 1, "labelled": 0,
                 "reached": false, "also_a_name": true, "rows_let_go": 0,
                 "relays": [{ "shown": "relay.example.org:9474 (e f g h)" }],
-                "came": { "taken_from": "(one two three four five six) no label of yours" },
+                "came": { "taken_from": "(one two three four five six) with no name from you" },
             }],
-            "typed": [{ "form": "(x) no label of yours", "name": "design", "until": 0,
-                        "asking": false, "taken": null, "says": "Your devices hold it." }],
+            "typed": [{ "form": "(x) with no name from you", "name": "design", "until": 0,
+                        "asking": false, "taken": null, "says": "Your devices have it." }],
             "shares": [{ "form": "(y) \"bob\"", "channel": "review", "until": 0,
                          "waiting": true, "taken": false }],
             "past_a_bound": [],
@@ -1226,24 +1258,25 @@ mod tests {
         assert_eq!(lines[0], "Shared channels: 1 of 16.");
         assert_eq!(
             lines[1],
-            "  \"review\": channel a b c d, 1 key wrote there, 0 labelled by you; at \
-             relay.example.org:9474 (e f g h); held, not reached from this device; also a name \
-             you sync"
+            "  \"review\": channel a b c d, at relay.example.org:9474 (e f g h). 1 device wrote \
+             there, 0 named by you. This device cannot reach its relays. It is also a name that \
+             you sync."
         );
         assert!(
             lines.contains(
-                &"  (x) no label of yours for \"design\": nothing taken: Your devices hold it."
+                &"  (x) with no name from you for \"design\": nothing received. Your devices \
+                  have it."
                     .to_string()
             )
         );
         assert!(
             lines
                 .iter()
-                .any(|line| line.starts_with("  \"review\" to (y) \"bob\": waiting until"))
+                .any(|line| line.starts_with("  \"review\" to (y) \"bob\": it waits until"))
         );
         assert_eq!(
             list_lines(&json!({}))[0],
-            "No shared channel is held on your devices."
+            "Your devices have no shared channel."
         );
         // The rows let go, said with the noun of a count of one, as an
         // upper bound (decision 2026-10-10 §7).
@@ -1251,7 +1284,7 @@ mod tests {
         one_let_go["channels"][0]["rows_let_go"] = json!(1);
         assert!(
             list_lines(&one_let_go)
-                .contains(&"    no longer known on this device: up to 1 key".to_string())
+                .contains(&"    no longer known on this device: up to 1 device".to_string())
         );
     }
 
@@ -1278,11 +1311,12 @@ mod tests {
             ],
             "unread_by_a_person": 2, "unread_by_an_agent": 1,
             "lines": [
-                { "word": "handing", "says": "Handing team/project to bob-desktop: waiting for \
-                                              that device to take it.", "amber": false },
-                { "word": "put_the_line", "says": "team/project was made anew here: put its new \
-                                                   channel line in .cordelia/members, in a pull \
-                                                   request",
+                { "word": "handing", "says": "This device shares team/project with \
+                                              bob-desktop. It waits until that device receives \
+                                              it.", "amber": false },
+                { "word": "put_the_line", "says": "team/project was reset on this device. Put its \
+                                                   new channel line in .cordelia/members, in a \
+                                                   pull request",
                   "amber": true, "line": "channel 00 cordelia_pk1x without 0" },
             ],
         });
@@ -1295,8 +1329,9 @@ mod tests {
                  Read 5 minutes ago, at commit aaaa.",
                 "  Members: alice-laptop (in), bob-desktop (not yet).",
                 "  Unread: 2 by you, 1 by an agent.",
-                "  Handing team/project to bob-desktop: waiting for that device to take it.",
-                "  ◆ team/project was made anew here: put its new channel line in \
+                "  This device shares team/project with bob-desktop. It waits until that device \
+                 receives it.",
+                "  ◆ team/project was reset on this device. Put its new channel line in \
                  .cordelia/members, in a pull request",
                 "    channel 00 cordelia_pk1x without 0",
             ]
@@ -1323,7 +1358,7 @@ mod tests {
             member["in"] = json!(null);
         }
         let lines = repository_lines(&joiner, false, false, NOW);
-        assert_eq!(lines[1], "  The list has not been read yet.");
+        assert_eq!(lines[1], "  This device did not read the list yet.");
         assert_eq!(lines[2], "  Members: alice-laptop, bob-desktop.");
         assert!(!lines.iter().any(|line| line.starts_with("  Unread")));
         // The plain status shows the first few labels and how many more;
@@ -1379,8 +1414,8 @@ mod tests {
         assert_eq!(
             repository_lines(&in_step, false, false, NOW),
             [
-                "example.org/team/project, for team/project: 2 members, all in; 2 unread by you, \
-                 1 by an agent"
+                "example.org/team/project, for team/project: 2 members, all in. Unread: 2 by you, \
+                 1 by an agent."
             ]
         );
         let mut quiet = in_step.clone();
@@ -1413,7 +1448,7 @@ mod tests {
         not_yet["read"] = json!(null);
         assert_eq!(
             repository_lines(&not_yet, false, false, NOW)[1],
-            "  The list has not been read yet. Next read in about 2 minutes."
+            "  This device did not read the list yet. Next read in about 2 minutes."
         );
         // A node that says nothing of it, as alpha.19 did not, shows every
         // line, as before.

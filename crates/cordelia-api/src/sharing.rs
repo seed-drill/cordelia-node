@@ -30,8 +30,8 @@ use rusqlite::Connection;
 use cordelia_core::CordeliaError;
 use cordelia_core::protocol::{
     HAND_OVER_KEPT_SECS, MAX_TYPED_KEYS, PAIR_KEY_TYPED_SECS, SHARED_KEY_WORDS_SHOWN,
-    SHARED_LABEL_MAX_BYTES, SHARED_MAX_CHANNELS, SHARED_MAX_KEYS, SHARED_MAX_RELAYS,
-    TYPED_KEY_KEPT_SECS,
+    SHARED_LABEL_MAX_BYTES, SHARED_MAX_CHANNELS, SHARED_MAX_KEYS, SHARED_MAX_LABELS,
+    SHARED_MAX_RELAYS, TYPED_KEY_KEPT_SECS,
 };
 use cordelia_crypto::acts::{Came, Filing, Label};
 use cordelia_crypto::bech32::{decode_public_key, encode_public_key};
@@ -193,28 +193,27 @@ pub(crate) fn refused<T>(word: &'static str, line: String) -> Out<T> {
 
 /// What `shared anew` says where the keys it would ask about are not those
 /// it listed (decision 2026-10-10 §7, property 7).
-pub const CHANGED_KEYS: &str = "The keys of this channel changed while you were answering: \
-                                nothing was done. Run it again to see every key.";
+pub const CHANGED_KEYS: &str = "The devices in this channel changed while you answered. \
+                                Nothing was done. Run the command again to see each device.";
 
 /// The line of `too_many_channels` (§5.5).
-pub const TOO_MANY_CHANNELS: &str = "Your devices hold 16 shared channels, which is the most: \
-                                     drop one first with cordelia shared drop <name>.";
+pub const TOO_MANY_CHANNELS: &str = "Your devices have 16 shared channels, which is the most. \
+                                     Drop one first with cordelia shared drop <name>.";
 
 /// The line of `no_keyed_relay` (§5.5).
-pub const NO_KEYED_RELAY: &str = "None of your relays is set up with its key, and a shared \
-                                  channel lives only at relays known by their key: add a relay's \
-                                  key to your configuration.";
+pub const NO_KEYED_RELAY: &str = "A shared channel lives only at your relays with a key. None of \
+                                  your relays has one. Add a relay's key to your configuration.";
 
 /// The line of a `shared new` given more than two relays, or one twice.
 pub const ONE_OR_TWO_RELAYS: &str =
-    "A shared channel lives at one or two of your relays, each once.";
+    "A shared channel lives at one or two of your relays. Name each relay only once.";
 
 /// The line of `bad_label`.
-pub const BAD_LABEL: &str = "A label is 1 to 64 bytes of text.";
+pub const BAD_LABEL: &str = "A name for a device is 1 to 64 bytes of text.";
 
 /// The line of `finish_update` ([`standing_to_file`]; decision 2026-12-16
 /// (post-quantum seals), rule 12).
-pub const FINISH_UPDATE_FIRST: &str = "Finish the update first: run cordelia renew. Nothing was \
+pub const FINISH_UPDATE_FIRST: &str = "Finish the update first. Run cordelia renew. Nothing was \
                                        done.";
 
 /// What the device is now, as `cordelia devices` says it first, for the
@@ -222,7 +221,7 @@ pub const FINISH_UPDATE_FIRST: &str = "Finish the update first: run cordelia ren
 fn why_not_applied(conn: &Connection) -> Result<&'static str, PersonError> {
     use crate::at_relays::{Stands, stands};
     Ok(match stands(conn)? {
-        Stands::NoPhrase => "this device follows no recovery phrase yet",
+        Stands::NoPhrase => "this device is not under a recovery phrase yet",
         Stands::Stopped(state) => crate::look::short_why(state),
         Stands::Closed => crate::look::CLOSED_SHORT,
         Stands::Applied => crate::look::short_why(cordelia_storage::person::State::Applied),
@@ -238,8 +237,8 @@ pub(crate) fn standing(conn: &Connection) -> Out<Held> {
         Err(NotUsable::SyncOff) => {
             return refused(
                 "sync_off",
-                "Sync is off on this device, and so are shared channels: nothing was done. Turn \
-                 sync on with: cordelia sync claude"
+                "Sync is off on this device, so shared channels are off too. Nothing was done. \
+                 Turn sync on with cordelia sync claude."
                     .into(),
             );
         }
@@ -247,7 +246,7 @@ pub(crate) fn standing(conn: &Connection) -> Out<Held> {
             return refused(
                 "not_applied",
                 format!(
-                    "This device is not one of your devices now ({}), so it does nothing with a \
+                    "This device is not one of your devices now ({}). It does nothing with a \
                      shared channel.",
                     why_not_applied(conn)?
                 ),
@@ -289,7 +288,7 @@ fn key_typed(typed: &str) -> Out<[u8; 32]> {
         _ => refused(
             "",
             format!(
-                "{} is not a device's key: give the whole key, as cordelia id prints it.",
+                "{} is not a device ID. Give the whole device ID, as cordelia id prints it.",
                 crate::messages::cleaned(typed)
             ),
         ),
@@ -335,12 +334,12 @@ pub(crate) fn quoted(label: &str) -> String {
     format!("{:?}", crate::messages::cleaned(label))
 }
 
-/// After the six words of another person's key: its label, quoted, or "no
-/// label of yours" (§5.2, §5.3).
+/// After the six words of another person's key: its label, quoted, or "with
+/// no name from you" (§5.2, §5.3; decision 2026-11-11 (plain words), §2).
 fn label_part(conn: &Connection, key: &[u8; 32]) -> Result<String, PersonError> {
     Ok(match label_given(conn, key)? {
         Some(label) => quoted(&label),
-        None => "no label of yours".into(),
+        None => "with no name from you".into(),
     })
 }
 
@@ -389,8 +388,8 @@ fn another_persons(
         return refused(
             "removed_key",
             format!(
-                "({}) is a device you removed: nothing is handed to it, taken from it or \
-                 labelled.",
+                "({}) is a device you removed. You cannot share with it, receive from it or \
+                 name it.",
                 six_words(key)
             ),
         );
@@ -401,15 +400,15 @@ fn another_persons(
         let form = sender_form(conn, held, own, key)?;
         let line = match what {
             "share" => format!(
-                "{form} is one of your devices, and holds every shared channel of yours already."
+                "{form} is one of your devices. It has each of your shared channels already."
             ),
             "label" => format!(
-                "{form} is one of your devices: it has the label you gave it as a device, and is \
-                 not labelled here."
+                "{form} is one of your devices. It has the name you gave it as a device. You \
+                 cannot name it here."
             ),
             _ => format!(
-                "{form} is one of your devices: a shared channel is handed to you by another \
-                 person's device."
+                "{form} is one of your devices. Only another person's device can share a \
+                 channel with you."
             ),
         };
         return refused("own_device", line);
@@ -501,7 +500,7 @@ pub(crate) fn find(
             "two_channels",
             format!(
                 "\"{shown}\" names two shared channels: channel {} and channel {}. Give one with \
-                 --words <four words>, or rename one with cordelia shared rename {shown} <new \
+                 --words <four words>. Or rename one with cordelia shared rename {shown} <new \
                  name> --words <four words>.",
                 channel_words(&of_name[0].channel),
                 channel_words(&of_name[1].channel)
@@ -517,7 +516,7 @@ fn name_free(conn: &Connection, name: &str) -> Out<()> {
         return refused(
             "not_a_name",
             format!(
-                "\"{}\" is not a name: use letters, digits and / . _ - only.",
+                "\"{}\" is not a name. Use only letters, digits and the characters / . _ -",
                 crate::messages::cleaned(name)
             ),
         );
@@ -528,7 +527,7 @@ fn name_free(conn: &Connection, name: &str) -> Out<()> {
     if own || filed(conn)?.iter().any(|filing| filing.name == name) {
         return refused(
             "name_taken",
-            format!("\"{name}\" is already a name of yours: give the shared channel another."),
+            format!("\"{name}\" is already a name of yours. Give the shared channel another name."),
         );
     }
     Ok(())
@@ -558,9 +557,9 @@ fn act_refused(conn: &Connection, held: &Held, own: &[u8; 32], why: Refused) -> 
         } => refused(
             "too_many_labels",
             format!(
-                "Your devices hold 64 labels, or removed labels still needed by the lists of {}, \
-                 which is the most: remove a label with cordelia label <key> --none, or have \
-                 those devices write their lists.",
+                "Your devices have {SHARED_MAX_LABELS} names for devices, which is the most. This \
+                 count includes removed names that {} still need. Remove a name with cordelia \
+                 label <device ID> --none. Or start those devices, so that they write their lists.",
                 devices(&of)?
             ),
         ),
@@ -570,27 +569,30 @@ fn act_refused(conn: &Connection, held: &Held, own: &[u8; 32], why: Refused) -> 
         } => refused(
             "too_many_subscriptions",
             format!(
-                "Your agents hold 32 subscriptions, or unsubscriptions still needed by the lists \
-                 of {}, which is the most: unsubscribe one, or have those devices write their \
-                 lists.",
+                "Your agents have 32 subscriptions, which is the most. This count includes \
+                 ended subscriptions that {} still need. Unsubscribe one agent. Or start those \
+                 devices, so that they write their lists.",
                 devices(&of)?
             ),
         ),
         Refused::HeldAtBound(device) => refused(
             "held_at_bound",
             format!(
-                "{} holds this at the latest time an act may say, so nothing you do here can go \
-                 above it: remove that device (cordelia remove-device), and do it again.",
+                "{} wrote this at the latest time that a change can have. So nothing that you do \
+                 here can replace it. Remove that device with cordelia remove-device. Then do \
+                 this again.",
                 sender_form(conn, held, own, &device)?
             ),
         ),
         Refused::NotFiled => refused("no_such_channel", "No such shared channel of yours.".into()),
         Refused::Filed => refused(
             "already_held",
-            "Your devices hold this channel already: nothing was taken.".into(),
+            "Your devices have this channel already. Nothing was received.".into(),
         ),
         Refused::NothingToUndo => refused("", "There is nothing to undo.".into()),
-        Refused::NotWritten(e) => refused("", format!("That cannot be written in a list: {e}.")),
+        Refused::NotWritten(e) => {
+            refused("", format!("This device cannot write that in a list: {e}."))
+        }
     }
 }
 
@@ -675,14 +677,14 @@ pub fn who_wrote(
             }
             if let Some(first) = key.first_held.filter(|first| *first > since) {
                 changes.push(format!(
-                    "  new: {}, first held on this device on {}",
+                    "  new: {}, first on this device on {}",
                     sender_form(conn, held, own, &key.key)?,
                     date_of(first)
                 ));
             }
             if let Some(first) = key.first_refused.filter(|first| *first > since) {
                 changes.push(format!(
-                    "  refused for room: {}, first refused on this device on {}, key {}",
+                    "  no room on this device for {}, since {}, device ID {}",
                     sender_form(conn, held, own, &key.key)?,
                     date_of(first),
                     encode_public_key(&key.key)?
@@ -743,8 +745,8 @@ pub(crate) fn relays_named(own: &[OwnRelay], named: &[String]) -> Out<Vec<OwnRel
             return refused(
                 "not_own_relay",
                 format!(
-                    "{} is not one of your relays known by its key, and a shared channel lives \
-                     only at those: nothing was done.",
+                    "{} is not one of your relays with a key. A shared channel lives only at \
+                     those. Nothing was done.",
                     crate::messages::cleaned(name)
                 ),
             );
@@ -774,9 +776,9 @@ pub fn new_plan(
     // Two lines (made terser on 11 November 2026, issue #338): what is
     // made, and who reads it.
     let asks = format!(
-        "This makes \"{name}\" at {}: a shared channel that carries messages between your agents \
-         and other people's, and never memory.\nWho reads it: whoever you share it with, and \
-         whoever they share it with. Only making it anew takes anyone out.",
+        "This makes the shared channel \"{name}\" at {}. It carries messages between your agents \
+         and the agents of other people. It never carries memory.\nWho reads it: anyone you \
+         share it with, and anyone they share it with. Only a reset takes anyone out.",
         relays_said(own, &relays)
     );
     Ok(Plan {
@@ -824,11 +826,11 @@ pub fn make_new(conn: &Connection, identity: &NodeIdentity, new: &New, now: i64)
         Ok(Ok(()))
     })??;
     Ok(format!(
-        "Made \"{}\": channel {}. No folder subscribes to it: in a folder, run cordelia \
-         subscribe {}",
+        "Made \"{}\". It is channel {}. No agent subscribes to it yet. To subscribe the agent \
+         of a folder, run cordelia subscribe {} in that folder.",
         new.name,
         channel_words(&channel),
-        new.name
+        crate::shared_routes::shell_word(&new.name)
     ))
 }
 
@@ -879,9 +881,9 @@ pub fn share_plan(
                 return refused(
                     "own_name",
                     format!(
-                        "\"{name}\" is a name of your own. Nothing of your own is ever shared: \
-                         only a channel made with cordelia shared new, or taken with cordelia \
-                         accept --channel, is."
+                        "\"{name}\" is a name of your own. Nothing of your own is ever shared. \
+                         You can share only a channel from cordelia shared new or cordelia \
+                         accept --channel."
                     ),
                 );
             }
@@ -901,8 +903,8 @@ pub fn share_plan(
     if keys_waiting.len() >= MAX_TYPED_KEYS && !keys_waiting.contains(&key) {
         return refused(
             "too_many_shares",
-            "This device has 8 shares waiting to be taken, which is the most: wait for one to be \
-             taken, or for its two hours to end."
+            "This device has 8 shares that wait for the other device, which is the most. Wait \
+             until one is received, or until its two hours end."
                 .into(),
         );
     }
@@ -912,9 +914,9 @@ pub fn share_plan(
     // channel's words said once, here, as a name that proves nothing
     // (§3.2); and the check of the six words, which the person must make.
     let asks = format!(
-        "This hands \"{name}\" (channel {}, a name that proves nothing) to the device ({six}) \
-         {}: whoever holds it reads and writes there from now on, and can hand it on, until the \
-         channel is made anew without it.\n{}",
+        "This shares \"{name}\" (channel {}, a name that proves nothing) with the device \
+         ({six}) {}. From now on, whoever has that device reads and writes there. They can share \
+         it on. Only a reset that leaves that device out stops this.\n{}",
         channel_words(&filing.channel),
         label_part(conn, &key)?,
         check_line(&six)
@@ -930,9 +932,10 @@ pub fn share_plan(
 /// person by another way than the one the key came by.
 fn check_line(six: &str) -> String {
     format!(
-        "Check first: have its person read you the six words that cordelia id --words prints \
-         there, by another way than the one the key came by, such as a call or in person. They \
-         must be: {six}. If not, someone put their own key in its place: stop here."
+        "Check first. Ask its person to read you the fingerprint words that cordelia id --words \
+         prints on that device. Use another way than the one the device ID came by, such as a \
+         call. The words must be: {six}. If they are not, someone put their own device ID in its \
+         place. Stop here."
     )
 }
 
@@ -957,8 +960,8 @@ pub(crate) fn may_share(
         return refused(
             "not_reached",
             format!(
-                "\"{name}\" is held on this device but not reached from it: write there from a \
-                 device of yours that reaches its relays."
+                "This device has \"{name}\", but it cannot reach its relays. Do this on a device \
+                 of yours that reaches them."
             ),
         );
     }
@@ -970,8 +973,8 @@ pub(crate) fn may_share(
         return refused(
             "channel_full",
             format!(
-                "\"{name}\" shows {SHARED_MAX_KEYS} keys on this device, which is the most: make it anew without \
-                 some (cordelia shared reset)."
+                "This device shows {SHARED_MAX_KEYS} devices in \"{name}\", which is the most. \
+                 Leave some out with cordelia shared reset."
             ),
         );
     }
@@ -1004,9 +1007,9 @@ fn not_written_there(
         return Ok(Some(Refusal {
             word: "paused",
             line: format!(
-                "\"{}\" was made anew without some keys, so your devices send nothing more \
-                 there and share it with no one: move with cordelia shared move {word}, or go \
-                 on there with cordelia shared stay {word} (at a terminal).",
+                "\"{}\" was reset without some devices. Your devices send nothing more there, \
+                 and share it with no one. Move with cordelia shared move {word}. Or stay in the \
+                 old channel with cordelia shared stay {word}, in a terminal.",
                 crate::messages::cleaned(name)
             ),
         }));
@@ -1161,23 +1164,23 @@ pub fn make_share(
         .map(|key| relay_shown(own_relays, key))
         .collect();
     let which = match at.len() {
-        1 => "that relay, by its key, is one of its own",
-        _ => "those relays, by their keys, are its own",
+        1 => "its configuration has that relay's key",
+        _ => "its configuration has those relays' keys",
     };
     let mut lines = vec![
-        "Handed over. On the other device, within the hour, run:".to_string(),
+        "Shared. On the other device, run this within the hour:".to_string(),
         format!(
-            "  cordelia accept {} --channel <a name of their choosing>",
+            "  cordelia accept {} --channel <a name they choose>",
             encode_public_key(&own)?
         ),
         format!(
-            "It lives at {}. The other device takes it only where {which}.",
+            "It lives at {}. The other device receives it only if {which}.",
             and(&at)
         ),
         // The yes said, once, that the channel's words prove nothing
         // (issue #338).
         format!(
-            "It prints these words for the channel once it has taken it: {}.",
+            "When it receives the channel, it prints these words for it: {}.",
             channel_words(&channel)
         ),
     ];
@@ -1263,8 +1266,8 @@ pub fn accept_plan(
     if reading.len() >= MAX_TYPED_KEYS && !reading.contains(&key) {
         return refused(
             "too_many_typed",
-            "This device is asking for 8 shared channels already: wait for one, or for its hour \
-             to end."
+            "This device asks for 8 shared channels already, which is the most. Wait until one \
+             arrives, or until its hour ends."
                 .into(),
         );
     }
@@ -1275,10 +1278,11 @@ pub fn accept_plan(
     // and the check of the six words. That no agent is shown it until a
     // folder subscribes is said once it is taken.
     let asks = format!(
-        "This device takes, within the hour, the shared channel that the device ({six}) {} hands \
-         it, and files it as \"{name}\" on every device of yours. It is asked for at your relays \
-         that have a key, {}, and taken only where it lives at them. The words it prints for the \
-         channel are a name that proves nothing.\n{}",
+        "Within the hour, this device receives the shared channel that the device ({six}) {} \
+         shares with it. It files the channel as \"{name}\" on each of your devices. It asks \
+         for the channel at your relays with a key: {}. It receives the channel only if it lives \
+         at those relays. The words that it prints for the channel are a name that proves \
+         nothing.\n{}",
         label_part(conn, &key)?,
         relays_said(own_relays, own_relays),
         check_line(&six)
@@ -1454,9 +1458,9 @@ pub(crate) fn take_one(
         1 => {}
         n => {
             let line = format!(
-                "{} has {n} shares waiting for this device: nothing was taken. Ask them to share \
-                 the one channel again, which takes back the others, and run cordelia accept \
-                 again.",
+                "{} has {n} shares that wait for this device. Nothing was received. Ask them to \
+                 share the one channel again. That takes back the others. Then run cordelia \
+                 accept again.",
                 sender_form(conn, &held, &own, &taker.key)?
             );
             return keep("more_than_one_share", line);
@@ -1468,7 +1472,7 @@ pub(crate) fn take_one(
     let filings = filed(conn)?;
     if let Some(filing) = filings.iter().find(|filing| filing.channel == channel) {
         let line = format!(
-            "Your devices hold this channel already, as \"{}\": nothing was taken.",
+            "Your devices have this channel already, as \"{}\". Nothing was received.",
             crate::messages::cleaned(&filing.name)
         );
         return keep("already_held", line);
@@ -1477,8 +1481,8 @@ pub(crate) fn take_one(
     // its drop, is not taken back, as `shared move` refuses it (the
     // review of #281, low 2): a key left out of it could share it again.
     if crate::shared_anew::held_or_dropped(conn, None)?.contains(&channel) {
-        let line =
-            "Your devices dropped this channel, or moved from it: nothing was taken.".to_string();
+        let line = "Your devices dropped this channel, or moved from it. Nothing was received."
+            .to_string();
         return keep("already_held", line);
     }
     if filings.len() >= SHARED_MAX_CHANNELS {
@@ -1503,8 +1507,8 @@ pub(crate) fn take_one(
             .copied()
             .unwrap_or_default();
         let line = format!(
-            "{} is not one of your relays, and a shared channel lives only at your own relays: \
-             nothing was done.",
+            "{} is not one of your relays. A shared channel lives only at your own relays. \
+             Nothing was done.",
             relay_shown(own_relays, &other)
         );
         return keep("not_own_relay", line);
@@ -1658,11 +1662,12 @@ pub fn label_plan(
     let six = six_words(&key);
     let Some(label) = label else {
         if label_to_undo(conn, &own, &key, now)?.is_none() {
-            return Ok(Err(format!("({six}) has no label of yours.")));
+            return Ok(Err(format!("({six}) has no name from you.")));
         }
         let asks = format!(
-            "Your devices will show the device ({six}) with no label of yours in every shared \
-             channel, after the keys you have labelled, and no longer keep room for it."
+            "Your devices will show the device ({six}) with no name from you in each shared \
+             channel. It will come after the devices that you named. Your devices will no longer \
+             keep room for it."
         );
         return Ok(Ok(Plan {
             asks,
@@ -1674,10 +1679,10 @@ pub fn label_plan(
         return refused("bad_label", BAD_LABEL.into());
     }
     let asks = format!(
-        "Your devices will show the device ({six}) as {} in every shared channel, show its \
-         messages before those of keys you have not labelled, and keep room for them.\nLabel a \
-         key only once its person has read you these six words by another way than the one the \
-         key came by.",
+        "Your devices will show the device ({six}) as {} in each shared channel. They will show \
+         its messages before those of devices that you did not name, and keep room for them.\n\
+         Name a device only after its person reads you these fingerprint words. They must use \
+         another way than the one the device ID came by.",
         quoted(&cleaned)
     );
     Ok(Ok(Plan {
@@ -1706,10 +1711,10 @@ pub fn make_label(
     let six = six_words(&labelling.key);
     Ok(match &labelling.label {
         Some(label) => format!(
-            "Labelled ({six}) {} on every device of yours.",
+            "The device ({six}) is now {} on each of your devices.",
             quoted(label)
         ),
-        None => format!("({six}) has no label of yours now, on every device of yours."),
+        None => format!("({six}) now has no name from you, on each of your devices."),
     })
 }
 
@@ -1749,8 +1754,8 @@ pub fn drop_plan(
     standing(conn)?;
     let filing = find(conn, name, words, Some((&identity.public_key(), now)))?;
     let asks = format!(
-        "This stops every device of yours holding the shared channel \"{name}\". Its other \
-         members are not told, and still hold it. What it held is taken off your devices."
+        "This drops the shared channel \"{name}\" from each of your devices. Its other members \
+         are not told, and they keep it. Your devices remove what they have of it."
     );
     Ok(Plan {
         asks,
@@ -1770,7 +1775,7 @@ pub fn make_drop(
     let held = standing(conn)?;
     act(conn, identity, &held, Do::Drop(*channel), now)?;
     Ok(format!(
-        "Dropped \"{name}\" (channel {}): your devices hold it no more.",
+        "Dropped \"{name}\" (channel {}). Your devices no longer have it.",
         channel_words(channel)
     ))
 }

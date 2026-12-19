@@ -3640,7 +3640,7 @@ fn a_channel_past_its_bound_that_no_key_stays_in_is_not_made_anew() {
     assert!(crate::shared_anew::is_not_clean(conn, &review.id).unwrap());
     assert_eq!(
         said.iter()
-            .filter(|line| line.contains("is made anew without the device removed"))
+            .filter(|line| line.contains("is reset without the device that you removed"))
             .count(),
         15,
         "{said:?}"
@@ -3815,14 +3815,15 @@ fn shared_anew_past_a_bound_lists_only_the_keys_it_holds() {
     let line = crate::shared_anew::past_a_bound_line("review", 1);
     assert_eq!(
         line,
-        "You could not list everyone in \"review\" since it went past a bound: up to 1 key you \
-         no longer hold, and anyone who wrote there since. Share the new channel with them again."
+        "This device cannot list everyone in \"review\". It was pushed off your list of 16 shared \
+         channels. Not listed: up to 1 device that you no longer have, and anyone who wrote there \
+         since then. Share the new channel with them again."
     );
     assert_eq!(
         listing
             .lines
             .iter()
-            .filter(|said| said.contains("could not list"))
+            .filter(|said| said.contains("cannot list everyone"))
             .collect::<Vec<_>>(),
         vec![&line],
         "{:?}",
@@ -3847,7 +3848,7 @@ fn shared_anew_past_a_bound_lists_only_the_keys_it_holds() {
         let keep = vec![encode_public_key(&not_listed.public_key()).unwrap()];
         match plan_of(&keep, &asked) {
             Err(crate::sharing::Failed::Refused(refusal)) => assert!(
-                refusal.line.contains("is not a key that this asks about"),
+                refusal.line.contains("This reset does not ask about"),
                 "{}",
                 refusal.line
             ),
@@ -3859,8 +3860,9 @@ fn shared_anew_past_a_bound_lists_only_the_keys_it_holds() {
     let (_, plan) = plan_of(&asked, &asked).unwrap();
     let plan = plan.unwrap();
     assert!(
-        plan.asks
-            .ends_with("Staying: 4 keys, your own devices among them. Left out: up to 1 key."),
+        plan.asks.ends_with(
+            "Devices that stay: 4, your own devices among them. Devices left out: up to 1."
+        ),
         "{}",
         plan.asks
     );
@@ -3965,14 +3967,13 @@ fn shared_move_past_a_bound_judges_the_offers_read_before() {
     let held = crate::person::held(conn).unwrap().unwrap();
     let by = crate::sharing::sender_form(conn, &held, &s.key(laptop), &kept.public_key()).unwrap();
     assert!(
-        plan.asks
-            .starts_with(&format!("\"review\" was made anew by {by} on ")),
+        plan.asks.starts_with(&format!("{by} reset \"review\" on ")),
         "{}",
         plan.asks
     );
     assert!(
         plan.asks
-            .contains("Offers from keys this device shows: 1, of them faults: 0."),
+            .contains("Offers from devices that this device shows: 1. Faults among them: 0."),
         "{}",
         plan.asks
     );
@@ -4073,9 +4074,7 @@ fn a_removal_makes_a_channel_past_its_bound_anew() {
     let said = crate::shared_anew::anew_at_removal(conn, identity, &own_relays, now).unwrap();
     assert_eq!(said.len(), 17, "{said:?}");
     assert!(
-        !said
-            .iter()
-            .any(|line| line.contains("could not be made anew")),
+        !said.iter().any(|line| line.contains("could not reset")),
         "{said:?}"
     );
     assert!(
@@ -4127,11 +4126,12 @@ fn a_removal_makes_a_channel_past_its_bound_anew() {
     assert_eq!(
         line,
         format!(
-            "\"review\" is made anew without the device removed: it is channel {} now. It was \
-             past a bound, so your devices hold neither it nor the new channel: ask someone in \
-             it to share the new channel with you. You could not list everyone in \"review\" \
-             since it went past a bound: up to 1 key you no longer hold, and anyone who wrote \
-             there since: ask someone in it to share the new channel with them too.",
+            "\"review\" is reset without the device that you removed. It is channel {} now. It \
+             was pushed off your list of 16 shared channels. So your devices have neither it nor \
+             the new channel. Ask someone in it to share the new channel with you. This device \
+             cannot list everyone in it. Not listed: up to 1 device that you no longer have, and \
+             anyone who wrote there since then. Ask someone in it to share the new channel with \
+             them too.",
             crate::sharing::channel_words(&offer.new_channel)
         )
     );
@@ -4250,15 +4250,14 @@ fn a_removal_makes_a_channel_past_its_bound_anew() {
     let look = crate::shared_anew::made_at_the_last_removal(conn, Some(now)).unwrap();
     assert_eq!(
         look.iter()
-            .filter(|said| said.contains("past a bound"))
+            .filter(|said| said.contains("pushed off your list"))
             .collect::<Vec<_>>(),
         vec![&line],
         "{look:?}"
     );
     assert!(
-        look.iter()
-            .any(|said| said.starts_with("\"l0\" is made anew")
-                && said.contains("The other people in it move")),
+        look.iter().any(|said| said.starts_with("\"l0\" is reset")
+            && said.contains("The other people in it move")),
         "{look:?}"
     );
     let status = crate::shared_status::status_of(conn, identity, &beside, now)
@@ -4310,7 +4309,7 @@ fn a_channel_past_its_bound_made_anew_at_a_removal_keeps_its_line() {
         crate::shared_anew::anew_at_removal(conn, &s[laptop].identity, &own_relays, now).unwrap();
     let at = said
         .iter()
-        .position(|line| line.starts_with("\"review\" is made anew"))
+        .position(|line| line.starts_with("\"review\" is reset"))
         .unwrap_or_else(|| panic!("{said:?}"));
     assert_eq!(said[at + 1], PUT_THE_LINE, "{said:?}");
     let line = &said[at + 2];
@@ -4344,7 +4343,7 @@ fn a_channel_past_its_bound_made_anew_at_a_removal_keeps_its_line() {
     let look = crate::shared_anew::made_at_the_last_removal(conn, Some(now)).unwrap();
     let at = look
         .iter()
-        .position(|said| said.starts_with("\"review\" is made anew"))
+        .position(|said| said.starts_with("\"review\" is reset"))
         .unwrap();
     assert_eq!(
         look[at + 1..at + 3],
@@ -4427,9 +4426,10 @@ fn a_recovery_names_a_channel_past_its_bound_and_does_not_make_it_anew() {
     let all = lines.join("\n");
     assert!(
         all.contains(
-            "Past a bound, so not brought back or made anew: \"review\". A device you said is \
-             gone may still read what is written in each: ask someone in each to make it anew \
-             without your old devices, and to share it with you again."
+            "Not brought back or reset: \"review\". They were pushed off your list of 16 shared \
+             channels. A device that you said is gone can still read what people write in each. \
+             Ask someone in each to reset it without your old devices. Then ask them to share it \
+             with you again."
         ),
         "{all}"
     );
@@ -4449,7 +4449,9 @@ fn a_recovery_names_a_channel_past_its_bound_and_does_not_make_it_anew() {
 
     let lines = crate::shared_anew::recovery_lines(&lists, &[], &devices).unwrap();
     assert!(
-        !lines.iter().any(|line| line.contains("Past a bound")),
+        !lines
+            .iter()
+            .any(|line| line.contains("pushed off your list")),
         "{lines:?}"
     );
 }
