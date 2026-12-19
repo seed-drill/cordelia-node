@@ -630,6 +630,9 @@ pub struct DeviceEntries {
     /// Whether the lists that the store held from before step 20 are known
     /// to have been read: once they are, a pass asks no more.
     held_lists_read: AtomicBool,
+    /// Whether the steps after the upgrade have run (decision 2026-12-19
+    /// (one reset), rules 3 and 4): once they have, a pass asks no more.
+    upgrade_steps_done: AtomicBool,
     /// One read at a time of the repositories' lists the device follows
     /// (decision 2026-11-06 (joining), rules 3 and 4).
     members_reading: Mutex<()>,
@@ -677,6 +680,7 @@ impl DeviceEntries {
             started: AtomicBool::new(false),
             lists_seen: Mutex::default(),
             held_lists_read: AtomicBool::new(false),
+            upgrade_steps_done: AtomicBool::new(false),
             members_reading: Mutex::default(),
         })
     }
@@ -855,6 +859,7 @@ impl DeviceEntries {
             // applied: a reset by another device of the person's is
             // followed, and is not made twice.
             if followed.is_ok() {
+                self.shared_once_after_the_upgrade();
                 self.shared_reset_after_the_switch();
             }
         }
@@ -2106,6 +2111,37 @@ impl DeviceEntries {
                 self.state.own_channels.written();
             }
             Err(e) => tracing::debug!(error = %e, "could not make a shared channel anew"),
+        }
+    }
+
+    /// Once after the upgrade, the late entry of each reset made before, and
+    /// the test asked again of each channel made anew that is not clean
+    /// (decision 2026-12-19 (one reset), rules 3 and 4;
+    /// [`cordelia_api::shared_anew::once_after_the_upgrade`]). At a whole
+    /// pass, once the lists are worked out. Once done, a pass takes no lock.
+    fn shared_once_after_the_upgrade(&self) {
+        if self.upgrade_steps_done.load(Ordering::Relaxed) {
+            return;
+        }
+        let db = lock(&self.state.db);
+        match cordelia_api::shared_anew::once_after_the_upgrade(
+            &db,
+            &self.state.identity,
+            self.unix(),
+        ) {
+            Ok(wrote) => {
+                if wrote > 0 {
+                    tracing::info!(
+                        wrote,
+                        "wrote the record of each reset made before the update"
+                    );
+                    self.state.own_channels.written();
+                }
+                if cordelia_api::shared_anew::once_after_the_upgrade_done(&db) {
+                    self.upgrade_steps_done.store(true, Ordering::Relaxed);
+                }
+            }
+            Err(e) => tracing::debug!(error = %e, "could not run the steps after the update"),
         }
     }
 

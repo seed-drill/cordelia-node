@@ -52,6 +52,7 @@ use cordelia_crypto::shared::{Anew, Offer, Seal, anew_name};
 use cordelia_crypto::slots::slot_id;
 use cordelia_storage::entries;
 use cordelia_storage::follows;
+use cordelia_storage::meta;
 use cordelia_storage::shared::{self as kept, Channel, State};
 use cordelia_storage::shared_anew::{self as rows, MadeRow, OfferRow};
 use cordelia_storage::shared_pass::{self as pass_rows, Answer, ChannelOut};
@@ -1290,6 +1291,78 @@ pub(crate) fn recovered(conn: &Connection, gone: &[[u8; 32]], now: i64) -> Resul
     note_removal(conn, gone, now)
 }
 
+// ── Once, after the upgrade (decision 2026-12-19 (one reset)) ────────
+
+/// The steps of decision 2026-12-19 (one reset), rules 3 and 4, once: at
+/// the first whole pass at which the device stands applied under a clear
+/// change, in one transaction. Returns how many entries `made/` it wrote.
+///
+/// - **Rule 3: a reset made before gets its entry `made/` late.** One for
+///   each reset this device made (`shared_anew_made`) whose new channel it
+///   holds, and holds clean, where it knows of a removal; where it was not
+///   made at a removal or after a recovery; and where the offer it keeps
+///   of it, of the row's revision and new channel, seals to no key it knows
+///   is removed. `shared reset`, and the reset after the switch, seal to
+///   every device of the person, or refuse. And each removal that a device
+///   comes to know marks every channel it holds: so one held clean now was
+///   made anew after every removal it knows, and its card went only into
+///   the lists of a change that no removed key reads. A reset at a removal
+///   may leave out a device that has no ML-KEM key, and gets no entry.
+/// - **Rule 4: asked again** ([`crate::shared::ask_again_after_the_upgrade`]).
+///
+/// No clock is read. Where the device does not stand applied under a clear
+/// change, it does nothing, and asks again at the next whole pass.
+pub fn once_after_the_upgrade(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    now: i64,
+) -> Result<usize, PersonError> {
+    in_one(conn, || {
+        if meta::get(conn, meta::SHARED_ONE_RESET)?.is_some() {
+            return Ok(0);
+        }
+        let standing = match crate::publish::Standing::to_write(conn) {
+            Ok(standing) => standing,
+            Err(PersonError::FollowsNoPhrase | PersonError::Stopped(_) | PersonError::NotClear) => {
+                return Ok(0);
+            }
+            Err(e) => return Err(e),
+        };
+        let removed = crate::person::removed_known(conn, &standing.held.statement.statement)?;
+        let own = identity.public_key();
+        let mut wrote = 0;
+        if !removed.is_empty() {
+            for made in st(rows::made_all(conn))? {
+                let held_clean = st(kept::channel(conn, &made.new_channel))?
+                    .is_some_and(|row| matches!(row.state, State::Held | State::NotInForce))
+                    && st(rows::not_clean_of(conn, &made.new_channel))?.is_none();
+                if made.at_removal || !held_clean {
+                    continue;
+                }
+                let Some(offer) = st(rows::offer_from(conn, &made.channel, &own))? else {
+                    continue;
+                };
+                if offer.rev != made.rev
+                    || offer.new_channel != made.new_channel
+                    || seals_removed(&removed, &offer)
+                {
+                    continue;
+                }
+                crate::shared::write_made(conn, identity, &made.new_channel, now)?;
+                wrote += 1;
+            }
+        }
+        crate::shared::ask_again_after_the_upgrade(conn, &own, now)?;
+        meta::set(conn, meta::SHARED_ONE_RESET, "done")?;
+        Ok(wrote)
+    })
+}
+
+/// Whether [`once_after_the_upgrade`] has run on this database.
+pub fn once_after_the_upgrade_done(conn: &Connection) -> bool {
+    meta::get(conn, meta::SHARED_ONE_RESET).is_ok_and(|done| done.is_some())
+}
+
 // ── Making anew ──────────────────────────────────────────────────────
 
 /// Make the channel of `filing`, whose row is `row`, anew at `relays`, with
@@ -1352,8 +1425,13 @@ fn make_anew_of(
         st(rows::clean(conn, &row.channel))?;
         // Made anew here, by a device that knows of every removal it
         // knows: the new seed is sealed to none of its removed keys, and
-        // its card is in a list none of them reads (rule 23).
+        // its card is in a list none of them reads (rule 23). It writes so
+        // beside the act, in the personal channel of the change it follows,
+        // as `shared new` does: so the person's other devices on that
+        // change hold it clean too, with no reset of their own (decision
+        // 2026-12-19 (one reset), rule 1).
         st(rows::clean(conn, &new))?;
+        crate::shared::write_made(conn, identity, &new, now)?;
         sharing::write_empty_anew_records(conn, identity, now)?;
         Ok(())
     });

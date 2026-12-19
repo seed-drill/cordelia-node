@@ -143,7 +143,7 @@ belongs to something that is not built or designed in public yet.
 - `crates/cordelia-api/src/shared_anew/tests.rs`: `a_channel_taken_again_after_a_removal_is_not_clean`
 - `crates/cordelia-api/src/shared_anew/tests.rs`: `a_channel_made_anew_by_a_device_that_had_not_heard_is_not_clean`
 - `crates/cordelia-api/src/shared_anew/tests.rs`: `a_second_channel_made_anew_out_of_one_moved_from_is_not_clean`
-- `crates/cordelia-api/src/shared_anew/tests.rs`: `shared_anew_after_a_removal_is_clean_where_the_one_before_was`
+- `crates/cordelia-api/src/shared_anew/tests.rs`: `one_reset_after_a_removal_is_clean_on_each_device_of_the_person`
 - `crates/cordelia-node/tests/threat_model.rs`: `t16_a_removed_devices_last_entries_are_kept_and_its_later_ones_are_not`
 - `crates/cordelia-sync/src/plan.rs`: `a_channel_that_has_gone_back_keeps_this_devices_version`
 - `crates/cordelia-node/tests/threat_model.rs`: `t16_a_relays_refusal_is_not_taken_for_delivery`

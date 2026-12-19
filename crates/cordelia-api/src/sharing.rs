@@ -1735,7 +1735,30 @@ pub fn rename(
         name: new.into(),
         ..filing.clone()
     };
-    act(conn, identity, &held, Do::File(renamed), now)?;
+    // The act in force is this device's then. Where it holds the channel
+    // clean, it writes so under the change it follows, before the act that
+    // its read of the lists asks it of, so that the person's devices still
+    // hold it clean (decision 2026-12-19 (one reset), rule 2). Where it
+    // holds it not clean, it writes nothing. A refusal undoes both.
+    let clean_here = !crate::shared_anew::is_not_clean(conn, &filing.channel)?;
+    let mut refusal = None;
+    let done = in_one(conn, || -> Result<(), PersonError> {
+        if clean_here {
+            crate::shared::write_made(conn, identity, &filing.channel, now)?;
+        }
+        match act(conn, identity, &held, Do::File(renamed.clone()), now) {
+            Ok(()) => Ok(()),
+            Err(Failed::Error(e)) => Err(e),
+            Err(Failed::Refused(refused)) => {
+                refusal = Some(refused);
+                Err(PersonError::Held("refused, and undone".into()))
+            }
+        }
+    });
+    if let Some(refused) = refusal {
+        return Err(Failed::Refused(refused));
+    }
+    done?;
     Ok(format!(
         "Renamed \"{name}\" (channel {}) to \"{new}\" on every device of yours.",
         channel_words(&filing.channel)

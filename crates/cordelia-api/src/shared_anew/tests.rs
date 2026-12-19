@@ -1972,9 +1972,9 @@ fn a_removal_known_before_it_is_applied_makes_each_shared_channel_not_clean() {
 /// the desktop then reads the laptop's list. The desktop holds "notes" not
 /// clean, and sends nothing there. A channel the desktop files itself is
 /// not clean either; one it makes with `shared new` is. The laptop makes
-/// "notes" anew: the new channel is clean on the laptop and not on the
-/// desktop, where "notes" was not; once the desktop makes it anew too, it
-/// is clean on both.
+/// "notes" anew: the new channel is clean on the laptop, and on the
+/// desktop too, with no reset there (decision 2026-12-19 (one reset), rule
+/// 2). A reset on the desktop after that is clean on both.
 #[test]
 fn a_channel_first_held_while_a_removal_is_known_is_not_clean() {
     let mut s = bob(3);
@@ -2008,7 +2008,7 @@ fn a_channel_first_held_while_a_removal_is_known_is_not_clean() {
     let made = made_new(&s, 1, "made", now);
     assert!(!is_not_clean(&s[1].conn, &made.id).unwrap(), "made here");
 
-    // The laptop makes "notes" anew: clean there, and not on the desktop.
+    // The laptop makes "notes" anew: clean there, and on the desktop.
     let new = made_anew_on(&s, 0, "notes", now);
     assert!(
         !is_not_clean(&s[0].conn, &new.id).unwrap(),
@@ -2016,14 +2016,13 @@ fn a_channel_first_held_while_a_removal_is_known_is_not_clean() {
     );
     follows(&mut s, 0, 1, now);
     assert_eq!(row(&s, 1, &new).state, State::Held);
-    assert!(is_not_clean(&s[1].conn, &new.id).unwrap(), "made elsewhere");
+    assert!(!is_not_clean(&s[1].conn, &new.id).unwrap(), "one reset");
     assert!(
         !is_not_clean(&s[1].conn, &channel.id).unwrap(),
         "moved from"
     );
 
-    // The desktop makes it anew: clean there, and on the laptop, where the
-    // channel it was made out of is clean.
+    // The desktop makes it anew: clean there, and on the laptop.
     let newer = made_anew_on(&s, 1, "notes", now);
     assert!(!is_not_clean(&s[1].conn, &newer.id).unwrap());
     follows(&mut s, 1, 0, now);
@@ -2156,15 +2155,13 @@ fn a_second_channel_made_anew_out_of_one_moved_from_is_not_clean() {
     assert!(!writes_there(&s[1].conn, &s[1].identity, &desktop).unwrap());
 }
 
-/// `shared anew` after a removal makes a channel clean on the devices that
-/// hold clean the channel it was made out of, and on no other: the
-/// desktop removes the tablet, and makes "notes" anew as a removal does;
-/// it is clean on the desktop and not on the laptop or the phone. The
-/// laptop makes it anew: the desktop holds that clean, and the phone, on
-/// which the one before was not clean, does not, until it makes it anew
-/// itself; then all three hold it clean.
+/// One reset after a removal is clean on each device of the person
+/// (decision 2026-12-19 (one reset), rules 1 and 2): the desktop removes
+/// the tablet and makes "notes" anew at the removal, writing beside it the
+/// entry `made/` that names change 2. The laptop and the phone hold the new
+/// channel clean, with no reset of their own, and write there.
 #[test]
-fn shared_anew_after_a_removal_is_clean_where_the_one_before_was() {
+fn one_reset_after_a_removal_is_clean_on_each_device_of_the_person() {
     let mut s = bob(4);
     let now = s.now + 10;
     let old = holds(&s, 0, 9, "notes", now);
@@ -2177,35 +2174,24 @@ fn shared_anew_after_a_removal_is_clean_where_the_one_before_was() {
     let said = anew_at_removal(&s[1].conn, &s[1].identity, &relays(), now).unwrap();
     assert_eq!(said.len(), 1, "{said:?}");
     out(&s, 1, now);
-    let first = filed_as(&s, 1, "notes");
+    let new = filed_as(&s, 1, "notes");
     assert!(
-        !is_not_clean(&s[1].conn, &first.id).unwrap(),
+        !is_not_clean(&s[1].conn, &new.id).unwrap(),
         "made at the removal"
+    );
+    assert_eq!(
+        made_entries(&s, 1),
+        [(
+            crate::shared::made_name(&new.id),
+            Value::Other(crate::shared::made_value(&followed(&s, 1)))
+        )],
+        "rule 1"
     );
     for n in [0, 3] {
         follows(&mut s, 1, n, now);
-        assert_eq!(row(&s, n, &first).state, State::Held);
-        assert!(is_not_clean(&s[n].conn, &first.id).unwrap(), "device {n}");
-    }
-
-    let second = made_anew_on(&s, 0, "notes", now);
-    for n in [1, 3] {
-        follows(&mut s, 0, n, now);
-        assert_eq!(row(&s, n, &second).state, State::Held);
-    }
-    assert!(
-        !is_not_clean(&s[1].conn, &second.id).unwrap(),
-        "the desktop"
-    );
-    assert!(is_not_clean(&s[3].conn, &second.id).unwrap(), "the phone");
-
-    let third = made_anew_on(&s, 3, "notes", now);
-    for n in [0, 1] {
-        follows(&mut s, 3, n, now);
-    }
-    for n in [0, 1, 3] {
-        let held = row(&s, n, &third);
+        let held = row(&s, n, &new);
         assert_eq!(held.state, State::Held, "device {n}");
+        assert!(!is_not_clean(&s[n].conn, &new.id).unwrap(), "device {n}");
         assert!(
             writes_there(&s[n].conn, &s[n].identity, &held).unwrap(),
             "device {n}"
@@ -3306,9 +3292,9 @@ fn removed_at_line_at(s: &mut Several) -> (Shared, NodeIdentity) {
 /// (the review of slice 6, high 1, probe A; §12: "a removed device that is
 /// still listed is never handed the new channel"): the laptop removes the
 /// tablet, which never wrote in `review`, and makes C1 into C2. The desktop
-/// follows the filing, holds C2 not clean, and makes it anew itself (rule
-/// 23), while the list still names C1 and lists the tablet. Its line names
-/// the tablet.
+/// follows the filing, holds C2 clean (decision 2026-12-19 (one reset),
+/// rule 2), and makes it anew itself, while the list still names C1 and
+/// lists the tablet. Its line names the tablet.
 #[test]
 fn a_making_anew_on_another_device_after_a_removal_names_the_removed_device() {
     let mut s = bob(3);
@@ -3318,7 +3304,7 @@ fn a_making_anew_on_another_device_after_a_removal_names_the_removed_device() {
     follows(&mut s, 0, 1, now);
     let c2 = filed_as(&s, 1, "review");
     assert_ne!(c2.id, c1.id);
-    assert!(is_not_clean(&s[1].conn, &c2.id).unwrap(), "rule 23");
+    assert!(!is_not_clean(&s[1].conn, &c2.id).unwrap(), "one reset");
     let listed = [s.key(0), s.key(1), tablet, alice.public_key()];
     follows_a_list(&s, 1, "example.org/team/project", &c1.id, &[], &listed, now);
 
@@ -4074,20 +4060,20 @@ fn an_entry_made_by_a_key_that_does_not_count_holds_nothing_clean() {
     assert!(!is_not_clean(conn, &channels[2].id).unwrap(), "the laptop");
 }
 
-/// Only a filing made counts, and a rename keeps how a channel came (rule
-/// 25, amended 13 November): after the removal the laptop makes "notes"
-/// and "drafts" with `shared new`, each with its entry `made/`, and then
-/// files "notes" again as taken from a key, as an accept does, and renames
-/// it; and files "drafts" as moved to from a channel that is not held. The
-/// desktop first holds each under a filing that is not made, and neither
-/// is clean there.
+/// A filing taken never counts, and a rename keeps how a channel came
+/// (rule 25, amended 13 November): after the removal the laptop makes
+/// "notes" with `shared new`, with its entry `made/`, and then files it
+/// again as taken from a key, as an accept does, and renames it. It files
+/// "drafts" with no entry `made/`, and then as moved to from a channel
+/// that is not held (decision 2026-12-19 (one reset), rule 2). The desktop
+/// holds neither clean.
 #[test]
 fn a_channel_taken_or_moved_to_is_not_clean_and_a_rename_does_not_make_it_so() {
     let mut s = bob(3);
     let now = the_desktop_removed_the_tablet(&mut s);
     let notes = made_new(&s, 0, "notes", now);
-    let drafts = made_new(&s, 0, "drafts", now);
-    assert_eq!(made_entries(&s, 0).len(), 2);
+    let drafts = holds(&s, 0, 31, "drafts", now);
+    assert_eq!(made_entries(&s, 0).len(), 1);
     let notes_filed = sharing::filed(&s[0].conn)
         .unwrap()
         .into_iter()
@@ -5479,4 +5465,275 @@ fn a_channel_made_anew_before_the_switch_is_reset_by_whoever_made_it_anew() {
         after_the_switch_on(&s, 0),
         [("mine".to_string(), "for_its_maker")]
     );
+}
+
+// ── Decision 2026-12-19 (one reset) ──────────────────────────────────
+
+/// Bob's laptop holds "notes", which his desktop and tablet follow; the
+/// desktop removes the tablet, the laptop follows that change, and the
+/// laptop makes "notes" anew, writing its entry `made/` (rule 1). Returns
+/// the new channel and the time after.
+fn the_laptop_reset_notes(s: &mut Several) -> (Shared, i64) {
+    let old = holds(s, 0, 9, "notes", s.now + 10);
+    let now = the_desktop_removed_the_tablet(s);
+    assert!(is_not_clean(&s[0].conn, &old.id).unwrap(), "rule 23");
+    let new = made_anew_on(s, 0, "notes", now);
+    assert_eq!(
+        made_entries(s, 0),
+        [(
+            crate::shared::made_name(&new.id),
+            Value::Other(crate::shared::made_value(&followed(s, 0)))
+        )],
+        "rule 1"
+    );
+    (new, now)
+}
+
+/// Device `to` is given what device `from` holds, but for each entry
+/// `made/` that `author` signed; it follows the lists. Returns those
+/// entries.
+fn given_but_made_by(
+    s: &Several,
+    from: usize,
+    to: usize,
+    author: &[u8; 32],
+    now: i64,
+) -> Vec<CheckedEntry> {
+    let personal = s[from].personal();
+    let (made, rest): (Vec<_>, Vec<_>) = s[from]
+        .stored()
+        .into_iter()
+        .partition(|entry| is_made(entry, &personal) && entry.author == *author);
+    for entry in &rest {
+        crate::shared::tests::given(s, to, entry, now);
+    }
+    crate::lists::follow(&s[to].conn, &s[to].identity, now).unwrap();
+    out(s, to, now);
+    made
+}
+
+/// Device `n` is given `entries` and follows the lists.
+fn given_then_follows(s: &Several, n: usize, entries: &[CheckedEntry], now: i64) {
+    for entry in entries {
+        crate::shared::tests::given(s, n, entry, now);
+    }
+    crate::lists::follow(&s[n].conn, &s[n].identity, now).unwrap();
+    out(s, n, now);
+}
+
+/// Where the list of a reset comes before its entry `made/`, the channel is
+/// not clean until the entry comes, then clean (rule 2): the desktop is
+/// given the laptop's list of the new "notes" alone, and then the entry.
+#[test]
+fn a_reset_whose_list_comes_before_its_entry_is_clean_once_the_entry_comes() {
+    let mut s = bob(3);
+    let (new, now) = the_laptop_reset_notes(&mut s);
+    let laptop = s.key(0);
+    let made = given_but_made_by(&s, 0, 1, &laptop, now);
+    assert_eq!(made.len(), 1);
+    assert_eq!(row(&s, 1, &new).state, State::Held);
+    assert!(is_not_clean(&s[1].conn, &new.id).unwrap(), "no entry yet");
+    given_then_follows(&s, 1, &made, now + 1);
+    assert!(!is_not_clean(&s[1].conn, &new.id).unwrap(), "cleared");
+    assert!(writes_there(&s[1].conn, &s[1].identity, &row(&s, 1, &new)).unwrap());
+}
+
+/// A channel made anew counts only where the device that made the act in
+/// force wrote its own entry `made/` (rule 2): the laptop resets "notes"
+/// and the desktop holds it clean. The desktop then files it again, as
+/// made anew and with no entry of its own, as a move to the offer under an
+/// earlier change would. The laptop, which made it, marks it once it reads
+/// that list, though its own entry is there; and the phone, which first
+/// holds it then, holds it not clean.
+#[test]
+fn a_channel_made_anew_is_clean_only_by_the_entry_of_the_maker_of_its_act() {
+    let mut s = bob(4);
+    let old = holds(&s, 0, 9, "notes", s.now + 10);
+    s.meet(&[0, 1, 2, 3]);
+    s.change(1, &[0, 1, 3], &[2]);
+    s.pass(1, 0);
+    assert_eq!(s[0].number(), 2);
+    let now = s.now + 10;
+    assert!(is_not_clean(&s[0].conn, &old.id).unwrap(), "rule 23");
+    let new = made_anew_on(&s, 0, "notes", now);
+    follows(&mut s, 0, 1, now);
+    assert!(!is_not_clean(&s[1].conn, &new.id).unwrap(), "one reset");
+
+    let filed = sharing::filed(&s[1].conn)
+        .unwrap()
+        .into_iter()
+        .find(|filing| filing.name == "notes")
+        .unwrap();
+    assert_eq!(filed.came, Came::Moved(old.id));
+    acts(&s, 1, Do::File(filed), now + 1);
+    follows(&mut s, 1, 0, now + 1);
+    assert!(is_not_clean(&s[0].conn, &new.id).unwrap(), "the laptop");
+    follows(&mut s, 1, 3, now + 1);
+    assert_eq!(row(&s, 3, &new).state, State::Held);
+    assert!(is_not_clean(&s[3].conn, &new.id).unwrap(), "the phone");
+}
+
+/// A rename keeps a channel made anew clean where the device that renames
+/// it holds it clean, and makes it not clean where that device does not
+/// (rule 2): the laptop resets "notes". The desktop either holds it clean
+/// or, given the list before the entry, not clean, and renames it. A
+/// rename where it is clean writes an entry `made/` of the desktop's own;
+/// the laptop holds the channel not clean until that entry comes, then
+/// clean. A rename where it is not clean writes none, and the laptop holds
+/// it not clean.
+#[test]
+fn a_rename_keeps_a_channel_made_anew_clean_where_it_is_clean() {
+    for clean_there in [true, false] {
+        let mut s = bob(3);
+        let (new, now) = the_laptop_reset_notes(&mut s);
+        let (laptop, desktop) = (s.key(0), s.key(1));
+        if clean_there {
+            follows(&mut s, 0, 1, now);
+        } else {
+            given_but_made_by(&s, 0, 1, &laptop, now);
+        }
+        assert_eq!(
+            !is_not_clean(&s[1].conn, &new.id).unwrap(),
+            clean_there,
+            "{clean_there}"
+        );
+        sharing::rename(&s[1].conn, &s[1].identity, "notes", "design", None, now + 1).unwrap();
+        let made = given_but_made_by(&s, 1, 0, &desktop, now + 1);
+        assert_eq!(made.len(), usize::from(clean_there), "{clean_there}");
+        assert_eq!(row(&s, 0, &new).name, "design");
+        assert!(
+            is_not_clean(&s[0].conn, &new.id).unwrap(),
+            "the entry has not come: {clean_there}"
+        );
+        given_then_follows(&s, 0, &made, now + 2);
+        assert_eq!(
+            !is_not_clean(&s[0].conn, &new.id).unwrap(),
+            clean_there,
+            "{clean_there}"
+        );
+    }
+}
+
+/// What the version before left of each reset on device `n`: no entry
+/// `made/`, and no record of first holding.
+fn as_the_version_before(s: &Several, n: usize) {
+    let personal = s[n].personal();
+    for entry in s[n].stored() {
+        if is_made(&entry, &personal) {
+            s[n].conn
+                .execute(
+                    "DELETE FROM entries WHERE channel_id = ?1 AND slot = ?2 AND author = ?3",
+                    rusqlite::params![&entry.channel[..], &entry.slot[..], &entry.author[..]],
+                )
+                .unwrap();
+        }
+    }
+    meta::remove(&s[n].conn, meta::SHARED_FIRST_HELD).unwrap();
+}
+
+/// After the upgrade, a reset made before it is clean on the person's
+/// other devices (rules 3 and 4): the laptop resets "notes" under the
+/// version before, which writes no entry `made/`; the desktop holds the new
+/// channel not clean, and keeps no record of it. The desktop's steps after
+/// the upgrade keep one, and clear nothing. The laptop's write its entry,
+/// once. Once the desktop has it, it holds the channel clean.
+#[test]
+fn after_the_upgrade_a_reset_made_before_is_clean_on_the_other_devices() {
+    let mut s = bob(3);
+    let (new, now) = the_laptop_reset_notes(&mut s);
+    as_the_version_before(&s, 0);
+    follows(&mut s, 0, 1, now);
+    assert!(
+        is_not_clean(&s[1].conn, &new.id).unwrap(),
+        "the version before"
+    );
+    meta::remove(&s[1].conn, meta::SHARED_FIRST_HELD).unwrap();
+
+    assert_eq!(
+        once_after_the_upgrade(&s[1].conn, &s[1].identity, now + 1).unwrap(),
+        0
+    );
+    assert!(once_after_the_upgrade_done(&s[1].conn));
+    crate::lists::follow(&s[1].conn, &s[1].identity, now + 1).unwrap();
+    assert!(is_not_clean(&s[1].conn, &new.id).unwrap(), "no entry yet");
+
+    assert_eq!(
+        once_after_the_upgrade(&s[0].conn, &s[0].identity, now + 1).unwrap(),
+        1,
+        "rule 3"
+    );
+    assert_eq!(
+        made_entries(&s, 0),
+        [(
+            crate::shared::made_name(&new.id),
+            Value::Other(crate::shared::made_value(&followed(&s, 0)))
+        )]
+    );
+    assert_eq!(
+        once_after_the_upgrade(&s[0].conn, &s[0].identity, now + 2).unwrap(),
+        0,
+        "once"
+    );
+    follows(&mut s, 0, 1, now + 2);
+    assert!(!is_not_clean(&s[1].conn, &new.id).unwrap(), "rule 4");
+    assert!(writes_there(&s[1].conn, &s[1].identity, &row(&s, 1, &new)).unwrap());
+}
+
+/// Rule 3 writes no late entry for a reset at a removal, which may leave
+/// out a device with no ML-KEM key, nor for one made before the removal,
+/// whose offer seals to the removed key: the desktop removes the tablet
+/// and makes "notes" anew at the removal; or the laptop makes "notes" anew
+/// before it, and then follows it.
+#[test]
+fn no_late_entry_for_a_reset_at_or_before_a_removal() {
+    for at_the_removal in [true, false] {
+        let mut s = bob(3);
+        let now = s.now + 10;
+        holds(&s, 0, 9, "notes", now);
+        s.meet(&[0, 1, 2]);
+        for n in 1..3 {
+            crate::lists::follow(&s[n].conn, &s[n].identity, now).unwrap();
+        }
+        let n = if at_the_removal {
+            s.change(1, &[0, 1], &[2]);
+            anew_at_removal(&s[1].conn, &s[1].identity, &relays(), now).unwrap();
+            out(&s, 1, now);
+            assert!(!is_not_clean(&s[1].conn, &filed_as(&s, 1, "notes").id).unwrap());
+            1
+        } else {
+            let new = made_anew_on(&s, 0, "notes", now);
+            s.change(1, &[0, 1], &[2]);
+            s.pass(1, 0);
+            assert!(is_not_clean(&s[0].conn, &new.id).unwrap(), "rule 23");
+            0
+        };
+        as_the_version_before(&s, n);
+        assert_eq!(
+            once_after_the_upgrade(&s[n].conn, &s[n].identity, now + 1).unwrap(),
+            0,
+            "{at_the_removal}"
+        );
+        assert!(made_entries(&s, n).is_empty(), "{at_the_removal}");
+    }
+}
+
+/// The steps after the upgrade wait for a clear change: the laptop resets
+/// "notes" under the version before, and its change is not clear, since a
+/// key it knows is removed holds its secret. It writes nothing, and runs
+/// the steps at a later pass.
+#[test]
+fn the_steps_after_the_upgrade_wait_for_a_clear_change() {
+    let mut s = bob(3);
+    let (_, now) = the_laptop_reset_notes(&mut s);
+    as_the_version_before(&s, 0);
+    let change = followed(&s, 0);
+    cordelia_storage::person::keep_holder(&s[0].conn, change.number, &change.hash, &s.key(2))
+        .unwrap();
+    assert!(!crate::person::follows_a_clear_change(&s[0].conn).unwrap());
+    assert_eq!(
+        once_after_the_upgrade(&s[0].conn, &s[0].identity, now + 1).unwrap(),
+        0
+    );
+    assert!(made_entries(&s, 0).is_empty());
+    assert!(!once_after_the_upgrade_done(&s[0].conn));
 }

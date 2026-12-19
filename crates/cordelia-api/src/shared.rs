@@ -56,7 +56,7 @@ use cordelia_core::protocol::{
     SHARED_MAX_KEYS, SHARED_READ_AGAIN_SECS, SHARED_TAKE_OUT_STEP_ENTRIES, entry_cost,
 };
 use cordelia_core::revision::next_under;
-use cordelia_crypto::acts::{Came as FiledAs, Filing};
+use cordelia_crypto::acts::{Act, Came as FiledAs, Filing};
 use cordelia_crypto::derive;
 use cordelia_crypto::entry::{CheckedEntry, Entry, Inside, Value};
 use cordelia_crypto::identity::{Holders, NodeIdentity};
@@ -506,7 +506,10 @@ fn follow_the_lists(conn: &Connection, own: &[u8; 32], now: i64) -> Result<(), P
     // more (decision 2026-10-24 (removal), rule 25, amended 13 November): a
     // channel made under the change this device follows, by a device that
     // knew of the removal and wrote so beside it in that change's personal
-    // channel ([`made_under_the_change_followed`]).
+    // channel ([`made_under_the_change_followed`]). That holds of a channel
+    // made anew by one of the person's devices too (decision 2026-12-19
+    // (one reset), rule 2): one reset for the person, not one on each
+    // device.
     let (removal_known, followed) = match held(conn)? {
         Some(held) => (
             !crate::person::removed_known(conn, &held.statement.statement)?.is_empty(),
@@ -532,14 +535,15 @@ fn follow_the_lists(conn: &Connection, own: &[u8; 32], now: i64) -> Result<(), P
             && let Some(followed) = &followed
             && !made_anew_out_of_a_clean_one(conn, &filing.came)?
         {
-            let clean = made_under_the_change_followed(conn, filing)?;
+            let clean = made_under_the_change_followed(conn, act)?;
             if !clean {
                 cordelia_storage::shared_anew::not_clean(conn, &filing.channel, now, false)?;
             }
             // Kept with the change followed now: the test is asked again
             // where its entry comes after the list, while the filing in
-            // force is one made. What is kept under any other filing goes
-            // at the end of this read, and its mark stays ([`ask_again`]).
+            // force is one made or made anew. What is kept under any other
+            // filing goes at the end of this read, and its mark stays
+            // ([`ask_again`]).
             first_held.retain(|kept| kept.channel != hex::encode(filing.channel));
             first_held.push(FirstHeld::of(&filing.channel, followed, clean));
         }
@@ -711,16 +715,22 @@ pub(crate) fn write_made(
     keep_first_held(conn, &first_held)
 }
 
-/// Whether the channel of `filing`, which this device first holds after a
-/// removal, was made under the change this device follows, and so is clean
-/// here (decision 2026-10-24 (removal), rule 25, amended 13 November). All
-/// of these hold:
+/// Whether the channel of `act`, the filing in force, which this device
+/// first holds after a removal, was made under the change this device
+/// follows, and so is clean here (decision 2026-10-24 (removal), rule 25,
+/// amended 13 November; decision 2026-12-19 (one reset), rule 2). All of
+/// these hold:
 ///
-/// - the filing in force is one made;
+/// - the filing in force is one made, or one made anew;
 /// - the personal channel of the change this device follows holds the entry
 ///   `made/<its ID>`, signed by a device that counts there now (asked here,
 ///   and not only when the door stored it), naming that change by its
 ///   number and hash;
+/// - for a filing made anew, the device that made the act in force signed
+///   such an entry. A filing as made anew does not show who made the
+///   channel: a reset files it so, and so does a move to the offer. A device
+///   that moved while it followed an earlier change put the card in that
+///   change's lists, and wrote no entry that names this change;
 /// - that change is clear here, and the device stands applied under it.
 ///
 /// Such a card was put only in that change's lists, which no removed key
@@ -728,10 +738,16 @@ pub(crate) fn write_made(
 /// write in the personal channel of a change made after its removal, and a
 /// copy carried into a later change still names the change it was written
 /// under.
-fn made_under_the_change_followed(conn: &Connection, filing: &Filing) -> Result<bool, PersonError> {
-    if filing.came != FiledAs::Made {
-        return Ok(false);
-    }
+fn made_under_the_change_followed(
+    conn: &Connection,
+    act: &Act<Filing>,
+) -> Result<bool, PersonError> {
+    let filing = &act.item;
+    let by_its_maker = match filing.came {
+        FiledAs::Made => false,
+        FiledAs::Moved(_) => true,
+        FiledAs::Taken(_) => return Ok(false),
+    };
     let standing = match Standing::to_write(conn) {
         Ok(standing) => standing,
         Err(PersonError::FollowsNoPhrase | PersonError::Stopped(_) | PersonError::NotClear) => {
@@ -746,7 +762,7 @@ fn made_under_the_change_followed(conn: &Connection, filing: &Filing) -> Result<
     let slot = slot_id(&derive::slot_key(&personal)?, &name);
     let names_it = Value::Other(made_value(&link));
     for entry in entries::slot_entries(conn, &personal_id, &slot)? {
-        if !standing.counting.counts(&entry.author) {
+        if !standing.counting.counts(&entry.author) || (by_its_maker && entry.author != act.maker) {
             continue;
         }
         if entry
@@ -820,6 +836,45 @@ fn keep_first_held(conn: &Connection, kept: &[FirstHeld]) -> Result<(), PersonEr
     Ok(())
 }
 
+/// A record of first holding, not clean, under the change followed now, for
+/// each channel this device holds under a filing made anew that is marked
+/// not clean and has no record (decision 2026-12-19 (one reset), rule 4).
+/// Run once, after the upgrade: the version before kept no record of such
+/// a channel, so nothing asked rule 2's test of it again. The record makes
+/// nothing clean: only that test, at a later read of the lists, does.
+pub(crate) fn ask_again_after_the_upgrade(
+    conn: &Connection,
+    own: &[u8; 32],
+    now: i64,
+) -> Result<(), PersonError> {
+    let Some(held) = held(conn)? else {
+        return Ok(());
+    };
+    let followed = held.statement.statement.link()?;
+    let holds = crate::lists::holds_worked_out(conn, own, now)?;
+    let before = first_held_kept(conn, now)?;
+    let mut first_held = before.clone();
+    for (act, _) in &holds.filings {
+        let filing = &act.item;
+        let channel = hex::encode(filing.channel);
+        if !matches!(filing.came, FiledAs::Moved(_))
+            || first_held.iter().any(|kept| kept.channel == channel)
+        {
+            continue;
+        }
+        let held_now = kept::channel(conn, &filing.channel)?
+            .is_some_and(|row| matches!(row.state, State::Held | State::NotInForce));
+        if held_now && cordelia_storage::shared_anew::not_clean_of(conn, &filing.channel)?.is_some()
+        {
+            first_held.push(FirstHeld::of(&filing.channel, &followed, false));
+        }
+    }
+    if first_held != before {
+        keep_first_held(conn, &first_held)?;
+    }
+    Ok(())
+}
+
 /// What this device kept of the channels it first held goes where it
 /// comes to know of a new removal, or recovers (decision 2026-10-24
 /// (removal), rules 23 and 25): every channel it holds is marked then, and
@@ -831,7 +886,8 @@ pub(crate) fn forget_first_held(conn: &Connection) -> Result<(), PersonError> {
 
 /// Each channel this device first held after a removal, judged again at
 /// each read of the lists (decision 2026-10-24 (removal), rule 25, amended
-/// 13 November):
+/// 13 November; decision 2026-12-19 (one reset), rule 2). "Made" here is a
+/// filing made or made anew:
 ///
 /// - **One marked not clean when first held under a filing made,** where
 ///   the list came before the entry `made/`: while the device follows the
@@ -842,7 +898,13 @@ pub(crate) fn forget_first_held(conn: &Connection) -> Result<(), PersonError> {
 ///   the mark stays: a filing made again, a rename say, clears nothing.
 /// - **One held clean,** by that test or by its maker, is marked not clean
 ///   once the filing in force of it is no longer one made: a take, say, by
-///   a device that had not read the removal.
+///   a device that had not read the removal. One made anew is marked too,
+///   while the device follows the change it followed then, once the device
+///   that made the act in force wrote no entry `made/` for it: a move under
+///   an earlier change, or a rename on a device that holds it not clean.
+///   That one is kept, as not clean, and asked again: a rename on a device
+///   that holds it clean writes its entry, and the entry may come after
+///   the list.
 ///
 /// What is kept of a channel goes once it is held no more, or its mark is
 /// set or cleared otherwise.
@@ -864,6 +926,13 @@ fn ask_again(
             .find(|filing| filing.channel == *channel)
             .map(|filing| filing.came)
     };
+    let in_force = |channel: &[u8; 32]| {
+        holds
+            .filings
+            .iter()
+            .map(|(act, _)| act)
+            .find(|act| act.item.channel == *channel)
+    };
     let mut kept = Vec::new();
     for mut one in std::mem::take(first_held) {
         let Some(channel) = hex::decode(&one.channel)
@@ -878,7 +947,10 @@ fn ask_again(
             continue;
         }
         let mark = cordelia_storage::shared_anew::not_clean_of(conn, &channel)?;
-        let made = filed(&channel) == Some(FiledAs::Made);
+        let made = matches!(filed(&channel), Some(FiledAs::Made | FiledAs::Moved(_)));
+        let same_change = followed.is_some_and(|followed| {
+            followed.number == one.number && hex::encode(followed.hash) == one.hash
+        });
         if one.clean {
             if mark.is_some() {
                 continue;
@@ -887,23 +959,20 @@ fn ask_again(
                 cordelia_storage::shared_anew::not_clean(conn, &channel, now, false)?;
                 continue;
             }
+            if same_change
+                && let Some(act) = in_force(&channel)
+                && matches!(act.item.came, FiledAs::Moved(_))
+                && !made_under_the_change_followed(conn, act)?
+            {
+                cordelia_storage::shared_anew::not_clean(conn, &channel, now, false)?;
+                one.clean = false;
+            }
         } else {
-            if mark.is_none() || !made {
+            if mark.is_none() || !made || !same_change {
                 continue;
             }
-            let same_change = followed.is_some_and(|followed| {
-                followed.number == one.number && hex::encode(followed.hash) == one.hash
-            });
-            if !same_change {
-                continue;
-            }
-            let filing = holds
-                .filings
-                .iter()
-                .map(|(act, _)| &act.item)
-                .find(|filing| filing.channel == channel);
-            if let Some(filing) = filing
-                && made_under_the_change_followed(conn, filing)?
+            if let Some(act) = in_force(&channel)
+                && made_under_the_change_followed(conn, act)?
             {
                 cordelia_storage::shared_anew::clean(conn, &channel)?;
                 one.clean = true;
