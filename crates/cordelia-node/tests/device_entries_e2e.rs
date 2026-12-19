@@ -5209,7 +5209,7 @@ async fn a_typed_keys_pair_channel_is_read_without_leave_and_its_hand_over_accep
     // The key is spent, and reads nothing more.
     let kept = acts::typed_key(&new.db(), &adder.key()).unwrap().unwrap();
     assert!(kept.taken_at.is_some());
-    assert!(kept.said.unwrap().contains("this device has joined"));
+    assert!(kept.said.unwrap().contains("this device joined"));
     assert_eq!(
         asks_for_hand_over(&new, "relay", &typed).await,
         Ok(PairRead::NotNow)
@@ -7812,7 +7812,8 @@ async fn a_let_gos_read_asks_a_relay_at_its_count_nothing() {
     };
     assert!(
         why.starts_with(
-            "lab is not let go: no relay that this device is set up with held 1 of its versions"
+            "lab is not removed from this device. When this device read its relays just now, \
+             none of them had 1 of its versions"
         ),
         "{why}"
     );

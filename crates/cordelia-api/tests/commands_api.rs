@@ -744,8 +744,8 @@ async fn test_a_carry_by_command_holds_the_name_and_reads_each_generation_that_w
     assert!(seen.get("sent_to_no_relay").is_none(), "{seen}");
     assert_eq!(seen["state"], "applied", "{seen}");
     let unmap = json!({ "folder": "lab" });
-    let not_read = "lab is not let go: this device could not read the relays just now. Run \
-                    `cordelia sync unmap lab` again.";
+    let not_read = "lab is not removed from this device. This device could not read the relays \
+                    just now. Run `cordelia sync unmap lab` again.";
     // It does not wait for a read that nothing would make.
     let began = std::time::Instant::now();
     let (status, said) = asks!(app, "/api/v1/sync/unmap", unmap.clone());
@@ -910,7 +910,7 @@ async fn test_a_recovery_is_made_at_the_route_and_its_look_is_begun() {
     .into();
     let (status, said) = asks!(app, "/api/v1/recover/make", changed);
     assert_eq!(status, 400, "{said}");
-    assert!(said.to_string().contains("does not hold here"), "{said}");
+    assert!(said.to_string().contains("does not work here"), "{said}");
     let (_, seen) = asks!(app, "/api/v1/devices/list", json!({}));
     assert_eq!(seen["state"], "no_phrase");
     assert_eq!(woken(&state).await, (false, false));
@@ -957,7 +957,11 @@ async fn test_a_recovery_is_made_at_the_route_and_its_look_is_begun() {
     // It is made once.
     let (status, said) = asks!(app, "/api/v1/recover/make", body);
     assert_eq!(status, 400, "{said}");
-    assert!(said.to_string().contains("already follows"), "{said}");
+    assert!(
+        said.to_string()
+            .contains("is already under a recovery phrase"),
+        "{said}"
+    );
 }
 
 /// Once a device was given a new key, the node that still runs under the

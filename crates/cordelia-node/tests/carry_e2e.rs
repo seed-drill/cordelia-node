@@ -1047,19 +1047,20 @@ fn a_carried_name_is_not_let_go_while_no_relay_holds_what_it_brought() {
     println!("{refused}");
     assert!(
         refused.starts_with(
-            "Error: lab is not let go: no relay that this device is set up with held 2 of its \
-             versions when it was read just now.\n"
+            "Error: lab is not removed from this device. When this device read its relays just \
+             now, none of them had 2 of its versions.\n"
         ),
         "{refused}"
     );
     assert!(
-        refused.contains(": holds none of it. It had no room for 2 of them, the last time "),
+        refused.contains(": has none of it. It had no room for 2 of them, the last time "),
         "{refused}"
     );
     assert!(
         refused.contains(
-            "This device goes on sending them, and lab can be let go once a relay holds them. \
-             To let it go now, with them, run `cordelia sync unmap lab` at a terminal."
+            "This device continues to send them. You can remove lab from this device when a \
+             relay has them. To remove it from this device now, with them, run `cordelia sync \
+             unmap lab` at a terminal."
         ),
         "{refused}"
     );
@@ -1151,8 +1152,8 @@ fn a_relay_that_dropped_a_carried_channel_keeps_the_name_held() {
     let refused = laptop.refused(&["sync", "unmap", "lab"]);
     assert!(
         refused.starts_with(
-            "Error: lab is not let go: no relay that this device is set up with held 2 of its \
-             versions when it was read just now.\n"
+            "Error: lab is not removed from this device. When this device read its relays just \
+             now, none of them had 2 of its versions.\n"
         ),
         "{refused}"
     );
@@ -1242,8 +1243,10 @@ fn a_carried_name_that_no_relay_takes_is_let_go_on_a_typed_discard() {
 
     let refused = laptop.refused(&["sync", "unmap", "lab"]);
     assert!(
-        refused
-            .contains("To let it go now, with them, run `cordelia sync unmap lab` at a terminal."),
+        refused.contains(
+            "To remove it from this device now, with them, run `cordelia sync unmap \
+                       lab` at a terminal."
+        ),
         "{refused}"
     );
     assert!(!refused.contains("Type `discard`"), "{refused}");
@@ -1251,13 +1254,16 @@ fn a_carried_name_that_no_relay_takes_is_let_go_on_a_typed_discard() {
 
     let asks = |at: &mut AtTerminal| {
         at.says(
-            "lab is not let go: no relay that this device is set up with held 2 of its versions \
-             when it was read just now.",
+            "lab is not removed from this device. When this device read its relays just now, \
+             none of them had 2 of its versions.",
         )
-        .says("This device goes on sending them, and lab can be let go once a relay holds them.")
-        .says("Letting lab go now drops those 2 versions from this device.")
-        .says("in the channel it was carried from, for 90 more days at most")
-        .says("is on this device alone, and goes for good")
+        .says(
+            "This device continues to send them. You can remove lab from this device when a \
+               relay has them.",
+        )
+        .says("If you remove lab now, this device deletes those 2 versions.")
+        .says("is still at the relays for 90 more days at most")
+        .says("is on this device alone. It goes for good")
         .says("Type `discard` to let lab go with them. Anything else keeps it:");
     };
     for not_the_word in ["yes", ""] {
@@ -1269,7 +1275,10 @@ fn a_carried_name_that_no_relay_takes_is_let_go_on_a_typed_discard() {
             said.contains("lab is still held. Nothing was changed."),
             "{said}"
         );
-        assert!(!said.contains("To let it go now"), "{said}");
+        assert!(
+            !said.contains("To remove it from this device now"),
+            "{said}"
+        );
         assert_eq!(held(&laptop).len(), 2, "{not_the_word:?}");
     }
     let mut at = laptop.at_terminal(&["sync", "unmap", "lab"]);
@@ -1341,10 +1350,10 @@ fn a_removed_device_lets_go_of_a_carried_name_only_on_a_typed_discard() {
     let refused = laptop.refused(&["sync", "unmap", "lab"]);
     assert!(
         refused.contains(
-            "This device has stopped (it was removed), and sends nothing more. It cannot read the \
-             relays to learn whether they hold lab. Its own notes say that it sent 2 versions of \
-             lab, which it wrote or carried, to no relay. To let it go now, with them, run \
-             `cordelia sync unmap lab` at a terminal."
+            "This device has stopped (it was removed), and sends nothing more. It cannot read \
+             the relays to learn if they have lab. Its own notes say that it sent 2 versions of \
+             lab, which it wrote or copied over, to no relay. To remove it from this device now, \
+             with them, run `cordelia sync unmap lab` at a terminal."
         ),
         "{refused}"
     );
@@ -1359,9 +1368,9 @@ fn a_removed_device_lets_go_of_a_carried_name_only_on_a_typed_discard() {
     );
 
     let mut at = laptop.at_terminal(&["sync", "unmap", "lab"]);
-    at.says("It cannot read the relays to learn whether they hold lab.")
-        .says("Letting lab go now drops those 2 versions from this device.")
-        .says("This device carries nothing while it has stopped: on another of your devices,")
+    at.says("It cannot read the relays to learn if they have lab.")
+        .says("If you remove lab now, this device deletes those 2 versions.")
+        .says("This device copies nothing while it is stopped. On another of your devices,")
         .says("Type `discard` to let lab go with them. Anything else keeps it:")
         .types("discard");
     let said = at.done();

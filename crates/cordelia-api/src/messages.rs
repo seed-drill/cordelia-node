@@ -3824,8 +3824,8 @@ mod tests {
         assert_eq!(
             said(Refused::NotApplied),
             json!({
-                "why": "two changes to your devices were made separately, neither knowing of the \
-                        other"
+                "why": "two changes to your devices were made separately, and neither knew of \
+                        the other"
             })
         );
         assert_eq!(said(Refused::SyncOff), json!({}));

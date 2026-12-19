@@ -1381,7 +1381,7 @@ fn a_tree_laid_out_by_hand_is_listed_and_never_synced() {
             name: Some(PROJECT.to_string()),
             why_not: Some("laid_out_by_hand"),
             says: Some(
-                "this layout cannot be mapped: Claude Code did not name the folder after its \
+                "this layout cannot be mapped. Claude Code did not name the folder after its \
                  directory"
                     .into()
             ),
@@ -1411,7 +1411,7 @@ fn a_tree_laid_out_by_hand_is_listed_and_never_synced() {
         "{refused}"
     );
     assert!(refused.contains(&entry.display().to_string()), "{refused}");
-    assert!(refused.contains("nothing was mapped"), "{refused}");
+    assert!(refused.contains("Nothing was mapped"), "{refused}");
     assert!(mapped(&a.state.db.lock().unwrap()).is_empty());
     assert_eq!(a.state.sync_control.generation(), generation);
     assert!(a.cycle().folders.is_empty());
@@ -1484,7 +1484,7 @@ fn map_is_refused_for_the_real_directory_of_a_folder_found_through_a_link() {
     };
     let refused = map(&a).unwrap_err().to_string();
     assert!(
-        refused.contains("its directory is reached through a link"),
+        refused.contains("the path of its directory goes through a link"),
         "{refused}"
     );
     let folder = a.folder_of(&link).display().to_string();
@@ -1612,7 +1612,7 @@ fn what_is_found_says_whether_map_would_sync_it() {
     assert_eq!(
         clone.says,
         Some(format!(
-            "{PROJECT} already syncs from ~/Work/cordelia-node: give this one its own name, or \
+            "{PROJECT} already syncs from ~/Work/cordelia-node. Give this one its own name, or \
              unmap ~/Work/cordelia-node first"
         ))
     );
@@ -1704,7 +1704,7 @@ fn a_checkout_whose_mapped_place_is_gone_is_listed() {
     assert_eq!(
         found.says,
         Some(format!(
-            "{PROJECT} is mapped from ~/Work/cn, which is gone: unmap it first, or give this one \
+            "{PROJECT} is mapped from ~/Work/cn, which is gone. Unmap it first, or give this one \
              its own name"
         ))
     );

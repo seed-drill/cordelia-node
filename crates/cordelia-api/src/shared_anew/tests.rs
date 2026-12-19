@@ -4721,8 +4721,8 @@ fn a_device_seals_nothing_to_a_key_with_no_kem_key() {
     assert_eq!(
         line,
         format!(
-            "The device ({}) has no new key at your relays yet: update and start it, then \
-             try again. Nothing was done.",
+            "The device ({}) is not updated. Nothing was done. Update and start it. Then try \
+             again.",
             six_words(&alice.public_key())
         )
     );
@@ -4788,7 +4788,7 @@ fn a_device_seals_nothing_to_a_key_with_no_kem_key() {
     assert_eq!(word, NO_NEW_KEY);
     assert!(
         line.contains(&six_words(&alice.public_key()))
-            && line.contains("has no new key at your relays yet"),
+            && line.contains("is not updated. Nothing was done"),
         "{line}"
     );
     assert_eq!(s[0].everything(), before);
