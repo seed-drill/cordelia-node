@@ -2118,7 +2118,8 @@ impl DeviceEntries {
     /// the test asked again of each channel made anew that is not clean
     /// (decision 2026-12-19 (one reset), rules 3 and 4;
     /// [`cordelia_api::shared_anew::once_after_the_upgrade`]). At a whole
-    /// pass, once the lists are worked out. Once done, a pass takes no lock.
+    /// pass, once the lists are worked out. Once they have run, a pass takes
+    /// no lock; until then, each whole pass asks again.
     fn shared_once_after_the_upgrade(&self) {
         if self.upgrade_steps_done.load(Ordering::Relaxed) {
             return;
@@ -2141,7 +2142,7 @@ impl DeviceEntries {
                     self.upgrade_steps_done.store(true, Ordering::Relaxed);
                 }
             }
-            Err(e) => tracing::debug!(error = %e, "could not run the steps after the update"),
+            Err(e) => tracing::warn!(error = %e, "could not run the steps after the update"),
         }
     }
 

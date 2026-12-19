@@ -1311,7 +1311,8 @@ pub(crate) fn recovered(conn: &Connection, gone: &[[u8; 32]], now: i64) -> Resul
 /// - **Rule 4: asked again** ([`crate::shared::ask_again_after_the_upgrade`]).
 ///
 /// No clock is read. Where the device does not stand applied under a clear
-/// change, it does nothing, and asks again at the next whole pass.
+/// change, it does nothing, and asks again at the next whole pass. A device
+/// that follows no phrase has nothing to do, and the steps are done.
 pub fn once_after_the_upgrade(
     conn: &Connection,
     identity: &NodeIdentity,
@@ -1323,9 +1324,13 @@ pub fn once_after_the_upgrade(
         }
         let standing = match crate::publish::Standing::to_write(conn) {
             Ok(standing) => standing,
-            Err(PersonError::FollowsNoPhrase | PersonError::Stopped(_) | PersonError::NotClear) => {
+            // A device that follows no phrase made no reset, and holds no
+            // shared channel: there is nothing to do, now or later.
+            Err(PersonError::FollowsNoPhrase) => {
+                meta::set(conn, meta::SHARED_ONE_RESET, "done")?;
                 return Ok(0);
             }
+            Err(PersonError::Stopped(_) | PersonError::NotClear) => return Ok(0),
             Err(e) => return Err(e),
         };
         let removed = crate::person::removed_known(conn, &standing.held.statement.statement)?;
@@ -3323,8 +3328,14 @@ pub fn not_clean_named_line(name: &str, devices: &[String]) -> String {
             crate::look::named_few(devices, devices.len(), "", "devices")
         ),
     };
-    format!("{line}. {NOT_UPDATED_WAYS}")
+    format!("{line}. {A_RESET_ELSEWHERE} {NOT_UPDATED_WAYS}")
 }
+
+/// What the line of a channel not yet clean says next (decision 2026-12-19
+/// (one reset), rule 5): one reset on any device of the person's is
+/// enough, as this device takes that reset in its lists.
+pub const A_RESET_ELSEWHERE: &str =
+    "If you reset it on another of your devices, that reset is enough for this device.";
 
 /// What the line of a channel not yet clean says last (decision 2026-12-19
 /// (one model), rule 2): the reset goes on where a device there is not

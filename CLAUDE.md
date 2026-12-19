@@ -60,6 +60,7 @@ Comments cite a record by its date and section or rule: `decision 2026-10-04 §4
 - `2026-11-11-plain-words.md` (plain words): the words a person reads: everyday words, the glossary, and `shared reset`.
 - `2026-12-16-post-quantum-seals.md` (post-quantum seals): hybrid seals to each device, X25519 and ML-KEM-768.
 - `2026-12-19-one-model-plain-words.md` (one model): one model of what holds, notes for what another person must do, and the words in ASD-STE100.
+- `2026-12-19-one-reset-per-person.md` (one reset): after a removal, one reset of a shared channel on any device of the person's is clean on the others.
 
 The design today is 2026-10-04 with 2026-09-30, and the later records that add to them. Each record's Status line says what is built and what it amends. `2026-11-05` is accepted but not built.
 

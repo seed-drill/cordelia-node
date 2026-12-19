@@ -545,7 +545,7 @@ fn follow_the_lists(conn: &Connection, own: &[u8; 32], now: i64) -> Result<(), P
             // filing goes at the end of this read, and its mark stays
             // ([`ask_again`]).
             first_held.retain(|kept| kept.channel != hex::encode(filing.channel));
-            first_held.push(FirstHeld::of(&filing.channel, followed, clean));
+            first_held.push(FirstHeld::of(&filing.channel, followed, clean, &act.maker));
         }
         let came = match filing.came {
             FiledAs::Made => Came::Made,
@@ -711,7 +711,7 @@ pub(crate) fn write_made(
     entries::store(conn, &entry, now)?;
     let mut first_held = first_held_kept(conn, now)?;
     first_held.retain(|kept| kept.channel != hex::encode(channel));
-    first_held.push(FirstHeld::of(channel, &link, true));
+    first_held.push(FirstHeld::of(channel, &link, true, &identity.public_key()));
     keep_first_held(conn, &first_held)
 }
 
@@ -778,25 +778,35 @@ fn made_under_the_change_followed(
 /// A shared channel that this device first held after a removal, while the
 /// filing in force is one made, or made itself after one (decision
 /// 2026-10-24 (removal), rule 25, amended 13 November), as it is kept
-/// (`meta::SHARED_FIRST_HELD`): the change it followed then, and whether it
+/// (`meta::SHARED_FIRST_HELD`): the change it followed then, whether it
 /// holds the channel clean, by [`made_under_the_change_followed`] or as its
-/// maker.
+/// maker, and the device whose act in force that test was asked of
+/// (decision 2026-12-19 (one reset), rule 2). A record kept by the version
+/// before has no such device.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct FirstHeld {
     channel: String,
     number: u64,
     hash: String,
     clean: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    maker: Option<String>,
 }
 
 impl FirstHeld {
-    fn of(channel: &[u8; 32], change: &Link, clean: bool) -> Self {
+    fn of(channel: &[u8; 32], change: &Link, clean: bool, maker: &[u8; 32]) -> Self {
         Self {
             channel: hex::encode(channel),
             number: change.number,
             hash: hex::encode(change.hash),
             clean,
+            maker: Some(hex::encode(maker)),
         }
+    }
+
+    /// Whether the test was asked of an act of `maker`.
+    fn asked_of(&self, maker: &[u8; 32]) -> bool {
+        self.maker.as_deref() == Some(hex::encode(maker).as_str())
     }
 }
 
@@ -866,7 +876,7 @@ pub(crate) fn ask_again_after_the_upgrade(
             .is_some_and(|row| matches!(row.state, State::Held | State::NotInForce));
         if held_now && cordelia_storage::shared_anew::not_clean_of(conn, &filing.channel)?.is_some()
         {
-            first_held.push(FirstHeld::of(&filing.channel, &followed, false));
+            first_held.push(FirstHeld::of(&filing.channel, &followed, false, &act.maker));
         }
     }
     if first_held != before {
@@ -898,13 +908,19 @@ pub(crate) fn forget_first_held(conn: &Connection) -> Result<(), PersonError> {
 ///   the mark stays: a filing made again, a rename say, clears nothing.
 /// - **One held clean,** by that test or by its maker, is marked not clean
 ///   once the filing in force of it is no longer one made: a take, say, by
-///   a device that had not read the removal. One made anew is marked too,
-///   while the device follows the change it followed then, once the device
-///   that made the act in force wrote no entry `made/` for it: a move under
-///   an earlier change, or a rename on a device that holds it not clean.
-///   That one is kept, as not clean, and asked again: a rename on a device
-///   that holds it clean writes its entry, and the entry may come after
-///   the list.
+///   a device that had not read the removal.
+/// - **One made anew, held clean, whose act in force comes to be another
+///   device's** than the one the test was asked of is asked the test again,
+///   under whatever change the device follows now, and marked where it
+///   fails: a move to the offer by a device that had not read the removal,
+///   or a rename on a device that holds it not clean. Kept, as not clean,
+///   and asked of that act: a rename on a device that holds it clean writes
+///   its entry, and the entry may come after the list.
+/// - **One made anew, marked so or at first holding,** is cleared only by
+///   the entry of the device whose act was asked of, while that act is in
+///   force. Once the act in force is another device's, what is kept goes
+///   and the mark stays: a move under an earlier change put the card in a
+///   list the removed key reads, and a later act does not take it out.
 ///
 /// What is kept of a channel goes once it is held no more, or its mark is
 /// set or cleared otherwise.
@@ -959,23 +975,33 @@ fn ask_again(
                 cordelia_storage::shared_anew::not_clean(conn, &channel, now, false)?;
                 continue;
             }
-            if same_change
-                && let Some(act) = in_force(&channel)
+            if let Some(act) = in_force(&channel)
                 && matches!(act.item.came, FiledAs::Moved(_))
-                && !made_under_the_change_followed(conn, act)?
+                && !one.asked_of(&act.maker)
             {
-                cordelia_storage::shared_anew::not_clean(conn, &channel, now, false)?;
-                one.clean = false;
+                let clean = made_under_the_change_followed(conn, act)?;
+                if !clean {
+                    cordelia_storage::shared_anew::not_clean(conn, &channel, now, false)?;
+                }
+                one.clean = clean;
+                one.maker = Some(hex::encode(act.maker));
+                if let Some(followed) = followed {
+                    one.number = followed.number;
+                    one.hash = hex::encode(followed.hash);
+                }
             }
         } else {
             if mark.is_none() || !made || !same_change {
                 continue;
             }
-            if let Some(act) = in_force(&channel)
-                && made_under_the_change_followed(conn, act)?
-            {
-                cordelia_storage::shared_anew::clean(conn, &channel)?;
-                one.clean = true;
+            if let Some(act) = in_force(&channel) {
+                if matches!(act.item.came, FiledAs::Moved(_)) && !one.asked_of(&act.maker) {
+                    continue;
+                }
+                if made_under_the_change_followed(conn, act)? {
+                    cordelia_storage::shared_anew::clean(conn, &channel)?;
+                    one.clean = true;
+                }
             }
         }
         kept.push(one);

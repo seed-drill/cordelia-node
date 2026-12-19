@@ -4653,7 +4653,9 @@ mod tests {
         // words), rule 4).
         let review = "shared: \"review\": (a b c d) \"tablet\", which you removed, can still read \
                       new messages there. This device sends nothing there until you reset it. To \
-                      stop that, run cordelia shared reset review. If a device there is not \
+                      stop that, run cordelia shared reset review. \
+                      If you reset it on another of your devices, that reset is enough for this device. \
+                      If a device there is not \
                       updated, type out for it at the reset. Or wait until it is updated before \
                       you reset.";
         let six = with_shared(&holding(6, &["review", "design"]), &|_| {});
@@ -4713,12 +4715,16 @@ mod tests {
             [
                 "shared: \"design review\": the device (i j k l), which you removed, can still \
                  read new messages there. This device sends nothing there until you reset it. To \
-                 stop that, run cordelia shared reset 'design review'. If a device there is not \
+                 stop that, run cordelia shared reset 'design review'. \
+                 If you reset it on another of your devices, that reset is enough for this device. \
+                 If a device there is not \
                  updated, type out for it at the reset. Or wait until it is updated before you \
                  reset.",
                 "shared: \"later\" was not reset on this device after you removed a device. This \
                  device sends nothing there until you reset it. To reset it, run cordelia shared \
-                 reset later. If a device there is not updated, type out for it at the reset. Or \
+                 reset later. \
+                 If you reset it on another of your devices, that reset is enough for this device. \
+                 If a device there is not updated, type out for it at the reset. Or \
                  wait until it is updated before you reset.",
             ]
         );

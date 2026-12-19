@@ -725,7 +725,9 @@ fn a_channel_not_yet_clean_is_written_in_by_nobody() {
         format!(
             "\"review\": {tablet}, which you removed, can still read new messages there. This \
              device sends nothing there until you reset it. To stop that, run cordelia shared \
-             reset review. If a device there is not updated, type out for it at the reset. Or \
+             reset review. \
+             If you reset it on another of your devices, that reset is enough for this device. \
+             If a device there is not updated, type out for it at the reset. Or \
              wait until it is updated before you reset."
         )
     );
@@ -4060,13 +4062,13 @@ fn an_entry_made_by_a_key_that_does_not_count_holds_nothing_clean() {
     assert!(!is_not_clean(conn, &channels[2].id).unwrap(), "the laptop");
 }
 
-/// A filing taken never counts, and a rename keeps how a channel came
-/// (rule 25, amended 13 November): after the removal the laptop makes
-/// "notes" with `shared new`, with its entry `made/`, and then files it
-/// again as taken from a key, as an accept does, and renames it. It files
+/// A filing taken never counts, and a rename does not make it count (rule
+/// 25, amended 13 November): after the removal the laptop makes "notes"
+/// with `shared new`, with its entry `made/`, and then files it again as
+/// taken from a key, as an accept does. That marks it there, and a rename
+/// of it is refused (decision 2026-12-19 (one reset), rule 2). It files
 /// "drafts" with no entry `made/`, and then as moved to from a channel
-/// that is not held (decision 2026-12-19 (one reset), rule 2). The desktop
-/// holds neither clean.
+/// that is not held (rule 2). The desktop holds neither clean.
 #[test]
 fn a_channel_taken_or_moved_to_is_not_clean_and_a_rename_does_not_make_it_so() {
     let mut s = bob(3);
@@ -4084,7 +4086,17 @@ fn a_channel_taken_or_moved_to_is_not_clean_and_a_rename_does_not_make_it_so() {
         ..notes_filed
     };
     acts(&s, 0, Do::File(taken), now + 1);
-    sharing::rename(&s[0].conn, &s[0].identity, "notes", "design", None, now + 2).unwrap();
+    assert_eq!(
+        refusal_word(sharing::rename(
+            &s[0].conn,
+            &s[0].identity,
+            "notes",
+            "design",
+            None,
+            now + 2
+        )),
+        "not_clean"
+    );
     let drafts_filed = sharing::filed(&s[0].conn)
         .unwrap()
         .into_iter()
@@ -4097,11 +4109,8 @@ fn a_channel_taken_or_moved_to_is_not_clean_and_a_rename_does_not_make_it_so() {
     acts(&s, 0, Do::File(moved), now + 3);
     follows(&mut s, 0, 1, now + 3);
     let conn = &s[1].conn;
-    assert_eq!(row(&s, 1, &notes).name, "design");
-    assert!(
-        is_not_clean(conn, &notes.id).unwrap(),
-        "taken, then renamed"
-    );
+    assert_eq!(row(&s, 1, &notes).name, "notes");
+    assert!(is_not_clean(conn, &notes.id).unwrap(), "taken");
     assert!(is_not_clean(conn, &drafts.id).unwrap(), "moved to");
 }
 
@@ -4607,14 +4616,15 @@ fn an_unreadable_record_of_the_channels_first_held_marks_them_not_clean() {
 }
 
 /// An act of the removed key's taken inside the removal's margin counts
-/// for nothing, and the channel it filed, held later by a rename from a
-/// device that took the act earlier, is not clean (rule 25, amended 13
-/// November; rule 6): the tablet files "thief". The laptop takes its list
-/// and copies the act; the desktop takes it inside the ten minutes before
-/// the removal, which then cuts it there. The desktop does not hold
-/// "thief" until the laptop renames it, and then holds it not clean.
+/// for nothing, and the channel it filed is not held later by a rename
+/// from a device that took the act earlier (rule 25, amended 13 November;
+/// rule 6): the tablet files "thief". The laptop takes its list and copies
+/// the act; the desktop takes it inside the ten minutes before the
+/// removal, which then cuts it there. The laptop holds "thief" not clean,
+/// and so its rename is refused (decision 2026-12-19 (one reset), rule
+/// 2). The desktop does not hold "thief".
 #[test]
-fn an_act_inside_the_margin_held_later_by_a_rename_is_not_clean() {
+fn an_act_inside_the_margin_is_not_held_later_by_a_rename() {
     let mut s = bob(3);
     let now = s.now + 10;
     s.meet(&[0, 1, 2]);
@@ -4640,12 +4650,25 @@ fn an_act_inside_the_margin_held_later_by_a_rename_is_not_clean() {
             .is_none_or(|row| row.state != State::Held),
         "cut on the desktop"
     );
-    sharing::rename(&s[0].conn, &s[0].identity, "thief", "loot", None, now + 1).unwrap();
+    assert!(is_not_clean(&s[0].conn, &thief.id).unwrap(), "rule 23");
+    assert_eq!(
+        refusal_word(sharing::rename(
+            &s[0].conn,
+            &s[0].identity,
+            "thief",
+            "loot",
+            None,
+            now + 1
+        )),
+        "not_clean"
+    );
     follows(&mut s, 0, 1, now + 1);
-    let desktop = row(&s, 1, &thief);
-    assert_eq!(desktop.state, State::Held, "held by the rename");
-    assert!(is_not_clean(&s[1].conn, &thief.id).unwrap());
-    assert!(!writes_there(&s[1].conn, &s[1].identity, &desktop).unwrap());
+    assert!(
+        kept::channel(&s[1].conn, &thief.id)
+            .unwrap()
+            .is_none_or(|row| row.state != State::Held),
+        "still cut on the desktop"
+    );
 }
 
 /// Decision 2026-12-16 (post-quantum seals), rule 9: a device seals nothing
@@ -5543,8 +5566,9 @@ fn a_reset_whose_list_comes_before_its_entry_is_clean_once_the_entry_comes() {
 /// and the desktop holds it clean. The desktop then files it again, as
 /// made anew and with no entry of its own, as a move to the offer under an
 /// earlier change would. The laptop, which made it, marks it once it reads
-/// that list, though its own entry is there; and the phone, which first
-/// holds it then, holds it not clean.
+/// that list, though its own entry is there, and refuses to rename it: its
+/// own entry would vouch for its act. The phone, which first holds it
+/// then, holds it not clean.
 #[test]
 fn a_channel_made_anew_is_clean_only_by_the_entry_of_the_maker_of_its_act() {
     let mut s = bob(4);
@@ -5568,21 +5592,31 @@ fn a_channel_made_anew_is_clean_only_by_the_entry_of_the_maker_of_its_act() {
     acts(&s, 1, Do::File(filed), now + 1);
     follows(&mut s, 1, 0, now + 1);
     assert!(is_not_clean(&s[0].conn, &new.id).unwrap(), "the laptop");
+    assert_eq!(
+        refusal_word(sharing::rename(
+            &s[0].conn,
+            &s[0].identity,
+            "notes",
+            "design",
+            None,
+            now + 2
+        )),
+        "not_clean"
+    );
     follows(&mut s, 1, 3, now + 1);
     assert_eq!(row(&s, 3, &new).state, State::Held);
     assert!(is_not_clean(&s[3].conn, &new.id).unwrap(), "the phone");
 }
 
-/// A rename keeps a channel made anew clean where the device that renames
-/// it holds it clean, and makes it not clean where that device does not
-/// (rule 2): the laptop resets "notes". The desktop either holds it clean
-/// or, given the list before the entry, not clean, and renames it. A
-/// rename where it is clean writes an entry `made/` of the desktop's own;
-/// the laptop holds the channel not clean until that entry comes, then
-/// clean. A rename where it is not clean writes none, and the laptop holds
-/// it not clean.
+/// A rename keeps a channel made anew clean, and is refused where the
+/// channel is not clean (rule 2): the laptop resets "notes". The desktop
+/// holds it clean and renames it, writing an entry `made/` of its own
+/// first. The laptop holds the channel not clean until that entry comes,
+/// then clean. On a desktop given the list before the entry, which holds
+/// it not clean, the rename is refused, and the laptop's act stays in
+/// force.
 #[test]
-fn a_rename_keeps_a_channel_made_anew_clean_where_it_is_clean() {
+fn a_rename_keeps_a_channel_made_anew_clean_and_is_refused_where_it_is_not() {
     for clean_there in [true, false] {
         let mut s = bob(3);
         let (new, now) = the_laptop_reset_notes(&mut s);
@@ -5597,20 +5631,22 @@ fn a_rename_keeps_a_channel_made_anew_clean_where_it_is_clean() {
             clean_there,
             "{clean_there}"
         );
-        sharing::rename(&s[1].conn, &s[1].identity, "notes", "design", None, now + 1).unwrap();
+        let renamed = sharing::rename(&s[1].conn, &s[1].identity, "notes", "design", None, now + 1);
+        if !clean_there {
+            assert_eq!(refusal_word(renamed), "not_clean");
+            assert_eq!(row(&s, 1, &new).name, "notes");
+            continue;
+        }
+        renamed.unwrap();
         let made = given_but_made_by(&s, 1, 0, &desktop, now + 1);
-        assert_eq!(made.len(), usize::from(clean_there), "{clean_there}");
+        assert_eq!(made.len(), 1);
         assert_eq!(row(&s, 0, &new).name, "design");
         assert!(
             is_not_clean(&s[0].conn, &new.id).unwrap(),
-            "the entry has not come: {clean_there}"
+            "the entry has not come"
         );
         given_then_follows(&s, 0, &made, now + 2);
-        assert_eq!(
-            !is_not_clean(&s[0].conn, &new.id).unwrap(),
-            clean_there,
-            "{clean_there}"
-        );
+        assert!(!is_not_clean(&s[0].conn, &new.id).unwrap(), "it came");
     }
 }
 
@@ -5680,10 +5716,10 @@ fn after_the_upgrade_a_reset_made_before_is_clean_on_the_other_devices() {
 }
 
 /// Rule 3 writes no late entry for a reset at a removal, which may leave
-/// out a device with no ML-KEM key, nor for one made before the removal,
-/// whose offer seals to the removed key: the desktop removes the tablet
-/// and makes "notes" anew at the removal; or the laptop makes "notes" anew
-/// before it, and then follows it.
+/// out a device with no ML-KEM key, nor for one made before the removal:
+/// the removal marks it (rule 23), and its offer seals to the removed key.
+/// The desktop removes the tablet and makes "notes" anew at the removal;
+/// or the laptop makes "notes" anew before it, and then follows it.
 #[test]
 fn no_late_entry_for_a_reset_at_or_before_a_removal() {
     for at_the_removal in [true, false] {
@@ -5736,4 +5772,85 @@ fn the_steps_after_the_upgrade_wait_for_a_clear_change() {
     );
     assert!(made_entries(&s, 0).is_empty());
     assert!(!once_after_the_upgrade_done(&s[0].conn));
+}
+
+/// Bob's laptop, desktop, tablet and phone; the desktop removes the tablet
+/// (change 2), and the laptop resets "notes", which the desktop and the
+/// phone then hold clean. Returns the new channel and the time after.
+fn the_laptop_reset_notes_for_three(s: &mut Several) -> (Shared, i64) {
+    let old = holds(s, 0, 9, "notes", s.now + 10);
+    s.meet(&[0, 1, 2, 3]);
+    s.change(1, &[0, 1, 3], &[2]);
+    s.pass(1, 0);
+    let now = s.now + 10;
+    assert!(is_not_clean(&s[0].conn, &old.id).unwrap(), "rule 23");
+    let new = made_anew_on(s, 0, "notes", now);
+    for n in [1, 3] {
+        follows(s, 0, n, now);
+        assert!(!is_not_clean(&s[n].conn, &new.id).unwrap(), "device {n}");
+    }
+    (new, now)
+}
+
+/// Device `n` files "notes" again as it is filed, made anew, by an act of
+/// its own and with no entry `made/`: as a move to the offer that it made
+/// while it had not read the removal would be, once carried.
+fn files_notes_again(s: &Several, n: usize, now: i64) {
+    let filed = sharing::filed(&s[n].conn)
+        .unwrap()
+        .into_iter()
+        .find(|filing| filing.name == "notes")
+        .unwrap();
+    assert!(matches!(filed.came, Came::Moved(_)));
+    acts(s, n, Do::File(filed), now);
+}
+
+/// A move by a device with no entry is asked of after a change that
+/// removes nobody, too (rule 2; the review of the build, high 1): the
+/// laptop resets "notes", and the desktop and the phone hold it clean
+/// under change 2. A renewal follows (change 3), and the desktop still
+/// holds it clean. The phone then files it again with no entry of its
+/// own, and the desktop marks it.
+#[test]
+fn a_move_with_no_entry_is_asked_of_after_a_change_that_removes_nobody() {
+    let mut s = bob(4);
+    let (new, now) = the_laptop_reset_notes_for_three(&mut s);
+    s.change(1, &[0, 1, 3], &[2]);
+    s.pass(1, 0);
+    s.pass(1, 3);
+    for n in [0, 1, 3] {
+        assert_eq!(s[n].number(), 3, "device {n}");
+    }
+    crate::lists::follow(&s[1].conn, &s[1].identity, now).unwrap();
+    assert!(!is_not_clean(&s[1].conn, &new.id).unwrap(), "a renewal");
+    files_notes_again(&s, 3, now + 1);
+    follows(&mut s, 3, 1, now + 1);
+    assert!(
+        is_not_clean(&s[1].conn, &new.id).unwrap(),
+        "the phone's act"
+    );
+}
+
+/// A mark set where a move with no entry was in force is not cleared by a
+/// later act of another device (rule 2; the review of the build, high 2):
+/// the laptop resets "notes", and the desktop and the phone hold it clean.
+/// The phone files it again with no entry of its own, and the desktop
+/// marks it. The laptop, which has not read the phone's list, renames it
+/// and writes its entry, and its act is the one in force. The desktop
+/// keeps the mark: the phone's act put the card where the laptop's does
+/// not take it out.
+#[test]
+fn a_mark_set_under_a_move_is_not_cleared_by_a_later_rename() {
+    let mut s = bob(4);
+    let (new, now) = the_laptop_reset_notes_for_three(&mut s);
+    files_notes_again(&s, 3, now + 1);
+    follows(&mut s, 3, 1, now + 1);
+    assert!(
+        is_not_clean(&s[1].conn, &new.id).unwrap(),
+        "the phone's act"
+    );
+    sharing::rename(&s[0].conn, &s[0].identity, "notes", "design", None, now + 2).unwrap();
+    follows(&mut s, 0, 1, now + 2);
+    assert_eq!(row(&s, 1, &new).name, "design", "the laptop's act");
+    assert!(is_not_clean(&s[1].conn, &new.id).unwrap(), "kept");
 }
