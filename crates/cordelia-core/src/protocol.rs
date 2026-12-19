@@ -3140,8 +3140,10 @@ pub const KEM_ENTRY_CONTENT_BYTES: usize = 2048;
 
 /// How long a command that is typed a key waits for that device's ML-KEM
 /// key to be read at the relays, before it refuses (rule 9): a minute.
-/// `add-device`, `share` and `accept --channel` wait so; a device that
-/// runs this version publishes its key at its first pass.
+/// `add-device`, `share` and `accept --channel` wait so, and the listing
+/// of `shared reset` waits so once, for every key it lacks (decision
+/// 2026-12-19 (one model), rule 3); a device that runs this version
+/// publishes its key at its first pass.
 pub const KEM_KEY_WAIT_SECS: u64 = 60;
 
 /// How many keys' key channels a device reads at a relay in a pass, at

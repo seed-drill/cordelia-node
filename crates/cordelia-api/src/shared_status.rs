@@ -2,14 +2,18 @@
 //! node that stands applied says of its shared channels, beside the
 //! `messages` object of the messages record and apart from it.
 //!
-//! - **Nothing here sets a level.** The level is worked out in the command
-//!   (`cordelia-node/src/indicator.rs`), which reads of this object two
-//!   facts alone: `removed_device_holds`, each removed device that still
-//!   holds a shared channel the person has not made anew (property 16);
-//!   and each line of `repositories` that is amber, the joining record's
-//!   ambers, by the person's ruling of 6 November (decision 2026-11-06
-//!   (joining), rule 6; [`crate::repository_status`]). Everything else is
-//!   for a person and a panel to read.
+//! - **Nothing here sets a level.** The level, and who acts on each hold,
+//!   are worked out in the command (`cordelia-node/src/indicator.rs`,
+//!   decision 2026-12-19 (one model), rules 1 and 2), which reads of this
+//!   object these facts alone: `removed_device_holds`, each removed device
+//!   that still holds a shared channel the person has not made anew
+//!   (property 16); `reset_waits` and `reset_by_its_maker`, each channel
+//!   owed a reset after the switch (decision 2026-12-16 (post-quantum
+//!   seals), rule 13); and each line of `repositories` that is amber, with
+//!   its word, the joining record's ambers, by the person's ruling of 6
+//!   November (decision 2026-11-06 (joining), rule 6;
+//!   [`crate::repository_status`]). Everything else is for a person and a
+//!   panel to read.
 //! - **Nothing in it is another person's text:** a relay is given by the
 //!   configuration's address for it and its key's words (§8.1), a key by
 //!   its whole key and its words, and a name is the person's own.
@@ -249,10 +253,13 @@ pub fn status_of(
         // Each channel owed a reset after the switch (decision 2026-12-16
         // (post-quantum seals), rule 13): one the person made that waits
         // for an ML-KEM key, which the level reads, naming each key that
-        // has none; and one another person made, which waits for its
-        // maker, with no level.
+        // has none, and saying of each whether it is one of the person's
+        // own: only then can the person end the wait (decision 2026-12-19
+        // (one model), rule 2); and one another person made, which waits
+        // for its maker, a note.
         let mut reset_waits = Vec::new();
         let mut reset_by_its_maker = Vec::new();
+        let own_devices = shared_anew::own_devices(conn, &held)?;
         for owed in shared_anew::after_the_switch(conn, identity)? {
             match owed {
                 shared_anew::AfterTheSwitch::Resets(_) => {}
@@ -261,9 +268,17 @@ pub fn status_of(
                         .iter()
                         .map(|key| crate::sharing::sender_form(conn, &held, &own, key))
                         .collect::<Result<_, _>>()?;
+                    let waits_for: Vec<Value> = keys
+                        .iter()
+                        .zip(&devices)
+                        .map(|(key, device)| {
+                            json!({ "device": device, "own": own_devices.holds(key) })
+                        })
+                        .collect();
                     reset_waits.push(json!({
                         "channel": row.name,
                         "devices": devices,
+                        "waits_for": waits_for,
                         "says": shared_anew::reset_waits_line(&row.name, &devices),
                     }));
                 }

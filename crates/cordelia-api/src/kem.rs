@@ -131,31 +131,47 @@ pub async fn waited_for(
     state: &crate::state::AppState,
     key: &[u8; 32],
 ) -> Result<bool, PersonError> {
+    Ok(waited_for_each(state, std::slice::from_ref(key))
+        .await?
+        .is_empty())
+}
+
+/// [`waited_for`], of each of `keys` at once: it asks for each key whose
+/// ML-KEM key this device holds none of, and waits once, up to
+/// `KEM_KEY_WAIT_SECS`, until it holds them all (decision 2026-12-19 (one
+/// model), rule 3). Returns each of `keys` it holds none of then, in their
+/// order.
+pub async fn waited_for_each(
+    state: &crate::state::AppState,
+    keys: &[[u8; 32]],
+) -> Result<Vec<[u8; 32]>, PersonError> {
     use cordelia_core::protocol::KEM_KEY_WAIT_SECS;
     use std::time::{Duration, Instant};
-    let holds = || -> Result<bool, PersonError> {
+    let lacking = || -> Result<Vec<[u8; 32]>, PersonError> {
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(key_of(&conn, &state.identity, key)?.is_some())
+        Ok(keys_of(&conn, &state.identity, keys)?.1)
     };
-    if holds()? {
-        return Ok(true);
+    let first = lacking()?;
+    if first.is_empty() {
+        return Ok(first);
     }
     {
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        ask(&conn, key, chrono::Utc::now().timestamp())?;
+        let now = chrono::Utc::now().timestamp();
+        for key in &first {
+            ask(&conn, key, now)?;
+        }
     }
     if !state.networked {
-        return Ok(false);
+        return Ok(first);
     }
     state.own_channels.ask_whole();
     let deadline = Instant::now() + Duration::from_secs(KEM_KEY_WAIT_SECS);
     loop {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        if holds()? {
-            return Ok(true);
-        }
-        if Instant::now() >= deadline {
-            return Ok(false);
+        let still = lacking()?;
+        if still.is_empty() || Instant::now() >= deadline {
+            return Ok(still);
         }
     }
 }

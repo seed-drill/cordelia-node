@@ -194,10 +194,11 @@ the rest. For Claude Code's status line, add this to
 
 It shows `● memory synced`, `◐ memory sending 3` or `○ memory offline`. Red
 (`▲`) is for what you should act on now, as in `▲ memory: 1 conflict`.
-Amber (`◆`) is for what you should know, as in `◆ memory: 1 device added,
-not yet cleared`. Messages that wait for you are counted after it: `✉ 3 from
-your agents`, `✉ 2 in owner/repo` for a shared channel, or `✉ 5 to read`
-for both. Read them with `cordelia msg log`.
+Amber (`◆`) is for what you should know and can act on, as in `◆ memory: 1
+device added, not yet cleared`. What only another person can end has no
+mark: `cordelia status` says it as a note. Messages that wait for you are
+counted after it: `✉ 3 from your agents`, `✉ 2 in owner/repo` for a shared
+channel, or `✉ 5 to read` for both. Read them with `cordelia msg log`.
 
 - **On [Omarchy](https://omarchy.org):** the
   [Cordelia panel](https://github.com/seed-drill/omarchy-cordelia) puts an
@@ -210,7 +211,9 @@ for both. Read them with `cordelia msg log`.
 - **For a widget or a script:** `cordelia status --json`. A widget needs
   only these fields, and works nothing out itself:
   - `level` (`red`, `amber` or `null`), `summary` (what the line says) and
-    `holds` (everything that applies, red first);
+    `holds` (everything that applies, red first). Each hold says who acts
+    (`acts`: `you` or `other`) and the command that ends it (`command`, or
+    `null`). `notes` lists what only other people can end, with no level;
   - `messages.unread_by_a_person`, and `unread_by_a_person` in each of
     `shared.channels`: messages that wait for you to read them with
     `cordelia msg log`.

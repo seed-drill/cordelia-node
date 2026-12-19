@@ -1770,13 +1770,16 @@ async fn a_node_answers_each_request_of_the_older_kind_with_nothing() {
 }
 
 /// What `cordelia status --json` says of how sync stands, and its line:
-/// what messages never change (decision 2026-10-09 §8).
+/// what messages never change (decision 2026-10-09 §8). The notes too: a
+/// note is bound by the same properties as a hold (decision 2026-12-19 (one
+/// model), rule 6).
 fn how_it_stands(n: &Node) -> (serde_json::Value, String) {
     let status: serde_json::Value = serde_json::from_str(&n.cli(&["status", "--json"])).unwrap();
-    let kept: serde_json::Map<String, serde_json::Value> = ["state", "level", "summary", "holds"]
-        .iter()
-        .map(|key| (key.to_string(), status[*key].clone()))
-        .collect();
+    let kept: serde_json::Map<String, serde_json::Value> =
+        ["state", "level", "summary", "holds", "notes"]
+            .iter()
+            .map(|key| (key.to_string(), status[*key].clone()))
+            .collect();
     (
         serde_json::Value::Object(kept),
         n.cli(&["status", "--line"]),

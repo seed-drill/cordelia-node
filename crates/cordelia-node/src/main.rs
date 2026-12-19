@@ -1296,14 +1296,15 @@ mod tests {
         );
         // The status names the device that filled it.
         assert!(
-            channel.warning().starts_with("memory: (") && channel.warning().contains(") \"desk"),
+            channel.warning().0.starts_with("memory: (")
+                && channel.warning().0.contains(") \"desk"),
             "{}",
-            channel.warning()
+            channel.warning().0
         );
         assert!(
-            channel.warning().ends_with(&written(2)),
+            channel.warning().0.ends_with(&written(2)),
             "{}",
-            channel.warning()
+            channel.warning().0
         );
         assert_eq!(
             channel_facts(&serde_json::json!({}), &person, Some(&own)),
@@ -1435,6 +1436,7 @@ mod tests {
                 finish_update: false,
                 not_updated: Vec::new(),
                 reset_waits: Vec::new(),
+                reset_by_its_maker: Vec::new(),
             }
         );
 
@@ -3365,7 +3367,8 @@ mod tests {
             line,
             "shared: \"design-review\": (a b c d) \"old laptop\", which you removed, can still \
              read new messages there, and this device sends nothing there until you reset it. To \
-             stop that: cordelia shared reset design-review"
+             stop that: cordelia shared reset design-review. If a device there is not updated, \
+             type out for it at the reset. You can also wait until it is updated."
         );
         // The summary (`--line`) says it short.
         assert_eq!(
@@ -3373,7 +3376,7 @@ mod tests {
             "shared: \"design-review\": (a b c d) \"old laptop\", which you removed, can still \
              read new messages there. To stop that: cordelia shared reset design-review"
         );
-        let (memory, shared) = memory_and_shared(&f);
+        let (memory, shared, _) = memory_and_shared(&f);
         assert_eq!(memory_line(&memory.summary), "  Memory:    synced");
         assert!(memory.holds.is_empty(), "{:?}", memory.holds);
         let lines: Vec<String> = shared
@@ -3389,7 +3392,7 @@ mod tests {
         );
         // Two channels: two lines.
         f.devices.removed_holds_shared.push(held("ops"));
-        let (_, shared) = memory_and_shared(&f);
+        let (_, shared, _) = memory_and_shared(&f);
         let lines: Vec<String> = shared
             .iter()
             .map(|holds| shared_line(&holds.says))
@@ -3401,7 +3404,7 @@ mod tests {
         );
         // Beside another amber hold: that one is under `Memory:`.
         f.devices.said_left = 1;
-        let (memory, shared) = memory_and_shared(&f);
+        let (memory, shared, _) = memory_and_shared(&f);
         assert_eq!(
             memory_line(&memory.summary),
             "  Memory:    a device has left"
@@ -3416,6 +3419,123 @@ mod tests {
         // With none, there is no `Shared:` line.
         f.devices.removed_holds_shared.clear();
         assert!(memory_and_shared(&f).1.is_empty());
+    }
+
+    /// `cordelia status --json` gives each hold and each note with who
+    /// ends it, the devices of other people it waits for and the command
+    /// that ends it, a note with a null level and apart from the holds
+    /// (decision 2026-12-19 (one model), §4). The plain status says the
+    /// notes under the lines that have a level, on the line `Shared:`, and
+    /// a repository's under the repository, with no amber mark (rule 2).
+    #[test]
+    fn the_status_says_the_notes_apart() {
+        use serde_json::json;
+        let alice = "(able bake cold dune east fair) \"alice\"";
+        let mut f = indicator::Facts {
+            initialised: true,
+            running: true,
+            role: "personal".into(),
+            stands: "applied".into(),
+            peers_hot: 2,
+            sync_enabled: true,
+            report_age_secs: Some(3),
+            folders: 1,
+            mapped: 1,
+            ..Default::default()
+        };
+        f.devices.removed_holds_shared = vec![indicator::HeldShared {
+            channel: "design-review".into(),
+            devices: vec![indicator::device_named("old laptop", "a b c d")],
+        }];
+        f.devices.removed_holds_shared_secs = Some(3_600);
+        f.devices.reset_waits = vec![indicator::ResetWaits {
+            channel: "ours".into(),
+            devices: vec![(alice.into(), false)],
+        }];
+        f.devices.reset_by_its_maker = vec!["theirs".into()];
+        let shown = indicator::shown(&f);
+        let holds: Vec<serde_json::Value> = shown.holds.iter().map(holds_json).collect();
+        let notes: Vec<serde_json::Value> = shown.notes.iter().map(holds_json).collect();
+        let removed = indicator::removed_holds_shared_says(&f.devices.removed_holds_shared[0]);
+        assert_eq!(
+            holds,
+            [json!({
+                "level": "amber",
+                "what": "shared_removed_device_holds",
+                "says": removed,
+                "acts": "you",
+                "others": [],
+                "command": "cordelia shared reset design-review",
+            })]
+        );
+        let waits = format!("shared: \"ours\" is not reset yet: {alice} has not updated");
+        let by_its_maker = indicator::reset_by_its_maker_says("theirs");
+        assert_eq!(
+            notes,
+            [
+                json!({
+                    "level": null,
+                    "what": "shared_reset_waits",
+                    "says": waits,
+                    "acts": "other",
+                    "others": [alice],
+                    "command": null,
+                }),
+                json!({
+                    "level": null,
+                    "what": "shared_reset_by_its_maker",
+                    "says": by_its_maker,
+                    "acts": "other",
+                    "others": [],
+                    "command": "cordelia shared reset theirs",
+                }),
+            ]
+        );
+        assert_eq!(shown.level, Some(indicator::Level::Amber));
+
+        // The plain status: the hold's line, then the notes'; and a
+        // repository's line that only other people end, with no mark,
+        // beside one that is amber.
+        let person = json!({ "devices": [{ "key": "a" }], "change": 1 });
+        let gate = cordelia_api::repository_status::gate_line("carol-laptop", "team/project");
+        let lines = [
+            json!({ "word": "left_out", "says": gate, "amber": true,
+                    "waits_for": ["carol-laptop"] }),
+            json!({ "word": "not_said", "says": "the line of not_said", "amber": true }),
+        ];
+        let said = plain_status(&f, &person, &lines);
+        let shared: Vec<&String> = said
+            .iter()
+            .filter(|line| line.starts_with("  Shared:"))
+            .collect();
+        let without = |says: &str| says.strip_prefix("shared: ").unwrap().to_string();
+        assert_eq!(
+            shared,
+            [
+                &format!("  Shared:    {}", without(&removed)),
+                &format!("  Shared:    {}", without(&waits)),
+                &format!("  Shared:    {}", without(&by_its_maker)),
+            ]
+        );
+        let mark = indicator::AMBER_MARK;
+        assert!(said.contains(&format!("    {gate}")), "{said:#?}");
+        assert!(
+            !said
+                .iter()
+                .any(|line| line.contains(&format!("{mark} {gate}"))),
+            "{said:#?}"
+        );
+        assert!(
+            said.contains(&format!("    {mark} the line of not_said")),
+            "{said:#?}"
+        );
+        // The status line and the tooltip say no note.
+        assert!(
+            !said
+                .iter()
+                .any(|line| line.contains("theirs") && !line.starts_with("  Shared:")),
+            "{said:#?}"
+        );
     }
 
     // ── Plain words (decision 2026-11-11 (plain words), §8) ──────────
@@ -4322,7 +4442,7 @@ mod tests {
         let shown = indicator::shown(&f);
         assert_eq!(shown.level, Some(indicator::Level::Amber));
         assert_eq!(shown.summary, says);
-        let (memory, shared) = memory_and_shared(&f);
+        let (memory, shared, _) = memory_and_shared(&f);
         assert_eq!(memory_line(&memory.summary), "  Memory:    synced");
         assert!(memory.holds.is_empty(), "{:?}", memory.holds);
         assert!(shared.is_empty());
@@ -4334,7 +4454,7 @@ mod tests {
         // the hold of agents is not.
         f.devices.said_left = 1;
         f.held_pairs = 2;
-        let (memory, _) = memory_and_shared(&f);
+        let (memory, _, _) = memory_and_shared(&f);
         assert_eq!(
             memory_line(&memory.summary),
             "  Memory:    a device has left"
