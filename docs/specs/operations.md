@@ -1137,7 +1137,7 @@ lock holds it for a moment only.
 schema steps 1 to 32. It is read before any pragma, and nothing in it is
 changed. A personal node stays up, held up (`held.by` `earlier_database`),
 over a database of its own in memory, and answers `GET` requests only; its
-status line says "memory not syncing: the database is from before
+status line says "memory sync stopped: the database is from before
 0.2.0-alpha.19". A relay or a bootnode does not start. A command that
 opens the database says the same. The log names the step ("the database is
 at schema step N"). The words, with the data directory in place of
@@ -1145,8 +1145,8 @@ at schema step N"). The words, with the data directory in place of
 
 ```text
 This database is from a Cordelia before 0.2.0-alpha.19. This version cannot open it, and changed nothing.
-To keep it: install 0.2.0-alpha.19 (`CORDELIA_VERSION=v0.2.0-alpha.19`, for the install command or a relay's image), start it once, then install this version again.
-Or start afresh: move <data directory> aside and run `cordelia init`. Then run `cordelia phrase` on your first device, add this one from another of yours, or run `cordelia recover`.
+To keep it, install 0.2.0-alpha.19 (CORDELIA_VERSION=v0.2.0-alpha.19, for the install command or a relay's image). Start it once. Then install this version again.
+Or start again with no data. Move <data directory> to another place, and run cordelia init. Then run cordelia phrase on your first device. Or add this device from another device of yours. Or run cordelia recover.
 ```
 
 **A database from a later version is refused.** A personal node stays up,

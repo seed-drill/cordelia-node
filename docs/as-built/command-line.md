@@ -68,7 +68,7 @@ status line: a mark and a few words, coloured unless told not to.
 
 | Mark | Meaning | Words, for example |
 |---|---|---|
-| `▲` red | act now | `memory: 2 conflicts`, `memory not syncing: this device was removed` |
+| `▲` red | act now | `memory: 2 conflicts`, `memory sync stopped: this device was removed` |
 | `◆` amber | know of it | `memory: a relay is out of reach and may not have the latest change to your devices` |
 | `●` green | synced | `memory synced` |
 | `◐` yellow | working | `memory sending 3`, `memory fetching 1 folder` |
