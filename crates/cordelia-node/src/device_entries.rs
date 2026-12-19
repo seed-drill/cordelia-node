@@ -197,8 +197,8 @@ const SHOWS_IN_A_PASS: usize = 3 * MAX_CHANGE_HEADS - 1;
 /// where it asked the relay nothing: the relay has refused for now as
 /// many requests within BAN_WINDOW_SECS as the device gives one
 /// ([`DeviceEntries::asks_after_refusals`]).
-const AT_ITS_COUNT: &str = "the relay has refused as many requests for now as this device gives \
-                            it, and is asked nothing more for a while";
+const AT_ITS_COUNT: &str =
+    "the relay refused too many requests. This device asks it nothing more for a while.";
 
 /// How long a read through the door for a carry waits before it asks
 /// again, where the device has taken from the relay what it takes in a
@@ -1198,7 +1198,8 @@ impl DeviceEntries {
                     return LeftRead::NotRead(AT_ITS_COUNT.into());
                 }
                 Err(LeftRefused::OwnChannel) if read.is_empty() => {
-                    let own = "it is a channel of this device's own, which is not read this way";
+                    let own = "it is one of this device's own channels, and this device reads those \
+                         another way";
                     return LeftRead::NotRead(own.into());
                 }
                 Err(LeftRefused::NotAnswered(why)) if read.is_empty() => {

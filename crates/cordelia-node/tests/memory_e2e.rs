@@ -157,7 +157,7 @@ fn a_phrase_is_made_its_folders_are_published_and_a_second_devices_folders_meet_
     let s = state(&a);
     assert_eq!(s["state"], "attention", "{s}");
     assert_eq!(
-        s["summary"], "memory stays here: no recovery phrase yet",
+        s["summary"], "memory stays here because this device has no recovery phrase yet",
         "{s}"
     );
     // It holds no name, and its local API publishes nothing either.

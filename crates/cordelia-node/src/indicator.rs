@@ -166,24 +166,24 @@ impl Channel {
             let command = format!("cordelia remove-device {}", other.key);
             return (
                 format!(
-                    "memory: {} has filled most of what your devices keep at a relay. If it is \
-                     not yours, or you no longer use it, remove it: {command}",
+                    "memory: {} filled most of what your devices keep at a relay. If it is not \
+                     yours, or you no longer use it, run {command}.",
                     device_named(&other.label, &other.words_of_key),
                 ),
                 Some(command),
             );
         }
         if self.by.iter().filter(|s| s.this_device).any(|s| filled(&s)) {
-            let says = "memory: this device has filled most of what your devices keep at a \
-                        relay. If you no longer use it, remove it from another of your devices.";
+            let says = "memory: this device filled most of what your devices keep at a relay. If \
+                        you no longer use it, remove it from another of your devices.";
             return (says.into(), None);
         }
         if self.words.saturating_mul(2) >= self.total {
             let says = "memory: you sync nearly as many names as a relay can keep for your \
-                        devices. A name you add now may not reach your other devices. Stop \
-                        syncing names you no longer need, on every device that syncs them: \
-                        their room comes back slowly, at least 90 days later. Or remove a device \
-                        you no longer use: its room comes back at once.";
+                        devices. A name that you add now may not reach your other devices. Stop \
+                        the sync of each name that you no longer need, on every device that \
+                        syncs it. Their room comes back slowly, after at least 90 days. Or \
+                        remove a device that you no longer use. Its room comes back at once.";
             return (says.into(), None);
         }
         let says = "memory: what your devices keep at a relay is nearly full. Run cordelia \
@@ -474,7 +474,7 @@ pub fn removed_holds_shared_summary(held: &HeldShared) -> String {
     match held.devices.first() {
         Some(first) => format!(
             "shared: \"{shown}\": {}, which you removed, can still read new messages there. To \
-             stop that: cordelia shared reset {word}",
+             stop that, run cordelia shared reset {word}.",
             named_few(
                 std::slice::from_ref(first),
                 held.devices.len(),
@@ -483,8 +483,8 @@ pub fn removed_holds_shared_summary(held: &HeldShared) -> String {
             )
         ),
         None => format!(
-            "shared: \"{shown}\" has not been reset since you removed a device. To reset it: \
-             cordelia shared reset {word}"
+            "shared: you did not reset \"{shown}\" after you removed a device. To reset it, run \
+             cordelia shared reset {word}."
         ),
     }
 }
@@ -674,29 +674,32 @@ fn stalled(f: &Facts) -> bool {
 fn stopped_says(f: &Facts) -> Option<&'static str> {
     use cordelia_api::look::{CLOSED_SHORT, REMOVED_AS_KNOWN_SHORT, short_why};
     let short = f.devices.short.as_str();
-    let renew = "memory not syncing: a device you removed still has the secret this device uses; \
-                 run cordelia renew";
+    let renew = "memory sync stopped: a device that you removed still has the secret that this \
+                 device uses. Run cordelia renew.";
     Some(match f.stands.as_str() {
         // Decision 2026-10-24 (removal), rules 2, 4 and 10: closed, stored
         // as a fork was, or applied under a change that is not clear.
         "fork" | "closed" if short == REMOVED_AS_KNOWN_SHORT => {
-            "memory not syncing: this device was removed"
+            "memory sync stopped: this device was removed"
         }
         "fork" | "closed" if short == CLOSED_SHORT => renew,
         "fork" if short == short_why(cordelia_storage::person::State::Fork) => {
-            "memory not syncing: two changes to your devices were made separately; run cordelia \
-             settle"
+            "memory sync stopped: two changes to your devices were made separately. Run cordelia \
+             settle."
         }
         "fork" => {
-            "memory not syncing: a device you removed has the secret of each change that includes \
-             this device"
+            "memory sync stopped: a device that you removed has the secret of each change that \
+             includes this device"
         }
         "closed" => {
-            "memory not syncing: a device you removed still has the secret this device uses"
+            "memory sync stopped: a device that you removed still has the secret that this device \
+             uses"
         }
-        "removed" => "memory not syncing: this device was removed",
-        "not_listed" => "memory not syncing: not in the last change to your devices",
-        "not_opened" => "memory not syncing: a change to your devices could not be opened",
+        "removed" => "memory sync stopped: this device was removed",
+        "not_listed" => {
+            "memory sync stopped: this device is not in the last change to your devices"
+        }
+        "not_opened" => "memory sync stopped: this device could not open a change to your devices",
         _ => return None,
     })
 }
@@ -705,28 +708,28 @@ fn stopped_says(f: &Facts) -> Option<&'static str> {
 /// says it is held up by.
 fn held_says(by: &str) -> &'static str {
     match by {
-        "later_database" => "memory not syncing: the database is from a later version",
+        "later_database" => "memory sync stopped: the database is from a later version",
         // Decision 2026-11-10 (older kind), rule 6.
-        "earlier_database" => "memory not syncing: the database is from before 0.2.0-alpha.19",
+        "earlier_database" => "memory sync stopped: the database is from before 0.2.0-alpha.19",
         // Rule 9 of the same record.
-        "step_failed" => "memory not syncing: a step of the database did not finish",
-        _ => "memory not syncing: the node cannot go on",
+        "step_failed" => "memory sync stopped: a step of the database did not finish",
+        _ => "memory sync stopped: the node cannot go on",
     }
 }
 
 /// What a device that follows no phrase says in the line (decision
 /// 2026-11-10 (older kind), rule 9).
-const NO_PHRASE_SAYS: &str = "memory stays here: no recovery phrase yet";
+const NO_PHRASE_SAYS: &str = "memory stays here because this device has no recovery phrase yet";
 
 /// What the line says of a device that was answered with a change that
 /// it could not apply.
 const NOT_APPLIED_SAYS: &str =
-    "memory not syncing: a change to your devices could not be used here";
+    "memory sync stopped: this device could not use a change to your devices";
 
 /// What the line says of a device that stands on a change of an old
 /// layout, until the person renews (decision 2026-12-16 (post-quantum
 /// seals), rule 12).
-pub const FINISH_UPDATE_SAYS: &str = "memory: finish the update: run cordelia renew";
+pub const FINISH_UPDATE_SAYS: &str = "memory: to finish the update, run cordelia renew";
 
 /// What the line says of the person's devices that have no new key yet
 /// (decision 2026-12-16 (post-quantum seals), rule 9): nothing is sealed
@@ -734,8 +737,8 @@ pub const FINISH_UPDATE_SAYS: &str = "memory: finish the update: run cordelia re
 pub fn not_updated_says(devices: &[String]) -> String {
     let named = named_few(devices, devices.len(), "a device", "devices");
     match devices.len() {
-        1 => format!("memory: {named} has not updated yet"),
-        _ => format!("memory: {named} have not updated yet"),
+        1 => format!("memory: {named} is not updated yet"),
+        _ => format!("memory: {named} are not updated yet"),
     }
 }
 
@@ -892,10 +895,11 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
     // held up. Nothing here asks whether sync is on: a node that is held
     // up refuses the request that would say so.
     if let Some(says) = stopped_says(f) {
-        // The one command its words name, where they name one.
+        // The one command its words name, where they name one: their
+        // last sentence.
         let command = ["cordelia renew", "cordelia settle"]
             .into_iter()
-            .find(|command| says.ends_with(command));
+            .find(|command| says.trim_end_matches('.').ends_with(command));
         out.push(match command {
             Some(command) => Holds::red("stopped", says).ended_by(command),
             None => Holds::red("stopped", says),
@@ -959,7 +963,7 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
         if f.other_version {
             out.push(Holds::amber(
                 "other_version",
-                "memory: the node is another version (restart it)",
+                "memory: the node is another version. Restart it.",
             ));
         }
     }
@@ -983,7 +987,8 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
         {
             out.push(Holds::amber(
                 "set_aside",
-                "memory: a change to your devices was made separately, and put aside",
+                "memory: this device put aside a change to your devices that another device made \
+                 separately",
             ));
         }
         // The one fact of a shared channel that sets a level (decision
@@ -1042,27 +1047,24 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
             out.push(Holds::amber(
                 "added",
                 format!(
-                    "memory: {devices} {was} added. If you did not add {them}, remove {them}; if \
-                     you did, run cordelia devices --clear"
+                    "memory: {devices} {was} added. If you did not add {them}, remove {them}. If \
+                     you did, run cordelia devices --clear."
                 ),
             ));
         } else if d.added_not_cleared > 0 {
             out.push(
                 Holds::amber(
                     "added",
-                    "memory: this device was added to your devices. To mark that seen: cordelia \
-                     devices --clear",
+                    "memory: this device was added to your devices. To mark that seen, run \
+                     cordelia devices --clear.",
                 )
                 .ended_by("cordelia devices --clear"),
             );
         }
         match d.said_left {
             0 => {}
-            1 => out.push(Holds::amber("left", "memory: a device has left")),
-            n => out.push(Holds::amber(
-                "left",
-                format!("memory: {n} devices have left"),
-            )),
+            1 => out.push(Holds::amber("left", "memory: a device left")),
+            n => out.push(Holds::amber("left", format!("memory: {n} devices left"))),
         }
         if !d.not_updated.is_empty() {
             out.push(Holds::amber(
@@ -1163,7 +1165,7 @@ pub fn is_messages_held(holds: &Holds) -> bool {
 /// status's `held_pairs` carries: a pair may be of an agent and every
 /// agent.
 pub const MESSAGES_HELD_SAYS: &str =
-    "agents wait for you to read their messages; run cordelia msg log";
+    "your agents wait for you to read their messages. Run cordelia msg log.";
 
 /// The amber of folders after a person's devices (9 to 11 of [`holds`]),
 /// pushed onto `out`.
@@ -1183,7 +1185,7 @@ fn folders_after(f: &Facts, out: &mut Vec<Holds>) {
     let not_sent = of_folders_to_go > 0 && d.to_go_secs.as_ref().is_some_and(long);
     if not_listed {
         let names = count(d.names_not_listed, "name");
-        amber("names", format!("memory: {names} synced by no device yet"));
+        amber("names", format!("memory: no device syncs {names} yet"));
     } else if not_sent {
         let names = count(of_folders_to_go, "name");
         amber("names", format!("memory: {names} not yet sent"));
@@ -1419,7 +1421,7 @@ pub fn derive(f: &Facts) -> (State, String) {
     if f.not_asked {
         return (
             Attention,
-            "memory: node not asked (see `cordelia status`)".into(),
+            "memory: the node was not asked. Run cordelia status.".into(),
         );
     }
     if !f.running {
@@ -1480,7 +1482,7 @@ fn of_its_folders(f: &Facts) -> (State, String) {
     }
     match f.report_age_secs {
         None => {
-            return (Syncing, "memory sync starting".into());
+            return (Syncing, "memory sync starts".into());
         }
         Some(_) if stalled(f) => {
             return (Attention, "memory sync stalled".into());
@@ -1507,17 +1509,17 @@ fn of_its_folders(f: &Facts) -> (State, String) {
     if f.peers_hot == 0 {
         return match f.outbox_waiting {
             0 => (Offline, "memory offline".into()),
-            n => (Offline, format!("memory offline, {n} waiting")),
+            n => (Offline, format!("memory offline, {n} to send")),
         };
     }
     if f.outbox_waiting > 0 {
-        return (Syncing, format!("memory sending {}", f.outbox_waiting));
+        return (Syncing, format!("memory: {} to send", f.outbox_waiting));
     }
     if f.projects_waiting > 0 {
         let n = f.projects_waiting as u64;
         return (
             Syncing,
-            format!("memory fetching {n} {}", plural(n, "folder")),
+            format!("memory: {n} {} to fetch", plural(n, "folder")),
         );
     }
     (Synced, "memory synced".into())
@@ -1707,43 +1709,43 @@ mod tests {
         (
             &|f| f.stands = "removed".into(),
             "stopped",
-            "memory not syncing: this device was removed",
+            "memory sync stopped: this device was removed",
         ),
         (
             &|f| f.stands = "not_listed".into(),
             "stopped",
-            "memory not syncing: not in the last change to your devices",
+            "memory sync stopped: this device is not in the last change to your devices",
         ),
         (
             &|f| f.stands = "fork".into(),
             "stopped",
-            "memory not syncing: a device you removed has the secret of each change that \
+            "memory sync stopped: a device that you removed has the secret of each change that \
              includes this device",
         ),
         (
             &|f| f.stands = "not_opened".into(),
             "stopped",
-            "memory not syncing: a change to your devices could not be opened",
+            "memory sync stopped: this device could not open a change to your devices",
         ),
         (
             &|f| f.devices.not_applied = true,
             "stopped",
-            "memory not syncing: a change to your devices could not be used here",
+            "memory sync stopped: this device could not use a change to your devices",
         ),
         (
             &|f| f.held = Some("earlier_database".into()),
             "held",
-            "memory not syncing: the database is from before 0.2.0-alpha.19",
+            "memory sync stopped: the database is from before 0.2.0-alpha.19",
         ),
         (
             &|f| f.devices.finish_update = true,
             "update",
-            "memory: finish the update: run cordelia renew",
+            "memory: to finish the update, run cordelia renew",
         ),
         (
             &|f| f.stands = "no_phrase".into(),
             "no_phrase",
-            "memory stays here: no recovery phrase yet",
+            "memory stays here because this device has no recovery phrase yet",
         ),
         (
             &|f| f.errors = vec!["x".into()],
@@ -1780,7 +1782,7 @@ mod tests {
         (
             &|f| f.other_version = true,
             "other_version",
-            "memory: the node is another version (restart it)",
+            "memory: the node is another version. Restart it.",
         ),
         (
             &|f| f.devices.removal_not_applied_secs = Some(3_600),
@@ -1790,13 +1792,13 @@ mod tests {
         (
             &|f| f.devices.added_not_cleared = 1,
             "added",
-            "memory: a device was added. If you did not add it, remove it; if you did, run \
-             cordelia devices --clear",
+            "memory: a device was added. If you did not add it, remove it. If you did, run \
+             cordelia devices --clear.",
         ),
         (
             &|f| f.devices.said_left = 1,
             "left",
-            "memory: a device has left",
+            "memory: a device left",
         ),
         (
             &|f| {
@@ -1823,7 +1825,7 @@ mod tests {
                 f.devices.applied_secs = Some(400);
             },
             "names",
-            "memory: 2 names synced by no device yet",
+            "memory: no device syncs 2 names yet",
         ),
         (
             &|f| {
@@ -1858,7 +1860,7 @@ mod tests {
         (
             &|f| f.report_age_secs = None,
             State::Syncing,
-            "memory sync starting",
+            "memory sync starts",
         ),
         (
             &|f| {
@@ -1872,12 +1874,12 @@ mod tests {
         (
             &|f| f.outbox_waiting = 4,
             State::Syncing,
-            "memory sending 4",
+            "memory: 4 to send",
         ),
         (
             &|f| f.projects_waiting = 1,
             State::Syncing,
-            "memory fetching 1 folder",
+            "memory: 1 folder to fetch",
         ),
         (&|_| {}, State::Synced, "memory synced"),
     ];
@@ -1911,7 +1913,7 @@ mod tests {
         assert_eq!(later.level, Some(Level::Red));
         assert_eq!(
             later.summary,
-            "memory not syncing: the database is from a later version"
+            "memory sync stopped: the database is from a later version"
         );
         // More than one of a kind is counted.
         let several = with(&|f| {
@@ -1923,9 +1925,9 @@ mod tests {
         assert_eq!(
             says,
             [
-                "memory: 3 devices were added. If you did not add them, remove them; if you did, \
-                 run cordelia devices --clear",
-                "memory: 2 devices have left",
+                "memory: 3 devices were added. If you did not add them, remove them. If you did, \
+                 run cordelia devices --clear.",
+                "memory: 2 devices left",
                 "memory: some relays may not have the latest change to your devices",
             ]
         );
@@ -1971,7 +1973,7 @@ mod tests {
         assert_eq!(stopped.level, Some(Level::Red));
         assert_eq!(
             stopped.summary,
-            "memory not syncing: this device was removed"
+            "memory sync stopped: this device was removed"
         );
         // One that follows no phrase: after the node's being held up,
         // and ahead of everything else.
@@ -2012,7 +2014,7 @@ mod tests {
         assert_eq!(
             says[says.len() - 2..],
             [
-                "memory: 2 names synced by no device yet",
+                "memory: no device syncs 2 names yet",
                 "memory: a relay out of reach for 7 minutes"
             ]
         );
@@ -2030,7 +2032,10 @@ mod tests {
         let red = with(&|f| f.devices.finish_update = true);
         assert_eq!(red.level, Some(Level::Red));
         assert_eq!(whats(&red), ["update"]);
-        assert_eq!(red.summary, "memory: finish the update: run cordelia renew");
+        assert_eq!(
+            red.summary,
+            "memory: to finish the update, run cordelia renew"
+        );
         assert_eq!(red.summary, FINISH_UPDATE_SAYS);
         let off = with(&|f| {
             f.devices.finish_update = true;
@@ -2052,10 +2057,10 @@ mod tests {
         assert_eq!(whats(&one), ["not_updated"]);
         assert_eq!(
             one.summary,
-            "memory: (a b c d) \"phone\" has not updated yet"
+            "memory: (a b c d) \"phone\" is not updated yet"
         );
         let two = with(&|f| f.devices.not_updated = vec!["a".into(), "b".into()]);
-        assert_eq!(two.summary, "memory: a and b have not updated yet");
+        assert_eq!(two.summary, "memory: a and b are not updated yet");
 
         // A device of the person's own waits: amber, and the person
         // updates it (decision 2026-12-19 (one model), rule 2).
@@ -2333,7 +2338,7 @@ mod tests {
             f.devices.said_left = 1;
         });
         assert_eq!(amber.level, Some(Level::Amber));
-        assert_eq!(amber.summary, "memory: a device has left");
+        assert_eq!(amber.summary, "memory: a device left");
         assert_eq!(whats(&amber), ["left"]);
         assert_eq!(amber.notes.len(), 4);
         let red = with(&|f| {
@@ -2411,15 +2416,16 @@ mod tests {
 
     /// The four forms of the warning, word for word (decision 2026-10-19
     /// §2, rule 4).
-    const ANOTHER_FILLED: &str = "memory: (able bake cold dune) \"laptop\" has filled most of \
-        what your devices keep at a relay. If it is not yours, or you no longer use it, remove \
-        it: cordelia remove-device cordelia1laptopkey";
-    const THIS_FILLED: &str = "memory: this device has filled most of what your devices keep \
+    const ANOTHER_FILLED: &str = "memory: (able bake cold dune) \"laptop\" filled most of \
+        what your devices keep at a relay. If it is not yours, or you no longer use it, run \
+        cordelia remove-device cordelia1laptopkey.";
+    const THIS_FILLED: &str = "memory: this device filled most of what your devices keep \
         at a relay. If you no longer use it, remove it from another of your devices.";
     const NAMES_FILL: &str = "memory: you sync nearly as many names as a relay can keep for \
-        your devices. A name you add now may not reach your other devices. Stop syncing names \
-        you no longer need, on every device that syncs them: their room comes back slowly, at \
-        least 90 days later. Or remove a device you no longer use: its room comes back at once.";
+        your devices. A name that you add now may not reach your other devices. Stop the sync of \
+        each name that you no longer need, on every device that syncs it. Their room comes back \
+        slowly, after at least 90 days. Or remove a device that you no longer use. Its room comes \
+        back at once.";
     const NEARLY_FULL: &str = "memory: what your devices keep at a relay is nearly full. Run \
         cordelia devices to see how much each device keeps there.";
 
@@ -2588,7 +2594,7 @@ mod tests {
             no_label
                 .warning()
                 .0
-                .starts_with("memory: the device (able bake cold dune) has")
+                .starts_with("memory: the device (able bake cold dune) filled")
         );
         let mut forged = another.clone();
         forged.by[1].label = "x\" (acid baby cage dart".into();
@@ -2596,7 +2602,7 @@ mod tests {
             forged
                 .warning()
                 .0
-                .starts_with("memory: (able bake cold dune) \"x\\\" (acid baby cage dart\" has"),
+                .starts_with("memory: (able bake cold dune) \"x\\\" (acid baby cage dart\" filled"),
             "{}",
             forged.warning().0
         );
@@ -2685,7 +2691,7 @@ mod tests {
                     f.not_asked = true;
                 },
                 State::Attention,
-                "memory: node not asked (see `cordelia status`)",
+                "memory: the node was not asked. Run cordelia status.",
             ),
             (
                 &|f| f.role = "relay".into(),
@@ -2724,11 +2730,11 @@ mod tests {
         for (by, says) in [
             (
                 "later_database",
-                "memory not syncing: the database is from a later version",
+                "memory sync stopped: the database is from a later version",
             ),
             (
                 "earlier_database",
-                "memory not syncing: the database is from before 0.2.0-alpha.19",
+                "memory sync stopped: the database is from before 0.2.0-alpha.19",
             ),
         ] {
             let held = |edit: &dyn Fn(&mut Facts)| {
@@ -2867,8 +2873,8 @@ mod tests {
             (
                 State::Off,
                 Some(Level::Amber),
-                "memory: a device was added. If you did not add it, remove it; if you did, run \
-                 cordelia devices --clear"
+                "memory: a device was added. If you did not add it, remove it. If you did, run \
+                 cordelia devices --clear."
             )
         );
         // Sync off with errors, conflicts and no relay:
@@ -2892,7 +2898,7 @@ mod tests {
     /// first.
     #[test]
     fn a_device_that_could_not_apply_a_change_is_attention_and_not_synced() {
-        let says = "memory not syncing: a change to your devices could not be used here";
+        let says = "memory sync stopped: this device could not use a change to your devices";
         let not_applied = |edit: &dyn Fn(&mut Facts)| {
             let mut f = synced();
             f.devices.not_applied = true;
@@ -2917,12 +2923,12 @@ mod tests {
         );
         assert_eq!(
             not_applied(&|f| f.stands = "fork".into()).1,
-            "memory not syncing: a device you removed has the secret of each change that \
+            "memory sync stopped: a device that you removed has the secret of each change that \
              includes this device"
         );
         assert_eq!(
             not_applied(&|f| f.held = Some("earlier_database".into())).1,
-            "memory not syncing: the database is from before 0.2.0-alpha.19"
+            "memory sync stopped: the database is from before 0.2.0-alpha.19"
         );
         // Without it, synced.
         assert_eq!(derive(&synced()).0, State::Synced);
@@ -3044,7 +3050,7 @@ mod tests {
             f.report_age_secs = None;
         });
         assert_eq!(no_report.level, None);
-        assert_eq!(no_report.summary, "memory sync starting");
+        assert_eq!(no_report.summary, "memory sync starts");
         // Each thing of folders needs all three: with one of them
         // missing, none holds.
         for (edit, what, _) in AMBER[..2].iter().chain(&AMBER[7..]) {
@@ -3096,7 +3102,7 @@ mod tests {
                 edit(f);
             })
         };
-        let new_install = "memory stays here: no recovery phrase yet";
+        let new_install = "memory stays here because this device has no recovery phrase yet";
         let mapped = no_phrase(&|_| {});
         assert_eq!(
             (mapped.level, mapped.state, mapped.summary.as_str()),
@@ -3313,7 +3319,8 @@ mod tests {
         assert_eq!(whats(&aside), ["set_aside"]);
         assert_eq!(
             aside.summary,
-            "memory: a change to your devices was made separately, and put aside"
+            "memory: this device put aside a change to your devices that another device made \
+             separately"
         );
         // After a removal not yet applied by every device, and before a
         // device added since.
@@ -3367,7 +3374,7 @@ mod tests {
         assert_eq!(of(Some(1), Some(120)), stalled);
         assert_eq!(of(Some(-500), Some(120)), stalled);
         // No report: starting, whatever the node says.
-        assert_eq!(of(None, Some(900)).2, "memory sync starting");
+        assert_eq!(of(None, Some(900)).2, "memory sync starts");
         // A node that has just started beside a report of an earlier
         // run: it has stored none for as long as it has run.
         let just_started = with(&|f| {
@@ -3521,7 +3528,7 @@ mod tests {
         );
         assert_eq!(
             with(&|f| f.report_age_secs = None),
-            (State::Syncing, "memory sync starting".into())
+            (State::Syncing, "memory sync starts".into())
         );
         assert_eq!(
             with(&|f| f.report_age_secs = Some(STALE_REPORT_SECS + 1)),
@@ -3558,15 +3565,15 @@ mod tests {
                 f.peers_hot = 0;
                 f.outbox_waiting = 3;
             }),
-            (State::Offline, "memory offline, 3 waiting".into())
+            (State::Offline, "memory offline, 3 to send".into())
         );
         assert_eq!(
             with(&|f| f.outbox_waiting = 4),
-            (State::Syncing, "memory sending 4".into())
+            (State::Syncing, "memory: 4 to send".into())
         );
         assert_eq!(
             with(&|f| f.projects_waiting = 1),
-            (State::Syncing, "memory fetching 1 folder".into())
+            (State::Syncing, "memory: 1 folder to fetch".into())
         );
     }
 
@@ -3591,25 +3598,31 @@ mod tests {
             stands("no_phrase"),
             (
                 State::Attention,
-                "memory stays here: no recovery phrase yet".into()
+                "memory stays here because this device has no recovery phrase yet".into()
             )
         );
         for (stopped, says) in [
             (
                 "fork",
-                "a device you removed has the secret of each change that includes this device",
+                "a device that you removed has the secret of each change that includes this device",
             ),
             ("removed", "this device was removed"),
-            ("not_listed", "not in the last change to your devices"),
-            ("not_opened", "a change to your devices could not be opened"),
+            (
+                "not_listed",
+                "this device is not in the last change to your devices",
+            ),
+            (
+                "not_opened",
+                "this device could not open a change to your devices",
+            ),
             (
                 "closed",
-                "a device you removed still has the secret this device uses",
+                "a device that you removed still has the secret that this device uses",
             ),
         ] {
             assert_eq!(
                 stands(stopped),
-                (State::Attention, format!("memory not syncing: {says}"))
+                (State::Attention, format!("memory sync stopped: {says}"))
             );
         }
         // The way on, by what the look says first (`short`), as `Devices:`
@@ -3620,19 +3633,21 @@ mod tests {
             (
                 "closed",
                 CLOSED_SHORT,
-                "a device you removed still has the secret this device uses; run cordelia renew",
+                "a device that you removed still has the secret that this device uses. Run \
+                 cordelia renew.",
             ),
             ("closed", REMOVED_AS_KNOWN_SHORT, "this device was removed"),
             (
                 "fork",
                 CLOSED_SHORT,
-                "a device you removed still has the secret this device uses; run cordelia renew",
+                "a device that you removed still has the secret that this device uses. Run \
+                 cordelia renew.",
             ),
             ("fork", REMOVED_AS_KNOWN_SHORT, "this device was removed"),
             (
                 "fork",
                 fork,
-                "two changes to your devices were made separately; run cordelia settle",
+                "two changes to your devices were made separately. Run cordelia settle.",
             ),
         ] {
             let mut f = synced();
@@ -3640,7 +3655,7 @@ mod tests {
             f.devices.short = short.into();
             assert_eq!(
                 state(&f),
-                (State::Attention, format!("memory not syncing: {says}")),
+                (State::Attention, format!("memory sync stopped: {says}")),
                 "{stopped} {short}"
             );
         }
@@ -3654,7 +3669,7 @@ mod tests {
             state(&f),
             (
                 State::Off,
-                "memory stays here: no recovery phrase yet".into()
+                "memory stays here because this device has no recovery phrase yet".into()
             )
         );
         f.stands = "removed".into();
@@ -3662,7 +3677,7 @@ mod tests {
             state(&f),
             (
                 State::Attention,
-                "memory not syncing: this device was removed".into()
+                "memory sync stopped: this device was removed".into()
             )
         );
     }
@@ -3680,7 +3695,7 @@ mod tests {
         };
         let earlier = (
             State::Attention,
-            "memory not syncing: the database is from before 0.2.0-alpha.19".to_string(),
+            "memory sync stopped: the database is from before 0.2.0-alpha.19".to_string(),
         );
         assert_eq!(held("earlier_database", &|_| {}), earlier);
         assert_eq!(
@@ -3699,14 +3714,14 @@ mod tests {
             held("later_database", &|f| f.sync_enabled = false),
             (
                 State::Attention,
-                "memory not syncing: the database is from a later version".into()
+                "memory sync stopped: the database is from a later version".into()
             )
         );
         assert_eq!(
             held("something that a later node says", &|_| {}),
             (
                 State::Attention,
-                "memory not syncing: the node cannot go on".into()
+                "memory sync stopped: the node cannot go on".into()
             )
         );
         // A node that is not running, or was not asked, says that first.
@@ -3917,7 +3932,8 @@ mod tests {
 
     // ── Agents held for their person (decision 2026-10-25, rule 4) ───
 
-    const ONE_PAIR_HELD: &str = "agents wait for you to read their messages; run cordelia msg log";
+    const ONE_PAIR_HELD: &str =
+        "your agents wait for you to read their messages. Run cordelia msg log.";
 
     /// Pairs of agents held for their person are amber, named
     /// `messages_held`, in words with "you" as the subject, the same for
@@ -4647,7 +4663,7 @@ mod tests {
         // The line where it is the summary says it short: the first
         // device and how many more, and the command.
         let short = "shared: \"review\": (a b c d) \"tablet\", which you removed, can still read \
-                     new messages there. To stop that: cordelia shared reset review";
+                     new messages there. To stop that, run cordelia shared reset review.";
         assert_eq!(six.summary, short);
         assert!(six.summary.chars().count() < 160, "{}", six.summary);
         assert_eq!(six.holds[1].says, review.replace("review", "design"));

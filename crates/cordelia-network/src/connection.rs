@@ -61,15 +61,15 @@ pub enum ConnectionError {
     #[error("QUIC connection error: {0}")]
     Quinn(String),
 
-    #[error("peer not connected: {0}")]
+    #[error("peer {0} is not connected")]
     NotConnected(NodeId),
 
-    #[error("peer already connected: {0}")]
+    #[error("peer {0} is already connected")]
     AlreadyConnected(NodeId),
 
     #[error(
-        "{0} answered at, or connected from, the address of a relay you set up, but with a key \
-         other than the one your configuration gives that relay"
+        "{0} is at the address of a relay that you set up. It does not use that relay's key from \
+         your configuration."
     )]
     NotTheRelay(NodeId),
 }

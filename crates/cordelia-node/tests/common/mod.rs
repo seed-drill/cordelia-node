@@ -1645,11 +1645,11 @@ pub fn named_in_a_line(node: &Node, label: &str) -> String {
 pub fn added_says(added: Option<&str>) -> String {
     match added {
         Some(added) => format!(
-            "memory: {added} was added. If you did not add it, remove it; if you did, run \
-             cordelia devices --clear"
+            "memory: {added} was added. If you did not add it, remove it. If you did, run \
+             cordelia devices --clear."
         ),
-        None => "memory: this device was added to your devices. To mark that seen: cordelia \
-                 devices --clear"
+        None => "memory: this device was added to your devices. To mark that seen, run \
+                 cordelia devices --clear."
             .to_string(),
     }
 }

@@ -314,7 +314,7 @@ fn a_database_from_a_later_version_is_refused_by_the_node_and_by_each_command() 
     let status = status_of(&device);
     assert_eq!(status["state"], "attention", "{status}");
     assert_eq!(
-        status["summary"], "memory not syncing: the database is from a later version",
+        status["summary"], "memory sync stopped: the database is from a later version",
         "{status}"
     );
     assert_eq!(status["held"]["by"], "later_database", "{status}");
@@ -323,7 +323,7 @@ fn a_database_from_a_later_version_is_refused_by_the_node_and_by_each_command() 
     // whether sync is on.
     held_up_is_red(
         &device,
-        "memory not syncing: the database is from a later version",
+        "memory sync stopped: the database is from a later version",
     );
     let said = device.cli(&["status"]);
     assert!(
@@ -427,7 +427,7 @@ fn a_database_from_before_alpha_19_is_refused_by_the_node_and_by_each_command() 
     // of its status. Its log names the step.
     device.start();
     wait_for("device healthy", &[&device], 30, || healthy(&device));
-    let says = "memory not syncing: the database is from before 0.2.0-alpha.19";
+    let says = "memory sync stopped: the database is from before 0.2.0-alpha.19";
     let status = status_of(&device);
     assert_eq!(status["held"]["by"], "earlier_database", "{status}");
     named(status["held"]["why"].as_str().unwrap(), &data);
@@ -549,7 +549,7 @@ fn a_step_that_does_not_finish_holds_the_node_and_is_tried_at_the_next_start() {
     says(status["held"]["why"].as_str().unwrap());
     held_up_is_red(
         &device,
-        "memory not syncing: a step of the database did not finish",
+        "memory sync stopped: a step of the database did not finish",
     );
     let said = device.cli(&["status"]);
     says(&said);
