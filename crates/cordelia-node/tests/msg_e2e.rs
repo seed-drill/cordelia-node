@@ -2903,7 +2903,10 @@ fn a_pair_stops_at_ten_until_a_person_reads_at_a_terminal_and_types_yes() {
     assert_eq!(status["level"], "amber", "{status}");
     assert_eq!(
         status["holds"].as_array().unwrap().last(),
-        Some(&json!({ "level": "amber", "what": "messages_held", "says": says })),
+        Some(&json!({
+            "level": "amber", "what": "messages_held", "says": says,
+            "acts": "you", "others": [], "command": "cordelia msg log",
+        })),
         "{status}"
     );
     // The plain status says it on a line of its own.

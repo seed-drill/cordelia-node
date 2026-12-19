@@ -4568,7 +4568,7 @@ mod tests {
                 "  Running:   yes, up 2h 03m",
                 "  Memory:    synced",
                 "  Devices:   2 devices under a recovery phrase",
-                "  Following: example.org/team/project, for team/project: 2 members, all in",
+                "  Subscribed: example.org/team/project, for team/project: 2 members, all in",
             ]
         );
         let next = format!("    {read} Next read in about 2 minutes.");
@@ -4580,7 +4580,7 @@ mod tests {
                 "  Sync errors: 0",
                 "  Memory:    synced",
                 "  Devices:   2 devices under a recovery phrase (change 4)",
-                "  Following: example.org/team/project, for team/project (channel a b c d)",
+                "  Subscribed: example.org/team/project, for team/project (channel a b c d)",
                 &next,
                 "    Members: alice-laptop (in) [one two three four five six], bob-desktop (in) \
                  [six five four three two one].",
@@ -4603,7 +4603,7 @@ mod tests {
         assert_eq!(
             lines_of(&f, &waits, "personal", false)[3..],
             [
-                "  Following: example.org/team/project, for team/project",
+                "  Subscribed: example.org/team/project, for team/project",
                 &next,
                 "    Members: alice-laptop (in), bob-desktop (in).",
                 "    Unread: 0 by you, 0 by an agent.",
@@ -4647,7 +4647,7 @@ mod tests {
                 "    conflict: notes.md",
                 "  Devices:   2 devices under a recovery phrase",
                 "    new device: desktop",
-                "  Following: example.org/team/project, for team/project: 2 members, all in",
+                "  Subscribed: example.org/team/project, for team/project: 2 members, all in",
             ]
         );
         // A device that no relay reaches shows its peers, though the level

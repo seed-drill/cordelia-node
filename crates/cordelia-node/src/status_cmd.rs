@@ -514,7 +514,7 @@ pub(crate) fn node_lines(
         for (n, line) in said.iter().enumerate() {
             let line = history_cmd::printable(line);
             match n {
-                0 => lines.push(format!("  Following: {line}")),
+                0 => lines.push(format!("  Subscribed: {line}")),
                 _ => lines.push(format!("  {line}")),
             }
         }

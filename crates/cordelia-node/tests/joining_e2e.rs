@@ -787,7 +787,7 @@ fn two_people_join_by_a_merged_pull_request_alone() {
     );
     let plain = bob.cli(&["status"]);
     assert!(
-        plain.contains(&format!("  Following: {REPOSITORY}, for {NAME}")),
+        plain.contains(&format!("  Subscribed: {REPOSITORY}, for {NAME}")),
         "{plain}"
     );
     assert!(plain.contains(&format!("    ◆ {joined}")), "{plain}");
@@ -827,7 +827,7 @@ fn two_people_join_by_a_merged_pull_request_alone() {
     let plain = bob.cli(&["status"]);
     assert!(
         plain.contains(&format!(
-            "  Following: {REPOSITORY}, for {NAME}: 2 members, all in"
+            "  Subscribed: {REPOSITORY}, for {NAME}: 2 members, all in"
         )),
         "{plain}"
     );
