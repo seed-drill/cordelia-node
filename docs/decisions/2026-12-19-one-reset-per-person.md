@@ -1,7 +1,7 @@
 # Decision: after a removal, one reset per person
 
 **Date**: 2026-12-19
-**Status**: Proposed. The owner asked for it on 19 December, after the reset of a shared channel at the alpha.24 update (issue #387, and the reviewer's three findings of that day). Not to be built without the owner's word after review.
+**Status**: Proposed. The owner asked for it on 19 December, after the reset of a shared channel at the alpha.24 update (issue #387, and the reviewer's three findings of that day). Revised after a review the same day: rule 2 asks that one device made both the act and the entry; the late entry needs no clock and is written once; a step asks the test again after the upgrade; the words no longer point to `shared move`. Not to be built without the owner's word.
 **Cited as**: "decision 2026-12-19 (one reset), rule 2".
 **Amends**: decision 2026-10-24 (removal), rule 23 (the person's ruling of 2 November, "made anew once on each device") and rule 25 (amended 13 November), and the shared record's item 66. It keeps every other rule of the removal record.
 
@@ -21,33 +21,38 @@ These are of main at 400c48b2, read for this record.
   - A channel made under the change that this device follows. The maker writes `made/<channel ID>` in that change's personal channel (`write_made`, line 680). Another device reads it (`made_under_the_change_followed`, line 731). This is rule 25, amended 13 November.
 - The second case asks that the filing in force came as made (`filing.came != FiledAs::Made` returns false, line 732). A reset files its new channel as made anew (`FiledAs::Moved(from)`). Only `shared new` writes `made/` (`sharing.rs`, line 824). A reset does not.
 - So a channel that one device of the person resets is not clean on the person's other devices. A group of channels first held after a removal has no removed device to name (issue #279). This is why the hold of 19 December names no device.
-- A device keeps a row of each reset that it made (`shared_anew_made`: the old channel, the new channel, and `made_at`). The row stays while the old channel is moved from. Only a drop or a forget removes it (`shared.rs`, lines 1159 and 1181).
-- A device knows when it applied the change it follows: `look.applied_at`, the time when it left the generation before (`look.rs`, line 430).
+- A device keeps a row of each reset that it made (`shared_anew_made`: the old channel, the new channel, and the offer's revision). The row stays while the old channel is moved from. Only a drop or a forget removes it (`shared.rs`, lines 1159 and 1181).
+- A filing as moved does not show who made the channel. A reset files its new channel as `Came::Moved` (`shared_anew.rs`, line 1337), and so does a move to another device's offer (line 2400). Each act names its maker (`cordelia-crypto/src/acts.rs`, line 344).
+- When a device first holds a channel that is not clean and not made, `ask_again` drops its record of first holding in the same read (`shared.rs`, lines 878 to 881). `follow_the_lists` asks the test only when a channel comes to be held (lines 523 to 529). So nothing asks the test again later.
 
 ## 2. The rules
 
-**Rule 1. A reset writes the record of a channel made.** At a reset, where the device knows of a removal, the device writes `made/<new channel ID>` in the personal channel of the change it follows. This is the same entry, written the same way, as at `shared new` (`write_made`). The maker keeps the new channel as first held clean under that change.
+**Rule 1. A reset writes the record of a channel made.** Where the device knows of a removal, each reset writes `made/<new channel ID>` in the personal channel of the change that the device follows. This is the same entry, written the same way, as at `shared new` (`write_made`). It is written in `make_anew_of`, so that it covers every reset: `shared reset`, the reset at a removal, the reset owed after a recovery, and the reset after the switch. The maker keeps the new channel as first held clean under that change.
 
-**Rule 2. A channel that a device of the person made anew under the change followed is clean on the person's other devices.** `made_under_the_change_followed` also takes a filing in force that came as made anew. Each other test stays as it is:
+**Rule 2. A channel that a device of the person made anew under the change followed is clean on the person's other devices.** `made_under_the_change_followed` and `ask_again` also take a filing in force that came as made anew, where all of these hold:
 - the personal channel of the change that this device follows holds `made/<its ID>`;
 - a device that counts there now signed it;
 - it names that change by its number and its hash;
-- that change is clear here, and this device stands applied under it.
+- that change is clear here, and this device stands applied under it;
+- **the act in force that files the channel has the same maker as the `made/` entry.** For a filing as made, this was true already. For a filing as made anew, it is new. A device that moved to the offer while it still followed an earlier change made its own act. That act puts the card in the earlier change's lists, and its maker wrote no `made/` entry. So that channel stays not clean.
 
-The same holds wherever rule 25 (amended 13 November) says "a filing in force that is one made". `ask_again` is an example. That rule now reads "one made or made anew".
-
-**Rule 3. A reset made before this version gets its record late.** At its start, and after each statement it applies, a device writes `made/<new channel ID>` for each row of `shared_anew_made` where all of these hold:
+**Rule 3. A reset made before this version gets its record late, once.** At the first start of this version only, a device writes `made/<new channel ID>` for each row of `shared_anew_made` where all of these hold:
 - the device holds the new channel;
-- the device knows of a removal;
-- the row's `made_at` is at or after `applied_at` of the change it follows.
+- the device knows of a removal, and the change it follows is clear here (`write_made` refuses otherwise, and then rule 3 writes nothing);
+- the offer of that reset, as this device keeps it, seals to no key that this device knows is removed (`seals_removed`).
 
-It writes each entry once. It writes nothing where `applied_at` is not known. Rule 1's entry, written late, says no more than rule 1's: this device made the channel anew while it followed this change.
+The last test needs no clock. A reset seals its offer to every device of the person (`staying_with_no_question`, `shared_anew.rs`, lines 709 to 716). So an offer that seals to no removed key was made after the device knew of every removal that it knows now. Its card went only into the lists of a change that no removed key reads. Where the device cannot read that offer, it writes nothing.
 
-**Rule 4. The words point to the one step.** On a device where a channel is not clean, the hold and the refusal of `shared move` name the step that clears it:
-- Where an offer to move holds a channel that is clean here by rule 2: "\"<name>\" was reset on another of your devices. Run `cordelia shared move <name>` to move to it." The hold's `command` is `cordelia shared move <name>`.
-- In every other case, the words of rule 25 stay. They tell the person to reset on this device.
+**Rule 4. Asked again after the upgrade, once.** At the first start of this version only, a device keeps a record of first holding (not clean, under the change it follows) for each channel where all of these hold:
+- the device holds the channel, and the channel has a mark;
+- the filing in force came as made anew;
+- the mark is of no removal's time (`removed_at(since)` is none): the channel was first held after a removal.
 
-**Rule 5. A removal still marks every channel held.** A removal makes each shared channel that the person holds not clean, as rule 23 says. This includes a channel whose repository line already leaves out the removed key. The card of every shared channel is filed in the person's lists. Every key in the devices list could read those lists until the removal. The line's `without` covers only the channel's own table of keys. So no record shows that the removed key never read the card. The reviewer's finding of 19 December (the hold on the MacBook) is a hold of this rule. It is not a fault.
+`ask_again` then asks rule 2's test of it in the next reads. This step makes nothing clean by itself. Only rule 2's test does that.
+
+**Rule 5. The words of the hold.** Where rule 25's words tell the person to reset on this device, they add one sentence: "If you reset it on another of your devices, this device follows that reset, and this hold goes." The hold's `command` stays `cordelia shared reset <name>`.
+
+**Rule 6. A removal still marks every channel held.** A removal makes each shared channel that the person holds not clean, as rule 23 says. This includes a channel whose repository line already leaves out the removed key. The card of every shared channel carries its seed (`shared_anew.rs`, line 1394), and the card is filed in the person's lists. Every key in the devices list could read those lists until the removal. The line's `without` covers only the channel's own table of keys: it is used for other people's hand-overs and new lines. So no record shows that the removed key never read the seed. The reviewer's finding of 19 December (the hold on the MacBook) is a hold of this rule. It is not a fault.
 
 ## 3. Why it is safe
 
@@ -56,36 +61,43 @@ The argument is the one of rule 25, amended 13 November. It applies in the same 
 - A reset makes a new seed. The device seals it only to the keys that stay. It leaves out each key that it knows is removed (`shared_anew.rs`: "left out, because you removed it").
 - The device files the new channel's card in the lists of the change it follows. The removed key cannot read those lists: the removal made a new personal secret.
 - The `made/` entry is in the personal channel of that change. A removed key cannot write there. Nothing that it signs counts there. A copy carried into a later change still names the change it was written under, so a later device does not take it as of its own change.
-- A device writes the entry only while it follows that change, and only where it knows of a removal. A reset made before the device applied the change gets no entry (rule 3). That channel stays not clean, as now.
+- A device writes the entry only while it follows that change, and only where it knows of a removal. A late entry (rule 3) is written only for an offer that seals to no removed key.
+- Rule 2 asks that the act in force and the `made/` entry have one maker. So a device that moved to the offer under an earlier change does not make the channel clean.
+- A reset by another person also files the channel as made anew on the person's devices. No device of the person wrote `made/` for it, so it stays not clean, as now.
 
 What a removed key could still do is unchanged. It holds every seed that the person held while it counted. Each channel made before the removal stays not clean until one device of the person resets it.
 
 ## 4. Its cost and its limits
 
-- **One reset per person, not per device.** The person's other devices move with `shared move`. The other people get one offer for each channel. The repository line changes once.
-- **Two of the person's devices may reset at once.** Each writes its entry. The other people get two offers, as now. Neither channel is not clean on the person's devices. The repository line names one of them, and `shared move` follows that line (decision 2026-11-06 (joining)).
-- **A reset made before the device applied the change** is still not clean on the other devices. Reset it again, as now.
+- **One reset per person, not per device.** The person's other devices follow the reset in their lists (removal record, rule 24), and hold the new channel clean. The other people get one offer for each channel. The repository line changes once.
+- **Two of the person's devices may reset at once.** Each writes its entry. The other people get two offers, as now. The repository line names one of them (decision 2026-11-06 (joining)).
+- **A device that moved to the offer while it followed an earlier change** makes the channel not clean on the person's devices (rule 2). Reset it again, as now.
+- **A reset whose offer sealed to a key removed later** gets no late entry (rule 3). Reset it again, as now.
 - **A device of the version before** reads no `made/` entry for a channel made anew. It holds the channel not clean, as now. That is safe, and it costs that device's own reset.
+- **Rules 3 and 4 run once, at the first start of this version.** A device that misses them (for example, it was not clear then) gets no late entry. Reset it again, as now.
 
 ## 5. What does not change
 
 - The removed-device hold: amber, for 7 days, on the device that holds a channel not clean (property 16, T16).
 - The words and the order of `shared reset`.
-- The wire, the entries and the tables. The `made/` entry exists already. Rule 3 reads tables that exist already.
+- The wire, the entries and the tables. The `made/` entry exists already. Rules 3 and 4 read tables that exist already.
 - The other people. Their devices know nothing of the person's removal.
 
 ## 6. The tests that hold it
 
-- A person has two devices, and removes a third. The first device resets a channel. The second device holds the new channel clean, and moves to it with no reset. The other person's device gets one offer.
-- A reset made before the device applied the change is not clean on the second device.
+- A person has two devices, and removes a third. The first device resets a channel. The second device holds the new channel clean, with no reset. The other person's device gets one offer.
+- The lists come to the second device before the `made/` entry. The channel is not clean until the entry comes, then clean.
+- A device that moved to the offer while it followed the earlier change: the channel stays not clean on the person's other devices.
 - A `made/` entry that a removed key signed does not make a channel clean.
 - A `made/` entry carried into a later change does not make a channel clean under that later change.
-- Rule 3 writes the entry once, for a reset made under the change followed. It writes none for a reset made before.
-- The words of rule 4: `move` where an offer is clean here, `reset` in every other case.
+- Another person's reset, which the person's device moved to, stays not clean.
+- Rule 3: an entry for a reset whose offer seals to no removed key, and none for one whose offer seals to a removed key. None where the change is not clear.
+- Rule 4, the upgrade: a channel that the version before marked on the second device is clean after the first start, once the first device has written its late entry.
+- The words of rule 5.
 - The threat model's T16 and property 16 tests still pass.
 
 ## 7. Slices
 
 1. Rules 1 and 2, with their tests.
-2. Rule 3, with its tests.
-3. Rule 4's words, the threat model, and the removal record's Status line.
+2. Rules 3 and 4 (the first start), with their tests.
+3. Rule 5's words, the threat model, and the removal record's Status line.
