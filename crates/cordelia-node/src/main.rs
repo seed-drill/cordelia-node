@@ -1302,7 +1302,7 @@ mod tests {
             channel.warning().0
         );
         assert!(
-            channel.warning().0.ends_with(&written(2)),
+            channel.warning().0.ends_with(&format!("{}.", written(2))),
             "{}",
             channel.warning().0
         );
@@ -3374,7 +3374,7 @@ mod tests {
         assert_eq!(
             shown.summary,
             "shared: \"design-review\": (a b c d) \"old laptop\", which you removed, can still \
-             read new messages there. To stop that: cordelia shared reset design-review"
+             read new messages there. To stop that, run cordelia shared reset design-review."
         );
         let (memory, shared, _) = memory_and_shared(&f);
         assert_eq!(memory_line(&memory.summary), "  Memory:    synced");
@@ -3405,10 +3405,7 @@ mod tests {
         // Beside another amber hold: that one is under `Memory:`.
         f.devices.said_left = 1;
         let (memory, shared, _) = memory_and_shared(&f);
-        assert_eq!(
-            memory_line(&memory.summary),
-            "  Memory:    a device has left"
-        );
+        assert_eq!(memory_line(&memory.summary), "  Memory:    a device left");
         assert!(!shared.is_empty());
         assert!(
             memory
@@ -3640,10 +3637,21 @@ mod tests {
             include_str!("../../cordelia-network/src/connection.rs"),
             &["pub enum ConnectionError"],
         ),
+        // What a read of the relays gives as why it read nothing, which
+        // `sync carry` and `recover` say after "not read: ".
         (
             "cordelia-node/src/device_entries.rs",
             include_str!("device_entries.rs"),
-            &["let read_as = LeftRead::NotRead("],
+            &[
+                "const AT_ITS_COUNT",
+                "async fn through_the_door(",
+                "async fn read_left(",
+            ],
+        ),
+        (
+            "cordelia-node/src/device_entries/leave.rs",
+            include_str!("device_entries/leave.rs"),
+            &["const PROOF_NOT_NOW", "pub async fn left("],
         ),
         (
             "cordelia-node/src/indicator.rs",
@@ -3651,29 +3659,55 @@ mod tests {
             &[
                 "pub fn warning(&self)",
                 "pub fn removed_holds_shared_says(",
+                "pub fn removed_holds_shared_summary(",
+                "pub fn repository_says(",
+                "pub fn detail(&self)",
                 "fn stopped_says(",
                 "fn held_says(",
                 "const NO_PHRASE_SAYS",
                 "const NOT_APPLIED_SAYS",
+                "pub const FINISH_UPDATE_SAYS",
+                "pub fn not_updated_says(",
+                "pub fn reset_waits_says(",
+                "pub fn reset_by_its_maker_says(",
+                "fn reset_command(",
                 "pub fn holds(f: &Facts)",
                 "const LATEST",
                 "pub const MESSAGES_HELD_SAYS",
                 "fn folders_after(",
                 "pub fn derive(",
                 "fn of_its_folders(",
+                "pub fn unread_shared_says(",
+                "pub fn unread_says(",
+                "pub fn with_unread(",
+                "pub fn line(",
+                "pub fn bar(",
+                "pub fn ago(",
             ],
         ),
+        // The labels of the status's lines. What `cordelia status` prints
+        // is in `status_cmd.rs`.
         (
             "cordelia-node/src/main.rs",
             include_str!("main.rs"),
             &[
-                "fn cmd_status(",
-                "fn node_lines(",
-                "fn not_running_line(",
+                "fn memory_line(",
+                "fn shared_line(",
+                "fn messages_line(",
                 "fn cmd_channels(",
                 "fn names_held(",
                 "fn cmd_stats(",
                 "fn storage_line(",
+            ],
+        ),
+        (
+            "cordelia-node/src/status_cmd.rs",
+            include_str!("status_cmd.rs"),
+            &[
+                "fn cmd_status(",
+                "fn node_lines(",
+                "fn not_running_line(",
+                "fn format_uptime(",
             ],
         ),
         (
@@ -3710,7 +3744,13 @@ mod tests {
     /// when its words are written: a source not yet in `PLAIN_SOURCES` goes
     /// there too. The last slice of that record adds the test that
     /// `STE_SOURCES` equals `PLAIN_SOURCES`.
-    const STE_SOURCES: &[&str] = &[];
+    const STE_SOURCES: &[&str] = &[
+        "cordelia-network/src/connection.rs",
+        "cordelia-node/src/device_entries.rs",
+        "cordelia-node/src/device_entries/leave.rs",
+        "cordelia-node/src/indicator.rs",
+        "cordelia-node/src/status_cmd.rs",
+    ];
 
     /// The most words in a sentence (decision 2026-12-19 (one model), rule
     /// 4).
@@ -3793,12 +3833,13 @@ mod tests {
     }
 
     /// The item of `src` that starts at `start`: to its closing brace, or
-    /// to its `;` where it has no body.
+    /// to its `;` where it has no body. A `;` in brackets, as in a
+    /// parameter `&[u8; 32]`, does not end it.
     fn item<'a>(src: &'a str, start: &str) -> &'a str {
         let at = src
             .find(start)
             .unwrap_or_else(|| panic!("no {start} in the source"));
-        let (mut i, mut depth) = (at, 0usize);
+        let (mut i, mut depth, mut within) = (at, 0usize, 0usize);
         while i < src.len() {
             let (next, _) = past(src, i);
             if next != i {
@@ -3809,7 +3850,9 @@ mod tests {
                 b'{' => depth += 1,
                 b'}' if depth == 1 => return &src[at..=i],
                 b'}' => depth = depth.saturating_sub(1),
-                b';' if depth == 0 => return &src[at..=i],
+                b'(' | b'[' => within += 1,
+                b')' | b']' => within = within.saturating_sub(1),
+                b';' if depth == 0 && within == 0 => return &src[at..=i],
                 _ => {}
             }
             i += 1;
@@ -4600,7 +4643,7 @@ mod tests {
                 "  Running:   yes, up 2h 03m",
                 "  Problem:   the node cannot go on: the database is newer",
                 "  Memory:    1 conflict",
-                "    also:     To know: a device has left",
+                "    also:     To know: a device left",
                 "    conflict: notes.md",
                 "  Devices:   2 devices under a recovery phrase",
                 "    new device: desktop",
@@ -4649,7 +4692,7 @@ mod tests {
             held_pairs: 1,
             ..Default::default()
         };
-        let says = "agents wait for you to read their messages; run cordelia msg log";
+        let says = "your agents wait for you to read their messages. Run cordelia msg log.";
         let shown = indicator::shown(&f);
         assert_eq!(shown.level, Some(indicator::Level::Amber));
         assert_eq!(shown.summary, says);
@@ -4666,10 +4709,7 @@ mod tests {
         f.devices.said_left = 1;
         f.held_pairs = 2;
         let (memory, _, _) = memory_and_shared(&f);
-        assert_eq!(
-            memory_line(&memory.summary),
-            "  Memory:    a device has left"
-        );
+        assert_eq!(memory_line(&memory.summary), "  Memory:    a device left");
         assert!(
             memory
                 .holds
@@ -4678,7 +4718,7 @@ mod tests {
         );
         assert_eq!(
             messages_line(&messages_held(&f).unwrap().says),
-            "  Messages:  agents wait for you to read their messages; run cordelia msg log"
+            "  Messages:  your agents wait for you to read their messages. Run cordelia msg log."
         );
         // With none, there is no line.
         f.held_pairs = 0;

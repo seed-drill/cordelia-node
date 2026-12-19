@@ -2897,7 +2897,7 @@ fn a_pair_stops_at_ten_until_a_person_reads_at_a_terminal_and_types_yes() {
     // The status says the one pair held, as an amber hold, last of the
     // holds, below what is said of the person's devices (decision
     // 2026-10-25, rule 4).
-    let says = "agents wait for you to read their messages; run cordelia msg log";
+    let says = "your agents wait for you to read their messages. Run cordelia msg log.";
     let status = status_of(laptop);
     assert_eq!(status["messages"]["held_pairs"], 1, "{status}");
     assert_eq!(status["level"], "amber", "{status}");
@@ -3862,7 +3862,7 @@ fn a_bound_set_on_the_desktop_holds_on_both() {
     let status = two.laptop.cli(&["status"]);
     assert!(!status.contains("  Messages:  between "), "{status}");
     assert!(
-        status.contains("agents wait for you to read their messages; run cordelia msg log"),
+        status.contains("your agents wait for you to read their messages. Run cordelia msg log."),
         "{status}"
     );
 }

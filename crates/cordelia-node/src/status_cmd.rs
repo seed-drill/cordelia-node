@@ -107,13 +107,13 @@ pub(crate) fn cmd_status(
                 });
             }
             if status.facts.outbox_waiting > 0 {
-                details.push(format!("Waiting to send: {}", status.facts.outbox_waiting));
+                details.push(format!("To send: {}", status.facts.outbox_waiting));
             }
         }
         if let Some(sync) = &status.sync {
             let folders = folders_that_sync(&sync["report"]).count();
             if folders > 0 {
-                details.push(format!("Folders syncing: {folders}"));
+                details.push(format!("Folders that sync: {folders}"));
             }
             if let Some(at) = sync["last_change_at"]
                 .as_str()
@@ -292,7 +292,7 @@ pub(crate) fn cmd_status(
 
     let identity_path = data_dir.join("identity.key");
     if !identity_path.exists() {
-        println!("Node not initialised. Run `cordelia init` first.");
+        println!("Cordelia is not set up on this device. Run cordelia init.");
         return Ok(());
     }
 
@@ -363,7 +363,7 @@ pub(crate) fn cmd_status(
         if config.network.accepts_inbound() {
             println!("  P2P port:  {}", config.node.p2p_port);
         } else {
-            println!("  P2P:       outbound only (no listening port)");
+            println!("  P2P:       outbound only (it listens on no port)");
         }
         println!("  Role:      {}", config.network.role);
     }

@@ -278,7 +278,7 @@ fn a_persons_devices_and_a_relay_of_alpha_23_are_updated_in_place() {
             holds_of(n)
                 .contains(&(
                     "update".to_string(),
-                    "memory: finish the update: run cordelia renew".to_string(),
+                    "memory: to finish the update, run cordelia renew".to_string(),
                 ))
                 .then_some(())
         });

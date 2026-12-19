@@ -1681,7 +1681,7 @@ fn a_command_asks_no_address_but_the_nodes_own() {
         );
         let out = n.command_given(&given, &["status", "--line"]);
         let line = String::from_utf8_lossy(&out.stdout);
-        assert!(line.contains("▲ memory: node not asked"), "{line}");
+        assert!(line.contains("▲ memory: the node was not asked"), "{line}");
         let tooltip = said["tooltip"].as_str().unwrap();
         assert!(
             tooltip.contains("not asked") && tooltip.contains(&named),
@@ -3715,7 +3715,7 @@ fn a_node_of_alpha_23_is_refused_at_the_handshake() {
             .collect()
     };
     let not_updated = format!(
-        "memory: {} has not updated yet",
+        "memory: {} is not updated yet",
         named_in_a_line(&desktop, "desktop")
     );
     wait_for(
@@ -3726,7 +3726,7 @@ fn a_node_of_alpha_23_is_refused_at_the_handshake() {
             let holds = holds(&laptop);
             (holds.contains(&(
                 "update".to_string(),
-                "memory: finish the update: run cordelia renew".to_string(),
+                "memory: to finish the update, run cordelia renew".to_string(),
             )) && holds.contains(&("not_updated".to_string(), not_updated.clone())))
             .then_some(())
         },
