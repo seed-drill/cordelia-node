@@ -59,13 +59,18 @@ fn channel_of(n: &Node, name: &str) -> Option<serde_json::Value> {
 /// `extra` arguments. Returns the channel's four words.
 fn makes(n: &Node, name: &str, extra: &[&str]) -> String {
     let mut at = n.at_terminal(&[&["shared", "new", name], extra].concat());
-    at.says(&format!("This makes the shared channel \"{name}\" at "))
-        .says("Type yes to go on")
-        .types("yes");
+    // In this version's words, or in those of the version before, which
+    // runs some tests' nodes (`node_run_by`).
+    at.says_one_of(&[
+        format!("This makes the shared channel \"{name}\" at ").as_str(),
+        format!("This makes \"{name}\" at ").as_str(),
+    ]);
+    at.says("Type yes to go on").types("yes");
     let said = at.done();
     let words = said
         .split(&format!("Made \"{name}\". It is channel "))
         .nth(1)
+        .or_else(|| said.split(&format!("Made \"{name}\": channel ")).nth(1))
         .and_then(|rest| rest.split('.').next())
         .unwrap_or_else(|| panic!("{}: no channel made:\n{said}", n.name))
         .to_string();
@@ -82,8 +87,11 @@ fn shares(n: &Node, name: &str, key: &str) -> String {
         .says("Type yes to go on")
         .types("yes");
     let said = at.done();
+    // In this version's words, or in those of the version before, which
+    // runs some tests' nodes (`node_run_by`).
     assert!(
-        said.contains("Shared. On the other device, run this within the hour:"),
+        said.contains("Shared. On the other device, run this within the hour:")
+            || said.contains("Handed over. On the other device, within the hour, run:"),
         "{said}"
     );
     said
@@ -103,7 +111,10 @@ fn accepting(n: &Node, key: &str, name: &str) -> AtTerminal {
     at.says(&format!("must be: {}.", six_words_of(key)))
         .says("Type yes to go on")
         .types("yes");
-    at.says("This device asks your relays for the channel that");
+    at.says_one_of(&[
+        "This device asks your relays for the channel that",
+        "Asking your relays for what",
+    ]);
     at
 }
 
@@ -1738,10 +1749,18 @@ fn a_subscription_and_an_unsubscription_survive_a_statement_and_the_removal_of_t
 /// 2026-10-10 §7).
 const LABEL_FIRST: &str = "The devices that you named come first.";
 
+/// [`LABEL_FIRST`] in the words of the version before.
+const LABEL_FIRST_BEFORE: &str =
+    "A key you label is listed first, before keys you have not labelled";
+
 /// What every making anew says before its new channel line (decision
 /// 2026-11-06 (joining), rule 5).
 const PUT_THE_LINE: &str = "If a repository's list names this channel, put this line in place \
                             of its channel line, in a pull request:";
+
+/// [`PUT_THE_LINE`] in the words of the version before.
+const PUT_THE_LINE_BEFORE: &str = "If this channel follows a repository's list, put this line in \
+                                   place of its channel line, in a pull request:";
 
 /// `cordelia shared reset <name>` on `n`, at a terminal: it lists every key
 /// first; each key it asks about is answered as `answers` says of the key
@@ -1749,31 +1768,47 @@ const PUT_THE_LINE: &str = "If a repository's list names this channel, put this 
 /// be asked again; then its yes. What it said.
 fn makes_anew(n: &Node, name: &str, answers: &[(String, &str)], again: &[&str]) -> String {
     let mut at = n.at_terminal(&["shared", "reset", name]);
-    at.says(LABEL_FIRST);
+    // In this version's words, or in those of the version before, which
+    // runs some tests' nodes (`node_run_by`).
+    at.says_one_of(&[LABEL_FIRST, LABEL_FIRST_BEFORE]);
+    // Each key's question, in the words of each version.
     let questions: Vec<String> = answers
         .iter()
-        .map(|(key, _)| format!("Keep ({}) ", six_words_of(key)))
+        .flat_map(|(key, _)| {
+            let six = six_words_of(key);
+            [format!("Keep ({six}) "), format!("Does ({six}) ")]
+        })
         .collect();
     let questions: Vec<&str> = questions.iter().map(String::as_str).collect();
+    let keep_or_out = ["Type keep or out: ", "out for the rest: "];
     let mut asked_again = again.iter();
     for _ in answers {
-        let which = at.says_one_of(&questions);
-        at.says("Type keep or out: ");
+        let which = at.says_one_of(&questions) / 2;
+        at.says_one_of(&keep_or_out);
         if let Some(first) = asked_again.next() {
             at.types(first);
-            at.says("Type keep, out, or out for the rest.");
-            at.says(questions[which]).says("Type keep or out: ");
+            at.says_one_of(&[
+                "Type keep, out, or out for the rest.",
+                "Type keep or out, or out for the rest.",
+            ]);
+            at.says_one_of(&questions[2 * which..2 * which + 2]);
+            at.says_one_of(&keep_or_out);
         }
         at.types(answers[which].1);
     }
-    at.says("own devices among them. Devices left out: ")
-        .says("Type yes to go on")
-        .types("yes");
+    at.says_one_of(&[
+        "own devices among them. Devices left out: ",
+        "own devices among them. Left out: ",
+    ]);
+    at.says("Type yes to go on").types("yes");
     // The new channel line follows what it made (decision 2026-11-06
     // (joining), rule 5).
-    at.says(&format!("Reset \"{name}\". It is channel "))
-        .says(PUT_THE_LINE)
-        .says("channel ");
+    at.says_one_of(&[
+        format!("Reset \"{name}\". It is channel ").as_str(),
+        format!("Made \"{name}\" anew: it is channel ").as_str(),
+    ]);
+    at.says_one_of(&[PUT_THE_LINE, PUT_THE_LINE_BEFORE]);
+    at.says("channel ");
     at.done()
 }
 
@@ -1798,9 +1833,11 @@ fn moves(all: &[&Node], n: &Node, name: &str, to: Option<&str>) -> String {
         args.extend(["--to", to]);
     }
     let mut at = n.at_terminal(&args);
-    at.says("These devices stay if they can open their part.")
-        .says("Type yes to go on")
-        .types("yes");
+    at.says_one_of(&[
+        "These devices stay if they can open their part.",
+        "These stay, each if its seal opens for it",
+    ]);
+    at.says("Type yes to go on").types("yes");
     let said = at.done();
     assert!(
         said.contains(&format!("Moved \"{name}\" to channel ")),
@@ -2187,7 +2224,8 @@ fn labels_key(n: &Node, key: &str, label: &str) {
     at.says("Type yes to go on").types("yes");
     let said = at.done();
     assert!(
-        said.contains("The device (") && said.contains(" on each of your devices."),
+        (said.contains("The device (") && said.contains(" on each of your devices."))
+            || said.contains("Labelled ("),
         "{said}"
     );
 }

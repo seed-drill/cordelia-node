@@ -1745,18 +1745,26 @@ pub fn words_shown(said: &str) -> String {
 /// `cordelia phrase` on a device that follows none: an Enter to see the
 /// words, which are read off the terminal, as a person writes them down,
 /// and typed back. Returns the words. A device of the version before
-/// ([`node_run_by`]) asks the same.
+/// ([`node_run_by`]) asks the same, in its own words: those before
+/// decision 2026-12-19 (one model).
 pub fn makes_a_phrase(device: &Node, label: &str) -> String {
     let mut at = device.at_terminal(&["phrase", "--name", label]);
-    at.says("press Enter to see your new recovery phrase")
-        .types("");
+    at.says_one_of(&[
+        "press Enter to see your new recovery phrase",
+        "press Enter to see your new phrase",
+    ]);
+    at.types("");
     at.says("Press Enter when you have");
     let words = words_shown(&at.said);
     at.types("");
     at.says("Now type the words back");
     at.types(&words);
     let said = at.done();
-    assert!(said.contains("is under the new recovery phrase"), "{said}");
+    assert!(
+        said.contains("is under the new recovery phrase")
+            || said.contains("follows the new recovery phrase"),
+        "{said}"
+    );
     words
 }
 
@@ -1790,7 +1798,8 @@ pub fn adds(adder: &Node, new: &Node, label: &str) -> (String, String) {
 /// ended, and a test that went on at once would go on before the device
 /// stands where the test takes it to stand.
 pub fn became_of_the_key(device: &Node, key: &str, said: String) -> String {
-    if !said.contains("Nothing was received yet") {
+    // In the words of this version, or of the version before.
+    if !said.contains("Nothing was received yet") && !said.contains("Nothing was taken yet") {
         return said;
     }
     let became = wait_for(
@@ -1835,7 +1844,9 @@ pub fn renews(device: &Node, answers: &[&str], words: &str) -> AtTerminal {
 /// then its yes, then the phrase.
 fn changes(at: &mut AtTerminal, answers: &[&str], words: &str) {
     for answer in answers {
-        at.says("Type stays or removed").types(answer);
+        // In the words of this version, or of the version before.
+        at.says_one_of(&["Type stays or removed", "Type `stays` or `removed`"]);
+        at.types(answer);
     }
     at.says("Make this change?")
         .says("Type yes to go on")
@@ -1882,7 +1893,11 @@ pub fn clears_what_it_tells(n: &Node) {
     assert_eq!(told, 1, "{}: one thing to clear", n.name);
     let mut at = n.at_terminal(&["devices", "--clear"]);
     at.says("Type yes to go on").types("yes");
-    assert!(at.done().contains("It is cleared on this device."));
+    let said = at.done();
+    assert!(
+        said.contains("It is cleared on this device.") || said.contains("Cleared on this device."),
+        "{said}"
+    );
 }
 
 /// The folder Claude Code keeps for a session started in `dir`.
