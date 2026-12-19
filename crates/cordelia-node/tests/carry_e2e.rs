@@ -170,7 +170,7 @@ fn what_a_device_that_never_returned_had_sent_is_carried_by_command() {
         "{said}"
     );
     assert!(!said.contains("Could not read"), "{said}");
-    assert!(!said.contains("now holds"), "{said}");
+    assert!(!said.contains("now has"), "{said}");
     assert_eq!(held(&laptop), at_the_desktop);
     wait_for("the file is in the laptop's folder", &all, 120, || {
         (read(&l_mem.join("late.md"))?.as_str() == "the desktop's last words\n").then_some(())
@@ -400,7 +400,7 @@ fn from_holds_a_name_only_once_something_is_taken_and_unmap_lets_go_of_it() {
         .types(&words);
     let said = at.done();
     println!("{said}");
-    assert!(said.contains("lab: 2 versions brought in"), "{said}");
+    assert!(said.contains("lab: 2 versions copied in"), "{said}");
     assert!(
         said.contains("This device now has lab and lists it, with no folder mapped to it"),
         "{said}"
@@ -585,9 +585,9 @@ fn what_a_removed_device_wrote_comes_in_only_by_from_with_the_phrase() {
     let no_terminal = laptop.refused(&["sync", "carry", "lab", "--from", "desktop"]);
     assert!(no_terminal.contains("terminal"), "{no_terminal}");
     let no_name = laptop.refused(&["sync", "carry", "--phrase"]);
-    assert!(no_name.contains("is for one name"), "{no_name}");
+    assert!(no_name.contains("needs a name"), "{no_name}");
     let both = laptop.refused(&["sync", "carry", "lab", "--from", "desktop", "--phrase"]);
-    assert!(both.contains("are two carries"), "{both}");
+    assert!(both.contains("are two different copies"), "{both}");
     // A label that names no removed key.
     let nobody = laptop
         .at_terminal(&["sync", "carry", "lab", "--from", "phone"])
@@ -713,7 +713,7 @@ fn what_a_removed_device_wrote_comes_in_only_by_from_with_the_phrase() {
     at.says("Type your recovery phrase, one word at a time")
         .types(&words);
     let said = at.done();
-    assert!(said.contains("lab: 1 version brought in"), "{said}");
+    assert!(said.contains("lab: 1 version copied in"), "{said}");
     wait_for("the folder takes the version", &all, 120, || {
         (read(&l_mem.join("first.md"))?.as_str() == "edited on the desktop\n").then_some(())
     });
@@ -756,7 +756,7 @@ fn what_a_removed_device_wrote_comes_in_only_by_from_with_the_phrase() {
     });
     let listed = laptop.cli(&["sync", "carry", "lab", "--from"]);
     assert!(listed.contains(&signed), "{listed}");
-    assert!(!listed.contains("already brought back"), "{listed}");
+    assert!(!listed.contains("already copied back"), "{listed}");
 }
 
 /// A generation whose secret a device never held is read with the
@@ -909,7 +909,7 @@ fn a_generation_that_a_device_never_held_is_read_with_the_phrase() {
         assert!(
             refused
                 .to_string()
-                .contains("is not signed by the key that the word"),
+                .contains("is not signed for this use of the recovery phrase"),
             "{refused}"
         );
     }
@@ -1036,7 +1036,7 @@ fn a_carried_name_is_not_let_go_while_no_relay_holds_what_it_brought() {
         120,
         || {
             let said = laptop.cli(&["sync", "carry", "lab"]);
-            said.contains("lab: 2 versions brought in").then_some(())
+            said.contains("lab: 2 versions copied in").then_some(())
         },
     );
     wait_for(
@@ -1111,7 +1111,7 @@ fn a_carried_name_is_not_let_go_while_no_relay_holds_what_it_brought() {
 fn a_relay_that_dropped_a_carried_channel_keeps_the_name_held() {
     let (mut relay, laptop, _desktop, _) = the_desktop_wrote_lab_and_left();
     let said = laptop.cli(&["sync", "carry", "lab"]);
-    assert!(said.contains("lab: 2 versions brought in"), "{said}");
+    assert!(said.contains("lab: 2 versions copied in"), "{said}");
     wait_for(
         "the laptop has sent what it carried",
         &[&relay, &laptop],
@@ -1214,7 +1214,7 @@ fn lab_is_carried_where_no_relay_takes_it(relay: &mut Node, laptop: &Node) -> u6
         120,
         || {
             let said = laptop.cli(&["sync", "carry", "lab"]);
-            said.contains("lab: 2 versions brought in").then_some(())
+            said.contains("lab: 2 versions copied in").then_some(())
         },
     );
     wait_for(

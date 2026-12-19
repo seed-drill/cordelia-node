@@ -718,8 +718,8 @@ pub fn refusal_line(word: &str, said: &Value, folder: &str, does: Does) -> Optio
         "sync_off" => says::SYNC_OFF.into(),
         "no_place" => says::NO_PLACE.into(),
         "not_mapped" => format!(
-            "This folder is not mapped, so no agent of yours runs here, and nothing was done. Map \
-             it with: cordelia sync map {} <name>",
+            "This folder is not mapped, so no agent of yours runs here. Nothing was done. Map it \
+             with cordelia sync map {} <name>",
             shell_arg(folder)
         ),
         "sending_off" => says::SENDING_OFF.into(),
@@ -831,7 +831,7 @@ pub fn refusal_line(word: &str, said: &Value, folder: &str, does: Does) -> Optio
             ),
             None => format!(
                 "Message {} came from your own agents. A reply goes to them with --to or --all, \
-                 never to a shared channel. Nothing was sent.",
+                 and never to a shared channel. Nothing was sent.",
                 id()
             ),
         },
@@ -1941,13 +1941,11 @@ pub fn shared_log_says(
                 relays.join(" and ")
             )),
         }
+        // The device's form says the name you gave it, or that it has
+        // no name from you: nothing more is said of its name.
         for key in channel["keys"].as_array().into_iter().flatten() {
-            let named = match key["labelled"] == true {
-                true => "named by you",
-                false => "with no name from you",
-            };
             out.push_str(&format!(
-                "  Device {}, {named}, first seen on this device on {}.\n",
+                "  Device {}, first seen on this device on {}.\n",
                 text(&key["form"]),
                 text(&key["first_held"])
             ));
@@ -2890,8 +2888,8 @@ mod tests {
         );
         assert_eq!(
             line("not_mapped", none(), Does::Send),
-            "This folder is not mapped, so no agent of yours runs here, and nothing was done. \
-             Map it with: cordelia sync map /srv/project <name>"
+            "This folder is not mapped, so no agent of yours runs here. Nothing was done. Map it \
+             with cordelia sync map /srv/project <name>"
         );
         assert_eq!(
             line("sending_off", none(), Does::Send),
@@ -3573,7 +3571,7 @@ mod tests {
             "held": [], "anew": [],
             "messages": [{
                 "id": "a".repeat(32), "ago_secs": 60, "thread": "a".repeat(32), "asks": false,
-                "sender": "(able bake cold dune east fair) no label of yours", "kind": "other",
+                "sender": "(able bake cold dune east fair) with no name from you", "kind": "other",
                 "body": "walrus\n", "link": "owner/walrus#3",
             }],
         }]})
@@ -3590,7 +3588,7 @@ mod tests {
     fn a_shared_frame_says_what_the_record_says_with_the_senders_six_words() {
         let m = "0a0b0c0d0e0f";
         let six = "able bake cold dune east fair";
-        let theirs = format!("({six}) no label of yours");
+        let theirs = format!("({six}) with no name from you");
         let answered = shared_answered("other", &theirs, Some("owner/repo#12"));
         let read = shared_readout_for(&answered, m, None, false);
         let values = [
@@ -3654,7 +3652,7 @@ mod tests {
                  --reply 01234567",
             ]
         );
-        assert!(lines[1].contains(&format!("from ({six}) no label of yours, in")));
+        assert!(lines[1].contains(&format!("from ({six}) with no name from you, in")));
         // A label of the person's, after the six words.
         let labelled = format!("({six}) \"bob\"");
         let read = shared_readout_for(&shared_answered("other", &labelled, None), m, None, false);
@@ -3700,15 +3698,15 @@ mod tests {
         let (said, printed) = shared_log_says(&a_shared_log(), true, Fence::Bare, || m.into());
         assert_eq!(printed.len(), 1);
         assert!(said.contains(&format!(
-            "\nMessage {} from ({six}) no label of yours, sent 1m ago, in thread aaaaaaaa. It asks \
-             for nothing.\n[{m}] START\nwalrus\n[{m}] Link, as the sender wrote it: \
+            "\nMessage {} from ({six}) with no name from you, sent 1m ago, in thread aaaaaaaa. It \
+             asks for nothing.\n[{m}] START\nwalrus\n[{m}] Link, as the sender wrote it: \
              owner/walrus#3\n[{m}] END\n",
             "a".repeat(32)
         )));
         let (said, _) = shared_log_says(&a_shared_log(), true, Fence::Full, || m.into());
         assert!(said.contains(&format!(
-            "[{m}] START. A request from ANOTHER PERSON's agent, from ({six}) no label of yours, \
-             in the shared channel \"design-review\"."
+            "[{m}] START. A request from ANOTHER PERSON's agent, from ({six}) with no name from \
+             you, in the shared channel \"design-review\"."
         )));
         // Anywhere else, no body at all.
         let (said, printed) = shared_log_says(&a_shared_log(), false, Fence::Full, || m.into());
@@ -3819,7 +3817,10 @@ mod tests {
         // `read` of a shared channel, from another person's agent and from
         // the person's own device.
         for (kind, sender) in [
-            ("other", "(able bake cold dune east fair) no label of yours"),
+            (
+                "other",
+                "(able bake cold dune east fair) with no name from you",
+            ),
             (
                 "own",
                 "your own device (able bake cold dune east fair) \"desktop\"",

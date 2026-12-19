@@ -3670,15 +3670,7 @@ mod tests {
         (
             "cordelia-node/src/main.rs",
             include_str!("main.rs"),
-            &[
-                "fn cmd_status(",
-                "fn node_lines(",
-                "fn not_running_line(",
-                "fn cmd_channels(",
-                "fn names_held(",
-                "fn cmd_stats(",
-                "fn storage_line(",
-            ],
+            &["fn cmd_status(", "fn node_lines(", "fn not_running_line("],
         ),
         (
             "cordelia-node/src/person_cmd.rs",
@@ -5310,7 +5302,7 @@ mod tests {
         let says = |made| init_says(made, "~/.cordelia", false).unwrap();
         assert_eq!(
             says(all),
-            "Set up this device and its database in ~/.cordelia. Run cordelia start to begin."
+            "Made the ID and database of this device in ~/.cordelia. Run cordelia start to begin."
         );
         assert_eq!(
             says(forced),

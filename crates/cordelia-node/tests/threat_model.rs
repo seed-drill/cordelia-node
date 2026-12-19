@@ -1186,7 +1186,7 @@ fn t20_a_key_that_is_no_devices_is_not_added_accepted_or_removed() {
 
     // It is not added: the device that is in refuses it before it asks
     // its yes, and writes nothing.
-    let no_devices_key = "that is this device's own key, or no device's key";
+    let no_devices_key = "that is the ID of this device, or of no device";
     let said = a
         .at_terminal(&["add-device", &listed_as, "--name", "laptop"])
         .refused();

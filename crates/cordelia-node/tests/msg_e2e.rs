@@ -288,7 +288,7 @@ fn log_at_a_terminal(n: &Node, count: usize, typed: &str) -> String {
              between, here and on your other devices.",
         ),
         _ => at.says(&format!(
-            "Mark these {count} messages as read by you? That ends any hold"
+            "Mark these {count} messages as read by you? This ends any pause"
         )),
     };
     at.says(match count {
@@ -319,7 +319,7 @@ fn logs(all: &[&Node], n: &Node, name: &str, id: &str) -> String {
         printed
             .contains(&format!("\nMessage {id}"))
             .then_some(printed)
-            .filter(|printed| !block_of(printed, id).contains("held back"))
+            .filter(|printed| !block_of(printed, id).contains("hourly limit has room"))
     })
 }
 
@@ -1036,8 +1036,8 @@ fn a_message_the_summary_shows_by_its_folder_is_read_and_answered_there() {
         ("/no/such/folder", "/no/such/folder"),
     ] {
         let not_mapped = format!(
-            "This folder is not mapped, so no agent of yours runs here, and nothing was done. Map \
-             it with: cordelia sync map {shown} <name>"
+            "This folder is not mapped, so no agent of yours runs here. Nothing was done. Map it \
+             with cordelia sync map {shown} <name>"
         );
         refused_with(
             &in_session(&["read", "--folder", given, &id], b""),
@@ -1241,7 +1241,7 @@ fn command_lines_quote_home_memorys_name() {
     std::fs::create_dir_all(&unmapped).unwrap();
     let refusal = err(&msg_in(&two.desktop, &unmapped, &[], &["read", &id], b""));
     assert!(
-        refusal.ends_with("Map it with: cordelia sync map ~/'not mapped' <name>\n"),
+        refusal.ends_with("Map it with cordelia sync map ~/'not mapped' <name>\n"),
         "{refusal}"
     );
     let printed = logged(&two.desktop, "~");
@@ -1665,12 +1665,12 @@ fn a_device_that_follows_no_phrase_sends_and_shows_nothing() {
     maps(&laptop, &["notes", "work"]);
     refused_with(
         &send(&laptop, "notes", &["--to", "work"], "x\n"),
-        "This device is not one of your devices now (this device is under no recovery phrase \
+        "This device is not one of your devices now (this device is not under a recovery phrase \
          yet), so it sends no message.",
     );
     refused_with(
         &read(&laptop, "notes", "01234567"),
-        "This device is not one of your devices now (this device is under no recovery phrase \
+        "This device is not one of your devices now (this device is not under a recovery phrase \
          yet), so it shows no message.",
     );
     assert_eq!(summary(&laptop, "notes"), "");
@@ -2071,8 +2071,8 @@ fn a_subdirectory_of_a_mapped_repository_is_its_agent_and_of_another_folder_is_n
     let said = msg_in(&laptop, &beside, &[], &["send", "--to", "work"], b"x\n");
     refused_with(
         &said,
-        "This folder is not mapped, so no agent of yours runs here, and nothing was done. Map \
-         it with: cordelia sync map ~/notes/sub <name>",
+        "This folder is not mapped, so no agent of yours runs here. Nothing was done. Map it with \
+         cordelia sync map ~/notes/sub <name>",
     );
     assert_eq!(out(&msg_in(&laptop, &beside, &[], &["summary"], b"")), "");
 }
@@ -2812,8 +2812,8 @@ fn log_outside_a_terminal_shows_only_the_folders_agent() {
         &two.desktop,
         &unmapped,
         &[],
-        "This folder is not mapped, so no agent of yours runs here, and nothing was done. Map \
-         it with: cordelia sync map ~/unmapped <name>",
+        "This folder is not mapped, so no agent of yours runs here. Nothing was done. Map it with \
+         cordelia sync map ~/unmapped <name>",
     );
     let not_a_time = "yesterday is not a time. Give how long ago (30m, 2h, 3d), or a time such as \
                       2026-10-03T09:00:00Z.";
@@ -3631,7 +3631,7 @@ fn log_with_since_at_a_terminal_says_that_a_hold_may_stay() {
     );
     at.types("no");
     let said = at.done();
-    assert!(!said.contains("That ends any hold"), "{said}");
+    assert!(!said.contains("This ends any pause"), "{said}");
     assert!(said.contains("Nothing was marked."), "{said}");
 }
 

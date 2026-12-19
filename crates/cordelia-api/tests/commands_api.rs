@@ -554,7 +554,7 @@ async fn test_a_carry_by_command_holds_the_name_and_reads_each_generation_that_w
     let (status, said) = asks!(app, "/api/v1/carry", carry.clone());
     assert_eq!(status, 400, "{said}");
     assert!(
-        said.to_string().contains("follows no recovery phrase"),
+        said.to_string().contains("is not under a recovery phrase"),
         "{said}"
     );
 
@@ -568,7 +568,7 @@ async fn test_a_carry_by_command_holds_the_name_and_reads_each_generation_that_w
         said["nothing"]
             .as_str()
             .unwrap()
-            .contains("holds the secret of no generation that it left"),
+            .contains("has the secret of no earlier change that it was in"),
         "{said}"
     );
     assert_eq!(said["held_anew"], false);

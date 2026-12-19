@@ -201,7 +201,7 @@ pub(crate) fn init_says(made: Made, dir: &str, by_a_script: bool) -> Option<Stri
     let start = "Run cordelia start to begin.";
     if made.key && made.database {
         return Some(format!(
-            "Set up this device and its database in {dir}. {start}"
+            "Made the ID and database of this device in {dir}. {start}"
         ));
     }
     let mut new: Vec<String> = Vec::new();

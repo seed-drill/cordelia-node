@@ -652,7 +652,7 @@ fn nothing_of_a_device_in_someone_elses_hands_comes_in_but_by_from() {
     at.says("Type your recovery phrase, one word at a time")
         .types(&two.words);
     let said = at.done();
-    assert!(said.contains("lab: 1 version brought in"), "{said}");
+    assert!(said.contains("lab: 1 version copied in"), "{said}");
     assert!(!said.contains("Also copy in"), "{said}");
     assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
     assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
@@ -1175,7 +1175,7 @@ fn a_device_added_since_is_asked_about_where_only_the_bound_of_64_kept_it_out() 
     at.says("Type your recovery phrase, one word at a time")
         .types(&two.words);
     let said = at.done();
-    assert!(said.contains("lab: 1 version brought in"), "{said}");
+    assert!(said.contains("lab: 1 version copied in"), "{said}");
     assert_eq!(text_of(&new, "p.md").as_deref(), Some(ON_THE_PHONE));
 }
 
@@ -1278,7 +1278,7 @@ fn a_device_that_the_64_kept_out_and_was_not_asked_about_is_removed_by_its_key()
     at.says("Type your recovery phrase, one word at a time")
         .types(&two.words);
     let said = at.done();
-    assert!(said.contains("lab: 1 version brought in"), "{said}");
+    assert!(said.contains("lab: 1 version copied in"), "{said}");
     assert_eq!(text_of(&new, "p.md").as_deref(), Some(ON_THE_PHONE));
 }
 
@@ -1734,13 +1734,13 @@ fn a_recovery_that_was_cut_short_is_recovered_from_and_the_rest_comes_by_from() 
     ]);
     at.says("What these removed devices wrote in lab (the newest version of each file):")
         .says("2 versions can go where the new channel has nothing.")
-        .says("If one of them was in someone else's hands")
+        .says("If someone else had one of them, they may have changed it since")
         .says("Copy in 2 versions where the new channel has nothing?")
         .types("yes");
     at.says("Type your recovery phrase, one word at a time")
         .types(&two.words);
     let said = at.done();
-    assert!(said.contains("lab: 2 versions brought in"), "{said}");
+    assert!(said.contains("lab: 2 versions copied in"), "{said}");
     assert_eq!(text_of(&second, "a.md").as_deref(), Some(ON_THE_LAPTOP));
     assert_eq!(text_of(&second, "b.md").as_deref(), Some(ON_THE_DESKTOP));
 }

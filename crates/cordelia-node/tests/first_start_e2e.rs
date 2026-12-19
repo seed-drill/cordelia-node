@@ -526,18 +526,19 @@ fn a_step_that_does_not_finish_holds_the_node_and_is_tried_at_the_next_start() {
     let mut device = node("laptop", "personal", None);
     alpha_19_with_a_large_item(&device);
     let path = device.data_dir().join("cordelia.db");
-    let says = |said: &str| {
-        for words in [
-            format!("the database at {} could not be brought", path.display()),
-            "schema step 34 did not finish (".to_string(),
-            "Nothing was changed. The step needs free room on the disk of about the size of the \
+    let says =
+        |said: &str| {
+            for words in [
+            format!("the database at {} could not move to this version", path.display()),
+            "Schema step 34 did not finish (".to_string(),
+            "Nothing was changed. The step needs free space on the disk of about the size of the \
              database"
                 .to_string(),
-            "then start the node again: it tries again when it starts.".to_string(),
+            "then start the node again. It tries again when it starts.".to_string(),
         ] {
             assert!(said.contains(&words), "{words:?} is not in:\n{said}");
         }
-    };
+        };
 
     start_on_a_full_disk(&mut device);
     wait_for("device healthy", &[&device], 30, || healthy(&device));

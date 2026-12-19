@@ -2398,7 +2398,10 @@ fn nothing_a_removed_device_sends_after_its_removal_is_taken_by_a_device_that_kn
     });
     // (a) In its local history, and the status says so.
     let history = laptop.cli(&["history", "lab"]);
-    assert!(history.contains("set aside"), "(a): {history}");
+    assert!(
+        history.contains("put aside at a change of your devices"),
+        "(a): {history}"
+    );
     assert!(
         history.contains("a.md") && history.contains("h.md"),
         "(a): {history}"

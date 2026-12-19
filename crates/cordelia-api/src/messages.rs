@@ -2179,7 +2179,7 @@ fn refusal(conn: &Connection, why: &Refused) -> Result<HttpResponse, ApiError> {
 /// first.
 fn why_not_applied(conn: &Connection) -> Result<&'static str, PersonError> {
     Ok(match stands(conn)? {
-        Stands::NoPhrase => "this device is under no recovery phrase yet",
+        Stands::NoPhrase => "this device is not under a recovery phrase yet",
         Stands::Stopped(state) => crate::look::short_why(state),
         Stands::Closed => crate::look::CLOSED_SHORT,
         Stands::Applied => crate::look::short_why(cordelia_storage::person::State::Applied),
@@ -3833,7 +3833,7 @@ mod tests {
         let body = refusal_said(&none[0].conn, &Refused::NotApplied);
         assert_eq!(
             body["refused"]["why"],
-            "this device is under no recovery phrase yet"
+            "this device is not under a recovery phrase yet"
         );
     }
 

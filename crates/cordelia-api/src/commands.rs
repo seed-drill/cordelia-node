@@ -190,7 +190,7 @@ fn says(e: &PersonError) -> String {
         // has lost every device is pointed to `cordelia recover`, and
         // not to a new phrase.
         PersonError::FollowsNoPhrase => format!(
-            "this device is under no recovery phrase yet.\n{}",
+            "this device is not under a recovery phrase yet.\n{}",
             crate::look::WAYS_ON
         ),
         // A head set aside, or a closed device (decision 2026-10-24

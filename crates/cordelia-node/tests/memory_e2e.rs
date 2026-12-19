@@ -409,7 +409,10 @@ fn a_removed_devices_later_edit_reaches_nobody_and_the_others_go_on_syncing() {
         assert!(conflict_files(memory).is_empty());
     }
     let history = a.cli(&["history", "lab"]);
-    assert!(history.contains("set aside"), "{history}");
+    assert!(
+        history.contains("put aside at a change of your devices"),
+        "{history}"
+    );
     let before = put_back;
 
     // The removed device edits a file, and writes a new one.
@@ -945,7 +948,10 @@ fn a_device_that_reaches_only_a_relay_without_the_change_takes_a_late_write_and_
     assert_eq!(text_of("late.md"), None);
     assert!(conflict_files(&laptop_memory).is_empty());
     let history = laptop.cli(&["history", "lab"]);
-    assert!(history.contains("set aside"), "{history}");
+    assert!(
+        history.contains("put aside at a change of your devices"),
+        "{history}"
+    );
     let status = laptop.cli(&["status"]);
     assert!(
         status.contains("put aside when you removed a device"),

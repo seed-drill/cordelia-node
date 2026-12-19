@@ -1373,7 +1373,7 @@ fn log_prints_a_shared_body_only_at_a_terminal() {
         .says("] END\r\n")
         .says(
             "Mark this message of shared channels as read by you? It is marked read on this \
-             device alone",
+             device only",
         )
         .says("Type yes to mark it: ")
         .types("yes");
