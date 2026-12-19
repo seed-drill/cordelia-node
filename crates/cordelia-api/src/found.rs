@@ -200,7 +200,7 @@ pub fn git_run_by(git: &mut Command, deadline: std::time::Instant, bounds: GitBo
     };
     let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
         stop(&mut child, bounds.term_grace);
-        return GitRan::NotRun(std::io::Error::other("git's output was not given"));
+        return GitRan::NotRun(std::io::Error::other("git gave no output"));
     };
     let stdout_max = bounds.stdout_max;
     let mut stdout = Some(std::thread::spawn(move || read_at_most(out, stdout_max)));
@@ -709,21 +709,23 @@ impl WhyNot {
             WhyNot::UnderAnotherDirectory => {
                 "it is not under the Claude Code directory that sync is set to".into()
             }
-            WhyNot::LaidOutByHand => "this layout cannot be mapped: Claude Code did not name \
-                                      the folder after its directory"
+            WhyNot::LaidOutByHand => "this layout cannot be mapped. Claude Code did not name the \
+                                      folder after its directory"
                 .into(),
             WhyNot::NoDirectory => "its directory is not known".into(),
             WhyNot::HomeNotSet => {
-                "HOME is not set for the node: nothing can be mapped until it is".into()
+                "HOME is not set for the node. Nothing can be mapped until it is set".into()
             }
-            WhyNot::OutsideHome => "outside your home directory: it cannot be mapped".into(),
+            WhyNot::OutsideHome => {
+                "it is outside your home directory, so it cannot be mapped".into()
+            }
             WhyNot::PathTooLong => format!(
-                "its path is longer than {FOLDER_NAME_MAX} characters: it cannot be mapped yet"
+                "its path is longer than {FOLDER_NAME_MAX} characters, so it cannot be mapped yet"
             ),
             WhyNot::DirectoryGone => "its directory is gone".into(),
             WhyNot::ThroughALink(real) => format!(
-                "its directory is reached through a link: `cordelia sync map` syncs the folder \
-                 of {}, which is another",
+                "the path of its directory goes through a link. `cordelia sync map` syncs the \
+                 folder of {}, which is a different directory",
                 real.display()
             ),
             WhyNot::GitNotRun => "the node cannot run git, and cannot tell which repository \
@@ -752,11 +754,11 @@ impl WhyAName {
                 let folder = from_home(Path::new(folder), home);
                 match there {
                     true => format!(
-                        "{name} already syncs from {folder}: give this one its own name, or \
+                        "{name} already syncs from {folder}. Give this one its own name, or \
                          unmap {folder} first"
                     ),
                     false => format!(
-                        "{name} is mapped from {folder}, which is gone: unmap it first, or give \
+                        "{name} is mapped from {folder}, which is gone. Unmap it first, or give \
                          this one its own name"
                     ),
                 }
@@ -1054,15 +1056,15 @@ pub fn map_refused(
         false => ", which is not there",
     };
     let mut says = format!(
-        "{given} was found as the directory of the memory in {folder}{reason}, and `cordelia \
-         sync map` would sync another folder for it ({would_sync}{there}): nothing was mapped. \
-         To sync the memory in {folder}, move it into {would_sync}/memory, where Claude Code \
-         keeps the memory of {given}, and map again."
+        "Cordelia found {given} as the directory of the memory in {folder}{reason}. But \
+         `cordelia sync map` would sync another folder for it: {would_sync}{there}. Nothing was \
+         mapped. To sync the memory in {folder}, move it into {would_sync}/memory. Claude Code \
+         keeps the memory of {given} there. Then map again."
     );
     if to_map.is_by_hand(folder) {
         says.push_str(&format!(
-            " To map {given} and leave that memory where it is, start a Claude Code session in \
-             {given} first: it makes the folder that `cordelia sync map` then syncs."
+            " To map {given} and keep that memory where it is, start a Claude Code session in \
+             {given} first. The session makes the folder that `cordelia sync map` then syncs."
         ));
     }
     says
@@ -1269,9 +1271,9 @@ mod tests {
         );
         assert_eq!(through.code(), "through_a_link");
         assert!(
-            through
-                .says()
-                .contains("syncs the folder of /home/sam/Work/real, which is another"),
+            through.says().contains(
+                "syncs the folder of /home/sam/Work/real, which is a different directory"
+            ),
             "{}",
             through.says()
         );
@@ -1634,7 +1636,7 @@ mod tests {
         };
         assert_eq!(
             there.says(Some(Path::new(HOME))),
-            "github.com/o/cn already syncs from ~/Work/cn: give this one its own name, or unmap \
+            "github.com/o/cn already syncs from ~/Work/cn. Give this one its own name, or unmap \
              ~/Work/cn first"
         );
         let gone = Said {
@@ -1663,7 +1665,7 @@ mod tests {
         );
         assert_eq!(
             why.says(Some(Path::new(HOME))),
-            "github.com/o/cn is mapped from ~/Work/cn, which is gone: unmap it first, or give \
+            "github.com/o/cn is mapped from ~/Work/cn, which is gone. Unmap it first, or give \
              this one its own name"
         );
         // Outside the home directory, or with none known, as it is.
@@ -1780,7 +1782,7 @@ mod tests {
                 "name": "github.com/o/cn",
                 "mappable": false,
                 "why_not": "laid_out_by_hand",
-                "says": "this layout cannot be mapped: Claude Code did not name the folder \
+                "says": "this layout cannot be mapped. Claude Code did not name the folder \
                          after its directory",
             })
         );
@@ -2289,10 +2291,10 @@ mod tests {
         assert!(why.contains("this layout cannot be mapped"), "{why}");
         assert!(why.contains("would sync another folder"), "{why}");
         assert!(
-            why.contains(&format!("({own}, which is not there)")),
+            why.contains(&format!(": {own}, which is not there.")),
             "{why}"
         );
-        assert!(why.contains("nothing was mapped"), "{why}");
+        assert!(why.contains("Nothing was mapped"), "{why}");
         assert!(
             why.contains(&format!(
                 "To sync the memory in {by_hand}, move it into {own}/memory"
@@ -2306,11 +2308,11 @@ mod tests {
         // A folder that Claude Code named: the one way out.
         let bare = map_refused(&above, own, None, &there);
         assert!(
-            bare.contains(&format!("{own}, and `cordelia sync map`")),
+            bare.contains(&format!("{own}. But `cordelia sync map`")),
             "{bare}"
         );
         let repository = of_the_repository.display();
-        assert!(bare.contains(&format!("({repository})")), "{bare}");
+        assert!(bare.contains(&format!(": {repository}. Nothing")), "{bare}");
         assert!(
             bare.contains(&format!("move it into {repository}/memory")),
             "{bare}"

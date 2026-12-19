@@ -65,28 +65,28 @@ pub struct NotAList {
 impl std::fmt::Display for NotAList {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.line {
-            0 => write!(f, "the list {}", self.why),
-            line => write!(f, "line {line} of the list {}", self.why),
+            0 => write!(f, "The list {}", self.why),
+            line => write!(f, "Line {line} of the list {}", self.why),
         }
     }
 }
 
 const TOO_LARGE: &str = "is larger than 16 KiB";
 const NOT_PLAIN: &str = "has a character that is not plain ASCII text";
-const TAB: &str = "has a tab: part words with spaces";
-const CARRIAGE: &str = "has a carriage return: save the file with line feeds only";
-const COMMENT_AFTER: &str = "has a comment after its words: a comment takes a line of its own";
+const TAB: &str = "has a tab. Separate words with spaces";
+const CARRIAGE: &str = "has a carriage return. Save the file with line feeds only";
+const COMMENT_AFTER: &str = "has a comment after its words. Put a comment on a line of its own";
 const SECOND_CHANNEL: &str = "is a second channel line";
-const NOT_A_CHANNEL: &str = "does not give a channel's ID: 64 lower-case hex characters";
+const NOT_A_CHANNEL: &str = "does not give a channel ID of 64 lower-case hex characters";
 const RELAYS: &str = "does not give one or two relays' keys before without";
 const NO_WITHOUT: &str = "does not end with without and a count";
 const NOT_A_COUNT: &str = "does not give a count after without";
-const COUNT: &str = "does not give as many keys after without as its count says";
-const NOT_A_KEY: &str = "gives a key that is not one, as cordelia id prints a key";
-const KEY_TWICE: &str = "gives a key a second time";
-const DEVICE_LINE: &str = "is not a key and a label";
-const LABEL: &str = "gives a label that is not 1 to 32 of a-z, 0-9, . _ and -";
-const LABEL_TWICE: &str = "gives a label a second time";
+const COUNT: &str = "does not give as many device IDs after without as its count says";
+const NOT_A_KEY: &str = "gives a device ID that is not one, as cordelia id prints it";
+const KEY_TWICE: &str = "gives a device ID a second time";
+const DEVICE_LINE: &str = "is not a device ID and a name";
+const LABEL: &str = "gives a name that is not 1 to 32 of a-z, 0-9, . _ and -";
+const LABEL_TWICE: &str = "gives a name a second time";
 const TOO_MANY: &str = "names more than 48 devices";
 
 // The words above spell these numbers out.

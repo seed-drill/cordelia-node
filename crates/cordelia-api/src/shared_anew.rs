@@ -758,13 +758,13 @@ pub fn left_out_with_no_new_key_line(name: &str, keys: &[[u8; 32]]) -> String {
         .iter()
         .map(|key| format!("the device ({})", six_words(key)))
         .collect();
-    let (has, it) = match keys.len() {
-        1 => ("has", "it"),
-        _ => ("have", "each"),
+    let (is, it) = match keys.len() {
+        1 => ("is", "it"),
+        _ => ("are", "each"),
     };
     format!(
-        "\"{}\": {} {has} no new key at your relays yet, so the new channel was not sealed to {it}. \
-         Once {it} updates, share the new channel with {it} again.",
+        "\"{}\": {} {is} not updated, so the new channel is not for {it}. When {it} is updated, \
+         share the new channel with {it} again.",
         crate::messages::cleaned(name),
         crate::kem::and(&devices)
     )
@@ -775,8 +775,8 @@ pub fn left_out_with_no_new_key_line(name: &str, keys: &[[u8; 32]]) -> String {
 /// (property 7).
 fn made_anew_line(name: &str, new: &[u8; 32], left: LeftOut) -> String {
     let mut line = format!(
-        "\"{}\" is made anew without the device removed: it is channel {} now. The other people \
-         in it move with a yes of their own.",
+        "\"{}\" is reset without the device that you removed. It is channel {} now. The other \
+         people in it move only when they say yes.",
         crate::messages::cleaned(name),
         channel_words(new)
     );
@@ -784,17 +784,17 @@ fn made_anew_line(name: &str, new: &[u8; 32], left: LeftOut) -> String {
     if left.past_64 > 0 {
         besides.push(format!(
             "{} past the {SHARED_MAX_KEYS} that stay",
-            sharing::counted(left.past_64, "key")
+            sharing::counted(left.past_64, "device")
         ));
     }
     if left.let_go > 0 {
         besides.push(format!(
             "up to {} no longer known on this device",
-            sharing::counted(left.let_go, "key")
+            sharing::counted(left.let_go, "device")
         ));
     }
     if !besides.is_empty() {
-        line.push_str(&format!(" Left out besides: {}.", besides.join(", and ")));
+        line.push_str(&format!(" Also left out: {}.", besides.join(", and ")));
     }
     line
 }
@@ -813,14 +813,13 @@ pub fn unreached_named_line(name: &str, devices: &[String]) -> String {
     let shown = crate::messages::cleaned(name);
     match devices.is_empty() {
         true => format!(
-            "\"{shown}\" has not been reset since you removed a device, and this device cannot \
-             reach its relays: run cordelia shared reset {word} on a device of yours that reaches \
-             them"
+            "\"{shown}\" was not reset after you removed a device. This device cannot reach its \
+             relays. Run cordelia shared reset {word} on a device of yours that reaches them"
         ),
         false => format!(
-            "\"{shown}\": {}, which you removed, can still read new messages there, and this \
-             device cannot reach its relays. To stop that, run cordelia shared reset {word} on a \
-             device of yours that reaches them",
+            "\"{shown}\": {}, which you removed, can still read new messages there. This device \
+             cannot reach its relays. To stop that, run cordelia shared reset {word} on a device \
+             of yours that reaches them",
             crate::look::named_few(devices, devices.len(), "", "devices")
         ),
     }
@@ -915,7 +914,7 @@ pub fn anew_at_removal(
 
 fn could_not_be_made_anew(name: &str, why: &str) -> String {
     format!(
-        "\"{}\" could not be made anew: {why}",
+        "This device could not reset \"{}\": {why}",
         crate::messages::cleaned(name)
     )
 }
@@ -928,21 +927,22 @@ fn could_not_be_made_anew(name: &str, why: &str) -> String {
 /// holds no card of the new channel to share.
 pub fn made_anew_past_a_bound_line(name: &str, new: &[u8; 32], left: LeftOut) -> String {
     let mut line = format!(
-        "\"{}\" is made anew without the device removed: it is channel {} now. It was past a \
-         bound, so your devices hold neither it nor the new channel: ask someone in it to share \
-         the new channel with you.",
+        "\"{}\" is reset without the device that you removed. It is channel {} now. It was pushed \
+         off your list of {SHARED_MAX_CHANNELS} shared channels. So your devices have neither it nor \
+         the new channel. Ask someone in it to share the new channel with you.",
         crate::messages::cleaned(name),
         channel_words(new)
     );
     if left.past_64 > 0 {
         line.push_str(&format!(
-            " Left out besides: {} past the {SHARED_MAX_KEYS} that stay.",
-            sharing::counted(left.past_64, "key")
+            " Also left out: {} past the {SHARED_MAX_KEYS} that stay.",
+            sharing::counted(left.past_64, "device")
         ));
     }
     line.push_str(&format!(
-        " {}: ask someone in it to share the new channel with them too.",
-        could_not_list(name, left.let_go)
+        " This device cannot list everyone in it. {}. Ask someone in it to share the new channel \
+         with them too.",
+        not_listed(left.let_go)
     ));
     line
 }
@@ -953,8 +953,8 @@ pub fn made_anew_past_a_bound_line(name: &str, new: &[u8; 32], left: LeftOut) ->
 pub fn unreached_past_a_bound_line(name: &str) -> String {
     format!(
         "\"{}\" was pushed off your list of {SHARED_MAX_CHANNELS} shared channels, and this device \
-         cannot reach it, so it is not reset: ask someone in it to reset it without the device \
-         you removed.",
+         cannot reach it. So it is not reset. Ask someone in it to reset it without the device \
+         that you removed.",
         crate::messages::cleaned(name)
     )
 }
@@ -966,7 +966,7 @@ pub fn unreached_past_a_bound_line(name: &str) -> String {
 pub fn not_made_anew_past_a_bound_line(name: &str) -> String {
     format!(
         "\"{}\" was pushed off your list of {SHARED_MAX_CHANNELS} shared channels, so it is not \
-         reset: ask someone in it to reset it without the device you removed.",
+         reset. Ask someone in it to reset it without the device that you removed.",
         crate::messages::cleaned(name)
     )
 }
@@ -1249,12 +1249,12 @@ fn reset_one_after_the_switch(
 /// seals), rule 13), naming each key that stays and has no ML-KEM key yet,
 /// as a sender is named, a few and then how many more: an amber line.
 pub fn reset_waits_line(name: &str, devices: &[String]) -> String {
-    let has = match devices.len() {
-        1 => "has",
-        _ => "have",
+    let is = match devices.len() {
+        1 => "is",
+        _ => "are",
     };
     format!(
-        "\"{}\" is not reset yet: {} {has} not updated",
+        "\"{}\" is not reset yet: {} {is} not updated",
         crate::messages::cleaned(name),
         crate::look::named_few(devices, devices.len(), "a device", "devices")
     )
@@ -1266,8 +1266,8 @@ pub fn reset_waits_line(name: &str, devices: &[String]) -> String {
 /// left it, a member resets it by hand.
 pub fn reset_by_its_maker_line(name: &str) -> String {
     format!(
-        "\"{}\" waits for the person who made it to reset it after the update. If they left \
-         it, reset it: cordelia shared reset {}",
+        "\"{}\" waits for the person who made it. They must reset it after the update. If they \
+         left it, run cordelia shared reset {}",
         crate::messages::cleaned(name),
         crate::shared_routes::shell_word(name)
     )
@@ -1530,7 +1530,7 @@ fn make_anew_past_bound(
 
 /// What every making anew says before its new channel line (decision
 /// 2026-11-06 (joining), rule 5).
-pub const PUT_THE_LINE: &str = "If this channel follows a repository's list, put this line in \
+pub const PUT_THE_LINE: &str = "If a repository's list names this channel, put this line in \
                                 place of its channel line, in a pull request:";
 
 /// Who a making anew leaves out, for its new channel line (decision
@@ -1714,9 +1714,8 @@ fn line_said(line: Option<String>, cut: u64) -> Vec<String> {
     let mut said = vec![PUT_THE_LINE.to_string(), line];
     if cut > 0 {
         said.push(format!(
-            "The line is cut: {} left out {} not on it.",
-            sharing::counted(cut, "key"),
-            if cut == 1 { "is" } else { "are" }
+            "The line is cut. It does not name {} that the reset leaves out.",
+            sharing::counted(cut, "device")
         ));
     }
     said
@@ -1742,20 +1741,20 @@ pub struct Listing {
 }
 
 /// What `shared anew` says once it has listed every key (§7).
-pub const LABEL_FIRST: &str = "A key you label is listed first, before keys you have not \
-                               labelled: label the keys you know with cordelia label before you \
-                               go on, and then out for the rest leaves out only keys you do not \
-                               know.";
+pub const LABEL_FIRST: &str = "The devices that you named come first. Name the devices that you \
+                               know with cordelia label before you go on. Then out for the rest \
+                               leaves out only devices that you do not know.";
 
 /// What `shared anew` says of a person's devices (§7), in one fixed
 /// sentence.
-pub const A_PERSONS_DEVICES: &str = "A device of a person who stays is left out only once that \
-                                     person removes it from their own devices: a person's \
-                                     devices share what the person holds.";
+pub const A_PERSONS_DEVICES: &str = "You cannot leave out one device of a member who stays. \
+                                     That member must remove the device from their own devices.";
 
 /// The person's own devices that count, each as a holder: those of the
-/// statement applied, in its order, and then those added.
-fn own_devices(conn: &Connection, held: &Held) -> Result<Holders, PersonError> {
+/// statement applied, in its order, and then those added. The status
+/// names by them the devices a reset after the switch waits for that are
+/// the person's own (decision 2026-12-19 (one model), rule 2).
+pub(crate) fn own_devices(conn: &Connection, held: &Held) -> Result<Holders, PersonError> {
     let counting = crate::person::who_counts(conn)?;
     let additions = cordelia_storage::person::additions(conn)?;
     let mut devices = Holders::new();
@@ -1820,11 +1819,11 @@ fn listing_of(
 
     let shown_name = crate::messages::cleaned(&row.name);
     listing.lines.push(format!(
-        "Every key this device has held or refused in \"{shown_name}\":"
+        "Each device that this device knows in \"{shown_name}\":"
     ));
     for key in listing.own_devices.keys() {
         listing.lines.push(format!(
-            "  {}: stays, as your own device",
+            "  {}: stays, because it is your own device",
             sender_form(conn, held, own, key)?
         ));
     }
@@ -1836,14 +1835,16 @@ fn listing_of(
         if removed.holds(&key.key) {
             listing
                 .lines
-                .push(format!("  {form}: left out, a device you removed"));
+                .push(format!("  {form}: left out, because you removed it"));
             listing.removed += 1;
             continue;
         }
         let first = match (key.first_held, key.first_refused) {
-            (Some(first), _) => format!("first held on this device on {}", date_of(first)),
-            (None, Some(first)) => format!("first refused on this device on {}", date_of(first)),
-            (None, None) => "held nothing on this device".to_string(),
+            (Some(first), _) => format!("first on this device on {}", date_of(first)),
+            (None, Some(first)) => {
+                format!("no room for it on this device since {}", date_of(first))
+            }
+            (None, None) => "nothing of it on this device".to_string(),
         };
         let last = key
             .last_held
@@ -1851,9 +1852,9 @@ fn listing_of(
             .map(|at| format!(", last wrote there on {}", date_of(at)))
             .unwrap_or_default();
         let entries = match key.bytes_stored > 0 {
-            true => "its entries stored",
-            false if key.bytes_refused > 0 => "its entries refused for room",
-            false => "nothing of it stored",
+            true => "what it wrote is stored",
+            false if key.bytes_refused > 0 => "no room for what it wrote",
+            false => "nothing that it wrote is stored",
         };
         listing
             .lines
@@ -1875,14 +1876,14 @@ fn listing_of(
         .collect();
     if !not_moved.is_empty() {
         listing.lines.push(format!(
-            "Sealed to when \"{shown_name}\" was made anew, and not moved here yet:"
+            "The last reset of \"{shown_name}\" was for these devices. They did not move here yet:"
         ));
         for key in not_moved {
             let form = sender_form(conn, held, own, &key)?;
             if removed.holds(&key) {
                 listing
                     .lines
-                    .push(format!("  {form}: left out, a device you removed"));
+                    .push(format!("  {form}: left out, because you removed it"));
                 listing.removed += 1;
                 continue;
             }
@@ -1897,7 +1898,7 @@ fn listing_of(
     } else if row.let_go > 0 {
         listing.lines.push(format!(
             "  no longer known on this device, so left out: up to {}",
-            sharing::counted(row.let_go, "key")
+            sharing::counted(row.let_go, "device")
         ));
     }
     listing.lines.push(LABEL_FIRST.into());
@@ -1917,26 +1918,24 @@ fn listing_of(
 /// for after R1. At 0 rows let go the count is not said.
 pub fn past_a_bound_line(name: &str, let_go: u64) -> String {
     format!(
-        "{}. Share the new channel with them again.",
-        could_not_list(name, let_go)
+        "This device cannot list everyone in \"{}\". It was pushed off your list of \
+         {SHARED_MAX_CHANNELS} shared channels. {}. Share the new channel with them again.",
+        crate::messages::cleaned(name),
+        not_listed(let_go)
     )
 }
 
 /// Who a device could not list in a channel past its bound (§7): the rows
 /// its table let go, counted, and anyone who wrote there since.
-fn could_not_list(name: &str, let_go: u64) -> String {
+fn not_listed(let_go: u64) -> String {
     let let_go = match let_go {
         0 => String::new(),
         n => format!(
-            "up to {} you no longer hold, and ",
-            sharing::counted(n, "key")
+            "up to {} that you no longer have, and ",
+            sharing::counted(n, "device")
         ),
     };
-    format!(
-        "You could not list everyone in \"{}\" since it went past a bound: {let_go}anyone who \
-         wrote there since",
-        crate::messages::cleaned(name)
-    )
+    format!("Not listed: {let_go}anyone who wrote there since then")
 }
 
 /// What `shared anew` makes.
@@ -1993,8 +1992,8 @@ pub fn anew_plan(
         return refused(
             "not_reached",
             format!(
-                "\"{}\" is held on this device but not reached from it: write there from a \
-                 device of yours that reaches its relays.",
+                "This device has \"{}\", but it cannot reach its relays. Do this on a device \
+                 of yours that reaches them.",
                 crate::messages::cleaned(name)
             ),
         );
@@ -2022,7 +2021,7 @@ pub fn anew_plan(
             return refused(
                 "",
                 format!(
-                    "{} is not a key that this asks about: nothing was done.",
+                    "This reset does not ask about {}. Nothing was done.",
                     crate::messages::cleaned(typed)
                 ),
             );
@@ -2048,16 +2047,16 @@ pub fn anew_plan(
         .collect();
     let shown = crate::messages::cleaned(name);
     let asks = format!(
-        "{A_PERSONS_DEVICES}\nThose who stay move with cordelia shared move {} on one of their \
-         devices. Until each does, what they write in the old channel is read by the keys you \
-         leave out.\nThis makes \"{shown}\" anew, at {}. Staying: {}, your own devices among \
-         them. Left out: {}{}.",
+        "{A_PERSONS_DEVICES}\nEach member who stays runs cordelia shared move {} on one of their \
+         devices. Until they do, the devices that you leave out can read what they write in the \
+         old channel.\nThis resets \"{shown}\" at {}. Devices that stay: {}, your own devices \
+         among them. Devices left out: {}{}.",
         crate::shared_routes::shell_word(name),
         at.join(" and "),
-        sharing::counted(stay.len() as u64, "key"),
+        stay.len(),
         // The rows the table let go are an upper bound (`past_a_bound_line`).
         if listing.let_go > 0 { "up to " } else { "" },
-        sharing::counted((left_out + listing.removed) as u64 + listing.let_go, "key")
+        (left_out + listing.removed) as u64 + listing.let_go
     );
     Ok((
         listing,
@@ -2076,8 +2075,8 @@ pub fn anew_plan(
 
 /// What `shared anew` says where a `keep` would make more than 48 stay
 /// (decision 2026-12-16 (post-quantum seals), rule 15).
-pub const STAY_PAST_64: &str = "48 keys stay already, which is the most: type out, or out for \
-                                the rest.";
+pub const STAY_PAST_64: &str = "48 devices stay already, which is the most. Type out, or out \
+                                for the rest.";
 
 // The words spell the number out.
 const _: () = assert!(SHARED_MAX_KEYS == 48);
@@ -2123,8 +2122,8 @@ pub fn make_anew(
         .map(|key| relay_shown(own_relays, key))
         .collect();
     let mut lines = vec![format!(
-        "Made \"{}\" anew: it is channel {} now, at {}. The offer to move is in the old channel, \
-         sealed to the keys that stay.",
+        "Reset \"{}\". It is channel {} now, at {}. The offer to move is in the old channel, for \
+         the devices that stay.",
         crate::messages::cleaned(&of.filing.name),
         channel_words(&new),
         at.join(" and ")
@@ -2155,27 +2154,27 @@ fn offer_line(
     let new = channel_words(&judged.offer.new_channel);
     Ok(match &judged.is {
         OfferIs::Fault(Fault::Held) => format!(
-            "made anew by {by} on {on} into a channel you hold or held: a fault, not a move"
+            "reset by {by} on {on} into a channel that you have or had: a fault, not a move"
         ),
         OfferIs::Fault(Fault::MakerRemoved) => {
-            format!("made anew by {by} on {on}, a device you removed: a fault, not a move")
+            format!("reset by {by} on {on}, a device that you removed: a fault, not a move")
         }
         OfferIs::Fault(Fault::SealsRemoved) => format!(
-            "made anew by {by} on {on} into channel {new}, sealed to a device you removed: a \
-             fault, not a move"
+            "reset by {by} on {on} into channel {new}, for a device that you removed: a fault, \
+             not a move"
         ),
         OfferIs::Fault(Fault::DidNotOpen) => format!(
-            "made anew by {by} on {on} into channel {new}, with a seal for this device that does \
-             not open: a fault, not a move"
+            "reset by {by} on {on} into channel {new}, but this device cannot open its part: a \
+             fault, not a move"
         ),
-        OfferIs::WithoutYou => format!("made anew by {by} on {on} without you"),
+        OfferIs::WithoutYou => format!("reset by {by} on {on} without you"),
         OfferIs::SealedElsewhere(other) => format!(
-            "made anew by {by} on {on} into channel {new}, sealed to {} and not to this device",
+            "reset by {by} on {on} into channel {new}, for {} and not for this device",
             sender_form(conn, held, own, other)?
         ),
         OfferIs::ForThisDevice(_) => format!(
-            "made anew by {by} on {on} into channel {new}, without {}",
-            sharing::counted(judged.left_out.len() as u64, "key")
+            "reset by {by} on {on} into channel {new}, without {}",
+            sharing::counted(judged.left_out.len() as u64, "device")
         ),
     })
 }
@@ -2264,8 +2263,8 @@ pub fn move_plan(
                 Some(other) if to_words.is_none() => refused(
                     "sealed_elsewhere",
                     above(format!(
-                        "The new channel is sealed to {} and not to this device: run cordelia \
-                         shared move {} there.",
+                        "The new channel is for {} and not for this device. Run cordelia shared \
+                         move {} on that device.",
                         sender_form(conn, &held, &own, &other)?,
                         crate::shared_routes::shell_word(name)
                     )),
@@ -2273,7 +2272,7 @@ pub fn move_plan(
                 _ => refused(
                     "no_offer",
                     above(format!(
-                        "\"{shown_name}\" has not been made anew by a key this device shows."
+                        "No device that this device shows reset \"{shown_name}\"."
                     )),
                 ),
             };
@@ -2282,8 +2281,8 @@ pub fn move_plan(
             return refused(
                 "two_offers",
                 above(format!(
-                    "\"{shown_name}\" was made anew twice: give the channel's words with --to \
-                     <four words>."
+                    "\"{shown_name}\" was reset twice. Give the words of the new channel with \
+                     --to <four words>."
                 )),
             );
         }
@@ -2300,8 +2299,8 @@ pub fn move_plan(
         return refused(
             "not_own_relay",
             above(format!(
-                "{} is not one of your relays, and a shared channel lives only at your own \
-                 relays: nothing was done.",
+                "{} is not one of your relays. A shared channel lives only at your own relays. \
+                 Nothing was done.",
                 relay_shown(own_relays, other)
             )),
         );
@@ -2341,13 +2340,15 @@ pub fn move_plan(
         .filter(|one| matches!(one.is, OfferIs::Fault(_)))
         .collect();
     let mut lines = vec![format!(
-        "\"{shown_name}\" was made anew by {by} on {on}, at {}: channel {}.",
-        at.join(" and "),
-        channel_words(&offer.new_channel)
+        "{by} reset \"{shown_name}\" on {on}. The new channel is {}, at {}.",
+        channel_words(&offer.new_channel),
+        at.join(" and ")
     )];
-    lines.push("These stay, each if its seal opens for it, which this device cannot check:".into());
+    lines.push(
+        "These devices stay if they can open their part. This device cannot check that:".into(),
+    );
     match stays.is_empty() {
-        true => lines.push("  none but your own devices".into()),
+        true => lines.push("  only your own devices".into()),
         false => lines.extend(stays),
     }
     if !follow.is_empty() {
@@ -2357,8 +2358,8 @@ pub fn move_plan(
         ));
     }
     lines.push(match left.is_empty() {
-        true => "None is left out.".to_string(),
-        false => format!("These are left out: {}", left.join(", ")),
+        true => "No device is left out.".to_string(),
+        false => format!("These devices are left out: {}", left.join(", ")),
     });
     lines.push(match agents.is_empty() {
         true => "No agent of yours subscribes to it.".to_string(),
@@ -2380,11 +2381,11 @@ pub fn move_plan(
         .collect();
     lines.push(match why.is_empty() {
         true => format!(
-            "Offers from keys this device shows: {}, of them faults: 0.",
+            "Offers from devices that this device shows: {}. Faults among them: 0.",
             all.len()
         ),
         false => format!(
-            "Offers from keys this device shows: {}, of them faults: {} ({}).",
+            "Offers from devices that this device shows: {}. Faults among them: {} ({}).",
             all.len(),
             faults.len(),
             why.join(", ")
@@ -2439,7 +2440,7 @@ pub fn make_move(
             return Ok(refused(
                 "no_offer",
                 format!(
-                    "\"{}\" has not been made anew by a key this device shows.",
+                    "No device that this device shows reset \"{}\".",
                     crate::messages::cleaned(&to.to.name)
                 ),
             ));
@@ -2451,7 +2452,7 @@ pub fn make_move(
         Ok(Ok(()))
     })??;
     let mut lines = vec![format!(
-        "Moved \"{}\" to channel {}: your devices write there from now on, and nothing more in \
+        "Moved \"{}\" to channel {}. From now on, your devices write there, and nothing more in \
          the old channel.",
         crate::messages::cleaned(&to.to.name),
         channel_words(&to.to.channel)
@@ -2582,11 +2583,11 @@ pub(crate) fn after_who_wrote(
                 continue;
             }
             lines.push(format!(
-                "This channel was made anew by {} on {}, without {}. You have not moved: what \
-                 you write here is read by those keys too. Move with: cordelia shared move {}",
+                "{} reset this channel on {}, without {}. You did not move. Those devices can \
+                 also read what you write here. Move with cordelia shared move {}",
                 sender_form(conn, held, own, &offer.maker)?,
                 date_of(i64::try_from(offer.made).unwrap_or(i64::MAX)),
-                sharing::counted(left_out as u64, "key"),
+                sharing::counted(left_out as u64, "device"),
                 crate::shared_routes::shell_word(name)
             ));
         }
@@ -2640,7 +2641,7 @@ pub fn log_lines(
     }
     if unread_records > 0 {
         lines.push(format!(
-            "  anew records of keys this device does not show: {unread_records}"
+            "  unread reset records of devices that this device does not show: {unread_records}"
         ));
     }
     for key in not_moved_yet(conn, &own, &row.channel)? {
@@ -2655,7 +2656,7 @@ pub fn log_lines(
             && !removed.holds(&signer)
         {
             lines.push(format!(
-                "  {} is no longer shown here: 64 keys come before it",
+                "  {} is no longer shown here, because {SHARED_MAX_KEYS} devices come before it",
                 sender_form(conn, &held, &own, &signer)?
             ));
         }
@@ -2685,7 +2686,7 @@ pub fn stay_plan(
     };
     let Some(pause) = pause else {
         return Ok(Err(format!(
-            "Nothing pauses \"{shown_name}\": your devices write there already."
+            "Nothing pauses \"{shown_name}\". Your devices write there already."
         )));
     };
     let by = sender_form(conn, &held, &own, &pause.offer.maker)?;
@@ -2695,10 +2696,10 @@ pub fn stay_plan(
         left.push(sender_form(conn, &held, &own, key)?);
     }
     let asks = format!(
-        "\"{shown_name}\" was made anew by {by} on {on}, without {}. Your devices send nothing \
-         more in the old channel until you move (cordelia shared move {}) or stay. If you stay, \
-         what your agents write there is read by the keys left out: {}",
-        sharing::counted(pause.left_out.len() as u64, "key"),
+        "{by} reset \"{shown_name}\" on {on}, without {}. Your devices send nothing more in the \
+         old channel until you move or stay. To move, run cordelia shared move {}. If you stay, \
+         the devices left out can read what your agents write there: {}",
+        sharing::counted(pause.left_out.len() as u64, "device"),
         crate::shared_routes::shell_word(name),
         left.join(", ")
     );
@@ -2714,7 +2715,7 @@ pub fn make_stay(conn: &Connection, channel: &[u8; 32], name: &str) -> Out<Strin
     standing(conn)?;
     st(rows::stay(conn, channel))?;
     Ok(format!(
-        "Your devices write in \"{}\" again, where the keys left out read it.",
+        "Your devices write in \"{}\" again. The devices left out can read it.",
         crate::messages::cleaned(name)
     ))
 }
@@ -2847,7 +2848,7 @@ pub(crate) fn described(
         AnyAct::Drop(act) => (
             "drop",
             format!("channel {} dropped", channel_words(&act.item.channel)),
-            "nothing on this side: a member shares it with you again".into(),
+            "a new share from a member".into(),
         ),
         AnyAct::Subscription(act) => {
             let item = &act.item;
@@ -2873,13 +2874,13 @@ pub(crate) fn described(
             match &act.item.label {
                 Some(label) => (
                     "label",
-                    format!("({six}) labelled {}", sharing::quoted(label)),
-                    format!("cordelia label {key} --none, or cordelia label {key} <label>"),
+                    format!("({six}) named {}", sharing::quoted(label)),
+                    format!("cordelia label {key} --none, or cordelia label {key} <name>"),
                 ),
                 None => (
                     "label_removed",
-                    format!("the label of ({six}) removed"),
-                    format!("cordelia label {key} <label>"),
+                    format!("the name of ({six}) removed"),
+                    format!("cordelia label {key} <name>"),
                 ),
             }
         }
@@ -3024,8 +3025,8 @@ pub fn recovery_lines(
     // no list it reads.
     if !of_gone.is_empty() {
         lines.push(
-            "\nWhat the devices you said are gone, or may be in someone else's hands, did in your \
-             shared channels, still in force, each with what undoes it:"
+            "\nThe devices that you said are gone, or that someone else may have, did these \
+             things in your shared channels. They still count. Each line says what undoes it:"
                 .to_string(),
         );
         lines.extend(of_gone);
@@ -3045,16 +3046,17 @@ pub fn recovery_lines(
     }
     if !passed.is_empty() {
         lines.push(
-            "\nWhat the devices you still have did in your shared channels is passed over until \
-             each is added again, and then it is in force as theirs:"
+            "\nThe devices that you still have did these things in your shared channels. Each \
+             thing counts again when you add its device again:"
                 .to_string(),
         );
         lines.extend(passed);
     }
     if !filings.is_empty() && !gone.is_empty() {
         lines.push(
-            "Each shared channel it brings back is made anew without the devices removed, once \
-             this machine has read it: the other people in each move with a yes of their own."
+            "This machine resets each shared channel that it brings back, without the removed \
+             devices, after it reads that channel. The other people in each move only when they \
+             say yes."
                 .to_string(),
         );
     }
@@ -3070,9 +3072,10 @@ pub fn recovery_lines(
 /// quoted (§3.5).
 fn past_a_bound_at_a_recovery(names: &[String]) -> String {
     format!(
-        "Past a bound, so not brought back or made anew: {}. A device you said is gone may still \
-         read what is written in each: ask someone in each to make it anew without your old \
-         devices, and to share it with you again.",
+        "Not brought back or reset: {}. They were pushed off your list of {SHARED_MAX_CHANNELS} \
+         shared channels. A device that you said is gone can still read what people write in \
+         each. Ask someone in each to reset it without your old devices. Then ask them to share \
+         it with you again.",
         names.join(", ")
     )
 }
@@ -3217,29 +3220,40 @@ pub(crate) fn made_anew_past_a_bound(
 /// it came to be held after the removal. This device sends nothing there
 /// until it is reset here.
 pub fn not_clean_line(name: &str) -> String {
-    not_clean_named_line(name, &[])
+    format!(
+        "\"{}\" was not reset on this device after you removed a device. This device sends \
+         nothing there until you reset it. To reset it, run cordelia shared reset {}",
+        crate::messages::cleaned(name),
+        crate::shared_routes::shell_word(name)
+    )
 }
 
 /// [`not_clean_line`], naming `devices`, the removed devices that still
 /// have the channel, each as [`crate::look::named_device`] names one: who
 /// can still read there, and the one command (decision 2026-11-11 (plain
-/// words), rules 2 and 3). The status says it so too, word for word.
+/// words), rules 2 and 3). The status says it so too, word for word. Then
+/// both ways out where a device there is not updated ([`NOT_UPDATED_WAYS`]).
 pub fn not_clean_named_line(name: &str, devices: &[String]) -> String {
     let word = crate::shared_routes::shell_word(name);
     let shown = crate::messages::cleaned(name);
-    match devices.is_empty() {
-        true => format!(
-            "\"{shown}\" has not been reset on this device since you removed a device, so this \
-             device sends nothing there until you reset it: cordelia shared reset {word}"
-        ),
+    let line = match devices.is_empty() {
+        true => not_clean_line(name),
         false => format!(
-            "\"{shown}\": {}, which you removed, can still read new messages there, and this \
-             device sends nothing there until you reset it. To stop that: cordelia shared reset \
+            "\"{shown}\": {}, which you removed, can still read new messages there. This device \
+             sends nothing there until you reset it. To stop that, run cordelia shared reset \
              {word}",
             crate::look::named_few(devices, devices.len(), "", "devices")
         ),
-    }
+    };
+    format!("{line}. {NOT_UPDATED_WAYS}")
 }
+
+/// What the line of a channel not yet clean says last (decision 2026-12-19
+/// (one model), rule 2): the reset goes on where a device there is not
+/// updated, and leaves it out, or the person waits. The hold keeps its
+/// level: the person can end it now.
+pub const NOT_UPDATED_WAYS: &str = "If a device there is not updated, type out for it at the reset. Or wait until it is updated \
+     before you reset.";
 
 /// The removed devices that still have `channel`, not yet clean on this
 /// device, by its mark ([`removed_at_named`]); none where it is clean.

@@ -413,7 +413,7 @@ async fn test_sync_settings_survive_being_turned_on_again() {
     );
     assert_eq!(code, 400, "{body}");
     assert!(
-        body.to_string().contains("only mapped folders sync"),
+        body.to_string().contains("Only mapped folders sync"),
         "{body}"
     );
 
@@ -566,10 +566,10 @@ async fn test_map_is_refused_where_it_would_sync_another_folder_than_was_found()
     assert!(said.contains("this layout cannot be mapped"), "{said}");
     assert!(said.contains(&by_hand), "{said}");
     assert!(
-        said.contains(&format!("({own_of_the_tree}, which is not there)")),
+        said.contains(&format!(": {own_of_the_tree}, which is not there.")),
         "{said}"
     );
-    assert!(said.contains("nothing was mapped"), "{said}");
+    assert!(said.contains("Nothing was mapped"), "{said}");
     // What clears it.
     assert!(
         said.contains(&format!(

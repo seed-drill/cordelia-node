@@ -236,8 +236,8 @@ fn recovers(new: &Node, port: Option<u16>, words: &str, answers: &[&str]) -> AtT
     // It says first that a removal is the better way, and whose words
     // these are, and then asks for the phrase.
     at.says("Recovery is for when you have no device left that you trust.")
-        .says("remove the device that is gone from it")
-        .says("never type a wallet's words")
+        .says("Remove the device that is gone from it.")
+        .says("Never type a wallet's words here.")
         .says("Type your recovery phrase, one word at a time")
         .types(words);
     answers_and_yes(&mut at, answers);
@@ -256,7 +256,7 @@ fn answers_and(at: &mut AtTerminal, answers: &[&str], yes: &str) {
         at.says("Type `have`, `lost` or `hands`: ");
         if n == 0 {
             at.types("")
-                .says("That is none of the answers. No answer is suggested: type one.")
+                .says("That is not one of the answers. No answer is suggested. Type one.")
                 .says("Type `have`, `lost` or `hands`: ");
         }
         at.types(answer);
@@ -310,15 +310,15 @@ fn a_person_who_lost_both_devices_recovers_what_either_had_sent() {
     let mut at = recovers(&new, Some(through.port), &words, &["lost", "lost"]);
     at.says("The change is made (change 2)")
         .says(
-            "It is shown to every relay first, before anything is carried, and the look brings \
-             only what was read before it was shown.",
+            "Cordelia sends the change to every relay first, before it copies over anything. It \
+             copies in only what it read before it sent the change.",
         )
-        .says("The look is made: 1 name read, and 2 versions carried, in 1 name.");
+        .says("The copy is done. Cordelia read 1 name, and copied in 2 versions in 1 name.");
     let said = at.done();
     println!("{said}");
     // Each device, with whether the statement lists it or who added it,
     // and how much it signed.
-    assert!(said.contains("Recovering from change 1."), "{said}");
+    assert!(said.contains("Cordelia recovers from change 1."), "{said}");
     assert!(
         said.contains("\"laptop\", a device of change 1. It signed "),
         "{said}"
@@ -335,7 +335,7 @@ fn a_person_who_lost_both_devices_recovers_what_either_had_sent() {
     let by = added.split(" at ").next().unwrap();
     assert!(by.ends_with(") \"laptop\""), "{by}: {said}");
     assert!(
-        said.contains("No answer is suggested: each is typed."),
+        said.contains("For each device, type one of three answers. No answer is suggested."),
         "{said}"
     );
     // The statement, from the bytes that the phrase signs.
@@ -343,10 +343,10 @@ fn a_person_who_lost_both_devices_recovers_what_either_had_sent() {
         "(change 2):",
         "devices (1):",
         "\"new\"  (this machine)",
-        "removed keys (2):",
-        "The look takes what these wrote, as the relays hold it now:",
-        "1 name is carried: lab.",
-        "Every other device of yours stops when it hears of this change.",
+        "removed devices (2):",
+        "Cordelia copies in what these devices wrote, as the relays have it now:",
+        "Cordelia copies over 1 name: lab.",
+        "Every other device of yours stops when it learns of this change.",
     ] {
         assert!(said.contains(shown), "{shown}: {said}");
     }
@@ -355,11 +355,9 @@ fn a_person_who_lost_both_devices_recovers_what_either_had_sent() {
     // it then writes that it has sent what it carried; or nothing.
     assert!(
         said.contains("keep this machine on: 1 name still to send")
-            || said.contains(
-                "keep this machine on: its personal channel, which lists the names, is still \
-                 to send"
-            )
-            || said.contains("Nothing is waiting to be sent to a relay that is connected."),
+            || said
+                .contains("keep this machine on: its list of devices and names is still to send")
+            || said.contains("Nothing waits to go to a relay that is connected."),
         "{said}"
     );
     assert!(!said.contains("was cut short"), "{said}");
@@ -488,7 +486,7 @@ fn a_person_who_lost_both_devices_recovers_what_either_had_sent() {
     // It follows a phrase now: a recovery is refused on it.
     let again = new.at_terminal(&["recover"]).refused();
     assert!(
-        again.contains("this device already follows a recovery phrase"),
+        again.contains("this device is already under a recovery phrase"),
         "{again}"
     );
     assert!(
@@ -523,8 +521,8 @@ fn a_person_who_lost_both_devices_recovers_what_either_had_sent() {
         .ends_within(Duration::from_secs(60));
     assert!(ended, "{waited}");
     assert!(
-        waited.contains("The look was interrupted")
-            && waited.contains("It is not taken up again by itself."),
+        waited.contains("The copy was interrupted")
+            && waited.contains("The copy does not start again by itself."),
         "{waited}"
     );
 
@@ -595,30 +593,31 @@ fn nothing_of_a_device_in_someone_elses_hands_comes_in_but_by_from() {
 
     let mut at = recovers(&new, None, &two.words, &["lost", "hands"]);
     at.says("The change is made (change 2)")
-        .says("The look is made: 1 name read, and 1 version carried, in 1 name.");
+        .says("The copy is done. Cordelia read 1 name, and copied in 1 version in 1 name.");
     let said = at.done();
     println!("{said}");
     // Said before the yes: from whom nothing is taken, and how what it
     // wrote comes in.
-    assert!(said.contains("It takes nothing from: "), "{said}");
+    assert!(said.contains("It copies in nothing from: "), "{said}");
     assert!(
         said.contains(
-            "What they wrote comes in only by `cordelia sync carry <name> --from <device>`."
+            "What they wrote comes in only with `cordelia sync carry <name> --from <device>`."
         ),
         "{said}"
     );
     assert!(
         said.contains(
-            "a version of another device's that one of them had written over is what is carried"
+            "where one of them wrote over a version of another device, Cordelia copies over that \
+             older version"
         ),
         "{said}"
     );
-    assert!(said.contains("removed keys (2):"), "{said}");
+    assert!(said.contains("removed devices (2):"), "{said}");
     // Said at the end: how much that key signed that the new channels
     // lack, and the command that brings it.
     assert!(
         said.contains(&format!(
-            "({desktop_words}) \"desktop\" signed 2 versions that the new channels lack, in: lab."
+            "({desktop_words}) \"desktop\" signed 2 versions that the new channels do not have, in: lab."
         )),
         "{said}"
     );
@@ -641,19 +640,19 @@ fn nothing_of_a_device_in_someone_elses_hands_comes_in_but_by_from() {
     // 2026-10-24 (removal), the third read of slice 8, its first low
     // finding): naming the laptop too brings it.
     let mut at = new.at_terminal(&["sync", "carry", "lab", "--from", "desktop"]);
-    at.says("1 version would go into a slot where the new channel holds nothing.")
+    at.says("1 version can go where the new channel has nothing.")
         .says(
-            "1 version is left out: another removed device wrote it, or what it was written \
-             over. Name that device too to bring it.",
+            "1 version is left out. Another removed device wrote it, or what it was written over. \
+             Name that device too to copy it in.",
         )
-        .says("say no unless you know it was not.")
-        .says("Bring in 1 version into the slot where the new channel holds nothing?")
+        .says("Say no unless you know that it was not in someone else's hands.")
+        .says("Copy in 1 version where the new channel has nothing?")
         .types("yes");
     at.says("Type your recovery phrase, one word at a time")
         .types(&two.words);
     let said = at.done();
-    assert!(said.contains("lab: 1 version brought in"), "{said}");
-    assert!(!said.contains("Also bring in"), "{said}");
+    assert!(said.contains("lab: 1 version copied in"), "{said}");
+    assert!(!said.contains("Also copy in"), "{said}");
     assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
     assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
 }
@@ -691,7 +690,7 @@ fn a_device_that_the_person_still_has_stops_and_is_added_again() {
         || holds_the_change(&second, &new, 2).then_some(()),
     );
     second.stop();
-    at.says("The look is made: 1 name read, and 2 versions carried, in 1 name.");
+    at.says("The copy is done. Cordelia read 1 name, and copied in 2 versions in 1 name.");
     // Where the node has seen the second relay's connection close, it
     // is not known to hold the change, and the command waits for it there
     // (decision 2026-10-19 §4, rule 9); where not yet, it still holds it.
@@ -709,9 +708,9 @@ fn a_device_that_the_person_still_has_stops_and_is_added_again() {
     }
     let said = at.done();
     println!("{said}");
-    assert!(said.contains("removed keys (1):"), "{said}");
+    assert!(said.contains("removed devices (1):"), "{said}");
     assert!(
-        said.contains("Each device that you still have has stopped, and is added again by hand"),
+        said.contains("Each device that you still have has stopped. Add each one again by hand"),
         "{said}"
     );
     assert!(
@@ -726,11 +725,11 @@ fn a_device_that_the_person_still_has_stops_and_is_added_again() {
     // still has is not in the last change, by its label.
     let listed = new.cli(&["devices"]);
     assert!(
-        listed.contains("Not in the last change (each holds what your devices held before it):"),
+        listed.contains("Not in the last change (each has what your devices had before it):"),
         "{listed}"
     );
     assert!(
-        listed.contains("\"desktop\": add it again, or it was meant to go."),
+        listed.contains("\"desktop\": if you did not mean to remove it, add it again."),
         "{listed}"
     );
     let seen = person_of(&new);
@@ -758,7 +757,7 @@ fn a_device_that_the_person_still_has_stops_and_is_added_again() {
         says.contains("this device is not in a change made on ("),
         "{says}"
     );
-    assert!(says.contains("\"new\": if it is yours"), "{says}");
+    assert!(says.contains("\"new\". If it is yours"), "{says}");
     assert!(
         says.contains("add it again from a device that is"),
         "{says}"
@@ -926,10 +925,10 @@ fn a_device_that_signs_hundreds_of_records_pushes_no_device_out_of_a_recovery() 
     answers.extend(std::iter::repeat_n("hands", 30));
     let mut at = recovers(&new, None, &two.words, &answers);
     at.says("The change is made (change 3)")
-        .says("The look is made: 1 name read, and ");
+        .says("The copy is done. Cordelia read 1 name, and copied in ");
     let said = at.done();
     println!("{said}");
-    assert!(said.contains("Recovering from change 2."), "{said}");
+    assert!(said.contains("Cordelia recovers from change 2."), "{said}");
     assert!(
         said.contains("\"desktop\", a device of change 2. It signed "),
         "{said}"
@@ -939,29 +938,36 @@ fn a_device_that_signs_hundreds_of_records_pushes_no_device_out_of_a_recovery() 
     // (post-quantum seals), rule 15). Of the 270 that do not, a reader
     // keeps 256: 32 of them are not shown.
     assert_eq!(
-        said.matches("by a record that does not count").count(),
+        said.matches("by an addition that does not count").count(),
         224,
         "{said}"
     );
     assert_eq!(
-        said.matches("It is no device: nothing is asked of it")
+        said.matches("It does not count as a device. Cordelia asks nothing of it")
             .count(),
         224,
         "{said}"
     );
     assert!(
-        said.contains("32 more records beyond the 256 that are shown: nothing is asked of those."),
+        said.contains(
+            "Cordelia does not show 32 more added devices, beyond the 256 that it \
+                       shows. It asks nothing of them."
+        ),
         "{said}"
     );
     assert!(
         said.contains(
-            "this machine keeps each as left out: `cordelia devices` shows it with its key"
+            "This machine keeps each one as left out. Run `cordelia devices` to see each with its \
+             device ID."
         ),
         "{said}"
     );
     // The devices that count are removed, and no other key.
-    assert!(said.contains("removed keys (32):"), "{said}");
-    assert!(!said.contains("Not every answer could be kept"), "{said}");
+    assert!(said.contains("removed devices (32):"), "{said}");
+    assert!(
+        !said.contains("some answers do not fit in the change"),
+        "{said}"
+    );
 
     // What the desktop wrote comes back.
     assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
@@ -1116,10 +1122,10 @@ fn a_device_added_since_is_asked_about_where_only_the_bound_of_64_kept_it_out() 
     answers.push("lost");
     let mut at = recovers(&new, None, &two.words, &answers);
     at.says("The change is made (change 3)")
-        .says("The look is made: 1 name read, and ");
+        .says("The copy is done. Cordelia read 1 name, and copied in ");
     let said = at.done();
     println!("{said}");
-    assert!(said.contains("Recovering from change 2."), "{said}");
+    assert!(said.contains("Cordelia recovers from change 2."), "{said}");
     // The phone, with the device that added it and the reason that it
     // does not count: and what each answer does for it.
     let of_the_phone = said
@@ -1129,27 +1135,32 @@ fn a_device_added_since_is_asked_about_where_only_the_bound_of_64_kept_it_out() 
     let by = of_the_phone.split(" at ").next().unwrap();
     assert!(by.ends_with(") \"desktop\""), "{by}: {said}");
     assert!(
-        of_the_phone
-            .contains(", by a record that does not count: 32 devices counted already. It signed "),
-        "{said}"
-    );
-    assert!(
         of_the_phone.contains(
-            "That is the one thing its record fails for, so it is asked about all the same."
+            ", by an addition that does not count, because 32 devices count already. \
+                       It signed "
         ),
         "{said}"
     );
     assert!(
-        !said.contains("It is no device: nothing is asked of it"),
+        of_the_phone.contains(
+            "That is the only fault of its addition, so Cordelia asks about it all the same."
+        ),
+        "{said}"
+    );
+    assert!(
+        !said.contains("It does not count as a device. Cordelia asks nothing of it"),
         "{said}"
     );
     // The room for removed keys was worked out with it: nothing is said,
     // since each answer could be kept.
-    assert!(!said.contains("Not every answer could be kept"), "{said}");
+    assert!(
+        !said.contains("some answers do not fit in the change"),
+        "{said}"
+    );
     // It is removed, with the 32 that count.
-    assert!(said.contains("removed keys (33):"), "{said}");
+    assert!(said.contains("removed devices (33):"), "{said}");
     let nothing = said
-        .split("It takes nothing from: ")
+        .split("It copies in nothing from: ")
         .nth(1)
         .unwrap_or_else(|| panic!("{said}"));
     let nothing = nothing.split(". What they wrote").next().unwrap();
@@ -1160,7 +1171,7 @@ fn a_device_added_since_is_asked_about_where_only_the_bound_of_64_kept_it_out() 
     assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
     assert_eq!(text_of(&new, "p.md"), None);
     assert!(
-        said.contains("\"phone\" signed 1 version that the new channels lack, in: lab."),
+        said.contains("\"phone\" signed 1 version that the new channels do not have, in: lab."),
         "{said}"
     );
     assert_eq!(person_of(&new)["removed"].as_array().unwrap().len(), 33);
@@ -1168,14 +1179,14 @@ fn a_device_added_since_is_asked_about_where_only_the_bound_of_64_kept_it_out() 
     // Its key is a removed key: what it wrote comes in by the command
     // that names it, with the phrase.
     let mut at = new.at_terminal(&["sync", "carry", "lab", "--from", "phone"]);
-    at.says("What this removed key signed in lab:")
-        .says("1 version would go into a slot where the new channel holds nothing.")
-        .says("Bring in 1 version into the slot where the new channel holds nothing?")
+    at.says("What this removed device wrote in lab:")
+        .says("1 version can go where the new channel has nothing.")
+        .says("Copy in 1 version where the new channel has nothing?")
         .types("yes");
     at.says("Type your recovery phrase, one word at a time")
         .types(&two.words);
     let said = at.done();
-    assert!(said.contains("lab: 1 version brought in"), "{said}");
+    assert!(said.contains("lab: 1 version copied in"), "{said}");
     assert_eq!(text_of(&new, "p.md").as_deref(), Some(ON_THE_PHONE));
 }
 
@@ -1199,7 +1210,7 @@ fn a_device_that_the_64_kept_out_and_was_not_asked_about_is_removed_by_its_key()
     let answers = vec!["hands"; 32];
     let mut at = recovers(&new, None, &two.words, &answers);
     at.says("The change is made (change 3)")
-        .says("The look is made");
+        .says("The copy is done.");
     let said = at.done();
     println!("{said}");
     // The phone is shown, with why it does not count, and nothing is
@@ -1209,28 +1220,28 @@ fn a_device_that_the_64_kept_out_and_was_not_asked_about_is_removed_by_its_key()
     // its words alone (decision 2026-10-17 §2.4).
     let of_the_phone = said
         .split(
-            "), added since change 2 by 1 device that may be in someone else's hands, by a \
-             record that does not count: 32 devices counted already. It signed ",
+            "), added since change 2 by 1 device that is possibly in someone else's hands, by an \
+             addition that does not count, because 32 devices count already. It signed ",
         )
         .nth(1)
         .unwrap_or_else(|| panic!("{said}"));
     assert!(!said.contains("\"phone\", added since change 2"), "{said}");
     let afterwards = format!(
-        "It is no device: nothing is asked of it, nothing that it wrote is brought back, and its \
-         key is not removed. If it is a device of yours that is gone, its key is removed \
-         afterwards, on this machine, by `cordelia remove-device {phone_key}`, and what it wrote \
-         then comes in by `cordelia sync carry <name> --from {phone_key}`, with the phrase. One \
-         that you still have is added again by hand."
+        "It does not count as a device. Cordelia asks nothing of it, and brings back nothing \
+         that it wrote. It is not removed. If it is a device of yours that is gone, run \
+         `cordelia remove-device {phone_key}` later on this machine. Then run `cordelia sync \
+         carry <name> --from {phone_key}` with the recovery phrase, to copy in what it wrote. If \
+         you still have it, add it again by hand."
     );
     assert!(of_the_phone.contains(&afterwards), "{said}");
     assert!(
-        !said.contains("That is the one thing its record fails for"),
+        !said.contains("That is the only fault of its addition"),
         "{said}"
     );
     // The 32 that count are removed, and the phone's key is not.
-    assert!(said.contains("removed keys (32):"), "{said}");
+    assert!(said.contains("removed devices (32):"), "{said}");
     assert!(
-        said.contains("Nothing that those devices wrote is brought back by this recovery."),
+        said.contains("This recovery brings back nothing that those devices wrote."),
         "{said}"
     );
     let removed = |n: &Node| person_of(n)["removed"].as_array().unwrap().clone();
@@ -1245,8 +1256,8 @@ fn a_device_that_the_64_kept_out_and_was_not_asked_about_is_removed_by_its_key()
     // It is in no list of the change, and is removed all the same, after
     // the typed word.
     let mut at = new.at_terminal(&["remove-device", &phone_key]);
-    at.says("is no device of yours that this device knows of")
-        .says("Type `refuse` to refuse this key for good, or anything else to stop")
+    at.says("is not a device of yours that this device knows")
+        .says("Type refuse to refuse this device for good, or type anything else to stop")
         .types("refuse");
     at.says("The change that the recovery phrase will sign (change 4):")
         .says("Make this change?")
@@ -1257,7 +1268,7 @@ fn a_device_that_the_64_kept_out_and_was_not_asked_about_is_removed_by_its_key()
     at.says("The change is made (change 4).");
     let said = at.done();
     assert!(
-        said.contains("has sent all it has: you may close this machine"),
+        said.contains("has sent all that it has. You can close this machine"),
         "{said}"
     );
     assert_eq!(person_of(&new)["change"], 4);
@@ -1271,14 +1282,14 @@ fn a_device_that_the_64_kept_out_and_was_not_asked_about_is_removed_by_its_key()
     // Its key is a removed key now: what it wrote comes in by the
     // command that names it by that same key, with the phrase.
     let mut at = new.at_terminal(&["sync", "carry", "lab", "--from", &phone_key]);
-    at.says("What this removed key signed in lab:")
-        .says("1 version would go into a slot where the new channel holds nothing.")
-        .says("Bring in 1 version into the slot where the new channel holds nothing?")
+    at.says("What this removed device wrote in lab:")
+        .says("1 version can go where the new channel has nothing.")
+        .says("Copy in 1 version where the new channel has nothing?")
         .types("yes");
     at.says("Type your recovery phrase, one word at a time")
         .types(&two.words);
     let said = at.done();
-    assert!(said.contains("lab: 1 version brought in"), "{said}");
+    assert!(said.contains("lab: 1 version copied in"), "{said}");
     assert_eq!(text_of(&new, "p.md").as_deref(), Some(ON_THE_PHONE));
 }
 
@@ -1354,7 +1365,7 @@ fn a_device_that_signs_hundreds_of_records_leaves_a_phone_its_row() {
     answers.push("lost");
     let mut at = recovers(&new, None, &two.words, &answers);
     at.says("The change is made (change 3)")
-        .says("The look is made");
+        .says("The copy is done.");
     let said = at.done();
     println!("{said}");
     // The phone, under the desktop, with the reason that it does not
@@ -1368,33 +1379,36 @@ fn a_device_that_signs_hundreds_of_records_leaves_a_phone_its_row() {
     let asked = of_the_phone.split("Type `have`").next().unwrap();
     assert!(
         asked.contains(
-            "That is the one thing its record fails for, so it is asked about all the same."
+            "That is the only fault of its addition, so Cordelia asks about it all the same."
         ),
         "{said}"
     );
     // It is removed, with the 32 that count; no key of the flood is
     // asked about, its signer being in someone else's hands.
-    assert!(said.contains("removed keys (33):"), "{said}");
+    assert!(said.contains("removed devices (33):"), "{said}");
     assert_eq!(person_of(&new)["removed"].as_array().unwrap().len(), 33);
     // The phone and 223 of the flood's keys are shown; the other 32 kept
     // are beyond the 256 rows, and the 45 of the flood that went have no
     // row.
     assert_eq!(
-        said.matches("by a record that does not count").count(),
+        said.matches("by an addition that does not count").count(),
         224,
         "{said}"
     );
     assert!(
-        said.contains("32 more records beyond the 256 that are shown: nothing is asked of those."),
+        said.contains(
+            "Cordelia does not show 32 more added devices, beyond the 256 that it \
+                       shows. It asks nothing of them."
+        ),
         "{said}"
     );
     assert!(
         said.contains(
-            "Records of additions were read for 45 keys that are not shown here at all, because \
-             more were written than a recovery keeps. Each device that may add keeps a row for \
-             at least the first 7 devices that it added since change 2 and that 32 devices \
-             counted already kept out: a device that added more than that may have left one of \
-             them here."
+            "Cordelia read additions of 45 devices that it does not show here. This is because \
+             your devices wrote more additions than a recovery keeps. Cordelia keeps at least 7 \
+             of them for each device that can add devices. They are the first 7 devices that it \
+             added since change 2, past the limit of 32 devices that count. A device that added \
+             more than 7 possibly has one that is not shown here."
         ),
         "{said}"
     );
@@ -1485,7 +1499,7 @@ fn a_recovery_reads_more_names_than_one_connection_has_places_for() {
     });
     let mut at = recovers(&new, None, &words, &["lost"]);
     at.says("The change is made (change 3)")
-        .says("The look is made: 5 names read, and 5 versions carried, in 5 names.");
+        .says("The copy is done. Cordelia read 5 names, and copied in 5 versions in 5 names.");
     let said = at.done();
     println!("{said}");
     assert!(!said.contains("Could not read"), "{said}");
@@ -1562,11 +1576,11 @@ fn a_recovery_reads_at_a_connection_that_changed_after_its_session_was_said() {
     at.types(&words);
     answers_and_yes(&mut at, &["lost"]);
     at.says("The change is made (change 2)")
-        .says("The look is made: 1 name read, and 1 version carried, in 1 name.");
+        .says("The copy is done. Cordelia read 1 name, and copied in 1 version in 1 name.");
     let said = at.done();
     println!("{said}");
     assert!(!said.contains("Could not read"), "{said}");
-    assert!(!said.contains("holds a change"), "{said}");
+    assert!(!said.contains("has a change"), "{said}");
     assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
 
     // What crossed to the node: the first proof was made over the
@@ -1642,7 +1656,7 @@ fn a_recovery_that_was_cut_short_is_recovered_from_and_the_rest_comes_by_from() 
     });
     let mut at = recovers(&first, None, &two.words, &["lost", "lost"]);
     at.says("The change is made (change 2)")
-        .says("The look is made: 1 name read, and 2 versions carried, in 1 name.");
+        .says("The copy is done. Cordelia read 1 name, and copied in 2 versions in 1 name.");
     let said = at.done();
     // What it carried cannot be sent: the relay has no room for a new
     // channel.
@@ -1670,17 +1684,18 @@ fn a_recovery_that_was_cut_short_is_recovered_from_and_the_rest_comes_by_from() 
     let second = device_started("second", &relay);
     let mut at = recovers(&second, None, &two.words, &["lost"]);
     at.says("The change is made (change 3)")
-        .says("The look is made: 1 name read, and 0 versions carried, in 0 names.");
+        .says("The copy is done. Cordelia read 1 name, and copied in 0 versions in 0 names.");
     let said = at.done();
     println!("{said}");
-    assert!(said.contains("Recovering from change 2."), "{said}");
+    assert!(said.contains("Cordelia recovers from change 2."), "{said}");
     assert!(said.contains("\"first\", a device of change 2."), "{said}");
-    assert!(said.contains("1 name is carried: lab."), "{said}");
-    assert!(said.contains("removed keys (3):"), "{said}");
+    assert!(said.contains("Cordelia copies over 1 name: lab."), "{said}");
+    assert!(said.contains("removed devices (3):"), "{said}");
     for words in [&laptop_words, &desktop_words] {
         assert!(
             said.contains(&format!(
-                "the device ({words}) signed 1 version that the new channels lack, in: lab."
+                "the device ({words}) signed 1 version that the new channels do not have, in: \
+                 lab."
             )),
             "{words}: {said}"
         );
@@ -1692,16 +1707,16 @@ fn a_recovery_that_was_cut_short_is_recovered_from_and_the_rest_comes_by_from() 
     // relay that has dropped the channel, both give this.
     assert!(
         said.contains(
-            "that it had sent what it carried was not found: no relay that answered holds that \
-             device's personal channel. A device that wrote nothing there, and a relay that has \
-             dropped the channel, both give this. A recovery, or a change, that was made on it \
-             may have been cut short."
+            "Cordelia did not find where that device wrote that it sent what it copied over. No \
+             relay that answered has the list of devices and names of that device. A device that \
+             wrote nothing there gives this. So does a relay that dropped the list. Possibly a \
+             recovery or a change made on it stopped before its end."
         ),
         "{said}"
     );
     assert!(!said.contains("never wrote"), "{said}");
     assert!(
-        said.contains("No relay that answered holds the personal channel of change 2"),
+        said.contains("No relay that answered has the list of devices and names of change 2"),
         "{said}"
     );
     assert!(held(&second).is_empty(), "{:?}", held(&second));
@@ -1710,7 +1725,7 @@ fn a_recovery_that_was_cut_short_is_recovered_from_and_the_rest_comes_by_from() 
     let by_label = second
         .at_terminal(&["sync", "carry", "lab", "--from", "laptop"])
         .refused();
-    assert!(by_label.contains("names no removed key"), "{by_label}");
+    assert!(by_label.contains("names no removed device"), "{by_label}");
     // With no key, each removed key that signed there is listed.
     let listed = second.cli(&["sync", "carry", "lab", "--from"]);
     assert!(
@@ -1732,15 +1747,15 @@ fn a_recovery_that_was_cut_short_is_recovered_from_and_the_rest_comes_by_from() 
         "--from",
         &desktop_words,
     ]);
-    at.says("What these removed keys signed in lab (of each file, the newest version among them):")
-        .says("2 versions would go into slots where the new channel holds nothing.")
-        .says("If one of them was in someone else's hands")
-        .says("Bring in 2 versions into slots where the new channel holds nothing?")
+    at.says("What these removed devices wrote in lab (the newest version of each file):")
+        .says("2 versions can go where the new channel has nothing.")
+        .says("If someone else had one of them, they may have changed it since")
+        .says("Copy in 2 versions where the new channel has nothing?")
         .types("yes");
     at.says("Type your recovery phrase, one word at a time")
         .types(&two.words);
     let said = at.done();
-    assert!(said.contains("lab: 2 versions brought in"), "{said}");
+    assert!(said.contains("lab: 2 versions copied in"), "{said}");
     assert_eq!(text_of(&second, "a.md").as_deref(), Some(ON_THE_LAPTOP));
     assert_eq!(text_of(&second, "b.md").as_deref(), Some(ON_THE_DESKTOP));
 }
@@ -1790,7 +1805,7 @@ fn a_recovery_says_at_which_relay_the_personal_channel_was_not_read() {
 
     let mut at = recovers(&new, None, &two.words, &["lost", "lost"]);
     at.says("The change is made (change 3)")
-        .says("The look is made");
+        .says("The copy is done.");
     // The second relay is not reached: the command waits for the change
     // there (decision 2026-10-19 §4, rule 9), until it comes back.
     at.says("This command stays until every relay has the change.");
@@ -1801,24 +1816,24 @@ fn a_recovery_says_at_which_relay_the_personal_channel_was_not_read() {
     at.says("Every relay has the change.");
     let said = at.done();
     println!("{said}");
-    assert!(said.contains("Recovering from change 2."), "{said}");
+    assert!(said.contains("Cordelia recovers from change 2."), "{said}");
     assert!(
         said.contains(&format!(
-            "Could not read the personal channel at {down} to its end (not reached)."
+            "Could not read the list of devices and names at {down} to its end (not reached)."
         )),
         "{said}"
     );
     let missing = format!(
-        "The personal channel of the change recovered from could not be read to its end at \
-         {down}: devices added since that change, and names, may be missing here."
+        "Cordelia could not read the list of devices and names of change 2 to its end at {down}. \
+         Devices added since that change, and names, are possibly not shown here."
     );
     let warned = said.find(&missing).unwrap_or_else(|| panic!("{said}"));
     let asked = said.find("Recover on this machine?").unwrap();
     assert!(warned < asked, "{said}");
     // The generation before, by its change's number.
     let before = format!(
-        "The personal channel of change 1, which is read for names, could not be read to its \
-         end at {down}: names that are listed only there may be missing."
+        "Cordelia could not read the list of devices and names of change 1 to its end at {down}. \
+         Names that only that list has are possibly not shown."
     );
     let warned = said.find(&before).unwrap_or_else(|| panic!("{said}"));
     assert!(warned < asked, "{said}");
@@ -1826,17 +1841,20 @@ fn a_recovery_says_at_which_relay_the_personal_channel_was_not_read() {
     // that is said again before the yes, since it may hold a later
     // change (decision 2026-10-17 §3.2).
     let phrase = format!(
-        "The recovery phrase's own channel could not be read to its end at {down}: it may hold a \
-         later change. This recovery is made from change 2, the latest in what was read. Only \
-         the recovery phrase writes in that channel."
+        "Cordelia could not read the recovery phrase's own channel to its end at {down}. A later \
+         change is possibly there. Cordelia makes this recovery from change 2, the latest change \
+         in what Cordelia read. Only the recovery phrase writes in that channel."
     );
     let warned = said.find(&phrase).unwrap_or_else(|| panic!("{said}"));
     assert!(warned < asked, "{said}");
     // It was read to its end at one relay: what a read in part costs is
     // not said.
-    assert!(!said.contains("A device that is missing"), "{said}");
+    assert!(
+        !said.contains("Cordelia does not ask about a device that is not in what it read"),
+        "{said}"
+    );
     // What was read is carried.
-    assert!(said.contains("1 name is carried: lab."), "{said}");
+    assert!(said.contains("Cordelia copies over 1 name: lab."), "{said}");
     assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
     assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
 }
@@ -1933,14 +1951,14 @@ fn two_changes_made_apart_are_found_and_settled_at_a_recovery() {
     let mut at = new.at_terminal(&["recover", "--name", "new"]);
     at.says("Type your recovery phrase, one word at a time")
         .types(&words);
-    at.says("Two changes were made apart")
-        .says("Type `1` or `2`, the one to recover from: ");
+    at.says("The relays have two changes that were made separately.")
+        .says("Type `1` or `2` to choose the change to recover from: ");
     first.stop();
     second.stop();
     at.types("1");
     let refused = at.refused();
     assert!(
-        refused.contains("nothing of the personal channel of change 3 was read at any relay: "),
+        refused.contains("could not read the list of devices and names of change 3 at any relay: "),
         "{refused}"
     );
     for relay in [&first, &second] {
@@ -1951,8 +1969,8 @@ fn two_changes_made_apart_are_found_and_settled_at_a_recovery() {
     }
     assert!(
         refused.contains(
-            "No relay handed an entry of it, and none said that it holds none of it: which \
-             devices were added since that change, and which names they sync, is not known."
+            "No relay sent any of it, and no relay said that it has none. So Cordelia does not \
+             know which devices were added since that change, or which names they sync."
         ),
         "{refused}"
     );
@@ -1988,22 +2006,22 @@ fn two_changes_made_apart_are_found_and_settled_at_a_recovery() {
     let mut at = new.at_terminal(&["recover", "--name", "new"]);
     at.says("Type your recovery phrase, one word at a time")
         .types(&words);
-    at.says("Two changes were made apart")
+    at.says("The relays have two changes that were made separately.")
         .says("1. Change 3:")
         .says("2. Change 3:")
-        .says("the change it makes settles the two")
-        .says("comes back only by adding them again.")
-        .says("Type `1` or `2`, the one to recover from: ")
+        .says("The change that the recovery makes settles the two.")
+        .says("comes back only when you add them again.")
+        .says("Type `1` or `2` to choose the change to recover from: ")
         .types("3");
     at.says("That is neither.")
-        .says("Type `1` or `2`, the one to recover from: ")
+        .says("Type `1` or `2` to choose the change to recover from: ")
         .types("1");
     answers_and_yes(&mut at, &["lost", "lost"]);
     at.says("The change is made (change 4)")
-        .says("The look is made");
+        .says("The copy is done.");
     let said = at.done();
     println!("{said}");
-    assert!(said.contains("Recovering from change 3."), "{said}");
+    assert!(said.contains("Cordelia recovers from change 3."), "{said}");
     assert!(said.contains("(change 4):"), "{said}");
     assert_eq!(person_of(&new)["change"], 4);
     assert_eq!(person_of(&new)["state"], "applied");
@@ -2123,16 +2141,22 @@ fn recovers_and_reads_on(new: &Node, words: &str, relay: &str) -> AtTerminal {
     let mut at = new.at_terminal(&["recover", "--name", new.name]);
     at.says("Type your recovery phrase, one word at a time")
         .types(words);
-    at.says("Recovering from change 1. Reading its personal channel at each relay...")
-        .says("The personal channel of change 1 is larger than one read. Reading on at ")
-        .says(relay)
-        .says(
-            ": a relay may hold up to 16 MiB of it, which takes up to 5 reads: up to 4 more are \
-             made, each of up to 2 minutes and what it takes beyond that.",
-        )
-        .says("Ctrl-C stops here, and nothing is made.")
-        .says(&format!("  {relay}: "))
-        .says(" MiB read so far.");
+    at.says(
+        "Cordelia recovers from change 1. It reads the list of devices and names at each \
+             relay...",
+    )
+    .says(
+        "The list of devices and names of change 1 is larger than one read. Cordelia reads \
+               on at ",
+    )
+    .says(relay)
+    .says(
+        ". A relay can have up to 16 MiB of it, which takes up to 5 reads. Cordelia makes up \
+             to 4 more reads. Each read takes up to 2 minutes, and some time beyond that.",
+    )
+    .says("Press Ctrl-C to stop here. Then nothing is made.")
+    .says(&format!("  {relay}: "))
+    .says(" MiB read so far.");
     at
 }
 
@@ -2184,7 +2208,7 @@ fn a_recovery_reads_a_personal_channel_larger_than_one_read_to_its_end() {
     // The phone is asked about, with the laptop and the desktop.
     answers_and_yes(&mut at, &["lost", "lost", "lost"]);
     at.says("The change is made (change 2)")
-        .says("The look is made");
+        .says("The copy is done.");
     let said = at.done();
     println!("{said}");
     // Three were asked about: the phone is the third.
@@ -2192,11 +2216,11 @@ fn a_recovery_reads_a_personal_channel_larger_than_one_read_to_its_end() {
         said.contains("\"phone\", added since change 1, from "),
         "{said}"
     );
-    assert!(said.contains("removed keys (3):"), "{said}");
+    assert!(said.contains("removed devices (3):"), "{said}");
     // It was read to its end: nothing is said of a read in part.
     assert!(!said.contains("read in part"), "{said}");
-    assert!(!said.contains("could not be read to its end"), "{said}");
-    assert!(said.contains("1 name is carried: lab."), "{said}");
+    assert!(!said.contains("to its end at"), "{said}");
+    assert!(said.contains("Cordelia copies over 1 name: lab."), "{said}");
     assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
 }
 
@@ -2246,7 +2270,7 @@ fn a_recovery_whose_personal_channel_stays_read_in_part_goes_on_to_the_look() {
     );
     answers_and_yes(&mut at, &["lost", "lost"]);
     at.says("The change is made (change 2)")
-        .says("The look is made");
+        .says("The copy is done.");
     let said = at.done();
     println!("{said}");
     // Why its reading stopped is one of the two that the record gives a
@@ -2255,16 +2279,16 @@ fn a_recovery_whose_personal_channel_stays_read_in_part_goes_on_to_the_look() {
     // where the connection still looked open, the round's first request
     // failed, and it was not read, with why the request failed.
     let at = format!(
-        "The personal channel of change 1 was read to its end at no relay: in part at {named} (it \
-         was "
+        "Cordelia read the list of devices and names of change 1 to its end at no relay. It read \
+         it in part at {named} (it was "
     );
     let warned = said.find(&at).unwrap_or_else(|| panic!("{said}"));
     // Why a request failed may hold parentheses of its own ("closed by
     // peer: shutdown (code 0)"): the reason ends where the line goes on.
     let rest = &said[warned + at.len()..];
-    let goes_on = "). Devices added since that change, and names, may be missing from what was \
-                   read. A relay that hands it more slowly than a channel at its largest needs, \
-                   or stops, leaves it in part.";
+    let goes_on = "). Devices added since that change, and names, are possibly not in what \
+                   Cordelia read. A relay that sends it too slowly for a full list, or stops, \
+                   leaves it in part.";
     let why = &rest[..rest.find(goes_on).unwrap_or_else(|| panic!("{said}"))];
     let stopped_so = why == "not reached"
         || (why.starts_with("not read: ")
@@ -2273,7 +2297,7 @@ fn a_recovery_whose_personal_channel_stays_read_in_part_goes_on_to_the_look() {
     assert!(stopped_so, "{why}: {said}");
     let yes = said.find("Recover on this machine?").unwrap();
     assert!(warned < yes, "{said}");
-    assert!(said.contains("1 name is carried: lab."), "{said}");
+    assert!(said.contains("Cordelia copies over 1 name: lab."), "{said}");
     assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
     assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
 }
@@ -2286,7 +2310,7 @@ const OUT_OF_REACH_WAITED: Duration = Duration::from_secs(600);
 /// closed (decision 2026-10-19 §4, rule 9).
 fn says_not_that_it_may_be_closed(said: &str) {
     assert!(!said.contains("may be closed"), "{said}");
-    assert!(!said.contains("You may close this machine"), "{said}");
+    assert!(!said.contains("You can close this machine"), "{said}");
 }
 
 /// **A recovery ends not done where a relay lacks the change** (decision
@@ -2323,13 +2347,14 @@ fn a_recovery_ends_not_done_where_a_relay_lacks_the_change() {
     );
     let mut at = recovers(&new, None, &two.words, &["lost", "lost"]);
     at.says("The change is made (change 2)")
-        .says("The look is made");
+        .says("The copy is done.");
     let made = Instant::now();
     at.says(
-        "This command stays until every relay has the change. It ends sooner, with status 3, \
-         once each relay that may not have it cannot be reached, or refuses it, for five \
-         minutes. Stopping it stops nothing: the node goes on, and the recovery stays made. Until \
-         the wait ends, each line below starts with the time it was said, in UTC.",
+        "This command stays until every relay has the change. It ends sooner, with status 3, in \
+         one case. That is when each relay that possibly does not have it cannot be reached, or \
+         refuses it, for five minutes. If you stop this command, nothing else stops. The node \
+         continues, and the recovery stays made. Until the wait ends, each line below starts \
+         with its time, in UTC.",
     );
     let (status, said) = at.ends_with_status_within(OUT_OF_REACH_WAITED);
     println!("{said}");
@@ -2341,18 +2366,21 @@ fn a_recovery_ends_not_done_where_a_relay_lacks_the_change() {
     assert_eq!(status, Some(3), "{said}");
     for line in [
         format!(
-            "keep this machine on: {NO_SUCH_NAME} cannot be reached from here, and may not have \
-             the change yet: it has not answered since"
+            "keep this machine on, because {NO_SUCH_NAME} cannot be reached from here. It \
+             possibly does not have the change yet. It has not answered since"
         ),
         format!(
-            "  {NO_SUCH_NAME} cannot be reached from here, and may not have the change: it has not \
-             answered since"
+            "  {NO_SUCH_NAME} cannot be reached from here. It possibly does not have the change. It \
+             has not answered since"
         ),
-        format!("A device of yours that reaches only {NO_SUCH_NAME} may not know of the change."),
+        format!(
+            "A device of yours that reaches only {NO_SUCH_NAME} possibly does not know of the \
+             change."
+        ),
         "It looks its name up every 30 seconds.".to_string(),
         format!(
             "The change is not known to be at {NO_SUCH_NAME}. This command ends here, with status \
-             3. It does not say that you may close this machine."
+             3. It does not say that you can close this machine."
         ),
     ] {
         assert!(said.contains(&line), "{line}\n{said}");
@@ -2370,7 +2398,7 @@ fn a_recovery_ends_not_done_where_a_relay_lacks_the_change() {
     let alone = device_at("alone", &[&relay]);
     let mut at = recovers(&alone, None, &two.words, &["lost"]);
     at.says("The change is made (change 3)")
-        .says("The look is made");
+        .says("The copy is done.");
     let (status, said) = at.ends_with_status_within(Duration::from_secs(180));
     println!("{said}");
     assert_eq!(status, Some(0), "{said}");
@@ -2515,9 +2543,9 @@ fn a_recovery_says_before_its_yes_where_what_was_carried_is_at_a_relay_it_did_no
     };
     let carried = |said: &str, to: &str| {
         let first = format!(
-            "wrote that it had sent what it carried to {to}. It had not yet sent it to 1 other \
-             relay that it was set up with. This machine has read none of it. The look of this \
-             recovery is made once, so what that device carried may be only there."
+            "wrote that it sent what it copied over to {to}. It had not yet sent it to 1 other \
+             relay that it was set up with. This machine has read none of it. This recovery \
+             copies in only once, so what that device copied over is possibly only there."
         );
         let at = said
             .find(&first)
@@ -2534,11 +2562,11 @@ fn a_recovery_says_before_its_yes_where_what_was_carried_is_at_a_relay_it_did_no
     carried(&said, &format!("the relay with key {a_key}"));
     assert!(
         said.contains(&format!(
-            "To bring it in by this recovery, answer no. On this machine, set up the relay with \
-             key {a_key}: the configuration of that device (its `[[network.bootnodes]]`) names \
-             it. Then run `cordelia recover` again. If you answer yes, it comes in later only by \
-             `cordelia sync carry <name> --from <device>`, with the phrase, once this machine \
-             reaches that relay."
+            "To bring it in with this recovery, answer no. On this machine, set up the relay \
+             with key {a_key}. The configuration of that device names it, in its \
+             `[[network.bootnodes]]`. Then run `cordelia recover` again. If you answer yes, it \
+             comes in later only with `cordelia sync carry <name> --from <device>` and the \
+             recovery phrase. That works once this machine reaches that relay."
         )),
         "{said}"
     );
@@ -2565,10 +2593,10 @@ fn a_recovery_says_before_its_yes_where_what_was_carried_is_at_a_relay_it_did_no
     carried(&said, &a_named);
     assert!(
         said.contains(&format!(
-            "To bring it in by this recovery, answer no. Make sure this machine can reach \
-             {a_named}, and run `cordelia recover` again. If you answer yes, it comes in later \
-             only by `cordelia sync carry <name> --from <device>`, with the phrase, once this \
-             machine reaches {a_named}."
+            "To bring it in with this recovery, answer no. Make sure that this machine can reach \
+             {a_named}. Then run `cordelia recover` again. If you answer yes, it comes in later \
+             only with `cordelia sync carry <name> --from <device>` and the recovery phrase. \
+             That works once this machine reaches {a_named}."
         )),
         "{said}"
     );
@@ -2611,7 +2639,7 @@ fn a_recovery_ends_with_3_where_its_look_cannot_be_waited_for_or_on_an_error() {
     let (status, said) = at.ends_with_status_within(Duration::from_secs(60));
     assert_eq!(status, Some(3), "{said}");
     assert!(
-        said.contains("This command could not go on to say what the look found"),
+        said.contains("This command could not continue to say what Cordelia copied in"),
         "{said}"
     );
     assert!(
@@ -2625,7 +2653,7 @@ fn a_recovery_ends_with_3_where_its_look_cannot_be_waited_for_or_on_an_error() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(3), "{said}");
     assert!(
-        said.contains("This device has since applied another change: `cordelia devices` says."),
+        said.contains("This device is on another change now. Run `cordelia devices` to see it."),
         "{said}"
     );
     // A node of another version in this one's place during the wait, and
@@ -2652,7 +2680,7 @@ fn a_recovery_ends_with_3_where_its_look_cannot_be_waited_for_or_on_an_error() {
         let (status, said) = at.ends_with_status_within(Duration::from_secs(60));
         assert_eq!(status, Some(3), "{said}");
         assert!(
-            said.contains("The change is made (change 2). This command could not go on: "),
+            said.contains("The change is made (change 2). This command could not continue: "),
             "{said}"
         );
         assert!(said.contains(why), "{said}");
@@ -2664,12 +2692,12 @@ fn a_recovery_ends_with_3_where_its_look_cannot_be_waited_for_or_on_an_error() {
     let error = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{error}");
     assert!(
-        error.contains("The change is made (change 2). This command could not go on: "),
+        error.contains("The change is made (change 2). This command could not continue: "),
         "{error}"
     );
     assert!(
         error.contains(
-            "Do not make the change again. `cordelia devices` shows whether each relay has it."
+            "Do not make the change again. `cordelia devices` shows if each relay has it."
         ),
         "{error}"
     );

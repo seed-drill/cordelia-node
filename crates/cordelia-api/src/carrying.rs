@@ -238,9 +238,9 @@ pub const CONNECTION_CHANGED: &str = "not read: the connection changed";
 
 /// What is said where the new channel could not be fetched whole before
 /// a carry ([`fetched_whole`]).
-pub const NEW_CHANNEL_NOT_READ: &str = "the new channel could not be read at a relay (no relay \
-    answered, or the read did not end), so which of its slots hold nothing is not known: nothing \
-    was taken. Run this again once a relay can be read";
+pub const NEW_CHANNEL_NOT_READ: &str = "Cordelia could not read the new channel at a relay. No \
+    relay answered, or the read did not end. So Cordelia cannot tell where the new channel has \
+    nothing, and nothing was copied in. Run this again when a relay can be read";
 
 /// Bring the device's store up to what the relays hold of its channels,
 /// the new channel of a name that it has just come to hold among them,
@@ -301,7 +301,7 @@ pub fn handed(read: &[LeftAt]) -> (Vec<CheckedEntry>, Vec<serde_json::Value>) {
         let mut bytes = 0u64;
         let how = match &at.read {
             LeftRead::NotReached => "not reached".to_string(),
-            LeftRead::NotHeld => "not held".to_string(),
+            LeftRead::NotHeld => NOT_HELD.to_string(),
             LeftRead::NotRead(why) => format!("not read: {why}"),
             LeftRead::Changed => CONNECTION_CHANGED.to_string(),
             LeftRead::NoRoom => "not read: the connection has no room left for a proof".to_string(),
@@ -346,7 +346,7 @@ pub fn handed(read: &[LeftAt]) -> (Vec<CheckedEntry>, Vec<serde_json::Value>) {
 /// Whether what a relay said of a read is that nothing more could be
 /// had there: it handed the channel whole, or holds none of it.
 fn read_to_its_end(said: &serde_json::Value) -> bool {
-    matches!(said["read"].as_str(), Some("whole" | "not held"))
+    matches!(said["read"].as_str(), Some("whole" | NOT_HELD))
 }
 
 /// This device's key, as a key is written.
@@ -380,8 +380,11 @@ pub(crate) fn left_secrets(conn: &rusqlite::Connection) -> Result<Secrets, Perso
 
 /// What is said where a device holds the secret of no generation that it
 /// left.
-const HOLDS_NO_LEFT_SECRET: &str = "this device holds the secret of no generation that it left: \
-                                    there is nothing that it can read";
+const HOLDS_NO_LEFT_SECRET: &str = "This device has the secret of no earlier change that it was in";
+
+/// What the node says of a relay that holds none of a channel: a value
+/// that the commands compare, and do not print.
+pub const NOT_HELD: &str = "not held";
 
 /// What the relays handed of a name's channel in one generation that the
 /// device left.
@@ -574,8 +577,8 @@ pub async fn carry_name(
         let channel = held_rows::channel_of_name(&conn, name)?
             .ok_or_else(|| PersonError::NameNotHeld(name.to_string()))?;
         if only_where_empty && !entries::channel_slots(&conn, &channel)?.is_empty() {
-            // A command says "nothing was carried", and then this.
-            done.nothing = Some("the new channel holds something for this name already".into());
+            // A command says "nothing was copied in", and then this.
+            done.nothing = Some("The new channel already has something for this name".into());
             return Ok(done);
         }
         // The carry of `cordelia sync map` brings into the folder's own
@@ -1112,9 +1115,9 @@ fn allowed_still(
 
 /// What is said where a version was named to come in above one that the
 /// new channel holds, for a name with no folder on this device.
-pub const NO_FOLDER_FOR_ABOVE: &str = "no folder of this device's is mapped to that name: a \
-    version that stands above one that the new channel holds is not brought in there, since \
-    nothing would be kept of the text that it replaces";
+pub const NO_FOLDER_FOR_ABOVE: &str = "No folder of this device is mapped to that name. Cordelia \
+    copies in no version newer than the one in the new channel there. The text that it replaces \
+    would be lost";
 
 /// Take what the named removed keys signed (decision 2026-10-04 §7.3),
 /// as the word that the phrase gave allows ([`Allows::From`]), and
@@ -1158,11 +1161,11 @@ pub async fn take_from(state: &AppState, word: &Word) -> Result<serde_json::Valu
         }
         let mut named: Vec<[u8; 32]> = Vec::new();
         for key in &keys {
-            let key = carry::key_named(key).ok_or_else(|| not("a key that was named is none"))?;
+            let key = carry::key_named(key).ok_or_else(|| not("A named device ID is not valid"))?;
             if !held.statement.statement.removes(&key) {
                 return Err(not(
-                    "a key that was named is not a removed key: only what a removed key signed \
-                     is taken by this",
+                    "A named device is not a removed device. This copies in only what a removed \
+                     device wrote",
                 ));
             }
             named.push(key);
@@ -1178,7 +1181,7 @@ pub async fn take_from(state: &AppState, word: &Word) -> Result<serde_json::Valu
     };
     if left.is_empty() || keys.is_empty() {
         done.nothing = Some(match keys.is_empty() {
-            true => "no key was named".into(),
+            true => "No device was named".into(),
             false => HOLDS_NO_LEFT_SECRET.into(),
         });
         return Ok(done.says(name));
@@ -1521,7 +1524,7 @@ pub async fn read_part(
         .shelved(body.read, body.from, CARRY_PART_MAX_BYTES);
     let Some((entries, next)) = part else {
         return Err(ApiError::BadRequest(
-            "that reading is kept no longer: another was made since".into(),
+            "that read is no longer kept, because another read started since".into(),
         ));
     };
     let entries: Vec<String> = entries.iter().map(hex::encode).collect();
@@ -2107,11 +2110,11 @@ mod tests {
         assert_eq!(done.tally.carried, 0);
         let nothing = done.nothing.unwrap();
         assert!(
-            nothing.contains("holds something for this name already"),
+            nothing.contains("already has something for this name"),
             "{nothing}"
         );
         // That nothing was carried is the command's to say, once.
-        assert!(!nothing.contains("nothing was carried"), "{nothing}");
+        assert!(!nothing.contains("nothing was copied in"), "{nothing}");
         assert_eq!(held.stored(), before);
         assert_eq!(held.text(LAB, "theirs.md"), None);
         // Asked for by name, it is carried.
@@ -2186,7 +2189,7 @@ mod tests {
         for none in ["nobody", "device 1"] {
             let refused = look_from(&node.state, LAB, &[none.to_string()]).await;
             assert!(
-                matches!(&refused, Err(PersonError::NotCarried(why)) if why.contains("names no removed key")),
+                matches!(&refused, Err(PersonError::NotCarried(why)) if why.contains("names no removed device")),
                 "{refused:?}"
             );
         }
@@ -2347,7 +2350,7 @@ mod tests {
             done["nothing"]
                 .as_str()
                 .unwrap()
-                .contains("could not be read"),
+                .contains("Cordelia could not read the new channel"),
             "{done}"
         );
         assert_eq!(held(&node), None);
@@ -2471,7 +2474,7 @@ mod tests {
         // names a file to come in above, for a name with no folder.
         let not_removed = take_from(&node.state, &node.word(&phrase, &from(&[counts], &[]))).await;
         assert!(
-            matches!(&not_removed, Err(PersonError::NotCarried(why)) if why.contains("not a removed key")),
+            matches!(&not_removed, Err(PersonError::NotCarried(why)) if why.contains("not a removed device")),
             "{not_removed:?}"
         );
         let no_folder = node.word(&phrase, &from(&[removed], &["kept.md"]));

@@ -213,7 +213,7 @@ fn a_record_that_hands_a_removed_device_the_secret_closes_a_device() {
     });
     let (_, why) = stands(&laptop);
     assert!(
-        why.contains("a device you removed still has the secret this device uses, so"),
+        why.contains("a device that you removed still has the secret that this device uses. So"),
         "{why}"
     );
     assert_eq!(person_of(&laptop)["change"].as_u64(), Some(2));
@@ -835,9 +835,9 @@ fn closed_among_heads(n: &Node, followed: &str, listed: &[u8; 32]) {
             .any(|device| device["key"] == listed.as_str()),
         "{seen}"
     );
-    let why = "two changes to your devices were made separately, neither knowing of the other, \
-               and a device you removed has the secret of each one that includes this device. \
-               To go on, run `cordelia settle` here and type your recovery phrase";
+    let why = "two changes to your devices were made separately, and neither knew of the other. \
+               A device that you removed has the secret of each change that includes this \
+               device. To go on, run `cordelia settle` here. It asks for your recovery phrase";
     assert_eq!(seen["cannot_go_on"].as_str(), Some(why), "{seen}");
     let status: serde_json::Value = serde_json::from_str(&n.cli(&["status", "--json"])).unwrap();
     assert_eq!(status["level"], "red", "{status}");
@@ -1088,15 +1088,15 @@ fn two_removals_made_apart_close_both_sides_until_settle() {
     // (d) `cordelia settle` on the laptop: the prompt asks of the desktop
     // alone; the tablet and the phone are removed, and asked of by no one.
     let mut at = laptop.at_terminal(&["settle"]);
-    at.says("This device knows 1 key to be removed by a change made apart");
-    at.says("2 changes were made apart. Each is shown from its signed bytes.");
+    at.says("This device knows that a change made separately removed 1 device");
+    at.says("2 changes were made separately. This shows each from its signed bytes.");
     at.says("undoes no removal");
     at.says(&format!(
         "({}) {:?}, a device of every change shown:",
         cordelia_crypto::fingerprint::shown(&desktop_key),
         desktop.name
     ));
-    at.says("Type `stays` or `removed`").types("stays");
+    at.says("Type stays or removed").types("stays");
     at.says("The change that the recovery phrase will sign (change 4):");
     at.says("Make this change?")
         .says("Type yes to go on")
@@ -2398,7 +2398,10 @@ fn nothing_a_removed_device_sends_after_its_removal_is_taken_by_a_device_that_kn
     });
     // (a) In its local history, and the status says so.
     let history = laptop.cli(&["history", "lab"]);
-    assert!(history.contains("set aside"), "(a): {history}");
+    assert!(
+        history.contains("put aside at a change of your devices"),
+        "(a): {history}"
+    );
     assert!(
         history.contains("a.md") && history.contains("h.md"),
         "(a): {history}"

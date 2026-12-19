@@ -116,136 +116,151 @@ use cordelia_storage::sync_state;
 /// Why something was not done with what a device holds of its person.
 #[derive(Debug, thiserror::Error)]
 pub enum PersonError {
-    #[error("this device follows no recovery phrase")]
+    #[error("this device is not under a recovery phrase")]
     FollowsNoPhrase,
 
-    #[error("this device already follows a recovery phrase")]
+    #[error("this device is already under a recovery phrase")]
     FollowsAPhrase,
 
-    #[error("the statement is not the first of a phrase, made on this device and listing it alone")]
+    #[error(
+        "the change is not the first change of a recovery phrase. A first change is made on \
+             this device, for this device alone"
+    )]
     NotAFirstStatement,
 
     #[error(
-        "the statement is not a recovery's: made on this device and listing it alone, after \
-         another statement"
+        "the change is not a recovery. A recovery is made on this device, for this device alone, \
+         after another change"
     )]
     NotARecovery,
 
-    #[error("this device has stopped ({0:?}): the way on is a person's")]
+    #[error("this device has stopped ({0:?}). Only a person can make it go on")]
     Stopped(State),
 
-    #[error("the statement is not one this device applies: it is {0:?}")]
+    #[error("this device cannot use this change to your devices: {0:?}")]
     NotApplied(Judgement),
 
-    #[error("the secret is not the one that the statement commits to")]
+    #[error("the secret does not agree with the change to your devices")]
     SecretNotCommitted,
 
-    #[error("the change entry carries another statement than the one given with it")]
+    #[error("the record of the change does not agree with the change that came with it")]
     NotTheStatementsEntry,
 
-    #[error("the record is made under another statement than the one this device has applied")]
+    #[error("the record is for a change to your devices that this device is not on")]
     RecordUnderAnotherStatement,
 
-    #[error("the record was signed by a key that does not count")]
+    #[error("a device that does not count signed the record")]
     RecordByAKeyThatDoesNotCount,
 
-    #[error("the record of this device's addition does not count under the statement: {0:?}")]
+    #[error(
+        "the record that added this device does not count under the last change to your \
+             devices: {0:?}"
+    )]
     RecordNotCounted(NotCounted),
 
-    #[error("what this device holds of its person changed since the prompt: nothing was made")]
+    #[error("what this device knows of your devices changed after the question. Nothing was made.")]
     ChangedSincePrompt,
 
-    #[error("the statement was made on another device than this one: nothing was made")]
+    #[error("the change was made on another device, not on this one. Nothing was made.")]
     MadeOnAnotherDevice,
 
     #[error(
-        "the change does not list as removed every key that this device knows to be removed: \
-         nothing was made. A change lists each of them (`cordelia devices` names them)."
+        "the change does not list each device that this device knows was removed. Nothing was \
+         made. A change must list each of them as removed. Run `cordelia devices` to see them."
     )]
     LeavesOutARemovedKey,
 
     #[error(
-        "the change lists as a device a key that this device knows to be removed: nothing was \
-         made. A removed key is not added again; `cordelia init --new-key` on that device gives \
-         it a new one."
+        "the change lists a device that this device knows was removed. Nothing was made. A \
+         removed device cannot come back with the same device ID. Run `cordelia init --new-key` \
+         on that device to give it a new one."
     )]
     ListsARemovedKey,
 
     #[error(
-        "the change does not join every change that this device keeps set aside: nothing was \
-         made. A change made here joins each of them, with the recovery phrase."
+        "the change does not join each change that this device put aside. Nothing was made. A \
+         change that you make here with the recovery phrase joins each of them."
     )]
     JoinsNotEveryHead,
 
     #[error(
-        "a recovery lists the removals of every change it read, and the changes it read do not \
-         hold the one it recovers from: nothing was made"
+        "a recovery lists the devices that each change it read removed. The changes that it read \
+         do not include the change it recovers from. Nothing was made."
     )]
     NotAllRead,
 
     #[error(
-        "sync is on here, and this device is alone under a recovery phrase: `cordelia sync off` \
-         first, so that sending its folders to another set of devices takes two acts."
+        "sync is on here, and this device is alone under a recovery phrase. Run `cordelia sync \
+         off` first. Then it takes two acts to send its folders to other devices."
     )]
     SyncIsOn,
 
     #[error(
-        "8 keys that were typed at `cordelia accept` are within their hour on this device, and \
-         a ninth is refused: each holds its place for an hour from when it was typed."
+        "you typed 8 device IDs at `cordelia accept` on this device in the last hour, and this \
+         device refuses a ninth. Each device ID keeps its place for one hour after you type it."
     )]
     TooManyTypedKeys,
 
-    #[error("this device does not hold the name {0}")]
+    #[error("this device does not have the name {0}")]
     NameNotHeld(String),
 
     #[error(
-        "a device that was removed holds the secret of this change, as far as this device \
-         knows: nothing is sealed under it. A change made with the recovery phrase on this \
-         device (`cordelia renew`) lists no removed device, and goes on; where this device is \
-         itself one that was removed, `cordelia devices` says so, and its way on is a new key."
+        "as far as this device knows, a removed device has the secret of this change. So this \
+         device sends nothing under it. Run `cordelia renew` on this device, with the recovery \
+         phrase. It makes a change that lists no removed device, and this device goes on. If \
+         this device was itself removed, `cordelia devices` says so. Then it needs a new device \
+         ID."
     )]
     NotClear,
 
     #[error(
-        "this device was removed: a change of the recovery phrase that it has seen removes \
-         it, and nothing is sealed under a change that lists it. `cordelia init --new-key` \
-         gives it a new key; it is then added as a new device."
+        "this device was removed. It saw a change, made with the recovery phrase, that removes \
+         it. It sends nothing under a change that lists it. Run `cordelia init --new-key` to \
+         give it a new device ID. Then add it as a new device."
     )]
     RemovedAsKnown,
 
     #[error(
-        "the word that was given with the recovery phrase does not hold here: the phrase that \
-         this device follows did not give it, or it was given for another device or before the \
-         last change, or its ten minutes have gone by. Nothing was taken."
+        "the permission that the recovery phrase gave does not work here. It came from another \
+         recovery phrase, or it was for another device. Or it was from before the last change, \
+         or its ten minutes are over. Nothing was copied in."
     )]
     NoWord,
 
     #[error("{0}")]
     NotCarried(String),
 
-    #[error("a merge is written over a version, and the slot holds none")]
+    #[error("a merge must replace a version, but there is no version to replace")]
     MergeOverNoVersion,
 
-    #[error("the statement lists that key as removed: it is not added again without a new key")]
+    #[error(
+        "the last change lists that device as removed. It cannot be added again without a \
+             new device ID"
+    )]
     KeyRemoved,
 
-    #[error("that key is the twin of a key of one of the person's devices: the two are one device")]
+    #[error(
+        "that device ID is the twin of the device ID of one of your devices. The two are one \
+             device"
+    )]
     TwinOfADevice,
 
     #[error(
-        "the change lists the device {0} and removes its twin, which is the same device: \
-         nothing was made. Remove that device too; then run `cordelia init --new-key` on it, and \
-         add it again from a device of yours."
+        "the change lists the device {0}, and removes its twin. They are the same device. \
+         Nothing was made. Remove that device too. Then run `cordelia init --new-key` on it. \
+         Then add it again from one of your devices."
     )]
     TwinInBothLists(String),
 
     #[error(
-        "this device may not add: it was added, since the last change, by a device added since"
+        "this device cannot add a device. It was added after the last change, by a device that \
+         was also added after the last change"
     )]
     MayNotAdd,
 
     #[error(
-        "this device counts {} devices already: a statement makes room",
+        "this device counts {} devices already, which is the most. A change to your devices \
+         makes room",
         MAX_COUNTED_DEVICES
     )]
     NoRoom,
@@ -253,7 +268,7 @@ pub enum PersonError {
     /// Decision 2026-12-16 (post-quantum seals), rule 9: nothing is sealed
     /// to a key whose ML-KEM key this device does not hold, and nothing
     /// falls back. Each such key.
-    #[error("{} of the devices to seal to have no new key at your relays yet", .0.len())]
+    #[error("{} of the devices that this is for are not updated", .0.len())]
     NoKemKey(Vec<[u8; 32]>),
 
     /// Rule 12 and 15: a change made on this version lists at most 32
@@ -267,11 +282,12 @@ pub enum PersonError {
     TooManyDevices(Vec<String>),
 
     #[error(
-        "a device of the applied statement is neither among those that stay nor among the removed"
+        "a device of the last change is not among the devices that stay, and not among the \
+         removed devices"
     )]
     NeitherStaysNorRemoved,
 
-    #[error("what this device holds of its person does not hold together: {0}")]
+    #[error("what this device knows of your devices does not agree: {0}")]
     Held(String),
 
     #[error(transparent)]
@@ -1951,8 +1967,8 @@ fn moved_says(
     }
     let Some((key, label, is_listed)) = listed.or(held_by) else {
         return Ok(format!(
-            "a change made apart on {} is clear of every removed device, and this change is \
-             not: this device follows that change now",
+            "no removed device has the secret of a change made separately on {}. A removed \
+             device has the secret of this change. This device is on that change now",
             lists_of(to)?.made_on.named()
         ));
     };
@@ -1963,20 +1979,20 @@ fn moved_says(
     let removed = Named::of(&key, &label)?.named();
     let how = match is_listed {
         true => "which this change lists",
-        false => "to which this change hands its secret",
+        false => "which has the secret of this change",
     };
     // Where a head set aside removed the key, and not the change moved
     // to, the words name both: "that change" would be the head (the
     // review of the whole build, its L9).
     let follows = match by.link()? == to.link()? {
-        true => "this device follows that change now".to_string(),
+        true => "This device is on that change now".to_string(),
         false => format!(
-            "this device follows the change made on {} now",
+            "This device is on the change made on {} now",
             lists_of(to)?.made_on.named()
         ),
     };
     Ok(format!(
-        "a change made apart on {} removed {removed}, {how}: {follows}",
+        "a change made separately on {} removed {removed}, {how}. {follows}",
         lists_of(by)?.made_on.named()
     ))
 }
@@ -10021,11 +10037,11 @@ mod tests {
             assert_eq!(moves.len(), 1, "{case}");
             assert_eq!(moves[0].from, hex::encode(left_entry.id()), "{case}");
             assert!(
-                moves[0].says.starts_with("a change made apart on ")
+                moves[0].says.starts_with("a change made separately on ")
                     && moves[0].says.contains("\"device 1\" removed ")
                     && moves[0].says.ends_with(
-                        "\"device 2\", which this change lists: this device follows that \
-                         change now"
+                        "\"device 2\", which this change lists. This device is on that change \
+                         now"
                     ),
                 "{case}: {}",
                 moves[0].says
@@ -10251,8 +10267,8 @@ mod tests {
             if case == "past the bound" {
                 assert!(
                     says.ends_with(
-                        "is clear of every removed device, and this change is not: this \
-                         device follows that change now"
+                        "A removed device has the secret of this change. This device is on that \
+                         change now"
                     ),
                     "{case}: {says}"
                 );
@@ -10260,8 +10276,8 @@ mod tests {
                 assert!(
                     says.contains(" removed ")
                         && says.ends_with(
-                            ", to which this change hands its secret: this device follows \
-                             that change now"
+                            ", which has the secret of this change. This device is on that \
+                             change now"
                         ),
                     "{case}: {says}"
                 );
@@ -10502,7 +10518,7 @@ mod tests {
         assert_eq!(head.lists_removed.len(), 1);
         assert!(
             head.says.starts_with("a change made separately on ")
-                && head.says.contains(" was put aside: it includes ")
+                && head.says.contains(" was put aside. It includes ")
                 && head.says.contains(", which a change made on ")
                 && head.says.ends_with(" removed"),
             "{}",
@@ -10520,13 +10536,13 @@ mod tests {
         );
         assert_eq!(
             crate::look::CLOSED_BY_HEADS_WHY,
-            "two changes to your devices were made separately, neither knowing of the other, \
-             and a device you removed has the secret of each one that includes this device. To \
-             go on, run `cordelia settle` here and type your recovery phrase"
+            "two changes to your devices were made separately, and neither knew of the other. A \
+             device that you removed has the secret of each change that includes this device. \
+             To go on, run `cordelia settle` here. It asks for your recovery phrase"
         );
         assert_eq!(
             look.short.as_deref(),
-            Some("two changes to your devices were made separately, neither knowing of the other")
+            Some("two changes to your devices were made separately, and neither knew of the other")
         );
     }
 

@@ -266,7 +266,7 @@ fn test_no_remote_that_names_a_repository_is_refused_with_why() {
     assert_eq!(refused, RemoteRefused::NoneNamesARepository(Vec::new()));
     assert_eq!(
         refused.says(),
-        "No remote of this clone names one repository that can be read."
+        "No remote of this clone names a repository that this device can read."
     );
     // Two addresses of the one repository name it.
     let same = [remote(

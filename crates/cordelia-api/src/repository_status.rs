@@ -76,7 +76,10 @@ fn rfc3339(at: i64) -> String {
 /// One line of a follow's view: a word for a program, what it says, and
 /// whether it is amber. A line that says to put a channel line in the
 /// list carries it. The line of keys new on the list carries its commit,
-/// whole, and each key, as `members` gives them (rule 4.5).
+/// whole, and each key, as `members` gives them (rule 4.5). A line that
+/// waits for a device to act carries that device's label, `waits_for`:
+/// the status names by it who acts (decision 2026-12-19 (one model), rule
+/// 1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Said {
     pub word: String,
@@ -84,6 +87,7 @@ pub struct Said {
     pub amber: bool,
     pub line: Option<String>,
     pub joined: Option<(String, Vec<Value>)>,
+    pub waits_for: Vec<String>,
 }
 
 impl Said {
@@ -94,6 +98,7 @@ impl Said {
             amber: false,
             line: None,
             joined: None,
+            waits_for: Vec::new(),
         }
     }
 
@@ -114,6 +119,9 @@ impl Said {
         if let Some((commit, devices)) = &self.joined {
             said["commit"] = json!(commit);
             said["devices"] = json!(devices);
+        }
+        if !self.waits_for.is_empty() {
+            said["waits_for"] = json!(self.waits_for);
         }
         said
     }
@@ -267,7 +275,7 @@ pub fn read_line(identity: &str, last: &LastRead, fetched_at: Option<i64>, now: 
             ago(now - at)
         ),
         None => format!(
-            "List of {identity} read from your clone; your clone's last fetch is not known. \
+            "List of {identity} read from your clone. The time of its last fetch is not known. \
              {read}"
         ),
     }
@@ -286,48 +294,67 @@ pub fn next_read_line(secs: i64) -> String {
 
 /// Rule 6's line of a read that counted for nothing (rules 1 and 3): the
 /// last list read stands. A clone behind the last commit read says so.
+/// Why is said as a sentence of its own ([`as_sentence`]), as a read
+/// kept from before says it too.
 pub fn not_read_line(identity: &str, not: &NotRead) -> String {
-    let why = &not.why;
+    let why = as_sentence(&not.why);
     match not.word.as_str() {
         // Already rule 6's line, whole.
-        "followed_elsewhere" => why.clone(),
+        "followed_elsewhere" => not.why.clone(),
         "behind" => format!(
-            "Your clone of {identity} is behind: {why}. The last list read stands. Run git pull \
-             there; if its history was rewritten, run cordelia subscribe there again."
+            "Your clone of {identity} is behind. {why} The last list read stands. Run git pull \
+             there. If its history was rewritten, run cordelia subscribe there again."
         ),
         "not_a_list" => format!(
-            "The list of {identity} in your clone cannot be read: {why}. Fix it in a pull \
+            "This device cannot read the list of {identity} in your clone. {why} Fix it in a pull \
              request. The last list read stands."
         ),
         _ => format!(
-            "The list of {identity} was not read from your clone: {why}. The last list read \
-             stands."
+            "This device did not read the list of {identity} from your clone. {why} The last list \
+             read stands."
         ),
     }
+}
+
+/// `text`, why a thing was not done, as a sentence of its own (decision
+/// 2026-12-19 (one model), rule 4): its first letter a capital, and a full
+/// stop at its end where it has none.
+pub(crate) fn as_sentence(text: &str) -> String {
+    let text = text.trim();
+    let mut chars = text.chars();
+    let mut out: String = match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => return String::new(),
+    };
+    if !out.ends_with(['.', '?', '!']) {
+        out.push('.');
+    }
+    out
 }
 
 /// Rule 6's line of a member who cannot hand the channel over (rule 4.1),
 /// for `why`, but rule 1's gate, which is said by [`gate_line`].
 fn not_handing_line(why: &NotHanding, name: &str, list: &Members, identity: &str) -> String {
-    let until = "this device shares it with no one new until then.";
+    let until = "This device shares it with no one new until then.";
     match why {
         NotHanding::NoChannel => no_channel_line(identity),
         NotHanding::LeftOut(_) => String::new(),
-        NotHanding::NotHeld => format!("{name} is not on this device: {until}"),
+        NotHanding::NotHeld => format!("{name} is not on this device. {until}"),
         NotHanding::MovedFrom => MOVED_FROM.into(),
         NotHanding::NotClean(devices) => format!(
-            "{name} has not been reset since you removed {}: {until} To reset it: cordelia \
-             shared reset {}",
+            "{name} was not reset after you removed {}. {until} To reset it, run cordelia shared \
+             reset {}",
             crate::look::named_few(devices, devices.len().max(1), "a device", "devices"),
             shell_word(name)
         ),
         NotHanding::MadeAnew { maker } => format!(
-            "{name} was reset by {}: this device shares it with no one new until the list names \
-             the new channel.",
-            list.label_of(maker).unwrap_or("a device not on the list")
+            "{} reset {name}. This device shares it with no one new until the list names the new \
+             channel.",
+            list.label_of(maker)
+                .unwrap_or("A device that is not on the list")
         ),
-        NotHanding::NotReached => format!("{name} is not reached at its relays: {until}"),
-        NotHanding::Full => format!("{name} is full: {until}"),
+        NotHanding::NotReached => format!("This device cannot reach {name} at its relays. {until}"),
+        NotHanding::Full => format!("{name} is full. {until}"),
     }
 }
 
@@ -335,15 +362,15 @@ fn not_handing_line(why: &NotHanding, name: &str, list: &Members, identity: &str
 /// names after `without`, and that is not in the channel.
 pub fn gate_line(label: &str, name: &str) -> String {
     format!(
-        "{label} is on the list of {name} but was left out of the channel: delete its line in a \
-         pull request, or wait for that device to write in the channel"
+        "{label} is on the list of {name}, but it was left out of the channel. Delete its line in \
+         a pull request. Or wait until that device writes in the channel"
     )
 }
 
 /// Rule 6's line of a member's node that handed the channel to `label`,
 /// which has not taken it yet.
 pub fn handing_line(name: &str, label: &str) -> String {
-    format!("Sharing {name} with {label}: waiting for that device to receive it.")
+    format!("This device shares {name} with {label}. It waits until that device receives it.")
 }
 
 /// Rule 4.5's line, amber, until a person clears it: the keys new on the
@@ -367,7 +394,7 @@ pub fn joined_line(name: &str, commit: &str, labels: &[&str], shown: usize) -> S
 pub fn dropped_line(label: &str, name: &str) -> String {
     format!(
         "{label} is no longer on the list of {name}, but can still read new messages there. To \
-         stop that: cordelia shared reset {}",
+         stop that, run cordelia shared reset {}",
         shell_word(name)
     )
 }
@@ -387,11 +414,11 @@ pub fn line_changed_line(identity: &str, name: &str, commit: &str) -> String {
 pub fn put_the_line(name: &str, at_removal: bool) -> String {
     match at_removal {
         true => format!(
-            "{name} was reset when you removed a device: put its new channel line in \
+            "{name} was reset when you removed a device. Put its new channel line in \
              .cordelia/members"
         ),
         false => format!(
-            "{name} was reset on this device: put its new channel line in .cordelia/members, in a \
+            "{name} was reset on this device. Put its new channel line in .cordelia/members, in a \
              pull request"
         ),
     }
@@ -401,8 +428,8 @@ pub fn put_the_line(name: &str, at_removal: bool) -> String {
 /// names, and that its channel line does not name after `without`.
 pub fn not_said_line(label: &str, name: &str) -> String {
     format!(
-        "{label} was left out of {name}, but its channel line does not say so: add it after \
-         without, or delete its line"
+        "{label} was left out of {name}, but its channel line does not say so. Add it after \
+         without. Or delete its line"
     )
 }
 
@@ -568,7 +595,10 @@ fn handing(
         Err(NotHanding::LeftOut(labels)) => {
             return Ok(labels
                 .iter()
-                .map(|label| Said::amber("left_out", gate_line(label, name)))
+                .map(|label| Said {
+                    waits_for: vec![label.clone()],
+                    ..Said::amber("left_out", gate_line(label, name))
+                })
                 .collect());
         }
         Err(why) => {
@@ -610,7 +640,13 @@ fn typed_lines(
         let from = list
             .label_of(&typed.key)
             .map_or_else(|| six_words(&typed.key), str::to_string);
-        said.push(Said::plain(became, format!("From {from}: {detail}")));
+        said.push(Said::plain(
+            became,
+            format!(
+                "This device did not receive the share from {from}. {}",
+                as_sentence(detail)
+            ),
+        ));
     }
     Ok(said)
 }
@@ -697,9 +733,8 @@ fn made_lines(
         let mut says = put_the_line(name, one.at_removal);
         if one.line.cut > 0 {
             says.push_str(&format!(
-                ". The line is cut: {} left out {} not on it",
-                sharing::counted(one.line.cut, "key"),
-                if one.line.cut == 1 { "is" } else { "are" }
+                ". The line is cut. It does not name {} that the reset leaves out",
+                sharing::counted(one.line.cut, "device")
             ));
         }
         said.push(Said {
@@ -905,7 +940,7 @@ fn view_of(
 /// repository whose channel is `name`: another device's follows are its
 /// own (decision 2026-11-06 (joining), rule 6).
 pub fn not_followed_line(name: &str) -> String {
-    format!("This device follows no repository whose channel is {name}.")
+    format!("This device is not subscribed to a repository whose channel is {name}.")
 }
 
 /// What `cordelia shared seen <name>` says of a key left out that rule 5's

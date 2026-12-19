@@ -50,7 +50,7 @@ const JOINER_READS: u64 = 5;
 
 /// What every making anew says before its new channel line (decision
 /// 2026-11-06 (joining), rule 5).
-const PUT_THE_LINE: &str = "If this channel follows a repository's list, put this line in place \
+const PUT_THE_LINE: &str = "If a repository's list names this channel, put this line in place \
                             of its channel line, in a pull request:";
 
 fn path(p: &Path) -> String {
@@ -632,15 +632,15 @@ fn makes_anew(n: &Node, name: &str, answers: &[(&str, &str)]) -> String {
     let mut at = n.at_terminal(&["shared", "reset", name]);
     let questions: Vec<String> = answers
         .iter()
-        .map(|(key, _)| format!("Does ({}) ", six_words_of(key)))
+        .map(|(key, _)| format!("Keep ({}) ", six_words_of(key)))
         .collect();
     let questions: Vec<&str> = questions.iter().map(String::as_str).collect();
     for _ in answers {
         let which = at.says_one_of(&questions);
-        at.says("out for the rest: ").types(answers[which].1);
+        at.says("Type keep or out: ").types(answers[which].1);
     }
     at.says("Type yes to go on").types("yes");
-    at.says(&format!("Made \"{name}\" anew: it is channel "))
+    at.says(&format!("Reset \"{name}\". It is channel "))
         .says(PUT_THE_LINE);
     let said = at.done();
     new_line_in(&said)
@@ -669,7 +669,7 @@ fn moves(all: &[&Node], n: &Node, name: &str) {
         (status == 200).then_some(())
     });
     let mut at = n.at_terminal(&["shared", "move", name]);
-    at.says("These stay, each if its seal opens for it")
+    at.says("These devices stay if they can open their part.")
         .says("Type yes to go on")
         .types("yes");
     let said = at.done();
@@ -685,7 +685,7 @@ fn moves(all: &[&Node], n: &Node, name: &str) {
 /// command, still running.
 fn removes_from_an_added(device: &Node, key: &str, words: &str) -> AtTerminal {
     let mut at = device.at_terminal(&["remove-device", key]);
-    at.says("Type `list` to list this machine").types("list");
+    at.says("Type list to list this machine").types("list");
     at.says("Make this change?")
         .says("Type yes to go on")
         .types("yes");
@@ -739,10 +739,10 @@ fn two_people_join_by_a_merged_pull_request_alone() {
     share_at_the_relay(&all, &relay, &bob, &alice_key);
     assert!(channel_of(&alice, NAME).is_none());
     let made = channel_of(&bob, NAME).unwrap();
-    let said = subscribes_in(&alice, &alice_clone, &[], "which you do not hold");
+    let said = subscribes_in(&alice, &alice_clone, &[], "which you do not have");
     assert!(
         said.contains(&format!(
-            "Following {REPOSITORY}, from its list at commit {}",
+            "Subscribed this device to {REPOSITORY}, from its list at commit {}",
             short(&merged)
         )),
         "{said}"
@@ -787,7 +787,7 @@ fn two_people_join_by_a_merged_pull_request_alone() {
     );
     let plain = bob.cli(&["status"]);
     assert!(
-        plain.contains(&format!("  Following: {REPOSITORY}, for {NAME}")),
+        plain.contains(&format!("  Subscribed: {REPOSITORY}, for {NAME}")),
         "{plain}"
     );
     assert!(plain.contains(&format!("    ◆ {joined}")), "{plain}");
@@ -827,7 +827,7 @@ fn two_people_join_by_a_merged_pull_request_alone() {
     let plain = bob.cli(&["status"]);
     assert!(
         plain.contains(&format!(
-            "  Following: {REPOSITORY}, for {NAME}: 2 members, all in"
+            "  Subscribed: {REPOSITORY}, for {NAME}: 2 members, all in"
         )),
         "{plain}"
     );
@@ -845,7 +845,7 @@ fn two_people_join_by_a_merged_pull_request_alone() {
     let says = &view_of(&alice)["read"]["says"];
     assert!(
         says.as_str().unwrap().starts_with(&format!(
-            "List of {REPOSITORY} read from your clone; your clone's last fetch is not known."
+            "List of {REPOSITORY} read from your clone. The time of its last fetch is not known."
         )),
         "{says}"
     );
@@ -861,7 +861,10 @@ fn two_people_join_by_a_merged_pull_request_alone() {
         "{said}{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(said, format!("This device follows {REPOSITORY} no more.\n"));
+    assert_eq!(
+        said,
+        format!("This device is no longer subscribed to {REPOSITORY}.\n")
+    );
     assert_eq!(listed(&alice)["repositories"], json!([]));
     assert_eq!(id_filed(&alice, NAME), id_filed(&bob, NAME));
     assert_eq!(
@@ -870,7 +873,7 @@ fn two_people_join_by_a_merged_pull_request_alone() {
     );
     // `subscribe` there follows it again: a new follow, whose list names
     // Bob's device new to it, and not hers.
-    subscribes_in(&alice, &alice_clone, &[], "which you hold");
+    subscribes_in(&alice, &alice_clone, &[], "which you have");
     assert_eq!(view_of(&alice)["identity"], REPOSITORY);
     let bobs = format!(
         "New on the list of {NAME} at {}: bob-desktop",
@@ -898,7 +901,7 @@ fn a_device_that_follows_before_the_channel_is_named_waits_and_says_why() {
 
     host.merges(&alices);
     let alice_clone = host.clone_for(&alice);
-    subscribes_in(&alice, &alice_clone, &[], "once the list names one");
+    subscribes_in(&alice, &alice_clone, &[], "When the list names a channel");
     let no_channel = format!("The list of {REPOSITORY} names no channel yet.");
     shows(&all, &alice, "no_channel", &no_channel, false);
 
@@ -913,14 +916,14 @@ fn a_device_that_follows_before_the_channel_is_named_waits_and_says_why() {
         .unwrap_or_else(|| panic!("{view}"));
     assert!(
         waiting.1.starts_with(&format!(
-            "Waiting for a member's device to hand you {NAME}. Your list was read "
+            "This device waits until a member's device shares {NAME} with you. Your list was read "
         )),
         "{waiting:?}"
     );
     assert!(
         waiting.1.ends_with(
-            "A member's device hands it over once a member's clone has the merged list: a \
-             member runs git pull there."
+            "A member's device shares it only when their clone has the merged list. A member \
+             must run git pull in their clone."
         ),
         "{waiting:?}"
     );
@@ -973,9 +976,9 @@ fn a_clone_behind_the_last_commit_read_gives_no_new_list_across_a_restart() {
     assert_eq!(host.fetches(&bob, &bob_clone), first);
     let behind = |at: &str| {
         format!(
-            "Your clone of {REPOSITORY} is behind: your clone is at commit {}, which does not \
-             come after commit {}, the last one read. The last list read stands. Run git pull \
-             there; if its history was rewritten, run cordelia subscribe there again.",
+            "Your clone of {REPOSITORY} is behind. Your clone is at commit {}, which does not \
+             come after commit {}, the last one that this device read. The last list read stands. \
+             Run git pull there. If its history was rewritten, run cordelia subscribe there again.",
             short(at),
             short(&second)
         )
@@ -1106,7 +1109,7 @@ fn only_the_named_channel_is_taken_and_only_keys_on_the_list_are_handed_it() {
     assert!(to(&carol).is_empty() && to(&erin).is_empty(), "{shares:?}");
 
     let alice_clone = host.clone_for(&alice);
-    subscribes_in(&alice, &alice_clone, &[], "which you do not hold");
+    subscribes_in(&alice, &alice_clone, &[], "which you do not have");
     wait_for(
         "Alice's node asks for a share from Bob's key",
         &all,
@@ -1151,7 +1154,7 @@ fn nine_new_keys_with_eight_off_the_ninth_is_handed_the_channel_at_the_third_rea
     host.merges(&list);
     host.fetches(&bob, &bob_clone);
     let alice_clone = host.clone_for(&alice);
-    subscribes_in(&alice, &alice_clone, &[], "which you do not hold");
+    subscribes_in(&alice, &alice_clone, &[], "which you do not have");
 
     // What Bob's node keeps of its shares as it hands Alice's key the
     // channel: that read writes it all at once.
@@ -1242,7 +1245,7 @@ fn leaving_by_hand_and_coming_back_by_a_pull_request() {
     let alice_clone = host.clone_for(&alice);
     let carol_clone = host.clone_for(&carol);
     for (n, clone) in [(&alice, &alice_clone), (&carol, &carol_clone)] {
-        subscribes_in(n, clone, &[], "which you do not hold");
+        subscribes_in(n, clone, &[], "which you do not have");
     }
     // Each device holds the other two's keys: each wrote in the channel as
     // it took it.
@@ -1263,7 +1266,7 @@ fn leaving_by_hand_and_coming_back_by_a_pull_request() {
     assert_ne!(new, old);
     assert_eq!(id_filed(&bob, NAME), Some(new));
     let put = format!(
-        "{NAME} was reset on this device: put its new channel line in .cordelia/members, in a \
+        "{NAME} was reset on this device. Put its new channel line in .cordelia/members, in a \
          pull request"
     );
     let view = shows(&all, &bob, "put_the_line", &put, true);
@@ -1279,8 +1282,8 @@ fn leaving_by_hand_and_coming_back_by_a_pull_request() {
     // offer, and Carol's has read it "without you", a merge adds Dave's
     // line, and nobody hands Dave anything, or anyone the new channel.
     let offer_read = format!(
-        "{NAME} was reset by bob-desktop: this device shares it with no one new until the list \
-         names the new channel."
+        "bob-desktop reset {NAME}. This device shares it with no one new until the list names \
+         the new channel."
     );
     for n in [&alice, &carol] {
         shows(&all, n, "offer_read", &offer_read, false);
@@ -1311,7 +1314,7 @@ fn leaving_by_hand_and_coming_back_by_a_pull_request() {
     host.fetches(&alice, &alice_clone);
     let no_longer = format!(
         "carol-tablet is no longer on the list of {NAME}, but can still read new messages there. \
-         To stop that: cordelia shared reset {NAME}"
+         To stop that, run cordelia shared reset {NAME}"
     );
     for n in [&bob, &alice] {
         shows(&all, n, "no_longer_listed", &no_longer, true);
@@ -1323,7 +1326,7 @@ fn leaving_by_hand_and_coming_back_by_a_pull_request() {
     host.fetches(&bob, &bob_clone);
     host.fetches(&alice, &alice_clone);
     let move_to =
-        format!("Run cordelia shared move {NAME}: the list names the channel it was made anew as.");
+        format!("The list names the channel after its reset. Run cordelia shared move {NAME}.");
     shows(&all, &alice, "made_anew", &move_to, false);
     moves(&all, &alice, NAME);
     assert_eq!(id_filed(&alice, NAME), Some(new));
@@ -1357,15 +1360,15 @@ fn leaving_by_hand_and_coming_back_by_a_pull_request() {
         host.fetches(n, clone);
     }
     let gate = format!(
-        "carol-tablet is on the list of {NAME} but was left out of the channel: delete its line \
-         in a pull request, or wait for that device to write in the channel"
+        "carol-tablet is on the list of {NAME}, but it was left out of the channel. Delete its \
+         line in a pull request. Or wait until that device writes in the channel"
     );
     for n in [&bob, &alice] {
         shows(&all, n, "left_out", &gate, true);
     }
     let left_out = format!(
-        "The list of {REPOSITORY} at {} names channel {}, which no device of yours holds or can \
-         move to.",
+        "The list of {REPOSITORY} at {} names channel {}. No device of yours has it or can move \
+         to it.",
         short(&gated),
         view_of(&bob)["words"].as_str().unwrap()
     );
@@ -1388,12 +1391,13 @@ fn leaving_by_hand_and_coming_back_by_a_pull_request() {
         host.fetches(n, clone);
     }
     let not_said = format!(
-        "carol-tablet was left out of {NAME}, but its channel line does not say so: add it after \
-         without, or delete its line"
+        "carol-tablet was left out of {NAME}, but its channel line does not say so. Add it after \
+         without. Or delete its line"
     );
     shows(&all, &bob, "not_said", &not_said, true);
-    let taken =
-        format!("You file another channel as {NAME}: rename it with cordelia shared rename.");
+    let taken = format!(
+        "Another channel of yours has the name {NAME}. Rename it with cordelia shared rename."
+    );
     shows(&all, &carol, "name_taken", &taken, false);
     carol.cli(&["shared", "rename", NAME, "project-before"]);
     wait_for("Carol's node takes the new channel", &all, 300, || {
@@ -1466,14 +1470,14 @@ fn a_removed_device_still_listed_is_never_handed_the_new_channel() {
     let desktop_clone = host.clone_for(&desktop);
     {
         let all = [&relay, &laptop, &desktop, &tablet, &bob];
-        subscribes_in(&bob, &bob_clone, &[], "which you do not hold");
+        subscribes_in(&bob, &bob_clone, &[], "which you do not have");
         wait_for("Bob's node takes the channel", &all, 300, || {
             channel_of(&bob, NAME)
         });
         wait_for("the desktop holds the channel", &all, 300, || {
             channel_of(&desktop, NAME)
         });
-        subscribes_in(&desktop, &desktop_clone, &[], "which you hold");
+        subscribes_in(&desktop, &desktop_clone, &[], "which you have");
         wait_for("the desktop holds every key", &all, 300, || {
             (channel_of(&desktop, NAME)?["keys"] == 3).then_some(())
         });
@@ -1488,7 +1492,7 @@ fn a_removed_device_still_listed_is_never_handed_the_new_channel() {
     at.says("The change is made (change 2)")
         .says("The wait has ended.")
         .says(&format!(
-            "\"{NAME}\" is made anew without the device removed: it is channel "
+            "\"{NAME}\" is reset without the device that you removed. It is channel "
         ))
         .says(PUT_THE_LINE)
         .says(&format!(" without 1 {tablet_key}"));
@@ -1502,8 +1506,8 @@ fn a_removed_device_still_listed_is_never_handed_the_new_channel() {
     // The new channel line is merged, and the tablet's line is not deleted.
     let gated = host.merges(&format!("{new_line}\n{alices}{bobs}"));
     let gate = format!(
-        "alice-tablet is on the list of {NAME} but was left out of the channel: delete its line \
-         in a pull request, or wait for that device to write in the channel"
+        "alice-tablet is on the list of {NAME}, but it was left out of the channel. Delete its \
+         line in a pull request. Or wait until that device writes in the channel"
     );
     host.fetches(&desktop, &desktop_clone);
     shows(&on, &desktop, "left_out", &gate, true);
@@ -1520,7 +1524,7 @@ fn a_removed_device_still_listed_is_never_handed_the_new_channel() {
     let all = [&relay, &laptop, &desktop, &tablet, &bob];
     host.fetches(&bob, &bob_clone);
     let move_to =
-        format!("Run cordelia shared move {NAME}: the list names the channel it was made anew as.");
+        format!("The list names the channel after its reset. Run cordelia shared move {NAME}.");
     shows(&all, &bob, "made_anew", &move_to, false);
     moves(&all, &bob, NAME);
     shows(&all, &bob, "left_out", &gate, true);

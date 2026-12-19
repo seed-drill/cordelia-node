@@ -102,10 +102,7 @@ pub fn read_clones(git: &Git, follows: Vec<Follow>) -> Vec<CloneRead> {
 
 fn read_clone(git: &Git, follow: &Follow) -> Result<Read, ListFailed> {
     let identity = Identity::from_text(&follow.identity).ok_or_else(|| {
-        ListFailed::Git(format!(
-            "{} is not a repository's identity",
-            follow.identity
-        ))
+        ListFailed::Git(format!("{} does not name a repository", follow.identity))
     })?;
     let clone = Path::new(&follow.clone);
     let list = git.read_clone(clone, &follow.remote, &identity)?;
@@ -295,8 +292,8 @@ fn latest_of(read: &CloneRead) -> Result<Latest, NotRead> {
         return Err(NotRead {
             word: "behind".into(),
             why: format!(
-                "your clone is at commit {}, which does not come after commit {}, the last one \
-                 read",
+                "Your clone is at commit {}, which does not come after commit {}, the last one \
+                 that this device read.",
                 crate::git_list::short(commit),
                 crate::git_list::short(last)
             ),
@@ -798,7 +795,7 @@ pub(crate) fn takes_in_with(
         let name = cleaned(&filing.name);
         return not(
             "held",
-            format!("Your devices hold this channel already, as \"{name}\"."),
+            format!("Your devices have this channel already, as \"{name}\"."),
         );
     }
     match dropped_or_moved(conn, &line.channel)? {
@@ -806,7 +803,10 @@ pub(crate) fn takes_in_with(
         Some(Gone::Dropped) => {
             return not(
                 "dropped",
-                format!("You dropped channel {words}, and a dropped channel is not taken again."),
+                format!(
+                    "You dropped channel {words}. This device does not receive a dropped channel \
+                     again."
+                ),
             );
         }
         None => {}
@@ -815,7 +815,7 @@ pub(crate) fn takes_in_with(
         return not(
             "made_anew",
             format!(
-                "Run cordelia shared move {}: the list names the channel it was made anew as.",
+                "The list names the channel after its reset. Run cordelia shared move {}.",
                 crate::shared_routes::shell_word(&from.name)
             ),
         );
@@ -828,7 +828,7 @@ pub(crate) fn takes_in_with(
             true => not("twin_listed", twin_line(repository, &own)?),
             false => not(
                 "not_listed",
-                format!("Your key is not on the list of {repository} at {commit}."),
+                format!("This device is not on the list of {repository} at {commit}."),
             ),
         };
     }
@@ -836,8 +836,8 @@ pub(crate) fn takes_in_with(
         return not(
             "left_out_of_it",
             format!(
-                "The list of {repository} at {commit} names channel {words}, which no device of \
-                 yours holds or can move to."
+                "The list of {repository} at {commit} names channel {words}. No device of yours \
+                 has it or can move to it."
             ),
         );
     }
@@ -854,7 +854,7 @@ pub(crate) fn takes_in_with(
         return not(
             "not_own_relay",
             format!(
-                "Channel {words} is at {}, which is not one of your relays: add it to your \
+                "Channel {words} is at {}, which is not one of your relays. Add it to your \
                  configuration.",
                 relay_shown(own_relays, relay)
             ),
@@ -863,7 +863,7 @@ pub(crate) fn takes_in_with(
     if filings.len() >= SHARED_MAX_CHANNELS {
         return not(
             "too_many_channels",
-            "You hold 16 shared channels, the most there can be.".into(),
+            "You have 16 shared channels, which is the most.".into(),
         );
     }
     let Some(of) = Identity::from_text(repository) else {
@@ -884,9 +884,9 @@ pub(crate) fn takes_in_with(
 /// the merge.
 pub fn waiting_line(name: &str, when: &str) -> String {
     format!(
-        "Waiting for a member's device to hand you {name}. Your list was read {when}. A member's \
-         device hands it over once a member's clone has the merged list: a member runs git pull \
-         there."
+        "This device waits until a member's device shares {name} with you. Your list was read \
+         {when}. A member's device shares it only when their clone has the merged list. A member \
+         must run git pull in their clone."
     )
 }
 
@@ -1158,7 +1158,7 @@ fn subscribe_once(
         .map_err(|e| PersonError::Held(e.to_string()))?;
     let Some(agent) = agent else {
         return Ok(Some(format!(
-            "{} is no mapped folder now, so no agent was subscribed.",
+            "{} is not a mapped folder now, so no agent was subscribed.",
             cleaned(&follow.clone)
         )));
     };

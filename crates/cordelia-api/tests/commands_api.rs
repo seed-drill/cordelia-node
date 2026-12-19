@@ -416,7 +416,7 @@ async fn test_a_change_is_prepared_after_a_whole_pass_that_the_node_was_asked_fo
     assert_eq!(state.own_channels.whole_passes(), (1 + asked, 1 + asked));
     let could_not = handed["could_not_fetch"].to_string();
     assert!(
-        could_not.contains("the fetch ended before every channel was read to its end"),
+        could_not.contains("the fetch ended before it read every channel to its end"),
         "{could_not}"
     );
 }
@@ -554,7 +554,7 @@ async fn test_a_carry_by_command_holds_the_name_and_reads_each_generation_that_w
     let (status, said) = asks!(app, "/api/v1/carry", carry.clone());
     assert_eq!(status, 400, "{said}");
     assert!(
-        said.to_string().contains("follows no recovery phrase"),
+        said.to_string().contains("is not under a recovery phrase"),
         "{said}"
     );
 
@@ -568,7 +568,7 @@ async fn test_a_carry_by_command_holds_the_name_and_reads_each_generation_that_w
         said["nothing"]
             .as_str()
             .unwrap()
-            .contains("holds the secret of no generation that it left"),
+            .contains("has the secret of no earlier change that it was in"),
         "{said}"
     );
     assert_eq!(said["held_anew"], false);
@@ -744,8 +744,8 @@ async fn test_a_carry_by_command_holds_the_name_and_reads_each_generation_that_w
     assert!(seen.get("sent_to_no_relay").is_none(), "{seen}");
     assert_eq!(seen["state"], "applied", "{seen}");
     let unmap = json!({ "folder": "lab" });
-    let not_read = "lab is not let go: this device could not read the relays just now. Run \
-                    `cordelia sync unmap lab` again.";
+    let not_read = "lab is not removed from this device. This device could not read the relays \
+                    just now. Run `cordelia sync unmap lab` again.";
     // It does not wait for a read that nothing would make.
     let began = std::time::Instant::now();
     let (status, said) = asks!(app, "/api/v1/sync/unmap", unmap.clone());
@@ -910,7 +910,7 @@ async fn test_a_recovery_is_made_at_the_route_and_its_look_is_begun() {
     .into();
     let (status, said) = asks!(app, "/api/v1/recover/make", changed);
     assert_eq!(status, 400, "{said}");
-    assert!(said.to_string().contains("does not hold here"), "{said}");
+    assert!(said.to_string().contains("does not work here"), "{said}");
     let (_, seen) = asks!(app, "/api/v1/devices/list", json!({}));
     assert_eq!(seen["state"], "no_phrase");
     assert_eq!(woken(&state).await, (false, false));
@@ -957,7 +957,11 @@ async fn test_a_recovery_is_made_at_the_route_and_its_look_is_begun() {
     // It is made once.
     let (status, said) = asks!(app, "/api/v1/recover/make", body);
     assert_eq!(status, 400, "{said}");
-    assert!(said.to_string().contains("already follows"), "{said}");
+    assert!(
+        said.to_string()
+            .contains("is already under a recovery phrase"),
+        "{said}"
+    );
 }
 
 /// Once a device was given a new key, the node that still runs under the
@@ -992,7 +996,7 @@ async fn test_a_node_under_a_key_that_is_the_devices_no_longer_makes_nothing_for
         let (status, said) = asks!(app, path, body);
         assert_eq!(status, 409, "{path}: {said}");
         assert!(
-            said.to_string().contains("this device was given a new key"),
+            said.to_string().contains("this device has a new device ID"),
             "{path}: {said}"
         );
         // It names the command that restarts the service on this
@@ -1000,7 +1004,7 @@ async fn test_a_node_under_a_key_that_is_the_devices_no_longer_makes_nothing_for
         let says = said["error"]["message"].as_str().unwrap_or_default();
         let restart = cordelia_api::commands::restart_command(std::env::consts::OS);
         assert!(
-            says.contains(&format!("\n  {restart}\nThen run `cordelia status`.\n")),
+            says.contains(&format!("\n  {restart}\nThen run cordelia status.\n")),
             "{path}: {said}"
         );
         assert!(!says.contains("cordelia start"), "{path}: {said}");

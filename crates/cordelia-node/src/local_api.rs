@@ -34,14 +34,14 @@ pub(crate) fn api_host(address: &str) -> Option<&'static str> {
 pub(crate) fn not_the_nodes_own(address: &str) -> String {
     // The one value that an earlier version took and this one does not.
     let was_taken = match address {
-        "localhost" => " (Up to 0.2.0-alpha.6 the name `localhost` was taken: write `127.0.0.1`.)",
+        "localhost" => " (Up to 0.2.0-alpha.6, Cordelia took the name localhost. Write 127.0.0.1.)",
         _ => "",
     };
     format!(
-        "the node's API address is set to '{address}', which is neither `127.0.0.1` nor \
-         `::1`, written so.{was_taken} The API of a node of this version listens at one of \
-         those two and at no other, and a command sends the node's token nowhere else. See \
-         `bind_address` under `[api]` in the configuration, and CORDELIA_BIND_ADDRESS."
+        "the node's API address is set to '{address}'. It must be 127.0.0.1 or ::1, written \
+         so.{was_taken} The API of this version listens only at one of those two. A command \
+         sends the node's token nowhere else. See bind_address under [api] in the \
+         configuration, and CORDELIA_BIND_ADDRESS."
     )
 }
 
@@ -188,8 +188,8 @@ pub(crate) fn saying_if_long<T>(
 /// person who sees nothing may interrupt it, and that takes nothing back.
 pub(crate) fn still_waiting() {
     eprintln!(
-        "Still waiting for the node, which finishes what it has begun. Interrupting this \
-         command does not take back what it asked for: `cordelia history` shows what was done."
+        "Cordelia still waits for the node, which finishes what it started. If you stop this \
+         command, the node still does what it asked. Run cordelia history to see what was done."
     );
 }
 
@@ -211,7 +211,7 @@ pub(crate) fn api_post_within(
     let token_path = config.token_path();
     let token = std::fs::read_to_string(&token_path).map_err(|e| {
         anyhow::anyhow!(
-            "read node token {}: {e}. Run `cordelia init` first.",
+            "Cannot read the node token {}: {e}. Run cordelia init first.",
             token_path.display()
         )
     })?;
@@ -307,7 +307,7 @@ pub(crate) fn api_post_told_of(
     let token_path = config.token_path();
     let token = std::fs::read_to_string(&token_path).map_err(|e| {
         anyhow::anyhow!(
-            "read node token {}: {e}. Run `cordelia init` first.",
+            "Cannot read the node token {}: {e}. Run cordelia init first.",
             token_path.display()
         )
     })?;
@@ -366,20 +366,21 @@ pub(crate) fn node_version_note(config_path: &str) -> Option<String> {
 
 /// What a command that changes anything says of a node of another
 /// version, after the note that says how to restart it.
-pub(crate) const NOT_SENT_TO_ANOTHER_VERSION: &str = "This command changes something, and is not sent to a \
-                                           node of another version: nothing was done.";
+pub(crate) const NOT_SENT_TO_ANOTHER_VERSION: &str = "This command changes something, so Cordelia \
+                                           does not send it to a node of another version. \
+                                           Nothing was done.";
 
 /// What a command that changes anything says where the node did not say
 /// which version it is, after why.
-pub(crate) const VERSION_NOT_LEARNED: &str = "The running node's version could not be learned. This command \
-                                   changes something, and is sent only to a node of its own \
-                                   version: nothing was done.";
+pub(crate) const VERSION_NOT_LEARNED: &str = "Cordelia could not find the version of the running \
+                                   node. This command changes something, so Cordelia sends it \
+                                   only to a node of the same version. Nothing was done.";
 
 /// What a command that makes or asks for a recovery phrase says of a
 /// node that is held up, after why the node is.
-pub(crate) const NOT_WHILE_HELD_UP: &str = "The node is held up, and would refuse what this command hands \
-                                 it in the end: no recovery phrase was shown or asked for, and \
-                                 nothing was done.";
+pub(crate) const NOT_WHILE_HELD_UP: &str = "The node cannot go on, and it would refuse what this \
+                                 command sends it at the end. No recovery phrase was shown or \
+                                 asked for, and nothing was done.";
 
 /// How long a command that changes something waits for the node to say
 /// which version it is: as long as it waits for the node to do what it
@@ -455,7 +456,7 @@ pub(crate) fn refuse_by_how_it_stands(
     match held {
         None | Some(serde_json::Value::Null) => Ok(()),
         Some(held) => {
-            let why = held["why"].as_str().unwrap_or("it does not say why");
+            let why = held["why"].as_str().unwrap_or("The node does not say why.");
             anyhow::bail!("{why}\n{NOT_WHILE_HELD_UP}")
         }
     }
@@ -517,9 +518,9 @@ pub(crate) fn lock_of(data_dir: &std::path::Path) -> DirLock {
 /// another version that answers at its configuration's port, where the
 /// data directory's lock tells nothing, after the note that says how to
 /// restart it.
-pub(crate) const NOT_OPENED_BESIDE_ANOTHER_VERSION: &str = "This command opens the node's database itself, \
-                                                 and does not open it beside a node of another \
-                                                 version: nothing was opened.";
+pub(crate) const NOT_OPENED_BESIDE_ANOTHER_VERSION: &str = "This command opens the node's database \
+                                                 itself. It does not do that while a node of \
+                                                 another version runs. Nothing was opened.";
 
 /// Where the lock on the data directory of `config` tells nothing (there
 /// is no file of it, or it could not be asked, [`DirLock`]), a node that
@@ -586,10 +587,10 @@ pub(crate) enum Known<'a> {
 /// the node first.
 pub(crate) fn not_opened_beside_its_node(data_dir: &std::path::Path, os: &str) -> String {
     format!(
-        "a node is running on the data directory {}, and this command opens the node's \
-         database itself: nothing was opened, and nothing was changed. Stop the node first \
-         (`{}`, where it runs as the service that the install script set up), and run this \
-         command again.",
+        "a node runs on the data directory {}, and this command opens the node's database \
+         itself. Nothing was opened, and nothing was changed. Stop the node first, then run this \
+         command again. Where the node runs as the service that the install script set up, this \
+         command stops it:\n  {}",
         data_dir.display(),
         cordelia_api::commands::stop_command(os)
     )
@@ -607,11 +608,11 @@ pub(crate) fn not_read_beside_another_version(
     os: &str,
 ) -> String {
     format!(
-        "a node of another version is running on the data directory {}: its database is at \
-         schema version {found}, and this command knows schema version {own}. This command \
-         opens the node's database itself, and does not open it beside a node of another \
-         version: nothing was opened. `cordelia status` asks the node itself; or restart the \
-         node, so that it runs this command's version (`{}`).",
+        "a node of another version runs on the data directory {}. Its database is at schema \
+         version {found}, and this command knows schema version {own}. This command opens the \
+         node's database itself. It does not do that while a node of another version runs. \
+         Nothing was opened. Run cordelia status to ask the node itself. Or restart the node, so \
+         that it runs the version of this command:\n  {}",
         data_dir.display(),
         cordelia_api::commands::restart_command(os)
     )
@@ -737,9 +738,9 @@ pub(crate) fn version_note_on(node: Option<&str>, own: &str, os: &str) -> Option
     // Which of the two is the older is not judged: version strings are
     // not compared, only found to differ.
     let after = format!(
-        "They should be the same: a node goes on running the version it was started as \
-         until it is restarted. Where it runs as the service that the install script \
-         set up, restart it with `{}`; otherwise stop it and start it again.",
+        "They must be the same. A node keeps the version that it started with until it \
+         restarts. Where it runs as the service that the install script set up, restart it \
+         with this command:\n  {}\nOr stop it and start it again.",
         restart_command(os)
     );
     match node {

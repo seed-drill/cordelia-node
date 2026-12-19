@@ -490,8 +490,8 @@ fn a_default_branch_renamed_at_the_host_is_not_known_to_be_fresh() {
     );
     assert_eq!(
         failed.says(),
-        "your clone has no copy of origin/master: run git fetch origin, \
-         then git remote set-head origin --auto"
+        "Your clone has no copy of origin/master. Run git fetch origin. \
+         Then run git remote set-head origin --auto."
     );
     // What set-head writes, as the host answers it: read, and fresh.
     git(

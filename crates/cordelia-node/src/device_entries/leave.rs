@@ -604,8 +604,8 @@ pub enum LeftRefused {
 /// What a read through the door for a carry is said to have ended with
 /// where the proof was refused for now ([`Refused::NotNow`]): the relay
 /// took no more from the connection for now, over its allowance.
-const PROOF_NOT_NOW: &str = "the proof was refused for now: the relay takes no more from this \
-                             connection in this minute";
+const PROOF_NOT_NOW: &str = "the relay refused the proof for now. It takes no more from this \
+                             connection in this minute.";
 
 /// What a show was answered, and what it cost to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1393,7 +1393,7 @@ impl Leave {
             let own = at_relays::channels(&db, &state.identity);
             own.and_then(|own| Ok((own, at_relays::messages_channel(&db)?)))
         }
-        .map_err(|e| not(&format!("could not read the device's own channels: {e}")))?;
+        .map_err(|e| not(&format!("this device could not read its own channels: {e}")))?;
         if own.iter().any(|own| own.id == *channel) || messages == Some(*channel) {
             return Err(LeftRefused::OwnChannel);
         }
@@ -1415,7 +1415,7 @@ impl Leave {
             match answer.map_err(asks)? {
                 WireMessage::ChannelProved(proved) if proved.proved => {}
                 WireMessage::ChannelProved(_) => return Ok(LeftPage::NotHeld),
-                _ => return Err(not("a proof was not answered as one")),
+                _ => return Err(not("the relay gave a wrong answer to the proof")),
             }
         }
         // The pull is held to the relay's count as it goes out, as each
@@ -1439,10 +1439,12 @@ impl Leave {
         };
         let page = match page {
             WireMessage::EntryPulled(page) => page,
-            _ => return Err(not("a pull was not answered with a page")),
+            _ => return Err(not("the relay did not answer the pull with a page")),
         };
         if page.entries.len() > ENTRY_PAGE_MAX_ENTRIES as usize {
-            return Err(not("a page holds more than a page may"));
+            return Err(not(
+                "the relay sent a page with more entries than a page can have",
+            ));
         }
         // Each entry is checked as whatever a device is sent is checked,
         // with no database held, and only an entry of that channel is

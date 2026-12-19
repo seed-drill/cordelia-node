@@ -370,7 +370,7 @@ pub fn list(state: &AppState, request: &ListRequest) -> Result<ListResponse, Api
 /// The store, or the refusal for a command that needs one.
 fn store_of(state: &AppState) -> Result<Store, ApiError> {
     state.history.store().ok_or_else(|| {
-        ApiError::BadRequest("history is turned off on this device (history.days is 0)".into())
+        ApiError::BadRequest("history is off on this device (history.days is 0)".into())
     })
 }
 
@@ -399,7 +399,7 @@ pub fn show(state: &AppState, request: &ShowRequest) -> Result<ShowResponse, Api
         Ok((listing, pending)) => Line::asked(state, &record, listing, pending),
         Err(e) => Line {
             refused: Some(format!(
-                "history cannot be read to say whether a change set this version aside ({e})"
+                "Cordelia cannot read history to tell if a change put this version aside ({e})"
             )),
             ..Line::of(&record)
         },
@@ -416,7 +416,7 @@ const TURN_WAIT: Duration = Duration::from_secs(HISTORY_TURN_WAIT_SECS);
 fn turn(state: &AppState, wait: Duration) -> Result<crate::state::Turn<'_>, ApiError> {
     state.history.turn_within(wait).ok_or_else(|| {
         ApiError::Conflict(
-            "the node is busy syncing and did not come free. Nothing was done; try again".into(),
+            "the node is busy with sync and did not come free. Nothing was done. Try again".into(),
         )
     })
 }
@@ -531,8 +531,8 @@ fn set_aside_refusal(state: &AppState, store: &Store, about: &About) -> Option<S
     }
     let cannot = |e: std::io::Error| {
         Some(format!(
-            "history cannot be read to say whether a change set this version aside ({e}): \
-             nothing was put back"
+            "Cordelia cannot read history to tell if a change put this version aside ({e}). \
+             Nothing was put back"
         ))
     };
     let stuck = match store.recover() {
@@ -552,8 +552,8 @@ fn set_aside_refusal(state: &AppState, store: &Store, about: &About) -> Option<S
 fn refused_by_history(about: &About, listing: &Listing, pending: &[Stuck]) -> Option<String> {
     if !listing.unreadable.is_empty() || pending.iter().any(|s| s.about.is_none()) {
         return Some(
-            "history holds a record that cannot be read, and it may be one a change set aside: \
-             nothing was put back. `cordelia history drop --all` removes every record"
+            "history has a record that cannot be read, and a change may have put it aside. \
+             Nothing was put back. cordelia history drop --all removes every record"
                 .to_string(),
         );
     }
@@ -595,29 +595,29 @@ fn holds_a_text_set_aside<'a>(
         })
         .then(|| {
             format!(
-                "this version holds a text that was set aside at a change: `cordelia restore` \
-                 does not put it back. {FROM}"
+                "this version has a text that a change put aside. cordelia restore does not put \
+                 it back. {FROM}"
             )
         })
 }
 
 /// The ways back from what a carry set aside (the review of the removal
 /// build into main, its M3).
-const FROM: &str = "Another device's edit comes back from that device's own carry, and any \
-                    version by hand, copied from `cordelia history show <id>`; what a removed \
-                    device wrote also comes back at a terminal, with the recovery phrase: \
-                    `cordelia sync carry <name> --from <its label>`";
+const FROM: &str = "An edit from another device comes back when that device runs cordelia sync \
+                    carry. You can copy any version back by hand from cordelia history show \
+                    <id>. What a removed device wrote also comes back at a terminal, with the \
+                    recovery phrase: cordelia sync carry <name> --from <its name>";
 
 /// Why restore refuses `about` by its record and the database alone: a
 /// record set aside, or a file a carry cut.
 fn refusal_of(state: &AppState, about: &About) -> Option<String> {
     if about.change == Change::SetAside {
         return Some(format!(
-            "this version was set aside at a change: a removed device wrote it, it was written \
-             over what one wrote, or it was taken in a removal's window where no chain can show \
-             otherwise (the index that another device wrote, a busy file with a full chain, and \
-             any later edit of that file, this device's own included). `cordelia restore` does \
-             not put it back. {FROM}"
+            "a change put this version aside. A removed device wrote it, or it was written over \
+             what one wrote. Or it came in while you removed a device, and Cordelia cannot show \
+             otherwise. Examples are the index from another device, a file with many versions, \
+             and later edits of that file. That includes edits from this device. cordelia restore \
+             does not put it back. {FROM}"
         ));
     }
     let sha = about.kept.as_ref().map(|kept| kept.sha256.as_str());
@@ -629,16 +629,16 @@ fn refusal_of(state: &AppState, about: &About) -> Option<String> {
         Ok(false) => {}
         Ok(true) => {
             return Some(format!(
-                "{} was cut at a change, so this version may hold what a removed device \
-                 wrote: from then on `cordelia restore` puts back no version of it but what this \
-                 device wrote itself after the change. {FROM}",
+                "{} was cut at a change, so this version may have what a removed device wrote. \
+                 Since then, cordelia restore puts back only what this device wrote itself after \
+                 the change. {FROM}",
                 about.file
             ));
         }
         Err(e) => {
             return Some(format!(
-                "the database cannot be read to say whether a change cut this file ({e}): \
-                 nothing was put back"
+                "Cordelia cannot read the database to tell if a change cut this file ({e}). \
+                 Nothing was put back"
             ));
         }
     }
@@ -672,7 +672,7 @@ fn restore_one(
     }
     let text = text.ok_or_else(|| {
         format!(
-            "this record keeps no text: {} was not here before the change",
+            "this record keeps no text, because {} was not here before the change",
             about.file
         )
     })?;
@@ -709,7 +709,7 @@ fn restore_one(
         ..Default::default()
     };
     if before.as_deref() == Some(text.as_str()) {
-        restored.message = format!("{display} already holds that text. Nothing changed");
+        restored.message = format!("{display} already has that text. Nothing changed");
         return Ok(restored);
     }
 
@@ -729,7 +729,7 @@ fn restore_one(
     };
     let pending = store
         .keep(kept_now, before.as_deref(), now)
-        .map_err(|e| format!("what {display} holds now could not be kept ({e})"))?;
+        .map_err(|e| format!("what {display} has now could not be kept ({e})"))?;
     // Written as the adapter writes a file: flushed, never through a link
     // left under its temporary name, and only if the file is still what
     // was kept, looked at as the last thing before it is replaced. An
@@ -737,7 +737,7 @@ fn restore_one(
     let unchanged = || text_now(&target).ok().as_ref() == Some(&before);
     let written = write_atomic(folder, &about.file, &text, flushed, &unchanged);
     if !written.map_err(|e| format!("{display}: {e}"))? {
-        return Err(format!("{display} changed while it was being restored"));
+        return Err(format!("{display} changed during the restore"));
     }
     // Left pending where it cannot be made final: the text is kept either
     // way, and is listed, as interrupted, after the next sweep.
@@ -1145,7 +1145,10 @@ mod tests {
             .unwrap()
             .results;
         assert!(!done[0].done, "{done:?}");
-        assert!(done[0].message.contains("changed while"), "{done:?}");
+        assert!(
+            done[0].message.contains("changed during the restore"),
+            "{done:?}"
+        );
         assert_eq!(n.read("notes.md").as_deref(), Some("written meanwhile\n"));
         // Nothing is kept for a change that was not made, and no temporary
         // file is left.
@@ -1299,7 +1302,7 @@ mod tests {
         for id in [&ahead, &earlier, &set] {
             let done = n.restore(&[id]);
             assert!(!done[0].done, "{id}: {done:?}");
-            assert!(done[0].message.contains("--from <its label>"), "{done:?}");
+            assert!(done[0].message.contains("--from <its name>"), "{done:?}");
             // `history show` says so, and offers no restore of it (the
             // review of the removal build into main, its low on history).
             let shown = show(&n.state, &ShowRequest { id: id.to_string() }).unwrap();
@@ -1384,10 +1387,10 @@ mod tests {
         // into main, its low 3).
         let shown = |id: &str| show(&n.state, &ShowRequest { id: id.into() }).unwrap();
         let refused = shown(&copy).record.refused.unwrap_or_default();
-        assert!(refused.contains("set aside"), "{refused:?}");
+        assert!(refused.contains("put aside"), "{refused:?}");
         let done = n.restore(&[&copy]);
         assert!(!done[0].done, "{done:?}");
-        assert!(done[0].message.contains("set aside"), "{done:?}");
+        assert!(done[0].message.contains("put aside"), "{done:?}");
         assert_eq!(n.read("copy.md").as_deref(), Some("now\n"));
 
         let fine = n.kept("other.md", Change::Pulled, Some("other\n"), 30);

@@ -93,8 +93,8 @@ pub(crate) fn lock_data_dir(data_dir: &std::path::Path) -> anyhow::Result<Option
     match lock_tried_within(&file, wait) {
         Lock::Held => Ok(Some(file)),
         Lock::AnotherNode => anyhow::bail!(
-            "another node is running on the data directory {}: a data directory is one node's. \
-             Nothing was changed. Stop that node first, or give this one a directory of its own.",
+            "another node runs on the data directory {}, and a data directory is for one node \
+             only. Nothing was changed. Stop that node first, or give this node its own directory.",
             data_dir.display()
         ),
         Lock::NotTaken(why) => Ok(goes_on_with_no_lock(data_dir, &why)),
@@ -109,8 +109,8 @@ pub(crate) fn cannot_listen_says(listen_addr: &str, why: &std::io::Error, os: &s
     let says = format!("the node's API cannot listen at {listen_addr}: {why}");
     match why.kind() {
         std::io::ErrorKind::AddrInUse => format!(
-            "{says}\nA node is probably running already, as the service: `cordelia status` \
-             says. To restart it:\n  {}",
+            "{says}\nA node probably runs already, as the service. Run cordelia status to see. \
+             To restart it:\n  {}",
             restart_command(os)
         ),
         _ => says,
@@ -130,7 +130,7 @@ pub(crate) fn cmd_start(config_path: &str) -> anyhow::Result<()> {
     // Verify init has been run
     let identity_path = data_dir.join("identity.key");
     if !identity_path.exists() {
-        anyhow::bail!("Node not initialised. Run `cordelia init` first.");
+        anyhow::bail!("The node is not initialised. Run cordelia init first.");
     }
 
     let identity = NodeIdentity::from_file(&identity_path)?;
@@ -138,7 +138,7 @@ pub(crate) fn cmd_start(config_path: &str) -> anyhow::Result<()> {
     // Load bearer token
     let token_path = config.token_path();
     let bearer_token = std::fs::read_to_string(&token_path)
-        .map_err(|e| anyhow::anyhow!("read node token: {e}"))?
+        .map_err(|e| anyhow::anyhow!("Cannot read the node token: {e}"))?
         .trim()
         .to_string();
 
@@ -488,23 +488,22 @@ impl<E: std::fmt::Display, F: std::fmt::Display> Stopped<Result<(), E>, Result<(
     pub(crate) fn result(self) -> anyhow::Result<()> {
         let mut wrong = Vec::new();
         if !self.told {
-            wrong
-                .push("a part of the node ended, though the node was not told to stop".to_string());
+            wrong.push("A part of the node stopped, but nothing told the node to stop".to_string());
         }
         match self.server {
-            None => wrong.push("the HTTP server did not stop in time".into()),
-            Some(Err(e)) => wrong.push(format!("the HTTP server failed: {e}")),
+            None => wrong.push("The HTTP server did not stop in time".into()),
+            Some(Err(e)) => wrong.push(format!("The HTTP server failed: {e}")),
             Some(Ok(())) => {}
         }
         match self.p2p {
-            None => wrong.push("the P2P loop did not stop in time".into()),
-            Some(Err(e)) => wrong.push(format!("the P2P loop failed: {e}")),
+            None => wrong.push("The P2P loop did not stop in time".into()),
+            Some(Err(e)) => wrong.push(format!("The P2P loop failed: {e}")),
             Some(Ok(())) => {}
         }
         if wrong.is_empty() {
             Ok(())
         } else {
-            Err(anyhow::anyhow!(wrong.join("; ")))
+            Err(anyhow::anyhow!(wrong.join(". ")))
         }
     }
 }
@@ -581,7 +580,9 @@ pub(crate) fn p2p_bind_addr(
     let host = host.trim_start_matches('[').trim_end_matches(']');
     (host, p2p_port)
         .to_socket_addrs()
-        .map_err(|e| anyhow::anyhow!("resolve listen_addr host {host:?}: {e}"))?
+        .map_err(|e| {
+            anyhow::anyhow!("cannot cannot cannot resolve listen_addr host {host:?}: {e}")
+        })?
         .next()
         .ok_or_else(|| anyhow::anyhow!("listen_addr host {host:?} resolved to no address"))
 }

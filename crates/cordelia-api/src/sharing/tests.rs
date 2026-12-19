@@ -226,7 +226,7 @@ fn accept_takes_only_the_typed_keys_share_for_this_device_within_the_hour_at_its
     let kept = rows::typed_key(&s[0].conn, &alice.public_key())
         .unwrap()
         .unwrap();
-    assert!(kept.detail.unwrap().contains("has 2 shares waiting"));
+    assert!(kept.detail.unwrap().contains("has 2 shares that wait"));
     // Rule 11: a relay of the card that is not one of the device's own.
     let far = share_by(&alice, &bob_key, &card(10, &[ELSEWHERE]), now, None);
     assert_eq!(
@@ -363,13 +363,16 @@ fn shared_new_makes_a_channel_at_your_relays_and_refuses_as_the_table_says() {
     let plan = new_plan(conn, &relays(), "review", &[]).unwrap();
     assert!(
         plan.asks
-            .starts_with("This makes \"review\" at relay.example.org:9474 ("),
+            .starts_with("This makes the shared channel \"review\" at relay.example.org:9474 ("),
         "{}",
         plan.asks
     );
     assert_eq!(plan.asks.lines().count(), 2, "{}", plan.asks);
     let said = make_new(conn, &s[0].identity, &plan.what, now).unwrap();
-    assert!(said.starts_with("Made \"review\": channel "), "{said}");
+    assert!(
+        said.starts_with("Made \"review\". It is channel "),
+        "{said}"
+    );
     let filing = &filed(conn).unwrap()[0];
     assert_eq!(filing.came, Came::Made);
     assert_eq!(filing.card.relays().keys(), &[AT]);
@@ -430,7 +433,7 @@ fn a_share_waits_for_one_key_at_a_time_and_goes_after_two_hours() {
     assert_eq!(word(plan("review", &alice_typed, &[])), "not_reached");
 
     let to = plan("review", &alice_typed, &relays()).unwrap();
-    assert!(to.asks.contains("no label of yours"), "{}", to.asks);
+    assert!(to.asks.contains("with no name from you"), "{}", to.asks);
     assert!(to.asks.contains(&six_words(&alice)), "{}", to.asks);
     let said = make_share(conn, identity, &relays(), &to.what, false, now).unwrap();
     assert!(
@@ -438,7 +441,7 @@ fn a_share_waits_for_one_key_at_a_time_and_goes_after_two_hours() {
         "{said:?}"
     );
     assert!(
-        said[1].ends_with("--channel <a name of their choosing>"),
+        said[1].ends_with("--channel <a name they choose>"),
         "{said:?}"
     );
     // Nobody else wrote there: nothing is said of who did (§5.4).
@@ -542,7 +545,7 @@ fn a_label_is_given_and_taken_away_as_the_table_says() {
     assert_eq!(
         word(label_plan(conn, identity, &carol, None, now)),
         format!(
-            "({}) has no label of yours.",
+            "({}) has no name from you.",
             six_words(&member(2).public_key())
         )
     );
@@ -556,7 +559,7 @@ fn a_label_is_given_and_taken_away_as_the_table_says() {
     );
     let said = make_label(conn, identity, &plan.what, now).unwrap();
     assert!(
-        said.ends_with("\"carol\" on every device of yours."),
+        said.ends_with("\"carol\" on each of your devices."),
         "{said}"
     );
     assert_eq!(
@@ -1159,8 +1162,8 @@ fn share_refuses_a_new_key_where_the_channel_shows_64() {
         word(&member(500).public_key()),
         (
             "channel_full",
-            "\"review\" shows 48 keys on this device, which is the most: make it anew without \
-             some (cordelia shared reset)."
+            "This device shows 48 devices in \"review\", which is the most. Leave some out with \
+             cordelia shared reset."
                 .to_string()
         )
     );

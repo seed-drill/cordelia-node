@@ -1165,17 +1165,22 @@ fn to_look(state: &AppState, entry: &CheckedEntry, word: &Word) -> Result<ToLook
     let Some(Allows::Look { names, takes }) = Allows::of(word) else {
         return Err(PersonError::NoWord);
     };
-    let not = |why: &str| PersonError::NotCarried(format!("the word for the look: {why}"));
+    let not = |why: &str| {
+        PersonError::NotCarried(format!(
+            "the permission to copy in what your \
+                                                           devices wrote: {why}"
+        ))
+    };
     if names.len() > RECOVERY_MAX_NAMES {
-        return Err(not("it names more names than a recovery carries"));
+        return Err(not("it lists more names than a recovery copies over"));
     }
     if !names.iter().all(|name| names::is_a_name(name)) {
-        return Err(not("it names what is no name"));
+        return Err(not("it lists a name that is not valid"));
     }
     let takes: Option<Vec<[u8; 32]>> = takes.iter().map(|key| carry::key_named(key)).collect();
     Ok(ToLook {
         names,
-        takes: takes.ok_or_else(|| not("it names what is no key"))?,
+        takes: takes.ok_or_else(|| not("it lists a device ID that is not valid"))?,
     })
 }
 
@@ -1409,7 +1414,7 @@ pub async fn make(
     let entry = hex::decode(&body.entry)
         .ok()
         .and_then(|bytes| Entry::from_wire(&bytes).ok()?.check().ok())
-        .ok_or_else(|| ApiError::BadRequest("entry is no entry".into()))?;
+        .ok_or_else(|| ApiError::BadRequest("the change is not valid".into()))?;
     let statement_key =
         carry::key_named(&body.statement_key).ok_or_else(|| bad("statement_key"))?;
     let mut left: Vec<(u64, [u8; 32])> = Vec::new();
@@ -1420,7 +1425,7 @@ pub async fn make(
     let labelled = |keys: &[KeyLabel]| -> Result<Vec<([u8; 32], String)>, ApiError> {
         keys.iter()
             .map(|one| {
-                let key = carry::key_named(&one.key).ok_or_else(|| bad("a key"))?;
+                let key = carry::key_named(&one.key).ok_or_else(|| bad("a device"))?;
                 Ok((key, one.label.clone()))
             })
             .collect()
@@ -1433,9 +1438,9 @@ pub async fn make(
     };
     let mut shared_lists = Vec::new();
     for handed in &body.shared_lists {
-        let key = carry::key_named(&handed.key).ok_or_else(|| bad("a key"))?;
+        let key = carry::key_named(&handed.key).ok_or_else(|| bad("a device"))?;
         let value = hex::decode(&handed.list)
-            .map_err(|_| ApiError::BadRequest("a list is not hex".into()))?;
+            .map_err(|_| ApiError::BadRequest("a list of shared channels is not in hex".into()))?;
         // A list that is no list is passed over, as any device passes it
         // over (§3.4).
         if let Ok(list) =
@@ -1559,10 +1564,13 @@ pub async fn progress(
     })))
 }
 
+/// What the node says of a relay that holds none of a channel, in the
+/// `read` of a read there: a machine value, never shown as words.
+pub const NOT_HELD: &str = "not held";
+
 /// What the look says of a name that was not read before the change was
 /// shown: nothing of it is taken.
-const NOT_READ_BEFORE: &str = "it was not read before the change was shown, so nothing of it is \
-    taken";
+const NOT_READ_BEFORE: &str = "Cordelia did not read it before it sent the change";
 
 /// The look of a recovery (decision 2026-10-04 §9, step 5), made once.
 ///
@@ -1680,7 +1688,7 @@ pub async fn the_look(
         for generation in &read {
             for relay in &generation.said {
                 let how = relay["read"].as_str().unwrap_or_default();
-                if !matches!(how, "whole" | "not held") {
+                if !matches!(how, "whole" | NOT_HELD) {
                     not_read.push(json!({
                         "name": name,
                         "change": generation.number,
@@ -3119,7 +3127,7 @@ mod tests {
             let notice = &seen.notices[0];
             assert_eq!(notice.kind, "left_out");
             assert!(
-                notice.says.contains("the recovery could not show it")
+                notice.says.contains("The recovery could not show it")
                     && notice.says.contains(&written(&not_shown[0])),
                 "{}",
                 notice.says
@@ -4339,7 +4347,9 @@ mod tests {
             let notice = seen.notices.iter().find(|notice| notice.kind == "left_out");
             let says = &notice.unwrap().says;
             assert!(
-                says.ends_with("is not in the last change: add it again, or it was meant to go"),
+                says.ends_with(
+                    "is not in the last change. If you did not mean to remove it, add it again"
+                ),
                 "{says}"
             );
             assert_eq!(seen.removed.len(), 1);

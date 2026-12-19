@@ -82,19 +82,18 @@ pub fn last_reads(conn: &Connection) -> Result<Vec<(String, String)>, PersonErro
 /// What `subscribe` with no name says where git did not answer within the
 /// `secs` its whole read is given.
 pub fn late_line(secs: u64) -> String {
-    format!("git did not answer in {secs} seconds, so nothing was done.")
+    format!("Git did not answer in {secs} seconds, so nothing was done.")
 }
 
 /// What `subscribe` with no name says in a folder of no repository.
-pub const NOT_IN_A_CLONE: &str = "This folder is not in a git repository, so there is no list \
-                                  to follow, and nothing was done. To subscribe its agent to a \
-                                  shared channel of yours, give the channel's name: cordelia \
-                                  subscribe <name>";
+pub const NOT_IN_A_CLONE: &str = "This folder is not in a git repository, so it has no list. \
+                                  Nothing was done. To subscribe its agent to a shared channel \
+                                  of yours, run cordelia subscribe <name>.";
 
 /// What `subscribe` says where the list names a channel the person moved
 /// from (rule 6).
-pub const MOVED_FROM: &str = "The list names the channel you moved from. The device that made \
-                              it anew shows its new channel line: put that line in \
+pub const MOVED_FROM: &str = "The list names the channel that you moved from. The device that \
+                              reset it shows its new channel line. Put that line in \
                               .cordelia/members.";
 
 /// Read the clone that `folder` is in, with the node's git under
@@ -184,12 +183,17 @@ pub fn read_with(
 /// The refusal of a read of the clone that failed: its word, and why.
 fn not_read<T>(identity: Option<&Identity>, failed: &ListFailed) -> Out<T> {
     let what = match identity {
-        Some(identity) => format!("The list of {identity} was not read from your clone"),
-        None => "Your clone was not read".to_string(),
+        Some(identity) => {
+            format!("This device did not read the list of {identity} from your clone")
+        }
+        None => "This device did not read your clone".to_string(),
     };
     sharing::refused(
         failed.code(),
-        format!("{what}: {}. Nothing was done.", failed.says()),
+        format!(
+            "{what}. {} Nothing was done.",
+            crate::repository_status::as_sentence(&failed.says())
+        ),
     )
 }
 
@@ -270,8 +274,9 @@ pub fn plan(
             return sharing::refused(
                 "not_a_list",
                 format!(
-                    "The list of {repository} at commit {commit} cannot be read: {not}. Fix it in \
-                     a pull request. Nothing was done."
+                    "This device cannot read the list of {repository} at commit {commit}. {} Fix \
+                     it in a pull request. Nothing was done.",
+                    crate::repository_status::as_sentence(&not.to_string())
                 ),
             );
         }
@@ -301,8 +306,8 @@ pub fn plan(
         false => sharing::refused(
             "not_listed",
             format!(
-                "Your key is not on the list of {repository} at {commit}. Add it with a pull \
-                 request, then run this again."
+                "This device is not on the list of {repository} at {commit}. Add it with a pull \
+                 request. Then run this command again."
             ),
         ),
     };
@@ -322,8 +327,8 @@ pub fn plan(
         short(commit)
     );
     let whose = |names: &str| match &label {
-        Some(label) => format!("whose list names {names}, and your key as {label}"),
-        None => format!("whose list names {names}, but not your key"),
+        Some(label) => format!("whose list names {names}, and this device as {label}"),
+        None => format!("whose list names {names}, but not this device"),
     };
     // Following again starts never-back over (rule 2.5): the yes says where
     // this device read last, and whether this clone would go back from it.
@@ -337,10 +342,10 @@ pub fn plan(
         let from = cleaned(&row.clone);
         surprising.push(match &last {
             Some(last) => format!(
-                "This device follows {repository} already, from {from} at {}.",
+                "This device is subscribed to {repository} already, from {from} at {}.",
                 short(last)
             ),
-            None => format!("This device follows {repository} already, from {from}."),
+            None => format!("This device is subscribed to {repository} already, from {from}."),
         });
         if read
             .after_last
@@ -348,8 +353,8 @@ pub fn plan(
             .is_some_and(|after| !after.comes_after)
         {
             surprising.push(format!(
-                "Your clone is at {}, which does not come after it: you would read an older or \
-                 another list.",
+                "Your clone is at {}, which does not come after that commit. With a yes, this \
+                 device reads an older list, or another list.",
                 short(commit)
             ));
         }
@@ -378,7 +383,7 @@ pub fn plan(
                 "names_a_channel",
                 format!(
                     "The list of {repository} at commit {commit} names a channel already, so \
-                     --new makes none: run cordelia subscribe without --new."
+                     --new makes no channel. Run cordelia subscribe without --new."
                 ),
             );
         }
@@ -391,18 +396,19 @@ pub fn plan(
             return sharing::refused(
                 "channel_full",
                 format!(
-                    "With your devices, the list of {repository} would name {would}, and a list \
-                     names {SHARED_MAX_KEYS} at most: delete some lines in a pull request first. \
-                     Nothing was made."
+                    "With your devices added, the list of {repository} names {would} devices. A \
+                     list names {SHARED_MAX_KEYS} at most. First delete some lines in a pull \
+                     request. Nothing was made."
                 ),
             );
         }
         let made = sharing::new_plan(conn, own_relays, &name, &[])?;
         // What `shared new` says of it, and what subscribing does.
         let mut asks = vec![format!(
-            "This makes the shared channel \"{}\" at {}, which carries messages between your \
-             agents and other people's and never memory; subscribes {shown_agent}, {MAPPED}, to \
-             read and write in it; and follows {followed}, {}.",
+            "This makes the shared channel \"{}\" at {}. It carries messages between your \
+             agents and the agents of other people. It never carries memory. It subscribes \
+             {shown_agent}, {MAPPED}, to read and write in it. It also subscribes this device to \
+             {followed}, {}.",
             cleaned(&name),
             sharing::relays_said(own_relays, &made.what.relays),
             whose("no channel yet")
@@ -416,8 +422,8 @@ pub fn plan(
             return not_listed();
         }
         let mut asks = vec![format!(
-            "This follows {followed}, {}. A member's device hands you its channel once the list \
-             names one; then {}",
+            "This subscribes this device to {followed}, {}. When the list names a channel, a \
+             member's device shares it with you. Then {}",
             whose("no channel yet"),
             subscribed(&shown_agent)
         )];
@@ -439,8 +445,9 @@ pub fn plan(
             .iter()
             .map(|label| {
                 format!(
-                    "{label} is on the list of {name} but was left out of it: nothing is handed \
-                     over until its line goes, or it writes in the channel."
+                    "{label} is on the list of {name}, but it was left out of the channel. Until \
+                     its line is deleted, or it writes in the channel, this device shares the \
+                     channel with no one."
                 )
             })
             .collect()
@@ -469,15 +476,15 @@ pub fn plan(
         let (first, then) = match subscribing {
             Err(already) => (
                 format!(
-                    "This follows {followed}, {}. {already}",
-                    whose(&format!("\"{name}\", which you hold"))
+                    "This subscribes this device to {followed}, {}. {already}",
+                    whose(&format!("\"{name}\", which you have"))
                 ),
                 Then::Nothing,
             ),
             Ok(subscribing) => (
                 format!(
                     "This subscribes {shown_agent}, {MAPPED}, to read and write in \"{name}\", \
-                     which you hold, and follows {followed}, {}.",
+                     which you have. It also subscribes this device to {followed}, {}.",
                     whose("it")
                 ),
                 Then::Subscribe {
@@ -501,20 +508,25 @@ pub fn plan(
         Some(Gone::Dropped) => {
             return sharing::refused(
                 "dropped",
-                format!("You dropped channel {words}, and a dropped channel is not taken again."),
+                format!(
+                    "You dropped channel {words}. This device does not receive a dropped channel \
+                     again."
+                ),
             );
         }
         None => {}
     }
-    let not_held = whose(&format!("channel {words}, which you do not hold"));
+    let not_held = whose(&format!("channel {words}, which you do not have"));
     // The person holds the channel the named one was made anew from: they
     // move to it, and nobody hands it to them (rule 6). `shared move` asks
     // its own yes, which says who reads it.
     if let Some(from) = made_anew_from(conn, identity, &filings, &line.channel)? {
-        let mut asks = vec![format!("This follows {followed}, {not_held}.")];
+        let mut asks = vec![format!(
+            "This subscribes this device to {followed}, {not_held}."
+        )];
         asks.extend(surprising);
         asks.push(format!(
-            "Run cordelia shared move {}: the list names the channel it was made anew as.",
+            "The list names the channel after its reset. Run cordelia shared move {}.",
             crate::shared_routes::shell_word(&from.name)
         ));
         return planned(asks, Then::Nothing);
@@ -527,12 +539,13 @@ pub fn plan(
     // asked then, so this one says who reads it.
     let mut asks = vec![match gated.is_empty() {
         true => format!(
-            "This follows {followed}, {not_held}. A member's device hands it to you once it reads \
-             the list; then {}",
+            "This subscribes this device to {followed}, {not_held}. When a member's device reads \
+             the list, it shares the channel with you. Then {}",
             subscribed(&shown_agent)
         ),
         false => format!(
-            "This follows {followed}, {not_held}. Once this device takes it, {}",
+            "This subscribes this device to {followed}, {not_held}. When this device receives \
+             it, {}",
             subscribed(&shown_agent)
         ),
     }];
@@ -544,7 +557,7 @@ pub fn plan(
 
 /// Where a subscription shows the channel to the agent, as `subscribe
 /// <name>` says it (decision 2026-10-10 §5.2).
-const MAPPED: &str = "on every device of yours where it is mapped";
+const MAPPED: &str = "on each of your devices where it is mapped";
 
 /// What the yes says of the agent that is subscribed once this device
 /// takes the channel (rule 4.4): what subscribing does.
@@ -557,23 +570,25 @@ fn subscribed(agent: &str) -> String {
 /// issue #338): who reads it. Every device of a person holds the person's
 /// shared channels (decision 2026-10-10, property 19). No yes is asked when a
 /// joiner takes the channel, so this is where the person is told.
-pub(crate) const WHO_READS: &str = "Who reads it: every device of each person on the list. Anyone \
-                                    in it can hand it on, and a device that only reads shows \
-                                    nowhere.";
+pub(crate) const WHO_READS: &str = "Who reads it: each device of each person on the list. Anyone \
+                                    in it can share it on. A device that only reads does not show \
+                                    anywhere.";
 
 /// The last line of the yes of `subscribe --new` (rule 2.4): who reads the
 /// channel it makes, and, as `shared new` says, what takes anyone out.
-pub(crate) const WHO_READS_NEW: &str = "Who reads it: your devices now, and every device of each \
-                                        person on the list once your pull request is merged. \
-                                        Anyone in it can hand it on, and a device that only reads \
-                                        shows nowhere. Only making it anew takes anyone out.";
+pub(crate) const WHO_READS_NEW: &str = "Who reads it: your devices now. When your pull request is \
+                                        merged, each device of each person on the list reads it \
+                                        too. Anyone in it can share it on. A device that only \
+                                        reads does not show anywhere. Only a reset takes anyone \
+                                        out.";
 
 /// What `subscribe` in a clone says where this device follows as many
 /// repositories as there can be.
 pub(crate) fn too_many_follows_line() -> String {
     format!(
-        "This device follows {SHARED_MAX_CHANNELS} repositories, the most it can. To follow \
-         another, first run cordelia unsubscribe in a clone of one it follows. Nothing was done."
+        "This device is subscribed to {SHARED_MAX_CHANNELS} repositories, which is the most. To \
+         subscribe to another, first run cordelia unsubscribe in a clone of one of them. Nothing \
+         was done."
     )
 }
 
@@ -582,8 +597,8 @@ pub(crate) fn too_many_follows_line() -> String {
 /// 4.4).
 pub(crate) fn twin_line(repository: &str, own: &[u8; 32]) -> Result<String, PersonError> {
     Ok(format!(
-        "The list of {repository} names your key in another form: list it as cordelia id prints \
-         it, {}.",
+        "The list of {repository} names this device in another form. Give its device ID as \
+         cordelia id prints it: {}.",
         encode_public_key(own)?
     ))
 }
@@ -606,7 +621,10 @@ pub(crate) fn name_free_in(conn: &Connection, filings: &[Filing], name: &str) ->
     if filings.iter().any(|filing| filing.name == name) {
         return sharing::refused(
             "name_taken",
-            format!("You file another channel as {name}: rename it with cordelia shared rename."),
+            format!(
+                "Another channel of yours has the name {name}. Rename it with cordelia shared \
+                 rename."
+            ),
         );
     }
     let mappings = crate::sync::mappings(conn).map_err(|e| PersonError::Held(e.to_string()))?;
@@ -614,8 +632,8 @@ pub(crate) fn name_free_in(conn: &Connection, filings: &[Filing], name: &str) ->
         return sharing::refused(
             "name_taken",
             format!(
-                "You sync a folder as {name}: to free the name, unmap it with cordelia sync unmap \
-                 {}, then map it under another name.",
+                "You sync a folder as {name}. To free the name, unmap it with cordelia sync unmap \
+                 {}. Then map it under another name.",
                 crate::shared_routes::shell_word(&mapped.folder)
             ),
         );
@@ -707,8 +725,8 @@ pub(crate) fn lists_followed(conn: &Connection) -> Result<Vec<Members>, PersonEr
 /// follow of `other`, whose list names `name` too (rule 2.5).
 pub(crate) fn stops_following_line(other: &str, name: &str) -> String {
     format!(
-        "This stops following {other}, whose list names {name} too: a channel follows one \
-         repository."
+        "This ends the subscription of this device to {other}, whose list also names {name}. A \
+         channel belongs to one repository only."
     )
 }
 
@@ -717,8 +735,8 @@ pub(crate) fn stops_following_line(other: &str, name: &str) -> String {
 /// (rules 2.5 and 6).
 pub(crate) fn followed_from_line(repository: &str, name: &str, other: &str) -> String {
     format!(
-        "The list of {repository} names {name}, which this device follows from {other}: run \
-         cordelia subscribe in a clone of the one it should follow."
+        "The list of {repository} names {name}, but this device has it through {other}. Run \
+         cordelia subscribe in a clone of the correct repository."
     )
 }
 
@@ -804,9 +822,9 @@ pub struct CloneOf {
 
 /// What `unsubscribe` with no name says in a folder of no repository.
 pub const NOT_IN_A_CLONE_TO_STOP: &str = "This folder is not in a git repository, so this device \
-                                          follows no repository from it, and nothing was done. \
-                                          To unsubscribe its agent from a shared channel, give \
-                                          the channel's name: cordelia unsubscribe <name>";
+                                          is not subscribed to a repository from it. Nothing was \
+                                          done. To unsubscribe its agent from a shared channel, \
+                                          run cordelia unsubscribe <name>.";
 
 /// Read the clone that `folder` is in, with the node's git under
 /// `data_dir`, until `deadline`, outside the node's lock: its top, and the
@@ -849,14 +867,14 @@ pub fn unfollow(conn: &Connection, read: &CloneOf) -> Out<Vec<String>> {
         return sharing::refused(
             "not_followed",
             format!(
-                "This device follows no repository from your clone at {}.",
+                "This device is not subscribed to a repository from your clone at {}.",
                 cleaned(&top)
             ),
         );
     }
     Ok(stopped
         .iter()
-        .map(|identity| format!("This device follows {identity} no more."))
+        .map(|identity| format!("This device is no longer subscribed to {identity}."))
         .collect())
 }
 
@@ -883,8 +901,8 @@ pub fn make(
                 let what = Do::Subscribe(subscription.clone());
                 sharing::act(conn, identity, &held, what, now)?;
                 said.push(format!(
-                    "Subscribed: {agent} to \"{}\", from now on. What was written there before \
-                     now is in cordelia msg log only.",
+                    "Subscribed {agent} to \"{}\" from now on. Older messages there are only in \
+                     cordelia msg log.",
                     cleaned(name)
                 ));
             }
@@ -942,7 +960,8 @@ pub fn make(
             }
         };
         said.push(format!(
-            "Following {}, from its list at commit {}. cordelia status shows how it goes.",
+            "Subscribed this device to {}, from its list at commit {}. Run cordelia status to \
+             see how it goes.",
             following.identity, following.commit
         ));
         said.extend(lines);
@@ -1008,7 +1027,7 @@ fn make_channel(
         lines.push(format!("{}   {label}", encode_public_key(key)?));
     }
     let made = format!(
-        "Made \"{}\": channel {}, and subscribed {} to it.",
+        "Made \"{}\". It is channel {}. Subscribed {} to it.",
         cleaned(&new.name),
         channel_words(&filing.channel),
         cleaned(&following.agent)

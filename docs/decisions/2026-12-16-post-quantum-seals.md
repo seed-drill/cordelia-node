@@ -2,6 +2,7 @@
 
 **Date**: 2026-12-16
 **Status**: Proposed. The owner agreed on 16 December: hybrid seals before secrets (`docs/vision.md`), both before R1. Revised after review the same day, which settled 32 devices, 48 keys, red until `renew`, and rule 8. The owner ruled on question 2 the same day: no new phrase at the switch. Built: slices 1 to 3 of section 5 (the seal and the key; every seal to a device hybrid, the key channel and the relay's rule 8, rules 9, 15 and 16; the switch, rules 10 to 14). Amends decision 2026-10-04 §4.1, §4.6, §6; decision 2026-10-10 §3.1, §6.3, §7; decision 2026-10-24 (removal), rule 13; decision 2026-11-06 (joining), rule 1.
+The words are now in the code (decision 2026-12-19 (one model), rule 6).
 **Cited as**: "decision 2026-12-16 (post-quantum seals), rule 5".
 
 ## 0. Why

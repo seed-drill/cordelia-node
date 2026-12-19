@@ -3481,8 +3481,8 @@ mod tests {
             .unwrap();
         let said = restore(&set_aside.id).message;
         assert!(
-            said.contains("set aside at a change: a removed device wrote it")
-                && said.contains("--from <its label>"),
+            said.contains("a change put this version aside. A removed device wrote it")
+                && said.contains("--from <its name>"),
             "{said}"
         );
         // The next cycle publishes nothing, and the desktop is never given
@@ -3622,7 +3622,7 @@ mod tests {
                 record.about.file, record.about.change
             );
             assert!(
-                restored.message.contains("--from <its label>"),
+                restored.message.contains("--from <its name>"),
                 "{restored:?}"
             );
         }

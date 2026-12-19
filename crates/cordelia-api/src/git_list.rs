@@ -120,13 +120,13 @@ impl NotAnIdentity {
                  ssh://git@<host>/<owner>/<name>, ssh://<host>/<owner>/<name> \
                  or git@<host>:<owner>/<name>"
                 .to_string(),
-            Self::Port => "names a port: use the host's address with no port".to_string(),
+            Self::Port => "names a port. Use the address of the host with no port".to_string(),
             Self::User => "names a user other than git".to_string(),
             Self::Alias(host) => format!(
-                "has the host {host}, which HTTPS cannot reach: if it is an SSH alias, \
-                 set the remote to the host's own name"
+                "has the host {host}, which HTTPS cannot reach. If it is an SSH alias, \
+                 set the remote to the real name of the host"
             ),
-            Self::Part => "has an owner or a name of other than letters, digits, \
+            Self::Part => "has an owner or a name with characters other than letters, digits, \
                  '.', '_' and '-'"
                 .to_string(),
         }
@@ -349,16 +349,16 @@ impl RemoteRefused {
         match self {
             Self::NoRemote => "This clone has no remote.".to_string(),
             Self::NoneNamesARepository(each) if each.is_empty() => {
-                "No remote of this clone names one repository that can be read.".to_string()
+                "No remote of this clone names a repository that this device can read.".to_string()
             }
             Self::NoneNamesARepository(each) => {
                 let each: Vec<String> = each
                     .iter()
-                    .map(|(remote, why)| format!("{} {}", shown(remote), why.says()))
+                    .map(|(remote, why)| format!("{} {}.", shown(remote), why.says()))
                     .collect();
                 format!(
-                    "No remote of this clone names a repository that can be read: {}.",
-                    each.join("; ")
+                    "No remote of this clone names a repository that this device can read. {}",
+                    each.join(" ")
                 )
             }
             Self::Several(each) => {
@@ -367,8 +367,8 @@ impl RemoteRefused {
                     .map(|(remote, identity)| format!("{} is {identity}", shown(remote)))
                     .collect();
                 format!(
-                    "The remotes of this clone name different repositories ({}): \
-                     choose one with --remote <name>.",
+                    "The remotes of this clone name different repositories ({}). \
+                     Choose one with --remote <name>.",
                     each.join(", ")
                 )
             }
@@ -522,50 +522,50 @@ impl ListFailed {
     /// Why, said plainly, short enough for a status line.
     pub fn says(&self) -> String {
         match self {
-            Self::GitNotRun(why) => format!("git could not be run: {}", shown(why)),
-            Self::Late { secs } => format!("git did not finish within {secs} seconds"),
-            Self::NotARepository => "that folder is not in a git repository".to_string(),
+            Self::GitNotRun(why) => format!("This device could not run git ({}).", shown(why)),
+            Self::Late { secs } => format!("Git did not finish within {secs} seconds."),
+            Self::NotARepository => "That folder is not in a git repository.".to_string(),
             Self::NoSuchRemote(remote) => {
-                format!("your clone has no remote named {}", shown(remote))
+                format!("Your clone has no remote named {}.", shown(remote))
             }
             Self::RemoteMoved { remote } => format!(
-                "the address of {} in your clone no longer names this repository",
+                "The address of {} in your clone no longer names this repository.",
                 shown(remote)
             ),
             Self::NoRemoteHead { remote } => {
                 let remote = shown(remote);
                 format!(
-                    "your clone does not say which branch of {remote} is its default: \
-                     run git remote set-head {remote} --auto"
+                    "Your clone does not say which branch of {remote} is its default. \
+                     Run git remote set-head {remote} --auto."
                 )
             }
             Self::NoBranch { remote, branch } => {
                 let (remote, branch) = (shown(remote), shown(branch));
                 format!(
-                    "your clone has no copy of {remote}/{branch}: run git fetch {remote}, \
-                     then git remote set-head {remote} --auto"
+                    "Your clone has no copy of {remote}/{branch}. Run git fetch {remote}. \
+                     Then run git remote set-head {remote} --auto."
                 )
             }
             Self::PartialOnOldGit { version } => {
                 let version = version.map_or_else(|| "this git".to_string(), |v| v.to_string());
                 format!(
-                    "your clone is a partial clone, and git {version} is older than 2.44, \
-                     so a read of it could fetch: upgrade git"
+                    "Your clone is a partial clone, and git {version} is older than 2.44. \
+                     So a read of it could fetch. Upgrade git."
                 )
             }
             Self::NotInClone { remote, branch } => {
                 let (remote, branch) = (shown(remote), shown(branch));
                 format!(
-                    "your partial clone does not hold the list: run \
-                     git show {remote}/{branch}:{MEMBERS_PATH} in it once"
+                    "Your partial clone does not have the list. Run \
+                     git show {remote}/{branch}:{MEMBERS_PATH} in it once."
                 )
             }
-            Self::NotAFile => format!("{MEMBERS_PATH} is not a plain file"),
+            Self::NotAFile => format!("{MEMBERS_PATH} is not a plain file."),
             Self::TooLarge => format!(
-                "{MEMBERS_PATH} is larger than {} KiB",
+                "{MEMBERS_PATH} is larger than {} KiB.",
                 MEMBERS_FILE_MAX_BYTES / 1024
             ),
-            Self::Git(said) => format!("git said: {said}"),
+            Self::Git(said) => format!("Git said: {said}"),
         }
     }
 }
@@ -1152,7 +1152,7 @@ enum Outcome {
 impl Outcome {
     fn failed(self) -> ListFailed {
         match self {
-            Self::TooMuch => ListFailed::Git("git said more than was asked for".to_string()),
+            Self::TooMuch => ListFailed::Git("more than this device asked for".to_string()),
             Self::Failed(failed) => failed,
         }
     }

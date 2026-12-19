@@ -5,26 +5,50 @@ use super::*;
 
 /// What the plain status says under `Memory:`, worked out from `facts`
 /// without the holds of shared channels and without the hold of agents
-/// held for their person, and the holds of a removed device that holds a
-/// shared channel, one for each channel, where they hold (decision
-/// 2026-10-10 §9; decision 2026-11-11 (plain words), rule 2). The ambers of
-/// the repositories this device follows are said under each repository
-/// (decision 2026-11-06 (joining), rule 7), and the hold of agents by
-/// [`messages_held`].
+/// held for their person; the holds said on the line `Shared:`, one for
+/// each channel, where they hold (decision 2026-10-10 §9; decision
+/// 2026-11-11 (plain words), rule 2); and the notes said on that line too,
+/// under them (decision 2026-12-19 (one model), rule 2). The ambers and
+/// the notes of the repositories this device follows are said under each
+/// repository (decision 2026-11-06 (joining), rule 7), and the hold of
+/// agents by [`messages_held`].
 pub(crate) fn memory_and_shared(
     facts: &indicator::Facts,
-) -> (indicator::Shown, Vec<indicator::Holds>) {
-    let shared = indicator::shown(facts)
-        .holds
+) -> (
+    indicator::Shown,
+    Vec<indicator::Holds>,
+    Vec<indicator::Holds>,
+) {
+    let all = indicator::shown(facts);
+    let shared = all.holds.into_iter().filter(indicator::is_shared).collect();
+    let notes = all
+        .notes
         .into_iter()
-        .filter(indicator::is_shared)
+        .filter(|note| note.what != indicator::REPOSITORY_HOLD)
         .collect();
     let mut without = facts.clone();
     without.devices.removed_holds_shared.clear();
     without.devices.reset_waits.clear();
+    without.devices.reset_by_its_maker.clear();
     without.devices.repository_ambers.clear();
     without.held_pairs = 0;
-    (indicator::shown(&without), shared)
+    (indicator::shown(&without), shared, notes)
+}
+
+/// A hold or a note as `cordelia status --json` gives it, in `holds` or
+/// `notes` (decision 2026-12-19 (one model), §4): its level, null for a
+/// note; what it is and says; who ends it, `you` or `other`; the devices of
+/// other people it waits for, none for `you`; and the command that ends
+/// it, or null.
+pub(crate) fn holds_json(holds: &indicator::Holds) -> serde_json::Value {
+    serde_json::json!({
+        "level": holds.level.map(indicator::Level::as_str),
+        "what": holds.what,
+        "says": holds.says,
+        "acts": holds.acts.as_str(),
+        "others": holds.acts.others(),
+        "command": holds.command,
+    })
 }
 
 /// The hold of agents held for their person, where it holds: said on a
@@ -83,13 +107,13 @@ pub(crate) fn cmd_status(
                 });
             }
             if status.facts.outbox_waiting > 0 {
-                details.push(format!("Waiting to send: {}", status.facts.outbox_waiting));
+                details.push(format!("To send: {}", status.facts.outbox_waiting));
             }
         }
         if let Some(sync) = &status.sync {
             let folders = folders_that_sync(&sync["report"]).count();
             if folders > 0 {
-                details.push(format!("Folders syncing: {folders}"));
+                details.push(format!("Folders that sync: {folders}"));
             }
             if let Some(at) = sync["last_change_at"]
                 .as_str()
@@ -126,17 +150,8 @@ pub(crate) fn cmd_status(
         return Ok(());
     }
     if json {
-        let holds: Vec<serde_json::Value> = shown
-            .holds
-            .iter()
-            .map(|holds| {
-                serde_json::json!({
-                    "level": holds.level.as_str(),
-                    "what": holds.what,
-                    "says": holds.says,
-                })
-            })
-            .collect();
+        let holds: Vec<serde_json::Value> = shown.holds.iter().map(holds_json).collect();
+        let notes: Vec<serde_json::Value> = shown.notes.iter().map(holds_json).collect();
         let mut out = serde_json::json!({
             "state": state.as_str(),
             // The level: `red`, `amber`, or null where none holds. A
@@ -147,6 +162,9 @@ pub(crate) fn cmd_status(
             "summary": summary,
             // Everything that holds, red first, each with its level.
             "holds": holds,
+            // What only other people end, with no level: no part of
+            // `level` or `summary`.
+            "notes": notes,
             "version": env!("CARGO_PKG_VERSION"),
             "running": status.facts.running,
         });
@@ -184,10 +202,11 @@ pub(crate) fn cmd_status(
             }
             // What the node says of the shared channels, as it gave it,
             // where it gives it (decision 2026-10-10 §9): apart from
-            // `messages`, never mixed in one count. The level reads two
-            // facts of it alone: a removed device that holds a channel, and
-            // each amber line of a repository followed (decision 2026-11-06
-            // (joining), rule 7; [`indicator::shared`]).
+            // `messages`, never mixed in one count. The holds and notes
+            // read a few facts of it alone: a removed device that holds a
+            // channel, a reset after the update, and each amber line of a
+            // repository followed (decision 2026-11-06 (joining), rule 7;
+            // [`indicator::shared`]).
             if live["shared"].is_object() {
                 out["shared"] = live["shared"].clone();
             }
@@ -273,7 +292,7 @@ pub(crate) fn cmd_status(
 
     let identity_path = data_dir.join("identity.key");
     if !identity_path.exists() {
-        println!("Node not initialised. Run `cordelia init` first.");
+        println!("Cordelia is not set up on this device. Run cordelia init.");
         return Ok(());
     }
 
@@ -344,7 +363,7 @@ pub(crate) fn cmd_status(
         if config.network.accepts_inbound() {
             println!("  P2P port:  {}", config.node.p2p_port);
         } else {
-            println!("  P2P:       outbound only (no listening port)");
+            println!("  P2P:       outbound only (it listens on no port)");
         }
         println!("  Role:      {}", config.network.role);
     }
@@ -442,7 +461,7 @@ pub(crate) fn node_lines(
     // `Shared:`, and not under `Memory:` (decision 2026-10-10 §9; the
     // words of a change, rule 5): what `Memory:` says is worked out
     // without it.
-    let (memory, shared) = memory_and_shared(&status.facts);
+    let (memory, shared, notes) = memory_and_shared(&status.facts);
     lines.push(memory_line(&memory.summary));
     for more in memory
         .holds
@@ -456,18 +475,14 @@ pub(crate) fn node_lines(
     // then said here once (decision 2026-11-11 (plain words)).
     let said_shared: Vec<String> = shared
         .iter()
+        .chain(&notes)
         .map(|holds| history_cmd::printable(indicator::without_shared(&holds.says)))
         .collect();
-    for shared in &shared {
+    // Then the notes, under the lines that have a level: what only other
+    // people end (decision 2026-12-19 (one model), rule 2). Those of a
+    // repository are said under it, below.
+    for shared in shared.iter().chain(&notes) {
         lines.push(shared_line(&shared.says));
-    }
-    // Each shared channel another person made that waits for its reset
-    // after the update (decision 2026-12-16 (post-quantum seals), rule
-    // 13): no level.
-    for waits in person_cmd::list(&live["shared"], "reset_by_its_maker") {
-        if let Some(says) = waits["says"].as_str() {
-            lines.push(shared_line(says));
-        }
     }
     for c in &status.facts.conflicts {
         lines.push(format!("    conflict: {c}"));
@@ -499,7 +514,7 @@ pub(crate) fn node_lines(
         for (n, line) in said.iter().enumerate() {
             let line = history_cmd::printable(line);
             match n {
-                0 => lines.push(format!("  Following: {line}")),
+                0 => lines.push(format!("  Subscribed: {line}")),
                 _ => lines.push(format!("  {line}")),
             }
         }
@@ -854,6 +869,7 @@ pub(crate) fn devices_facts(person: &serde_json::Value, now: i64) -> indicator::
         not_updated: list("not_updated").map(named).collect(),
         // From the status's `shared` object ([`indicator::shared`]).
         reset_waits: Vec::new(),
+        reset_by_its_maker: Vec::new(),
     }
 }
 

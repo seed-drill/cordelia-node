@@ -58,6 +58,8 @@ Comments cite a record by its date and section or rule: `decision 2026-10-04 §4
 - `2026-11-06-joining-by-pull-request.md` (joining): `.cordelia/members`, `subscribe` in a clone, the node's read of each list.
 - `2026-11-10-removing-the-older-kind.md` (older kind): no node carries the older kind of channel; one baseline for the schema.
 - `2026-11-11-plain-words.md` (plain words): the words a person reads: everyday words, the glossary, and `shared reset`.
+- `2026-12-16-post-quantum-seals.md` (post-quantum seals): hybrid seals to each device, X25519 and ML-KEM-768.
+- `2026-12-19-one-model-plain-words.md` (one model): one model of what holds, notes for what another person must do, and the words in ASD-STE100.
 
 The design today is 2026-10-04 with 2026-09-30, and the later records that add to them. Each record's Status line says what is built and what it amends. `2026-11-05` is accepted but not built.
 
@@ -67,7 +69,7 @@ The design today is 2026-10-04 with 2026-09-30, and the later records that add t
 2. **One timeout.** `STREAM_TIMEOUT_SECS` (10 s) at the codec covers all stream I/O. Add another only with its reason in `parameter-rationale.md`.
 3. **A node never allocates by a length straight off the wire.** Bound every length a peer chose (by `MAX_MESSAGE_BYTES` or tighter) before reading or allocating by it. Code comments cite this rule as "(CLAUDE.md)".
 4. **Constants.** Every protocol constant lives in `crates/cordelia-core/src/protocol.rs`, each with its reason in `docs/specs/parameter-rationale.md`. Never add one elsewhere. Values derive from `docs/specs/demand-model.md`: change a value, and change the rationale with it.
-5. **Records' wording is checked by tests.** Tests in `shared_cmd.rs`, `msg_cmd.rs`, `person_cmd.rs`, `main.rs`, `cordelia-api/src/sharing/words.rs`, `cordelia-api/src/following/tests.rs` and `cordelia-api/src/repository_status/tests.rs` read the records of 2026-10-09, 2026-10-10, 2026-11-06 and 2026-11-10 with `include_str!` and assert what a command prints is in them (`RECORD.contains`, `says(`, `as_written(`). Change a line at a prompt, and change the record in the same commit.
+5. **The words are in the code.** The words a person reads are in the code that says them. The records do not quote them, and no test reads a record (decision 2026-12-19 (one model), rule 6). The scan of that record's rule 5, `the_plain_lines_use_no_old_words` (`main.rs`), checks them: in each item of `PLAIN_SOURCES`, each sentence has 20 words or fewer, with no semicolon, no "please" and no old word. A source of new words goes in `PLAIN_SOURCES`, and review checks that it does. A test of what a command prints asserts its text.
 6. **The threat model names tests.** `docs/security/threat-model.md` names tests by name, and `the_threat_model_names_tests_that_exist` checks it. Rename a test, then run `cargo test -p cordelia-node --test threat_model`.
 
 ## Branches, commits and merges

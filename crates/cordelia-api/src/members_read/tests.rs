@@ -1272,8 +1272,8 @@ fn a_list_that_names_a_channel_another_follow_names_counts_for_nothing() {
     let not = NotRead {
         word: "followed_elsewhere".into(),
         why: format!(
-            "The list of {OTHER} names \"review\", which this device follows from {REPOSITORY}: \
-             run cordelia subscribe in a clone of the one it should follow."
+            "The list of {OTHER} names \"review\", but this device has it through {REPOSITORY}. \
+             Run cordelia subscribe in a clone of the correct repository."
         ),
     };
     let read = reads_as(&s, OTHER, &names_review, &commit('b'), now + READ);
@@ -1323,7 +1323,8 @@ fn a_clone_behind_a_failed_read_and_a_list_that_does_not_parse_leave_the_last_li
     assert_eq!(
         not.why,
         format!(
-            "your clone is at commit {}, which does not come after commit {}, the last one read",
+            "Your clone is at commit {}, which does not come after commit {}, the last one that \
+             this device read.",
             &commit('b')[..12],
             &commit('a')[..12]
         )
@@ -1351,7 +1352,7 @@ fn a_clone_behind_a_failed_read_and_a_list_that_does_not_parse_leave_the_last_li
     stands(&s, "not_a_list");
     assert_eq!(
         row(&s).unwrap().not_read.unwrap().why,
-        "line 6 of the list is not a key and a label"
+        "Line 6 of the list is not a device ID and a name"
     );
 
     // A read that counts keeps when the clone says it was fetched.
@@ -1822,8 +1823,8 @@ fn nothing_is_taken_where_this_device_is_left_out_or_its_key_is_not_listed() {
         (
             "twin_listed",
             format!(
-                "The list of {REPOSITORY} names your key in another form: list it as cordelia id \
-                 prints it, {}.",
+                "The list of {REPOSITORY} names this device in another form. Give its device ID \
+                 as cordelia id prints it: {}.",
                 encode_public_key(&bob_key).unwrap()
             )
         )
@@ -1834,8 +1835,8 @@ fn nothing_is_taken_where_this_device_is_left_out_or_its_key_is_not_listed() {
         (
             "left_out_of_it",
             format!(
-                "The list of {REPOSITORY} at {} names channel {words}, which no device of yours \
-                 holds or can move to.",
+                "The list of {REPOSITORY} at {} names channel {words}. No device of yours has it \
+                 or can move to it.",
                 &commit('c')[..12]
             )
         )
@@ -1846,7 +1847,7 @@ fn nothing_is_taken_where_this_device_is_left_out_or_its_key_is_not_listed() {
         (
             "not_listed",
             format!(
-                "Your key is not on the list of {REPOSITORY} at {}.",
+                "This device is not on the list of {REPOSITORY} at {}.",
                 &commit('d')[..12]
             )
         )
@@ -1871,7 +1872,7 @@ fn nothing_is_taken_where_this_device_is_left_out_or_its_key_is_not_listed() {
     assert_eq!(
         why.line,
         format!(
-            "Channel {words} is at ({}), which is not one of your relays: add it to your \
+            "Channel {words} is at ({}), which is not one of your relays. Add it to your \
              configuration.",
             cordelia_crypto::fingerprint::shown(&line_relay())
         )
@@ -2059,7 +2060,8 @@ fn nothing_is_taken_of_a_channel_dropped_or_moved_from() {
         (
             Some("dropped".into()),
             Some(format!(
-                "You dropped channel {words}, and a dropped channel is not taken again."
+                "You dropped channel {words}. This device does not receive a dropped channel \
+                 again."
             ))
         )
     );
@@ -2146,8 +2148,7 @@ fn nothing_is_taken_where_a_channel_it_was_made_anew_from_is_held() {
         handed_to(&s, &typing, &[share], read + 1),
         Became::Refused("made_anew")
     );
-    let move_line =
-        "Run cordelia shared move review: the list names the channel it was made anew as.";
+    let move_line = "The list names the channel after its reset. Run cordelia shared move review.";
     assert_eq!(
         became_of(&s, &alice.public_key()),
         (Some("made_anew".into()), Some(move_line.into()))
@@ -2185,7 +2186,7 @@ fn nothing_is_taken_where_the_read_counted_for_nothing() {
     );
     let (became, why) = became_of(&s, &alice.public_key());
     assert_eq!(became.as_deref(), Some("not_read"));
-    assert!(why.unwrap().starts_with("your clone is at commit"));
+    assert!(why.unwrap().starts_with("Your clone is at commit"));
     assert!(filings_of(&s, 0).is_empty());
 
     // Another follow names the channel first: this list counts for
@@ -2298,7 +2299,7 @@ fn the_agent_of_the_clone_is_subscribed_once() {
         (
             Some(TAKEN.into()),
             Some(format!(
-                "{FOLDER} is no mapped folder now, so no agent was subscribed."
+                "{FOLDER} is not a mapped folder now, so no agent was subscribed."
             ))
         )
     );
@@ -2323,9 +2324,9 @@ fn nothing_is_taken_without_room_or_the_name() {
     );
     assert_eq!(
         waiting_line(NAME, "2 minutes ago"),
-        "Waiting for a member's device to hand you team/project. Your list was read 2 minutes \
-         ago. A member's device hands it over once a member's clone has the merged list: a \
-         member runs git pull there."
+        "This device waits until a member's device shares team/project with you. Your list was \
+         read 2 minutes ago. A member's device shares it only when their clone has the merged \
+         list. A member must run git pull in their clone."
     );
 
     holds(&s, 0, 8, NAME, read);
@@ -2335,7 +2336,8 @@ fn nothing_is_taken_without_room_or_the_name() {
         not_taking(&s),
         (
             "name_taken",
-            "You file another channel as team/project: rename it with cordelia shared rename."
+            "Another channel of yours has the name team/project. Rename it with cordelia shared \
+             rename."
                 .into()
         )
     );
@@ -2357,7 +2359,7 @@ fn nothing_is_taken_without_room_or_the_name() {
         not_taking(&s),
         (
             "too_many_channels",
-            "You hold 16 shared channels, the most there can be.".into()
+            "You have 16 shared channels, which is the most.".into()
         )
     );
 }

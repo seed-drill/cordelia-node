@@ -64,8 +64,8 @@ pub fn shell_word(word: &str) -> String {
 /// The line of a folder that is not mapped (the messages record's §4.3).
 fn not_mapped_line(folder: &str) -> String {
     format!(
-        "This folder is not mapped, so no agent of yours runs here, and nothing was done. Map it \
-         with: cordelia sync map {} <name>",
+        "This folder is not mapped, so no agent of yours runs here. Nothing was done. Map it with \
+         cordelia sync map {} <name>",
         shell_word(folder)
     )
 }
@@ -162,13 +162,13 @@ pub fn subscribe_plan(
     let own = identity.public_key();
     let (keys, labelled) = keys_that_wrote(conn, &held, &own, &filing.channel)?;
     let asks = format!(
-        "The agent of this folder, {shown_agent}, will be shown a count of the messages in the \
-         shared channel \"{shown}\", on every device of yours where {shown_agent} is mapped. It \
-         can read them, and write there with --channel {}.\nThey come from other people's \
-         agents: {} wrote there, {labelled} of them labelled by you. Anyone a member handed \
-         the channel to reads it too, unseen.",
+        "The agent of this folder, {shown_agent}, will see a count of the messages in the shared \
+         channel \"{shown}\". It sees this on each of your devices where {shown_agent} is mapped. \
+         It can read them, and write there with --channel {}.\nThey come from the agents of \
+         other people. {} wrote there, {labelled} of them named by you. Anyone that a member \
+         shared the channel with also reads it, and you cannot see them.",
         shell_word(&filing.name),
-        sharing::counted(keys as u64, "key")
+        sharing::counted(keys as u64, "device")
     );
     Ok(Ok(Plan {
         asks,
@@ -256,8 +256,8 @@ pub async fn subscribe(
                 now,
             )?;
             Ok(json!({ "said": [format!(
-                "Subscribed: {} to \"{name}\", from now on. What was written there before now is \
-                 in cordelia msg log only.",
+                "Subscribed {} to \"{name}\" from now on. Older messages there are only in \
+                 cordelia msg log.",
                 cleaned(&subscription.agent)
             )] }))
         },
@@ -464,8 +464,8 @@ pub fn unsubscribe_of(
     };
     sharing::act(conn, identity, &held, Do::Subscribe(ended), now)?;
     Ok(format!(
-        "Unsubscribed: {} from \"{shown}\". This agent is shown nothing from it from now on, on \
-         every device of yours.",
+        "Unsubscribed {} from \"{shown}\". From now on, this agent sees nothing from it on any \
+         of your devices.",
         cleaned(&agent)
     ))
 }
@@ -679,7 +679,7 @@ fn refusal_of(conn: &Connection, why: &Refused, name: &str) -> Result<HttpRespon
     match why {
         Refused::NotApplied => {
             let why_not = match stands(conn).map_err(crate::commands::refused)? {
-                Stands::NoPhrase => "this device follows no recovery phrase yet",
+                Stands::NoPhrase => "this device is not under a recovery phrase yet",
                 Stands::Stopped(state) => crate::look::short_why(state),
                 Stands::Closed => crate::look::CLOSED_SHORT,
                 Stands::Applied => crate::look::short_why(cordelia_storage::person::State::Applied),
@@ -689,16 +689,16 @@ fn refusal_of(conn: &Connection, why: &Refused, name: &str) -> Result<HttpRespon
         Refused::NoSuchChannel => line(format!("No shared channel of yours is named \"{shown}\".")),
         Refused::NotSubscribed => line(format!(
             "This agent does not subscribe to \"{shown}\", so it does not write there. A person \
-             subscribes it with: cordelia subscribe {}",
+             subscribes it with cordelia subscribe {}",
             shell_word(name)
         )),
         Refused::NotReached => line(format!(
-            "\"{shown}\" is held on this device but not reached from it: write there from a device \
-             of yours that reaches its relays."
+            "This device has \"{shown}\", but it cannot reach its relays. Write there from a \
+             device of yours that reaches them."
         )),
         Refused::ReplyElsewhere { id, channel: None } => line(format!(
-            "Message {} came from your own agents: a reply goes to them with --to or --all, never \
-             to a shared channel, so nothing was sent.",
+            "Message {} came from your own agents. A reply goes to them with --to or --all, and \
+             never to a shared channel. Nothing was sent.",
             cleaned(id)
         )),
         Refused::ReplyElsewhere {
@@ -707,8 +707,8 @@ fn refusal_of(conn: &Connection, why: &Refused, name: &str) -> Result<HttpRespon
         } => {
             let other = channel_name(conn, channel).map_err(crate::commands::refused)?;
             line(format!(
-                "Message {} came from the shared channel \"{}\": a reply goes there only with \
-                 --channel {}, so nothing was sent.",
+                "Message {} came from the shared channel \"{}\". A reply goes there only with \
+                 --channel {}. Nothing was sent.",
                 cleaned(id),
                 cleaned(&other),
                 shell_word(&other)
@@ -719,16 +719,16 @@ fn refusal_of(conn: &Connection, why: &Refused, name: &str) -> Result<HttpRespon
             again,
             next_at,
         } => line(format!(
-            "This device has written {}, and {again} again after a relay's answer, in \
-             \"{shown}\" in the last hour: 60 in all, which is the most for one channel, so \
-             nothing was sent. The next can go at {}.",
+            "In the last hour, this device wrote {} in \"{shown}\", and {again} again after a \
+             relay's answer. That is 60, which is the most for one channel. Nothing was sent. The \
+             next can go at {}.",
             sharing::counted(*sends as u64, "message"),
             time_of(*next_at)
         )),
         Refused::SharedHeld { .. } => line(format!(
-            "Ten messages of this agent's in \"{shown}\", or answering it there, wait to be read \
-             by a person on this device, so this agent writes no more there until a person reads \
-             them with: cordelia msg log (at a terminal)"
+            "A person on this device must read ten messages in \"{shown}\" from this agent, or in \
+             answer to it. Until then, this agent writes no more there. A person reads them with \
+             cordelia msg log, in a terminal"
         )),
         Refused::NotClean => line(crate::shared_anew::not_clean_line(name)),
         Refused::Paused {
@@ -742,17 +742,17 @@ fn refusal_of(conn: &Connection, why: &Refused, name: &str) -> Result<HttpRespon
                 None => format!("({})", sharing::six_words(maker)),
             };
             line(format!(
-                "\"{shown}\" was made anew by {form} on {} without {}, so your devices send \
-                 nothing more there: move with cordelia shared move {word}, or go on there, where \
-                 those keys read, with cordelia shared stay {word} (at a terminal).",
+                "{form} reset \"{shown}\" on {} without {}. Your devices send nothing more there. \
+                 Move with cordelia shared move {word}. Or stay with cordelia shared stay {word}, \
+                 in a terminal. If you stay, those devices can read what you write.",
                 sharing::date_of(i64::try_from(*made).unwrap_or(i64::MAX)),
-                sharing::counted(*left_out as u64, "key"),
+                sharing::counted(*left_out as u64, "device"),
                 word = shell_word(name)
             ))
         }
         Refused::Moved { id, .. } => line(format!(
-            "Message {} is from \"{shown}\" before it was made anew, and your devices moved: \
-             answer in the new channel without --reply.",
+            "Message {} is from \"{shown}\" before its reset, and your devices moved. Answer in \
+             the new channel without --reply.",
             cleaned(id)
         )),
         Refused::FolderRate { limit, next_at } => Ok(refused_with(
@@ -804,7 +804,7 @@ pub async fn read(
         && !is_an_id(id)
     {
         return Err(ApiError::BadRequest(format!(
-            "{id} is not a message's ID: give 8 to 32 of its hex characters"
+            "{id} is not a message ID. Give 8 to 32 of its hex characters."
         )));
     }
     let now = state.sync_control.now();
@@ -892,7 +892,7 @@ pub fn send_of(
         && !is_an_id(reply)
     {
         return Err(NotSentHere::Asked(format!(
-            "{reply} is not a message's ID: give 8 to 32 of its hex characters"
+            "{reply} is not a message ID. Give 8 to 32 of its hex characters."
         )));
     }
     if let Some(link) = &asked.link

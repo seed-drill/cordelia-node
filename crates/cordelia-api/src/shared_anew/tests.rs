@@ -218,7 +218,7 @@ fn an_offer_leaves_out_or_is_a_fault_by_its_seals_and_your_statement_alone() {
     assert_eq!(
         lines
             .iter()
-            .filter(|line| line.contains("into a channel you hold or held: a fault, not a move"))
+            .filter(|line| line.contains("into a channel that you have or had: a fault, not a move"))
             .count(),
         3,
         "{lines:?}"
@@ -342,14 +342,14 @@ fn a_move_lists_your_own_devices_as_following() {
     let left = plan
         .asks
         .lines()
-        .find(|line| line.starts_with("These are left out: "))
+        .find(|line| line.starts_with("These devices are left out: "))
         .unwrap_or_else(|| panic!("{}", plan.asks));
     assert!(!left.contains(&phone_form), "{}", plan.asks);
     assert!(left.contains(&carol_form), "{}", plan.asks);
     assert!(plan.asks.contains("No agent of yours subscribes to it."));
     assert!(
         plan.asks
-            .contains("Offers from keys this device shows: 1, of them faults: 0."),
+            .contains("Offers from devices that this device shows: 1. Faults among them: 0."),
         "{}",
         plan.asks
     );
@@ -361,7 +361,9 @@ fn a_move_lists_your_own_devices_as_following() {
     )
     .unwrap();
     assert!(
-        lines.iter().any(|line| line.ends_with(", without 1 key")),
+        lines
+            .iter()
+            .any(|line| line.ends_with(", without 1 device")),
         "{lines:?}"
     );
 }
@@ -450,7 +452,7 @@ fn out_for_the_rest_comes_only_after_the_whole_list() {
         listing
             .lines
             .iter()
-            .any(|line| line.starts_with(&format!("  {dave_form}: first held"))),
+            .any(|line| line.starts_with(&format!("  {dave_form}: first on this device"))),
         "{:?}",
         listing.lines
     );
@@ -463,7 +465,7 @@ fn out_for_the_rest_comes_only_after_the_whole_list() {
     assert!(
         listing.lines.iter().any(|line| line
             == &format!(
-                "  {}: left out, a device you removed",
+                "  {}: left out, because you removed it",
                 form(&tablet.public_key())
             )),
         "{:?}",
@@ -471,9 +473,9 @@ fn out_for_the_rest_comes_only_after_the_whole_list() {
     );
     assert!(!listing.asked.contains(&tablet.public_key()));
     assert!(
-        listing
-            .lines
-            .contains(&"  no longer known on this device, so left out: up to 3 keys".to_string())
+        listing.lines.contains(
+            &"  no longer known on this device, so left out: up to 3 devices".to_string()
+        )
     );
     assert_eq!(listing.lines.last().unwrap(), LABEL_FIRST);
 
@@ -533,8 +535,9 @@ fn out_for_the_rest_comes_only_after_the_whole_list() {
     .unwrap();
     let plan = plan.unwrap();
     assert!(
-        plan.asks
-            .ends_with("Staying: 3 keys, your own devices among them. Left out: up to 104 keys."),
+        plan.asks.ends_with(
+            "Devices that stay: 3, your own devices among them. Devices left out: up to 104."
+        ),
         "{}",
         plan.asks
     );
@@ -596,7 +599,7 @@ fn a_removal_makes_each_shared_channel_anew_without_the_removed_key() {
     assert!(is_not_clean(conn, &channel.id).unwrap(), "rule 23");
     let said = anew_at_removal(conn, &s[0].identity, &relays(), now).unwrap();
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].starts_with("\"review\" is made anew without the device removed"));
+    assert!(said[0].starts_with("\"review\" is reset without the device that you removed"));
     assert!(!is_not_clean(conn, &channel.id).unwrap());
     assert!(
         st(rows::not_clean_of(conn, &channel.id)).unwrap().is_none(),
@@ -720,9 +723,10 @@ fn a_channel_not_yet_clean_is_written_in_by_nobody() {
     assert_eq!(
         line,
         format!(
-            "\"review\": {tablet}, which you removed, can still read new messages there, and \
-             this device sends nothing there until you reset it. To stop that: cordelia shared \
-             reset review"
+            "\"review\": {tablet}, which you removed, can still read new messages there. This \
+             device sends nothing there until you reset it. To stop that, run cordelia shared \
+             reset review. If a device there is not updated, type out for it at the reset. Or \
+             wait until it is updated before you reset."
         )
     );
     let notice = seen
@@ -838,7 +842,7 @@ fn a_recovery_takes_and_names_the_acts_of_a_device_in_someone_elses_hands() {
     for named in [
         "\"review\" filed (channel",
         "github.com/owner/repo subscribed to \"review\"",
-        "labelled \"alice\"",
+        "named \"alice\"",
         "undo it with cordelia shared drop review",
         "undo it with cordelia unsubscribe review --agent github.com/owner/repo",
         "--none, or cordelia label",
@@ -846,7 +850,7 @@ fn a_recovery_takes_and_names_the_acts_of_a_device_in_someone_elses_hands() {
         assert!(all.contains(named), "{named}: {all}");
     }
     assert!(
-        all.contains("is passed over until each is added again"),
+        all.contains("Each thing counts again when you add its device again"),
         "{all}"
     );
     assert!(all.contains("\"desk\" filed"), "{all}");
@@ -934,15 +938,15 @@ fn another_persons_offer_pauses_this_device_until_it_moves_or_stays() {
     let said = sharing::who_wrote(conn, &held, &s.key(0), &channel.id, "review", None).unwrap();
     assert!(
         said.iter()
-            .any(|line| line.starts_with("This channel was made anew by")
-                && line.contains("without 1 key. You have not moved")),
+            .any(|line| line.contains(" reset this channel on ")
+                && line.contains("without 1 device. You did not move.")),
         "{said:?}"
     );
     // A stay ends it here.
     let plan = stay_plan(conn, identity, "review", None).unwrap().unwrap();
     assert!(
         plan.asks
-            .contains("without 1 key. Your devices send nothing more")
+            .contains("without 1 device. Your devices send nothing more")
     );
     make_stay(conn, &channel.id, "review").unwrap();
     assert!(
@@ -1051,10 +1055,8 @@ fn shared_anew_asks_about_a_key_not_moved_yet() {
     )
     .unwrap();
     assert!(
-        listing
-            .lines
-            .iter()
-            .any(|line| line == "Sealed to when \"review\" was made anew, and not moved here yet:"),
+        listing.lines.iter().any(|line| line
+            == "The last reset of \"review\" was for these devices. They did not move here yet:"),
         "{:?}",
         listing.lines
     );
@@ -1221,7 +1223,7 @@ fn a_removed_device_not_moved_yet_is_left_out_and_counted() {
         listing
             .lines
             .iter()
-            .any(|line| line.ends_with(": left out, a device you removed")),
+            .any(|line| line.ends_with(": left out, because you removed it")),
         "{:?}",
         listing.lines
     );
@@ -1345,7 +1347,7 @@ fn a_move_never_takes_a_device_into_a_channel_that_a_removed_key_reads() {
     )
     .unwrap();
     assert!(
-        lines[0].ends_with("sealed to a device you removed: a fault, not a move"),
+        lines[0].ends_with("for a device that you removed: a fault, not a move"),
         "{lines:?}"
     );
     let refused = move_plan(
@@ -1362,7 +1364,9 @@ fn a_move_never_takes_a_device_into_a_channel_that_a_removed_key_reads() {
     let held = crate::person::held(&s[0].conn).unwrap().unwrap();
     let said = after_who_wrote(&s[0].conn, &held, &s.key(0), &new.id, "review").unwrap();
     assert!(
-        !said.iter().any(|line| line.contains("was made anew by")),
+        !said
+            .iter()
+            .any(|line| line.contains(" reset this channel on ")),
         "{said:?}"
     );
     // An offer that seals to no removed key is one to move to.
@@ -1383,7 +1387,7 @@ fn a_move_never_takes_a_device_into_a_channel_that_a_removed_key_reads() {
     )
     .unwrap();
     assert!(
-        plan.asks.contains("faults: 1 (seals_removed)"),
+        plan.asks.contains("Faults among them: 1 (seals_removed)."),
         "{}",
         plan.asks
     );
@@ -1432,7 +1436,7 @@ fn shared_move_is_refused_in_a_channel_not_yet_clean() {
             assert_eq!(refusal.word, "not_clean");
             let lines: Vec<&str> = refusal.line.lines().collect();
             assert_eq!(lines.len(), 2, "{}", refusal.line);
-            assert!(lines[0].contains("made anew by"), "{}", refusal.line);
+            assert!(lines[0].contains("reset by"), "{}", refusal.line);
             assert_eq!(lines[1], not_clean_line("review"));
         }
         other => panic!("{other:?}"),
@@ -1505,7 +1509,7 @@ fn a_refused_anew_writes_and_sends_nothing() {
     let said = anew_at_removal(conn, identity, &relays(), now).unwrap();
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(
-        said[0].starts_with("\"review\" could not be made anew: "),
+        said[0].starts_with("This device could not reset \"review\": "),
         "{said:?}"
     );
     nothing_written();
@@ -1570,7 +1574,7 @@ fn a_removal_leaves_a_channel_it_does_not_reach_not_clean() {
     );
     assert!(
         unreached_line("review")
-            .ends_with("run cordelia shared reset review on a device of yours that reaches them")
+            .ends_with("Run cordelia shared reset review on a device of yours that reaches them")
     );
 }
 
@@ -1651,7 +1655,7 @@ fn a_removal_says_how_many_keys_the_cap_and_the_rows_let_go_left_out() {
     )
     .unwrap();
     let said = anew_at_removal(conn, &s[0].identity, &relays(), now).unwrap();
-    let besides = "Left out besides: 1 key past the 48 that stay, and up to 3 keys no longer \
+    let besides = "Also left out: 1 device past the 48 that stay, and up to 3 devices no longer \
                    known on this device.";
     assert!(said[0].ends_with(besides), "{said:?}");
     let at_the_end = made_at_the_last_removal(conn, Some(0)).unwrap();
@@ -1691,7 +1695,7 @@ fn a_removal_leaves_out_a_key_with_no_kem_key_before_it_counts_the_48() {
     assert!(!said[0].contains("past the 48"), "{said:?}");
     let named = said
         .iter()
-        .find(|line| line.contains("has no new key at your relays yet"))
+        .find(|line| line.contains("is not updated, so the new channel is not for"))
         .unwrap_or_else(|| panic!("{said:?}"));
     assert!(
         named.contains(&six_words(&stranger.public_key())),
@@ -3032,7 +3036,7 @@ fn shared_anew_names_the_listed_keys_it_left_out_and_carries_the_current_ones() 
     let (said, left) = anew_keeping(&s, 0, "review", &[alice.public_key()], now);
     let new = filed_as(&s, 0, "review");
     let (line, read) = line_in(&said);
-    assert!(said[0].starts_with("Made \"review\" anew"), "{said:?}");
+    assert!(said[0].starts_with("Reset \"review\"."), "{said:?}");
     assert_eq!(said[1], PUT_THE_LINE);
     assert_eq!(
         read,
@@ -3224,7 +3228,7 @@ fn a_removal_names_the_device_it_removed_after_without() {
     ] {
         let at = said
             .iter()
-            .position(|line| line.starts_with(&format!("\"{name}\" is made anew")))
+            .position(|line| line.starts_with(&format!("\"{name}\" is reset")))
             .unwrap_or_else(|| panic!("{said:?}"));
         assert_eq!(said[at + 1], PUT_THE_LINE, "{said:?}");
         let (line, read) = line_in(&said[at..]);
@@ -3475,7 +3479,7 @@ fn a_line_longer_than_a_list_is_cut_and_says_so() {
     let at = said.iter().position(|said| *said == line).unwrap();
     assert_eq!(
         said[at + 1],
-        format!("The line is cut: {cut} keys left out are not on it.")
+        format!("The line is cut. It does not name {cut} devices that the reset leaves out.")
     );
     let kept = kept_of(&s, 0, &channel);
     assert_eq!((kept.cut, kept.left_out.len()), (cut as u64, 250));
@@ -4720,8 +4724,8 @@ fn a_device_seals_nothing_to_a_key_with_no_kem_key() {
     assert_eq!(
         line,
         format!(
-            "The device ({}) has no new key at your relays yet: update and start it, then \
-             try again. Nothing was done.",
+            "The device ({}) is not updated. Nothing was done. Update and start it. Then try \
+             again.",
             six_words(&alice.public_key())
         )
     );
@@ -4787,7 +4791,7 @@ fn a_device_seals_nothing_to_a_key_with_no_kem_key() {
     assert_eq!(word, NO_NEW_KEY);
     assert!(
         line.contains(&six_words(&alice.public_key()))
-            && line.contains("has no new key at your relays yet"),
+            && line.contains("is not updated. Nothing was done"),
         "{line}"
     );
     assert_eq!(s[0].everything(), before);
@@ -4820,10 +4824,96 @@ fn a_device_seals_nothing_to_a_key_with_no_kem_key() {
     let said = anew_at_removal(&s[0].conn, &s[0].identity, &relays(), s.now).unwrap();
     let named = said
         .iter()
-        .find(|line| line.contains("has no new key at your relays yet"))
+        .find(|line| line.contains("is not updated, so the new channel is not for"))
         .unwrap_or_else(|| panic!("{said:?}"));
     assert!(named.contains(&six_words(&carol.public_key())), "{named}");
     assert!(!named.contains(&six_words(&alice.public_key())), "{named}");
+}
+
+/// `shared reset` checks before it asks (decision 2026-12-19 (one model),
+/// rule 3): its listing asks for each key it keeps or asks about whose
+/// ML-KEM key this device does not hold, says of each key it asks about
+/// whether it is updated, and names each of the person's own devices that
+/// is not, which the command refuses on before its first question. As
+/// each key is read, the listing says so.
+#[actix_web::test]
+async fn the_listing_of_a_reset_says_which_devices_are_updated() {
+    use crate::several::knows_kem_of;
+    use actix_web::{App, test};
+    use cordelia_crypto::bech32::encode_public_key;
+
+    crate::several::only_what_was_read();
+    let s = bob(2);
+    let now = s.now + 10;
+    let channel = holds(&s, 0, 7, "review", now);
+    let alice = member(1);
+    written_by(&s, 0, &channel, &[&alice], now);
+    forgets_kem_of(&s, 0, &s.key(1));
+    let desktop = NodeIdentity::from_seed(*s[1].identity.seed()).unwrap();
+    let state = actix_web::web::Data::new(crate::several::state_of(
+        s.machines.into_iter().next().unwrap(),
+    ));
+    *state.relays.write().unwrap() = vec![crate::state::RelaySnapshot {
+        host: "relay.example.org:9474".into(),
+        key: Some(encode_public_key(&AT).unwrap()),
+        state: "connected".into(),
+        unreachable_secs: None,
+        last_tried_secs: None,
+        error: None,
+        tried: Default::default(),
+        connection: None,
+    }];
+    let personal = test::init_service(
+        App::new()
+            .app_data(state.clone())
+            .configure(crate::configure_device_routes),
+    )
+    .await;
+    let listing = || {
+        test::TestRequest::post()
+            .uri("/api/v1/shared/anew")
+            .insert_header(("Authorization", "Bearer t"))
+            .set_json(serde_json::json!({ "name": "review" }))
+            .to_request()
+    };
+    let alice_typed = encode_public_key(&alice.public_key()).unwrap();
+
+    // The person's other device, and Alice's, are not updated: the desktop
+    // is named, and Alice is asked about as not updated.
+    let listed: serde_json::Value = test::call_and_read_body_json(&personal, listing()).await;
+    let own = listed["own_not_updated"].as_array().unwrap();
+    assert_eq!(own.len(), 1, "{listed}");
+    let desktop_words = sharing::six_words(&desktop.public_key());
+    assert!(
+        own[0].as_str().unwrap().contains(&desktop_words),
+        "{listed}"
+    );
+    assert_eq!(listed["ask"][0]["key"], alice_typed.as_str());
+    assert_eq!(listed["ask"][0]["updated"], false, "{listed}");
+    // Each key it lacks is asked for at the relays, as a command asks.
+    let asked: Vec<Vec<u8>> = {
+        let conn = state.db.lock().unwrap();
+        let mut rows = conn
+            .prepare("SELECT key FROM kem_keys WHERE signed IS NULL AND asked_at > 0")
+            .unwrap();
+        rows.query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert!(asked.contains(&desktop.public_key().to_vec()), "{asked:?}");
+    assert!(asked.contains(&alice.public_key().to_vec()), "{asked:?}");
+
+    // The desktop's key is read: no own device is named.
+    knows_kem_of(&state.db.lock().unwrap(), &desktop);
+    let listed: serde_json::Value = test::call_and_read_body_json(&personal, listing()).await;
+    assert_eq!(listed["own_not_updated"], serde_json::json!([]), "{listed}");
+    assert_eq!(listed["ask"][0]["updated"], false, "{listed}");
+
+    // And Alice's: she is updated.
+    knows_kem_of(&state.db.lock().unwrap(), &alice);
+    let listed: serde_json::Value = test::call_and_read_body_json(&personal, listing()).await;
+    assert_eq!(listed["ask"][0]["updated"], true, "{listed}");
 }
 
 /// Device `n` owes the channel `channel` a reset after the switch, as
@@ -4895,8 +4985,8 @@ fn only_the_maker_resets_a_shared_channel_after_the_switch() {
     let shared = shared_status(&s, 0, now);
     assert_eq!(
         shared["reset_by_its_maker"][0]["says"],
-        "\"theirs\" waits for the person who made it to reset it after the update. If they \
-         left it, reset it: cordelia shared reset theirs"
+        "\"theirs\" waits for the person who made it. They must reset it after the update. If \
+         they left it, run cordelia shared reset theirs"
     );
     assert_eq!(shared["reset_by_its_maker"].as_array().unwrap().len(), 1);
     assert_eq!(shared["reset_waits"], serde_json::json!([]));
@@ -5011,12 +5101,13 @@ fn the_maker_waits_for_every_kem_key() {
         serde_json::json!([{
             "channel": "ours",
             "devices": [dave_form],
-            "says": format!("\"ours\" is not reset yet: {dave_form} has not updated"),
+            "waits_for": [{ "device": dave_form, "own": false }],
+            "says": format!("\"ours\" is not reset yet: {dave_form} is not updated"),
         }])
     );
     assert_eq!(
         reset_waits_line("ours", &["a".into(), "b".into()]),
-        "\"ours\" is not reset yet: a and b have not updated"
+        "\"ours\" is not reset yet: a and b are not updated"
     );
 
     // Dave updates: his key is at the relays, and the reset seals to him.
@@ -5030,6 +5121,60 @@ fn the_maker_waits_for_every_kem_key() {
         .unwrap();
     assert!(offer.sealed_to.contains(&dave.public_key()));
     assert!(offer.sealed_to.contains(&alice.public_key()));
+}
+
+/// Device `n` holds no ML-KEM key of the device whose key is `key`: as
+/// before that device updated.
+fn forgets_kem_of(s: &Several, n: usize, key: &[u8; 32]) {
+    s[n].conn
+        .execute("DELETE FROM kem_keys WHERE key = ?1", [&key[..]])
+        .unwrap();
+}
+
+/// The status says of each device a reset after the switch waits for
+/// whether it is one of the person's own (decision 2026-12-19 (one model),
+/// rule 2): only then can the person end the wait, and the hold keeps its
+/// level. The desktop, and Alice, have no ML-KEM key at the relays.
+#[test]
+fn a_reset_that_waits_says_which_devices_are_the_persons_own() {
+    use crate::sharing::six_words;
+    crate::several::only_what_was_read();
+    let s = bob(2);
+    let now = s.now + 10;
+    let ours = made_new(&s, 0, "ours", now);
+    let alice = member(1);
+    labels(&s, 0, &alice.public_key(), Some("alice"), now);
+    written_by(&s, 0, &ours, &[&alice], now);
+    owes_the_switch(&s, 0, &ours);
+    forgets_kem_of(&s, 0, &s.key(1));
+    let shared = shared_status(&s, 0, now);
+    let waits = &shared["reset_waits"][0];
+    let waits_for = waits["waits_for"].as_array().unwrap();
+    assert_eq!(waits_for.len(), 2, "{shared}");
+    assert_eq!(
+        waits["devices"],
+        serde_json::json!(
+            waits_for
+                .iter()
+                .map(|one| &one["device"])
+                .collect::<Vec<_>>()
+        )
+    );
+    let of = |key: &[u8; 32]| {
+        waits_for
+            .iter()
+            .find(|one| one["device"].as_str().unwrap().contains(&six_words(key)))
+            .unwrap_or_else(|| panic!("{shared}"))
+    };
+    assert_eq!(of(&s.key(1))["own"], true, "{shared}");
+    assert!(
+        of(&s.key(1))["device"]
+            .as_str()
+            .unwrap()
+            .starts_with("your own device"),
+        "{shared}"
+    );
+    assert_eq!(of(&alice.public_key())["own"], false, "{shared}");
 }
 
 /// A reset after the switch that waits for a key's ML-KEM key asks for it
@@ -5122,10 +5267,6 @@ fn a_device_with_no_new_key_is_named_until_it_updates() {
     let seen = look(&s[0].conn, &s[0].identity, &AtRelays::default(), now).unwrap();
     assert!(seen.not_updated.is_empty());
 }
-
-/// The record of the switch, whose words the commands say.
-const SWITCH_RECORD: &str =
-    include_str!("../../../../docs/decisions/2026-12-16-post-quantum-seals.md");
 
 /// What a command refused on a device on a change of an old layout says.
 fn finish_update_first<T: std::fmt::Debug>(out: Out<T>, what: &str) {
@@ -5234,7 +5375,6 @@ fn on_an_old_change_no_card_is_filed() {
         "move_plan",
     );
     finish_update_first(make_move(conn, identity, &moving.what, now), "make_move");
-    assert!(SWITCH_RECORD.contains(sharing::FINISH_UPDATE_FIRST));
 
     // Nothing owed is reset, or said to wait.
     assert!(after_the_switch_on(&s, 0).is_empty());

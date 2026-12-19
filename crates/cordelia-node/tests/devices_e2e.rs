@@ -1262,7 +1262,10 @@ fn a_node_with_no_identity_stops_before_it_dials() {
     };
     assert!(!status.success());
     let log = std::fs::read_to_string(n.log()).unwrap();
-    assert!(log.contains("Node not initialised"), "{log}");
+    assert!(
+        log.contains("The node is not initialised. Run cordelia init first."),
+        "{log}"
+    );
     // It got no further: not to the line that says it is starting, once
     // it has its identity, not to its endpoint, and not to the relays it
     // would then have worked out. (The harness's configuration logs at
@@ -1681,7 +1684,7 @@ fn a_command_asks_no_address_but_the_nodes_own() {
         );
         let out = n.command_given(&given, &["status", "--line"]);
         let line = String::from_utf8_lossy(&out.stdout);
-        assert!(line.contains("▲ memory: node not asked"), "{line}");
+        assert!(line.contains("▲ memory: the node was not asked"), "{line}");
         let tooltip = said["tooltip"].as_str().unwrap();
         assert!(
             tooltip.contains("not asked") && tooltip.contains(&named),
@@ -1711,7 +1714,7 @@ fn a_command_asks_no_address_but_the_nodes_own() {
         );
         // A person who upgrades with the name in their configuration is
         // told what to write.
-        assert_eq!(log.contains("write `127.0.0.1`"), other == "localhost");
+        assert_eq!(log.contains("Write 127.0.0.1."), other == "localhost");
     }
 }
 
@@ -1854,11 +1857,11 @@ fn cli_reports_when_the_node_is_not_running() {
         );
         assert!(stderr.contains(&start), "{args:?}: {stderr}");
         assert!(
-            stderr.contains(&format!("`{service}`")),
+            stderr.contains(&format!("Start it with {service}.")),
             "{args:?}: {stderr}"
         );
         assert!(
-            !stderr.contains("Start it with `cordelia start`"),
+            !stderr.contains("Start it with cordelia start"),
             "{args:?}: {stderr}"
         );
     }
@@ -1920,11 +1923,11 @@ fn init_run_by_a_script_does_not_say_how_to_start_the_node() {
     let by_a_person = home.join("by-a-person");
     assert_eq!(
         init_in(&by_a_person, &["init"]),
-        "Made this device's key and database in ~/by-a-person. Run `cordelia start` to begin.\n"
+        "Made the ID and database of this device in ~/by-a-person. Run cordelia start to begin.\n"
     );
     assert_eq!(
         init_in(&by_a_person, &["init"]),
-        "This device has its key and database already: nothing changed.\n"
+        "This device has its ID and database already. Nothing changed.\n"
     );
     assert_eq!(init_in(&by_a_person, &["init", "--non-interactive"]), "");
 }
@@ -2002,8 +2005,8 @@ fn a_map_whose_git_does_not_answer_is_refused_in_time_and_maps_nothing() {
     let refused = String::from_utf8_lossy(&said.stderr);
     assert!(
         refused.contains(
-            "git did not answer in time, so the folder that holds the memory of ~/work/tools/src \
-             is not known, and nothing was mapped."
+            "git did not answer in time, so Cordelia cannot find the folder with the memory of \
+             ~/work/tools/src. Nothing was mapped."
         ),
         "{refused}"
     );
@@ -2064,7 +2067,7 @@ fn a_map_with_no_name_whose_git_does_not_give_the_remote_is_refused_in_time() {
     assert!(!on.contains("Found on this machine"), "{on}");
     assert!(
         on.contains("Nothing syncs yet.")
-            && on.contains("Only mapped folders sync. `cordelia sync map <folder>` syncs one."),
+            && on.contains("Only mapped folders sync. Run cordelia sync map <folder> to sync one."),
         "{on}"
     );
     let repo = clone_at(&laptop.home(), "work/tools");
@@ -2080,8 +2083,8 @@ fn a_map_with_no_name_whose_git_does_not_give_the_remote_is_refused_in_time() {
     let refused = String::from_utf8_lossy(&said.stderr);
     assert!(
         refused.contains(
-            "git did not answer in time, so the folder that holds the memory of ~/work/tools \
-             is not known, and nothing was mapped."
+            "git did not answer in time, so Cordelia cannot find the folder with the memory of \
+             ~/work/tools. Nothing was mapped."
         ),
         "{refused}"
     );
@@ -2242,7 +2245,7 @@ fn claude_memory_syncs_between_two_machines() {
     let said = a.refused(&["sync", "map", &path(&a.home()), "~"]);
     assert!(said.contains("cordelia sync map ~ --home"), "{said}");
     let said = a.refused(&["sync", "map", &path(&a.home()), "not a name"]);
-    assert!(said.contains("is not a name it can sync under"), "{said}");
+    assert!(said.contains("it cannot sync under the name"), "{said}");
     assert!(!said.contains("home on"), "{said}");
     let said = a.refused(&["sync", "map", &path(&a_repo), "--home"]);
     assert!(said.contains("--home is for the home directory"), "{said}");
@@ -2375,7 +2378,7 @@ fn claude_memory_syncs_between_two_machines() {
         .find(|l| l.contains(PROJECT))
         .unwrap_or_else(|| panic!("{status}"));
     assert!(
-        line.contains("syncing") && line.contains("received ") && line.contains("sent "),
+        line.contains("syncs") && line.contains("received ") && line.contains("sent "),
         "{status}"
     );
     assert!(!status.contains("Found on this machine"), "{status}");
@@ -2489,7 +2492,7 @@ fn claude_memory_syncs_between_two_machines() {
         &["sync", "claude", "--all", "--no-home"],
     ] {
         let said = a.refused(everything);
-        assert!(said.contains("only mapped folders sync"), "{said}");
+        assert!(said.contains("Only mapped folders sync"), "{said}");
         assert!(said.contains("cordelia sync map <folder>"), "{said}");
     }
     for exclusion in [
@@ -2499,7 +2502,7 @@ fn claude_memory_syncs_between_two_machines() {
         &["sync", "claude", "--exclude", "Client-Co/App.GIT"],
     ] {
         let said = a.refused(exclusion);
-        assert!(said.contains("nothing left to exclude"), "{said}");
+        assert!(said.contains("there is nothing to exclude"), "{said}");
         assert!(said.contains("cordelia sync unmap <folder>"), "{said}");
     }
     let s = state(&a);
@@ -2525,7 +2528,7 @@ fn claude_memory_syncs_between_two_machines() {
     assert_eq!(answer.status().as_u16(), 400);
     let asked: serde_json::Value = answer.body_mut().read_json().unwrap();
     let refused = asked["error"]["message"].as_str().unwrap_or_default();
-    assert!(refused.contains("only mapped folders sync"), "{asked}");
+    assert!(refused.contains("Only mapped folders sync"), "{asked}");
     let after = a.post("/api/v1/sync/status", serde_json::json!({}));
     assert_eq!(after["generation"], generation, "{after}");
     assert_eq!(after["home"], false, "{after}");
@@ -2533,7 +2536,7 @@ fn claude_memory_syncs_between_two_machines() {
     let out = a.cli(&["sync", "claude", "--mapped-only"]);
     assert!(out.starts_with("No settings changed.\n"), "{out}");
     assert!(
-        out.contains("Only mapped folders sync: that is the only scope there is."),
+        out.contains("Only mapped folders sync. There is no other scope."),
         "{out}"
     );
     a.cli(&["sync", "home", "on"]);
@@ -2565,8 +2568,7 @@ fn claude_memory_syncs_between_two_machines() {
     let out = a.cli(&["sync", "unmap", "lab-notes"]);
     assert_eq!(
         out,
-        "No longer synced from this device: ~/notes (lab-notes). Its files stay where they \
-         are.\n"
+        "This device no longer syncs ~/notes (lab-notes). Its files stay where they are.\n"
     );
     let found = a.cli(&["sync", "status"]);
     assert!(
@@ -2698,7 +2700,7 @@ fn home_memory_syncs_under_any_name() {
         // The home directory's path as a name is `~`, for any folder.
         (&[&notes, &home_path], "is the name of home memory"),
         (&[&home_path, "my team", "--home"], "is not a usable name"),
-        (&[&home_path, "my team"], "is not a name it can sync under"),
+        (&[&home_path, "my team"], "it cannot sync under the name"),
         (&[&home_path, "lab", "--home"], "is already mapped from"),
         (&[&home_path, "lab"], "it cannot sync under that name"),
         (&[&notes, "Lab Notes"], "is not a usable name"),
@@ -2772,7 +2774,7 @@ fn home_memory_syncs_under_any_name() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{said}");
     assert!(
-        said.contains("No longer synced from this device: ~/lab (elsewhere)."),
+        said.contains("This device no longer syncs ~/lab (elsewhere)."),
         "{said}"
     );
     assert_eq!(mapped_names(&state(&a)), ["lab", "team"]);
@@ -2782,7 +2784,8 @@ fn home_memory_syncs_under_any_name() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{said}");
     assert!(
-        said.contains("is taken for a folder") && said.contains("cordelia sync unmap lab"),
+        said.contains("ends with /, so it names a folder")
+            && said.contains("cordelia sync unmap lab"),
         "{said}"
     );
     assert_eq!(mapped_names(&state(&a)), ["lab", "team"]);
@@ -2877,7 +2880,7 @@ fn home_memory_syncs_under_any_name() {
     // under the name it had before.
     let out = a.cli(&["sync", "unmap", "~"]);
     assert!(
-        out.contains("No longer synced from this device: ~ (crew)."),
+        out.contains("This device no longer syncs ~ (crew)."),
         "{out}"
     );
     a.cli(&["sync", "map", &path(&a.home()), "team", "--home"]);
@@ -2918,7 +2921,7 @@ fn home_memory_syncs_under_any_name() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{said}");
     assert!(
-        said.contains("No longer synced from this device: ~/notes (lab)."),
+        said.contains("This device no longer syncs ~/notes (lab)."),
         "{said}"
     );
     assert_eq!(mapped_names(&state(&a)), ["team"]);
@@ -3236,7 +3239,7 @@ fn local_history_is_kept_as_the_configuration_says() {
     let listed = n.post("/api/v1/history/list", serde_json::json!({}));
     assert_eq!(listed["on"], false, "{listed}");
     assert!(!kept.exists());
-    assert!(n.cli(&["history"]).contains("turned off"));
+    assert!(n.cli(&["history"]).contains("History is off"));
 }
 
 /// One machine deletes a memory and its line in the index while the other,
@@ -3715,7 +3718,7 @@ fn a_node_of_alpha_23_is_refused_at_the_handshake() {
             .collect()
     };
     let not_updated = format!(
-        "memory: {} has not updated yet",
+        "memory: {} is not updated yet",
         named_in_a_line(&desktop, "desktop")
     );
     wait_for(
@@ -3726,7 +3729,7 @@ fn a_node_of_alpha_23_is_refused_at_the_handshake() {
             let holds = holds(&laptop);
             (holds.contains(&(
                 "update".to_string(),
-                "memory: finish the update: run cordelia renew".to_string(),
+                "memory: to finish the update, run cordelia renew".to_string(),
             )) && holds.contains(&("not_updated".to_string(), not_updated.clone())))
             .then_some(())
         },

@@ -65,13 +65,13 @@ use zeroize::{Zeroize, Zeroizing};
 
 /// What a command that asks says where its input is no terminal.
 pub const NOT_A_TERMINAL: &str = "this command asks before it does anything, and it asks at a \
-                                  terminal: its input is not one. Nothing was done.";
+                                  terminal. Its input is not a terminal. Nothing was done.";
 
 /// What a command that shows or reads a recovery phrase says where what
 /// it writes to is no terminal.
 pub const NOT_TO_A_TERMINAL: &str = "this command shows or reads a recovery phrase, and what it \
-                                     writes to is not a terminal: a phrase is shown on a \
-                                     terminal and nowhere else. Nothing was done.";
+                                     writes to is not a terminal. Cordelia shows a phrase only \
+                                     on a terminal. Nothing was done.";
 
 /// Take everything off the screen: the cursor home, the screen cleared,
 /// and the lines that have scrolled off it cleared too.
@@ -292,13 +292,13 @@ fn say_unbuffered(_shown: &str) -> anyhow::Result<()> {
 pub fn cannot_be_dumped() -> anyhow::Result<()> {
     let not = |what: &str, e: std::io::Error| {
         anyhow::anyhow!(
-            "could not {what} ({e}), and a recovery phrase is read only by a process that \
+            "could not {what} ({e}). Cordelia reads a recovery phrase only in a process that \
              cannot be dumped or traced. Nothing was read."
         )
     };
     #[cfg(any(target_os = "linux", target_os = "android"))]
     rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
-        .map_err(|e| not("stop this process being dumped or traced", e.into()))?;
+        .map_err(|e| not("stop dumps and traces of this process", e.into()))?;
     #[cfg(target_os = "macos")]
     {
         // SAFETY: the request takes no address and no data, and is about
@@ -306,7 +306,7 @@ pub fn cannot_be_dumped() -> anyhow::Result<()> {
         let denied = unsafe { libc::ptrace(libc::PT_DENY_ATTACH, 0, std::ptr::null_mut(), 0) };
         if denied == -1 {
             return Err(not(
-                "stop this process being attached to",
+                "stop other processes that attach to this process",
                 std::io::Error::last_os_error(),
             ));
         }
@@ -317,7 +317,7 @@ pub fn cannot_be_dumped() -> anyhow::Result<()> {
         maximum: Some(0),
     };
     setrlimit(Resource::Core, none)
-        .map_err(|e| not("set the size of a core file to nothing", e.into()))?;
+        .map_err(|e| not("set the size of a core file to zero", e.into()))?;
     Ok(())
 }
 

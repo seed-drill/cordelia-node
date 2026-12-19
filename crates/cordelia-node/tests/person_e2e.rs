@@ -129,12 +129,12 @@ fn a_phrase_is_made_at_a_terminal_and_the_relay_holds_its_first_change() {
     // first.
     assert!(
         status.contains(
-            "    no recovery phrase yet: memory stays on this machine.\n      \
-             - This is your first machine: make a phrase here (`cordelia phrase`).\n      \
-             - Another machine has the phrase: add this one from it (`cordelia add-device` \
-             there, `cordelia accept` here).\n      \
-             - Every device that has the phrase is lost: recover here with it (`cordelia \
-             recover`). Do not make a new phrase first.\n"
+            "    no recovery phrase yet. Memory stays on this machine.\n      - If this is your \
+             first machine, make a recovery phrase here. Run `cordelia phrase`.\n      - If \
+             another machine is under the recovery phrase, add this machine from it. Run \
+             `cordelia add-device` there. Then run `cordelia accept` here.\n      - If you lost \
+             every device under the recovery phrase, recover here with it. Run `cordelia \
+             recover`. Do not make a new recovery phrase first.\n"
         ),
         "{status}"
     );
@@ -142,22 +142,23 @@ fn a_phrase_is_made_at_a_terminal_and_the_relay_holds_its_first_change() {
     assert_eq!(json["person"]["state"], "no_phrase");
     assert_eq!(json["person"]["short"], "no recovery phrase yet");
     let says = json["person"]["says"][0].as_str().unwrap();
-    assert!(says.starts_with("no recovery phrase yet:"), "{json}");
+    assert!(says.starts_with("no recovery phrase yet."), "{json}");
     assert_eq!(
         json["person"]["says"].as_array().unwrap().len(),
         4,
         "{json}"
     );
     let devices = laptop.cli(&["devices"]);
-    assert!(devices.contains("no recovery phrase yet:"), "{devices}");
+    assert!(devices.contains("no recovery phrase yet."), "{devices}");
     assert!(
-        devices.contains("\n  - Every device that has the phrase is lost: recover here"),
+        devices.contains("\n  - If you lost every device under the recovery phrase, recover here"),
         "{devices}"
     );
 
     // The phrase, made at a terminal.
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     at.says("Press Enter when you have");
     let words = words_shown(&at.said);
     at.types("");
@@ -168,23 +169,23 @@ fn a_phrase_is_made_at_a_terminal_and_the_relay_holds_its_first_change() {
     println!("{said}");
     // What a phrase is for, who has it, and that it is no wallet's:
     // before anything is shown.
-    let before_anything = "Your recovery phrase is twelve words.\r\n\r\n  \
-         - You need it to remove a device, or to recover on a new machine.\r\n    \
-         (You can add a device without it.)\r\n  \
-         - Nobody else has it, and this device does not keep it. It is shown once, now.\r\n  \
-         - It is not a wallet phrase. Never type it into a wallet, and never type a wallet's \
-         words here.\r\n";
+    let before_anything = "Your recovery phrase is twelve words.\r\n\r\n  - You need it to \
+                           remove a device, or to recover on a new machine.\r\n    (You can add \
+                           a device without it.)\r\n  - Nobody else has it, and this device does \
+                           not keep it. It is shown once, now.\r\n  - It is not a wallet phrase. \
+                           Never type it into a wallet. Never type the words of a wallet \
+                           here.\r\n";
     assert!(said.starts_with(before_anything), "{said:?}");
     // On a machine that follows no phrase: a person who has a phrase
     // already, and has lost every device, is pointed to `cordelia
     // recover` before any word of a new phrase is shown.
-    let has_one_already = "\r\nIf you have a recovery phrase already and every device is lost, \
-         do not make a new one.\r\nPress Ctrl-C, and recover with the phrase you have:\r\n  \
-         cordelia recover\r\n";
+    let has_one_already = "\r\nIf you have a recovery phrase already, and you lost every device, \
+                           do not make a new one.\r\nPress Ctrl-C. Then recover with the \
+                           recovery phrase that you have:\r\n  cordelia recover\r\n";
     let pointed_at = said.find(has_one_already).expect("the way to recover");
     // The words wait for an Enter after it: the warning is read first.
     let see_the_words = said
-        .find("Otherwise, press Enter to see your new phrase. ")
+        .find("If not, press Enter to see your new recovery phrase. ")
         .expect("an Enter is asked for");
     assert!(
         pointed_at < see_the_words
@@ -193,10 +194,10 @@ fn a_phrase_is_made_at_a_terminal_and_the_relay_holds_its_first_change() {
     );
     for says in [
         "Your recovery phrase (shown once):\r\n\r\n   1. ",
-        "Write the twelve words down, in order. Keep them where only you can read them.\r\n\
-         Press Enter when you have. The words are then cleared from the screen. ",
+        "Write the twelve words down, in order. Keep them where only you can read them.\r\nPress \
+         Enter when you have written them. Then the screen clears them. ",
         "\r\nAll twelve match.\r\n",
-        "It is listed as (",
+        "It is on the list as (",
     ] {
         assert!(
             said.contains(says),
@@ -346,8 +347,8 @@ fn a_relay_whose_name_does_not_resolve_is_waited_for_and_named() {
     // (decision 2026-10-19 §5, T1 and D2): it is not out of reach yet.
     let status = laptop.cli(&["status"]);
     let t1 = format!("has not heard from {NO_SUCH_NAME} since it started or woke at ");
-    let t1_ends = ": a change made while this device was off may be there, and not have \
-                   reached it";
+    let t1_ends = ". A change made while this device was off is possibly there, and did not \
+                   reach this device";
     assert!(
         status
             .lines()
@@ -356,8 +357,8 @@ fn a_relay_whose_name_does_not_resolve_is_waited_for_and_named() {
     );
     let devices = laptop.cli(&["devices"]);
     let d2 = format!("  {NO_SUCH_NAME}: has not answered since this device started or woke at ");
-    let d2_ends = " UTC. A change made while this device was off may be there, and not have \
-                   reached it.";
+    let d2_ends = " UTC. A change made while this device was off is possibly there, and did not \
+                   reach this device.";
     assert!(
         devices
             .lines()
@@ -385,7 +386,7 @@ fn a_relay_whose_name_does_not_resolve_is_waited_for_and_named() {
     at.says("The change is made (change 2).");
     assert!(
         at.said
-            .contains(&format!("Could not fetch: {NO_SUCH_NAME} did not answer.")),
+            .contains(&format!("Could not get: {NO_SUCH_NAME} did not answer.")),
         "{}",
         at.said
     );
@@ -393,7 +394,7 @@ fn a_relay_whose_name_does_not_resolve_is_waited_for_and_named() {
     let said = at.hears_for(Duration::from_secs(5)).to_string();
     assert!(
         said.contains(&format!(
-            "keep this machine on: {NO_SUCH_NAME} does not have the change yet"
+            "keep this machine on, because {NO_SUCH_NAME} does not have the change yet"
         )),
         "{said}"
     );
@@ -467,7 +468,7 @@ fn a_device_is_added_by_two_commands_and_each_device_shows_it_until_it_is_cleare
             "On the other device, within the hour, run:".to_string(),
             format!("  cordelia accept {laptop_key}"),
             format!(
-                "It shows these words for this device's key before it asks its yes: {}",
+                "Before it asks for a yes, it shows these words for this device: {}",
                 words_of(&laptop_key)
             ),
         ],
@@ -478,8 +479,8 @@ fn a_device_is_added_by_two_commands_and_each_device_shows_it_until_it_is_cleare
     // with the words of the key that was typed, and its yes.
     let mut at = desktop.at_terminal(&["accept", &laptop_key]);
     at.says(&format!(
-        "This device, and the 0 folders it maps, will join the devices of the device ({}): what \
-         is in those folders will be sent to them.",
+        "This device, and the 0 folders that it maps, will join the devices of the device ({}). \
+         This device will send what is in those folders to them.",
         words_of(&laptop_key)
     ));
     at.says("Type yes to go on").types("n");
@@ -490,7 +491,7 @@ fn a_device_is_added_by_two_commands_and_each_device_shows_it_until_it_is_cleare
     let accepted = at.done();
     println!("{accepted}");
     assert!(
-        accepted.contains("\nThis device has joined") && accepted.contains("applied change 1"),
+        accepted.contains("\nThis device joined") && accepted.contains("It is up to date"),
         "{accepted}"
     );
 
@@ -531,7 +532,8 @@ fn a_device_is_added_by_two_commands_and_each_device_shows_it_until_it_is_cleare
     }
     let listed = laptop.cli(&["devices"]);
     assert!(
-        listed.contains("\"desktop\", added from (") && listed.contains("has applied change 1"),
+        listed.contains("\"desktop\", added from (")
+            && (listed.contains("is up to date") || listed.contains("is on the last change, and")),
         "{listed}"
     );
 
@@ -566,7 +568,7 @@ fn a_device_is_added_by_two_commands_and_each_device_shows_it_until_it_is_cleare
     // Cleared with one, on that device and on no other.
     let mut at = laptop.at_terminal(&["devices", "--clear"]);
     at.says(&asked).says("Type yes to go on").types("yes");
-    assert!(at.done().contains("Cleared on this device."));
+    assert!(at.done().contains("It is cleared on this device."));
     assert!(notices(&laptop).is_empty());
     assert!(!laptop.cli(&["status"]).contains("new device:"));
     assert_eq!(notices(&desktop).len(), 1);
@@ -607,7 +609,7 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
     for args in commands {
         let said = laptop.refused(args);
         assert!(
-            said.contains("it asks at a terminal: its input is not one. Nothing was done."),
+            said.contains("it asks at a terminal. Its input is not a terminal. Nothing was done."),
             "cordelia {args:?}: {said}"
         );
     }
@@ -623,7 +625,7 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "cordelia {args:?}");
         assert!(
-            said.contains("it asks at a terminal: its input is not one. Nothing was done."),
+            said.contains("it asks at a terminal. Its input is not a terminal. Nothing was done."),
             "cordelia {args:?}: {said}"
         );
         assert!(
@@ -667,17 +669,25 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
     // refusal says the way on.
     let said = laptop.at_terminal(&["add-device", &other]).refused();
     assert!(
-        said.contains("this device follows no recovery phrase yet.\r\n  - This is your first"),
+        said.contains(
+            "this device is not under a recovery phrase yet.\r\n  - If this is your first"
+        ),
         "{said}"
     );
     assert!(
-        said.contains("recover here with it (`cordelia recover`). Do not make a new phrase first."),
+        said.contains(
+            "recover here with it. Run `cordelia recover`. Do not make a new recovery phrase \
+             first."
+        ),
         "{said}"
     );
     // Nor removed, renewed or settled.
     for args in [&["renew"][..], &["remove-device", &other], &["settle"]] {
         let said = laptop.at_terminal(args).refused();
-        assert!(said.contains("follows no recovery phrase yet"), "{said}");
+        assert!(
+            said.contains("is not under a recovery phrase yet"),
+            "{said}"
+        );
     }
 
     // The routes behind the commands refuse what the commands refuse,
@@ -695,7 +705,7 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
         let (status, said) = asks(&laptop, path, body);
         assert_eq!(status, 400, "{path}: {said}");
         assert!(
-            said.contains("follows no recovery phrase yet"),
+            said.contains("is not under a recovery phrase yet"),
             "{path}: {said}"
         );
     }
@@ -771,7 +781,7 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
     // Anything but an Enter before the words, `cordelia recover` typed
     // there by mistake among it: no word is shown, and nothing is made.
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase")
+    at.says("press Enter to see your new recovery phrase")
         .types("cordelia recover");
     let stopped = at.says_one_of(&["Nothing was done.", "(shown once)"]);
     assert_eq!(stopped, 0, "{}", at.said);
@@ -784,7 +794,8 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
     // made.
     let soon = std::time::Duration::from_secs(60);
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     at.says("Press Enter when you have");
     let words = words_shown(&at.said);
     at.types("");
@@ -799,8 +810,8 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
     let said = at.refused_within(soon);
     assert!(
         said.contains(
-            "Three tries did not match. Nothing was made, and the words you were shown are not a \
-             recovery phrase: do not keep them. Run `cordelia phrase` again."
+            "Three tries did not match. Nothing was made. The words that you saw are not a \
+             recovery phrase. Do not keep them. Run `cordelia phrase` again."
         ),
         "{said}"
     );
@@ -809,7 +820,8 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
     // Words that are no words of the list are asked for again, and the
     // command is ended there: nothing either.
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     at.says("Press Enter when you have").types("");
     at.says("Now type the words back")
         .types("these are not twelve words");
@@ -820,8 +832,8 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
     // the words that were shown are no phrase.
     assert!(
         said.ends_with(
-            "   1. \r\nError: nothing was typed. Nothing was made, and the words you were shown \
-             are not a recovery phrase: do not keep them.\r\n"
+            "   1. \r\nError: nothing was typed. Nothing was made. The words that you saw are \
+             not a recovery phrase. Do not keep them.\r\n"
         ),
         "{said:?}"
     );
@@ -834,8 +846,8 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
     let made = look(&laptop);
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
     at.says(
-        "This replaces the recovery phrase that this device follows: the old one stops working \
-         here, and what the relays hold under it is left behind.",
+        "This replaces the recovery phrase that this device is under. The old recovery phrase \
+         stops working here. What the relays keep under it stays behind.",
     );
     at.says("Type yes to go on").types("y");
     let said = at.done();
@@ -873,8 +885,8 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
     let said = at.refused();
     assert!(
         said.contains(
-            "that is a recovery phrase, and it is not the one that this device follows: nothing \
-             was made."
+            "that is a recovery phrase, but not the recovery phrase that this device is under. \
+             Nothing was made."
         ),
         "{said}"
     );
@@ -1027,8 +1039,7 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
         .refused();
     assert!(
         said.contains(
-            "this device may not add another yet: it was itself added, since the last change, \
-             by a device added since"
+            "this device cannot add another yet. A device added since the last change added it."
         ),
         "{said}"
     );
@@ -1036,17 +1047,20 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
     let said = laptop
         .at_terminal(&["remove-device", &laptop_key])
         .refused();
-    assert!(said.contains("that is this device's own key"), "{said}");
+    assert!(
+        said.contains("that is the device ID of this device"),
+        "{said}"
+    );
     // A key that is nobody's device: the command says so, and asks a
     // typed answer before anything else. No answer is suggested: Enter
     // answers nothing, and nothing is made.
     let mut at = laptop.at_terminal(&["remove-device", &key_of(&relay)]);
-    at.says("is no device of yours that this device knows of");
-    at.says("Type `refuse` to refuse this key for good, or anything else to stop")
+    at.says("is not a device of yours that this device knows");
+    at.says("Type refuse to refuse this device for good, or type anything else to stop")
         .types("");
     let said = at.refused();
     assert!(
-        said.contains("That was not `refuse`. Nothing was done."),
+        said.contains("That was not refuse. Nothing was done."),
         "{said}"
     );
     assert!(!said.contains("Make this change?"), "{said}");
@@ -1058,14 +1072,14 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
     let removes = |phrases: &[&str]| {
         let mut at = laptop.at_terminal(&["remove-device", &desktop_key]);
         at.says(&format!(
-            "To be removed: ({}) \"desktop\".",
+            "The device to remove: ({}) \"desktop\".",
             words_of(&desktop_key)
         ));
         // The tablet was added by the device that is being removed: it is
         // removed with it, with no question, in one line.
         at.says(&format!(
-            "Removed with it, as the device being removed added them since the last change: \
-             ({}) \"tablet\".",
+            "These devices are removed with it, because the device that you remove added them \
+             after the last change: ({}) \"tablet\".",
             words_of(&tablet_key)
         ));
         // The lists, from the bytes that will be signed.
@@ -1076,7 +1090,7 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
             "({}) \"laptop\"  (this device)",
             words_of(&laptop_key)
         ));
-        at.says("removed keys (2):");
+        at.says("removed devices (2):");
         at.says(&format!(
             "({}), known here as \"desktop\"",
             words_of(&desktop_key)
@@ -1108,8 +1122,8 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
     let said = removes(&[other_phrase]).refused();
     assert!(
         said.contains(
-            "that is a recovery phrase, and it is not the one that this device follows: nothing \
-             was made."
+            "that is a recovery phrase, but not the recovery phrase that this device is under. \
+             Nothing was made."
         ),
         "{said}"
     );
@@ -1134,14 +1148,14 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
         .types(&words);
     at.says("The change is made (change 2).");
     at.says(
-        "It must not be made again on another device, even if this command is stopped now: two \
-         changes made apart have to be settled with the phrase.",
+        "Do not make it again on another device, even if this command stops now. Two changes \
+         made separately must be settled with the recovery phrase.",
     );
     at.says(
-        "You may close this machine once every relay has the change, and what this device copied \
-         over is at a relay that it reaches.",
+        "You can close this machine when every relay has the change. What this device copied \
+         over must also be at a relay that it reaches.",
     );
-    at.says("Until the wait ends, each line below starts with the time it was said, in UTC.");
+    at.says("Until the wait ends, each line below starts with its time, in UTC.");
     let said = at.done();
     println!("{said}");
     assert!(
@@ -1152,8 +1166,8 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
     // said of it, and so did the phrase itself, after the word that is
     // none: three times the phrase was asked for.
     let mistyped_says = format!(
-        "{typed}these words are not a recovery phrase: at least one of them is not the word it \
-         was. It was mistyped: nothing was made. Type it again.\r\n"
+        "{typed}these words are not a recovery phrase. At least one of them is not the word that \
+         it was. It was mistyped, and nothing was made. Type it again.\r\n"
     );
     assert_eq!(said.matches(&mistyped_says).count(), 2, "{said:?}");
     assert_eq!(said.matches(ASKS_THE_PHRASE).count(), 3, "{said:?}");
@@ -1167,7 +1181,7 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
     );
     assert!(said.contains("has the change"), "{said}");
     assert!(
-        said.contains("has sent all it has: you may close this machine"),
+        said.contains("has sent all that it has. You can close this machine"),
         "{said}"
     );
     let own_words: Vec<&str> = words.split(' ').collect();
@@ -1185,10 +1199,10 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
     });
     let listed = laptop.cli(&["devices"]);
     println!("{listed}");
-    assert!(listed.contains("Removed keys:"), "{listed}");
+    assert!(listed.contains("Removed devices:"), "{listed}");
     // The tablet is among them, by its words: its record, which gave its
     // label, was under the change before.
-    let removed_keys = listed.split("Removed keys:").nth(1).unwrap_or_default();
+    let removed_keys = listed.split("Removed devices:").nth(1).unwrap_or_default();
     assert!(
         removed_keys.contains(&tablet_key) && removed_keys.contains(&words_of(&tablet_key)),
         "{listed}"
@@ -1215,7 +1229,7 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
     assert!(
         status.contains(
             "this device was removed from your devices. To use it again, run `cordelia init \
-             --new-key`, then add it as a new device"
+             --new-key`. Then add it as a new device"
         ),
         "{status}"
     );
@@ -1229,7 +1243,7 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
     assert!(said.contains("this device was removed"), "{said}");
     let said = desktop.at_terminal(&["accept", &laptop_key]).refused();
     assert!(
-        said.contains("this device was removed: `cordelia init --new-key` first"),
+        said.contains("this device was removed. Run `cordelia init --new-key` first"),
         "{said}"
     );
     let said = desktop.at_terminal(&["renew"]).refused();
@@ -1239,7 +1253,7 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
         .at_terminal(&["phrase", "--name", "desktop"])
         .refused();
     assert!(
-        said.contains("A device that has stopped makes no phrase of its own"),
+        said.contains("A device that has stopped cannot make a recovery phrase of its own"),
         "{said}"
     );
     assert!(
@@ -1268,14 +1282,17 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
         .at_terminal(&["add-device", &desktop_key, "--name", "desktop"])
         .refused();
     assert!(
-        said.contains("that key was removed, and a removed key is not added again"),
+        said.contains("that device was removed, and you cannot add a removed device again"),
         "{said}"
     );
     // And when it is removed again.
     let said = laptop
         .at_terminal(&["remove-device", &desktop_key])
         .refused();
-    assert!(said.contains("that key was removed already"), "{said}");
+    assert!(
+        said.contains("an earlier change removed that device already"),
+        "{said}"
+    );
 }
 
 /// A key that this device knows nothing of is removed by key (decision
@@ -1302,12 +1319,12 @@ fn a_key_that_no_device_knows_is_removed_by_key_and_refused_for_good() {
     let asks_its_answer = |answer: &str| {
         let mut at = laptop.at_terminal(&["remove-device", &old_key]);
         at.says(&format!(
-            "The key ({}) is no device of yours that this device knows of: it is in no list \
-             of the last change, and was not added since",
+            "The device ({}) is not a device of yours that this device knows. It is in no list \
+             of the last change, and it was not added since",
             words_of(&old_key)
         ));
-        at.says("Removing it refuses that key for good");
-        at.says("Type `refuse` to refuse this key for good, or anything else to stop")
+        at.says("If you remove it, your devices refuse that device ID for good");
+        at.says("Type refuse to refuse this device for good, or type anything else to stop")
             .types(answer);
         at
     };
@@ -1316,10 +1333,10 @@ fn a_key_that_no_device_knows_is_removed_by_key_and_refused_for_good() {
     for not_it in ["yes", "removed"] {
         let said = asks_its_answer(not_it).refused();
         assert!(
-            said.contains("That was not `refuse`. Nothing was done."),
+            said.contains("That was not refuse. Nothing was done."),
             "{said}"
         );
-        assert!(!said.contains("Type `stays` or `removed`"), "{said}");
+        assert!(!said.contains("Type stays or removed"), "{said}");
         assert!(
             !said.contains("Type your recovery phrase, one word at a time"),
             "{said}"
@@ -1336,10 +1353,10 @@ fn a_key_that_no_device_knows_is_removed_by_key_and_refused_for_good() {
         "({}) \"desktop\", added since the last change",
         words_of(&desktop_key)
     ));
-    at.says("Type `stays` or `removed`").types("stays");
+    at.says("Type stays or removed").types("stays");
     at.says("The change that the recovery phrase will sign (change 2):");
     at.says("devices (2):");
-    at.says("removed keys (1):");
+    at.says("removed devices (1):");
     at.says(&format!("({})", words_of(&old_key)));
     at.says("Make this change?")
         .says("Type yes to go on")
@@ -1353,7 +1370,7 @@ fn a_key_that_no_device_knows_is_removed_by_key_and_refused_for_good() {
         "{said}"
     );
     assert!(
-        said.contains("has sent all it has: you may close this machine"),
+        said.contains("has sent all that it has. You can close this machine"),
         "{said}"
     );
 
@@ -1367,7 +1384,7 @@ fn a_key_that_no_device_knows_is_removed_by_key_and_refused_for_good() {
         assert_eq!(removed[0]["key"], old_key.as_str(), "{removed}");
     }
     let listed = laptop.cli(&["devices"]);
-    assert!(listed.contains("Removed keys:"), "{listed}");
+    assert!(listed.contains("Removed devices:"), "{listed}");
     assert!(listed.contains(&old_key), "{listed}");
 
     // The key is refused for good: no device of the person's adds it.
@@ -1376,13 +1393,16 @@ fn a_key_that_no_device_knows_is_removed_by_key_and_refused_for_good() {
             .at_terminal(&["add-device", &old_key, "--name", "tablet"])
             .refused();
         assert!(
-            said.contains("that key was removed, and a removed key is not added again"),
+            said.contains("that device was removed, and you cannot add a removed device again"),
             "{said}"
         );
     }
     // And it is removed once: a second time says that it was.
     let said = laptop.at_terminal(&["remove-device", &old_key]).refused();
-    assert!(said.contains("that key was removed already"), "{said}");
+    assert!(
+        said.contains("an earlier change removed that device already"),
+        "{said}"
+    );
     // The machine of that key followed no phrase, and follows none.
     assert_eq!(text(&look(&old), "state"), "no_phrase");
     let _ = laptop_key;
@@ -1421,9 +1441,9 @@ fn a_renewal_lists_who_stays_and_a_record_that_arrives_after_the_prompt_restarts
     ));
     // No answer is suggested for a device added since, whoever added it
     // (decision 2026-10-04 §6): pressing Enter answers nothing.
-    at.says("Type `stays` or `removed`").types("");
-    at.says("That is none of the answers. No answer is suggested: type one.");
-    at.says("Type `stays` or `removed`").types("stays");
+    at.says("Type stays or removed").types("");
+    at.says("That is not one of the answers. No answer is suggested. Type one of them.");
+    at.says("Type stays or removed").types("stays");
     at.says("The change that the recovery phrase will sign (change 2):");
     at.says("devices (2):");
     at.says("Make this change?").says("Type yes to go on");
@@ -1439,7 +1459,7 @@ fn a_renewal_lists_who_stays_and_a_record_that_arrives_after_the_prompt_restarts
         .types(&words);
     at.says("The change is made (change 2).");
     let said = at.done();
-    assert!(!said.contains("This asks again"), "{said}");
+    assert!(!said.contains("This command asks again"), "{said}");
     assert!(
         !said.contains("tablet"),
         "the tablet was never asked about:\n{said}"
@@ -1464,22 +1484,23 @@ fn a_renewal_lists_who_stays_and_a_record_that_arrives_after_the_prompt_restarts
     let status = tablet.cli(&["status"]);
     assert!(
         status.contains(&format!(
-            "this device is not in a change made on ({}) \"laptop\": if it is yours, add it again \
-             from a device that is",
+            "this device is not in a change made on ({}) \"laptop\". If it is yours, add it \
+             again from a device that is in that change",
             words_of(&laptop_key)
         )),
         "{status}"
     );
     let said = tablet.at_terminal(&["add-device", &desktop_key]).refused();
     assert!(
-        said.contains("this device is not in the last change: add it again from a device that is"),
+        said.contains("this device is not in the last change. Add it again from a device that is"),
         "{said}"
     );
 
     // The laptop counted it before the change: it shows it as not in
     // the last change, by its label and its words and never by its key.
     let not_in = format!(
-        "({}) \"tablet\" is not in the last change: add it again, or it was meant to go",
+        "({}) \"tablet\" is not in the last change. If you did not mean to remove it, add it \
+         again",
         words_of(&tablet_key)
     );
     assert_eq!(notices(&laptop), std::slice::from_ref(&not_in));
@@ -1490,14 +1511,14 @@ fn a_renewal_lists_who_stays_and_a_record_that_arrives_after_the_prompt_restarts
     // It is added again, by the same two commands. `add-device` shows
     // the key as not in the last change before its yes.
     let mut at = laptop.at_terminal(&["add-device", &tablet_key, "--name", "tablet"]);
-    at.says("This key was not in the last change. This device knew it as \"tablet\"");
+    at.says("That device was not in the last change. This device knew it as \"tablet\"");
     at.says("Type yes to go on").types("yes");
     at.done();
     let mut at = tablet.at_terminal(&["accept", &laptop_key]);
     at.says(&format!(
-        "This device takes, within the hour, only what the device ({}) hands over under the \
-         recovery phrase that it already follows, with the change that stopped it or one made \
-         after that. It keeps its folders, and carries what it holds.",
+        "Within the hour, this device takes only what the device ({}) sends under the recovery \
+         phrase that it is already under. That must bring the change that stopped this device, \
+         or a later change. This device keeps its folders, and copies over what it has.",
         words_of(&laptop_key)
     ));
     at.says("Type yes to go on").types("yes");
@@ -1505,9 +1526,9 @@ fn a_renewal_lists_who_stays_and_a_record_that_arrives_after_the_prompt_restarts
     // last line, and it begins with a capital: read from what the command
     // printed, and from nothing that the harness made of it.
     let printed = at.done();
-    if !printed.contains("Nothing was taken yet") {
+    if !printed.contains("Nothing was received yet") {
         assert!(
-            printed.ends_with("\nThis device has applied change 2, which it was handed.\r\n"),
+            printed.ends_with("\nThis device received a change, and it is up to date.\r\n"),
             "{printed:?}"
         );
     }
@@ -1516,7 +1537,7 @@ fn a_renewal_lists_who_stays_and_a_record_that_arrives_after_the_prompt_restarts
     let said = became_of_the_key(&tablet, &laptop_key, printed);
     assert!(
         said.to_lowercase()
-            .contains("this device has applied change 2, which it was handed"),
+            .contains("this device received a change, and it is up to date"),
         "{said}"
     );
     let seen = look(&tablet);
@@ -1555,10 +1576,10 @@ fn a_renewal_lists_who_stays_and_a_record_that_arrives_after_the_prompt_restarts
         "({}) \"tablet\", added since the last change",
         words_of(&tablet_key)
     ));
-    at.says("Type `stays` or `removed`").types("removed");
+    at.says("Type stays or removed").types("removed");
     at.says("The change that the recovery phrase will sign (change 3):");
     at.says("devices (2):");
-    at.says("removed keys (1):");
+    at.says("removed devices (1):");
     at.says(&format!(
         "({}), known here as \"tablet\"",
         words_of(&tablet_key)
@@ -1593,7 +1614,7 @@ fn a_change_that_arrives_between_the_prompt_and_the_phrase_has_the_command_ask_a
 
     // The laptop's command stands at its phrase prompt.
     let mut at = laptop.at_terminal(&["renew"]);
-    at.says("Type `stays` or `removed`").types("stays");
+    at.says("Type stays or removed").types("stays");
     at.says("The change that the recovery phrase will sign (change 2):");
     at.says("Make this change?")
         .says("Type yes to go on")
@@ -1607,11 +1628,11 @@ fn a_change_that_arrives_between_the_prompt_and_the_phrase_has_the_command_ask_a
     // (decision 2026-10-04 §16; decision 2026-10-24, rule 1).
     let mut not_confirmed = desktop.at_terminal(&["renew"]);
     not_confirmed
-        .says("Type `list` to list this machine and go on.")
+        .says("Type list to list this machine and go on.")
         .types("yes");
     let said = not_confirmed.refused();
     assert!(
-        said.contains("You did not type `list`. Nothing was changed."),
+        said.contains("You did not type list. Nothing was changed."),
         "{said}"
     );
     assert!(!said.contains("Make this change?"), "{said}");
@@ -1627,7 +1648,7 @@ fn a_change_that_arrives_between_the_prompt_and_the_phrase_has_the_command_ask_a
         .says("This command makes change 2.")
         .says("will list this machine as ")
         .says("desktop")
-        .says("Type `list` to list this machine and go on.")
+        .says("Type list to list this machine and go on.")
         .types("list");
     on_desktop
         .says("Make this change?")
@@ -1643,8 +1664,8 @@ fn a_change_that_arrives_between_the_prompt_and_the_phrase_has_the_command_ask_a
     // The phrase is typed: nothing is made over what the prompt showed,
     // and the command asks again, with what the device holds now.
     at.types(&words);
-    at.says("A change reached this device while you were answering.");
-    at.says("This asks again");
+    at.says("A change reached this device while you answered.");
+    at.says("This command asks again");
     at.says("The change that the recovery phrase will sign (change 3):");
     at.says("Make this change?")
         .says("Type yes to go on")
@@ -1674,8 +1695,8 @@ fn a_change_that_arrives_between_the_prompt_and_the_phrase_has_the_command_ask_a
     // the change: what it is handed brings none, and nothing is done.
     let mut at = laptop.at_terminal(&["add-device", &key_of(&desktop), "--name", "another"]);
     at.says(&format!(
-        "({}) \"desktop\" is one of your devices already: this hands it the last change again, and \
-         adds nothing.",
+        "({}) \"desktop\" is one of your devices already. This sends it the last change again, \
+         and adds nothing.",
         words_of(&key_of(&desktop))
     ));
     at.says("Type yes to go on").types("yes");
@@ -1689,8 +1710,8 @@ fn a_change_that_arrives_between_the_prompt_and_the_phrase_has_the_command_ask_a
     at.says("This device is one of several.");
     at.says("Type yes to go on").types("yes");
     at.says(
-        "So far: what was handed over brings no change that this device has not applied: \
-         nothing was done.",
+        "So far: what was sent has no change that this device does not have already. Nothing was \
+         done.",
     );
     drop(at);
     assert_eq!(look(&desktop)["change"], 3);
@@ -1706,12 +1727,12 @@ fn a_change_that_arrives_between_the_prompt_and_the_phrase_has_the_command_ask_a
     at.says("Type yes to go on").types("yes");
     at.done();
     let mut at = desktop.at_terminal(&["accept", &key_of(&other)]);
-    at.says("This device is one of several. It takes, within the hour, only what the device (");
+    at.says("This device is one of several. Within the hour, it takes only what the device (");
     at.says("Anything else moves nothing.");
     at.says("Type yes to go on").types("yes");
     at.says(
-        "So far: what was handed over is under another recovery phrase than the one this device \
-         follows, and this device is one of several: nothing moved.",
+        "So far: what was sent is under another recovery phrase than this device, and this \
+         device is one of several devices. Nothing moved.",
     );
     drop(at);
     let mut now = holds(&desktop);
@@ -1761,7 +1782,8 @@ fn a_device_that_leaves_says_so_and_a_new_key_starts_it_afresh() {
     // `cordelia phrase` on one of several: it asks first.
     let mut at = desktop.at_terminal(&["phrase", "--name", "desktop"]);
     at.says(
-        "This device leaves the 2 devices it is with and starts again alone, under a new phrase.",
+        "This device leaves the 2 devices that it is with, and starts again alone under a new \
+         recovery phrase.",
     );
     at.says("Type yes to go on").types("yes");
     at.says("Press Enter when you have");
@@ -1782,9 +1804,9 @@ fn a_device_that_leaves_says_so_and_a_new_key_starts_it_afresh() {
     // Each device it left shows that it left, until a person clears it
     // there.
     let left = format!(
-        "({}) \"desktop\" left, and started again under another recovery phrase. It still has the \
-         secret it had, and is still on your list of devices: to cut it off, remove it with \
-         `cordelia remove-device` and your recovery phrase",
+        "({}) \"desktop\" left, and started again under another recovery phrase. It still has \
+         the secret that it had, and it is still on your list of devices. To cut it off, run \
+         `cordelia remove-device` with your recovery phrase",
         words_of(&desktop_key)
     );
     for device in [&laptop, &tablet] {
@@ -1797,7 +1819,7 @@ fn a_device_that_leaves_says_so_and_a_new_key_starts_it_afresh() {
         assert!(device.cli(&["status"]).contains(&left));
     }
     let listed = laptop.cli(&["devices"]);
-    assert!(listed.contains("has said that it left"), "{listed}");
+    assert!(listed.contains("It said that it left"), "{listed}");
     // The laptop is told three things: the two additions, and this. A
     // person clears the last there, and it is shown there no more.
     assert_eq!(notices(&laptop).len(), 3);
@@ -1821,7 +1843,7 @@ fn a_device_that_leaves_says_so_and_a_new_key_starts_it_afresh() {
     // The desktop is alone under a phrase. The laptop hands it what it
     // holds again: it still counts there.
     let mut at = laptop.at_terminal(&["add-device", &desktop_key, "--name", "desktop"]);
-    at.says("This key counts as one of your devices already");
+    at.says("That device already counts as one of your devices");
     at.says("Type yes to go on").types("yes");
     at.done();
     // While sync is on there, `accept` is refused: sending its folders
@@ -1832,19 +1854,19 @@ fn a_device_that_leaves_says_so_and_a_new_key_starts_it_afresh() {
     let said = desktop.at_terminal(&["accept", &laptop_key]).refused();
     assert!(
         said.contains(
-            "sync is on here, and this device is alone under a recovery phrase: `cordelia sync \
-             off` first, so that sending its folders to another set of devices takes two acts."
+            "sync is on here, and this device is alone under a recovery phrase. Run `cordelia \
+             sync off` first. Then it takes two acts to send its folders to other devices."
         ),
         "{said}"
     );
     assert_eq!(text(&look(&desktop), "among"), "alone");
     desktop.cli(&["sync", "off"]);
     let mut at = desktop.at_terminal(&["accept", &laptop_key]);
-    at.says("The recovery phrase that this device follows stops working here");
+    at.says("The recovery phrase that this device is under stops working here");
     at.says("Type yes to go on").types("yes");
     let said = at.done();
     assert!(
-        said.contains("This device has left the recovery phrase it followed alone, and has joined"),
+        said.contains("This device left the recovery phrase that it was alone under, and joined"),
         "{said}"
     );
     assert_eq!(text(&look(&desktop), "among"), "several");
@@ -1869,18 +1891,18 @@ fn a_device_that_leaves_says_so_and_a_new_key_starts_it_afresh() {
     );
 
     let mut at = tablet.at_terminal(&["init", "--new-key"]);
-    at.says("This gives this device a new key. It leaves the 2 devices it is with");
+    at.says("This gives this device a new device ID. It leaves the 2 devices that it is with");
     at.says("It keeps its memory folders and their mappings");
     at.says("Type yes to go on").types("yes");
     let said = at.done();
     // It waited for its relay to be sent what it leaves behind, before
     // the key that could send it was gone.
     assert!(
-        said.contains("Telling the relays what this device leaves behind..."),
+        said.contains("This device tells the relays what it leaves behind..."),
         "{said}"
     );
     assert!(!said.contains("Could not send it"), "{said}");
-    assert!(said.contains("This device has a new key:"), "{said}");
+    assert!(said.contains("This device has a new device ID:"), "{said}");
     let new_key = key_of(&tablet);
     assert_ne!(new_key, tablet_key);
     assert!(said.contains(&new_key), "{said}");
@@ -1889,8 +1911,8 @@ fn a_device_that_leaves_says_so_and_a_new_key_starts_it_afresh() {
     let restart = cordelia_api::commands::restart_command(std::env::consts::OS);
     assert!(
         said.contains(&format!(
-            "The node still runs under the old key. Before anything else, restart the \
-             node:\r\n  {restart}\r\nThen run `cordelia status`.\r\n"
+            "The node still runs with the old device ID. Before anything else, restart the \
+             node:\r\n  {restart}\r\nThen run cordelia status.\r\n"
         )),
         "{said}"
     );
@@ -1900,8 +1922,8 @@ fn a_device_that_leaves_says_so_and_a_new_key_starts_it_afresh() {
     let said = tablet.refused(&["devices"]);
     assert!(
         said.contains(&format!(
-            "this device was given a new key, and the node still runs under the old one. \
-             Restart the node:\n  {restart}\nThen run `cordelia status`.\n"
+            "this device has a new device ID, but the node still runs under the old one. Restart \
+             the node:\n  {restart}\nThen run cordelia status.\n"
         )),
         "{said}"
     );
@@ -1996,7 +2018,10 @@ fn two_changes_made_apart_are_settled_with_the_phrase() {
     // nothing to settle.
     let said = laptop.at_terminal(&["settle"]).refused();
     assert!(
-        said.contains("this device has seen no two changes made apart: there is nothing to settle"),
+        said.contains(
+            "this device has seen no two changes made separately. There is nothing to \
+                       settle"
+        ),
         "{said}"
     );
 
@@ -2005,12 +2030,12 @@ fn two_changes_made_apart_are_settled_with_the_phrase() {
     for device in [&laptop, &desktop] {
         let mut at = renews(device, &[], &words);
         at.says("The change is made (change 3).");
-        at.says("keep this machine on:");
+        at.says("keep this machine on, because");
         // It stays, and does not say that the machine may be closed:
         // no relay holds the change.
         let said = at.hears_for(std::time::Duration::from_secs(3));
         assert!(
-            !said.contains("has sent all it has: you may close this machine"),
+            !said.contains("has sent all that it has. You can close this machine"),
             "{said}"
         );
         drop(at);
@@ -2035,8 +2060,7 @@ fn two_changes_made_apart_are_settled_with_the_phrase() {
     for device in [forked, other] {
         assert_eq!(text(&look(device), "state"), "applied", "{}", device.name);
     }
-    let set_aside =
-        "was put aside. To settle it, run `cordelia settle` and type your recovery phrase";
+    let set_aside = "was put aside. To settle it, run `cordelia settle` with your recovery phrase";
     let status = forked.cli(&["status"]);
     assert!(
         status.contains("Devices:   a change to your devices was made separately, and put aside"),
@@ -2046,7 +2070,7 @@ fn two_changes_made_apart_are_settled_with_the_phrase() {
     let listed = forked.cli(&["devices"]);
     assert!(listed.contains(set_aside), "{listed}");
     assert!(
-        listed.contains("The change made apart (change 3, made on"),
+        listed.contains("The change made separately (change 3, made on"),
         "{listed}"
     );
     // A change made there is the settlement (rule 21): the route hands
@@ -2060,19 +2084,17 @@ fn two_changes_made_apart_are_settled_with_the_phrase() {
 
     // The settlement, made by `cordelia renew`.
     let mut at = forked.at_terminal(&["renew"]);
-    at.says("2 changes were made apart. Each is shown from its signed bytes.");
-    at.says("Change 3 (this device follows):");
-    at.says("Change 3 (set aside):");
+    at.says("2 changes were made separately. This shows each from its signed bytes.");
+    at.says("Change 3 (this device is on):");
+    at.says("Change 3 (put aside):");
     at.says("undoes no removal");
     at.says(&format!(
         "({}) {:?}, a device of every change shown:",
         words_of(&key_of(other)),
         other.name
     ));
-    at.says(
-        "Type `stays` or `removed`, or `neither` (it is in no list, and is added again by hand)",
-    )
-    .types("stays");
+    at.says("Type stays or removed, or neither (it goes in no list, and you add it again by hand)")
+        .types("stays");
     at.says("The change that the recovery phrase will sign (change 4):");
     at.says("devices (2):");
     at.says("Make this change?")
@@ -2264,7 +2286,8 @@ fn a_phrase_is_shown_only_on_a_terminal_and_is_cleared_from_it() {
     // At a terminal: the words are shown on the other screen, which is
     // cleared, with what scrolled off, before it is put away.
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     at.says("Press Enter when you have");
     let words = words_shown(&at.said);
     let rows = rows_shown(&at.said).to_string();
@@ -2306,7 +2329,7 @@ fn a_phrase_is_not_shown_inside_a_terminal_that_keeps_what_is_shown() {
     let said = at.refused_within(std::time::Duration::from_secs(60));
     assert_eq!(
         said,
-        "Error: this terminal can keep what is shown in its scrollback.\r\nRun `cordelia phrase` \
+        "Error: this terminal can keep what it shows in its scrollback.\r\nRun `cordelia phrase` \
          in a terminal outside `screen`. Nothing was made.\r\n"
     );
     assert_eq!(text(&look(&laptop), "state"), "no_phrase");
@@ -2337,7 +2360,8 @@ fn on_a_terminal_narrower_than_the_rows_the_words_are_shown_one_to_a_line() {
     wait_for("the laptop is up", &[&laptop], 30, || healthy(&laptop));
 
     let mut at = laptop.at_terminal_of(58, 19, &["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     let shown = at.says_one_of(&["Press Enter when you have", "too small"]);
     assert_eq!(shown, 0, "{}", at.said);
     let rows = rows_shown(&at.said).to_string();
@@ -2389,16 +2413,17 @@ fn on_a_terminal_too_small_for_the_twelve_words_nothing_is_shown_or_made() {
     for (has, needs) in [
         ((80, 7), (80, 8)),
         ((58, 18), (58, 19)),
-        ((13, 200), (14, 29)),
+        ((13, 200), (14, 28)),
     ] {
         let mut at = laptop.at_terminal_of(has.0, has.1, &["phrase", "--name", "laptop"]);
-        at.says("press Enter to see your new phrase").types("");
+        at.says("press Enter to see your new recovery phrase")
+            .types("");
         let stopped = at.says_one_of(&["too small", "Press Enter when you have"]);
         assert_eq!(stopped, 0, "{has:?}:\n{}", at.said);
         let said = at.refused_within(soon);
         let too_small = format!(
-            "Error: this terminal is too small to show the twelve words: it has {} columns and {} \
-             lines.\r\nThey need {} columns and {} lines. Nothing was made.\r\n",
+            "Error: this terminal is too small to show the twelve words. It has {} columns and \
+             {} lines.\r\nThe words need {} columns and {} lines. Nothing was made.\r\n",
             has.0, has.1, needs.0, needs.1
         );
         assert!(said.ends_with(&too_small), "{has:?}:\n{said:?}");
@@ -2410,7 +2435,8 @@ fn on_a_terminal_too_small_for_the_twelve_words_nothing_is_shown_or_made() {
 
     // With the eighth line, the rows of four are shown.
     let mut at = laptop.at_terminal_of(80, 8, &["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     let shown = at.says_one_of(&["Press Enter when you have", "too small"]);
     assert_eq!(shown, 0, "{}", at.said);
     let words = words_shown(&at.said);
@@ -2461,15 +2487,18 @@ fn a_new_key_that_is_stopped_takes_back_the_word_that_the_device_left() {
 
     // Stopped at the second yes.
     let mut at = tablet.at_terminal(&["init", "--new-key"]);
-    at.says("This gives this device a new key")
+    at.says("This gives this device a new device ID")
         .says("Type yes to go on")
         .types("yes");
-    at.says("Telling the relays what this device leaves behind");
+    at.says("This device tells the relays what it leaves behind");
     assert_eq!(own_entries(), (stood + 1, 0), "its word that it left");
-    at.says("Go on without having told them?")
+    at.says("Go on, although they do not know that it left?")
         .says("Type yes to go on")
         .types("no");
-    at.says("Stopped. This device keeps its key and what it holds, and has taken back its word");
+    at.says(
+        "Stopped. This device keeps its device ID and what it has, and it no longer says \
+             that it left",
+    );
     at.done();
     assert_eq!(std::fs::read(&key_file).unwrap(), key_before);
     assert_eq!(
@@ -2483,10 +2512,10 @@ fn a_new_key_that_is_stopped_takes_back_the_word_that_the_device_left() {
     // Gone on with: the key file is replaced whole.
     let mut at = tablet.at_terminal(&["init", "--new-key"]);
     at.says("Type yes to go on").types("yes");
-    at.says("Go on without having told them?")
+    at.says("Go on, although they do not know that it left?")
         .says("Type yes to go on")
         .types("yes");
-    at.says("This device has a new key");
+    at.says("This device has a new device ID");
     at.done();
     let key_after = std::fs::read(&key_file).unwrap();
     assert_eq!(key_after.len(), 32);
@@ -2517,7 +2546,8 @@ fn ctrl_c_is_read_as_a_key_and_what_was_typed_ahead_answers_nothing() {
 
     // While the screen that shows a new phrase is up.
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     at.says("Press Enter when you have");
     assert_eq!(at.is_as_it_was(), (false, false), "each key is read");
     let shown = rows_shown(&at.said).to_string();
@@ -2533,7 +2563,8 @@ fn ctrl_c_is_read_as_a_key_and_what_was_typed_ahead_answers_nothing() {
     // While what is typed is hidden: at the words typed back, in the
     // middle of a word, and at the phrase of a change.
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     at.says("Press Enter when you have").types("");
     at.says("Now type the words back");
     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -2559,7 +2590,8 @@ fn ctrl_c_is_read_as_a_key_and_what_was_typed_ahead_answers_nothing() {
     // or a line. The words are typed back with all three, and are the
     // phrase: no word got a cross.
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     at.says("Press Enter when you have");
     let words = words_shown(&at.said);
     at.types("");
@@ -2573,7 +2605,7 @@ fn ctrl_c_is_read_as_a_key_and_what_was_typed_ahead_answers_nothing() {
     let typed_back = at.says_one_of(&["All twelve match.", "\u{2717}"]);
     assert_eq!(typed_back, 0, "a word got a cross:\n{}", at.said);
     let said = at.done();
-    assert!(said.contains("follows the new recovery phrase"), "{said}");
+    assert!(said.contains("is under the new recovery phrase"), "{said}");
     assert!(
         said.contains(&format!("{ASKS_THE_WORDS_BACK}\r\n\r\n{}", ticks(1, 12))),
         "{said:?}"
@@ -2594,7 +2626,7 @@ fn ctrl_c_is_read_as_a_key_and_what_was_typed_ahead_answers_nothing() {
     // An Enter pressed twice at the yes: the second is dropped before the
     // screen that shows the new phrase goes up, and the screen stays.
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("This replaces the recovery phrase that this device follows")
+    at.says("This replaces the recovery phrase that this device is under")
         .says("Type yes to go on")
         .presses(b"yes\n\n");
     at.says("Press Enter when you have");
@@ -2696,7 +2728,8 @@ fn each_word_of_the_list_gets_a_tick_and_nothing_that_is_typed_is_shown() {
     };
 
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     let (mut at, words) = makes_a_phrase_to_the_typing_back(at);
     types_each(&mut at, ASKS_THE_WORDS_BACK, &words);
     let said = at.done();
@@ -2733,7 +2766,8 @@ fn twelve_words_on_one_line_are_taken_in_their_order() {
     let all_ticks = |asks: &str| format!("{asks}\r\n\r\n{}", ticks(1, 12));
 
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     let (mut at, words) = makes_a_phrase_to_the_typing_back(at);
     let shown: Vec<&str> = words.split(' ').collect();
     let one_line = format!(
@@ -2763,8 +2797,8 @@ fn twelve_words_on_one_line_are_taken_in_their_order() {
     let mut at = renews_to_the_phrase(&laptop);
     at.types(&last_first.join(" "));
     let judged = at.says_one_of(&[
-        "It was mistyped: nothing was made.",
-        "it is not the one that this device follows: nothing was made.",
+        "It was mistyped, and nothing was made.",
+        "but not the recovery phrase that this device is under. Nothing was made.",
         "The change is made",
         "\u{2717}",
     ]);
@@ -2782,7 +2816,7 @@ fn twelve_words_on_one_line_are_taken_in_their_order() {
     let judged = at.says_one_of(&[
         "The change is made (change 2).",
         "It was mistyped",
-        "it is not the one that this device follows",
+        "but not the recovery phrase that this device is under",
         "\u{2717}",
     ]);
     assert_eq!(judged, 0, "{}", at.said);
@@ -2813,7 +2847,8 @@ fn a_word_that_is_not_in_the_list_is_asked_again_and_is_no_miss() {
     let laptop = device_started("laptop", &relay);
 
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     let (mut at, words) = makes_a_phrase_to_the_typing_back(at);
     let shown: Vec<&str> = words.split(' ').collect();
     let another = another_word_than(shown[0]);
@@ -2867,7 +2902,7 @@ fn a_word_that_is_not_in_the_list_is_asked_again_and_is_no_miss() {
     let judged = at.says_one_of(&[
         "The change is made (change 2).",
         "It was mistyped",
-        "it is not the one that this device follows",
+        "but not the recovery phrase that this device is under",
         "Type word",
     ]);
     assert_eq!(judged, 0, "{}", at.said);
@@ -2956,8 +2991,8 @@ fn where_a_phrase_is_proved_a_wrong_word_of_the_list_gets_the_tick_of_the_right_
     let with_anothers = at.refused_within(Duration::from_secs(60));
     assert!(
         with_anothers.contains(&format!(
-            "{all_ticks}Error: that is a recovery phrase, and it is not the one that this device \
-             follows: nothing was made."
+            "{all_ticks}Error: that is a recovery phrase, but not the recovery phrase that this \
+             device is under. Nothing was made."
         )),
         "{with_anothers:?}"
     );
@@ -2978,8 +3013,8 @@ fn where_a_phrase_is_proved_a_wrong_word_of_the_list_gets_the_tick_of_the_right_
         at.types(word);
     }
     at.says(
-        "these words are not a recovery phrase: at least one of them is not the word it was. It \
-         was mistyped: nothing was made. Type it again.",
+        "these words are not a recovery phrase. At least one of them is not the word that it \
+         was. It was mistyped, and nothing was made. Type it again.",
     );
     // And then the device's own, at the same command.
     at.says(ASKS_THE_PHRASE).types(&words);
@@ -3026,7 +3061,7 @@ fn where_a_phrase_is_proved_a_wrong_word_of_the_list_gets_the_tick_of_the_right_
         let to = asked + to_the_twelfth(said, ASKS_THE_PHRASE, 0).len();
         said[..to].replace(change, "(change N)")
     };
-    let fetched = |said: &str| !said.contains("Could not fetch");
+    let fetched = |said: &str| !said.contains("Could not get");
     if fetched(&with_anothers) && fetched(&with_the_right) {
         assert_eq!(
             to_its_twelfth(&with_anothers, "(change 2)"),
@@ -3099,7 +3134,8 @@ fn a_word_typed_back_that_is_not_the_word_shown_is_said_and_the_third_stops_the_
 
     // The third miss, at a third word: the command stops.
     let mut at = laptop.at_terminal_through(through.port, &["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     let (mut at, words) = makes_a_phrase_to_the_typing_back(at);
     let shown: Vec<&str> = words.split(' ').collect();
     let to_the_ninth = two_misses(&mut at, &shown);
@@ -3113,14 +3149,14 @@ fn a_word_typed_back_that_is_not_the_word_shown_is_said_and_the_third_stops_the_
     let said = at.refused_within(std::time::Duration::from_secs(60));
     assert!(
         said.contains(&format!(
-            "{to_the_ninth}   9. \u{2717}\r\nError: Three tries did not match. Nothing was made, \
-             and the words you were shown are not a recovery phrase: do not keep them. Run \
-             `cordelia phrase` again."
+            "{to_the_ninth}   9. \u{2717}\r\nError: Three tries did not match. Nothing was made. \
+             The words that you saw are not a recovery phrase. Do not keep them. Run `cordelia \
+             phrase` again."
         )),
         "{said:?}"
     );
     assert!(!said.contains("All twelve match."), "{said}");
-    assert!(!said.contains("follows the new recovery phrase"), "{said}");
+    assert!(!said.contains("is under the new recovery phrase"), "{said}");
     // Nothing was made, and the node was asked to make nothing.
     assert_eq!(asked_to_make(), 0);
     assert!(
@@ -3134,7 +3170,8 @@ fn a_word_typed_back_that_is_not_the_word_shown_is_said_and_the_third_stops_the_
 
     // Two misses, and then each word as it was shown: the phrase.
     let mut at = laptop.at_terminal_through(through.port, &["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     let (mut at, words) = makes_a_phrase_to_the_typing_back(at);
     let shown: Vec<&str> = words.split(' ').collect();
     let to_the_ninth = two_misses(&mut at, &shown);
@@ -3149,7 +3186,7 @@ fn a_word_typed_back_that_is_not_the_word_shown_is_said_and_the_third_stops_the_
         )),
         "{said:?}"
     );
-    assert!(said.contains("follows the new recovery phrase"), "{said}");
+    assert!(said.contains("is under the new recovery phrase"), "{said}");
     assert_eq!(asked_to_make(), 1);
     let seen = look(&laptop);
     assert_eq!(
@@ -3182,7 +3219,8 @@ fn a_miss_is_said_after_its_pause_and_any_other_word_is_answered_at_once() {
     wait_for("the laptop is up", &[&laptop], 30, || healthy(&laptop));
 
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     let (mut at, words) = makes_a_phrase_to_the_typing_back(at);
     let shown: Vec<&str> = words.split(' ').collect();
     let line = |word: &str| format!("{word}\n").into_bytes();
@@ -3264,8 +3302,8 @@ fn a_miss_is_said_after_its_pause_and_any_other_word_is_answered_at_once() {
     let said = at.refused_within(Duration::from_secs(60));
     let all = format!(
         "{ASKS_THE_WORDS_BACK}\r\n\r\n{}{}{}   4. \u{2717}\r\nError: Three tries did not match. \
-         Nothing was made, and the words you were shown are not a recovery phrase: do not keep \
-         them. Run `cordelia phrase` again.\r\n",
+         Nothing was made. The words that you saw are not a recovery phrase. Do not keep them. \
+         Run `cordelia phrase` again.\r\n",
         not_in_the_list(1).repeat(3),
         ticks(1, 3),
         does_not_match(4).repeat(2),
@@ -3306,7 +3344,8 @@ fn what_is_typed_while_a_miss_waits_is_not_taken_as_the_next_word() {
     };
 
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     let (mut at, words) = makes_a_phrase_to_the_typing_back(at);
     let shown: Vec<&str> = words.split(' ').collect();
     let another = another_word_than(shown[1]);
@@ -3390,8 +3429,8 @@ fn a_phrase_mistyped_three_times_is_refused_and_nothing_is_made() {
     let laptop = device_started("laptop", &relay);
     let words = makes_a_phrase(&laptop, "laptop");
     let no_phrase = mistyped(&words, 3);
-    let says = "these words are not a recovery phrase: at least one of them is not the word it was. \
-                It was mistyped: nothing was made.";
+    let says = "these words are not a recovery phrase. At least one of them is not the word that \
+                it was. It was mistyped, and nothing was made.";
 
     let mut at = renews_to_the_phrase(&laptop);
     for _ in 0..2 {
@@ -3458,7 +3497,7 @@ fn where_a_phrase_is_proved_a_right_word_and_a_wrong_one_are_ticked_alike_in_tim
     let wrong = ticked_in(&mut at, anothers);
     let said = at.refused_within(Duration::from_secs(60));
     assert!(
-        said.contains("it is not the one that this device follows: nothing was made."),
+        said.contains("but not the recovery phrase that this device is under. Nothing was made."),
         "{said}"
     );
     let mut at = renews_to_the_phrase(&laptop);
@@ -3491,7 +3530,8 @@ fn the_words_are_shown_numbered_and_are_gone_from_the_screen_afterwards() {
     wait_for("the laptop is up", &[&laptop], 30, || healthy(&laptop));
 
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     at.says("Press Enter when you have");
     let rows = rows_shown(&at.said).to_string();
     let words = words_shown(&at.said);
@@ -3520,9 +3560,10 @@ fn the_words_are_shown_numbered_and_are_gone_from_the_screen_afterwards() {
     // What is said around them.
     assert!(
         at.said.ends_with(&format!(
-            "\x1b[?1049h\x1b[H\x1b[2J\x1b[3JYour recovery phrase (shown once):\r\n\r\n{rows}\r\n\r\n\
-             Write the twelve words down, in order. Keep them where only you can read them.\r\n\
-             Press Enter when you have. The words are then cleared from the screen. "
+            "\x1b[?1049h\x1b[H\x1b[2J\x1b[3JYour recovery phrase (shown \
+             once):\r\n\r\n{rows}\r\n\r\nWrite the twelve words down, in order. Keep them where \
+             only you can read them.\r\nPress Enter when you have written them. Then the \
+             screen clears them. "
         )),
         "{:?}",
         at.said
@@ -3543,7 +3584,7 @@ fn the_words_are_shown_numbered_and_are_gone_from_the_screen_afterwards() {
     assert_eq!(said.matches(&rows).count(), 1, "{said:?}");
     let put_away = said.find("\x1b[?1049l").expect("the screen is put away");
     assert!(
-        said[..put_away].ends_with("screen. \x1b[H\x1b[2J\x1b[3J"),
+        said[..put_away].ends_with("clears them. \x1b[H\x1b[2J\x1b[3J"),
         "{said:?}"
     );
     let afterwards = &said[put_away..];
@@ -3582,7 +3623,8 @@ fn a_person_who_goes_on_typing_after_a_miss_spends_one_miss_and_not_three() {
     wait_for("the laptop is up", &[&laptop], 30, || healthy(&laptop));
 
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     let (mut at, words) = makes_a_phrase_to_the_typing_back(at);
     let shown: Vec<&str> = words.split(' ').collect();
     let line = |word: &str| format!("{word}\n").into_bytes();
@@ -3675,7 +3717,7 @@ fn where_a_phrase_is_proved_what_is_typed_on_after_a_cross_is_not_taken_for_the_
     let judged = at.says_one_of(&[
         "The change is made (change 2).",
         "It was mistyped",
-        "it is not the one that this device follows",
+        "but not the recovery phrase that this device is under",
         "Type word",
     ]);
     assert_eq!(judged, 0, "{}", at.said);
@@ -3723,7 +3765,8 @@ fn the_prompt_ends_with_the_line_that_the_twelfth_word_is_on() {
 
     // The words typed back. Thirteen on one line.
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     let (mut at, words) = makes_a_phrase_to_the_typing_back(at);
     at.sends(format!("{words} thirteenth\n").as_bytes());
     let (made, said, left) = at.ends_and_leaves();
@@ -3794,7 +3837,8 @@ fn every_way_out_of_the_prompt_drops_what_was_typed_ahead() {
     // command said from the line that asks, and what it left.
     let typed_back = |typed: &dyn Fn(&[&str]) -> Vec<u8>| -> (String, String) {
         let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-        at.says("press Enter to see your new phrase").types("");
+        at.says("press Enter to see your new recovery phrase")
+            .types("");
         let (mut at, words) = makes_a_phrase_to_the_typing_back(at);
         let shown: Vec<&str> = words.split(' ').collect();
         at.says("   1. ");
@@ -3894,25 +3938,28 @@ fn a_chain_of_two_is_removed_with_the_device_that_added_it() {
 
     // The input ends at the confirmation of this machine: nothing is made.
     let mut at = laptop.at_terminal(&["remove-device", &desktop_key]);
-    at.says("Type `list` to list this machine and go on.")
+    at.says("Type list to list this machine and go on.")
         .ends_the_input();
     let said = at.refused_within(std::time::Duration::from_secs(60));
     assert!(!said.contains("Make this change?"), "{said}");
     assert_eq!(look(&laptop)["change"], 1);
 
     let mut at = laptop.at_terminal(&["remove-device", &desktop_key]);
-    at.says("To be removed:");
+    at.says("The device to remove:");
     // The tablet and the phone go with it, in one line, with no question.
-    at.says("Removed with it, as the device being removed added them since the last change:")
-        .says("tablet")
-        .says("phone");
-    at.says("was signed before this machine was added, so it does not list this machine.")
-        .says("Type `list` to list this machine and go on.")
+    at.says(
+        "These devices are removed with it, because the device that you remove added them \
+             after the last change:",
+    )
+    .says("tablet")
+    .says("phone");
+    at.says("was signed before this machine was added. So it does not list this machine.")
+        .says("Type list to list this machine and go on.")
         .types("list");
     at.says("The change that the recovery phrase will sign (change 2):");
     at.says("devices (1):");
     at.says("(this device)");
-    at.says("removed keys (3):");
+    at.says("removed devices (3):");
     at.says("Make this change?")
         .says("Type yes to go on")
         .types("yes");
@@ -3921,7 +3968,7 @@ fn a_chain_of_two_is_removed_with_the_device_that_added_it() {
     at.says("The change is made (change 2).");
     let said = at.done();
     // Neither was asked about.
-    assert!(!said.contains("Type `stays` or `removed`"), "{said}");
+    assert!(!said.contains("Type stays or removed"), "{said}");
     let seen = look(&laptop);
     assert_eq!(seen["change"], 2, "{seen}");
     assert_eq!(seen["devices"].as_array().unwrap().len(), 1, "{seen}");
@@ -3981,12 +4028,12 @@ fn a_devices_word_that_it_left_outlives_the_next_change() {
     // is asked about, and that it has said it left is said.
     laptop.stop();
     let mut at = desktop.at_terminal(&["renew"]);
-    at.says("Type `list` to list this machine and go on.")
+    at.says("Type list to list this machine and go on.")
         .types("list");
     at.says("tablet")
         .says("added since the last change, from")
-        .says("It has said that it left, and started again under another phrase");
-    at.says("Type `stays` or `removed`").types("stays");
+        .says("It said that it left, and started again under another recovery phrase");
+    at.says("Type stays or removed").types("stays");
     at.says("devices (3):");
     at.says("Make this change?")
         .says("Type yes to go on")
@@ -4022,12 +4069,12 @@ fn a_devices_word_that_it_left_outlives_the_next_change() {
     // suggested.
     let mut at = desktop.at_terminal(&["renew"]);
     at.says("tablet")
-        .says("a device of the last change. It has said that it left");
-    at.says("Type `stays` or `removed`").types("");
-    at.says("That is none of the answers. No answer is suggested: type one.");
-    at.says("Type `stays` or `removed`").types("removed");
+        .says("a device of the last change. It said that it left");
+    at.says("Type stays or removed").types("");
+    at.says("That is not one of the answers. No answer is suggested. Type one of them.");
+    at.says("Type stays or removed").types("removed");
     at.says("devices (2):");
-    at.says("removed keys (1):");
+    at.says("removed devices (1):");
     at.says("Make this change?")
         .says("Type yes to go on")
         .types("yes");
@@ -4098,7 +4145,8 @@ fn a_process_that_holds_the_phrase_cannot_be_dumped_and_the_wait_is_in_another_i
 
     // `cordelia phrase`, while the words are on the screen.
     let mut at = laptop.at_terminal(&["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     at.says("Press Enter when you have");
     #[cfg(target_os = "linux")]
     assert_eq!(guarded(at.pid()), (true, "0 0".to_string()));
@@ -4148,10 +4196,10 @@ fn a_process_that_holds_the_phrase_cannot_be_dumped_and_the_wait_is_in_another_i
             assert!(unguarded, "the image that waits");
         }
     }
-    at.says("You may close this machine once every relay has the change");
+    at.says("You can close this machine when every relay has the change");
     let said = at.done();
     assert!(
-        said.contains("has sent all it has: you may close this machine"),
+        said.contains("has sent all that it has. You can close this machine"),
         "{said}"
     );
 }
@@ -4176,7 +4224,8 @@ fn no_word_of_a_new_phrase_reaches_the_node() {
 
     let through = Answers::in_the_place_of(&laptop, |_, _| {});
     let mut at = laptop.at_terminal_through(through.port, &["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     at.says("Press Enter when you have");
     let words = words_shown(&at.said);
     at.types("");
@@ -4306,16 +4355,16 @@ fn a_command_refuses_what_names_another_key_as_this_device() {
     let said = laptop
         .at_terminal_through(passes_on.port, &["devices"])
         .done();
-    assert!(said.contains("Added since:"), "{said}");
+    assert!(said.contains("Added since the last change:"), "{said}");
     let mut at = laptop.at_terminal_through(passes_on.port, &["renew"]);
     at.says("added since the last change")
-        .says("Type `stays` or `removed`");
+        .says("Type stays or removed");
     drop(at);
 
     // A command that is refused here asks nothing first: it ends by
     // itself, and is not waited for where it asks.
     let soon = std::time::Duration::from_secs(60);
-    let refusal = "does not name this device's key";
+    let refusal = "does not name this device (";
     let said = laptop
         .at_terminal_through(stand_in.port, &["renew"])
         .refused_within(soon);
@@ -4325,7 +4374,7 @@ fn a_command_refuses_what_names_another_key_as_this_device() {
     let restart = cordelia_api::commands::restart_command(std::env::consts::OS);
     assert!(
         said.contains(&format!(
-            "If this device was given a new key, restart the node:\r\n  {restart}\r\n"
+            "If this device got a new device ID, restart the node:\r\n  {restart}\r\n"
         )),
         "{said}"
     );
@@ -4333,7 +4382,7 @@ fn a_command_refuses_what_names_another_key_as_this_device() {
     for never in [
         "Type your recovery phrase, one word at a time",
         "Make this change?",
-        "Type `stays`",
+        "Type stays",
         "(this device)",
     ] {
         assert!(!said.contains(never), "{never:?} in:\n{said}");
@@ -4410,22 +4459,23 @@ fn a_command_whose_answer_was_lost_asks_the_node_again_before_it_says_anything()
         |path| (path == "/api/v1/phrase/make").then_some(false),
     );
     let mut at = laptop.at_terminal_through(never.port, &["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     at.says("Press Enter when you have");
     let words = words_shown(&at.said);
     at.types("");
     at.says("Now type the words back").types(&words);
-    at.says("The node's answer was lost. Asking it again...");
+    at.says("The node's answer was lost. This command asks the node again...");
     let said = at.refused();
     assert!(
-        said.contains("it is not known whether the node made the new phrase"),
+        said.contains("it is not known if the node made the new recovery phrase"),
         "{said}"
     );
     assert!(
         said.contains("KEEP the twelve words until `cordelia devices` shows"),
         "{said}"
     );
-    assert!(!said.contains("do not keep them"), "{said}");
+    assert!(!said.contains("Do not keep them"), "{said}");
     assert!(!said.contains("Nothing was made"), "{said}");
     // It names the words that the new phrase's key is told by.
     let key = cordelia_crypto::phrase::Phrase::parse(&words)
@@ -4434,7 +4484,7 @@ fn a_command_whose_answer_was_lost_asks_the_node_again_before_it_says_anything()
         .unwrap();
     let told_by = cordelia_crypto::fingerprint::shown(&key);
     assert!(
-        said.contains(&format!("shown there as ({told_by})")),
+        said.contains(&format!("It shows the new one as ({told_by})")),
         "{said}"
     );
     assert_eq!(text(&look(&laptop), "state"), "no_phrase");
@@ -4447,14 +4497,15 @@ fn a_command_whose_answer_was_lost_asks_the_node_again_before_it_says_anything()
         |path| (path == "/api/v1/phrase/make").then_some(true),
     );
     let mut at = laptop.at_terminal_through(after.port, &["phrase", "--name", "laptop"]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     at.says("Press Enter when you have");
     let words = words_shown(&at.said);
     at.types("");
     at.says("Now type the words back").types(&words);
-    at.says("The node's answer was lost. Asking it again...");
+    at.says("The node's answer was lost. This command asks the node again...");
     let said = at.done();
-    assert!(said.contains("follows the new recovery phrase"), "{said}");
+    assert!(said.contains("is under the new recovery phrase"), "{said}");
     assert!(!said.contains("it is not known"), "{said}");
     let key = cordelia_crypto::phrase::Phrase::parse(&words)
         .unwrap()
@@ -4468,7 +4519,7 @@ fn a_command_whose_answer_was_lost_asks_the_node_again_before_it_says_anything()
     let listed = laptop.cli(&["devices"]);
     assert!(
         listed.contains(&format!(
-            "The recovery phrase it follows: ({}).",
+            "The recovery phrase that it is under: ({}).",
             phrase_words(&laptop)
         )),
         "{listed}"
@@ -4486,7 +4537,7 @@ fn a_command_whose_answer_was_lost_asks_the_node_again_before_it_says_anything()
         .types("yes");
     at.says("Type your recovery phrase, one word at a time")
         .types(&words);
-    at.says("The node's answer was lost. Asking it again...");
+    at.says("The node's answer was lost. This command asks the node again...");
     at.says("The change is made (change 2).");
     drop(at);
     assert_eq!(look(&laptop)["change"], 2);
@@ -4504,13 +4555,13 @@ fn a_command_whose_answer_was_lost_asks_the_node_again_before_it_says_anything()
         .types("yes");
     at.says("Type your recovery phrase, one word at a time")
         .types(&words);
-    at.says("The node's answer was lost. Asking it again...");
+    at.says("The node's answer was lost. This command asks the node again...");
     let said = at.refused();
     assert!(
-        said.contains("it is not known whether the node made the change"),
+        said.contains("it is not known if the node made the change"),
         "{said}"
     );
-    assert!(said.contains("Do not make it again"), "{said}");
+    assert!(said.contains("Do not make the change again"), "{said}");
     assert!(!said.contains("Nothing was made"), "{said}");
     assert_eq!(look(&laptop)["change"], 2);
 }
@@ -4560,10 +4611,10 @@ fn a_command_that_changes_anything_refuses_a_node_whose_version_it_cannot_learn(
             .at_terminal_through(silent.port, args)
             .refused_within(soon);
         assert!(
-            said.contains("The running node's version could not be learned."),
+            said.contains("Cordelia could not find the version of the running node."),
             "{args:?}: {said}"
         );
-        assert!(said.contains("nothing was done."), "{args:?}: {said}");
+        assert!(said.contains("Nothing was done."), "{args:?}: {said}");
         assert!(
             said.contains("cannot reach the local node at"),
             "{args:?}: {said}"
@@ -4622,7 +4673,7 @@ fn a_command_of_a_phrase_shows_no_word_where_the_node_is_held_up() {
             .refused_within(soon);
         assert!(said.contains(why), "{args:?}: {said}");
         assert!(
-            said.contains("no recovery phrase was shown or asked for, and nothing was done."),
+            said.contains("No recovery phrase was shown or asked for, and nothing was done."),
             "{args:?}: {said}"
         );
         for shown in [
@@ -4706,7 +4757,10 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
             .refused_within(soon);
         assert!(said.contains(note), "{args:?}: {said}");
         assert!(
-            said.contains("is not sent to a node of another version: nothing was done."),
+            said.contains(
+                "so Cordelia does not send it to a node of another version. Nothing was \
+                           done."
+            ),
             "{args:?}: {said}"
         );
         assert!(said.contains("restart"), "{args:?}: {said}");
@@ -4743,10 +4797,10 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
             .at_terminal_through(another.port, args)
             .refused_within(soon);
         assert!(
-            said.contains("only mapped folders sync"),
+            said.contains("Only mapped folders sync"),
             "{args:?}: {said}"
         );
-        assert!(said.contains("nothing was changed"), "{args:?}: {said}");
+        assert!(said.contains("nothing changed"), "{args:?}: {said}");
         assert!(!said.contains(note), "{args:?}: {said}");
         assert_eq!(another.asked().len(), before, "{args:?} asked the node");
     }
@@ -4764,7 +4818,10 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
             .at_terminal_through(another.port, args)
             .ends_within(soon);
         assert!(said.contains(note), "{args:?}: {said}");
-        assert!(!said.contains("is not sent to a node"), "{args:?}: {said}");
+        assert!(
+            !said.contains("does not send it to a node"),
+            "{args:?}: {said}"
+        );
         // `cordelia history` of a name that keeps nothing says so, and
         // is not refused for the node's version.
         if args != ["history", "notes"] {
@@ -4813,7 +4870,7 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
         .at_terminal_through(same.port, &["sync", "claude", "--mapped-only"])
         .done();
     assert!(
-        said.contains("Only mapped folders sync: that is the only scope there is."),
+        said.contains("Only mapped folders sync. There is no other scope."),
         "{said}"
     );
     let sent: Vec<Value> = same
@@ -4900,7 +4957,7 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
             .at_terminal_through(no_state.port, args)
             .refused_within(soon);
         assert!(
-            said.contains("says nothing of where this device stands"),
+            said.contains("does not say the state of this device"),
             "{args:?}: {said}"
         );
         // It says how the node is restarted on this system, and names no
@@ -5011,7 +5068,10 @@ fn a_command_that_opens_the_database_asks_the_data_directorys_lock() {
         assert!(!out.status.success(), "{args:?}: {said}");
         assert!(said.contains(note), "{args:?}: {said}");
         assert!(
-            said.contains("does not open it beside a node of another version: nothing was opened."),
+            said.contains(
+                "It does not do that while a node of another version runs. Nothing was \
+                           opened."
+            ),
             "{args:?}: {said}"
         );
         assert!(
@@ -5076,22 +5136,25 @@ fn a_command_that_opens_the_database_asks_the_data_directorys_lock() {
         (
             &["init", "--force"],
             format!(
-                "a node is running on the data directory {directory}, and this command opens \
-                 the node's database itself: nothing was opened, and nothing was changed. Stop \
-                 the node first (`{stop}`"
+                "a node runs on the data directory {directory}, and this command opens the \
+                 node's database itself. Nothing was opened, and nothing was changed. Stop the \
+                 node first, then run this command again. Where the node runs as the service \
+                 that the install script set up, this command stops it:\n  {stop}"
             ),
         ),
         (
             &["stats"],
-            format!("a node of another version is running on the data directory {directory}"),
+            format!("a node of another version runs on the data directory {directory}"),
         ),
         (
             &["stats", "--json"],
-            "does not open it beside a node of another version: nothing was opened.".into(),
+            "It does not do that while a node of another version runs. Nothing was opened.".into(),
         ),
         (
             &["channels"],
-            format!("or restart the node, so that it runs this command's version (`{restart}`)"),
+            format!(
+                "Or restart the node, so that it runs the version of this command:\n  {restart}"
+            ),
         ),
     ];
     for (args, says) in &refusals {
@@ -5110,7 +5173,7 @@ fn a_command_that_opens_the_database_asks_the_data_directorys_lock() {
     assert!(out.status.success(), "{said}");
     assert!(
         said.contains(&format!(
-            "Storage:\n  Not read:  a node of another version is running on the data directory \
+            "Storage:\n  Not read:  a node of another version runs on the data directory \
              {directory}"
         )),
         "{said}"
@@ -5132,13 +5195,13 @@ fn a_command_that_opens_the_database_asks_the_data_directorys_lock() {
     let refused = laptop.refused(&["init", "--force"]);
     assert!(
         refused.contains(&format!(
-            "a node is running on the data directory {}",
+            "a node runs on the data directory {}",
             laptop.data_dir().display()
         )),
         "{refused}"
     );
     assert!(
-        refused.contains("nothing was opened, and nothing was changed."),
+        refused.contains("Nothing was opened, and nothing was changed."),
         "{refused}"
     );
     assert_eq!(
@@ -5402,7 +5465,7 @@ fn not_heard_from_yet_runs_only_from_a_time_of_this_devices_own() {
     };
     let on_the_laptop = line_of(&laptop);
     assert!(
-        on_the_laptop.contains("yet, as far as this device has heard: adding it again"),
+        on_the_laptop.contains("yet, as far as this device knows. To send it the change, add it"),
         "{on_the_laptop}"
     );
     assert!(
@@ -5450,10 +5513,10 @@ fn amber_with(node: &Node, says: &str) -> Option<()> {
 /// machine may be closed, at end 1 or at end 2.
 fn says_not_that_it_may_be_closed(said: &str) {
     assert!(
-        !said.contains("has sent all it has: you may close this machine"),
+        !said.contains("has sent all that it has. You can close this machine"),
         "{said}"
     );
-    assert!(!said.contains("You may close this machine."), "{said}");
+    assert!(!said.contains("You can close this machine."), "{said}");
 }
 
 /// A change ends not done where a relay that lacks it cannot be reached
@@ -5484,7 +5547,7 @@ fn a_change_ends_not_done_where_a_relay_that_lacks_it_cannot_be_reached() {
     // all that was said, once the command has ended.
     assert!(
         said.contains(&format!(
-            "keep this machine on: {NO_SUCH_NAME} does not have the change yet"
+            "keep this machine on, because {NO_SUCH_NAME} does not have the change yet"
         )),
         "{said}"
     );
@@ -5499,18 +5562,22 @@ fn a_change_ends_not_done_where_a_relay_that_lacks_it_cannot_be_reached() {
     // since this device applied the change.
     for line in [
         format!(
-            "keep this machine on: {NO_SUCH_NAME} cannot be reached from here, and may not have \
-             the change yet: it has not answered since this device took in the latest change at "
+            "keep this machine on, because {NO_SUCH_NAME} cannot be reached from here. It \
+             possibly does not have the change yet. It has not answered since this device took \
+             in the latest change at "
         ),
         format!(
-            "  {NO_SUCH_NAME} cannot be reached from here, and may not have the change: it has not \
-             answered since this device took in the latest change at "
+            "  {NO_SUCH_NAME} cannot be reached from here. It possibly does not have the change. \
+             It has not answered since this device took in the latest change at "
         ),
-        format!("A device of yours that reaches only {NO_SUCH_NAME} may not know of the change."),
+        format!(
+            "A device of yours that reaches only {NO_SUCH_NAME} possibly does not know of \
+                 the change."
+        ),
         "It looks its name up every 30 seconds.".to_string(),
         format!(
             "The change is not known to be at {NO_SUCH_NAME}. This command ends here, with \
-             status 3. It does not say that you may close this machine."
+             status 3. It does not say that you can close this machine."
         ),
     ] {
         assert!(said.contains(&line), "{line}\n{said}");
@@ -5529,8 +5596,9 @@ fn a_change_ends_not_done_where_a_relay_that_lacks_it_cannot_be_reached() {
     let devices = laptop.cli(&["devices"]);
     assert!(
         devices.contains(&format!(
-            "  {NO_SUCH_NAME}: cannot be reached from here, and may not have the latest change to \
-             your devices: it has not answered since this device took in the latest change at "
+            "  {NO_SUCH_NAME}: cannot be reached from here. It possibly does not have the latest \
+             change to your devices. It has not answered since this device took in the latest \
+             change at "
         )),
         "{devices}"
     );
@@ -5633,11 +5701,11 @@ fn a_change_ends_not_done_where_the_relay_it_reaches_refuses_it() {
     );
     assert_eq!(status, Some(3), "{said}");
     for line in [
-        format!("  {reached} is reached, but has not stored the change: it had no room for it at"),
+        format!("  {reached} is reached, but has not stored the change. It had no room for it at"),
         "(it is full).".to_string(),
         format!(
-            "  {NO_SUCH_NAME} cannot be reached from here, and may not have the change: it has not \
-             answered since"
+            "  {NO_SUCH_NAME} cannot be reached from here. It possibly does not have the change. \
+             It has not answered since"
         ),
         format!(
             "{reached} refuses the change. A device that reaches it hears of it only once it \
@@ -5680,7 +5748,7 @@ fn a_change_ends_not_done_where_the_other_relay_has_the_wrong_key_at_the_same_ad
     assert_eq!(status, Some(3), "{said}");
     for line in [
         format!(
-            "  {wrong} cannot be reached from here, and may not have the change: it has \
+            "  {wrong} cannot be reached from here. It possibly does not have the change. It has \
              not answered since"
         ),
         format!("It cannot dial {wrong} while another relay answers at its address."),
@@ -5725,7 +5793,7 @@ fn a_relay_that_comes_back_within_five_minutes_does_not_end_the_wait() {
     let (status, said) = at.ends_with_status_within(OUT_OF_REACH_WAITED);
     assert_eq!(status, Some(0), "{said}");
     assert!(
-        said.contains("has sent all it has: you may close this machine"),
+        said.contains("has sent all that it has. You can close this machine"),
         "{said}"
     );
     assert!(!said.contains("This command ends here"), "{said}");
@@ -5760,7 +5828,7 @@ fn a_relay_that_holds_the_change_and_cannot_be_reached_ends_at_end_two() {
     );
     let said = renews(&laptop, &[], &words).done();
     assert!(
-        said.contains("has sent all it has: you may close this machine"),
+        said.contains("has sent all that it has. You can close this machine"),
         "{said}"
     );
     b.stop();
@@ -5772,10 +5840,10 @@ fn a_relay_that_holds_the_change_and_cannot_be_reached_ends_at_end_two() {
     assert_eq!(status, Some(0), "{said}");
     for line in [
         format!(
-            "  {name_b} has the change and all that this device copied over, but cannot be reached \
-             from here: it has not been reached since"
+            "  {name_b} has the change and all that this device copied over, but cannot be \
+             reached from here. It has not been reached since"
         ),
-        "Every relay has the change. You may close this machine.".to_string(),
+        "Every relay has the change. You can close this machine.".to_string(),
         format!("All that this device copied over is at {name_a} and {name_b}."),
         format!("What this device writes from now on waits for {name_b}."),
     ] {
@@ -5795,7 +5863,7 @@ fn a_relay_that_holds_the_change_and_cannot_be_reached_ends_at_end_two() {
     wait_for("D5 is said of B", &[&a, &laptop], 420, || {
         let devices = laptop.cli(&["devices"]);
         let line = devices.lines().find(|line| line.starts_with(&d5))?;
-        line.contains("): it has not answered since this device started at ")
+        line.contains("). It has not answered since this device started at ")
             .then_some(())
     });
 }
@@ -5824,18 +5892,18 @@ fn a_device_added_since_the_last_change_is_asked_to_list_itself() {
     at.says("A change is the list of your devices that your recovery phrase signs.")
         .says("Your last change (change 2, made on ")
         .says("laptop")
-        .says("was signed before this machine was added, so it does not list this machine.")
+        .says("was signed before this machine was added. So it does not list this machine.")
         .says("laptop")
         .says("added this machine at ")
         .says("This command makes change 3. The machine that makes a change is always in it, ")
         .says(
-            "Type `list` to list this machine and go on. Anything else stops here, and nothing \
+            "Type list to list this machine and go on. Anything else stops here, and nothing \
                is changed:",
         )
         .types("stays");
     let said = at.refused();
     assert!(
-        said.contains("You did not type `list`. Nothing was changed."),
+        said.contains("You did not type list. Nothing was changed."),
         "{said}"
     );
     assert!(!said.contains("Make this change?"), "{said}");
@@ -5843,12 +5911,12 @@ fn a_device_added_since_the_last_change_is_asked_to_list_itself() {
     assert!(
         desktop
             .cli(&["devices"])
-            .contains("The last change it has applied: change 2."),
+            .contains("The last change that it is on: change 2."),
     );
 
     let mut at = desktop.at_terminal(&["renew"]);
     at.says("This command makes change 3.")
-        .says("Type `list` to list this machine and go on.")
+        .says("Type list to list this machine and go on.")
         .types("list");
     at.says("The change that the recovery phrase will sign (change 3):");
     at.says("Make this change?")
@@ -5874,9 +5942,7 @@ fn the_wait_names_a_relay_as_configured() {
     let (laptop, words) = phrase_made_at(&relay, &[(name.clone(), None)]);
     let mut at = renews(&laptop, &[], &words);
     at.says("The change is made (change 2).");
-    at.says(&format!(
-        " of this device's channels still to send to {name}"
-    ));
+    at.says(&format!(" to send to {name}"));
     let said = at.said.clone();
     drop(at);
     let port = format!(":{}", relay.p2p);
@@ -5908,12 +5974,12 @@ fn the_wait_that_cannot_start_ends_with_3() {
     let (status, said) = at.ends_with_status_within(std::time::Duration::from_secs(60));
     assert_eq!(status, Some(3), "{said}");
     assert!(
-        said.contains("This command could not go on to say what is still missing"),
+        said.contains("This command could not continue to say what is not done yet"),
         "{said}"
     );
     assert!(
         said.contains(
-            "Keep this machine on until every relay has the change and nothing is left to send."
+            "Keep this machine on until every relay has the change, and nothing is left to send."
         ),
         "{said}"
     );
@@ -5971,7 +6037,7 @@ fn the_wait_ends_with_3_on_an_error_and_where_another_change_was_applied() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(3), "{said}");
     assert!(
-        said.contains("This device has since applied another change: `cordelia devices` says."),
+        said.contains("This device is on another change now. Run `cordelia devices` to see it."),
         "{said}"
     );
     // A node of another version in this one's place during the wait, and
@@ -5997,7 +6063,7 @@ fn the_wait_ends_with_3_on_an_error_and_where_another_change_was_applied() {
         let (status, said) = at.ends_with_status_within(std::time::Duration::from_secs(60));
         assert_eq!(status, Some(3), "{said}");
         assert!(
-            said.contains("The change is made (change 1). This command could not go on: "),
+            said.contains("The change is made (change 1). This command could not continue: "),
             "{said}"
         );
         assert!(said.contains(why), "{said}");
@@ -6007,12 +6073,12 @@ fn the_wait_ends_with_3_on_an_error_and_where_another_change_was_applied() {
     let error = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{error}");
     assert!(
-        error.contains("The change is made (change 1). This command could not go on: "),
+        error.contains("The change is made (change 1). This command could not continue: "),
         "{error}"
     );
     assert!(
         error.contains(
-            "Do not make the change again. `cordelia devices` shows whether each relay has it."
+            "Do not make the change again. `cordelia devices` shows if each relay has it."
         ),
         "{error}"
     );

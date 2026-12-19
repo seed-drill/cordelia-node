@@ -3404,7 +3404,7 @@ Every seal to a device is hybrid from this version on, and the limits grow or co
 
 **`KEM_ENTRY_NAME` = `kem`, `PERSONAL_KEM_PREFIX` = `kem/`, `SIGNED_KEM_KEY_BYTES` = 1,249, `KEM_ENTRY_CONTENT_BYTES` = 2,048.** A device's signed ML-KEM key, its value and its signature, as one entry in its key channel at each relay, and as `kem/` and its key in the personal channel: 2 KB each, one entry a device at a relay.
 
-**`KEM_KEY_WAIT_SECS` = 60.** How long `add-device`, `share` and `accept --channel` wait for the typed key's ML-KEM key to be read at the relays before they refuse (rule 9). A device that runs this version pushes its key at its first pass, every ten seconds; a minute is six passes, room for a device that has just started, and no longer than a person waits at a prompt.
+**`KEM_KEY_WAIT_SECS` = 60.** How long `add-device`, `share` and `accept --channel` wait for the typed key's ML-KEM key to be read at the relays before they refuse (rule 9). The listing of `shared reset` waits so once, for every key it keeps or asks about that it lacks, before its first question (decision 2026-12-19 (one model), rule 3). A device that runs this version pushes its key at its first pass, every ten seconds; a minute is six passes, room for a device that has just started, and no longer than a person waits at a prompt.
 
 **`KEM_KEYS_READ_PER_PASS` = 2.** The key channels a device reads at a relay in a pass, each a proof and a pull, counted against the shared pass's own count of requests: 24 requests a minute, beside the 592 of 600 that `MEMBERS_ASKED_PER_PASS` reasons; past the count a read waits for a later pass, so nothing is ever sent over it. A key a command waits for goes first.
 

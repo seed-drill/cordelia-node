@@ -543,9 +543,10 @@ impl Look {
 /// that follows a phrase.
 macro_rules! add_or_recover {
     () => {
-        "  - Another machine has the phrase: add this one from it (`cordelia add-device` \
-         there, `cordelia accept` here).\n  - Every device that has the phrase is lost: recover \
-         here with it (`cordelia recover`). Do not make a new phrase first."
+        "  - If another machine is under the recovery phrase, add this machine from it. Run \
+         `cordelia add-device` there. Then run `cordelia accept` here.\n  - If you lost every \
+         device under the recovery phrase, recover here with it. Run `cordelia recover`. Do not \
+         make a new recovery phrase first."
     };
 }
 
@@ -554,7 +555,8 @@ macro_rules! add_or_recover {
 macro_rules! ways_on {
     () => {
         concat!(
-            "  - This is your first machine: make a phrase here (`cordelia phrase`).\n",
+            "  - If this is your first machine, make a recovery phrase here. Run `cordelia \
+             phrase`.\n",
             add_or_recover!()
         )
     };
@@ -571,7 +573,7 @@ pub const WAYS_ON: &str = ways_on!();
 /// (decision 2026-10-04 §5.2): that it has none, and then the three ways
 /// on ([`WAYS_ON`]).
 pub const NO_PHRASE: &str = concat!(
-    "no recovery phrase yet: memory stays on this machine.\n",
+    "no recovery phrase yet. Memory stays on this machine.\n",
     ways_on!()
 );
 
@@ -842,8 +844,8 @@ fn of_its_person(
         }
         State::Applied => match &at_relays.cannot_go_on {
             Some(CannotGoOn::NotApplied { relay, why }) => Some(format!(
-                "this device cannot use a change to your devices that {relay} sent ({why}): \
-                 until it can, it sends and receives nothing in your own channels, and it tries \
+                "this device cannot use a change to your devices that {relay} sent ({why}). \
+                 Until it can, it sends and receives nothing in your own channels. It tries \
                  again at each pass"
             )),
             // A device that follows a clear change goes on with any head
@@ -860,17 +862,17 @@ fn of_its_person(
         },
         State::Removed => Some(
             "this device was removed from your devices. To use it again, run `cordelia init \
-             --new-key`, then add it as a new device"
+             --new-key`. Then add it as a new device"
                 .into(),
         ),
         State::NotListed => Some(format!(
-            "this device is not in a change made on {}: if it is yours, add it again from a \
-             device that is",
+            "this device is not in a change made on {}. If it is yours, add it again from a \
+             device that is in that change",
             made_on(conn, held)?
         )),
         State::NotOpened => Some(format!(
-            "a change made on {} could not be opened here: add this device again from a device \
-             that has it",
+            "this device could not open a change made on {}. Add this device again from a device \
+             that has that change",
             made_on(conn, held)?
         )),
         // Closed with no head set aside: what it knows of removals grew
@@ -900,9 +902,11 @@ fn of_its_person(
 /// Why a device closed among heads set aside cannot go on (decision
 /// 2026-10-24 (removal), rule 10): said in red, with the lists of each
 /// head.
-pub const CLOSED_BY_HEADS_WHY: &str = "two changes to your devices were made separately, \
-     neither knowing of the other, and a device you removed has the secret of each one that \
-     includes this device. To go on, run `cordelia settle` here and type your recovery phrase";
+pub const CLOSED_BY_HEADS_WHY: &str = "two changes to your devices were made separately, and \
+                                       neither knew of the other. A device that you removed has \
+                                       the secret of each change that includes this device. To \
+                                       go on, run `cordelia settle` here. It asks for your \
+                                       recovery phrase";
 
 /// What a status says, in a few words, of a device that follows a clear
 /// change and sets a head aside (decision 2026-10-24 (removal), rule 11).
@@ -916,9 +920,10 @@ pub const CLOSED_SHORT: &str = "a device you removed still has the secret this d
 /// Why a closed device that keeps no change made apart cannot go on, and
 /// the way on (decision 2026-10-24 (removal), rules 3, 4 and 10): a change
 /// made here with the phrase, which lists no removed device.
-pub const CLOSED_WHY: &str = "a device you removed still has the secret this device uses, so \
-     this device sends and receives nothing, and keeps new edits in its folders. To go on, run \
-     `cordelia renew` here and type your recovery phrase";
+pub const CLOSED_WHY: &str = "a device that you removed still has the secret that this device \
+                              uses. So this device sends and receives nothing, and keeps new \
+                              edits in its folders. To go on, run `cordelia renew` here. It asks \
+                              for your recovery phrase";
 
 /// Why a device whose own key is among those it knows to be removed
 /// cannot go on, in a few words (decision 2026-10-24 (removal), rule 2).
@@ -928,9 +933,10 @@ pub const REMOVED_AS_KNOWN_SHORT: &str = "this device was removed";
 /// cannot go on, and the way on: a change of the phrase that it has seen
 /// removes it, on this branch or on one made apart, and no change that
 /// lists it is clear. Its way on is a new key.
-pub const REMOVED_AS_KNOWN_WHY: &str = "this device was removed from your devices, so it \
-     writes, sends and receives nothing in your own channels. To use it again, run `cordelia \
-     init --new-key`, then add it as a new device";
+pub const REMOVED_AS_KNOWN_WHY: &str = "this device was removed from your devices, so it writes, \
+                                        sends and receives nothing in your own channels. To use \
+                                        it again, run `cordelia init --new-key`. Then add it as \
+                                        a new device";
 
 /// Why a device in `state` cannot go on, in a few words: what `cordelia
 /// devices` says first, and what a command that the state refuses says.
@@ -940,7 +946,7 @@ pub fn short_why(state: State) -> &'static str {
         State::NotListed => "this device is not in the last change to your devices",
         State::NotOpened => "a change to your devices could not be opened here",
         State::Fork => {
-            "two changes to your devices were made separately, neither knowing of the other"
+            "two changes to your devices were made separately, and neither knew of the other"
         }
         State::Applied => "a change to your devices could not be used here",
     }
@@ -951,8 +957,8 @@ pub fn short_why(state: State) -> &'static str {
 /// their number, and nothing of what they hold.
 pub fn names_not_shown(how_many: usize) -> String {
     format!(
-        "{} that cannot be shown {} listed by a device: what {} called is not a name as this \
-         version writes one",
+        "{} that cannot be shown {} listed by a device. What {} called is not a valid name for \
+         this version",
         counted(how_many, "name"),
         if how_many == 1 { "is" } else { "are" },
         if how_many == 1 { "it is" } else { "they are" },
@@ -1009,9 +1015,9 @@ fn of_its_names(
     let days = |names: &[&NameNotListed]| names.iter().map(|name| name.days_left).min();
     if let Some(days) = days(&ours) {
         look.says.push(format!(
-            "{} that your devices synced before the last change to your devices {} synced by \
-             no device yet: {}. {} back once a device that synced {} is up to date. If none \
-             will be, bring {} back from the relays within {days} more day{}: cordelia sync \
+            "{} that your devices synced before the last change to your devices {} synced by no \
+             device yet: {}. {} back when a device that synced {} is up to date. If no device \
+             will be, bring {} back from the relays within {days} more day{}. Run cordelia sync \
              carry <name>",
             counted(ours.len(), "name"),
             if ours.len() == 1 { "is" } else { "are" },
@@ -1028,8 +1034,8 @@ fn of_its_names(
     }
     if let Some(days) = days(&gone) {
         look.says.push(format!(
-            "{} that only a device which no longer counts had synced {} listed by no device: \
-             {}. {} behind, and can still be brought in for {days} day{}",
+            "{} that only a device which no longer counts had synced {} listed by no device: {}. \
+             {} behind, and can still be copied in for {days} day{}",
             counted(gone.len(), "name"),
             if gone.len() == 1 { "is" } else { "are" },
             named(&gone),
@@ -1058,8 +1064,8 @@ fn of_its_names(
             .map(|file| format!("{} in {}", name_shown(&file.file), file.name))
             .collect();
         look.says.push(format!(
-            "what this device knew of {} could not be read at the last change to your devices, \
-             so it was not copied over: {}. Each will sync as a new file",
+            "this device could not read what it knew of {} at the last change to your devices. \
+             These files were not copied over: {}. Each will sync as a new file",
             counted(each.len(), "file"),
             each.join(", ")
         ));
@@ -1161,27 +1167,28 @@ fn set_aside_line(noted: &SetAsideNoted) -> String {
         n => format!("{n} edits were"),
     };
     let what = format!(
-        "{edits_were} put aside when you removed a device: a removed device wrote {them}, {} \
-         written over what one wrote, or {} received after you removed it, before this device \
-         knew, when Cordelia cannot show who wrote what (another device's version of the index, a \
-         busy file with a long history, and any later edit of that file, this device's own too)",
+        "{edits_were} put aside when you removed a device. A removed device wrote {them}, or {} \
+         written over what a removed device wrote. Or {} received after you removed it, before \
+         this device knew, and Cordelia cannot show who wrote {them}. Cordelia cannot show who \
+         wrote another device's version of the index, or a busy file with a long history. The \
+         same is true of each later edit of that file, by this device too",
         if one { "it was" } else { "they were" },
         if one { "it was" } else { "they were" },
     );
     let kept = noted.edits.saturating_sub(noted.gone);
     let history = match (kept, noted.gone) {
         (_, 0) => format!("`cordelia history` lists {them}"),
-        (0, _) => "local history was off, so none of the text was kept".to_string(),
+        (0, _) => "Local history was off, so none of the text was kept".to_string(),
         (kept, gone) => format!(
-            "`cordelia history` lists {kept}; {gone} {} not kept, as local history was off",
+            "`cordelia history` lists {kept}. {gone} {} not kept, because local history was off",
             if gone == 1 { "was" } else { "were" }
         ),
     };
     format!(
         "{what}. {history}. An edit by another of your devices comes back when that device \
-         copies its memory over; you can copy any edit back by hand from `cordelia history show \
-         <id>`. To bring back what a removed device wrote, run `cordelia sync carry <name> --from \
-         <device>` at a terminal, with your recovery phrase"
+         copies its memory over. You can copy any edit back by hand from `cordelia history show \
+         <id>`. To bring back what a removed device wrote, run `cordelia sync carry <name> \
+         --from <device>` at a terminal, with your recovery phrase"
     )
 }
 
@@ -1512,13 +1519,13 @@ pub fn statements_left(number: u64) -> Option<u64> {
 /// Why a record does not count, in words.
 fn not_counted(why: NotCounted) -> &'static str {
     match why {
-        NotCounted::Removed => "it was removed, and a removed device is not added again",
+        NotCounted::Removed => "it was removed, and a removed device cannot be added again",
         NotCounted::CountsAlready => "it counts already",
         NotCounted::MayNotAdd => {
-            "the device that added it was itself added, since the last change, by a device \
-             added since"
+            "the device that added it was itself added after the last change, by another device \
+             added after it"
         }
-        NotCounted::NoRoom => "32 devices count already: a change makes room",
+        NotCounted::NoRoom => "32 devices count already. A change to your devices makes room",
     }
 }
 
@@ -1553,9 +1560,9 @@ struct Told {
 /// §5.2).
 fn left_says(device: &Shown) -> String {
     format!(
-        "{} left, and started again under another recovery phrase. It still has the secret it \
-         had, and is still on your list of devices: to cut it off, remove it with `cordelia \
-         remove-device` and your recovery phrase",
+        "{} left, and started again under another recovery phrase. It still has the secret that \
+         it had, and it is still on your list of devices. To cut it off, run `cordelia \
+         remove-device` with your recovery phrase",
         device.named()
     )
 }
@@ -1676,14 +1683,14 @@ fn told(
         let of_it = Shown::of(&shown.key, &shown.label)?;
         let says = match never_shown.contains(&shown.key) {
             false => format!(
-                "{} is not in the last change: add it again, or it was meant to go",
+                "{} is not in the last change. If you did not mean to remove it, add it again",
                 of_it.named()
             ),
             // A row that the recovery could not show: its key is said,
             // since a person was shown it nowhere else (§9, step 3).
             true => format!(
-                "{} is not in the last change to your devices, and the recovery could not show \
-                 it or ask you about it. Its device ID is {}",
+                "{} is not in the last change to your devices. The recovery could not show it, \
+                 or ask you about it. Its device ID is {}",
                 of_it.named(),
                 of_it.key
             ),
@@ -1817,7 +1824,7 @@ fn set_aside(
         let made = format!("a change made separately on {}", lists.made_on.named());
         let says = match (clear, lists_removed.first()) {
             (true, _) => format!(
-                "{made} was put aside. To settle it, run `cordelia settle` and type your recovery \
+                "{made} was put aside. To settle it, run `cordelia settle` with your recovery \
                  phrase"
             ),
             (false, Some(first)) => {
@@ -1829,17 +1836,20 @@ fn set_aside(
                     .transpose()?;
                 match by {
                     Some(by) => format!(
-                        "{made} was put aside: it includes {}, which a change made on {by} \
+                        "{made} was put aside. It includes {}, which a change made on {by} \
                          removed",
                         first.named()
                     ),
                     None => format!(
-                        "{made} was put aside: it includes {}, which another change removed",
+                        "{made} was put aside. It includes {}, which another change removed",
                         first.named()
                     ),
                 }
             }
-            (false, None) => format!("{made} was put aside: a device you removed has its secret"),
+            (false, None) => format!(
+                "{made} was put aside, because a device that you removed \
+                                      has its secret"
+            ),
         };
         out.push(SetAsideLook {
             lists,
@@ -2108,14 +2118,14 @@ impl AtRelayLook {
         let out = self.out_of_reach(latest);
         if out && self.reach.holds == Holds::Lacks {
             says.push(format!(
-                "{} cannot be reached from here, and may not have the latest change to your \
-                 devices: it {}",
+                "{} cannot be reached from here. It possibly does not have the latest change to \
+                 your devices. It {}",
                 self.relay,
                 since()
             ));
         } else if out && self.reach.holds == Holds::Holds {
             says.push(format!(
-                "{} cannot be reached from here: it {}. It has the latest change to your \
+                "{} cannot be reached from here. It {}. It has the latest change to your \
                  devices, and this device sends through your other relays",
                 self.relay,
                 since()
@@ -2123,8 +2133,8 @@ impl AtRelayLook {
         } else if !self.heard_since_woke {
             let at = woke_at.map(|at| format!(" at {}", when(at, now)));
             says.push(format!(
-                "has not heard from {} since it started or woke{}: a change made while this \
-                 device was off may be there, and not have reached it",
+                "has not heard from {} since it started or woke{}. A change made while this \
+                 device was off is possibly there, and did not reach this device",
                 self.relay,
                 at.unwrap_or_default()
             ));
@@ -2137,21 +2147,21 @@ impl AtRelayLook {
         says.extend(self.no_room.clone());
         if let Some(why) = &self.refuses {
             says.push(format!(
-                "{} has a change to your devices that this device cannot use ({why}), so this \
-                 device neither sends to it nor receives from it while it has that change",
+                "{} has a change to your devices that this device cannot use ({why}). While the \
+                 relay has that change, this device does not send to it or receive from it",
                 self.relay
             ));
         }
         match self.another_form {
             0 => {}
             1 => says.push(format!(
-                "an entry of this device's own is at {} in another form: the file's next edit \
-                 goes above both",
+                "an entry of this device is at {} in another form. The next edit of the file \
+                 replaces both",
                 self.relay
             )),
             several => says.push(format!(
-                "{several} entries of this device's own are at {} in another form: each \
-                 file's next edit goes above both",
+                "{several} entries of this device are at {} in another form. The next edit of \
+                 each file replaces both forms",
                 self.relay
             )),
         }
@@ -2198,13 +2208,13 @@ impl Accepting {
         };
         match self.asking {
             true => format!(
-                "waiting for the device ({}) to send what this device needs, until {}.{so_far}",
+                "this device waits for the device ({}) to send what it needs, until {}.{so_far}",
                 self.words,
                 time_of_day(self.until)
             ),
             false => format!(
-                "the hour for the device ({}) to send what this device needs has gone, and \
-                 nothing was received: run `cordelia accept` again.{so_far}",
+                "the hour for the device ({}) to send what this device needs is over, and \
+                 nothing was received. Run `cordelia accept` again.{so_far}",
                 self.words
             ),
         }
@@ -2259,7 +2269,7 @@ mod tests {
         let removed: Vec<&String> = look
             .says
             .iter()
-            .filter(|said| said.contains("a removed device wrote them"))
+            .filter(|said| said.contains("A removed device wrote them"))
             .collect();
         assert_eq!(removed.len(), 1, "{:?}", look.says);
         assert!(removed[0].contains("`cordelia history` lists them"));
@@ -2268,7 +2278,7 @@ mod tests {
         // edits after it, are named, with the ways back that work for
         // them (the review of the removal build into main, M3 and M4).
         assert!(removed[0].contains("another device's version of the index"));
-        assert!(removed[0].contains("this device's own too"));
+        assert!(removed[0].contains("by this device too"));
         assert!(removed[0].contains("comes back when that device copies its memory over"));
         assert!(removed[0].contains("by hand from `cordelia history show <id>`"));
         assert!(
@@ -2286,9 +2296,11 @@ mod tests {
         let removed: Vec<&String> = look
             .says
             .iter()
-            .filter(|said| said.contains("a removed device wrote them"))
+            .filter(|said| said.contains("A removed device wrote them"))
             .collect();
-        assert!(removed[0].contains("`cordelia history` lists 2; 2 were not kept"));
+        assert!(removed[0].contains(
+            "`cordelia history` lists 2. 2 were not kept, because local history was off"
+        ));
     }
 
     /// A device is named by the words of its key's fingerprint first, and
@@ -2322,15 +2334,16 @@ mod tests {
         // is added from one that has the phrase; or a person who has
         // lost every device recovers here, and makes no new phrase
         // first.
-        let add = "  - Another machine has the phrase: add this one from it (`cordelia \
-                   add-device` there, `cordelia accept` here).";
-        let recover = "  - Every device that has the phrase is lost: recover here with it \
-                       (`cordelia recover`). Do not make a new phrase first.";
+        let add = "  - If another machine is under the recovery phrase, add this machine from \
+                   it. Run `cordelia add-device` there. Then run `cordelia accept` here.";
+        let recover = "  - If you lost every device under the recovery phrase, recover here with \
+                       it. Run `cordelia recover`. Do not make a new recovery phrase first.";
         assert_eq!(
             look.says,
             [
-                "no recovery phrase yet: memory stays on this machine.",
-                "  - This is your first machine: make a phrase here (`cordelia phrase`).",
+                "no recovery phrase yet. Memory stays on this machine.",
+                "  - If this is your first machine, make a recovery phrase here. Run `cordelia \
+                 phrase`.",
                 add,
                 recover,
             ]
@@ -2533,8 +2546,8 @@ mod tests {
         assert_eq!(
             last.why_not.as_deref(),
             Some(
-                "the device that added it was itself added, since the last change, by a \
-                 device added since"
+                "the device that added it was itself added after the last change, by another \
+                 device added after it"
             )
         );
         // It is told of as any addition is.
@@ -2627,7 +2640,8 @@ mod tests {
         assert_eq!(
             look.notices[0].says,
             format!(
-                "({}) \"device 2\" is not in the last change: add it again, or it was meant to go",
+                "({}) \"device 2\" is not in the last change. If you did not mean to remove it, \
+                 add it again",
                 fingerprint::shown(&s.key(2))
             )
         );
@@ -2713,8 +2727,8 @@ mod tests {
                 look.notices[0].says,
                 format!(
                     "({}) \"device 2\" left, and started again under another recovery phrase. \
-                     It still has the secret it had, and is still on your list of devices: to \
-                     cut it off, remove it with `cordelia remove-device` and your recovery \
+                     It still has the secret that it had, and it is still on your list of \
+                     devices. To cut it off, run `cordelia remove-device` with your recovery \
                      phrase",
                     fingerprint::shown(&s.key(2))
                 )
@@ -2852,7 +2866,7 @@ mod tests {
             removed.cannot_go_on.as_deref(),
             Some(
                 "this device was removed from your devices. To use it again, run `cordelia init \
-                 --new-key`, then add it as a new device"
+                 --new-key`. Then add it as a new device"
             )
         );
         assert_eq!(removed.says[0], removed.cannot_go_on.clone().unwrap());
@@ -2868,7 +2882,7 @@ mod tests {
         let says = &fork.set_aside[0].says;
         assert!(
             says.starts_with("a change made separately on ")
-                && says.contains("\"device 1\" was put aside: it includes ")
+                && says.contains("\"device 1\" was put aside. It includes ")
                 && says.contains("\"device 2\", which a change made on ")
                 && says.ends_with("\"device 0\" removed"),
             "{says}"
@@ -2903,8 +2917,8 @@ mod tests {
         assert_eq!(
             left_out.cannot_go_on,
             Some(format!(
-                "this device is not in a change made on ({}) \"device 0\": if it is yours, add it \
-                 again from a device that is",
+                "this device is not in a change made on ({}) \"device 0\". If it is yours, add \
+                 it again from a device that is in that change",
                 fingerprint::shown(&s.key(0))
             ))
         );
@@ -3191,8 +3205,9 @@ mod tests {
             look.says,
             [
                 format!(
-                    "has not heard from two.example:1 since it started or woke at {}: a change \
-                     made while this device was off may be there, and not have reached it",
+                    "has not heard from two.example:1 since it started or woke at {}. A change \
+                     made while this device was off is possibly there, and did not reach this \
+                     device",
                     when(woke, s.now)
                 )
                 .as_str(),
@@ -3212,15 +3227,15 @@ mod tests {
         let look = seen_at(&s, &at);
         assert!(
             look.says.contains(
-                &"an entry of this device's own is at one.example:1 in another form: the file's \
-              next edit goes above both"
+                &"an entry of this device is at one.example:1 in another form. The next edit of \
+              the file replaces both"
                     .to_string()
             )
         );
         assert!(
             look.says.contains(
-                &"3 entries of this device's own are at two.example:1 in another form: each \
-              file's next edit goes above both"
+                &"3 entries of this device are at two.example:1 in another form. The next edit \
+              of each file replaces both forms"
                     .to_string()
             )
         );
@@ -3233,8 +3248,8 @@ mod tests {
         assert!(
             look.says.contains(
                 &"one.example:1 has a change to your devices that this device cannot use (the \
-                  statement undoes a removal), so this device neither sends to it nor receives \
-                  from it while it has that change"
+                  statement undoes a removal). While the relay has that change, this device does \
+                  not send to it or receive from it"
                     .to_string()
             )
         );
@@ -3249,8 +3264,8 @@ mod tests {
             look.cannot_go_on.as_deref(),
             Some(
                 "this device cannot use a change to your devices that one.example:1 sent (the \
-                 disk is full): until it can, it sends and receives nothing in your own \
-                 channels, and it tries again at each pass"
+                 disk is full). Until it can, it sends and receives nothing in your own \
+                 channels. It tries again at each pass"
             )
         );
         assert_eq!(
@@ -3278,17 +3293,13 @@ mod tests {
         assert_eq!(asking[0].taken_at, None);
         assert_eq!(asking[0].until, s.now + 3600);
         assert!(asking[0].says().starts_with(&format!(
-            "waiting for the device ({}) to send what this device needs, until ",
+            "this device waits for the device ({}) to send what it needs, until ",
             fingerprint::shown(&key)
         )));
         // The hour has gone.
         let gone = seen_at(s.now + 3600);
         assert!(!gone[0].asking && !gone[0].taken);
-        assert!(
-            gone[0]
-                .says()
-                .contains("has gone, and nothing was received")
-        );
+        assert!(gone[0].says().contains("is over, and nothing was received"));
         // Taken within it.
         acts::spend_typed_key(conn, &key, s.now, s.now + 20, "this device has joined").unwrap();
         let taken = seen_at(s.now + 30);
@@ -3360,7 +3371,7 @@ mod tests {
             asking
                 .says
                 .iter()
-                .any(|line| line.starts_with("waiting for the device (")),
+                .any(|line| line.starts_with("this device waits for the device (")),
             "{:?}",
             asking.says
         );
@@ -3405,7 +3416,7 @@ mod tests {
         let line = look
             .says
             .iter()
-            .find(|line| line.contains("was not copied over"))
+            .find(|line| line.contains("were not copied over"))
             .expect("the look says what was not carried");
         assert!(line.contains(&format!("{just}... in lab")), "{line}");
         assert!(!line.contains("x.md"), "{line}");
@@ -3652,15 +3663,16 @@ mod tests {
         assert_eq!(
             t1.says(Some(now - 600), latest, now),
             [
-                "has not heard from b.example:9474 since it started or woke at 11:50 UTC: a change \
-              made while this device was off may be there, and not have reached it"
+                "has not heard from b.example:9474 since it started or woke at 11:50 UTC. A change \
+              made while this device was off is possibly there, and did not reach this device"
             ]
         );
         assert_eq!(
             t1.says(Some(now - 86_400 - 600), latest, now),
             [
                 "has not heard from b.example:9474 since it started or woke at 11:50 UTC on \
-              2026-10-20: a change made while this device was off may be there, and not have reached it"
+              2026-10-20. A change made while this device was off is possibly there, and did not \
+              reach this device"
             ]
         );
         // A relay in the third state out of reach is still T1.
@@ -3678,9 +3690,9 @@ mod tests {
             assert_eq!(
                 t2.says(Some(now - 600), latest, now),
                 [
-                    "b.example:9474 cannot be reached from here, and may not have the latest \
-                     change to your devices: it has not answered since this device took in the \
-                     latest change at 11:45 UTC"
+                    "b.example:9474 cannot be reached from here. It possibly does not have the \
+                     latest change to your devices. It has not answered since this device took \
+                     in the latest change at 11:45 UTC"
                 ]
             );
             let t3 = relay(
@@ -3691,7 +3703,7 @@ mod tests {
             assert_eq!(
                 t3.says(Some(now - 600), latest, now),
                 [
-                    "b.example:9474 cannot be reached from here: it has not been reached since \
+                    "b.example:9474 cannot be reached from here. It has not been reached since \
                      11:55 UTC. It has the latest change to your devices, and this device sends \
                      through your other relays"
                 ]

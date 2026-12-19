@@ -5209,7 +5209,7 @@ async fn a_typed_keys_pair_channel_is_read_without_leave_and_its_hand_over_accep
     // The key is spent, and reads nothing more.
     let kept = acts::typed_key(&new.db(), &adder.key()).unwrap().unwrap();
     assert!(kept.taken_at.is_some());
-    assert!(kept.said.unwrap().contains("this device has joined"));
+    assert!(kept.said.unwrap().contains("this device joined"));
     assert_eq!(
         asks_for_hand_over(&new, "relay", &typed).await,
         Ok(PairRead::NotNow)
@@ -6690,8 +6690,8 @@ async fn a_read_of_a_left_channel_waits_out_a_pull_refused_for_now() {
     relay.hook(|_| None);
     let on = HashMap::from([("relay".to_string(), *reached)]);
     let read = reads_left_from(&a, old, by_secret(), None, on.clone(), soon()).await;
-    let at_its_count = "the relay has refused as many requests for now as this device gives it, \
-                        and is asked nothing more for a while";
+    let at_its_count =
+        "the relay refused too many requests. This device asks it nothing more for a while.";
     assert_eq!(read[0].read, LeftRead::NotRead(at_its_count.into()));
     assert_eq!(asked(&relay), (0, vec![]));
     a.clock.run_ahead(window());
@@ -6750,8 +6750,8 @@ async fn a_read_of_a_left_channel_waits_out_a_pull_refused_for_now() {
     relay.requests();
     relay.hook(|request| matches!(request, WireMessage::ChannelProve(_)).then_some(Say::NotNow));
     let read = reads_left_from(&a, old, by_secret(), None, HashMap::new(), soon()).await;
-    let said = "the proof was refused for now: the relay takes no more from this connection in \
-                this minute";
+    let said = "the relay refused the proof for now. It takes no more from this connection in \
+                this minute.";
     assert_eq!(read[0].read, LeftRead::NotRead(said.into()));
     assert_eq!(asked(&relay), (1, vec![]));
     assert_eq!(refused(&a), 1);
@@ -7812,7 +7812,8 @@ async fn a_let_gos_read_asks_a_relay_at_its_count_nothing() {
     };
     assert!(
         why.starts_with(
-            "lab is not let go: no relay that this device is set up with held 1 of its versions"
+            "lab is not removed from this device. When this device read its relays just now, \
+             none of them had 1 of its versions"
         ),
         "{why}"
     );
@@ -7937,8 +7938,8 @@ async fn a_read_through_the_carry_door_holds_its_pull_to_the_count_after_its_pro
         go.notify_one();
     };
     let (read, ()) = tokio::join!(reads_left(&device, old, by), passes);
-    let at_its_count = "the relay has refused as many requests for now as this device gives it, \
-                        and is asked nothing more for a while";
+    let at_its_count =
+        "the relay refused too many requests. This device asks it nothing more for a while.";
     assert_eq!(read[0].read, LeftRead::NotRead(at_its_count.into()));
     let requests = relay.requests();
     let proved = requests

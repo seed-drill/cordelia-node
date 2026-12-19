@@ -2,6 +2,7 @@
 
 **Date**: 2026-11-11
 **Status**: Proposed. The owner asked for plain words, and chose "reset", on 11 November; on 12 November, that `label` stays. Revised after a review on 12 November. Section 3's recovery questions wait for the owner. Not built: the slices of section 6 build it.
+The words are now in the code (decision 2026-12-19 (one model), rule 6).
 **Cited as**: "decision 2026-11-11 (plain words), rule 3".
 
 ## 0. Why

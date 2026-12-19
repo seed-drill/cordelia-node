@@ -93,7 +93,7 @@ fn a_node_that_cannot_bind_its_port_changes_nothing() {
     let restart = cordelia_api::commands::restart_command(std::env::consts::OS);
     assert!(
         log.contains(&format!(
-            "A node is probably running already, as the service: `cordelia status` says. To \
+            "A node probably runs already, as the service. Run cordelia status to see. To \
              restart it:\n  {restart}"
         )),
         "{log}"
@@ -204,7 +204,7 @@ fn a_second_node_on_the_same_data_directory_says_so_and_changes_nothing() {
     let (ended, said) = device.second_on_its_data_dir();
     assert_eq!(ended, Some(false), "{said}");
     assert!(
-        said.contains("another node is running on the data directory"),
+        said.contains("another node runs on the data directory"),
         "{said}"
     );
     assert!(said.contains("Nothing was changed."), "{said}");
@@ -277,10 +277,8 @@ fn a_database_from_a_later_version_is_refused_by_the_node_and_by_each_command() 
     let own = cordelia_storage::schema::SCHEMA_VERSION;
     let named = |said: &str| {
         for words in [
-            format!(
-                "is from a later version of Cordelia than this one: it is at schema version {later}"
-            ),
-            format!("this is Cordelia {VERSION}, which knows schema version {own} and none after"),
+            format!("is from a later version of Cordelia. It is at schema version {later}."),
+            format!("This is Cordelia {VERSION}, which knows schema version {own} and none after."),
             "Nothing was changed.".to_string(),
         ] {
             assert!(said.contains(&words), "{words:?} is not in:\n{said}");
@@ -314,7 +312,7 @@ fn a_database_from_a_later_version_is_refused_by_the_node_and_by_each_command() 
     let status = status_of(&device);
     assert_eq!(status["state"], "attention", "{status}");
     assert_eq!(
-        status["summary"], "memory not syncing: the database is from a later version",
+        status["summary"], "memory sync stopped: the database is from a later version",
         "{status}"
     );
     assert_eq!(status["held"]["by"], "later_database", "{status}");
@@ -323,7 +321,7 @@ fn a_database_from_a_later_version_is_refused_by_the_node_and_by_each_command() 
     // whether sync is on.
     held_up_is_red(
         &device,
-        "memory not syncing: the database is from a later version",
+        "memory sync stopped: the database is from a later version",
     );
     let said = device.cli(&["status"]);
     assert!(
@@ -388,14 +386,13 @@ fn a_database_from_before_alpha_19_is_refused_by_the_node_and_by_each_command() 
             "This database is from a Cordelia before 0.2.0-alpha.19. This version cannot open \
              it, and changed nothing."
                 .to_string(),
-            "To keep it: install 0.2.0-alpha.19 (`CORDELIA_VERSION=v0.2.0-alpha.19`, for the \
-             install command or a relay's image), start it once, then install this version \
-             again."
+            "To keep it, install 0.2.0-alpha.19 (CORDELIA_VERSION=v0.2.0-alpha.19, for the \
+             install command or a relay's image). Start it once. Then install this version again."
                 .to_string(),
             format!(
-                "Or start afresh: move {} aside and run `cordelia init`. Then run `cordelia \
-                 phrase` on your first device, add this one from another of yours, or run \
-                 `cordelia recover`.",
+                "Or start again with no data. Move {} to another place, and run cordelia init. \
+                 Then run cordelia phrase on your first device. Or add this device from another \
+                 device of yours. Or run cordelia recover.",
                 data.display()
             ),
         ] {
@@ -427,7 +424,7 @@ fn a_database_from_before_alpha_19_is_refused_by_the_node_and_by_each_command() 
     // of its status. Its log names the step.
     device.start();
     wait_for("device healthy", &[&device], 30, || healthy(&device));
-    let says = "memory not syncing: the database is from before 0.2.0-alpha.19";
+    let says = "memory sync stopped: the database is from before 0.2.0-alpha.19";
     let status = status_of(&device);
     assert_eq!(status["held"]["by"], "earlier_database", "{status}");
     named(status["held"]["why"].as_str().unwrap(), &data);
@@ -529,18 +526,19 @@ fn a_step_that_does_not_finish_holds_the_node_and_is_tried_at_the_next_start() {
     let mut device = node("laptop", "personal", None);
     alpha_19_with_a_large_item(&device);
     let path = device.data_dir().join("cordelia.db");
-    let says = |said: &str| {
-        for words in [
-            format!("the database at {} could not be brought", path.display()),
-            "schema step 34 did not finish (".to_string(),
-            "Nothing was changed. The step needs free room on the disk of about the size of the \
+    let says =
+        |said: &str| {
+            for words in [
+            format!("the database at {} could not move to this version", path.display()),
+            "Schema step 34 did not finish (".to_string(),
+            "Nothing was changed. The step needs free space on the disk of about the size of the \
              database"
                 .to_string(),
-            "then start the node again: it tries again when it starts.".to_string(),
+            "then start the node again. It tries again when it starts.".to_string(),
         ] {
             assert!(said.contains(&words), "{words:?} is not in:\n{said}");
         }
-    };
+        };
 
     start_on_a_full_disk(&mut device);
     wait_for("device healthy", &[&device], 30, || healthy(&device));
@@ -549,7 +547,7 @@ fn a_step_that_does_not_finish_holds_the_node_and_is_tried_at_the_next_start() {
     says(status["held"]["why"].as_str().unwrap());
     held_up_is_red(
         &device,
-        "memory not syncing: a step of the database did not finish",
+        "memory sync stopped: a step of the database did not finish",
     );
     let said = device.cli(&["status"]);
     says(&said);

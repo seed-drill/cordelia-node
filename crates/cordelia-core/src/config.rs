@@ -218,7 +218,7 @@ impl MessagesConfig {
             && !(1..=protocol::AGENT_MESSAGE_RING).contains(&usize::from(hold))
         {
             return Err(CordeliaError::Config(format!(
-                "[messages] hold is {hold}: it may be from 1 to {}",
+                "[messages] hold is {hold}. It can be from 1 to {}.",
                 protocol::AGENT_MESSAGE_RING
             )));
         }
@@ -227,15 +227,15 @@ impl MessagesConfig {
                 && !(1..=most).contains(&wait)
             {
                 return Err(CordeliaError::Config(format!(
-                    "[messages] {key} is {wait}: it may be from 1 to {most}, and is set only \
-                     so that a test need not wait"
+                    "[messages] {key} is {wait}. It can be from 1 to {most}. Set it only for a \
+                     test, so that the test does not wait."
                 )));
             }
         }
         if self.per_folder_per_hour as usize > protocol::AGENT_MESSAGES_PER_FOLDER_PER_HOUR {
             return Err(CordeliaError::Config(format!(
-                "[messages] per_folder_per_hour is {}: it may be from 0 to {}, and may lower \
-                 a folder's limit but not raise it",
+                "[messages] per_folder_per_hour is {}. It can be from 0 to {}. It can make a \
+                 folder's limit lower, but not higher.",
                 self.per_folder_per_hour,
                 protocol::AGENT_MESSAGES_PER_FOLDER_PER_HOUR
             )));
@@ -277,8 +277,8 @@ impl MembersConfig {
         let most = protocol::MEMBERS_READ_INTERVAL_SECS;
         match self.read_interval_secs {
             Some(secs) if !(1..=most).contains(&secs) => Err(CordeliaError::Config(format!(
-                "[members] read_interval_secs is {secs}: it may be from 1 to {most}, and is set \
-                 only so that a test need not wait"
+                "[members] read_interval_secs is {secs}. It can be from 1 to {most}. Set it \
+                 only for a test, so that the test does not wait."
             ))),
             _ => Ok(()),
         }

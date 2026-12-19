@@ -753,7 +753,7 @@ fn t19_a_device_refuses_another_key_at_its_relays_address() {
         "it must not use that relay"
     );
     let said = fooled.cli(&["peers"]);
-    assert!(said.contains("No peers connected."), "{said}");
+    assert!(said.contains("No peers are connected."), "{said}");
     assert!(said.contains("wrong key"), "{said}");
 
     // With the key that really is at that address, the relay is accepted.
@@ -1186,7 +1186,7 @@ fn t20_a_key_that_is_no_devices_is_not_added_accepted_or_removed() {
 
     // It is not added: the device that is in refuses it before it asks
     // its yes, and writes nothing.
-    let no_devices_key = "that is this device's own key, or no device's key";
+    let no_devices_key = "that is the ID of this device, or of no device";
     let said = a
         .at_terminal(&["add-device", &listed_as, "--name", "laptop"])
         .refused();
@@ -1199,7 +1199,7 @@ fn t20_a_key_that_is_no_devices_is_not_added_accepted_or_removed() {
     assert!(said.contains(no_devices_key), "{said}");
     // And it is not removed: it is no device of this person's.
     let said = a.at_terminal(&["remove-device", &listed_as]).refused();
-    assert!(said.contains("no device of yours"), "{said}");
+    assert!(said.contains("not one of your devices"), "{said}");
 
     // Nothing is kept of it, and nothing is said of it: not where the
     // person looks at their devices, and not in the status that panels
@@ -1329,7 +1329,7 @@ async fn t16_a_removed_devices_last_entries_are_kept_and_its_later_ones_are_not(
     assert_ne!(channel_of(&left), channel_of(&moved_to));
     let said = at.done();
     assert!(
-        said.contains("has sent all it has: you may close this machine"),
+        said.contains("has sent all that it has. You can close this machine"),
         "{said}"
     );
 
@@ -1570,7 +1570,7 @@ fn t16_a_removal_is_offered_again_when_the_relay_loses_it() {
     at.says("The change is made (change 2)");
     let said = at.done();
     assert!(said.contains("has the change"), "{said}");
-    assert!(said.contains("has not applied the change yet"), "{said}");
+    assert!(said.contains("is not on the change yet"), "{said}");
     // The relay loses everything it held.
     relay.stop();
     for file in ["cordelia.db", "cordelia.db-wal", "cordelia.db-shm"] {
@@ -1590,7 +1590,7 @@ fn t16_a_removal_is_offered_again_when_the_relay_loses_it() {
         person_of(&a)
     );
     let said = a.cli(&["devices"]);
-    assert!(said.contains("has not applied change 2 yet"), "{said}");
+    assert!(said.contains("is not on the last change yet"), "{said}");
 
     // The relay is back, with nothing. A shows it the removal again. B
     // applies it and says so.
@@ -1604,8 +1604,11 @@ fn t16_a_removal_is_offered_again_when_the_relay_loses_it() {
         (applied_as_heard_by(&a, &b_key) == Some(2)).then_some(())
     });
     let said = a.cli(&["devices"]);
-    assert!(said.contains("has applied change 2"), "{said}");
-    assert!(!said.contains("has not applied change 2 yet"), "{said}");
+    assert!(
+        said.contains("is up to date") || said.contains("is on the last change, and"),
+        "{said}"
+    );
+    assert!(!said.contains("is not on the last change yet"), "{said}");
 }
 
 /// A client of a relay that is not a node: it connects as any node may, and
@@ -1770,13 +1773,16 @@ async fn a_node_answers_each_request_of_the_older_kind_with_nothing() {
 }
 
 /// What `cordelia status --json` says of how sync stands, and its line:
-/// what messages never change (decision 2026-10-09 §8).
+/// what messages never change (decision 2026-10-09 §8). The notes too: a
+/// note is bound by the same properties as a hold (decision 2026-12-19 (one
+/// model), rule 6).
 fn how_it_stands(n: &Node) -> (serde_json::Value, String) {
     let status: serde_json::Value = serde_json::from_str(&n.cli(&["status", "--json"])).unwrap();
-    let kept: serde_json::Map<String, serde_json::Value> = ["state", "level", "summary", "holds"]
-        .iter()
-        .map(|key| (key.to_string(), status[*key].clone()))
-        .collect();
+    let kept: serde_json::Map<String, serde_json::Value> =
+        ["state", "level", "summary", "holds", "notes"]
+            .iter()
+            .map(|key| (key.to_string(), status[*key].clone()))
+            .collect();
     (
         serde_json::Value::Object(kept),
         n.cli(&["status", "--line"]),
@@ -1852,10 +1858,10 @@ async fn a_message_that_a_relay_refuses_for_room_leaves_the_level_and_the_line()
     });
     assert!(
         said.lines().nth(1).is_some_and(|line| line.starts_with(
-            "A relay has no room for more messages of yours in this generation: \"laptop\" \
-             fills it with "
+            "A relay has no room for more of your messages since the last change of your \
+             devices. \"laptop\" fills that room with "
         ) && line
-            .ends_with(" entries. This message waits, and may not be taken there.")),
+            .ends_with(" entries. This message waits, and that relay may never receive it.")),
         "{said}"
     );
     // Passes go on, and what was refused is offered again.

@@ -11,7 +11,7 @@ pub(crate) fn cmd_peers(config_path: &str, json: bool) -> anyhow::Result<()> {
     }
     let peers = resp["peers"].as_array().cloned().unwrap_or_default();
     if peers.is_empty() {
-        println!("No peers connected.");
+        println!("No peers are connected.");
     } else {
         println!(
             "{:<67} {:<8} {:<5} {:<22} {:>10} {:>9}",
@@ -78,7 +78,7 @@ pub(crate) fn cmd_channels(config_path: &str) -> anyhow::Result<()> {
 
     let identity_path = data_dir.join("identity.key");
     if !identity_path.exists() {
-        anyhow::bail!("Node not initialised. Run `cordelia init` first.");
+        anyhow::bail!("The node is not initialised. Run cordelia init first.");
     }
 
     let conn = open_to_read(&config)?;
@@ -108,8 +108,8 @@ pub(crate) fn names_held(conn: &rusqlite::Connection) -> anyhow::Result<Vec<Stri
     let names = cordelia_storage::person::names(conn)?;
     if names.is_empty() {
         return Ok(vec![
-            "No names yet. A device has a name once it is under a recovery phrase and you map \
-             a folder to the name (`cordelia sync map <folder> <name>`)."
+            "No names yet. A device has a name when it is under a recovery phrase and you map \
+             a folder to that name. Run cordelia sync map <folder> <name> to map one."
                 .to_string(),
         ]);
     }
@@ -134,7 +134,7 @@ pub(crate) fn cmd_stats(config_path: &str, json: bool) -> anyhow::Result<()> {
 
     let identity_path = data_dir.join("identity.key");
     if !identity_path.exists() {
-        anyhow::bail!("Node not initialised. Run `cordelia init` first.");
+        anyhow::bail!("The node is not initialised. Run cordelia init first.");
     }
 
     let db_path = data_dir.join("cordelia.db");
@@ -280,7 +280,7 @@ pub(crate) fn cmd_pubkey(config_path: &str) -> anyhow::Result<()> {
 
     let identity_path = data_dir.join("identity.key");
     if !identity_path.exists() {
-        anyhow::bail!("Node not initialised. Run `cordelia init` first.");
+        anyhow::bail!("The node is not initialised. Run cordelia init first.");
     }
 
     let identity = NodeIdentity::from_file(&identity_path)?;

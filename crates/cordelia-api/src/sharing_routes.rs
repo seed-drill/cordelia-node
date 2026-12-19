@@ -75,7 +75,7 @@ async fn waited_for_its_key(
 }
 
 /// What a command says where what it asked a yes for is now another thing.
-pub const CHANGED: &str = "What this would do changed while you were answering: nothing was done.";
+pub const CHANGED: &str = "What this does changed while you answered. Nothing was done.";
 
 /// A route asked a yes for: with `look`, what the yes is for; otherwise,
 /// where the person said yes to what the plan asks now, `then` it.
@@ -541,26 +541,54 @@ pub async fn anew(
     if body.keep.is_none() {
         let own = sharing::own_relays(&state);
         let now = state.sync_control.now();
-        let conn = db(&state);
-        let (listing, _) = match plan(&conn, &own, now) {
-            Ok(planned) => planned,
+        let listing = match plan(&db(&state), &own, now) {
+            Ok((listing, _)) => listing,
             Err(failed) => return answer_of(failed),
         };
+        // The command checks before it asks (decision 2026-12-19 (one
+        // model), rule 3): the listing asks for the ML-KEM key of each key
+        // it keeps or asks about that this device holds none of, and waits
+        // once, as other commands wait. It then says of each key asked about
+        // whether it is updated, and names each of the person's own devices
+        // that is not: the command refuses before its first question.
+        let keys: Vec<[u8; 32]> = listing
+            .own_devices
+            .keys()
+            .chain(&listing.asked)
+            .copied()
+            .collect();
+        let lacking = crate::kem::waited_for_each(&state, &keys)
+            .await
+            .map_err(crate::commands::refused)?;
+        let conn = db(&state);
         let mut asked = Vec::new();
         let held = crate::person::held(&conn)
             .map_err(crate::commands::refused)?
             .ok_or_else(|| crate::commands::refused(crate::person::PersonError::FollowsNoPhrase))?;
+        let form = |key: &[u8; 32]| {
+            sharing::sender_form(&conn, &held, &identity.public_key(), key)
+                .map_err(crate::commands::refused)
+        };
         for key in &listing.asked {
             asked.push(json!({
                 "key": encode_public_key(key).map_err(|e| ApiError::Internal(e.to_string()))?,
-                "form": sharing::sender_form(&conn, &held, &identity.public_key(), key)
-                    .map_err(crate::commands::refused)?,
+                "form": form(key)?,
+                "updated": !lacking.contains(key),
             }));
+        }
+        let mut own_not_updated = Vec::new();
+        for key in listing
+            .own_devices
+            .keys()
+            .filter(|key| lacking.contains(key))
+        {
+            own_not_updated.push(form(key)?);
         }
         return Ok(HttpResponse::Ok().json(json!({
             "listing": listing.lines,
             "ask": asked,
             "own_devices": listing.own_devices.len(),
+            "own_not_updated": own_not_updated,
             "this_device": this_device(&state)?,
         })));
     }
@@ -572,7 +600,7 @@ pub async fn anew(
             (_, Some(plan)) => Ok(plan),
             (_, None) => Err(Failed::Refused(sharing::Refusal {
                 word: "",
-                line: "No key was answered.".into(),
+                line: "You answered for no device. Nothing was done.".into(),
             })),
         },
         |conn, own, of, now| {

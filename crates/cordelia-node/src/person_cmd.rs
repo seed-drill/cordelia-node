@@ -77,7 +77,7 @@ Your recovery phrase is twelve words.
   - You need it to remove a device, or to recover on a new machine.
     (You can add a device without it.)
   - Nobody else has it, and this device does not keep it. It is shown once, now.
-  - It is not a wallet phrase. Never type it into a wallet, and never type a wallet's words here.";
+  - It is not a wallet phrase. Never type it into a wallet. Never type the words of a wallet here.";
 
 /// What `cordelia phrase` says on a machine that follows no phrase, after
 /// what a phrase is for and before any word of a new one is shown
@@ -86,14 +86,14 @@ Your recovery phrase is twelve words.
 /// here first would be another: `cordelia recover` refuses a machine that
 /// follows one.
 const HAS_ONE_ALREADY: &str = "\
-If you have a recovery phrase already and every device is lost, do not make a new one.
-Press Ctrl-C, and recover with the phrase you have:
+If you have a recovery phrase already, and you lost every device, do not make a new one.
+Press Ctrl-C. Then recover with the recovery phrase that you have:
   cordelia recover";
 
 /// What `cordelia phrase` asks on a machine that follows no phrase, after
 /// [`HAS_ONE_ALREADY`]: the words wait for an Enter, so that the warning is
 /// read before they take the screen.
-const SEE_THE_WORDS: &str = "Otherwise, press Enter to see your new phrase. ";
+const SEE_THE_WORDS: &str = "If not, press Enter to see your new recovery phrase. ";
 
 /// What `cordelia phrase` says before it goes on, by where the device
 /// stands among its person's devices (`among`): [`WHOSE_WORDS`], and on
@@ -171,8 +171,8 @@ fn looks(config_path: &str, what_waits: bool) -> anyhow::Result<Value> {
 /// ([`cordelia_api::commands::restart_says`]).
 fn no_look_says(os: &str) -> String {
     format!(
-        "what answered at the node's address says nothing of where this device stands: it is \
-         no node of this command's version. Nothing was done. Restart the node:\n{}",
+        "what answered at the node's address does not say the state of this device. It is not a \
+         node of this version. Nothing was done. Restart the node:\n{}",
         cordelia_api::commands::restart_says(os)
     )
 }
@@ -239,7 +239,7 @@ pub(crate) fn own_key(config_path: &str) -> anyhow::Result<[u8; 32]> {
     config.apply_env_overrides();
     let key_path = config.data_dir().join(cordelia_api::commands::KEY_FILE);
     if !key_path.exists() {
-        anyhow::bail!("this device has no key yet: `cordelia init` gives it one.");
+        anyhow::bail!("this device has no device ID yet. Run `cordelia init` to make one.");
     }
     Ok(NodeIdentity::from_file(&key_path)?.public_key())
 }
@@ -252,7 +252,7 @@ pub(crate) fn own_kem(config_path: &str) -> anyhow::Result<cordelia_crypto::hybr
     config.apply_env_overrides();
     let key_path = config.data_dir().join(cordelia_api::commands::KEY_FILE);
     if !key_path.exists() {
-        anyhow::bail!("this device has no key yet: `cordelia init` gives it one.");
+        anyhow::bail!("this device has no device ID yet. Run `cordelia init` to make one.");
     }
     Ok(NodeIdentity::from_file(&key_path)?.kem_public_key()?)
 }
@@ -280,8 +280,8 @@ fn not_sealed(e: anyhow::Error, handed: &Handed) -> anyhow::Error {
 /// person can remove some first.
 pub(crate) fn too_many_devices(labels: &[String]) -> String {
     format!(
-        "A change lists at most {} devices, and this one would list {}: {}. Remove some with \
-         cordelia remove-device, then try again. Nothing was done.",
+        "A change lists {} devices at most, and this change would list {}: {}. Remove some with \
+         cordelia remove-device. Then try again. Nothing was done.",
         cordelia_core::protocol::MAX_CHANGE_DEVICES,
         labels.len(),
         labels.join(", ")
@@ -305,9 +305,9 @@ pub(crate) fn names_this_device(answer: &Value, own: &[u8; 32]) -> anyhow::Resul
 /// runs under the key the device had before answers so.
 fn not_this_devices_key_says(own: &[u8; 32], os: &str) -> String {
     format!(
-        "what answered at the node's address does not name this device's key, which is the \
-         one in its key file ({}). Nothing was done. A node goes on under the key it was \
-         started with. If this device was given a new key, restart the node:\n{}",
+        "what answered at the node's address does not name this device ({}). Nothing was done. A \
+         node continues with the device ID that it started with. If this device got a new device \
+         ID, restart the node:\n{}",
         fingerprint::shown(own),
         cordelia_api::commands::restart_says(os)
     )
@@ -389,9 +389,12 @@ fn own_carried_line(seen: &Value) -> Option<String> {
     if held.is_empty() {
         return None;
     }
-    let mut line = format!("this device has sent what it carried to {}", joined(&held));
+    let mut line = format!(
+        "this device has sent what it copied over to {}",
+        joined(&held)
+    );
     if !not_yet.is_empty() {
-        line.push_str(&format!("; not yet to {}", joined(&not_yet)));
+        line.push_str(&format!(", but not yet to {}", joined(&not_yet)));
     }
     Some(line)
 }
@@ -486,8 +489,8 @@ fn waits_says(seen: &Value) -> Option<String> {
         return None;
     }
     Some(format!(
-        "{} of {} that this device holds {} been sent to no relay yet: {} let go with \
-         everything else that it holds.",
+        "{} of {} on this device {} not been sent to a relay yet. {} removed with everything \
+         else on this device.",
         counted(versions, "version"),
         counted(names, "name"),
         match versions {
@@ -495,8 +498,8 @@ fn waits_says(seen: &Value) -> Option<String> {
             _ => "have",
         },
         match versions {
-            1 => "it is",
-            _ => "they are",
+            1 => "It is",
+            _ => "They are",
         }
     ))
 }
@@ -523,7 +526,7 @@ fn waits_before_a_new_phrase(seen: &Value) -> Option<String> {
 /// command that has a device begin again.
 fn alone_says(seen: &Value, from: &str) -> String {
     let leaves = format!(
-        "The recovery phrase that this device follows stops working here: this device leaves \
+        "The recovery phrase that this device is under stops working here. This device leaves \
          it, and joins the devices of {from}."
     );
     match waits_says(seen) {
@@ -559,8 +562,8 @@ pub fn phrase(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
     // node is asked anything, and before there is a phrase to show.
     if at.keeps_what_is_shown() {
         anyhow::bail!(
-            "this terminal can keep what is shown in its scrollback.\nRun `cordelia phrase` in \
-             a terminal outside `screen`. Nothing was made."
+            "this terminal can keep what it shows in its scrollback.\nRun `cordelia phrase` in a \
+             terminal outside `screen`. Nothing was made."
         );
     }
     refuse_before_a_phrase(config_path)?;
@@ -581,22 +584,23 @@ pub fn phrase(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
             .answer(SEE_THE_WORDS)?
             .is_some_and(|typed| typed.is_empty()),
         "alone" => at.yes(
-            "This replaces the recovery phrase that this device follows: the old one stops \
-             working here, and what the relays hold under it is left behind.",
+            "This replaces the recovery phrase that this device is under. The old recovery \
+             phrase stops working here. What the relays keep under it stays behind.",
         )?,
         "several" => {
             let others = seen["others"].as_u64().unwrap_or(0);
             at.yes(&format!(
-                "This device leaves the {others} device{} it is with and starts again alone, \
-                 under a new phrase. It says so to {} first. It still holds what it held, and \
-                 is still listed there: removing it, with the old phrase, is what cuts it off.",
+                "This device leaves the {others} device{} that it is with, and starts again \
+                 alone under a new recovery phrase. It tells {} first. It still has what it had, \
+                 and it is still on their list. To cut it off, remove it with the old recovery \
+                 phrase.",
                 if others == 1 { "" } else { "s" },
                 if others == 1 { "it" } else { "them" },
             ))?
         }
         _ => anyhow::bail!(
-            "{}. A device that has stopped makes no phrase of its own: `cordelia init \
-             --new-key` starts it afresh.",
+            "{}. A device that has stopped cannot make a recovery phrase of its own. Run \
+             `cordelia init --new-key` to start it again as a new device.",
             seen["cannot_go_on"]
                 .as_str()
                 .unwrap_or("this device has stopped")
@@ -617,7 +621,7 @@ pub fn phrase(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
     // What is said above the words, and below them.
     let says = "Your recovery phrase (shown once):";
     let asks = "Write the twelve words down, in order. Keep them where only you can read \
-                them.\nPress Enter when you have. The words are then cleared from the screen. ";
+                them.\nPress Enter when you have written them. Then the screen clears them. ";
     // The terminal's size is read before there is a phrase: where it has
     // no room for the twelve words, none is made.
     let in_a_row = match words_in_a_row(at.size(), says, asks) {
@@ -662,33 +666,34 @@ pub fn phrase(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
         Ok(Told::Yes(_)) => {}
         // The node refused: it said so, and made nothing.
         Ok(Told::No { message, .. }) => anyhow::bail!(
-            "{message}\nNothing was made, and the words that were shown are no phrase of \
-             anything: do not keep them."
+            "{message}\nNothing was made. The words that you saw are not a recovery phrase. Do \
+             not keep them."
         ),
         // The answer was lost, and the node may have made the phrase all
         // the same: it is asked again before anything is said of it.
         Err(lost) => {
-            println!("\n{lost}\nThe node's answer was lost. Asking it again...");
+            println!("\n{lost}\nThe node's answer was lost. This command asks the node again...");
             if !made_all_the_same(config_path, &made.entry.id()) {
                 anyhow::bail!(
-                    "it is not known whether the node made the new phrase: it does not say \
-                     that it follows it so far, and it may still. KEEP the twelve words until \
-                     `cordelia devices` shows which recovery phrase this device follows: the \
-                     new one is shown there as ({}). If it shows another, or none, the words \
-                     are no phrase of anything.",
+                    "it is not known if the node made the new recovery phrase. The node does not \
+                     say yet that this device is under it, but it can still do so. KEEP the \
+                     twelve words until `cordelia devices` shows which recovery phrase this \
+                     device is under. It shows the new one as ({}). If it shows another, or \
+                     none, the words are not a recovery phrase.",
                     fingerprint::shown(&made.entry.author)
                 );
             }
         }
     }
     println!(
-        "\nThis device follows the new recovery phrase, alone. It is listed as {} (change 1).",
+        "\nThis device is under the new recovery phrase, alone. It is on the list as {} (change \
+         1).",
         named(&label, &this_device)
     );
     println!(
-        "Each relay is shown the change first, before anything else is sent there: `cordelia \
-         devices` says which hold it.\nAdd another device with `cordelia add-device <its \
-         key>`."
+        "This device shows each relay the change first, before it sends anything else there. Run \
+         `cordelia devices` to see which relays have it.\nTo add another device, run `cordelia \
+         add-device <its device ID>`."
     );
     Ok(())
 }
@@ -699,8 +704,8 @@ pub fn phrase(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
 /// is made, and the words that were shown are a phrase of nothing: a
 /// person is told so, and not to keep them.
 fn not_typed_back_says(typed_back: &TypedBack) -> Option<String> {
-    let nothing_made = "Nothing was made, and the words you were shown are not a recovery \
-                        phrase: do not keep them.";
+    let nothing_made = "Nothing was made. The words that you saw are not a recovery phrase. Do \
+                        not keep them.";
     match typed_back {
         TypedBack::All => None,
         TypedBack::Missed => Some(format!(
@@ -738,9 +743,9 @@ fn words_in_a_row(size: Option<(usize, usize)>, says: &str, asks: &str) -> Resul
         + lines_taken(asks, needs_columns);
     if columns < needs_columns || lines < needs_lines {
         return Err(format!(
-            "this terminal is too small to show the twelve words: it has {columns} columns and \
-             {lines} lines.\nThey need {needs_columns} columns and {needs_lines} lines. Nothing \
-             was made."
+            "this terminal is too small to show the twelve words. It has {columns} columns and \
+             {lines} lines.\nThe words need {needs_columns} columns and {needs_lines} lines. \
+             Nothing was made."
         ));
     }
     Ok(in_a_row)
@@ -797,7 +802,7 @@ pub fn add_device(config_path: &str, key: &str, name: Option<String>) -> anyhow:
     let at = Terminal::at()?;
     refuse_another_version(config_path)?;
     let device = decode_public_key(key).map_err(|e| {
-        anyhow::anyhow!("that is no device's key, as `cordelia id` prints one: {e}")
+        anyhow::anyhow!("that is not a device ID, as `cordelia id` prints one: {e}")
     })?;
     // The key that the other device is told to type is the one in this
     // device's key file.
@@ -822,20 +827,23 @@ pub fn add_device(config_path: &str, key: &str, name: Option<String>) -> anyhow:
     };
     let agreed = match yes_is_for {
         "hand_again" => at.yes(&format!(
-            "{} is one of your devices already: this hands it the last change again, and \
-             adds nothing.",
+            "{} is one of your devices already. This sends it the last change again, and adds \
+             nothing.",
             named(text(&would, "label"), &device)
         ))?,
         _ => {
             let label = name.as_deref().unwrap_or("the new device");
             if let Some(was) = would["left_out_as"].as_str() {
                 println!(
-                    "This key was not in the last change. This device knew it as {was:?}, and \
-                     it holds what your devices held before that change."
+                    "That device was not in the last change. This device knew it as {was:?}. \
+                     That device has what your devices had before that change."
                 );
             }
             if would["counts_already"] == true {
-                println!("This key counts as one of your devices already, by an earlier addition.");
+                println!(
+                    "That device already counts as one of your devices, from an earlier \
+                          addition."
+                );
             }
             at.yes(&add_device_yes(&named(label, &device), &would))?
         }
@@ -854,7 +862,7 @@ pub fn add_device(config_path: &str, key: &str, name: Option<String>) -> anyhow:
     println!("On the other device, within the hour, run:");
     println!("  cordelia accept {}", encode_public_key(&own)?);
     println!(
-        "It shows these words for this device's key before it asks its yes: {}",
+        "Before it asks for a yes, it shows these words for this device: {}",
         fingerprint::shown(&own)
     );
     Ok(())
@@ -892,7 +900,7 @@ pub fn accept(config_path: &str, key: &str) -> anyhow::Result<()> {
     let at = Terminal::at()?;
     refuse_another_version(config_path)?;
     let typed = decode_public_key(key).map_err(|e| {
-        anyhow::anyhow!("that is no device's key, as `cordelia id` prints one: {e}")
+        anyhow::anyhow!("that is not a device ID, as `cordelia id` prints one: {e}")
     })?;
     let own = own_key(config_path)?;
     let seen = look_with_what_waits(config_path)?;
@@ -904,41 +912,43 @@ pub fn accept(config_path: &str, key: &str) -> anyhow::Result<()> {
         ("no_phrase", _) => {
             let folders = seen["folders"].as_u64().unwrap_or(0);
             let says = format!(
-                "This device, and the {folders} folder{} it maps, will join the devices of \
-                 {from}: what is in those folders will be sent to them.",
+                "This device, and the {folders} folder{} that it maps, will join the devices of \
+                 {from}. This device will send what is in those folders to them.",
                 if folders == 1 { "" } else { "s" }
             );
             ("no_phrase", says)
         }
         ("removed", _) => anyhow::bail!(
-            "this device was removed: `cordelia init --new-key` first. It is then added as a \
-             new device."
+            "this device was removed. Run `cordelia init --new-key` first. Then add it as a new \
+             device."
         ),
         // A closed device is added again by a hand-over of a clear change
         // that lists it (decision 2026-10-24 (removal), rule 10).
         ("fork", _) => (
             "several",
             format!(
-                "This device is closed: a device that was removed holds the secret of the \
-                 change it follows. It takes, within the hour, only what {from} hands over \
-                 under the recovery phrase that it already follows, where that brings a change \
-                 that lists it and that no removed device holds. Anything else moves nothing."
+                "This device is closed, because a removed device has the secret of the change \
+                 that it is on. Within the hour, it takes only what {from} sends under the \
+                 recovery phrase that it is already under. That must bring a change that lists \
+                 this device, and whose secret no removed device has. Anything else moves \
+                 nothing."
             ),
         ),
         ("not_listed" | "not_opened", _) => (
             "not_listed",
             format!(
-                "This device takes, within the hour, only what {from} hands over under the \
-                 recovery phrase that it already follows, with the change that stopped it or \
-                 one made after that. It keeps its folders, and carries what it holds."
+                "Within the hour, this device takes only what {from} sends under the recovery \
+                 phrase that it is already under. That must bring the change that stopped this \
+                 device, or a later change. This device keeps its folders, and copies over what \
+                 it has."
             ),
         ),
         (_, "alone") => {
             if seen["sync_on"] == true {
                 anyhow::bail!(
-                    "sync is on here, and this device is alone under a recovery phrase: \
-                     `cordelia sync off` first, so that sending its folders to another set of \
-                     devices takes two acts."
+                    "sync is on here, and this device is alone under a recovery phrase. Run \
+                     `cordelia sync off` first. Then it takes two acts to send its folders to \
+                     other devices."
                 );
             }
             ("alone", alone_says(&seen, &from))
@@ -946,9 +956,9 @@ pub fn accept(config_path: &str, key: &str) -> anyhow::Result<()> {
         _ => (
             "several",
             format!(
-                "This device is one of several. It takes, within the hour, only what {from} \
-                 hands over under the recovery phrase that it already follows, where that \
-                 brings a change it can apply. Anything else moves nothing."
+                "This device is one of several. Within the hour, it takes only what {from} sends \
+                 under the recovery phrase that it is already under. That must bring a change \
+                 that this device can use. Anything else moves nothing."
             ),
         ),
     };
@@ -959,7 +969,7 @@ pub fn accept(config_path: &str, key: &str) -> anyhow::Result<()> {
     let typed_in = json!({ "key": key, "row": row });
     let kept = api_post(config_path, "/api/v1/devices/accept", typed_in)?;
     let until = kept["until"].as_u64().map(time_of).unwrap_or_default();
-    println!("\nAsking the relays for what {from} hands over, until {until}.");
+    println!("\nThis device asks the relays for what {from} sends, until {until}.");
 
     // It stays for a while, and says what became of the key. The node
     // goes on asking after that, until the hour is gone.
@@ -970,7 +980,10 @@ pub fn accept(config_path: &str, key: &str) -> anyhow::Result<()> {
         let seen = look(config_path)?;
         let of_the_key = list(&seen, "accepting").find(|typed| text(typed, "key") == key);
         let Some(of_the_key) = of_the_key else {
-            anyhow::bail!("the node keeps that key no longer: type it again (`cordelia accept`)");
+            anyhow::bail!(
+                "the node no longer keeps that device ID. Type it again with `cordelia \
+                           accept`"
+            );
         };
         let now_said = text(of_the_key, "said");
         if of_the_key["taken"] == true {
@@ -983,8 +996,8 @@ pub fn accept(config_path: &str, key: &str) -> anyhow::Result<()> {
         }
         if Instant::now() >= ends {
             println!(
-                "Nothing was taken yet. This device goes on asking until {until}: `cordelia \
-                 status` says what became of it."
+                "Nothing was received yet. This device continues to ask until {until}. Run \
+                 `cordelia status` to see what became of it."
             );
             return Ok(());
         }
@@ -1142,9 +1155,9 @@ fn devices_lines_at(seen: &Value, own: &[u8; 32], now: i64, lookup: &Lookup) -> 
         out.extend(list(seen, "says").filter_map(|line| Some(line.as_str()?.to_string())));
         return out;
     };
-    out.push(format!("The last change it has applied: change {change}."));
+    out.push(format!("The last change that it is on: change {change}."));
     if let Some(words) = seen["phrase_words"].as_str() {
-        out.push(format!("The recovery phrase it follows: ({words})."));
+        out.push(format!("The recovery phrase that it is under: ({words})."));
     }
     if let Some(why) = seen["cannot_go_on"].as_str() {
         out.push(format!("This device cannot go on: {why}."));
@@ -1160,18 +1173,17 @@ fn devices_lines_at(seen: &Value, own: &[u8; 32], now: i64, lookup: &Lookup) -> 
         // Whether it has sent what it held when it applied the change
         // (§8): it says so itself, once it has.
         Some(number) if number == change => match device["sent"] == true {
-            true => format!("has applied change {change}, and has sent what it held"),
+            true => "is up to date".to_string(),
             // Its carried word (decision 2026-10-19, rule 6, D1): what it
             // held is at the relays it names, and only there if it is lost
             // now.
             false if let Some(word) = carried_word_of(device) => {
                 let (held, not_yet) = held_by_another(&word, seen);
-                let mut said =
-                    format!("has applied change {change}, and has sent what it held to {held}");
+                let mut said = format!("is on the last change, and has sent what it had to {held}");
                 if not_yet > 0 {
                     said.push_str(&format!(
-                        "; not yet to {} that it is set up with (if it is lost now, what it held \
-                         is at {held} alone)",
+                        ", but not yet to {} that it is set up with. If it is lost now, what it \
+                         had is only at {held}",
                         other_relays(not_yet)
                     ));
                 }
@@ -1180,36 +1192,34 @@ fn devices_lines_at(seen: &Value, own: &[u8; 32], now: i64, lookup: &Lookup) -> 
             // A device that is lost in that state has left what it had
             // not sent: what it had sent before comes in by command
             // (§7.3, §8).
-            false => format!(
-                "has applied change {change}, and is still sending what it held (if it is \
-                 lost now, what it had not sent is lost with it; `cordelia sync carry` brings \
-                 in what it had sent before)"
-            ),
+            false => "is on the last change, and still sends what it had. If it is lost now, what \
+                      it did not send yet is lost with it. `cordelia sync carry` copies in what it \
+                      sent before"
+                .to_string(),
         },
         // Not heard to have applied it. Just after this device took a
         // typed key, or added that one, that is all that is known: its
         // word may not have arrived yet, and nothing is advised.
         _ if too_soon_to_say(seen, device, own, now) => "not heard from yet".to_string(),
-        _ => format!(
-            "has not applied change {change} yet, as far as this device has heard: adding it \
-             again from a device that has (`cordelia add-device`) hands it the change, and \
-             `cordelia sync carry` brings in what it had sent to the relays"
-        ),
+        _ => "is not on the last change yet, as far as this device knows. To send it the change, \
+              add it again from a device that is on it, with `cordelia add-device`. `cordelia \
+              sync carry` copies in what it sent to the relays"
+            .to_string(),
     };
     let left = |device: &Value| match device["left"] == true {
-        true => "; has said that it left",
+        true => ". It said that it left",
         false => "",
     };
     // Past the line, what each device keeps at a relay (decision
     // 2026-10-19 §2, rule 5).
     let past = past_the_line(seen);
     let keeps = |device: &Value| match past {
-        Some(filled) => format!("; keeps {} MiB there", mib(signed_by(filled, device))),
+        Some(filled) => format!(". It keeps {} MiB there", mib(signed_by(filled, device))),
         None => String::new(),
     };
     if let Some(filled) = past {
         out.push(format!(
-            "Your devices keep {} MiB of the {} MiB a relay holds for them (names: {} MiB)",
+            "Your devices keep {} MiB of the {} MiB that a relay keeps for them (names: {} MiB)",
             mib(filled["total"].as_u64().unwrap_or(0)),
             MAX_ENTRY_CHANNEL_BYTES_AT_RELAY / MIB,
             mib(filled["words"].as_u64().unwrap_or(0)),
@@ -1220,7 +1230,7 @@ fn devices_lines_at(seen: &Value, own: &[u8; 32], now: i64, lookup: &Lookup) -> 
     out.push("Devices of the last change:".into());
     for device in list(seen, "devices") {
         let made = match device["maker"] == true {
-            true => "; the change was made on it",
+            true => ". The change was made on it",
             false => "",
         };
         out.push(format!(
@@ -1235,7 +1245,7 @@ fn devices_lines_at(seen: &Value, own: &[u8; 32], now: i64, lookup: &Lookup) -> 
     let added: Vec<&Value> = list(seen, "added").collect();
     if !added.is_empty() {
         out.push(String::new());
-        out.push("Added since:".into());
+        out.push("Added since the last change:".into());
     }
     for device in added {
         let by = shown(&device["by"]);
@@ -1258,7 +1268,7 @@ fn devices_lines_at(seen: &Value, own: &[u8; 32], now: i64, lookup: &Lookup) -> 
     let removed: Vec<&Value> = list(seen, "removed").collect();
     if !removed.is_empty() {
         out.push(String::new());
-        out.push("Removed keys:".into());
+        out.push("Removed devices:".into());
     }
     // A statement lists a removed key bare: it is shown by the label
     // that this device knew it by, where it knew it by one. That label,
@@ -1270,13 +1280,13 @@ fn devices_lines_at(seen: &Value, own: &[u8; 32], now: i64, lookup: &Lookup) -> 
     let left_out: Vec<&Value> = list(seen, "left_out").collect();
     if !left_out.is_empty() {
         out.push(String::new());
-        out.push("Not in the last change (each holds what your devices held before it):".into());
+        out.push("Not in the last change (each has what your devices had before it):".into());
     }
     for device in left_out {
         out.push(match device["key"].as_str() {
             None => format!(
-                "  {}: add it again, or it was meant to go. Its key is the one it prints \
-                 (`cordelia id`).",
+                "  {}: if you did not mean to remove it, add it again. Its device ID is what \
+                 `cordelia id` prints on it.",
                 shown(device)
             ),
             // A row that the recovery could not show, and asked nothing
@@ -1303,7 +1313,7 @@ fn devices_lines_at(seen: &Value, own: &[u8; 32], now: i64, lookup: &Lookup) -> 
     for head in apart {
         out.push(String::new());
         out.push(format!(
-            "The change made apart (change {}, made on {}):",
+            "The change made separately (change {}, made on {}):",
             head["number"].as_u64().unwrap_or(0),
             shown(&head["made_on"])
         ));
@@ -1321,7 +1331,7 @@ fn devices_lines_at(seen: &Value, own: &[u8; 32], now: i64, lookup: &Lookup) -> 
     out.push("Relays:".into());
     let relays: Vec<&Value> = list(seen, "relays").collect();
     if relays.is_empty() {
-        out.push("  none is reached".into());
+        out.push("  no relay is reached".into());
     }
     // A relay is listed once, by its name, and what waits to be sent
     // there is said on its line. A row of what waits is that relay's
@@ -1358,17 +1368,19 @@ fn devices_lines_at(seen: &Value, own: &[u8; 32], now: i64, lookup: &Lookup) -> 
     for (n, relay) in relays.iter().enumerate() {
         let holds = relay_says(relay, woke_at, seen["latest"].as_str(), now);
         let waits = waiting.iter().copied().filter(|waits| is_of(waits, n));
-        let still = waits
-            .filter_map(to_send)
-            .max()
-            .map(|n| format!("{n} of this device's channels still to send there"));
+        let still = waits.filter_map(to_send).max().map(|n| {
+            format!(
+                "This device still has {} to send there",
+                counted(n as usize, "channel")
+            )
+        });
         // A line of sentences says what waits there on a line of its own.
         match still {
             Some(still) if holds.ends_with('.') => {
                 out.push(format!("  {}: {holds}", text(relay, "relay")));
                 out.push(format!("      {still}"));
             }
-            Some(still) => out.push(format!("  {}: {holds}; {still}", text(relay, "relay"))),
+            Some(still) => out.push(format!("  {}: {holds}. {still}", text(relay, "relay"))),
             None => out.push(format!("  {}: {holds}", text(relay, "relay"))),
         }
         for more in [&relay["no_room"], &relay["refuses"]] {
@@ -1379,13 +1391,13 @@ fn devices_lines_at(seen: &Value, own: &[u8; 32], now: i64, lookup: &Lookup) -> 
         match relay["another_form"].as_u64().unwrap_or(0) {
             0 => {}
             1 => out.push(
-                "      an entry of this device's own is there in another form: the file's \
-                 next edit goes above both"
+                "      an entry of this device is there in another form. The next edit of the \
+                 file replaces both"
                     .into(),
             ),
             several => out.push(format!(
-                "      {several} entries of this device's own are there in another form: each \
-                 file's next edit goes above both"
+                "      {several} entries of this device are there in another form. The next edit \
+                 of each file replaces both forms"
             )),
         }
     }
@@ -1395,7 +1407,8 @@ fn devices_lines_at(seen: &Value, own: &[u8; 32], now: i64, lookup: &Lookup) -> 
     for waits in waiting.iter().copied().filter(of_no_relay) {
         if let Some(n) = to_send(waits) {
             out.push(format!(
-                "  {UNNAMED_RELAY}: {n} of this device's channels still to send there"
+                "  {UNNAMED_RELAY}: this device still has {} to send there",
+                counted(n as usize, "channel")
             ));
         }
     }
@@ -1403,13 +1416,13 @@ fn devices_lines_at(seen: &Value, own: &[u8; 32], now: i64, lookup: &Lookup) -> 
     let accepting: Vec<&Value> = list(seen, "accepting").collect();
     if !accepting.is_empty() {
         out.push(String::new());
-        out.push("Keys typed at `cordelia accept`:".into());
+        out.push("Device IDs typed at `cordelia accept`:".into());
     }
     for typed in accepting {
         let became = match (typed["taken"] == true, typed["asking"] == true) {
-            (true, _) => "taken",
-            (false, true) => "asking",
-            (false, false) => "its hour has gone, and nothing was taken",
+            (true, _) => "received",
+            (false, true) => "this device still asks",
+            (false, false) => "its hour is over, and nothing was received",
         };
         let said = match typed["said"].as_str() {
             Some(said) if !said.is_empty() => format!(": {said}"),
@@ -1420,7 +1433,7 @@ fn devices_lines_at(seen: &Value, own: &[u8; 32], now: i64, lookup: &Lookup) -> 
     let notices: Vec<&Value> = list(seen, "notices").collect();
     if !notices.is_empty() {
         out.push(String::new());
-        out.push("To be told, until a person clears it here (`cordelia devices --clear`):".into());
+        out.push("Notices (each stays until you clear it with `cordelia devices --clear`):".into());
     }
     for notice in notices {
         out.push(format!("  - {}", text(notice, "says")));
@@ -1461,11 +1474,11 @@ fn relay_says(relay: &Value, woke_at: Option<i64>, latest: Option<&str>, now: i6
     match out {
         Some(reach) if reach.holds == Holds::Lacks => {
             return format!(
-                "cannot be reached from here, and may not have the latest change to your devices: \
-                 it {}. A device of yours that reaches only this relay may not know of that \
-                 change. If you know that {name} is gone for good, take it out of the \
-                 configuration of every device. Do not do so only because this machine cannot \
-                 reach it: it may still serve a device that does.",
+                "cannot be reached from here. It possibly does not have the latest change to \
+                 your devices. It {}. A device of yours that reaches only this relay possibly \
+                 does not know of that change. If you know that {name} is gone for good, remove \
+                 it from the configuration of every device. Do not do this only because this \
+                 machine cannot reach it. It can still serve a device that can reach it.",
                 since(reach, now)
             );
         }
@@ -1475,8 +1488,8 @@ fn relay_says(relay: &Value, woke_at: Option<i64>, latest: Option<&str>, now: i6
                 .map(|at| format!(" (as it said at {})", when(at, now)))
                 .unwrap_or_default();
             return format!(
-                "cannot be reached from here, and has the latest change to your devices{said}: \
-                 it {}",
+                "cannot be reached from here, and has the latest change to your devices{said}. \
+                 It {}",
                 since(reach, now)
             );
         }
@@ -1495,16 +1508,16 @@ fn relay_says(relay: &Value, woke_at: Option<i64>, latest: Option<&str>, now: i6
     match (relay["heard_since_woke"] == true, holds) {
         (false, _) if out.is_some() => format!(
             "has not answered since this device started or woke{woke}, and cannot be reached \
-             from here. A change made while this device was off may be there, and not have \
-             reached it."
+             from here. A change made while this device was off is possibly there, and did not \
+             reach this device."
         ),
         (false, _) => format!(
-            "has not answered since this device started or woke{woke}. A change made while \
-             this device was off may be there, and not have reached it."
+            "has not answered since this device started or woke{woke}. A change made while this \
+             device was off is possibly there, and did not reach this device."
         ),
         (true, Some(true)) => "has the latest change to your devices".into(),
         (true, Some(false)) => "does not have the latest change to your devices yet".into(),
-        (true, None) => "has not said whether it has the latest change to your devices".into(),
+        (true, None) => "has not said if it has the latest change to your devices".into(),
     }
 }
 
@@ -1540,15 +1553,14 @@ fn names_lines(seen: &Value) -> Vec<String> {
     if !ours.is_empty() {
         out.push(String::new());
         out.push(
-            "Names that no device lists yet since the last change (`cordelia sync carry \
-             <name>` brings one in, and `cordelia sync map` does for a folder that comes to \
-             sync it):"
+            "Names that no device lists yet since the last change. To copy one in, run `cordelia \
+             sync carry <name>`, or map a folder to it:"
                 .into(),
         );
     }
     for name in ours {
         out.push(format!(
-            "  {}: synced before by {}; what the relays hold of it can be brought in for {}",
+            "  {}: synced before by {}. You can copy in what the relays have of it for {}",
             text(name, "name"),
             by(name, "by").join(", "),
             days(name)
@@ -1557,15 +1569,15 @@ fn names_lines(seen: &Value) -> Vec<String> {
     if !gone.is_empty() {
         out.push(String::new());
         out.push(
-            "Names that only a device which no longer counts had synced (they stay behind: \
-             `cordelia sync carry <name> --from <device>` brings one in, with the recovery \
-             phrase):"
+            "Names that only a device which no longer counts had synced. They stay behind. To \
+             copy one in, run `cordelia sync carry <name> --from <device>` with the recovery \
+             phrase:"
                 .into(),
         );
     }
     for name in gone {
         out.push(format!(
-            "  {}: synced before by {}; it can be brought in for {}",
+            "  {}: synced before by {}. You can copy it in for {}",
             text(name, "name"),
             by(name, "by_gone").join(", "),
             days(name)
@@ -1581,8 +1593,8 @@ fn names_lines(seen: &Value) -> Vec<String> {
     if !not_carried.is_empty() {
         out.push(String::new());
         out.push(
-            "Not carried at the last change (what this device held of each could not be read; \
-             each meets its channel as a new file does):"
+            "Not copied over at the last change. This device could not read what it had of each. \
+             Each will sync as a new file:"
                 .into(),
         );
     }
@@ -1629,7 +1641,7 @@ fn clear_notices(config_path: &str, at: &Terminal, seen: &Value) -> anyhow::Resu
             println!();
         }
         let clears = at.yes(&format!(
-            "{}.\nClearing it changes what this device shows, and nothing else.",
+            "{}.\nIf you clear it, only what this device shows changes.",
             capitalised(text(notice, "says"))
         ))?;
         if !clears {
@@ -1641,7 +1653,7 @@ fn clear_notices(config_path: &str, at: &Terminal, seen: &Value) -> anyhow::Resu
             "/api/v1/devices/clear",
             json!({ "notice": text(notice, "id") }),
         )?;
-        println!("Cleared on this device.");
+        println!("It is cleared on this device.");
     }
     Ok(())
 }
@@ -1667,7 +1679,7 @@ enum Which {
 pub fn remove_device(config_path: &str, key: &str) -> anyhow::Result<()> {
     made_at_a_terminal(config_path, || {
         let device = decode_public_key(key).map_err(|e| {
-            anyhow::anyhow!("that is no device's key, as `cordelia devices` lists one: {e}")
+            anyhow::anyhow!("that is not a device ID, as `cordelia devices` lists one: {e}")
         })?;
         Ok(Which::Remove(device))
     })
@@ -1777,8 +1789,8 @@ impl Handed {
             statement.verify()?;
             if statement.statement.phrase_key != applied.statement.phrase_key {
                 anyhow::bail!(
-                    "the node handed a change set aside under another phrase than the one this \
-                     device follows. Nothing was done."
+                    "the node sent a change that was put aside under another recovery phrase \
+                     than this device is under. Nothing was done."
                 );
             }
             let entry = entry_of(text(head, "entry"))?;
@@ -1789,13 +1801,13 @@ impl Handed {
         let mut removed: Vec<[u8; 32]> = Vec::new();
         for key in list(handed, "removed") {
             let key = decode_public_key(key.as_str().unwrap_or_default()).map_err(|e| {
-                anyhow::anyhow!("the node handed a removed key that is no key: {e}")
+                anyhow::anyhow!("the node sent a removed device ID that is not valid: {e}")
             })?;
             if key == *own {
                 anyhow::bail!(
-                    "this device was removed: a change of the recovery phrase that it has seen \
-                     removes it. `cordelia init --new-key` gives it a new key; it is then added \
-                     as a new device."
+                    "this device was removed. It saw a change, made with the recovery phrase, \
+                     that removes it. Run `cordelia init --new-key` to give it a new device ID. \
+                     Then add it as a new device."
                 );
             }
             removed.push(key);
@@ -1811,8 +1823,8 @@ impl Handed {
             record.verify()?;
             if record.addition.under != under {
                 anyhow::bail!(
-                    "the node handed a record of an addition that is made under another change \
-                     than the one this device has applied. Nothing was done."
+                    "the node sent a record of an addition under another change than the one \
+                     this device is on. Nothing was done."
                 );
             }
             Ok(record)
@@ -1835,8 +1847,8 @@ impl Handed {
             let adder = record.addition.adder;
             if !applied.statement.lists(&adder) && !added_by_a_listed.contains(&adder) {
                 anyhow::bail!(
-                    "the node handed a record of an addition whose adder is no device of the \
-                     last change, and was added by none. Nothing was done."
+                    "the node sent a record of an addition. The device that made it is not in \
+                     the last change, and no device added it. Nothing was done."
                 );
             }
             let key = record.addition.device.key;
@@ -1941,8 +1953,8 @@ impl Handed {
     /// (decision 2026-10-04 §7.1, step 2).
     fn received_from(&self, key: &[u8; 32]) -> String {
         let Some(received) = &self.received else {
-            return "Local history is off on this device, so it cannot say how much that device \
-                    wrote that arrived here."
+            return "Local history is off on this device. So it cannot say how much of what that \
+                    device wrote arrived here."
                 .into();
         };
         let (day, week) = received
@@ -2037,9 +2049,9 @@ fn shared_at_a_removal(handed: &Handed, signs: &Statement) -> Vec<String> {
             .map(|name| format!("\"{name}\""))
             .collect();
         lines.push(format!(
-            "\nThese shared channels are made anew without the device removed, in this change: \
-             {}. The other people in each move with a yes of their own, and their devices send \
-             nothing more in the old channel meanwhile.",
+            "\nThis change resets these shared channels without the removed device: {}. Each \
+             other member moves with a yes of their own. Until they do, their devices send \
+             nothing more in the old channel.",
             names.join(", ")
         ));
         lines.push(STAYS_AT_A_REMOVAL.into());
@@ -2051,9 +2063,9 @@ fn shared_at_a_removal(handed: &Handed, signs: &Statement) -> Vec<String> {
             .map(|name| format!("\"{name}\""))
             .collect();
         lines.push(format!(
-            "\nThese shared channels are not reached from this device, so they are not made anew \
-             in this change: {}. Your devices send nothing in each until you make it anew with \
-             cordelia shared reset <name> on a device of yours that reaches its relays.",
+            "\nThis device cannot reach these shared channels, so this change does not reset \
+             them: {}. Your devices send nothing in each channel until you reset it. To reset \
+             it, run cordelia shared reset <name> on a device of yours that reaches its relays.",
             names.join(", ")
         ));
     }
@@ -2064,10 +2076,10 @@ fn shared_at_a_removal(handed: &Handed, signs: &Statement) -> Vec<String> {
             .map(|name| format!("\"{name}\""))
             .collect();
         lines.push(format!(
-            "\nThese shared channels were past a bound, so your devices do not hold them: {}. \
-             Each is made anew without the device removed, in this change, where this device \
-             reaches its relays. Your devices do not hold the new one either: ask someone in it \
-             to share the new channel with you, and with anyone who wrote there since.",
+            "\nThese shared channels were pushed off your list of 16, so your devices do not \
+             have them: {}. This change resets each without the removed device, if this device \
+             reaches its relays. Your devices do not have the new channel either. Ask a member \
+             to share the new channel with you, and with each person who wrote there since.",
             names.join(", ")
         ));
     }
@@ -2079,16 +2091,16 @@ fn shared_at_a_removal(handed: &Handed, signs: &Statement) -> Vec<String> {
         .collect();
     if !acts.is_empty() {
         lines.push(
-            "\nWhat the device removed did in your shared channels, still in force, each with \
-             what undoes it:"
+            "\nWhat the removed device did in your shared channels that is still in force, and \
+             what undoes each:"
                 .into(),
         );
         lines.extend(acts.into_iter().map(|line| format!("  {line}")));
     }
     for repository in &handed.repositories {
         lines.push(format!(
-            "\nThis device follows {repository}: take the removed device's access to it away \
-             there, and delete its line from .cordelia/members in a pull request."
+            "\nThis device is subscribed to {repository}. Remove the access of the removed \
+             device there. Then delete its line from .cordelia/members in a pull request."
         ));
     }
     // Follows are a device's own: another device of the person's, or the
@@ -2099,24 +2111,26 @@ fn shared_at_a_removal(handed: &Handed, signs: &Statement) -> Vec<String> {
 
 /// What a removal says of the repositories this device does not follow
 /// (decision 2026-10-24, rule 24).
-const ACCESS_ELSEWHERE: &str = "\nAlso take its access away in any other repository a device of \
-                                yours follows, or that the removed device could push to.";
+const ACCESS_ELSEWHERE: &str = "\nAlso remove its access in each other repository that your \
+                                devices are subscribed to. Do this also in each repository that \
+                                the removed device could push to.";
 
 /// Who stays in a shared channel that a removal makes anew (decision
 /// 2026-10-24, rule 24), said before its yes.
-const STAYS_AT_A_REMOVAL: &str = "In each, your own devices stay. A channel that follows a \
-                                  repository this device follows keeps the keys its list names. \
-                                  Any other keeps a key only where this device saw it in the \
-                                  channel and a device of yours that still counts labelled it. \
-                                  Anyone else is left out: share the new channel with them again.";
+const STAYS_AT_A_REMOVAL: &str = "In each channel, your own devices stay. A channel of a \
+                                  repository that this device is subscribed to keeps the devices \
+                                  that its list names. Any other channel keeps a device only if \
+                                  this device saw it there. One of your devices that still \
+                                  counts must also have named it. Anyone else is left out. Share \
+                                  the new channel with them again.";
 
 /// What a removal says of the things that a device being removed lists
 /// as names and that are no names as this version would map one: how
 /// many, and nothing of what they hold.
 fn not_shown_stay_behind(how_many: usize) -> String {
     format!(
-        "{} that cannot be shown {} behind too: a device that is removed listed {}, and what \
-         {} called is not a name as this version writes one.",
+        "{} that cannot be shown {} behind too. A device that is removed listed {}, and what {} \
+         called is not a valid name for this version.",
         counted(how_many, "name"),
         if how_many == 1 { "stays" } else { "stay" },
         if how_many == 1 { "it" } else { "them" },
@@ -2156,17 +2170,20 @@ impl Answers for Terminal {
 /// is made of an answer that nobody typed.
 fn asks_of(at: &impl Answers, says: &str, neither: bool) -> anyhow::Result<Answer> {
     let third = match neither {
-        true => ", or `neither` (it is in no list, and is added again by hand)",
+        true => ", or neither (it goes in no list, and you add it again by hand)",
         false => "",
     };
     loop {
-        let typed = at.answer(&format!("{says}\n  Type `stays` or `removed`{third}: "))?;
+        let typed = at.answer(&format!("{says}\n  Type stays or removed{third}: "))?;
         match typed.as_deref() {
             Some("stays") => return Ok(Answer::Stays),
             Some("removed") => return Ok(Answer::Removed),
             Some("neither") if neither => return Ok(Answer::Neither),
-            Some(_) => println!("  That is none of the answers. No answer is suggested: type one."),
-            None => anyhow::bail!("the input ended before an answer was typed. Nothing was made."),
+            Some(_) => println!(
+                "  That is not one of the answers. No answer is suggested. Type \
+                                 one of them."
+            ),
+            None => anyhow::bail!("the input ended before you typed an answer. Nothing was made."),
         }
     }
 }
@@ -2180,8 +2197,8 @@ struct Question {
 }
 
 /// What is said of a device that has said that it left.
-const SAID_IT_LEFT: &str = "It has said that it left, and started again under another phrase: \
-                            it still holds what it held";
+const SAID_IT_LEFT: &str = "It said that it left, and started again under another recovery \
+                            phrase. It still has what it had";
 
 /// The devices that a person is asked about at a removal or a renewal,
 /// in the order they are asked (decision 2026-10-04 §6, §7.1): each
@@ -2291,9 +2308,9 @@ fn removed_with_it(with_it: &[&SignedAddition]) -> String {
         .map(|record| named(&record.addition.device.label, &record.addition.device.key))
         .collect();
     format!(
-        "\nRemoved with it, as the device being removed added them since the last change: {}. \
-         One of them that is yours comes back under a new key: run cordelia init --new-key on \
-         it, then add it from a device of yours.\n{REPLACING}",
+        "\nThese devices are removed with it, because the device that you remove added them \
+         after the last change: {}. If one of them is yours, it can come back as a new device. \
+         Run cordelia init --new-key on it. Then add it from one of your devices.\n{REPLACING}",
         names.join(", ")
     )
 }
@@ -2301,8 +2318,9 @@ fn removed_with_it(with_it: &[&SignedAddition]) -> String {
 /// What a removal says of a device replaced, beside the keys it removes
 /// with the device (decision 2026-10-24 (removal), rule 6): every removal
 /// removes them, not only one of a stolen device.
-const REPLACING: &str = "This is so at every removal, not only of a stolen device: to replace a \
-                         device, make the removal on the new one, which it then keeps.";
+const REPLACING: &str = "This is true each time that you remove a device, not only a stolen \
+                         device. To replace a device, remove the old device from the new device. \
+                         Then the new device stays.";
 
 /// The devices of the last change that stay with nothing asked: each but
 /// the one that goes, but those that a person is asked about, and but
@@ -2329,8 +2347,8 @@ fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()>
     let settles = matches!(which, Which::Settle);
     loop {
         println!(
-            "Showing each relay the last change, and fetching what the relays hold (two \
-             minutes at most)..."
+            "This device shows each relay the last change, and gets what the relays have. This \
+             takes two minutes at most..."
         );
         let handed = api_post_told(
             config_path,
@@ -2343,7 +2361,7 @@ fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()>
             Told::No { message, .. } => anyhow::bail!("{message}"),
         };
         for line in list(&handed, "could_not_fetch") {
-            println!("  Could not fetch: {}.", line.as_str().unwrap_or_default());
+            println!("  Could not get: {}.", line.as_str().unwrap_or_default());
         }
         let mut handed = Handed::of(&handed, &own_key(config_path)?)?;
         handed.kem.insert(handed.this_device, own_kem(config_path)?);
@@ -2364,9 +2382,9 @@ fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()>
         let stay_behind = handed.names_only_of(|key| signs.removes(key));
         if !stay_behind.is_empty() {
             println!(
-                "\nThese names stay behind, with what was written in them: {}.\nMap one on \
-                 another device first if you want it; after the removal it is brought in only \
-                 with the phrase.",
+                "\nThese names stay behind, with what was written in them: {}.\nIf you want one, \
+                 map it on another device first. After you remove the device, you can copy it in \
+                 only with the recovery phrase.",
                 stay_behind.join(", ")
             );
         }
@@ -2402,15 +2420,18 @@ fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()>
         let made = match made {
             Ok(told) => told,
             Err(lost) => {
-                println!("\n{lost}\nThe node's answer was lost. Asking it again...");
+                println!(
+                    "\n{lost}\nThe node's answer was lost. This command asks the node \
+                          again..."
+                );
                 match made_all_the_same(config_path, &entry.id()) {
                     true => Told::Yes(json!({ "change": signs.number })),
                     false => anyhow::bail!(
-                        "it is not known whether the node made the change: it does not say \
-                         that it has applied change {} so far, and it may still. Do not make \
-                         it again, here or on another device, until `cordelia devices` shows \
-                         the last change that this device has applied: two changes made apart \
-                         have to be settled with the phrase.",
+                        "it is not known if the node made the change. The node does not say yet \
+                         that this device is on change {}, but it can still do so. Do not make \
+                         the change again, here or on another device. First, wait until \
+                         `cordelia devices` shows the last change that this device is on. Two \
+                         changes made separately must be settled with the recovery phrase.",
                         signs.number
                     ),
                 }
@@ -2421,16 +2442,16 @@ fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()>
                 let number = made["change"].as_u64().unwrap_or(signs.number);
                 for file in list(&made, "not_carried") {
                     println!(
-                        "  What this device held of {} in {} could not be read, and was not \
-                         carried: it meets its channel as a new file does.",
+                        "  This device could not read what it had of {} in {}, so it did not \
+                         copy it over. It will sync as a new file.",
                         file_shown(text(file, "file")),
                         file_shown(text(file, "name"))
                     );
                 }
                 println!(
-                    "\nThe change is made (change {number}). It must not be made again on \
-                     another device, even if this command is stopped now: two changes made \
-                     apart have to be settled with the phrase."
+                    "\nThe change is made (change {number}). Do not make it again on another \
+                     device, even if this command stops now. Two changes made separately must be \
+                     settled with the recovery phrase."
                 );
                 return stays_in_a_new_process(config_path, number, &entry.id());
             }
@@ -2441,8 +2462,8 @@ fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()>
                 message,
             } => {
                 println!(
-                    "\n{message}\nA change reached this device while you were answering. \
-                          This asks again, with what it holds now.\n"
+                    "\n{message}\nA change reached this device while you answered. This command \
+                     asks again, with what this device has now.\n"
                 );
             }
             Told::No { message, .. } => anyhow::bail!("{message}\nNothing was made."),
@@ -2479,12 +2500,12 @@ fn asked(at: &impl Answers, handed: &Handed, which: &Which) -> anyhow::Result<Pr
     if let Some(goes) = goes {
         if goes == own {
             anyhow::bail!(
-                "that is this device's own key. The device that makes a change is always among \
-                 its devices: remove this device from another that stays."
+                "that is the device ID of this device. The device that makes a change is always \
+                 in it. To remove this device, do it on another device that stays."
             );
         }
         if applied.removes(&goes) || handed.knows_removed(&goes) {
-            anyhow::bail!("that key was removed already, by an earlier change.");
+            anyhow::bail!("an earlier change removed that device already.");
         }
         let known = applied.lists(&goes)
             || handed
@@ -2494,7 +2515,10 @@ fn asked(at: &impl Answers, handed: &Handed, which: &Which) -> anyhow::Result<Pr
             || handed.added.iter().any(|r| r.addition.device.key == goes);
         match known {
             true => {
-                println!("\nTo be removed: {}.", named(&handed.label(&goes), &goes));
+                println!(
+                    "\nThe device to remove: {}.",
+                    named(&handed.label(&goes), &goes)
+                );
                 println!("  {}", handed.received_from(&goes));
             }
             // A key that this device knows nothing of is removed by key
@@ -2519,10 +2543,9 @@ fn asked(at: &impl Answers, handed: &Handed, which: &Which) -> anyhow::Result<Pr
         .collect();
     if !elsewhere.is_empty() {
         println!(
-            "\nThis device knows {} to be removed by a change made apart from the one it \
-             follows. The change lists {} as removed too, and no device that was removed is \
-             in it:",
-            counted(elsewhere.len(), "key"),
+            "\nThis device knows that a change made separately removed {}. The new change lists \
+             {} as removed too, and no removed device is in it:",
+            counted(elsewhere.len(), "device"),
             if elsewhere.len() == 1 { "it" } else { "each" }
         );
         for key in &elsewhere {
@@ -2533,7 +2556,10 @@ fn asked(at: &impl Answers, handed: &Handed, which: &Which) -> anyhow::Result<Pr
 
     if handed.heads.is_empty() {
         if let Which::Settle = which {
-            anyhow::bail!("this device has seen no two changes made apart: nothing to settle.");
+            anyhow::bail!(
+                "this device has seen no two changes made separately. There is nothing \
+                           to settle."
+            );
         }
         // A removal, or a renewal.
         let asked = questions(handed, goes);
@@ -2545,8 +2571,8 @@ fn asked(at: &impl Answers, handed: &Handed, which: &Which) -> anyhow::Result<Pr
         }
         if !asked.is_empty() {
             println!(
-                "\nOf each of these, say whether it stays or is removed. No answer is suggested \
-                 for any of them: each is typed."
+                "\nFor each of these devices, type if it stays or is removed. No answer is \
+                 suggested for any of them."
             );
         }
         for question in asked {
@@ -2570,13 +2596,13 @@ fn asked(at: &impl Answers, handed: &Handed, which: &Which) -> anyhow::Result<Pr
         .chain(handed.heads.iter().map(|(head, _, _)| &head.statement))
         .collect();
     println!(
-        "\n{} changes were made apart. Each is shown from its signed bytes.",
+        "\n{} changes were made separately. This shows each from its signed bytes.",
         heads.len()
     );
     for (n, statement) in heads.iter().enumerate() {
         let says = match n {
-            0 => "this device follows",
-            _ => "set aside",
+            0 => "this device is on",
+            _ => "put aside",
         };
         println!("\nChange {} ({says}):", statement.number);
         for line in lists_shown(statement, handed)? {
@@ -2584,12 +2610,12 @@ fn asked(at: &impl Answers, handed: &Handed, which: &Which) -> anyhow::Result<Pr
         }
     }
     println!(
-        "\nThis change joins them: it is numbered above each, and undoes no removal: every key \
-         that any removed stays removed. Of each other device of any, say whether it stays, is \
-         removed, or is neither: one that is neither is in no list, and is added again by hand. \
-         Each device added since under the change this device follows is asked about too. A \
-         device added under a change set aside since it was made is not known here, and is in no \
-         list."
+        "\nThis change joins them. Its number is above each of theirs, and it undoes no removal. \
+         Each device that one of them removed stays removed. For each other device of any of \
+         them, type if it stays, is removed, or is neither. A device that is neither goes in no \
+         list, and you add it again by hand. This also asks about each device added since under \
+         the change that this device is on. This device does not know a device that was added \
+         under a change that is put aside. Such a device goes in no list."
     );
     let gone = |key: &[u8; 32]| {
         Some(*key) == goes
@@ -2613,8 +2639,8 @@ fn asked(at: &impl Answers, handed: &Handed, which: &Which) -> anyhow::Result<Pr
             .filter(|statement| statement.lists(&device.key));
         let of = match (listing.count(), applied.lists(&device.key)) {
             (n, _) if n == heads.len() => "every change shown",
-            (_, true) => "the change this device follows",
-            (_, false) => "a change set aside",
+            (_, true) => "the change this device is on",
+            (_, false) => "a change put aside",
         };
         let says = format!(
             "\n{}, a device of {of}{}:",
@@ -2665,15 +2691,16 @@ fn asked(at: &impl Answers, handed: &Handed, which: &Which) -> anyhow::Result<Pr
 
 /// What `cordelia remove-device` says of a key that is in no list of the
 /// last change and was not added since (decision 2026-10-04 §10).
-const NO_DEVICE_IT_KNOWS: &str = "is no device of yours that this device knows of: it is in no \
-    list of the last change, and was not added since (`cordelia devices` lists those, each with \
-    its key).";
+const NO_DEVICE_IT_KNOWS: &str = "is not a device of yours that this device knows. It is in no \
+                                  list of the last change, and it was not added since. `cordelia \
+                                  devices` lists your devices, each with its device ID.";
 
 /// What removing such a key does, said before its answer is asked.
-const REFUSED_FOR_GOOD: &str = "Removing it refuses that key for good: the change lists it among \
-    its removed keys, no device of yours adds it after that, and no later change brings it back. \
-    That is for a key that was one of your devices before every device was added again, and \
-    that is not to be added.";
+const REFUSED_FOR_GOOD: &str = "If you remove it, your devices refuse that device ID for good. \
+                                The change lists it as removed. After that, no device of yours \
+                                adds it, and no later change brings it back. This is for a \
+                                device that was one of yours before you added every device \
+                                again. It must not come back.";
 
 /// The answer that removes a key which this device does not know.
 const REFUSES_THE_KEY: &str = "refuse";
@@ -2695,22 +2722,22 @@ const REFUSES_THE_KEY: &str = "refuse";
 fn refuses_a_key_it_does_not_know(at: &impl Answers, goes: &[u8; 32]) -> anyhow::Result<()> {
     if !cordelia_crypto::identity::is_usable_public_key(goes) {
         anyhow::bail!(
-            "that key is no device's key, and no device of yours: nothing is added under it, \
-             so there is nothing to refuse. Nothing was done."
+            "that is not a valid device ID, and not one of your devices. Nothing is added under \
+             it, so there is nothing to refuse. Nothing was done."
         );
     }
     println!(
-        "\nThe key ({}) {NO_DEVICE_IT_KNOWS}",
+        "\nThe device ({}) {NO_DEVICE_IT_KNOWS}",
         fingerprint::shown(goes)
     );
     println!("  {REFUSED_FOR_GOOD}");
     let typed = at.answer(&format!(
-        "  Type `{REFUSES_THE_KEY}` to refuse this key for good, or anything else to stop: "
+        "  Type {REFUSES_THE_KEY} to refuse this device for good, or type anything else to stop: "
     ))?;
     match typed.as_deref() {
         Some(REFUSES_THE_KEY) => Ok(()),
-        Some(_) => anyhow::bail!("That was not `{REFUSES_THE_KEY}`. Nothing was done."),
-        None => anyhow::bail!("the input ended before an answer was typed. Nothing was made."),
+        Some(_) => anyhow::bail!("That was not {REFUSES_THE_KEY}. Nothing was done."),
+        None => anyhow::bail!("the input ended before you typed an answer. Nothing was made."),
     }
 }
 
@@ -2732,12 +2759,12 @@ const LISTS_THIS_MACHINE: &str = "list";
 fn own_listing(at: &impl Answers, handed: &Handed, settles: bool) -> anyhow::Result<Device> {
     let (says, device) = own_addition(handed, settles)?;
     let typed = at.answer(&format!(
-        "{says}\n  Type `{LISTS_THIS_MACHINE}` to list this machine and go on. Anything else \
-         stops here, and nothing is changed: "
+        "{says}\n  Type {LISTS_THIS_MACHINE} to list this machine and go on. Anything else stops \
+         here, and nothing is changed: "
     ))?;
     match typed.as_deref() {
         Some(LISTS_THIS_MACHINE) => Ok(device),
-        Some(_) => anyhow::bail!("You did not type `{LISTS_THIS_MACHINE}`. Nothing was changed."),
+        Some(_) => anyhow::bail!("You did not type {LISTS_THIS_MACHINE}. Nothing was changed."),
         None => anyhow::bail!("The input ended before you typed an answer. Nothing was changed."),
     }
 }
@@ -2774,8 +2801,8 @@ fn own_addition(handed: &Handed, settles: bool) -> anyhow::Result<(String, Devic
         .find(|record| record.addition.device.key == own)
     else {
         anyhow::bail!(
-            "this device is not in the last change, and no record of its addition counts \
-             here: it makes no change. Add it again from a device that is in the last change."
+            "this device is not in the last change, and no record that added it counts here. So \
+             it cannot make a change. Add it again from a device that is in the last change."
         );
     };
     let added = &record.addition;
@@ -2785,15 +2812,15 @@ fn own_addition(handed: &Handed, settles: bool) -> anyhow::Result<(String, Devic
     let (signed_before, makes) = match (handed.heads.as_slice(), settles) {
         ([(apart, _, _)], true) => (
             format!(
-                "Neither change {} nor change {} lists this machine: both were made without it.",
+                "Neither change {} nor change {} lists this machine. Both were made without it.",
                 applied.number, apart.statement.number
             ),
             format!("This command makes change {new}, which settles the two."),
         ),
         ([_, ..], true) => (
             format!(
-                "None of the {} changes made apart lists this machine: each was made without \
-                 it.",
+                "None of the {} changes made separately lists this machine. Each was made \
+                 without it.",
                 handed.heads.len() + 1
             ),
             format!("This command makes change {new}, which joins them."),
@@ -2801,7 +2828,7 @@ fn own_addition(handed: &Handed, settles: bool) -> anyhow::Result<(String, Devic
         _ => (
             format!(
                 "Your last change (change {}, made on {}) was signed before this machine was \
-                 added, so it does not list this machine.",
+                 added. So it does not list this machine.",
                 applied.number,
                 lists_of(applied)?.made_on.named()
             ),
@@ -2842,7 +2869,7 @@ fn lists_shown(statement: &Statement, handed: &Handed) -> anyhow::Result<Vec<Str
         .collect();
     let earlier = statement.removed.len() - newly.len();
     if !newly.is_empty() {
-        out.push(format!("  removed keys ({}):", newly.len()));
+        out.push(format!("  removed devices ({}):", newly.len()));
     }
     for key in newly {
         let known = match handed.label(key) {
@@ -2853,7 +2880,7 @@ fn lists_shown(statement: &Statement, handed: &Handed) -> anyhow::Result<Vec<Str
     }
     if earlier > 0 {
         out.push(format!(
-            "  and the {earlier} key{} that earlier changes removed",
+            "  and the {earlier} device{} that earlier changes removed",
             if earlier == 1 { "" } else { "s" }
         ));
     }
@@ -2881,18 +2908,20 @@ pub(crate) fn typed_phrase(at: &Terminal) -> anyhow::Result<Phrase> {
         )?;
         match Phrase::parse(&typed) {
             Ok(phrase) => return Ok(phrase),
-            Err(e) if tries < PHRASE_TRIES => {
+            Err(e) => {
                 let why = match e {
                     PhraseError::Checksum => {
-                        "these words are not a recovery phrase: at least one of them is not \
-                         the word it was"
+                        "these words are not a recovery phrase. At least one of them is not the \
+                         word that it was"
                             .to_string()
                     }
                     other => other.to_string(),
                 };
-                println!("{why}. It was mistyped: nothing was made. Type it again.");
+                if tries >= PHRASE_TRIES {
+                    anyhow::bail!("{why}. It was mistyped, and nothing was made.");
+                }
+                println!("{why}. It was mistyped, and nothing was made. Type it again.");
             }
-            Err(e) => anyhow::bail!("{e}. It was mistyped: nothing was made."),
         }
     }
 }
@@ -2912,10 +2941,10 @@ fn signed(at: &Terminal, prepared: Prepared, handed: &Handed) -> anyhow::Result<
     match prepared.sign(&phrase, &handed.held, &joined) {
         Ok(entry) => Ok(entry),
         Err(PersonError::Statement(StatementError::AnotherPhrase)) => anyhow::bail!(
-            "that is a recovery phrase, and it is not the one that this device follows: \
-             nothing was made."
+            "that is a recovery phrase, but not the recovery phrase that this device is under. \
+             Nothing was made."
         ),
-        Err(e) => anyhow::bail!("{e}: nothing was made."),
+        Err(e) => anyhow::bail!("{e}. Nothing was made."),
     }
 }
 
@@ -2975,10 +3004,10 @@ fn stays_in_a_new_process(config_path: &str, number: u64, made: &[u8; 32]) -> an
 fn wait_not_started(failed: &dyn std::fmt::Display) -> (String, i32) {
     (
         format!(
-            "This command could not go on to say what is still missing ({failed}). The node \
-             goes on by itself: `cordelia devices` shows whether each relay has the change, and \
-             what this device has still to send. Keep this machine on until every relay has the \
-             change and nothing is left to send."
+            "This command could not continue to say what is not done yet ({failed}). The node \
+             continues by itself. `cordelia devices` shows if each relay has the change, and \
+             what this device must still send. Keep this machine on until every relay has the \
+             change, and nothing is left to send."
         ),
         NOT_AT_EVERY_RELAY_STATUS,
     )
@@ -3061,14 +3090,17 @@ fn after_a_change(seen: &Value, number: u64, own: &[u8; 32], now_at: i64) -> Vec
     }
     let set_up = relays.len();
     if relays.is_empty() {
-        now.push("keep this machine on: no relay is reached yet".into());
+        now.push("keep this machine on, because no relay is reached yet".into());
     }
     for relay in &relays {
         let name = &relay.name;
         now.push(match (relay.out_of_reach(), relay.holds()) {
             (true, _) => wait::out_of_reach_line(relay, now_at),
             (false, true) => format!("{name} has the change"),
-            (false, false) => format!("keep this machine on: {name} does not have the change yet"),
+            (false, false) => format!(
+                "keep this machine on, because {name} does not have the \
+                                       change yet"
+            ),
         });
         // The count while it is waited out (decision 2026-10-24, rule 4).
         now.extend(wait::count_line(relay, now_at));
@@ -3084,8 +3116,8 @@ fn after_a_change(seen: &Value, number: u64, own: &[u8; 32], now_at: i64) -> Vec
     // A relay out of reach is said so by its own line (S2, S3).
     for relay in not_reached.iter().filter(|name| !out_of_reach(name)) {
         now.push(format!(
-            "keep this machine on: {relay} is not connected, and what is still to send \
-             there is not known until it is"
+            "keep this machine on, because {relay} is not connected. Until it is, this device \
+             does not know what is still to send there"
         ));
     }
     // A row of what waits for each relay that the device is set up with,
@@ -3093,8 +3125,8 @@ fn after_a_change(seen: &Value, number: u64, own: &[u8; 32], now_at: i64) -> Vec
     let rows = list(seen, "waiting").count();
     if not_reached.is_empty() && rows < set_up {
         now.push(
-            "keep this machine on: a relay that this device is set up with is not connected, \
-             and what is still to send there is not known until it is"
+            "keep this machine on, because a relay that this device is set up with is not \
+             connected. Until it is, this device does not know what is still to send there"
                 .into(),
         );
     }
@@ -3105,7 +3137,8 @@ fn after_a_change(seen: &Value, number: u64, own: &[u8; 32], now_at: i64) -> Vec
     for waits in list(seen, "waiting") {
         if let Some(n) = waits["waits"].as_u64().filter(|n| *n > 0) {
             now.push(format!(
-                "keep this machine on: {n} of this device's channels still to send to {}",
+                "keep this machine on, because this device still has {} to send to {}",
+                counted(n as usize, "channel"),
                 relay_of_row(waits)
             ));
         }
@@ -3118,7 +3151,7 @@ fn after_a_change(seen: &Value, number: u64, own: &[u8; 32], now_at: i64) -> Vec
     let sent = list(&seen["names"], "sent").count();
     if to_go > 0 {
         now.push(format!(
-            "keep this machine on: {} still to send ({sent} sent)",
+            "keep this machine on, because this device still has {} to send ({sent} sent)",
             counted(to_go, "name")
         ));
     } else if sent > 0 && all_reached {
@@ -3139,35 +3172,32 @@ fn after_a_change(seen: &Value, number: u64, own: &[u8; 32], now_at: i64) -> Vec
     if !said_sent {
         now.push(match own_word.then(|| own_carried_line(seen)).flatten() {
             Some(line) => line,
-            None => "keep this machine on: this device has not yet sent every relay what it \
-                     carried"
+            None => "keep this machine on, because this device has not yet sent every relay what \
+                     it copied over"
                 .into(),
         });
     }
     for device in list(seen, "devices").filter(|device| !is_own(device, own)) {
         let applied = device["applied"].as_u64() == Some(number);
         now.push(match (applied, device["sent"] == true) {
-            (true, true) => format!(
-                "{} has applied the change, and has sent what it held",
-                shown(device)
-            ),
+            (true, true) => format!("{} is up to date", shown(device)),
             // Its carried word (decision 2026-10-19, rule 6, S5).
             (true, false) if let Some(word) = carried_word_of(device) => {
                 let (held, not_yet) = held_by_another(&word, seen);
                 let mut said = format!(
-                    "{} has applied the change, and has sent what it held to {held}",
+                    "{} is on the change, and has sent what it had to {held}",
                     shown(device)
                 );
                 if not_yet > 0 {
-                    said.push_str(&format!("; not yet to {}", other_relays(not_yet)));
+                    said.push_str(&format!(", but not yet to {}", other_relays(not_yet)));
                 }
                 said
             }
             (true, false) => format!(
-                "{} has applied the change, and is still sending what it held",
+                "{} is on the change, and still sends what it had",
                 shown(device)
             ),
-            (false, _) => format!("{} has not applied the change yet", shown(device)),
+            (false, _) => format!("{} is not on the change yet", shown(device)),
         });
     }
     now
@@ -3301,7 +3331,7 @@ fn waits_after(
         }
         if seen["change"].as_u64() != Some(number) {
             say(wait::Told::ended(at));
-            say("This device has since applied another change: `cordelia devices` says.".into());
+            say("This device is on another change now. Run `cordelia devices` to see it.".into());
             return Ok(Waited::Another);
         }
         if let Some(line) = wait::no_longer_stands(&seen) {
@@ -3311,7 +3341,7 @@ fn waits_after(
         }
         if made.is_some_and(|made| seen["latest"].as_str() != Some(made)) {
             say(wait::Told::ended(at));
-            say("This device has since applied another change: `cordelia devices` says.".into());
+            say("This device is on another change now. Run `cordelia devices` to see it.".into());
             return Ok(Waited::Another);
         }
         let (relays, word, end) = wait::end_of_look(&seen, number, &own)?;
@@ -3362,32 +3392,32 @@ pub fn new_key(config_path: &str) -> anyhow::Result<()> {
     config.apply_env_overrides();
     let key_path = config.data_dir().join(cordelia_api::commands::KEY_FILE);
     if !key_path.exists() {
-        anyhow::bail!("this device has no key yet: `cordelia init` gives it one.");
+        anyhow::bail!("this device has no device ID yet. Run `cordelia init` to make one.");
     }
     let seen = look_with_what_waits(config_path)?;
     names_this_device(&seen, &NodeIdentity::from_file(&key_path)?.public_key())?;
     let leaves = match (text(&seen, "among"), seen["others"].as_u64().unwrap_or(0)) {
         ("several", others) => format!(
-            "It leaves the {others} device{} it is with, and says so to {} first. It still \
-             holds what it held, and its old key is still listed there: removing that key, \
-             with the phrase, is what cuts it off.",
+            "It leaves the {others} device{} that it is with, and tells {} first. It still has \
+             what it had, and its old device ID is still on their list. To cut it off, remove \
+             that device ID with the recovery phrase.",
             if others == 1 { "" } else { "s" },
             if others == 1 { "it" } else { "them" },
         ),
-        ("alone", _) => "The recovery phrase that it follows stops working here, and what the \
-                         relays hold under it is left behind."
+        ("alone", _) => "The recovery phrase that it is under stops working here. What the \
+                         relays keep under it stays behind."
             .into(),
-        ("no_phrase", _) => "It follows no recovery phrase, and has nothing to leave.".into(),
+        ("no_phrase", _) => "It is under no recovery phrase, and has nothing to leave.".into(),
         _ => "It has stopped, and says nothing to the devices it was with.".into(),
     };
     if let Some(waits) = waits_says(&seen) {
         println!("{waits}");
     }
     let agreed = at.yes(&format!(
-        "This gives this device a new key. {leaves}\nIt keeps its memory folders and their \
-         mappings, and forgets everything else that it held of your devices: the phrase it \
-         followed, every secret, and what its folders had agreed. It then follows no recovery \
-         phrase, and is added as a new device."
+        "This gives this device a new device ID. {leaves}\nIt keeps its memory folders and their \
+         mappings. It forgets all else that it knew of your devices. That includes the recovery \
+         phrase that it was under, every secret, and what its folders had agreed. Then it is \
+         under no recovery phrase, and you can add it as a new device."
     ))?;
     if !agreed {
         println!("{NOT_A_YES}");
@@ -3398,7 +3428,7 @@ pub fn new_key(config_path: &str) -> anyhow::Result<()> {
     // one of them, and under the key they know: it waits to be sent.
     let begun = api_post(config_path, "/api/v1/devices/leave", json!({}))?;
     if begun["said"] == true || begun["written_over"].as_u64().unwrap_or(0) > 0 {
-        println!("\nTelling the relays what this device leaves behind...");
+        println!("\nThis device tells the relays what it leaves behind...");
         let ends = Instant::now() + Duration::from_secs(LEAVING_SEND_WAIT_SECS);
         let not_sent = loop {
             std::thread::sleep(ASK_EVERY);
@@ -3410,21 +3440,21 @@ pub fn new_key(config_path: &str) -> anyhow::Result<()> {
             }
             if Instant::now() >= ends {
                 break match reached {
-                    0 => vec!["any relay: none is reached".to_string()],
+                    0 => vec!["any relay (no relay is reached)".to_string()],
                     _ => waiting,
                 };
             }
         };
         for relay in &not_sent {
             println!(
-                "  Could not send it to {relay}: the devices that this one leaves may not be \
-                 told that it left."
+                "  Could not send it to {relay}. The devices that this device leaves possibly do \
+                 not learn that it left."
             );
         }
         if !not_sent.is_empty() {
             let goes_on = at.yes(
-                "Under a new key nothing more can be sent in the old one's name. Go on \
-                 without having told them?",
+                "With a new device ID, this device can send nothing more in the name of the old \
+                 one. Go on, although they do not know that it left?",
             )?;
             if !goes_on {
                 // It leaves nobody: its word that it left is taken back,
@@ -3432,12 +3462,12 @@ pub fn new_key(config_path: &str) -> anyhow::Result<()> {
                 // word, none is sent it.
                 let back = api_post(config_path, "/api/v1/devices/leave/back", json!({}))?;
                 let word = match back["taken_back"] == true {
-                    true => ", and has taken back its word that it left",
+                    true => ", and it no longer says that it left",
                     false => "",
                 };
                 println!(
-                    "Stopped. This device keeps its key and what it holds{word}: run `cordelia \
-                     init --new-key` again when a relay is reached."
+                    "Stopped. This device keeps its device ID and what it has{word}. Run \
+                     `cordelia init --new-key` again when a relay is reached."
                 );
                 return Ok(());
             }
@@ -3469,7 +3499,7 @@ pub fn new_key(config_path: &str) -> anyhow::Result<()> {
     if config_file.exists() {
         written.save(&config_file)?;
     }
-    println!("\nThis device has a new key:\n  {key}");
+    println!("\nThis device has a new device ID:\n  {key}");
     println!("{}", after_a_new_key_says(std::env::consts::OS));
     Ok(())
 }
@@ -3482,9 +3512,9 @@ pub fn new_key(config_path: &str) -> anyhow::Result<()> {
 /// that follows no phrase.
 fn after_a_new_key_says(os: &str) -> String {
     format!(
-        "It follows no recovery phrase. Its memory folders and their mappings are as they \
-         were.\nThe node still runs under the old key. Before anything else, restart the \
-         node:\n{}\nThe status then names the ways on.",
+        "It is under no recovery phrase. Its memory folders and their mappings are as they \
+         were.\nThe node still runs with the old device ID. Before anything else, restart the \
+         node:\n{}\nThen the status shows what you can do next.",
         cordelia_api::commands::restart_says(os)
     )
 }
@@ -3526,8 +3556,9 @@ fn give_new_key(
 ) -> anyhow::Result<()> {
     let beside = write_beside(path, seed).map_err(|e| {
         anyhow::anyhow!(
-            "could not write the new key ({e}): nothing was changed. The key file is as it \
-             was, and this device keeps the key it had and what it holds of your devices."
+            "could not write the new device ID ({e}). Nothing was changed. The file that keeps \
+             the device ID is as it was. This device keeps its device ID, and what it knows of \
+             your devices."
         )
     })?;
     let discarded = || {
@@ -3538,28 +3569,28 @@ fn give_new_key(
         Forgot::No(why) => {
             discarded();
             anyhow::bail!(
-                "{why}\nThe node did not forget what it holds of your devices, and the new key \
-                 was discarded: this device keeps the key it had and what it holds. Where it \
-                 said that it left, that word stands. Run `cordelia init --new-key` again."
+                "{why}\nThe node did not forget what it knows of your devices, and the new \
+                 device ID was discarded. This device keeps its device ID and what it has. If it \
+                 said that it left, that still stands. Run `cordelia init --new-key` again."
             );
         }
         Forgot::NotKnown(why) => {
             discarded();
             anyhow::bail!(
-                "{why}\nIt is not known whether the node forgot what it holds of your devices: \
-                 its answer was lost. The new key was discarded, and this device keeps the key \
-                 it had. `cordelia devices` says where it stands: if it follows no recovery \
-                 phrase, the node has forgotten. Either way, run `cordelia init --new-key` \
-                 again to give it a new key."
+                "{why}\nIt is not known if the node forgot what it knows of your devices, \
+                 because its answer was lost. The new device ID was discarded, and this device \
+                 keeps its device ID. Run `cordelia devices` to see its state. If it is under no \
+                 recovery phrase, the node has forgotten. In both cases, run `cordelia init \
+                 --new-key` again to give it a new device ID."
             );
         }
     }
     if let Err(e) = std::fs::rename(&beside, path) {
         discarded();
         anyhow::bail!(
-            "the node has forgotten what it held of your devices, and the new key could not be \
-             put in the place of the old one ({e}): this device keeps the key it had, and \
-             follows no recovery phrase. Run `cordelia init --new-key` again."
+            "the node has forgotten what it knew of your devices. But the new device ID could \
+             not replace the old one ({e}). This device keeps its device ID, and it is under no \
+             recovery phrase. Run `cordelia init --new-key` again."
         );
     }
     // The name is flushed too, as far as the volume can.
@@ -3630,13 +3661,10 @@ mod tests {
         "letter advice cage absurd amount doctor acoustic avoid letter advice cage above";
 
     /// `add-device`'s yes counts the shared channels the person holds, in
-    /// one line, as the record writes it (decision 2026-10-10 §5.2, made
-    /// terser on 11 November 2026, issue #338), and says nothing of them
-    /// where the person holds none.
+    /// one line (decision 2026-10-10 §5.2, made terser on 11 November 2026,
+    /// issue #338), and says nothing of them where the person holds none.
     #[test]
     fn add_device_counts_the_shared_channels_in_its_one_line() {
-        const RECORD: &str =
-            include_str!("../../../docs/decisions/2026-10-10-a-shared-channel-for-messages.md");
         let yes = |would: &Value| add_device_yes("<device>", would);
         let none = yes(&json!({ "shared": [] }));
         assert_eq!(none, yes(&json!({})));
@@ -3645,15 +3673,20 @@ mod tests {
             { "name": "review-with-alice", "keys": 3 },
             { "name": "design", "keys": 1 },
         ] }));
-        for line in [&none, &one, &two.replace("the 2 ", "the <n> ")] {
-            assert!(
-                RECORD.contains(line.as_str()),
-                "the record does not say: {line}"
-            );
-        }
-        assert!(
-            one.contains(", the shared channel you are in, and"),
-            "{one}"
+        assert_eq!(
+            none,
+            "This gives <device> every name's memory, and the means to read what your devices \
+             write from now on."
+        );
+        assert_eq!(
+            one,
+            "This gives <device> every name's memory, the shared channel you are in, and the \
+             means to read what your devices write from now on."
+        );
+        assert_eq!(
+            two,
+            "This gives <device> every name's memory, the 2 shared channels you are in, and the \
+             means to read what your devices write from now on."
         );
     }
 
@@ -3914,8 +3947,8 @@ mod tests {
         assert!(said.contains(&STAYS_AT_A_REMOVAL.to_string()), "{said:?}");
         for repository in ["example.org/team/project", "example.org/team/other"] {
             let line = format!(
-                "\nThis device follows {repository}: take the removed device's access to it \
-                 away there, and delete its line from .cordelia/members in a pull request."
+                "\nThis device is subscribed to {repository}. Remove the access of the removed \
+                 device there. Then delete its line from .cordelia/members in a pull request."
             );
             assert!(said.contains(&line), "{said:?}");
         }
@@ -3940,10 +3973,7 @@ mod tests {
         let mut handed = f.handed(&f.statement, &[f.adds(key(5), "laptop")]);
         handed["this_device"] = encode_public_key(&key(5)).unwrap().into();
         let refused = Handed::of(&handed, &own).err().unwrap().to_string();
-        assert!(
-            refused.contains("does not name this device's key"),
-            "{refused}"
-        );
+        assert!(refused.contains("does not name this device ("), "{refused}");
         assert!(refused.contains(&fingerprint::shown(&own)), "{refused}");
         // The control: the device whose key that is reads the same answer.
         assert!(Handed::of(&handed, &key(5)).is_ok());
@@ -4201,8 +4231,8 @@ mod tests {
         assert_eq!(
             asked[0].says,
             format!(
-                "\n{}, a device of the last change. It has said that it left, and started \
-                 again under another phrase: it still holds what it held:",
+                "\n{}, a device of the last change. It said that it left, and started again \
+                 under another recovery phrase. It still has what it had:",
                 named("phone", &f.listed)
             )
         );
@@ -4253,7 +4283,7 @@ mod tests {
         handed["this_device"] = encode_public_key(&five).unwrap().into();
         let read = Handed::of(&handed, &five).unwrap();
         let refused = own_addition(&read, false).err().unwrap().to_string();
-        assert!(refused.contains("it makes no change"), "{refused}");
+        assert!(refused.contains("So it cannot make a change"), "{refused}");
     }
 
     /// **The question to a device added since the last change says what a
@@ -4275,7 +4305,7 @@ mod tests {
             format!(
                 "\nA change is the list of your devices that your recovery phrase signs.\nYour \
                  last change (change 2, made on {laptop}) was signed before this machine was \
-                 added, so it does not list this machine. {laptop} added this machine at {}, as \
+                 added. So it does not list this machine. {laptop} added this machine at {}, as \
                  {desktop}.\nThis command makes change 3. The machine that makes a change is \
                  always in it, so change 3 will list this machine as {desktop}.",
                 time_of(7)
@@ -4292,11 +4322,11 @@ mod tests {
         assert_eq!(
             says,
             format!(
-                "\nA change is the list of your devices that your recovery phrase signs.\n\
-                 Neither change 2 nor change 3 lists this machine: both were made without it. \
-                 {laptop} added this machine at {}, as {desktop}.\nThis command makes change 4, \
-                 which settles the two. The machine that makes a change is always in it, so \
-                 change 4 will list this machine as {desktop}.",
+                "\nA change is the list of your devices that your recovery phrase \
+                 signs.\nNeither change 2 nor change 3 lists this machine. Both were made \
+                 without it. {laptop} added this machine at {}, as {desktop}.\nThis command \
+                 makes change 4, which settles the two. The machine that makes a change is \
+                 always in it, so change 4 will list this machine as {desktop}.",
                 time_of(7)
             )
         );
@@ -4351,7 +4381,7 @@ mod tests {
         let listing = asked.last().unwrap();
         assert!(
             listing.contains(
-                "Neither change 2 nor change 3 lists this machine: both were made without it."
+                "Neither change 2 nor change 3 lists this machine. Both were made without it."
             ),
             "{listing}"
         );
@@ -4365,7 +4395,7 @@ mod tests {
         // Any other word stops it, with nothing prepared.
         let typed = Typed::of(&["stays", "stays", "stays"]);
         let refused = asked_err(&typed, &read);
-        assert_eq!(refused, "You did not type `list`. Nothing was changed.");
+        assert_eq!(refused, "You did not type list. Nothing was changed.");
     }
 
     /// What [`asked`] refuses of a settlement, as it says it.
@@ -4420,7 +4450,7 @@ mod tests {
             let refused = asked(&Typed::of(&[]), &read, &Which::Remove(goes));
             assert_eq!(
                 refused.err().unwrap().to_string(),
-                "that key was removed already, by an earlier change."
+                "an earlier change removed that device already."
             );
         }
     }
@@ -4478,7 +4508,7 @@ mod tests {
         let signs = Statement::from_bytes(prepared.bytes()).unwrap();
         joins(&signs, &[&f.statement, &apart]);
         assert!(signs.lists(&f.listed));
-        assert!(typed.asked.borrow()[0].contains("a device of the change this device follows"));
+        assert!(typed.asked.borrow()[0].contains("a device of the change this device is on"));
         // A device added since under the change followed is asked about
         // too, with the third answer: it is not left out unasked.
         let desktop = NodeIdentity::from_seed([5; 32]).unwrap().public_key();
@@ -4598,16 +4628,16 @@ mod tests {
                 ),
                 format!("    ({}) \"phone\"", fingerprint::shown(&f.listed)),
                 format!("    ({}) \"desktop\"", fingerprint::shown(&key(5))),
-                "  removed keys (1):".to_string(),
+                "  removed devices (1):".to_string(),
                 format!("    ({})", fingerprint::shown(&key(6))),
-                "  and the 1 key that earlier changes removed".to_string(),
+                "  and the 1 device that earlier changes removed".to_string(),
             ]
         );
         // The statement that the device has applied, shown as it is: its
         // one removed key is its own.
         let shown = lists_shown(&f.statement.statement, &handed).unwrap();
         assert_eq!(shown.len(), 6);
-        assert_eq!(shown[4], "  removed keys (1):");
+        assert_eq!(shown[4], "  removed devices (1):");
         assert_eq!(
             shown[5],
             format!("    ({})", fingerprint::shown(&f.removed))
@@ -4689,9 +4719,15 @@ mod tests {
         })
         .unwrap_err()
         .to_string();
-        assert!(refused.contains("could not write the new key"), "{refused}");
-        assert!(refused.contains("nothing was changed"), "{refused}");
-        assert!(refused.contains("keeps the key it had"), "{refused}");
+        assert!(
+            refused.contains("could not write the new device ID"),
+            "{refused}"
+        );
+        assert!(refused.contains("Nothing was changed"), "{refused}");
+        assert!(
+            refused.contains("This device keeps its device ID"),
+            "{refused}"
+        );
 
         // The node refuses to forget: the device keeps its key and what
         // it holds.
@@ -4700,7 +4736,7 @@ mod tests {
             .to_string();
         assert!(refused.starts_with("the node is busy\n"), "{refused}");
         assert!(
-            refused.contains("keeps the key it had and what it holds"),
+            refused.contains("keeps its device ID and what it has"),
             "{refused}"
         );
         as_it_was();
@@ -4714,10 +4750,13 @@ mod tests {
         .to_string();
         assert!(lost.starts_with("the answer was lost\n"), "{lost}");
         assert!(
-            lost.contains("It is not known whether the node forgot"),
+            lost.contains("It is not known if the node forgot"),
             "{lost}"
         );
-        assert!(lost.contains("`cordelia devices` says"), "{lost}");
+        assert!(
+            lost.contains("Run `cordelia devices` to see its state"),
+            "{lost}"
+        );
         as_it_was();
 
         // The node forgot, and the new key cannot take the old one's
@@ -4730,11 +4769,11 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            not_placed.contains("the node has forgotten what it held"),
+            not_placed.contains("the node has forgotten what it knew of your devices"),
             "{not_placed}"
         );
         assert!(
-            not_placed.contains("keeps the key it had, and follows no recovery phrase"),
+            not_placed.contains("keeps its device ID, and it is under no recovery phrase"),
             "{not_placed}"
         );
         assert!(!dir.path().join("a-folder.key.new").exists());
@@ -4798,14 +4837,14 @@ mod tests {
             let (short, says) = status_lines(
                 &json!({
                     "short": "no recovery phrase yet",
-                    "says": ["no recovery phrase yet: memory stays on this machine."],
+                    "says": ["no recovery phrase yet. Memory stays on this machine."],
                 }),
                 verbose,
             );
             assert_eq!(short, "no recovery phrase yet");
             assert_eq!(
                 says,
-                ["no recovery phrase yet: memory stays on this machine."]
+                ["no recovery phrase yet. Memory stays on this machine."]
             );
         }
         let alone = json!({ "change": 1, "devices": [{}], "says": [] });
@@ -4910,8 +4949,8 @@ mod tests {
         assert_eq!(read.names_not_shown_of(|_| false), 0);
         assert_eq!(
             not_shown_stay_behind(8),
-            "8 names that cannot be shown stay behind too: a device that is removed listed \
-             them, and what they are called is not a name as this version writes one."
+            "8 names that cannot be shown stay behind too. A device that is removed listed them, \
+             and what they are called is not a valid name for this version."
         );
         assert!(not_shown_stay_behind(1).starts_with("1 name that cannot be shown stays behind"));
     }
@@ -4992,14 +5031,15 @@ mod tests {
         assert!(!said.contains("1 name sent"), "{said}");
         assert!(
             said.contains(
-                "keep this machine on: relay.example:9474 is not connected, and what is still \
-                 to send there is not known until it is"
+                "keep this machine on, because relay.example:9474 is not connected. Until it is, \
+                 this device does not know what is still to send there"
             ),
             "{said}"
         );
         assert!(
             said.contains(
-                "keep this machine on: this device has not yet sent every relay what it carried"
+                "keep this machine on, because this device has not yet sent every relay what it \
+                 copied over"
             ),
             "{said}"
         );
@@ -5035,8 +5075,11 @@ mod tests {
         let to_go = look(json!([]), reached.clone(), json!(["team"]), sent.clone());
         assert_eq!(missing(&to_go), 1);
         assert!(
-            lines(&to_go)
-                .contains(&"keep this machine on: 1 name still to send (1 sent)".to_string())
+            lines(&to_go).contains(
+                &"keep this machine on, because this device still has 1 name to send \
+                            (1 sent)"
+                    .to_string()
+            )
         );
         let waits = json!([{ "relay": "127.0.0.1:9474", "waits": 2 }]);
         assert_eq!(missing(&look(json!([]), waits, json!([]), sent.clone())), 1);
@@ -5044,9 +5087,12 @@ mod tests {
         let mut behind = look(json!([]), reached.clone(), json!([]), sent.clone());
         behind["relays"][0]["reach"]["holds"] = json!("lacks");
         assert_eq!(missing(&behind), 1);
-        assert!(lines(&behind).contains(
-            &"keep this machine on: relay.example:9474 does not have the change yet".to_string()
-        ));
+        assert!(
+            lines(&behind).contains(
+                &"keep this machine on, because relay.example:9474 does not have the change yet"
+                    .to_string()
+            )
+        );
 
         // Out of reach and lacking the change: S2, in place of the line
         // that it is not connected. The names are said to be sent, over
@@ -5060,8 +5106,9 @@ mod tests {
         out["relays"][0]["reach"] = reach("lacks", Some(0));
         let said = lines(&out);
         assert!(said.contains(
-            &"keep this machine on: relay.example:9474 cannot be reached from here, and may not \
-              have the change yet: it has not answered since this device started at 00:00 UTC"
+            &"keep this machine on, because relay.example:9474 cannot be reached from here. It \
+              possibly does not have the change yet. It has not answered since this device \
+              started at 00:00 UTC"
                 .to_string()
         ), "{said:?}");
         assert!(!said.join("\n").contains("is not connected"), "{said:?}");
@@ -5071,8 +5118,8 @@ mod tests {
         let said = lines(&out);
         assert!(
             said.contains(
-                &"relay.example:9474 has the change, but cannot be reached from here: it has \
-                  not answered since this device started at 00:00 UTC"
+                &"relay.example:9474 has the change, but cannot be reached from here. It has not \
+                  answered since this device started at 00:00 UTC"
                     .to_string()
             ),
             "{said:?}"
@@ -5084,7 +5131,7 @@ mod tests {
         let said = lines(&out);
         assert!(
             said.contains(
-                &"keep this machine on: relay.example:9474 does not have the change yet"
+                &"keep this machine on, because relay.example:9474 does not have the change yet"
                     .to_string()
             ),
             "{said:?}"
@@ -5186,9 +5233,7 @@ mod tests {
         assert_eq!(waited.unwrap(), Waited::Ended(wait::End::Done), "{said:?}");
         assert_eq!(said[0], wait::first_line());
         assert!(
-            said[0].ends_with(
-                "Until the wait ends, each line below starts with the time it was said, in UTC."
-            ),
+            said[0].ends_with("Until the wait ends, each line below starts with its time, in UTC."),
             "{said:?}"
         );
         let ended = said
@@ -5238,21 +5283,21 @@ mod tests {
         let (_, said) = Looks::from(AT_10_53, looks.to_vec()).said();
         let still: Vec<&String> = said
             .iter()
-            .filter(|line| line.contains("still waiting"))
+            .filter(|line| line.contains("the wait continues"))
             .collect();
         assert_eq!(
             still,
             [
-                "  10:54:01  still waiting: no new line since 10:53:01",
-                "  10:55:01  still waiting: no new line since 10:53:01",
-                "  10:56:31  still waiting: no new line since 10:55:31",
+                "  10:54:01  the wait continues, with no new line since 10:53:01",
+                "  10:55:01  the wait continues, with no new line since 10:53:01",
+                "  10:56:31  the wait continues, with no new line since 10:55:31",
             ],
             "{said:?}"
         );
         assert!(
-            said.iter()
-                .any(|line| line
-                    == "  10:55:31  keep this machine on: 1 name still to send (0 sent)"),
+            said.iter().any(|line| line
+                == "  10:55:31  keep this machine on, because this device still has 1 name \
+                        to send (0 sent)"),
             "{said:?}"
         );
     }
@@ -5278,7 +5323,7 @@ mod tests {
             "{said:?}"
         );
         assert!(
-            !said.iter().any(|line| line.contains("still waiting")),
+            !said.iter().any(|line| line.contains("the wait continues")),
             "{said:?}"
         );
         assert!(
@@ -5345,7 +5390,8 @@ mod tests {
                     wait::end_lines(end, &relays, word, at)
                 }
                 Waited::Another => vec![
-                    "This device has since applied another change: `cordelia devices` says.".into(),
+                    "This device is on another change now. Run `cordelia devices` to see it."
+                        .into(),
                 ],
                 Waited::NoLongerStands => vec![wait::no_longer_stands(&seen).unwrap()],
                 Waited::Moved => unreachable!("no change was named, so none was moved from"),
@@ -5370,8 +5416,8 @@ mod tests {
         use wait::OwnWord;
         use wait::tests::{KEPT, Scenario::Ok as Reached};
         let made = hex::encode(KEPT);
-        let says = "a change made apart on (w) \"desktop\" removed (x) \"tablet\", which this \
-                    change lists: this device follows that change now";
+        let says = "a change made separately on (w) \"desktop\" removed (x) \"tablet\", which \
+                    this change lists. This device is on that change now";
         let waited_on = |seen: Value| {
             let node = Looks::from(AT_10_53, vec![(AT_10_53 + 5, seen)]);
             let mut said = Vec::new();
@@ -5444,8 +5490,8 @@ mod tests {
         let waited = |m: u64| {
             format!(
                 "relay-1.example:9474 has not been reached in the {m} minutes that this command \
-                 has waited for it. This command stops waiting for it once this machine has tried \
-                 it again and failed."
+                 has waited for it. This command stops its wait for it when this machine tries \
+                 it again and fails."
             )
         };
         for (ago, said) in [
@@ -5495,10 +5541,10 @@ mod tests {
         assert_eq!(status, 3);
         assert_eq!(
             said,
-            "This command could not go on to say what is still missing (no such file). The node \
-             goes on by itself: `cordelia devices` shows whether each relay has the change, and \
-             what this device has still to send. Keep this machine on until every relay has the \
-             change and nothing is left to send."
+            "This command could not continue to say what is not done yet (no such file). The \
+             node continues by itself. `cordelia devices` shows if each relay has the change, \
+             and what this device must still send. Keep this machine on until every relay has \
+             the change, and nothing is left to send."
         );
     }
 
@@ -5519,13 +5565,13 @@ mod tests {
         assert_eq!(look_asks(true), json!({ "sent_to_no_relay": true }));
         assert_eq!(
             waits_says(&seen(1, 1)).unwrap(),
-            "1 version of 1 name that this device holds has been sent to no relay yet: it is \
-             let go with everything else that it holds."
+            "1 version of 1 name on this device has not been sent to a relay yet. It is removed \
+             with everything else on this device."
         );
         assert_eq!(
             waits_says(&seen(5, 2)).unwrap(),
-            "5 versions of 2 names that this device holds have been sent to no relay yet: they \
-             are let go with everything else that it holds."
+            "5 versions of 2 names on this device have not been sent to a relay yet. They are \
+             removed with everything else on this device."
         );
     }
 
@@ -5536,7 +5582,7 @@ mod tests {
     /// §16). Where nothing waits, the yes says what it said.
     #[test]
     fn accepting_alone_says_what_the_device_has_sent_to_no_relay() {
-        let leaves = "The recovery phrase that this device follows stops working here: this \
+        let leaves = "The recovery phrase that this device is under stops working here. This \
                       device leaves it, and joins the devices of the device (w1 w2 w3 w4).";
         let from = "the device (w1 w2 w3 w4)";
         let waits = json!({
@@ -5546,8 +5592,8 @@ mod tests {
         assert_eq!(
             alone_says(&waits, from),
             format!(
-                "3 versions of 1 name that this device holds have been sent to no relay yet: \
-                 they are let go with everything else that it holds.\n{leaves}"
+                "3 versions of 1 name on this device have not been sent to a relay yet. They are \
+                 removed with everything else on this device.\n{leaves}"
             )
         );
         let none = json!({
@@ -5572,8 +5618,8 @@ mod tests {
                 "sent_to_no_relay": { "versions": 2, "names": 1 },
             })
         };
-        let waits = "2 versions of 1 name that this device holds have been sent to no relay \
-                     yet: they are let go with everything else that it holds.";
+        let waits = "2 versions of 1 name on this device have not been sent to a relay yet. They \
+                     are removed with everything else on this device.";
         for asks_a_yes in ["alone", "several"] {
             let said = waits_before_a_new_phrase(&seen(asks_a_yes));
             assert_eq!(said.as_deref(), Some(waits), "{asks_a_yes}");
@@ -5636,8 +5682,8 @@ mod tests {
         // recovery could not show is shown with its key (§9).
         assert!(
             lines.contains(
-                "(t t t t) \"tablet\": add it again, or it was meant to go. Its key is the one \
-                 it prints (`cordelia id`)."
+                "(t t t t) \"tablet\": if you did not mean to remove it, add it again. Its \
+                 device ID is what `cordelia id` prints on it."
             ),
             "{lines}"
         );
@@ -5650,8 +5696,8 @@ mod tests {
         );
         assert!(
             lines.contains(
-                "\n3 names that cannot be shown are listed by a device: what they are called \
-                 is not a name as this version writes one"
+                "\n3 names that cannot be shown are listed by a device. What they are called is \
+                 not a valid name for this version"
             ),
             "{lines}"
         );
@@ -5664,26 +5710,23 @@ mod tests {
         );
         assert!(lines.contains("(w) \"desktop\": this device"), "{lines}");
         assert!(!lines.contains("\"laptop\": this device"), "{lines}");
-        assert!(
-            lines.contains("(w) \"laptop\": has applied change 2, and has sent what it held"),
-            "{lines}"
-        );
+        assert!(lines.contains("(w) \"laptop\": is up to date"), "{lines}");
         assert!(
             lines.contains(
-                "(w) \"tablet\": has applied change 2, and is still sending what it held (if it \
-                 is lost now, what it had not sent is lost with it; `cordelia sync carry` brings \
-                 in what it had sent before)"
+                "(w) \"tablet\": is on the last change, and still sends what it had. If it is \
+                 lost now, what it did not send yet is lost with it. `cordelia sync carry` \
+                 copies in what it sent before"
             ),
             "{lines}"
         );
         // A device that has not applied the change is not said to have
         // sent anything, whatever its word of an earlier one says.
         assert!(
-            lines.contains("(w) \"phone\": has not applied change 2 yet"),
+            lines.contains("(w) \"phone\": is not on the last change yet"),
             "{lines}"
         );
         assert!(
-            lines.contains("`cordelia sync carry` brings in what it had sent to the relays"),
+            lines.contains("`cordelia sync carry` copies in what it sent to the relays"),
             "{lines}"
         );
         assert!(
@@ -5692,23 +5735,26 @@ mod tests {
         );
         assert!(
             lines.contains(
-                "Names that no device lists yet since the last change (`cordelia sync carry \
-                 <name>` brings one in, and `cordelia sync map` does for a folder that comes to \
-                 sync it):\n  old-notes: synced before by (w w w w) \"laptop\"; what the relays \
-                 hold of it can be brought in for 89 more days"
+                "Names that no device lists yet since the last change. To copy one in, run \
+                 `cordelia sync carry <name>`, or map a folder to it:\n  old-notes: synced \
+                 before by (w w w w) \"laptop\". You can copy in what the relays have of it for \
+                 89 more days"
             ),
             "{lines}"
         );
         assert!(
             lines.contains(
-                "Names that only a device which no longer counts had synced (they stay behind: \
-                 `cordelia sync carry <name> --from <device>` brings one in, with the recovery \
-                 phrase):\n  its-own: synced before by the device (w w w w); it can be brought \
-                 in for 1 more day"
+                "Names that only a device which no longer counts had synced. They stay behind. \
+                 To copy one in, run `cordelia sync carry <name> --from <device>` with the \
+                 recovery phrase:\n  its-own: synced before by the device (w w w w). You can \
+                 copy it in for 1 more day"
             ),
             "{lines}"
         );
-        assert!(lines.contains("Not carried at the last change"), "{lines}");
+        assert!(
+            lines.contains("Not copied over at the last change"),
+            "{lines}"
+        );
         assert!(lines.contains("  ghost.md in lab"), "{lines}");
         // A file's name is printed as local history prints names, and no
         // more than its first characters (§16).
@@ -5780,8 +5826,8 @@ mod tests {
         let past = devices_lines_at(&seen_at(13_002_342), &key(1), 0, &LOOKED_UP);
         assert!(
             past.contains(
-                &"Your devices keep 12.4 MiB of the 16 MiB a relay holds for them (names: 11.8 \
-                  MiB)"
+                &"Your devices keep 12.4 MiB of the 16 MiB that a relay keeps for them (names: \
+                  11.8 MiB)"
                     .to_string()
             ),
             "{past:#?}"
@@ -5795,15 +5841,15 @@ mod tests {
                 .clone()
         };
         assert!(
-            line_of(&past, "laptop").ends_with("; keeps 6.1 MiB there"),
+            line_of(&past, "laptop").ends_with(". It keeps 6.1 MiB there"),
             "{past:#?}"
         );
         assert!(
-            line_of(&past, "desktop").ends_with("; keeps 3.1 MiB there"),
+            line_of(&past, "desktop").ends_with(". It keeps 3.1 MiB there"),
             "{past:#?}"
         );
         assert!(
-            line_of(&past, "tablet").ends_with("; keeps 0.0 MiB there"),
+            line_of(&past, "tablet").ends_with(". It keeps 0.0 MiB there"),
             "{past:#?}"
         );
         // At the line, and with no report: nothing of it.
@@ -5836,8 +5882,8 @@ mod tests {
         let written = |n: u8| encode_public_key(&key(n)).unwrap();
         let (now, wait) = (1_800_000_000_i64, STATUS_AMBER_WAIT_SECS as i64);
         assert_eq!(wait, 300);
-        let advice = "has not applied change 1 yet, as far as this device has heard: adding it \
-                      again from a device that has (`cordelia add-device`)";
+        let advice = "is not on the last change yet, as far as this device knows. To send it the \
+                      change, add it again from a device that is on it";
         let says_of = |seen: &Value, own: u8, label: &str, at: i64| -> String {
             let lines = devices_lines_at(seen, &key(own), at, &LOOKED_UP);
             let of_it = format!("\"{label}\"");
@@ -5909,13 +5955,13 @@ mod tests {
                 "accepting": [
                     { "key": written(1), "words": "w", "typed_at": now - 60, "until": now + 3540,
                       "taken": taken, "taken_at": if taken { json!(now) } else { json!(null) },
-                      "asking": !taken, "said": "this device has joined" },
+                      "asking": !taken, "said": "this device joined" },
                 ],
             })
         };
         let line = says_of(&joined(true), 2, "laptop", now + wait - 1);
         assert!(
-            line.ends_with(": not heard from yet; the change was made on it"),
+            line.ends_with(": not heard from yet. The change was made on it"),
             "{line}"
         );
         assert!(says_of(&joined(true), 2, "laptop", now + wait).contains(advice));
@@ -5929,7 +5975,8 @@ mod tests {
         let mut heard = adder.clone();
         heard["added"][0]["applied"] = json!(1);
         let line = says_of(&heard, 1, "desktop", now + 1);
-        assert!(line.contains("has applied change 1"), "{line}");
+        assert!(line.contains("is on the last change"), "{line}");
+        assert!(!line.contains("is not on the last change"), "{line}");
     }
 
     /// What `cordelia devices` says of each relay, one case each
@@ -5964,14 +6011,14 @@ mod tests {
             (
                 relay(false, Value::Null, reach("neither", None, None)),
                 "has not answered since this device started or woke at 11:50 UTC. A change made \
-                 while this device was off may be there, and not have reached it.",
+                 while this device was off is possibly there, and did not reach this device.",
             ),
             // D3: the same, out of reach.
             (
                 relay(false, Value::Null, reach("neither", Some(now - 60), None)),
                 "has not answered since this device started or woke at 11:50 UTC, and cannot be \
-                 reached from here. A change made while this device was off may be there, and \
-                 not have reached it.",
+                 reached from here. A change made while this device was off is possibly there, \
+                 and did not reach this device.",
             ),
             // D4: out of reach, and lacks the change; `<since>` at its
             // reference, where it was not reached since, and when it was
@@ -5979,12 +6026,12 @@ mod tests {
             // reached from here (decision 2026-10-24, rule 7).
             (
                 relay(false, Value::Null, reach("lacks", Some(now - 60), None)),
-                "cannot be reached from here, and may not have the latest change to your devices: \
-                 it has not answered since this device took in the latest change at 11:45 UTC. A \
-                 device of yours that reaches only this relay may not know of that change. If you \
-                 know that b.example:9474 is gone for good, take it out of the configuration of \
-                 every device. Do not do so only because this machine cannot reach it: it may \
-                 still serve a device that does.",
+                "cannot be reached from here. It possibly does not have the latest change to \
+                 your devices. It has not answered since this device took in the latest change \
+                 at 11:45 UTC. A device of yours that reaches only this relay possibly does not \
+                 know of that change. If you know that b.example:9474 is gone for good, remove \
+                 it from the configuration of every device. Do not do this only because this \
+                 machine cannot reach it. It can still serve a device that can reach it.",
             ),
             (
                 relay(
@@ -5992,12 +6039,13 @@ mod tests {
                     Value::Null,
                     reach("lacks", Some(now - 60), Some(now - 1200)),
                 ),
-                "cannot be reached from here, and may not have the latest change to your devices: \
-                 it has not answered since this device took in the latest change at 11:45 UTC (it \
-                 was last reached at 11:40 UTC). A device of yours that reaches only this relay \
-                 may not know of that change. If you know that b.example:9474 is gone for good, \
-                 take it out of the configuration of every device. Do not do so only because this \
-                 machine cannot reach it: it may still serve a device that does.",
+                "cannot be reached from here. It possibly does not have the latest change to \
+                 your devices. It has not answered since this device took in the latest change \
+                 at 11:45 UTC (it was last reached at 11:40 UTC). A device of yours that reaches \
+                 only this relay possibly does not know of that change. If you know that \
+                 b.example:9474 is gone for good, remove it from the configuration of every \
+                 device. Do not do this only because this machine cannot reach it. It can still \
+                 serve a device that can reach it.",
             ),
             // D5: out of reach, and holds it, by what is kept across a
             // start; `<since>` at when it was last reached.
@@ -6008,7 +6056,7 @@ mod tests {
                     reach("holds", Some(now - 60), Some(now - 600)),
                 ),
                 "cannot be reached from here, and has the latest change to your devices (as it \
-                 said at 12:00 UTC on 2026-10-20): it has not been reached since 11:50 UTC",
+                 said at 12:00 UTC on 2026-10-20). It has not been reached since 11:50 UTC",
             ),
             (
                 relay(
@@ -6017,7 +6065,7 @@ mod tests {
                     reach("holds", Some(now - 60), Some(now - 300)),
                 ),
                 "cannot be reached from here, and has the latest change to your devices (as it \
-                 said at 12:00 UTC on 2026-10-20): it has not been reached since 11:55 UTC",
+                 said at 12:00 UTC on 2026-10-20). It has not been reached since 11:55 UTC",
             ),
             // The lines of before.
             (
@@ -6030,7 +6078,7 @@ mod tests {
             ),
             (
                 relay(true, Value::Null, reach("neither", None, None)),
-                "has not said whether it has the latest change to your devices",
+                "has not said if it has the latest change to your devices",
             ),
             // Its reach of the kept entry, not its last answer: a relay
             // given no key whose connection closed lacks the change though
@@ -6085,14 +6133,14 @@ mod tests {
         );
         assert!(
             lines[from + 1].starts_with(
-                "  b.example:9474: cannot be reached from here, and may not have the latest \
-                 change to your devices"
+                "  b.example:9474: cannot be reached from here. It possibly does not have the \
+                 latest change to your devices"
             ),
             "{lines:?}"
         );
         assert_eq!(
             lines[from + 2],
-            "      2 of this device's channels still to send there"
+            "      This device still has 2 channels to send there"
         );
     }
 
@@ -6130,15 +6178,15 @@ mod tests {
             lines[from..],
             [
                 "Relays:",
-                "  one.example:9474: has the latest change to your devices; 1 of this device's \
-                 channels still to send there",
-                "  two.example:9474: does not have the latest change to your devices yet; 3 of \
-                 this device's channels still to send there",
+                "  one.example:9474: has the latest change to your devices. This device still \
+                 has 1 channel to send there",
+                "  two.example:9474: does not have the latest change to your devices yet. This \
+                 device still has 3 channels to send there",
                 "  three.example:9474: has the latest change to your devices",
-                "  192.0.2.4:9474: has the latest change to your devices; 2 of this device's \
-                 channels still to send there",
-                "  a relay that this device is connected to and that no line above names: 5 of \
-                 this device's channels still to send there",
+                "  192.0.2.4:9474: has the latest change to your devices. This device still has \
+                 2 channels to send there",
+                "  a relay that this device is connected to and that no line above names: this \
+                 device still has 5 channels to send there",
             ]
         );
         // No relay is on two lines, by its name and by its address.
@@ -6182,10 +6230,10 @@ mod tests {
             lines[from..],
             [
                 "Relays:",
-                "  localhost:9474: has the latest change to your devices; 4 of this device's \
-                 channels still to send there",
-                "  a relay that this device is connected to and that no line above names: 5 of \
-                 this device's channels still to send there",
+                "  localhost:9474: has the latest change to your devices. This device still has \
+                 4 channels to send there",
+                "  a relay that this device is connected to and that no line above names: this \
+                 device still has 5 channels to send there",
             ]
         );
         assert!(!lines.join("\n").contains("127.0.0.1"), "{lines:?}");
@@ -6209,10 +6257,10 @@ mod tests {
             [
                 "Relays:",
                 "  localhost:9474: has the latest change to your devices",
-                "  other.example:9474: has the latest change to your devices; 3 of this device's \
-                 channels still to send there",
-                "  a relay that this device is connected to and that no line above names: 5 of \
-                 this device's channels still to send there",
+                "  other.example:9474: has the latest change to your devices. This device still \
+                 has 3 channels to send there",
+                "  a relay that this device is connected to and that no line above names: this \
+                 device still has 5 channels to send there",
             ]
         );
     }
@@ -6254,8 +6302,8 @@ mod tests {
         assert_eq!(
             relays_of(&Lookup { wait, by: found }),
             [
-                "  203.0.113.7:9474: has the latest change to your devices; 2 of this device's \
-                 channels still to send there"
+                "  203.0.113.7:9474: has the latest change to your devices. This device still \
+                 has 2 channels to send there"
             ]
         );
         let began = std::time::Instant::now();
@@ -6267,8 +6315,8 @@ mod tests {
             }),
             [
                 "  203.0.113.7:9474: has the latest change to your devices",
-                "  a relay that this device is connected to and that no line above names: 2 of \
-                 this device's channels still to send there",
+                "  a relay that this device is connected to and that no line above names: this \
+                 device still has 2 channels to send there",
             ]
         );
         assert!(
@@ -6313,8 +6361,8 @@ mod tests {
     #[test]
     fn a_line_of_its_own_begins_with_a_capital() {
         assert_eq!(
-            capitalised("this device has joined: it has applied change 1"),
-            "This device has joined: it has applied change 1"
+            capitalised("this device joined: it has applied change 1"),
+            "This device joined: it has applied change 1"
         );
         assert_eq!(
             capitalised("new device: (w w w w) \"desktop\""),
@@ -6388,17 +6436,17 @@ mod tests {
     fn the_terminals_size_says_how_the_words_are_shown_or_that_they_are_not() {
         let says = "Your recovery phrase (shown once):";
         let asks = "Write the twelve words down, in order. Keep them where only you can read \
-                    them.\nPress Enter when you have. The words are then cleared from the \
-                    screen. ";
+                    them.\nPress Enter when you have written them. Then the screen clears \
+                    them. ";
         assert_eq!((says.len(), asks.lines().count()), (34, 2));
         let lines: Vec<usize> = asks.lines().map(str::len).collect();
-        assert_eq!(lines, [78, 71]);
+        assert_eq!(lines, [78, 69]);
         let shown =
             |columns: usize, lines: usize| words_in_a_row(Some((columns, lines)), says, asks);
         let too_small = |has: (usize, usize), needs: (usize, usize)| {
             Err(format!(
-                "this terminal is too small to show the twelve words: it has {} columns and {} \
-                 lines.\nThey need {} columns and {} lines. Nothing was made.",
+                "this terminal is too small to show the twelve words. It has {} columns and {} \
+                 lines.\nThe words need {} columns and {} lines. Nothing was made.",
                 has.0, has.1, needs.0, needs.1
             ))
         };
@@ -6423,12 +6471,12 @@ mod tests {
         assert_eq!(shown(58, 18), too_small((58, 18), (58, 19)));
         assert_eq!(shown(40, 24), Ok(1));
         // As wide as a word with its number: three lines of heading,
-        // twelve words, six and six below.
-        assert_eq!(shown(14, 29), Ok(1));
-        assert_eq!(shown(14, 28), too_small((14, 28), (14, 29)));
+        // twelve words, six and five below.
+        assert_eq!(shown(14, 28), Ok(1));
+        assert_eq!(shown(14, 27), too_small((14, 27), (14, 28)));
         // Narrower than that: however many lines it has.
-        assert_eq!(shown(13, 1000), too_small((13, 1000), (14, 29)));
-        assert_eq!(shown(1, 1), too_small((1, 1), (14, 29)));
+        assert_eq!(shown(13, 1000), too_small((13, 1000), (14, 28)));
+        assert_eq!(shown(1, 1), too_small((1, 1), (14, 28)));
 
         // One to a line: each word after its number, with no space
         // after it.
@@ -6458,8 +6506,8 @@ mod tests {
         assert_eq!(
             not_typed_back_says(&TypedBack::Missed).as_deref(),
             Some(
-                "Three tries did not match. Nothing was made, and the words you were shown are \
-                 not a recovery phrase: do not keep them. Run `cordelia phrase` again."
+                "Three tries did not match. Nothing was made. The words that you saw are not a \
+                 recovery phrase. Do not keep them. Run `cordelia phrase` again."
             )
         );
         for said in [
@@ -6469,8 +6517,8 @@ mod tests {
             assert_eq!(
                 not_typed_back_says(&TypedBack::Ended(said.to_string())),
                 Some(format!(
-                    "{said}. Nothing was made, and the words you were shown are not a recovery \
-                     phrase: do not keep them."
+                    "{said}. Nothing was made. The words that you saw are not a recovery phrase. \
+                     Do not keep them."
                 ))
             );
         }
@@ -6486,8 +6534,8 @@ mod tests {
             "You need it to remove a device, or to recover on a new machine.",
             "(You can add a device without it.)",
             "Nobody else has it, and this device does not keep it. It is shown once, now.",
-            "It is not a wallet phrase. Never type it into a wallet, and never type a wallet's \
-             words here.",
+            "It is not a wallet phrase. Never type it into a wallet. Never type the words of a \
+             wallet here.",
         ] {
             assert!(WHOSE_WORDS.contains(says), "{says}");
         }
@@ -6517,9 +6565,9 @@ mod tests {
         ];
         for (os, restart) in systems {
             let how = format!(
-                "\n  {restart}\nThen run `cordelia status`.\nWhere the node does not run as \
-                 the service that the install script set up, stop it and start it again with \
-                 whatever started it."
+                "\n  {restart}\nThen run cordelia status.\nWhere the node does not run as the \
+                 service that the install script set up, stop it. Then start it again in the same \
+                 way as before."
             );
             assert_eq!(
                 how,
@@ -6528,18 +6576,17 @@ mod tests {
             assert_eq!(
                 no_look_says(os),
                 format!(
-                    "what answered at the node's address says nothing of where this device \
-                     stands: it is no node of this command's version. Nothing was done. \
-                     Restart the node:{how}"
+                    "what answered at the node's address does not say the state of this \
+                     device. It is not a node of this version. Nothing was done. Restart the \
+                     node:{how}"
                 )
             );
             assert_eq!(
                 not_this_devices_key_says(&own, os),
                 format!(
-                    "what answered at the node's address does not name this device's key, \
-                     which is the one in its key file ({}). Nothing was done. A node goes on \
-                     under the key it was started with. If this device was given a new key, \
-                     restart the node:{how}",
+                    "what answered at the node's address does not name this device ({}). \
+                     Nothing was done. A node continues with the device ID that it started \
+                     with. If this device got a new device ID, restart the node:{how}",
                     fingerprint::shown(&own)
                 )
             );
@@ -6579,12 +6626,12 @@ mod tests {
             assert_eq!(
                 says,
                 format!(
-                    "It follows no recovery phrase. Its memory folders and their mappings are \
-                     as they were.\nThe node still runs under the old key. Before anything \
-                     else, restart the node:\n  {restart}\nThen run `cordelia status`.\nWhere \
-                     the node does not run as the service that the install script set up, stop \
-                     it and start it again with whatever started it.\nThe status then names \
-                     the ways on."
+                    "It is under no recovery phrase. Its memory folders and their mappings are \
+                     as they were.\nThe node still runs with the old device ID. Before anything \
+                     else, restart the node:\n  {restart}\nThen run cordelia status.\nWhere the \
+                     node does not run as the service that the install script set up, stop it. \
+                     Then start it again in the same way as before.\nThen the status shows what \
+                     you can do next."
                 )
             );
             assert!(!says.contains("cordelia start"), "{says}");
@@ -6603,9 +6650,9 @@ mod tests {
         assert!(opening.starts_with(WHOSE_WORDS), "{opening}");
         assert!(
             opening.ends_with(
-                "\n\nIf you have a recovery phrase already and every device is lost, do not \
-                 make a new one.\nPress Ctrl-C, and recover with the phrase you have:\n  \
-                 cordelia recover\n"
+                "\n\nIf you have a recovery phrase already, and you lost every device, do not \
+                 make a new one.\nPress Ctrl-C. Then recover with the recovery phrase that you \
+                 have:\n  cordelia recover\n"
             ),
             "{opening}"
         );
@@ -6677,15 +6724,15 @@ mod tests {
         assert_eq!(
             row_of_2(&seen),
             format!(
-                "  (w2) \"desktop\": has applied change 3, and has sent what it held to \
-                 a.example:9474 and the relay with key {unknown}; not yet to 1 other relay \
-                 that it is set up with (if it is lost now, what it held is at a.example:9474 \
-                 and the relay with key {unknown} alone)"
+                "  (w2) \"desktop\": is on the last change, and has sent what it had to \
+                 a.example:9474 and the relay with key {unknown}, but not yet to 1 other relay \
+                 that it is set up with. If it is lost now, what it had is only at \
+                 a.example:9474 and the relay with key {unknown}"
             )
         );
         assert!(waited(&seen).contains(&format!(
-            "(w2) \"desktop\" has applied the change, and has sent what it held to \
-             a.example:9474 and the relay with key {unknown}; not yet to 1 other relay"
+            "(w2) \"desktop\" is on the change, and has sent what it had to a.example:9474 and \
+             the relay with key {unknown}, but not yet to 1 other relay"
         )));
         // At every relay it is set up with: no `<not yet>`. Two not yet,
         // and more counted.
@@ -6696,12 +6743,12 @@ mod tests {
         );
         assert_eq!(
             row_of_2(&seen),
-            "  (w2) \"desktop\": has applied change 3, and has sent what it held to b.example:9474"
+            "  (w2) \"desktop\": is on the last change, and has sent what it had to \
+             b.example:9474"
         );
         assert!(
             waited(&seen).contains(
-                &"(w2) \"desktop\" has applied the change, and has sent what it held to \
-              b.example:9474"
+                &"(w2) \"desktop\" is on the change, and has sent what it had to b.example:9474"
                     .to_string()
             )
         );
@@ -6717,11 +6764,11 @@ mod tests {
         let seen = look_with_words(Value::Null, word_naming(&eight, 2, 2), [None; 3]);
         let row = row_of_2(&seen);
         assert!(
-            row.contains(" and 2 more; not yet to 2 other relays that it is set up with"),
+            row.contains(" and 2 more, but not yet to 2 other relays that it is set up with"),
             "{row}"
         );
         assert!(
-            row.contains("has sent what it held to a.example:9474, the relay with key"),
+            row.contains("has sent what it had to a.example:9474, the relay with key"),
             "{row}"
         );
 
@@ -6732,11 +6779,14 @@ mod tests {
             [Some(true), Some(false), None],
         );
         let lines = waited(&seen);
-        assert!(lines.contains(
-            &"this device has sent what it carried to a.example:9474; not yet to b.example:9474 \
-              and c.example:9474"
-                .to_string()
-        ), "{lines:?}");
+        assert!(
+            lines.contains(
+                &"this device has sent what it copied over to a.example:9474, but not yet to \
+              b.example:9474 and c.example:9474"
+                    .to_string()
+            ),
+            "{lines:?}"
+        );
         assert!(
             !lines
                 .iter()
@@ -6750,8 +6800,8 @@ mod tests {
         );
         assert!(
             waited(&seen).contains(
-                &"this device has sent what it carried to a.example:9474, b.example:9474 and \
-              c.example:9474"
+                &"this device has sent what it copied over to a.example:9474, b.example:9474 and \
+                  c.example:9474"
                     .to_string()
             )
         );
@@ -6766,7 +6816,8 @@ mod tests {
         let lines = waited(&seen);
         assert!(
             lines.contains(
-                &"keep this machine on: this device has not yet sent every relay what it carried"
+                &"keep this machine on, because this device has not yet sent every relay what it \
+                  copied over"
                     .to_string()
             ),
             "{lines:?}"
@@ -6780,18 +6831,16 @@ mod tests {
         let seen = look_with_words(Value::Null, Value::Null, [Some(true), None, None]);
         assert!(
             waited(&seen).contains(
-                &"keep this machine on: this device has not yet sent every relay what it carried"
+                &"keep this machine on, because this device has not yet sent every relay what it \
+                  copied over"
                     .to_string()
             )
         );
         // Without the word of the other device, the line of today too.
-        assert!(
-            waited(&seen).contains(
-                &"(w2) \"desktop\" has applied the change, and is still sending what it held"
-                    .to_string()
-            )
-        );
-        assert!(row_of_2(&seen).contains("is still sending what it held"));
+        assert!(waited(&seen).contains(
+            &"(w2) \"desktop\" is on the change, and still sends what it had".to_string()
+        ));
+        assert!(row_of_2(&seen).contains("is on the last change, and still sends what it had"));
     }
 
     /// `<held>` and `<not yet>` come from two sets that never overlap
@@ -6809,7 +6858,7 @@ mod tests {
         ] {
             let seen = look_with_words(word_naming(&[written_key(10)], 0, 0), Value::Null, held);
             let line = own_carried_line(&seen).unwrap();
-            let (sent_to, not_yet) = match line.split_once("; not yet to ") {
+            let (sent_to, not_yet) = match line.split_once(", but not yet to ") {
                 Some((sent_to, not_yet)) => (sent_to, not_yet),
                 None => (line.as_str(), ""),
             };
@@ -6875,7 +6924,7 @@ mod tests {
                 .unwrap_or_default()
                 .to_string();
             let rest = lines
-                .split("You may close this machine. ")
+                .split("You can close this machine. ")
                 .nth(1)
                 .and_then(|rest| rest.split(" the rest when").next())
                 .and_then(|rest| rest.split(". ").last())

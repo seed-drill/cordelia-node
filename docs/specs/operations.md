@@ -138,14 +138,15 @@ Made this device's key and database in ~/.cordelia. Run `cordelia start` to begi
 > configuration and its database, and no channel: there is no personal
 > channel until there is a recovery phrase. `cordelia start` runs the node.
 > A device that follows no phrase publishes nothing, and its status says "no
-> recovery phrase yet: memory stays on this machine", and then three ways
+> recovery phrase yet. Memory stays on this machine.", and then three ways
 > on, each on a line of its own, in this order:
 >
-> - "This is your first machine: make a phrase here (`cordelia phrase`)."
-> - "Another machine has the phrase: add this one from it (`cordelia
->   add-device` there, `cordelia accept` here)."
-> - "Every device that has the phrase is lost: recover here with it
->   (`cordelia recover`). Do not make a new phrase first."
+> - "If this is your first machine, make a recovery phrase here. Run
+>   `cordelia phrase`."
+> - "If another machine is under the recovery phrase, add this machine from
+>   it. Run `cordelia add-device` there. Then run `cordelia accept` here."
+> - "If you lost every device under the recovery phrase, recover here with
+>   it. Run `cordelia recover`. Do not make a new recovery phrase first."
 >
 > `cordelia init --new-key` gives a device a new key: it leaves the devices
 > it is with, keeps its memory folders and their mappings, and then follows
@@ -344,7 +345,7 @@ Phase 4: device management UI, selective revocation via key rotation.
 > | `cordelia devices [--clear]` | Your devices, what each has applied, and what each relay holds. `--clear` goes through what this device has to tell you | `--clear` does |
 > | `cordelia remove-device <key>` | Remove one of your devices. Given a key that this device knows nothing of (it is in no list of the last change, and was not added since), it says so, and that removing it refuses that key for good, and asks a typed answer, `refuse`, before it goes on as any removal | Yes, and the phrase |
 > | `cordelia renew` | Give the devices that stay a new secret: of each device added since the last change, you say whether it stays | Yes, and the phrase |
-> | `cordelia settle` | Join the changes that were made apart, on a device that keeps a head set aside (decision 2026-10-24 (removal), rule 21). On a device that keeps none it is refused: "there is nothing to settle"; a closed device there asks for `cordelia renew`. There `remove-device` and `renew` make such a change too, and every change lists as removed every key this device knows to be removed (rule 20) | Yes, and the phrase |
+> | `cordelia settle` | Join the changes that were made apart, on a device that keeps a head set aside (decision 2026-10-24 (removal), rule 21). On a device that keeps none it is refused: "There is nothing to settle."; a closed device there asks for `cordelia renew`. There `remove-device` and `renew` make such a change too, and every change lists as removed every key this device knows to be removed (rule 20) | Yes, and the phrase |
 > | `cordelia recover [--name <label>]` | On a machine that follows no phrase, with no device left that you trust: bring back what the relays hold. It asks the relays that the machine is set up with, and takes no other. Of each device it asks a typed `have`, `lost` or `hands` (§9) | Yes, and the phrase, which it asks for first |
 > | `cordelia sync claude [--dir <path>] [--mapped-only] [--no-home] [--reset]` | Turn on Claude Code memory sync. Nothing syncs until a folder is mapped. `--dir` sets the Claude Code directory, and `--reset` goes back to `~/.claude`; `--no-home` unmaps the home directory; `--mapped-only` is taken, and is the only scope there is. `--all` and `--exclude` are refused | |
 > | `cordelia sync map <folder> [name] [--home]`, `cordelia sync unmap <folder or name>` | Sync Claude's memory for a folder under a name, and stop. `--home` maps the home directory itself | |
@@ -477,8 +478,8 @@ JSON output (`--json`):
 > - **Red,** in this order. Whatever sync is set to: this device has stopped
 >   (it was removed, or is in no list of the last change, or is closed: no
 >   change that lists it is clear of a removed device, which the line says
->   as "a device you removed has the secret of each change that includes
->   this device", or the change it
+>   as "a device that you removed has the secret of each change that
+>   includes this device", or the change it
 >   follows has a secret that a removed device holds, decision 2026-10-24
 >   (removal), rule 10; or was answered with a change that it could not
 >   open or apply); the node
@@ -495,8 +496,8 @@ JSON output (`--json`):
 >   some device has not applied, for seven days from when this device
 >   applied it (after that it is in `cordelia devices` only); a change made
 >   apart that this device sets aside while it goes on under a clear one,
->   for seven days from when it set it aside ("a change made apart is set
->   aside"; after that in `cordelia devices` only, until a change joins
+>   for seven days from when it set it aside ("a change to your devices was
+>   made separately, and put aside"; after that in `cordelia devices` only, until a change joins
 >   them, decision 2026-10-24 (removal), rule 11); a device added
 >   since the last change, on every device until a person clears it there
 >   (`cordelia devices --clear`) or a statement lists it, as a renewal does
@@ -530,10 +531,9 @@ JSON output (`--json`):
 > for each relay whether it holds the latest change. Beside a device that
 > has not applied the change, or is still sending, it names `cordelia sync
 > carry`. It names each change made apart that this device sets aside, with
-> its lists, and, where it is not clear, the removed device it lists ("a
-> change made apart on laptop (change 3) lists tablet, which a change made
-> on desktop removed: it is set aside", decision 2026-10-24 (removal), rule
-> 11).
+> its lists, and, where it is not clear, the removed device it lists ("<the
+> change> was put aside. It includes tablet, which a change made on desktop
+> removed", decision 2026-10-24 (removal), rule 11).
 >
 > `cordelia status`, and not `cordelia devices`, says for seven days from
 > the last how many edits a change set aside because a removed device wrote
@@ -1137,7 +1137,7 @@ lock holds it for a moment only.
 schema steps 1 to 32. It is read before any pragma, and nothing in it is
 changed. A personal node stays up, held up (`held.by` `earlier_database`),
 over a database of its own in memory, and answers `GET` requests only; its
-status line says "memory not syncing: the database is from before
+status line says "memory sync stopped: the database is from before
 0.2.0-alpha.19". A relay or a bootnode does not start. A command that
 opens the database says the same. The log names the step ("the database is
 at schema step N"). The words, with the data directory in place of
@@ -1145,8 +1145,8 @@ at schema step N"). The words, with the data directory in place of
 
 ```text
 This database is from a Cordelia before 0.2.0-alpha.19. This version cannot open it, and changed nothing.
-To keep it: install 0.2.0-alpha.19 (`CORDELIA_VERSION=v0.2.0-alpha.19`, for the install command or a relay's image), start it once, then install this version again.
-Or start afresh: move <data directory> aside and run `cordelia init`. Then run `cordelia phrase` on your first device, add this one from another of yours, or run `cordelia recover`.
+To keep it, install 0.2.0-alpha.19 (CORDELIA_VERSION=v0.2.0-alpha.19, for the install command or a relay's image). Start it once. Then install this version again.
+Or start again with no data. Move <data directory> to another place, and run cordelia init. Then run cordelia phrase on your first device. Or add this device from another device of yours. Or run cordelia recover.
 ```
 
 **A database from a later version is refused.** A personal node stays up,
