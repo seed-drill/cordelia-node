@@ -1748,14 +1748,15 @@ pub fn words_shown(said: &str) -> String {
 /// ([`node_run_by`]) asks the same.
 pub fn makes_a_phrase(device: &Node, label: &str) -> String {
     let mut at = device.at_terminal(&["phrase", "--name", label]);
-    at.says("press Enter to see your new phrase").types("");
+    at.says("press Enter to see your new recovery phrase")
+        .types("");
     at.says("Press Enter when you have");
     let words = words_shown(&at.said);
     at.types("");
     at.says("Now type the words back");
     at.types(&words);
     let said = at.done();
-    assert!(said.contains("follows the new recovery phrase"), "{said}");
+    assert!(said.contains("is under the new recovery phrase"), "{said}");
     words
 }
 
@@ -1789,7 +1790,7 @@ pub fn adds(adder: &Node, new: &Node, label: &str) -> (String, String) {
 /// ended, and a test that went on at once would go on before the device
 /// stands where the test takes it to stand.
 pub fn became_of_the_key(device: &Node, key: &str, said: String) -> String {
-    if !said.contains("Nothing was taken yet") {
+    if !said.contains("Nothing was received yet") {
         return said;
     }
     let became = wait_for(
@@ -1834,7 +1835,7 @@ pub fn renews(device: &Node, answers: &[&str], words: &str) -> AtTerminal {
 /// then its yes, then the phrase.
 fn changes(at: &mut AtTerminal, answers: &[&str], words: &str) {
     for answer in answers {
-        at.says("Type `stays` or `removed`").types(answer);
+        at.says("Type stays or removed").types(answer);
     }
     at.says("Make this change?")
         .says("Type yes to go on")
@@ -1881,7 +1882,7 @@ pub fn clears_what_it_tells(n: &Node) {
     assert_eq!(told, 1, "{}: one thing to clear", n.name);
     let mut at = n.at_terminal(&["devices", "--clear"]);
     at.says("Type yes to go on").types("yes");
-    assert!(at.done().contains("Cleared on this device."));
+    assert!(at.done().contains("It is cleared on this device."));
 }
 
 /// The folder Claude Code keeps for a session started in `dir`.

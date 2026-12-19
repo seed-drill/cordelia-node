@@ -2626,9 +2626,9 @@ mod tests {
         assert!(
             says.contains(
                 "1 name that your devices synced before the last change to your devices is \
-                 synced by no device yet: team. It comes back once a device that synced it is up \
-                 to date. If none will be, bring it back from the relays within 89 more days: \
-                 cordelia sync carry <name>"
+                 synced by no device yet: team. It comes back when a device that synced it is up \
+                 to date. If no device will be, bring it back from the relays within 89 more \
+                 days. Run cordelia sync carry <name>"
             ),
             "{says}"
         );
@@ -2948,8 +2948,8 @@ mod tests {
         assert_eq!(seen.names_not_shown, no_names);
         assert!(
             seen.says.contains(&format!(
-                "{no_names} names that cannot be shown are listed by a device: what they are \
-                 called is not a name as this version writes one"
+                "{no_names} names that cannot be shown are listed by a device. What they are \
+                 called is not a valid name for this version"
             )),
             "{:?}",
             seen.says

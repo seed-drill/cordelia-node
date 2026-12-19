@@ -2844,8 +2844,8 @@ mod tests {
         };
         assert!(
             why.starts_with(
-                "lab is not let go: no relay that this device is set up with held 2 of its \
-                 versions when it was read just now."
+                "lab is not removed from this device. When this device read its relays just now, \
+                 none of them had 2 of its versions."
             ),
             "{why}"
         );
@@ -2984,11 +2984,12 @@ mod tests {
         };
         assert_eq!(
             *why,
-            "lab is not let go: no relay that this device is set up with held 1 of its versions \
-             when it was read just now.\n  relay-one: read to its end. It had no room for it, \
-             the last time 2 minutes ago.\n  relay-two: not reached.\nThis device goes on \
-             sending it, and lab can be let go once a relay holds it. To let it go now, with \
-             it, run `cordelia sync unmap lab` at a terminal."
+            "lab is not removed from this device. When this device read its relays just now, \
+             none of them had 1 of its versions.\n  relay-one: read to its end. It had no room \
+             for it, the last time 2 minutes ago.\n  relay-two: not reached.\nThis device \
+             continues to send it. You can remove lab from this device when a relay has it. To \
+             remove it from this device now, with it, run `cordelia sync unmap lab` at a \
+             terminal."
         );
         assert_eq!(held(&db), ["lab", "team"]);
         assert_eq!(said(&db), ["lab", "team"]);
@@ -3006,10 +3007,11 @@ mod tests {
                 3,
                 &["  relay-one: read in part. It had no room for 2 of them.".into()]
             ),
-            "lab is not let go: no relay that this device is set up with held 3 of its versions \
-             when it was read just now.\n  relay-one: read in part. It had no room for 2 of \
-             them.\nThis device goes on sending them, and lab can be let go once a relay holds \
-             them. To let it go now, with them, run `cordelia sync unmap lab` at a terminal."
+            "lab is not removed from this device. When this device read its relays just now, \
+             none of them had 3 of its versions.\n  relay-one: read in part. It had no room for \
+             2 of them.\nThis device continues to send them. You can remove lab from this device \
+             when a relay has them. To remove it from this device now, with them, run `cordelia \
+             sync unmap lab` at a terminal."
         );
 
         // The relay holds it: the name is let go.
@@ -3192,8 +3194,8 @@ mod tests {
             let refused = lets_go(&node, "lab").await;
             assert!(
                 matches!(&refused, Err(ApiError::Conflict(why)) if why.starts_with(
-                    "lab is not let go: no relay that this device is set up with held 1 of its \
-                     versions"
+                    "lab is not removed from this device. When this device read its relays just \
+                     now, none of them had 1 of its versions"
                 )),
                 "{case}: {refused:?}"
             );
@@ -3476,8 +3478,8 @@ mod tests {
             };
             assert_eq!(
                 *why,
-                "lab is not let go: this device took something of it while it was read. Run \
-                 `cordelia sync unmap lab` again."
+                "lab is not removed from this device. This device received part of it while it \
+                 read the relays. Run `cordelia sync unmap lab` again."
             );
             assert!(
                 cordelia_storage::person::channel_of_name(&db, "lab")
@@ -3501,8 +3503,8 @@ mod tests {
             let refused = unmapped(state, &body).await;
             assert!(
                 matches!(&refused, Err(ApiError::Conflict(why)) if *why
-                    == "lab is still held: the node was started again since lab was read. Run \
-                        `cordelia sync unmap lab` again."),
+                    == "lab is still on this device. The node started again after it read lab. \
+                        Run `cordelia sync unmap lab` again."),
                 "{:?}",
                 refused.err()
             );
@@ -3935,9 +3937,9 @@ mod tests {
         assert_eq!(asked["versions"], 1);
         assert_eq!(
             asked["said"],
-            "lab is not let go: no relay that this device is set up with held 1 of its versions \
-             when it was read just now.\n  relay-one: read to its end.\nThis device goes on \
-             sending it, and lab can be let go once a relay holds it."
+            "lab is not removed from this device. When this device read its relays just now, \
+             none of them had 1 of its versions.\n  relay-one: read to its end.\nThis device \
+             continues to send it. You can remove lab from this device when a relay has it."
         );
         let held_for = asked["where"].as_str().unwrap();
         assert!(held_for.contains("for 90 more days at most"), "{held_for}");
@@ -4178,10 +4180,10 @@ mod tests {
         };
         assert_eq!(
             *why,
-            "This device has stopped (it was removed), and sends nothing more. It cannot read the \
-             relays to learn whether they hold lab. Its own notes say that it sent 1 version of \
-             lab, which it wrote or carried, to no relay. To let it go now, with it, run \
-             `cordelia sync unmap lab` at a terminal."
+            "This device has stopped (it was removed), and sends nothing more. It cannot read \
+             the relays to learn if they have lab. Its own notes say that it sent 1 version of \
+             lab, which it wrote or copied over, to no relay. To remove it from this device now, \
+             with it, run `cordelia sync unmap lab` at a terminal."
         );
         assert!(still_holds(&node, "lab"));
         let asked = asked_the_word(&node, "lab").await;
@@ -4192,7 +4194,7 @@ mod tests {
         );
         assert_eq!(
             asked["where"],
-            "Letting lab go now drops that version from this device: it is on this device alone."
+            "If you remove lab now, this device deletes that version. It is on this device alone."
         );
         assert_eq!(node.own_rounds.load(SeqCst), 0);
         assert!(still_holds(&node, "lab"));
@@ -4236,8 +4238,8 @@ mod tests {
         let held_for = asked["where"].as_str().unwrap();
         assert!(
             held_for.contains(
-                "This device carries nothing while it has stopped: on another of your devices, \
-                 `cordelia sync carry lab` brings in again"
+                "This device copies nothing while it is stopped. On another of your devices, \
+                 `cordelia sync carry lab` copies in again"
             ),
             "{held_for}"
         );
@@ -4315,7 +4317,7 @@ mod tests {
             said,
             [
                 "  relay-one: read to its end.",
-                "  relay-two: holds none of it.",
+                "  relay-two: has none of it.",
                 "  relay-three: read in part.",
                 "  relay-four: not reached.",
                 "  relay-five: read in part, for 10 minutes.",
@@ -4361,8 +4363,8 @@ mod tests {
         };
         assert_eq!(
             *why,
-            "lab is still held: a folder was mapped to lab while the relays were read, and lab is \
-             held by that folder now. Nothing was let go."
+            "lab is still on this device. A folder was mapped to lab while this device read the \
+             relays. That folder syncs lab now. Nothing was removed."
         );
         // Not the line of a refused word, and nothing that would unmap the
         // folder were it followed.
@@ -4404,24 +4406,21 @@ mod tests {
             assert!(said.contains("`cordelia sync unmap '~'`"), "{said}");
             assert!(!said.contains("~ is"), "{said}");
         }
-        assert!(not_held_says("~", 2, &[]).contains(", and home memory can be let go once"));
-        assert!(started_again_says("~").contains("since home memory was read"));
+        assert!(not_held_says("~", 2, &[]).contains("You can remove home memory from this device"));
+        assert!(started_again_says("~").contains("after it read home memory"));
         // The line of a folder mapped during the read names it so, and
         // gives no command: the command would unmap that folder.
         let folder = folder_mapped_says("~");
-        assert!(
-            folder.starts_with("home memory is still held: a folder was mapped to home memory")
-        );
+        assert!(folder.starts_with(
+            "home memory is still on this device. A folder was mapped to home memory"
+        ));
         assert!(
             !folder.contains("~") && !folder.contains("cordelia"),
             "{folder}"
         );
         // The lines before a discard name it so too.
         let stopped = stopped_says("~", cordelia_storage::person::State::Removed, 1);
-        assert!(
-            stopped.contains("whether they hold home memory."),
-            "{stopped}"
-        );
+        assert!(stopped.contains("if they have home memory."), "{stopped}");
         assert!(!stopped.contains("~"), "{stopped}");
     }
 

@@ -341,7 +341,7 @@ fn shown(name: &str) -> String {
 pub fn started_again_says(name: &str) -> String {
     let shown = shown(name);
     format!(
-        "{shown} is still held: the node was started again since {shown} was read. Run \
+        "{shown} is still on this device. The node started again after it read {shown}. Run \
          `cordelia sync unmap {}` again.",
         typed(name)
     )
@@ -355,8 +355,8 @@ pub fn started_again_says(name: &str) -> String {
 pub fn folder_mapped_says(name: &str) -> String {
     let shown = shown(name);
     format!(
-        "{shown} is still held: a folder was mapped to {shown} while the relays were read, and \
-         {shown} is held by that folder now. Nothing was let go."
+        "{shown} is still on this device. A folder was mapped to {shown} while this device read \
+         the relays. That folder syncs {shown} now. Nothing was removed."
     )
 }
 
@@ -365,8 +365,8 @@ pub fn folder_mapped_says(name: &str) -> String {
 /// let go would not be what the read asked about.
 pub fn took_something_says(name: &str) -> String {
     format!(
-        "{} is not let go: this device took something of it while it was read. Run \
-         `cordelia sync unmap {}` again.",
+        "{} is not removed from this device. This device received part of it while it read the \
+         relays. Run `cordelia sync unmap {}` again.",
         shown(name),
         typed(name)
     )
@@ -379,8 +379,8 @@ pub fn took_something_says(name: &str) -> String {
 /// since it ended. Nothing was let go.
 pub fn changed_says(name: &str) -> String {
     format!(
-        "{} is still held: what was read has changed since, or is too old. Run `cordelia \
-         sync unmap {}` again.",
+        "{} is still on this device. What this device read changed after that, or is too old. \
+         Run `cordelia sync unmap {}` again.",
         shown(name),
         typed(name)
     )
@@ -390,8 +390,8 @@ pub fn changed_says(name: &str) -> String {
 /// it did not end in its time: nothing was let go.
 pub fn not_read_says(name: &str) -> String {
     format!(
-        "{} is not let go: this device could not read the relays just now. Run `cordelia \
-         sync unmap {}` again.",
+        "{} is not removed from this device. This device could not read the relays just now. Run \
+         `cordelia sync unmap {}` again.",
         shown(name),
         typed(name)
     )
@@ -427,7 +427,7 @@ pub fn relays_say(
     for at in &read.at {
         let how = match at.read {
             ReadAt::ToItsEnd => "read to its end.".to_string(),
-            ReadAt::HoldsNone => "holds none of it.".to_string(),
+            ReadAt::HoldsNone => "has none of it.".to_string(),
             ReadAt::InPart => "read in part.".to_string(),
             ReadAt::NotReached => "not reached.".to_string(),
             ReadAt::Reading => format!(
@@ -487,7 +487,8 @@ pub fn at_a_terminal_says(name: &str, not_held: usize) -> String {
         _ => "them",
     };
     format!(
-        "To let it go now, with {them}, run `cordelia sync unmap {}` at a terminal.",
+        "To remove it from this device now, with {them}, run `cordelia sync unmap {}` at a \
+         terminal.",
         typed(name)
     )
 }
@@ -503,16 +504,16 @@ pub fn not_held_lines(name: &str, not_held: usize, relays: &[String]) -> String 
     };
     let shown = shown(name);
     let mut said = format!(
-        "{shown} is not let go: no relay that this device is set up with held {it} when it was \
-         read just now."
+        "{shown} is not removed from this device. When this device read its relays just now, \
+         none of them had {it}."
     );
     for line in relays {
         said.push('\n');
         said.push_str(line);
     }
     said.push_str(&format!(
-        "\nThis device goes on sending {them}, and {shown} can be let go once a relay holds \
-         {them}."
+        "\nThis device continues to send {them}. You can remove {shown} from this device when a \
+         relay has {them}."
     ));
     said
 }
@@ -531,7 +532,10 @@ pub fn stopped_says(name: &str, state: held_rows::State, not_held: usize) -> Str
         State::NotListed => "it is in no list of the last change",
         State::NotOpened => "it could not open the last change",
         // Closed (decision 2026-10-24 (removal), rule 10).
-        State::Fork | State::Applied => "it is closed: no change that lists it is clear",
+        State::Fork | State::Applied => {
+            "it is closed, because a removed device has the secret \
+                                         of each change that lists it"
+        }
     };
     let versions = match not_held {
         1 => "1 version".to_string(),
@@ -539,13 +543,13 @@ pub fn stopped_says(name: &str, state: held_rows::State, not_held: usize) -> Str
     };
     let mut said = format!(
         "This device has stopped ({why}), and sends nothing more. It cannot read the relays to \
-         learn whether they hold {name}. Its own notes say that it sent {versions} of {name}, \
-         which it wrote or carried, to no relay."
+         learn if they have {name}. Its own notes say that it sent {versions} of {name}, which \
+         it wrote or copied over, to no relay."
     );
     if matches!(state, State::NotListed | State::NotOpened) {
         said.push_str(
-            " If this device is added again, it carries what it holds: what is let go now is not \
-             among it.",
+            " If you add this device again, it copies over what it has. What you remove now is \
+             not part of that.",
         );
     }
     said
@@ -590,18 +594,19 @@ pub fn where_says(
     let typed_name = typed(name);
     let name = shown(name);
     let (those, are) = match not_held {
-        1 => ("that version".to_string(), "it is"),
-        n => (format!("those {n} versions"), "they are"),
+        1 => ("that version".to_string(), "It is"),
+        n => (format!("those {n} versions"), "They are"),
     };
     let folder_keeps = match folder {
         true => format!(
-            " A folder that was mapped to {name} keeps its files: what it wrote may still be there."
+            " A folder that was mapped to {name} keeps its files. What the folder wrote can \
+             still be there."
         ),
         false => String::new(),
     };
     let Some(days) = days else {
         return format!(
-            "Letting {name} go now drops {those} from this device: {are} on this device \
+            "If you remove {name} now, this device deletes {those}. {are} on this device \
              alone.{folder_keeps}"
         );
     };
@@ -610,28 +615,29 @@ pub fn where_says(
         n => format!("{n} more days"),
     };
     let which = match not_held {
-        1 => "whether it is one".to_string(),
+        1 => "if it is one".to_string(),
         n => format!("which of the {n} those are"),
     };
     let carried = match stopped {
         false => format!(
-            "A version that a carry brought into {name} is still at the relays, in the channel it \
-             was carried from, for {days} at most: `cordelia sync carry {typed_name}` brings in \
-             again what a device that counts wrote, and `cordelia sync carry {typed_name} --from \
-             <device>`, with the recovery phrase, what a removed device wrote."
+            "A version that `cordelia sync carry` copied into {name} is still at the relays for \
+             {days} at most. It is in the channel that it was copied from. `cordelia sync carry \
+             {typed_name}` copies in again what a device that counts wrote. `cordelia sync carry \
+             {typed_name} --from <device>`, with the recovery phrase, copies in what a removed \
+             device wrote."
         ),
         true => format!(
-            "A version that a carry brought into {name} is still at the relays, in the channel it \
-             was carried from. This device carries nothing while it has stopped: on another of \
-             your devices, `cordelia sync carry {typed_name}` brings in again what a device that \
-             counts wrote, and `cordelia sync carry {typed_name} --from <device>`, with the \
-             recovery phrase, what a removed device wrote."
+            "A version that `cordelia sync carry` copied into {name} is still at the relays, in \
+             the channel that it was copied from. This device copies nothing while it is \
+             stopped. On another of your devices, `cordelia sync carry {typed_name}` copies in \
+             again what a device that counts wrote. `cordelia sync carry {typed_name} --from \
+             <device>`, with the recovery phrase, copies in what a removed device wrote."
         ),
     };
     format!(
-        "Letting {name} go now drops {those} from this device. {carried}{folder_keeps} A version \
-         written on this device since it was carried is on this device alone, and goes for good: \
-         this device does not keep {which}."
+        "If you remove {name} now, this device deletes {those}. {carried}{folder_keeps} A \
+         version that was written on this device after it was copied in is on this device alone. \
+         It goes for good. This device does not know {which}."
     )
 }
 
@@ -713,34 +719,36 @@ mod tests {
     fn test_where_the_versions_a_discard_lets_go_of_may_still_be() {
         assert_eq!(
             where_says("lab", 3, Some(61), false, false),
-            "Letting lab go now drops those 3 versions from this device. A version that a carry \
-             brought into lab is still at the relays, in the channel it was carried from, for 61 \
-             more days at most: `cordelia sync carry lab` brings in again what a device that \
-             counts wrote, and `cordelia sync carry lab --from <device>`, with the recovery \
-             phrase, what a removed device wrote. A version written on this device since it was \
-             carried is on this device alone, and goes for good: this device does not keep which \
-             of the 3 those are."
+            "If you remove lab now, this device deletes those 3 versions. A version that \
+             `cordelia sync carry` copied into lab is still at the relays for 61 more days at \
+             most. It is in the channel that it was copied from. `cordelia sync carry lab` copies \
+             in again what a device that counts wrote. `cordelia sync carry lab --from <device>`, \
+             with the recovery phrase, copies in what a removed device wrote. A version that was \
+             written on this device after it was copied in is on this device alone. It goes for \
+             good. This device does not know which of the 3 those are."
         );
         // A folder was mapped to it: the sentence follows the second.
         let folder = where_says("lab", 3, Some(61), true, false);
         assert!(
             folder.contains(
-                "what a removed device wrote. A folder that was mapped to lab keeps its files: \
-                 what it wrote may still be there. A version written on this device"
+                "what a removed device wrote. A folder that was mapped to lab keeps its files. \
+                 What the folder wrote can still be there. A version that was written on this \
+                 device"
             ),
             "{folder}"
         );
         let one = where_says("~", 1, Some(1), false, false);
         assert!(
-            one.starts_with("Letting home memory go now drops that version from"),
+            one.starts_with("If you remove home memory now, this device deletes that version."),
+            "{one}"
+        );
+        assert!(one.contains("for 1 more day at most."), "{one}");
+        assert!(
+            one.contains("`cordelia sync carry '~'` copies in again"),
             "{one}"
         );
         assert!(
-            one.contains("for 1 more day at most: `cordelia sync carry '~'`"),
-            "{one}"
-        );
-        assert!(
-            one.ends_with("this device does not keep whether it is one."),
+            one.ends_with("This device does not know if it is one."),
             "{one}"
         );
         // On a device that has stopped, which carries nothing: another
@@ -748,25 +756,27 @@ mod tests {
         let stopped = where_says("lab", 3, Some(61), true, true);
         assert_eq!(
             stopped,
-            "Letting lab go now drops those 3 versions from this device. A version that a carry \
-             brought into lab is still at the relays, in the channel it was carried from. This \
-             device carries nothing while it has stopped: on another of your devices, `cordelia \
-             sync carry lab` brings in again what a device that counts wrote, and `cordelia sync \
-             carry lab --from <device>`, with the recovery phrase, what a removed device wrote. A \
-             folder that was mapped to lab keeps its files: what it wrote may still be there. A \
-             version written on this device since it was carried is on this device alone, and \
-             goes for good: this device does not keep which of the 3 those are."
+            "If you remove lab now, this device deletes those 3 versions. A version that \
+             `cordelia sync carry` copied into lab is still at the relays, in the channel that it \
+             was copied from. This device copies nothing while it is stopped. On another of your \
+             devices, `cordelia sync carry lab` copies in again what a device that counts wrote. \
+             `cordelia sync carry lab --from <device>`, with the recovery phrase, copies in what \
+             a removed device wrote. A folder that was mapped to lab keeps its files. What the \
+             folder wrote can still be there. A version that was written on this device after it \
+             was copied in is on this device alone. It goes for good. This device does not know \
+             which of the 3 those are."
         );
         // No secret of a generation it left.
         assert_eq!(
             where_says("lab", 3, None, false, false),
-            "Letting lab go now drops those 3 versions from this device: they are on this device \
+            "If you remove lab now, this device deletes those 3 versions. They are on this device \
              alone."
         );
         assert_eq!(
             where_says("lab", 1, None, true, false),
-            "Letting lab go now drops that version from this device: it is on this device alone. \
-             A folder that was mapped to lab keeps its files: what it wrote may still be there."
+            "If you remove lab now, this device deletes that version. It is on this device alone. \
+             A folder that was mapped to lab keeps its files. What the folder wrote can still be \
+             there."
         );
     }
 
@@ -803,23 +813,26 @@ mod tests {
         assert_eq!(
             stopped_says("lab", State::NotListed, 3),
             "This device has stopped (it is in no list of the last change), and sends nothing \
-             more. It cannot read the relays to learn whether they hold lab. Its own notes say \
-             that it sent 3 versions of lab, which it wrote or carried, to no relay. If this \
-             device is added again, it carries what it holds: what is let go now is not among it."
+             more. It cannot read the relays to learn if they have lab. Its own notes say that it \
+             sent 3 versions of lab, which it wrote or copied over, to no relay. If you add this \
+             device again, it copies over what it has. What you remove now is not part of that."
         );
         let opened = stopped_says("lab", State::NotOpened, 1);
         assert!(opened.starts_with("This device has stopped (it could not open the last change)"));
-        assert!(opened.contains("it sent 1 version of lab,") && opened.contains("added again"));
+        assert!(
+            opened.contains("it sent 1 version of lab,")
+                && opened.contains("add this device again")
+        );
         for (state, why) in [
             (State::Removed, "(it was removed)"),
             (
                 State::Fork,
-                "(it is closed: no change that lists it is clear)",
+                "(it is closed, because a removed device has the secret of each change that lists it)",
             ),
         ] {
             let said = stopped_says("lab", state, 2);
             assert!(
-                said.contains(why) && !said.contains("added again"),
+                said.contains(why) && !said.contains("add this device again"),
                 "{said}"
             );
         }

@@ -309,7 +309,7 @@ fn accept_with_channel_never_moves_the_device_and_accept_without_never_takes_a_s
     let mut at = carol.at_terminal(&["accept", &key_of(&alice)]);
     at.says("Type yes to go on").types("yes");
     let said = at.done();
-    assert!(said.contains("Nothing was taken yet"), "{said}");
+    assert!(said.contains("Nothing was received yet"), "{said}");
     let seen = person_of(&carol);
     assert_eq!(seen["state"], "no_phrase", "{seen}");
     let shared = listed(&carol);
@@ -2173,7 +2173,7 @@ fn send_refused(n: &Node, dir: &Path, name: &str, body: &str) -> Option<String> 
 /// running.
 fn removes_from_an_added(device: &Node, key: &str, words: &str) -> AtTerminal {
     let mut at = device.at_terminal(&["remove-device", key]);
-    at.says("Type `list` to list this machine").types("list");
+    at.says("Type list to list this machine").types("list");
     at.says("Make this change?")
         .says("Type yes to go on")
         .types("yes");
@@ -2249,17 +2249,17 @@ fn a_removal_makes_each_shared_channel_anew_and_the_removed_device_reads_nothing
     let before_yes = at.said.clone();
     assert!(
         before_yes.contains(
-            "These shared channels are made anew without the device removed, in this change: \
-             \"review\". The other people in each move with a yes of their own"
+            "This change resets these shared channels without the removed device: \"review\". \
+             Each other member moves with a yes of their own."
         ),
         "{before_yes}"
     );
     // Who stays, before the yes (rule 24).
     assert!(
         before_yes.contains(
-            "In each, your own devices stay. A channel that follows a repository this device \
-             follows keeps the keys its list names. Any other keeps a key only where this device \
-             saw it in the channel and a device of yours that still counts labelled it."
+            "In each channel, your own devices stay. A channel of a repository that this device \
+             is subscribed to keeps the devices that its list names. Any other channel keeps a \
+             device only if this device saw it there."
         ),
         "{before_yes}"
     );
@@ -2435,16 +2435,16 @@ fn no_move_goes_into_a_channel_a_removed_key_reads() {
     );
     let old = id_filed(&laptop, "review").unwrap();
     let old_card = card_of_node(&laptop, &old);
-    let unreached = "These shared channels are not reached from this device, so they are not \
-                     made anew in this change: \"review\". Your devices send nothing in each \
-                     until you make it anew with cordelia shared reset <name> on a device of \
+    let unreached = "This device cannot reach these shared channels, so this change does not \
+                     reset them: \"review\". Your devices send nothing in each channel until you \
+                     reset it. To reset it, run cordelia shared reset <name> on a device of \
                      yours that reaches its relays.";
 
     let mut at = removes_from_an_added(&desktop, &key_of(&tablet), &words);
     at.says("The change is made (change 2)");
     assert!(at.said.contains(unreached), "{}", at.said);
     assert!(
-        !at.said.contains("These shared channels are made anew"),
+        !at.said.contains("This change resets these shared channels"),
         "{}",
         at.said
     );
@@ -2636,7 +2636,10 @@ fn a_removal_lists_what_the_removed_key_did_with_the_command_that_undoes_each() 
     at.says("The change is made (change 2)");
     let before_yes = at.said.clone();
     assert!(
-        before_yes.contains("What the device removed did in your shared channels, still in force"),
+        before_yes.contains(
+            "What the removed device did in your shared channels that is still \
+                             in force"
+        ),
         "{before_yes}"
     );
     for line in &lines {
@@ -2747,7 +2750,7 @@ fn a_recovery_brings_the_shared_channels_back_and_names_each() {
         assert!(before_yes.contains(line.as_str()), "{line}: {before_yes}");
     }
     at.says("Type yes to go on").types("yes");
-    at.says("The look is made");
+    at.says("The copy is done.");
     for line in &brought[..5] {
         at.says(line);
     }
@@ -3133,8 +3136,8 @@ fn after_a_removal_each_device_makes_a_shared_channel_anew_once() {
 
     // The phone, added since change 1 too, is asked of: it stays.
     let mut at = desktop.at_terminal(&["remove-device", &key_of(&tablet)]);
-    at.says("Type `list` to list this machine").types("list");
-    at.says("Type `stays` or `removed`").types("stays");
+    at.says("Type list to list this machine").types("list");
+    at.says("Type stays or removed").types("stays");
     at.says("Make this change?")
         .says("Type yes to go on")
         .types("yes");
@@ -3329,8 +3332,8 @@ fn a_channel_made_by_a_device_that_had_not_read_the_removal_is_not_clean() {
     });
     phone.stop();
     let mut at = desktop.at_terminal(&["remove-device", &key_of(&tablet)]);
-    at.says("Type `list` to list this machine").types("list");
-    at.says("Type `stays` or `removed`").types("stays");
+    at.says("Type list to list this machine").types("list");
+    at.says("Type stays or removed").types("stays");
     at.says("Make this change?")
         .says("Type yes to go on")
         .types("yes");

@@ -106,29 +106,29 @@ use crate::{Told, api_post_told, api_post_told_of, refuse_before_a_phrase, wipe_
 /// 2026-10-04 §9).
 const A_REMOVAL_IS_BETTER: &str = "\
 Recovery is for when you have no device left that you trust. If a device of yours remains, do
-not recover: remove the device that is gone from it (`cordelia remove-device <key>` there). That
-stops nobody else, and each device that remains carries what it holds.
+not recover. Remove the device that is gone from it. Run cordelia remove-device <device ID>
+there. That stops no other device, and each device that remains keeps what it has.
 
-A recovery stops every other device of yours until each is added again by hand, and brings back
-what the relays hold: a relay is a cache, and not a backup.";
+A recovery stops every other device of yours. You must add each one again by hand. A recovery
+brings back what the relays have. A relay is a cache, and not a backup.";
 
 /// Whose words a recovery phrase is, said where one is asked for at a
 /// recovery (decision 2026-10-04 §5).
 const WHOSE_WORDS: &str = "\
-The recovery phrase is twelve words: Cordelia's recovery phrase for your devices. The words are
-from the list that a wallet's seed phrase uses, and are no wallet's: never type a wallet's words
-here, and never type these into a wallet.";
+The recovery phrase is twelve words. It is Cordelia's recovery phrase for your devices. The words
+come from the list that a wallet's seed phrase uses, but they are not the words of a wallet.
+Never type a wallet's words here. Never type these words into a wallet.";
 
 /// The three answers, as they are said before the first is asked.
 const THREE_ANSWERS: &str = "\
-Of each, say one of three things. No answer is suggested: each is typed.
-  `have`   you still have it. It stops when it hears of this recovery, and is added again from
-           this machine by hand, with its key read from the device itself.
-  `lost`   it is lost or broken. Its key is removed, and what it wrote is brought back.
-  `hands`  it may be in someone else's hands. Its key is removed, and nothing that it wrote is
-           brought back by this recovery, nor what a device that it added wrote. That comes in
-           only by `cordelia sync carry <name> --from <device>`, with the phrase, which says
-           what it means.";
+For each device, type one of three answers. No answer is suggested.
+  `have`   You still have it. It stops when it learns of this recovery. Then you add it again
+           from this machine by hand, with the device ID that the device itself shows.
+  `lost`   It is lost or broken. The recovery removes it, and brings back what it wrote.
+  `hands`  It is possibly in someone else's hands. The recovery removes it. The recovery
+           does not bring back what it wrote, or what a device that it added wrote. Only
+           `cordelia sync carry <name> --from <device>` can copy that in later, with the
+           recovery phrase. That command tells you what this means.";
 
 /// What is said of a record that does not count, in the place of a
 /// question (decision 2026-10-04 §9, step 3). `removed` is whether the
@@ -152,28 +152,26 @@ fn not_asked_says(row: &Row, removed: bool) -> String {
     // its key is not among the records kept.
     let may_be_a_device = !row.no_room.is_empty() || row.record_let_go;
     match (removed, !may_be_a_device) {
-        (true, _) => "  It is no device: nothing is asked of it, and nothing that it wrote is \
-                      brought back. Its key was removed before this recovery, and stays removed."
+        (true, _) => "  It does not count as a device. Cordelia asks nothing of it, and brings \
+                      back nothing that it wrote. It was removed before this recovery, and stays \
+                      removed."
             .to_string(),
         (false, true) => NOT_ASKED.to_string(),
-        (false, false) => format!(
-            "{NOT_ASKED} If it is a device of yours that is gone, {}. One that you still have is \
-             added again by hand.",
-            removed_afterwards(&key_written(&row.key))
-        ),
+        (false, false) => format!("{NOT_ASKED} {}", removed_afterwards(&key_written(&row.key))),
     }
 }
 
 /// What is said of a device of the change recovered from that another
 /// change the recovery read removed (decision 2026-10-24 (removal), rule
 /// 22).
-const REMOVED_APART: &str = "  Another change that was read, made apart from this one, removed \
-    it: nothing is asked of it, nothing that it wrote is brought back, and it stays removed.";
+const REMOVED_APART: &str = "  Another change that Cordelia read removed it. That change was made \
+    separately from this one. Cordelia asks nothing of it, and brings back nothing that it wrote. \
+    It stays removed.";
 
 /// What is said of a record that does not count and whose key no change
 /// has removed.
-const NOT_ASKED: &str = "  It is no device: nothing is asked of it, nothing that it wrote is \
-    brought back, and its key is not removed.";
+const NOT_ASKED: &str = "  It does not count as a device. Cordelia asks nothing of it, and \
+    brings back nothing that it wrote. It is not removed.";
 
 /// How the key of a device that a recovery asked nothing of is removed
 /// afterwards, on the machine that has recovered, and what then brings
@@ -187,8 +185,9 @@ const NOT_ASKED: &str = "  It is no device: nothing is asked of it, nothing that
 /// the machine still holds the secret of the generation recovered from.
 fn removed_afterwards(key: &str) -> String {
     format!(
-        "its key is removed afterwards, on this machine, by `cordelia remove-device {key}`, and \
-         what it wrote then comes in by `cordelia sync carry <name> --from {key}`, with the phrase"
+        "If it is a device of yours that is gone, run `cordelia remove-device {key}` later on \
+         this machine. Then run `cordelia sync carry <name> --from {key}` with the recovery \
+         phrase, to copy in what it wrote. If you still have it, add it again by hand."
     )
 }
 
@@ -202,11 +201,11 @@ fn removed_afterwards(key: &str) -> String {
 /// is how many there are now.
 fn asked_for_room_says(left: usize) -> String {
     format!(
-        "  That is the one thing its record fails for, so it is asked about all the same. \
-         Nothing that it wrote is brought back by this recovery, whatever is said of it: `lost` \
-         or `hands` removes its key, and what it wrote then comes in by `cordelia sync carry \
-         <name> --from <device>`, with the phrase; `have` leaves it to be added again by hand. \
-         Each key that is removed takes one of the removals that the recovery phrase has left: \
+        "  That is the only fault of its addition, so Cordelia asks about it all the same. This \
+         recovery brings back nothing that it wrote, whatever your answer. `lost` or `hands` \
+         removes it. Then `cordelia sync carry <name> --from <device>`, with the recovery \
+         phrase, can copy in what it wrote. `have` leaves it for you to add again by hand. Each \
+         device that you remove uses one of the removals that the recovery phrase has left: \
          {left} of {MAX_STATEMENT_REMOVED}."
     )
 }
@@ -265,10 +264,10 @@ fn room_says(room: &recover::Room) -> Option<String> {
         return None;
     }
     Some(format!(
-        "\nNot every answer could be kept. A change has room for {MAX_STATEMENT_REMOVED} removed \
-         keys, and lists every key removed so far: {} removed already, and {} asked about \
-         here. At most {} of them can be said to be gone (`lost` or `hands`). Where more are, the \
-         change cannot be made, and nothing is done.",
+        "\nPossibly some answers do not fit in the change. A change has room for \
+         {MAX_STATEMENT_REMOVED} removed devices, and lists each device removed so far. {} \
+         removed already, and {} asked about here. You can say that at most {} of them are gone \
+         (`lost` or `hands`). If you say more, Cordelia cannot make the change, and does nothing.",
         match room.removed {
             1 => "1 is".to_string(),
             n => format!("{n} are"),
@@ -292,11 +291,11 @@ fn not_shown_says(not_shown: usize) -> Option<String> {
         return None;
     }
     Some(format!(
-        "{} beyond the {RECOVERY_MAX_DEVICES_SHOWN} that are shown: nothing is asked of those. \
-         If one of them is a device of yours that is gone, `cordelia devices` on this machine \
-         shows each with its key: {}.",
-        counted(not_shown, "more record"),
-        removed_afterwards("<key>")
+        "Cordelia does not show {}, beyond the {RECOVERY_MAX_DEVICES_SHOWN} that it shows. It \
+         asks nothing of them. Run `cordelia devices` on this machine to see each one with its \
+         device ID. {}",
+        counted(not_shown, "more added device"),
+        removed_afterwards("<device ID>")
     ))
 }
 
@@ -340,29 +339,25 @@ fn no_row_says(generation: &Generation, number: u64) -> Option<String> {
     let mut of_each = String::new();
     if no_row > 0 {
         found.push(format!(
-            "Records of additions were read for {} that {} not shown here at all",
-            counted(no_row, "key"),
-            match no_row {
-                1 => "is",
-                _ => "are",
-            }
+            "Cordelia read additions of {} that it does not show here",
+            counted(no_row, "device")
         ));
         of_each.push_str(
-            " Nothing is asked of a device whose key is not shown, and nothing that it wrote is \
-             brought back. This machine cannot show its key.",
+            " Cordelia asks nothing of a device that it does not show, and brings back nothing \
+             that it wrote. This machine cannot show its device ID.",
         );
     }
     if rows > 0 {
         found.push(format!(
-            "{} of a key one of whose records was read and not kept",
+            "{} another addition that Cordelia read and did not keep",
             match rows {
-                1 => "1 row that does not count is".to_string(),
-                n => format!("{n} rows that do not count are"),
+                1 => "1 device that does not count has".to_string(),
+                n => format!("{n} devices that do not count have"),
             }
         ));
         of_each.push_str(
-            " Where nothing is asked of such a row, nothing that its device wrote is brought \
-             back, and its line gives its key.",
+            " Where Cordelia asks nothing of such a device, it brings back nothing that the \
+             device wrote. The line of that device shows its device ID.",
         );
     }
     // The floor is that of the statement: one of the old layout may list,
@@ -372,14 +367,14 @@ fn no_row_says(generation: &Generation, number: u64) -> Option<String> {
     let counted = counted_of(generation);
     let floor = kept_out_per_adder(counted);
     Some(format!(
-        "{}, because more were written than a recovery keeps. Each device that may add keeps a \
-         row for at least the first {floor} devices that it added since change {number} and \
-         that {counted} devices counted already kept out: a device that \
-         added more than that may have left one of them here. A device of yours that was added \
-         since change {number} may be among them.{of_each} If it is a device of yours that is \
-         gone, {}. One that you still have is added again by hand.",
-        found.join(", and "),
-        removed_afterwards("<key>")
+        "{}. This is because your devices wrote more additions than a recovery keeps. Cordelia \
+         keeps at least {floor} of them for each device that can add devices. They are the first \
+         {floor} devices that it added since change {number}, past the limit of {counted} \
+         devices that count. A device that added more than {floor} possibly has one that is not \
+         shown here. A device of yours that was added since change {number} is possibly among \
+         them.{of_each} {}",
+        found.join(". "),
+        removed_afterwards("<device ID>")
     ))
 }
 
@@ -466,7 +461,7 @@ fn not_read_at(relays: &[Value]) -> Vec<String> {
 fn not_read_to_its_end(relays: &[Value]) -> Vec<(String, String)> {
     relays
         .iter()
-        .filter(|relay| !matches!(text(relay, "read"), "whole" | "not held"))
+        .filter(|relay| !matches!(text(relay, "read"), "whole" | recover::NOT_HELD))
         .map(|relay| (text(relay, "relay").into(), text(relay, "read").into()))
         .collect()
 }
@@ -478,16 +473,16 @@ fn not_read_to_its_end(relays: &[Value]) -> Vec<(String, String)> {
 /// none for that.
 fn none_found_says(not_read: &[String]) -> String {
     if not_read.is_empty() {
-        return "no relay that was reached holds a change of this recovery phrase: there is \
-                nothing to recover from. Either these are not the words of your devices' phrase, \
-                or the relays have dropped what they held: a relay keeps what nobody has used \
-                for 90 days, and no longer. Nothing was done."
+        return "no relay that Cordelia reached has a change of this recovery phrase. There is \
+                nothing to recover from. Possibly these are not the words of your devices' \
+                recovery phrase. Or the relays dropped what they had. A relay drops what nobody \
+                used for 90 days. Nothing was done."
             .to_string();
     }
     format!(
-        "the recovery phrase's own channel could not be read to its end at {}, and no change of \
-         this recovery phrase was found in what was read: whether a relay holds one is not \
-         known. Run `cordelia recover` again. Nothing was done.",
+        "could not read the recovery phrase's own channel to its end at {}. Cordelia found no \
+         change of this recovery phrase in what it read. So it does not know if a relay has one. \
+         Run `cordelia recover` again. Nothing was done.",
         not_read.join(", ")
     )
 }
@@ -559,11 +554,11 @@ impl ReadingOn {
         if at.read == "whole" && place.as_ref().is_some_and(|(mark, _)| *mark == no_mark()) {
             // It answered that it holds none of the channel.
             at.read = match at.handed {
-                0 => "not held".into(),
+                0 => recover::NOT_HELD.into(),
                 _ => "part".into(),
             };
             if at.handed > 0 {
-                at.why = Some("it holds none of it now".into());
+                at.why = Some("it has none of it now".into());
             }
         }
         // Its connection changed at every reading of the first round: it
@@ -607,19 +602,19 @@ impl ReadingOn {
             self.handed += entries_handed(said);
             self.bytes += bytes_handed(said);
         }
-        let holds_none = read == "not held"
+        let holds_none = read == recover::NOT_HELD
             || (read == "whole" && place.as_ref().is_some_and(|(mark, _)| *mark == no_mark()));
         if holds_none && self.handed == 0 {
-            self.read = "not held".into();
-            return format!("  {}: it holds none of it.", self.relay);
+            self.read = recover::NOT_HELD.into();
+            return format!("  {}: it has none of it.", self.relay);
         }
         if holds_none {
-            return self.in_part("it holds none of it now");
+            return self.in_part("it has none of it now");
         }
         if read == CONNECTION_CHANGED {
             self.on = true;
             return format!(
-                "  {}: its connection changed; it is read again from where it was.",
+                "  {}: its connection changed. Cordelia reads it again from the same place.",
                 self.relay
             );
         }
@@ -643,7 +638,7 @@ impl ReadingOn {
             );
         }
         if place.is_none() || place == self.place {
-            return self.in_part("it handed nothing more");
+            return self.in_part("it sent nothing more");
         }
         self.place = place;
         self.on = true;
@@ -657,9 +652,9 @@ impl ReadingOn {
         self.on = false;
         self.why = Some(why.to_string());
         match self.handed {
-            0 => format!("  {}: nothing of it was read: {why}.", self.relay),
+            0 => format!("  {}: Cordelia read none of it, because {why}.", self.relay),
             _ => format!(
-                "  {}: read in part, {} MiB: {why}.",
+                "  {}: read in part, {} MiB, because {why}.",
                 self.relay,
                 mib(self.bytes)
             ),
@@ -779,9 +774,9 @@ fn read_on(
     };
     let mut at: Vec<ReadingOn> = relays.iter().map(first).collect();
     for relay in &at {
-        if !relay.on && !matches!(relay.read.as_str(), "whole" | "not held") {
+        if !relay.on && !matches!(relay.read.as_str(), "whole" | recover::NOT_HELD) {
             say(format!(
-                "  Could not read the personal channel at {} to its end ({}).",
+                "  Could not read the list of devices and names at {} to its end ({}).",
                 relay.relay, relay.read
             ));
         }
@@ -796,10 +791,10 @@ fn read_on(
     {
         let names: Vec<&str> = larger.iter().map(|r| r.relay.as_str()).collect();
         say(format!(
-            "\nThe personal channel of change {number} is larger than one read. Reading on at {}: a \
-             relay may hold up to {} MiB of it, which takes up to {} reads: up to {left} more are \
-             made, each of up to {} minutes and what it takes beyond that. Ctrl-C stops here, and \
-             nothing is made.",
+            "\nThe list of devices and names of change {number} is larger than one read. \
+             Cordelia reads on at {}. A relay can have up to {} MiB of it, which takes up to {} \
+             reads. Cordelia makes up to {left} more reads. Each read takes up to {} minutes, \
+             and some time beyond that. Press Ctrl-C to stop here. Then nothing is made.",
             names.join(", "),
             MAX_ENTRY_CHANNEL_BYTES_AT_RELAY / (1024 * 1024),
             RECOVERY_READ_ON_READS,
@@ -809,7 +804,7 @@ fn read_on(
     for relay in at.iter().filter(|relay| relay.on) {
         say(match relay.changed {
             true => format!(
-                "  {}: its connection changed; it is read again from where it was.",
+                "  {}: its connection changed. Cordelia reads it again from the same place.",
                 relay.relay
             ),
             false => format!("  {}: {} MiB read so far.", relay.relay, mib(relay.bytes)),
@@ -821,10 +816,10 @@ fn read_on(
             if relay.readings >= RECOVERY_READ_ON_READS {
                 let made = match relay.changed {
                     true => format!(
-                        "its {RECOVERY_READ_ON_READS} reads were made, and its connection changed \
-                         at the last"
+                        "Cordelia made all {RECOVERY_READ_ON_READS} reads, and its connection \
+                         changed at the last read"
                     ),
-                    false => format!("its {RECOVERY_READ_ON_READS} reads were made"),
+                    false => format!("Cordelia made all {RECOVERY_READ_ON_READS} reads"),
                 };
                 say(relay.in_part(&made));
             }
@@ -884,7 +879,7 @@ fn read_as(relay: &Value) -> ReadAs {
     match (text(relay, "read"), entries_handed(relay)) {
         ("whole", _) => ReadAs::Whole,
         (_, 1..) => ReadAs::Part,
-        ("not held", _) => ReadAs::NotHeld,
+        (recover::NOT_HELD, _) => ReadAs::NotHeld,
         _ => ReadAs::Nothing,
     }
 }
@@ -983,7 +978,7 @@ fn personal_not_read_says(number: u64, read: &PersonalRead) -> Option<String> {
         .relays
         .iter()
         .map(|(relay, _, said)| match said.as_str() {
-            "part" => format!("{relay} (the read ended before any entry of it was handed)"),
+            "part" => format!("{relay} (the read ended before the relay sent any of it)"),
             said => format!("{relay} ({said})"),
         })
         .collect();
@@ -992,10 +987,10 @@ fn personal_not_read_says(number: u64, read: &PersonalRead) -> Option<String> {
         false => each.join(", "),
     };
     Some(format!(
-        "nothing of the personal channel of change {number} was read at any relay: {at}. No relay \
-         handed an entry of it, and none said that it holds none of it: which devices were added \
-         since that change, and which names they sync, is not known. Run `cordelia recover` \
-         again. Nothing was done."
+        "could not read the list of devices and names of change {number} at any relay: {at}. No \
+         relay sent any of it, and no relay said that it has none. So Cordelia does not know \
+         which devices were added since that change, or which names they sync. Run `cordelia \
+         recover` again. Nothing was done."
     ))
 }
 
@@ -1009,11 +1004,13 @@ fn personal_not_read_says(number: u64, read: &PersonalRead) -> Option<String> {
 /// removed afterwards, and what it wrote then comes in
 /// ([`removed_afterwards`], with the key written whole for both
 /// commands); one that the person still has is added again by hand.
-const A_MISSING_DEVICE: &str = "A device that is missing from what was read is not asked about \
-    here, nothing that it wrote is brought back, and this machine cannot show its key. If it is a \
-    device of yours that is gone, its key is removed afterwards, on this machine, by `cordelia \
-    remove-device <key>`, and what it wrote then comes in by `cordelia sync carry <name> --from \
-    <key>`, with the phrase. One that you still have is added again by hand.";
+const A_MISSING_DEVICE: &str = "Cordelia does not ask about a device that is not in what it \
+                                read. It brings back nothing that the device wrote, and this \
+                                machine cannot show its device ID. If it is a device of yours \
+                                that is gone, run `cordelia remove-device <device ID>` later on \
+                                this machine. Then run `cordelia sync carry <name> --from \
+                                <device ID>` with the recovery phrase, to copy in what it wrote. \
+                                If you still have it, add it again by hand.";
 
 /// What a recovery says before its yes of a name that is missing from
 /// what it read (decision 2026-10-04 §9, step 5; §16). A carry that asks
@@ -1022,10 +1019,12 @@ const A_MISSING_DEVICE: &str = "A device that is missing from what was read is n
 /// the name comes in by the command that names its removed key, with the
 /// phrase, and what a device that the person still has holds of it comes
 /// once that device is added again.
-const A_MISSING_NAME: &str = "A name that is missing is not carried. What a device that is gone \
-    wrote under it comes in by `cordelia sync carry <name> --from <device>`, with the phrase; \
-    what a device that you still have holds of it comes once that device is added again and a \
-    folder here is mapped to the name.";
+const A_MISSING_NAME: &str = "Cordelia does not copy over a name that is not in what it read. To \
+                              copy in what a device that is gone wrote under it, run `cordelia \
+                              sync carry <name> --from <device>` with the recovery phrase. A \
+                              device that you still have keeps what it wrote under the name. \
+                              That comes back when you add the device again and map a folder \
+                              here to the name.";
 
 /// What a recovery read of the personal channels, for what it says
 /// before its yes of what it could not read (decision 2026-10-04 §16),
@@ -1127,13 +1126,13 @@ impl WasRead {
         let mut lines = Vec::new();
         if !self.phrase_not_read.is_empty() {
             let latest = match self.latest == number {
-                true => ", the latest in what was read",
+                true => ", the latest change in what Cordelia read",
                 false => "",
             };
             lines.push(format!(
-                "The recovery phrase's own channel could not be read to its end at {}: it may \
-                 hold a later change. This recovery is made from change {number}{latest}. Only \
-                 the recovery phrase writes in that channel.",
+                "Cordelia could not read the recovery phrase's own channel to its end at {}. A \
+                 later change is possibly there. Cordelia makes this recovery from change \
+                 {number}{latest}. Only the recovery phrase writes in that channel.",
                 self.phrase_not_read.join(", ")
             ));
         }
@@ -1143,8 +1142,9 @@ impl WasRead {
             let not_to_the_end = of.at_with_why(&[ReadAs::Part, ReadAs::Nothing]);
             if !not_to_the_end.is_empty() {
                 lines.push(format!(
-                    "The personal channel of the change recovered from could not be read to its \
-                     end at {}: devices added since that change, and names, may be missing here.",
+                    "Cordelia could not read the list of devices and names of change {number} to \
+                     its end at {}. Devices added since that change, and names, are possibly not \
+                     shown here.",
                     not_to_the_end.join(", ")
                 ));
             }
@@ -1155,14 +1155,14 @@ impl WasRead {
             };
             let none_held = match of.at(&[ReadAs::NotHeld]).as_slice() {
                 [] => String::new(),
-                [one] => format!(" {one} holds none of it."),
-                more => format!(" {} hold none of it.", more.join(", ")),
+                [one] => format!(" {one} has none of it."),
+                more => format!(" {} have none of it.", more.join(", ")),
             };
             lines.push(format!(
-                "The personal channel of change {number} was read to its end at no relay: in part \
-                 at {}{not_at_all}.{none_held} Devices added since that change, and names, may be \
-                 missing from what was read. A relay that hands it more slowly than a channel at \
-                 its largest needs, or stops, leaves it in part.",
+                "Cordelia read the list of devices and names of change {number} to its end at no \
+                 relay. It read it in part at {}{not_at_all}. Devices added since that change, \
+                 and names, are possibly not in what Cordelia read. A relay that sends it too \
+                 slowly for a full list, or stops, leaves it in part.{none_held}",
                 part.join(", "),
             ));
             lines.push(A_MISSING_DEVICE.to_string());
@@ -1170,20 +1170,20 @@ impl WasRead {
         } else {
             let not_read = match nothing.is_empty() {
                 true => String::new(),
-                false => format!(" It was not read at {}.", nothing.join(", ")),
+                false => format!(" Cordelia did not read it at {}.", nothing.join(", ")),
             };
             lines.push(format!(
-                "No relay that answered holds the personal channel of change {number}: which \
-                 devices were added since that change, and which names they sync, is not \
-                 known.{not_read}"
+                "No relay that answered has the list of devices and names of change {number}. So \
+                 Cordelia does not know which devices were added since that change, or which \
+                 names they sync.{not_read}"
             ));
             lines.push(A_MISSING_DEVICE.to_string());
             lines.push(A_MISSING_NAME.to_string());
         }
         for (before, not_read) in &self.before {
             lines.push(format!(
-                "The personal channel of change {before}, which is read for names, could not be \
-                 read to its end at {}: names that are listed only there may be missing.",
+                "Cordelia could not read the list of devices and names of change {before} to its \
+                 end at {}. Names that only that list has are possibly not shown.",
                 not_read.join(", ")
             ));
         }
@@ -1200,19 +1200,19 @@ impl WasRead {
 fn apart_lines(on_neither: usize) -> Vec<String> {
     let mut lines = Vec::new();
     if on_neither > 0 {
-        lines.push(format!(
-            "{} besides those is on neither's chain, and is not settled by this recovery.",
-            match on_neither {
-                1 => "1 more change".to_string(),
-                n => format!("{n} more changes"),
-            }
-        ));
+        lines.push(match on_neither {
+            1 => "1 more change is on neither of the two. This recovery does not settle it."
+                .to_string(),
+            n => format!(
+                "{n} more changes are on neither of the two. This recovery does not settle them."
+            ),
+        });
     }
     lines.push(
-        "The recovery is made from one of them, and the change it makes settles the two: every \
-         key that either removed stays removed. The devices of the other that are not asked \
-         about here are in no list after it, and what they had written and not sent to a relay \
-         comes back only by adding them again."
+        "You choose one of them to recover from. The change that the recovery makes settles the \
+         two. Each device that either change removed stays removed. The devices of the other \
+         change that Cordelia does not ask about here are in no list after it. What they wrote \
+         and did not send to a relay comes back only when you add them again."
             .to_string(),
     );
     lines
@@ -1232,7 +1232,7 @@ fn lists_lines(statement: &Statement, own: &[u8; 32]) -> anyhow::Result<Vec<Stri
         out.push(format!("    {}{this}", device.named()));
     }
     if !statement.removed.is_empty() {
-        out.push(format!("  removed keys ({}):", statement.removed.len()));
+        out.push(format!("  removed devices ({}):", statement.removed.len()));
     }
     for key in &statement.removed {
         out.push(format!("    ({})", fingerprint::shown(key)));
@@ -1263,7 +1263,7 @@ fn row_says(rows: &[Row], answers: &[Answer], at: usize, number: u64) -> String 
         known.map(|row| row.label.clone()).unwrap_or_default()
     };
     let for_room = format!(
-        ", by a record that does not count: {} devices counted already",
+        ", by an addition that does not count, because {} devices count already",
         counted_in(rows)
     );
     let label = recover::label_shown(rows, answers, row);
@@ -1278,24 +1278,25 @@ fn row_says(rows: &[Row], answers: &[Answer], at: usize, number: u64) -> String 
                 .iter()
                 .map(|(adder, at, label)| {
                     let adder = named(&label_of(adder), adder);
-                    format!("from {adder} at {} as {label:?}", time_of(*at))
+                    format!("from {adder} at {}, which named it {label:?}", time_of(*at))
                 })
                 .collect();
             let hands = match (shown.is_empty(), hidden) {
                 (_, 0) => String::new(),
                 (true, n) => format!(
-                    " by {} that may be in someone else's hands",
-                    counted(n, "device")
+                    " by {} that {} possibly in someone else's hands",
+                    counted(n, "device"),
+                    if n == 1 { "is" } else { "are" }
                 ),
                 (false, n) => {
-                    format!(", and {n} more added it, which may be in someone else's hands")
+                    format!(", and {n} more added it. They are possibly in someone else's hands")
                 }
             };
             let labels: BTreeSet<&str> = shown.iter().map(|(_, _, label)| label.as_str()).collect();
             if labels.len() > 1 {
                 more.push(
-                    "  The labels differ. A label is what the device that added it called it: the \
-                     words are what tells two apart.",
+                    "  The names differ. Each name is the name that the device which added it \
+                     gave it. The fingerprint words tell two devices apart.",
                 );
             }
             let from = match from.is_empty() {
@@ -1310,19 +1311,19 @@ fn row_says(rows: &[Row], answers: &[Answer], at: usize, number: u64) -> String 
             time_of(at),
             match (row.counts, row.no_room.is_empty()) {
                 (true, _) => String::new(),
-                (false, true) => ", by a record that does not count".to_string(),
+                (false, true) => ", by an addition that does not count".to_string(),
                 (false, false) => for_room,
             }
         ),
     };
     if row.signed_a_record {
         more.push(
-            "  A device that it added is not shown here: a device that does not count adds \
+            "  Cordelia does not show a device that it added. A device that does not count adds \
              nothing.",
         );
     }
     let mut says = format!(
-        "\n{}, {whose}. It signed {} in the personal channel of that change.",
+        "\n{}, {whose}. It signed {} in the list of devices and names of that change.",
         named(label, &row.key),
         counted(row.signed, "entry").replace("entrys", "entries")
     );
@@ -1343,8 +1344,11 @@ fn asks_of(at: &Terminal, says: &str) -> anyhow::Result<Answer> {
             Some("have") => return Ok(Answer::Have),
             Some("lost") => return Ok(Answer::Lost),
             Some("hands") => return Ok(Answer::OtherHands),
-            Some(_) => println!("  That is none of the answers. No answer is suggested: type one."),
-            None => anyhow::bail!("the input ended before an answer was typed. Nothing was made."),
+            Some(_) => println!(
+                "  That is not one of the answers. No answer is suggested. Type \
+                                 one."
+            ),
+            None => anyhow::bail!("the input ended before you typed an answer. Nothing was made."),
         }
     }
 }
@@ -1406,30 +1410,31 @@ fn will_do_lines(
         .collect();
     match from.is_empty() {
         true => lines.push(
-            "\nNothing that those devices wrote is brought back by this recovery. What a device \
-             that may be in someone else's hands wrote comes in only by `cordelia sync carry \
-             <name> --from <device>`, with the phrase, which says what that means."
+            "\nThis recovery brings back nothing that those devices wrote. What a device that is \
+             possibly in someone else's hands wrote comes in only with `cordelia sync carry \
+             <name> --from <device>` and the recovery phrase. That command tells you what this \
+             means."
                 .to_string(),
         ),
         false => lines.push(format!(
-            "\nThe look takes what these wrote, as the relays hold it now: {}.",
+            "\nCordelia copies in what these devices wrote, as the relays have it now: {}.",
             shown(from)
         )),
     }
     if !nothing.is_empty() {
         lines.push(format!(
-            "It takes nothing from: {}. What they wrote comes in only by `cordelia sync carry \
-             <name> --from <device>`. Until then, a version of another device's that one of them \
-             had written over is what is carried.",
+            "It copies in nothing from: {}. What they wrote comes in only with `cordelia sync \
+             carry <name> --from <device>`. Until then, where one of them wrote over a version \
+             of another device, Cordelia copies over that older version.",
             shown(nothing)
         ));
     }
     if !generation.not_shown.is_empty() {
         lines.push(format!(
-            "{} more could not be shown: the look takes nothing from those, each is in no list, \
-             and this machine keeps each as left out: `cordelia devices` shows it with its key.",
-            counted(generation.not_shown.len(), "record of an addition")
-                .replace("record of an additions", "records of additions")
+            "Cordelia could not show {}. It copies in nothing from them, and they are in no list. \
+             This machine keeps each one as left out. Run `cordelia devices` to see each with its \
+             device ID.",
+            counted(generation.not_shown.len(), "more added device")
         ));
     }
     lines.extend(no_row_says(generation, was_read.number));
@@ -1441,17 +1446,18 @@ fn will_do_lines(
         // Names are listed, and none of them is carried: "none is
         // listed" is said only where none is. The line for the names
         // that are left says which they are, and why.
-        true if !names.only_other_hands.is_empty() => lines.push("No name is carried.".into()),
+        true if !names.only_other_hands.is_empty() => {
+            lines.push("Cordelia copies over no name.".into())
+        }
         true => lines.push(match was_read.to_the_end() {
-            true => "No name is carried: none is listed.".to_string(),
-            false => "No name is carried: none is listed in what was read.".to_string(),
+            true => "Cordelia copies over no name. Your devices list no name.".to_string(),
+            false => {
+                "Cordelia copies over no name. No name is listed in what Cordelia read.".to_string()
+            }
         }),
         false => lines.push(format!(
-            "{} carried: {}.",
-            match names.carried.len() {
-                1 => "1 name is".to_string(),
-                n => format!("{n} names are"),
-            },
+            "Cordelia copies over {}: {}.",
+            counted(names.carried.len(), "name"),
             said(&names.carried)
         )),
     }
@@ -1461,7 +1467,7 @@ fn will_do_lines(
     lines.extend(carried_elsewhere.map(str::to_string));
     if !names.over_the_bound.is_empty() {
         lines.push(format!(
-            "{} left, beyond the {RECOVERY_MAX_NAMES} that a recovery carries: {}.",
+            "{} left out, beyond the {RECOVERY_MAX_NAMES} that a recovery copies over: {}.",
             match names.over_the_bound.len() {
                 1 => "1 name is".to_string(),
                 n => format!("{n} names are"),
@@ -1470,19 +1476,19 @@ fn will_do_lines(
         ));
     }
     if !names.only_other_hands.is_empty() {
+        let (left, them) = match names.only_other_hands.len() {
+            1 => ("1 name is".to_string(), "it"),
+            n => (format!("{n} names are"), "them"),
+        };
         lines.push(format!(
-            "{} left, which only a device listed from which nothing is taken, or a key that \
-             does not count: {}.",
-            match names.only_other_hands.len() {
-                1 => "1 name is".to_string(),
-                n => format!("{n} names are"),
-            },
+            "{left} left out. Only devices that Cordelia copies in nothing from, or that do not \
+             count, list {them}: {}.",
             said(&names.only_other_hands)
         ));
     }
     lines.push(
-        "Every other device of yours stops when it hears of this change. Each that you still \
-         have is added again from this machine, by hand."
+        "Every other device of yours stops when it learns of this change. Add each one that you \
+         still have again from this machine, by hand."
             .to_string(),
     );
     lines
@@ -1521,7 +1527,7 @@ fn at_a_row(
 ) -> AtARow {
     let says = row_says(rows, answers, at, number);
     if rows[at].key == *own {
-        let says = format!("{says}\n  It is this machine: it is the one device of the change.");
+        let says = format!("{says}\n  It is this machine. It is the only device of the change.");
         return AtARow::Said(says, Answer::Have);
     }
     // A device of the change recovered from that another change read
@@ -1557,8 +1563,8 @@ fn at_a_row(
         });
     if adders_answer {
         says.push_str(
-            "\n  It was added by a device that may be in someone else's hands: nothing that it \
-             wrote is brought back, whatever is said of it.",
+            "\n  A device that is possibly in someone else's hands added it. Cordelia brings \
+             back nothing that it wrote, whatever your answer.",
         );
     }
     AtARow::Asks(says)
@@ -1618,9 +1624,9 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
     names_this_device(&asked, &own)?;
     if asked["follows_a_phrase"] != false {
         anyhow::bail!(
-            "this device already follows a recovery phrase: `cordelia recover` is for a machine \
-             that follows none. If a device of yours is gone, remove it from here (`cordelia \
-             remove-device <key>`). Nothing was done."
+            "this device is already under a recovery phrase. `cordelia recover` is for a machine \
+             that is under none. If a device of yours is gone, run `cordelia remove-device \
+             <device ID>` here to remove it. Nothing was done."
         );
     }
     println!("{A_REMOVAL_IS_BETTER}\n\n{WHOSE_WORDS}");
@@ -1635,21 +1641,21 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
         match relay["session"].as_str().and_then(carry::key_named) {
             Some(session) => sessions.push((text(relay, "relay").to_string(), session)),
             None => println!(
-                "\nCould not reach {}: what it holds is not read.",
+                "\nCould not reach {}. Cordelia cannot read what it has.",
                 text(relay, "relay")
             ),
         }
     }
     if sessions.is_empty() {
         anyhow::bail!(
-            "no relay is reached: there is nothing to recover from until one is. Nothing was \
-             done."
+            "no relay is reached. There is nothing to recover from until Cordelia reaches one. \
+             Nothing was done."
         );
     }
 
     // 1. The phrase, and its own channel at every relay.
     let phrase = typed_phrase(&at)?;
-    println!("Reading the recovery phrase's own channel at each relay...");
+    println!("Cordelia reads the recovery phrase's own channel at each relay...");
     let (handed, phrase_read) = {
         let secret = phrase.channel_secret()?;
         read_channel(config_path, &secret, &mut sessions, &own, "it")?
@@ -1676,8 +1682,8 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
         None => (found.from.clone(), None),
         Some((other, on_neither)) => {
             println!(
-                "\nTwo changes were made apart: the relays hold one that is not on the other's \
-                 chain. Each is shown from its signed bytes."
+                "\nThe relays have two changes that were made separately. Neither change is on \
+                 the other. Cordelia shows each one from its signed bytes."
             );
             for (n, candidate) in [(1, &found.from), (2, other)] {
                 let statement = &candidate.statement.statement;
@@ -1690,13 +1696,14 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
                 println!("\n{line}");
             }
             loop {
-                let typed = at.answer("  Type `1` or `2`, the one to recover from: ")?;
+                let typed =
+                    at.answer("  Type `1` or `2` to choose the change to recover from: ")?;
                 match typed.as_deref() {
                     Some("1") => break (found.from.clone(), Some(other.clone())),
                     Some("2") => break (other.clone(), Some(found.from.clone())),
-                    Some(_) => println!("  That is neither. No answer is suggested: type one."),
+                    Some(_) => println!("  That is neither. No answer is suggested. Type one."),
                     None => anyhow::bail!(
-                        "the input ended before an answer was typed. Nothing was made."
+                        "the input ended before you typed an answer. Nothing was made."
                     ),
                 }
             }
@@ -1708,7 +1715,8 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
     let statement = from.statement.statement.clone();
     let statement_key = phrase.statement_key()?;
     println!(
-        "\nRecovering from change {}. Reading its personal channel at each relay...",
+        "\nCordelia recovers from change {}. It reads the list of devices and names at each \
+         relay...",
         statement.number
     );
     let (generation, personal_read) = {
@@ -1737,9 +1745,9 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
     };
     let rows = &generation.rows;
     println!(
-        "\nThe devices of change {}, and those added since, each with the first words of its \
-         key's fingerprint. A label is what the device that added it called it: the words are \
-         what tells two apart.\n\n{THREE_ANSWERS}",
+        "\nThese are the devices of change {}, and those added since, each with its fingerprint \
+         words. Each name is the name that the device which added it gave it. The fingerprint \
+         words tell two devices apart.\n\n{THREE_ANSWERS}",
         statement.number
     );
     // Before anything is asked: whether the answers could all be kept,
@@ -1788,7 +1796,7 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
     let mut was_read = WasRead::of(statement.number, personal_read, &phrase_read, latest);
     for earlier in &for_phrase.earlier {
         let personal = Zeroizing::new(derive::personal_secret(&earlier.secret)?);
-        let what = format!("the personal channel of change {}", earlier.number);
+        let what = format!("the list of devices and names of change {}", earlier.number);
         let (handed, relays) = read_channel(config_path, &personal, &mut sessions, &own, &what)?;
         was_read.read_before(earlier.number, &relays);
         before.push(recover::names_before(
@@ -1908,7 +1916,10 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
     drop(statement_key);
     // The node reads what the look takes before it applies the change, for
     // `CARRY_READ_MAX_SECS` at most, and then applies it.
-    println!("\nReading what was written before, at every relay, before the change is shown...");
+    println!(
+        "\nCordelia now reads what your devices wrote, at every relay, before it sends the \
+              change..."
+    );
     let made = api_post_told_of(
         config_path,
         "/api/v1/recover/make",
@@ -1925,21 +1936,20 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
         // The answer was lost, and the node may have made it all the
         // same: it is asked again before anything is said of it.
         Err(lost) => {
-            println!("\n{lost}\nThe node's answer was lost. Asking it again...");
+            println!("\n{lost}\nThe node's answer was lost. Cordelia asks it again...");
             if !made_all_the_same(config_path, &entry.id()) {
                 anyhow::bail!(
-                    "it is not known whether the node made the recovery: it does not say that \
-                     it follows the phrase so far, and it may still. `cordelia devices` shows \
-                     whether this machine follows a recovery phrase, and under which change: do \
-                     not recover again until it does."
+                    "the node does not say that it made the recovery, but it can still make it. \
+                     Run `cordelia devices` to see if this machine is under a recovery phrase, \
+                     and which change it is on. Do not recover again until it shows the answer."
                 );
             }
         }
     }
     println!(
-        "\nThe change is made (change {}): this machine follows the recovery phrase, alone. It \
-         is shown to every relay first, before anything is carried, and the look brings only \
-         what was read before it was shown.",
+        "\nThe change is made (change {}). This machine is under the recovery phrase, alone. \
+         Cordelia sends the change to every relay first, before it copies over anything. It \
+         copies in only what it read before it sent the change.",
         signs.number
     );
     goes_on_in_a_new_process(config_path, signs.number, cut_short)
@@ -2058,7 +2068,7 @@ fn carried_elsewhere_says(
         _ => "them",
     };
     let mut said = vec![format!(
-        "{device} wrote that it had sent what it carried to {}.",
+        "{device} wrote that it sent what it copied over to {}.",
         to.held
     )];
     if word.not_yet > 0 {
@@ -2069,8 +2079,8 @@ fn carried_elsewhere_says(
         ));
     }
     said.push(format!(
-        "This machine has read none of {them}. The look of this recovery is made once, so what \
-         that device carried may be only there."
+        "This machine has read none of {them}. This recovery copies in only once, so what that \
+         device copied over is possibly only there."
     ));
     let set_up: Vec<String> = known
         .iter()
@@ -2081,8 +2091,8 @@ fn carried_elsewhere_says(
         false => {
             let relay = joined(&set_up);
             said.push(format!(
-                "To bring it in by this recovery, answer no. Make sure this machine can reach \
-                 {relay}, and run `cordelia recover` again."
+                "To bring it in with this recovery, answer no. Make sure that this machine can \
+                 reach {relay}. Then run `cordelia recover` again."
             ));
             relay
         }
@@ -2093,8 +2103,8 @@ fn carried_elsewhere_says(
         }
     };
     said.push(format!(
-        "If you answer yes, it comes in later only by `cordelia sync carry <name> --from \
-         <device>`, with the phrase, once this machine reaches {reaches}."
+        "If you answer yes, it comes in later only with `cordelia sync carry <name> --from \
+         <device>` and the recovery phrase. That works once this machine reaches {reaches}."
     ));
     said.join(" ")
 }
@@ -2113,9 +2123,9 @@ fn set_it_up(key: &str, known: &[(String, Option<String>)]) -> String {
         .collect();
     if keyless.is_empty() {
         return format!(
-            "To bring it in by this recovery, answer no. On this machine, set up the relay with \
-             key {key}: the configuration of that device (its `[[network.bootnodes]]`) names it. \
-             Then run `cordelia recover` again."
+            "To bring it in with this recovery, answer no. On this machine, set up the relay \
+             with key {key}. The configuration of that device names it, in its \
+             `[[network.bootnodes]]`. Then run `cordelia recover` again."
         );
     }
     let may_be = match keyless.len() {
@@ -2123,10 +2133,10 @@ fn set_it_up(key: &str, known: &[(String, Option<String>)]) -> String {
         _ => "one of them",
     };
     format!(
-        "To bring it in by this recovery, answer no. Make sure this machine can reach {}: the \
-         relay with key {key} may be {may_be}. If it is not, set it up on this machine: the \
-         configuration of that device (its `[[network.bootnodes]]`) names it. Then run `cordelia \
-         recover` again.",
+        "To bring it in with this recovery, answer no. Make sure that this machine can reach {}. \
+         The relay with key {key} is possibly {may_be}. If it is not, set it up on this machine. \
+         The configuration of that device names it, in its `[[network.bootnodes]]`. Then run \
+         `cordelia recover` again.",
         joined(&keyless)
     )
 }
@@ -2271,42 +2281,42 @@ impl CutShort {
                 _ => "them",
             };
             return format!(
-                "The device that this was recovered from, {device}, wrote that it had sent what it \
-                 carried to {}. This recovery did not read {it}. What it carried that is not here \
-                 is there. Once this machine reaches {it}, `cordelia sync carry <name> --from \
-                 <device>` brings it in, with the phrase.",
+                "This recovery used {device}. That device wrote that it sent what it copied over \
+                 to {}. This recovery did not read {it}. What it copied over and is not here is \
+                 there. When this machine reaches {it}, run `cordelia sync carry <name> --from \
+                 <device>` with the recovery phrase to bring it in.",
                 to.held
             );
         }
-        let brings = "`cordelia sync carry <name> --from <device>` brings it in, with the \
-                      phrase, and lists those devices where no device is named.";
+        let brings = "Run `cordelia sync carry <name> --from <device>` with the recovery phrase \
+                      to bring it in. With no device named, it lists those devices.";
         let may_have_been = format!(
-            "A recovery, or a change, that was made on it may have been cut short. What it had \
-             sent is brought back. If it was cut short, what the devices that were gone before \
-             it wrote, in the files it had not sent, is at the relays in the generation before: \
-             {brings}"
+            "Possibly a recovery or a change made on it stopped before its end. This recovery \
+             brings back what it sent. If it was cut short, it did not send some files. What the \
+             devices that were already gone wrote in those files is still at the relays, from \
+             before that change. {brings}"
         );
-        let the_word = format!(
-            "The word of the device that this was recovered from, {device}, that it had sent \
-             what it carried"
+        let not_found = format!(
+            "This recovery used {device}. Cordelia did not find where that device wrote that it \
+             sent what it copied over."
         );
         match self.read {
             ChannelRead::Whole => format!(
-                "The device that this was recovered from, {device}, never wrote that it had \
-                 sent what it carried: a recovery, or a change, that was made on it was cut \
-                 short. What it had sent is brought back. What the devices that were gone \
-                 before it wrote, in the files it had not sent, is at the relays in the \
-                 generation before: {brings}"
+                "This recovery used {device}. That device never wrote that it sent what it copied \
+                 over. So a recovery or a change made on it was cut short. This recovery brings \
+                 back what it sent. It did not send some files. What the devices that were \
+                 already gone wrote in those files is still at the relays, from before that \
+                 change. {brings}"
             ),
             ChannelRead::InPart => format!(
-                "{the_word} was not found in what was read: its personal channel was not read \
-                 to its end at every relay, and the word may be in what was not read. \
-                 {may_have_been}"
+                "{not_found} Cordelia did not read the list of devices and names of that device \
+                 to its end at every relay. It is possibly in the part that Cordelia did not \
+                 read. {may_have_been}"
             ),
             ChannelRead::HeldByNone => format!(
-                "{the_word} was not found: no relay that answered holds that device's personal \
-                 channel. A device that wrote nothing there, and a relay that has dropped the \
-                 channel, both give this. {may_have_been}"
+                "{not_found} No relay that answered has the list of devices and names of that \
+                 device. A device that wrote nothing there gives this. So does a relay that \
+                 dropped the list. {may_have_been}"
             ),
         }
     }
@@ -2317,8 +2327,7 @@ impl CutShort {
 fn not_this_phrases(e: PersonError) -> anyhow::Error {
     match e {
         PersonError::Statement(StatementError::AnotherPhrase) => anyhow::anyhow!(
-            "that is a recovery phrase, and it is not the one that made this change: nothing \
-             was made."
+            "that is a recovery phrase, but not the one that made this change. Nothing was made."
         ),
         other => anyhow::anyhow!("{other}: nothing was made."),
     }
@@ -2370,10 +2379,11 @@ fn goes_on_in_a_new_process(
 fn look_not_waited_for(failed: &dyn std::fmt::Display) -> (String, i32) {
     (
         format!(
-            "This command could not go on to say what the look found ({failed}). The node goes \
-             on by itself: it looks at what the relays hold of each name, once, and sends what \
-             it carried. `cordelia devices` shows whether each relay has the change, and what \
-             this machine has still to send. Keep this machine on until nothing is left to send."
+            "This command could not continue to say what Cordelia copied in ({failed}). The \
+             node continues by itself. It reads what the relays have of each name, once, and sends what \
+             it copied over. Run `cordelia devices` to see if each relay has the change, and \
+             what this machine has still to send. Keep this machine on until nothing is left to \
+             send."
         ),
         NOT_AT_EVERY_RELAY_STATUS,
     )
@@ -2390,24 +2400,24 @@ fn look_lines(found: &Value) -> Vec<String> {
     // (§7.3): which of their slots hold nothing was not known.
     if found["new_not_read"] == true {
         return vec![
-            "The look took nothing: the new channels could not be read at a relay (no relay \
-             answered, or the read did not end), so which of their slots hold nothing was not \
-             known. It is not made again by itself. What the relays hold of each device that is \
-             gone is brought in by `cordelia sync carry <name> --from <device>`, with the \
-             phrase, once a relay can be read: with no device named, it lists the removed \
-             keys that signed there."
+            "Cordelia copied in nothing. It could not read the new channels at a relay. No relay \
+             answered, or the read did not end. So Cordelia did not know where the new channels \
+             are empty. It does not try again by itself. When a relay can be read, run `cordelia \
+             sync carry <name> --from <device>` with the recovery phrase. That brings in what \
+             the relays have of each device that is gone. With no device named, it lists the \
+             removed devices that wrote there."
                 .to_string(),
         ];
     }
     let mut lines = vec![format!(
-        "The look is made: {} read, and {} carried, in {}.",
+        "The copy is done. Cordelia read {}, and copied in {} in {}.",
         counted(number("names"), "name"),
         counted(number("carried"), "version"),
         counted(number("carried_names"), "name")
     )];
     if number("higher") > 0 {
         lines.push(format!(
-            "  {} left: the new channels hold a higher revision.",
+            "  {} left out, because the new channels have a later version.",
             counted(number("higher"), "version")
         ));
     }
@@ -2420,7 +2430,7 @@ fn look_lines(found: &Value) -> Vec<String> {
         .collect();
     if !ties.is_empty() {
         lines.push(format!(
-            "  {} left, tied with an entry of this machine's own: {}.",
+            "  {} left out, in a tie with a version of this machine's own: {}.",
             counted(ties.len(), "version"),
             ties.join(", ")
         ));
@@ -2441,16 +2451,17 @@ fn look_lines(found: &Value) -> Vec<String> {
         let more = not_read.len().saturating_sub(SAID_NOT_READ);
         not_read.truncate(SAID_NOT_READ);
         lines.push(format!(
-            "  Could not read to the end: {}{}. `cordelia sync carry <name>` reads a name again.",
-            not_read.join("; "),
+            "  Could not read to the end: {}{}. Run `cordelia sync carry <name>` to read a name \
+             again.",
+            not_read.join(", "),
             match more {
                 0 => String::new(),
-                more => format!("; and {more} more"),
+                more => format!(", and {more} more"),
             }
         ));
     }
     for failed in list(found, "failed").filter_map(Value::as_str) {
-        lines.push(format!("  Could not carry {}.", file_shown(failed)));
+        lines.push(format!("  Could not copy over {}.", file_shown(failed)));
     }
     for lacks in list(found, "lacking") {
         let Some(key) = carry::key_named(text(lacks, "key")) else {
@@ -2469,8 +2480,8 @@ fn look_lines(found: &Value) -> Vec<String> {
             false => format!("\"{words}\""),
         };
         lines.push(format!(
-            "  {} signed {} that the new channels lack, in: {}. It is brought in only with the \
-             phrase: cordelia sync carry <name> --from {named}",
+            "  {} signed {} that the new channels do not have, in: {}. To bring it in, use the \
+             recovery phrase: cordelia sync carry <name> --from {named}",
             crate::person_cmd::words_then(&words, text(lacks, "label")),
             counted(lacks["versions"].as_u64().unwrap_or(0) as usize, "version"),
             names.join(", ")
@@ -2607,8 +2618,9 @@ fn after_the_recovery(
     let began = std::time::Instant::now();
     let began_at = chrono::Utc::now();
     say(
-        "Looking at what the relays hold of each name. The look is made once, and this command \
-         stays until it has ended. Stopping it stops nothing: the node goes on."
+        "Cordelia now reads what the relays have of each name, and copies in what it can. It \
+         does this once. This command stays until the copy ends. If you stop this command, the \
+         node continues."
             .into(),
     );
     let mut said_read = 0;
@@ -2618,10 +2630,10 @@ fn after_the_recovery(
         let found = &asked["look"];
         if found.is_null() || found["change"].as_u64() != Some(number) {
             say(
-                "The look was interrupted: the node was started again before it had ended. It \
-                 is not taken up again by itself. What this machine had carried by then is \
-                 kept, and is sent. What is missing is brought in by `cordelia sync carry \
-                 <name> --from <device>`, with the phrase."
+                "The copy was interrupted. The node started again before the copy ended. The \
+                 copy does not start again by itself. This machine keeps what it copied over \
+                 until then, and sends it. To bring in what is not there yet, run `cordelia sync \
+                 carry <name> --from <device>` with the recovery phrase."
                     .into(),
             );
             break;
@@ -2713,7 +2725,7 @@ fn waits_for_the_change(
         let ended = |told: &Option<wait::Told>| told.as_ref().map(|_| wait::Told::ended(at));
         if seen["change"].as_u64() != Some(number) {
             ended(&told).into_iter().for_each(&mut say);
-            say("This device has since applied another change: `cordelia devices` says.".into());
+            say("This device is on another change now. Run `cordelia devices` to see it.".into());
             return Ok(Recovered::Another);
         }
         if let Some(line) = wait::no_longer_stands(&seen) {
@@ -2895,8 +2907,8 @@ fn after_lines(seen: &Value, to_come: usize) -> Vec<String> {
     let connected = list(seen, "waiting").count();
     if connected == 0 && not_reached.is_empty() {
         lines.push(
-            "keep this machine on: no relay is connected, and what is still to send is not \
-             known until one is."
+            "keep this machine on. No relay is connected, so Cordelia does not know what is \
+             still to send."
                 .to_string(),
         );
     }
@@ -2916,15 +2928,13 @@ fn after_lines(seen: &Value, to_come: usize) -> Vec<String> {
     match (to_go, channels_wait) {
         (0, false) if keep_on => {}
         (0, false) if to_come == 0 && connected > 0 => lines.push(
-            "Nothing is waiting to be sent to a relay that is connected. `cordelia devices` \
-             shows what each relay holds."
+            "Nothing waits to go to a relay that is connected. Run `cordelia devices` to see \
+             what each relay has."
                 .to_string(),
         ),
         (0, false) => {}
         (0, true) => lines.push(
-            "keep this machine on: its personal channel, which lists the names, is still to \
-             send"
-                .to_string(),
+            "keep this machine on: its list of devices and names is still to send".to_string(),
         ),
         (to_go, _) => lines.push(format!(
             "keep this machine on: {} still to send",
@@ -2934,7 +2944,8 @@ fn after_lines(seen: &Value, to_come: usize) -> Vec<String> {
     if to_come > 0 {
         lines.push(format!(
             "keep this machine on: {} mapped here {} not known to have synced since the \
-             recovery, and what {} is then to send. `cordelia sync status` shows each folder.",
+             recovery. What {} then is still to send. Run `cordelia sync status` to see each \
+             folder.",
             counted(to_come, "folder"),
             match to_come {
                 1 => "is",
@@ -2949,8 +2960,8 @@ fn after_lines(seen: &Value, to_come: usize) -> Vec<String> {
     let nothing_waits = to_go == 0 && !channels_wait && to_come == 0 && connected > 0 && !keep_on;
     if !nothing_waits {
         lines.push(
-            "`cordelia devices` shows what this machine has still to send, and when nothing is \
-             left."
+            "Run `cordelia devices` to see what this machine has still to send, and when nothing \
+             is left."
                 .to_string(),
         );
     }
@@ -2960,10 +2971,9 @@ fn after_lines(seen: &Value, to_come: usize) -> Vec<String> {
         list(seen, "left_out").partition(|device| device["key"].is_string());
     if !not_shown.is_empty() {
         lines.push(format!(
-            "{} could not be shown, and nothing was asked of {}: `cordelia devices` shows {} \
-             with its key.",
-            counted(not_shown.len(), "record of an addition")
-                .replace("record of an additions", "records of additions"),
+            "Cordelia could not show {}, and asked nothing of {}. Run `cordelia devices` to see {} \
+             with its device ID.",
+            counted(not_shown.len(), "added device"),
             match not_shown.len() {
                 1 => "it",
                 _ => "them",
@@ -2976,14 +2986,14 @@ fn after_lines(seen: &Value, to_come: usize) -> Vec<String> {
     }
     if !still.is_empty() {
         lines.push(
-            "\nEach device that you still have has stopped, and is added again by hand, with \
-             its key read from the device itself:"
+            "\nEach device that you still have has stopped. Add each one again by hand, with the \
+             device ID that it shows:"
                 .to_string(),
         );
         for device in still {
             lines.push(format!(
-                "  {}: on it, `cordelia id` prints its key. Here: cordelia add-device <that \
-                 key>. Then on it: cordelia accept {}",
+                "  {}: on it, run cordelia id to see its device ID. Here, run cordelia \
+                 add-device <that device ID>. Then on it, run cordelia accept {}",
                 crate::person_cmd::words_then(text(device, "words"), text(device, "label")),
                 text(seen, "this_device")
             ));
@@ -3033,8 +3043,8 @@ mod tests {
         assert_eq!(
             laptop,
             format!(
-                "\n({}) \"laptop\", a device of change 7. It signed 1 entry in the personal \
-                 channel of that change.",
+                "\n({}) \"laptop\", a device of change 7. It signed 1 entry in the list of \
+                 devices and names of that change.",
                 fingerprint::shown(&[1; 32])
             )
         );
@@ -3050,7 +3060,7 @@ mod tests {
         // A record that does not count is said to be one.
         let tablet = row_says(&rows, &[], 3, 7);
         assert!(
-            tablet.contains("by a record that does not count"),
+            tablet.contains("by an addition that does not count"),
             "{tablet}"
         );
         // A label is another device's word: quoted, it cannot pass for
@@ -3083,9 +3093,9 @@ mod tests {
         assert_eq!(
             says,
             format!(
-                "\n({}) \"watch\", added since change 7, from ({}) \"laptop\" at 2027-01-15 08:00 \
-                 UTC, by a record that does not count: 32 devices counted already. It signed 5 \
-                 entries in the personal channel of that change.",
+                "\n({}) \"watch\", added since change 7, from ({}) \"laptop\" at 2027-01-15 \
+                 08:00 UTC, by an addition that does not count, because 32 devices count \
+                 already. It signed 5 entries in the list of devices and names of that change.",
                 fingerprint::shown(&[5; 32]),
                 fingerprint::shown(&[1; 32])
             ),
@@ -3095,11 +3105,11 @@ mod tests {
         assert_eq!(
             asked,
             format!(
-                "{says}\n  That is the one thing its record fails for, so it is asked about all \
-                 the same. Nothing that it wrote is brought back by this recovery, whatever is \
-                 said of it: `lost` or `hands` removes its key, and what it wrote then comes in \
-                 by `cordelia sync carry <name> --from <device>`, with the phrase; `have` leaves \
-                 it to be added again by hand. Each key that is removed takes one of the \
+                "{says}\n  That is the only fault of its addition, so Cordelia asks about it all \
+                 the same. This recovery brings back nothing that it wrote, whatever your \
+                 answer. `lost` or `hands` removes it. Then `cordelia sync carry <name> --from \
+                 <device>`, with the recovery phrase, can copy in what it wrote. `have` leaves \
+                 it for you to add again by hand. Each device that you remove uses one of the \
                  removals that the recovery phrase has left: 191 of 256."
             ),
         );
@@ -3135,8 +3145,9 @@ mod tests {
         let asked = for_room_says(&two, &[], 4, 7, 191);
         assert!(
             asked.contains(&format!(
-                "from ({}) \"laptop\" at 2027-01-15 08:00 UTC as \"watch\", and from ({}) \
-                 \"desktop\" at 2027-01-15 08:01 UTC as \"kitchen watch\", by a record",
+                "from ({}) \"laptop\" at 2027-01-15 08:00 UTC, which named it \"watch\", and \
+                 from ({}) \"desktop\" at 2027-01-15 08:01 UTC, which named it \"kitchen \
+                 watch\", by an addition",
                 fingerprint::shown(&[1; 32]),
                 fingerprint::shown(&[2; 32])
             )),
@@ -3144,9 +3155,10 @@ mod tests {
         );
         assert!(
             asked.contains(
-                "\n  The labels differ. A label is what the device that added it called it: the \
-                 words are what tells two apart.\n  A device that it added is not shown here: a \
-                 device that does not count adds nothing.\n  That is the one thing"
+                "\n  The names differ. Each name is the name that the device which added it gave \
+                 it. The fingerprint words tell two devices apart.\n  Cordelia does not show a \
+                 device that it added. A device that does not count adds nothing.\n  That is the \
+                 only fault"
             ),
             "{asked}"
         );
@@ -3171,7 +3183,7 @@ mod tests {
             will_do_lines(&generation, &lost, &names, &[9; 32], &read_whole(), None).join("\n");
         assert!(
             all.contains(&format!(
-                "It takes nothing from: ({}) \"watch\". What they wrote comes in only by \
+                "It copies in nothing from: ({}) \"watch\". What they wrote comes in only with \
                  `cordelia sync carry <name> --from <device>`.",
                 fingerprint::shown(&[5; 32])
             )),
@@ -3181,7 +3193,7 @@ mod tests {
         have[4] = Answer::Have;
         let all =
             will_do_lines(&generation, &have, &names, &[9; 32], &read_whole(), None).join("\n");
-        assert!(!all.contains("It takes nothing from"), "{all}");
+        assert!(!all.contains("It copies in nothing from"), "{all}");
         // Nor where each device that signed its record may be in someone
         // else's hands: nothing was asked of it, whatever stands there.
         let mut hands = lost;
@@ -3216,18 +3228,18 @@ mod tests {
             fingerprint::shown(&[2; 32]),
             fingerprint::shown(&[6; 32]),
         );
-        let labels_differ = "  The labels differ. A label is what the device that added it \
-                             called it: the words are what tells two apart.";
-        let added_one = "  A device that it added is not shown here: a device that does not \
+        let labels_differ = "  The names differ. Each name is the name that the device which \
+                             added it gave it. The fingerprint words tell two devices apart.";
+        let added_one = "  Cordelia does not show a device that it added. A device that does not \
                          count adds nothing.";
         assert_eq!(
             row_says(&rows, &[Answer::Have, Answer::Lost], 4, 3),
             format!(
                 "\n({w6}) \"phone\", added since change 3, from ({w1}) \"laptop\" at 2027-01-15 \
-                 08:00 UTC as \"phone\", and from ({w2}) \"desktop\" at 2027-01-16 18:16 UTC as \
-                 \"kitchen tablet\", by a record that does not count: 32 devices counted \
-                 already. It signed 4 entries in the personal channel of that change.\
-                 \n{labels_differ}\n{added_one}"
+                 08:00 UTC, which named it \"phone\", and from ({w2}) \"desktop\" at 2027-01-16 \
+                 18:16 UTC, which named it \"kitchen tablet\", by an addition that does not \
+                 count, because 32 devices count already. It signed 4 entries in the list of \
+                 devices and names of that change.\n{labels_differ}\n{added_one}"
             )
         );
         // The laptop may be in someone else's hands: it is counted, and
@@ -3238,10 +3250,10 @@ mod tests {
             says,
             format!(
                 "\n({w6}) \"kitchen tablet\", added since change 3, from ({w2}) \"desktop\" at \
-                 2027-01-16 18:16 UTC as \"kitchen tablet\", and 1 more added it, which may be in \
-                 someone else's hands, by a record that does not count: 32 devices counted \
-                 already. It signed 4 entries in the personal channel of that change.\
-                 \n{added_one}"
+                 2027-01-16 18:16 UTC, which named it \"kitchen tablet\", and 1 more added it. \
+                 They are possibly in someone else's hands, by an addition that does not count, \
+                 because 32 devices count already. It signed 4 entries in the list of devices \
+                 and names of that change.\n{added_one}"
             )
         );
         assert!(!says.contains("\"phone\"") && !says.contains(&w1), "{says}");
@@ -3250,9 +3262,10 @@ mod tests {
         assert_eq!(
             says,
             format!(
-                "\nthe device ({w6}), added since change 3 by 2 devices that may be in someone \
-                 else's hands, by a record that does not count: 32 devices counted already. It \
-                 signed 4 entries in the personal channel of that change.\n{added_one}"
+                "\nthe device ({w6}), added since change 3 by 2 devices that are possibly in \
+                 someone else's hands, by an addition that does not count, because 32 devices \
+                 count already. It signed 4 entries in the list of devices and names of that \
+                 change.\n{added_one}"
             )
         );
         // An adder whose own adder may be in someone else's hands may be
@@ -3271,8 +3284,8 @@ mod tests {
         assert!(
             says.starts_with(&format!(
                 "\n({}) \"watch\", added since change 3, from ({w1}) \"laptop\" at 2027-01-15 \
-                 08:00 UTC as \"watch\", and 1 more added it, which may be in someone else's \
-                 hands, by a record",
+                 08:00 UTC, which named it \"watch\", and 1 more added it. They are possibly in \
+                 someone else's hands, by an addition",
                 fingerprint::shown(&[7; 32])
             )),
             "{says}"
@@ -3286,9 +3299,9 @@ mod tests {
         assert_eq!(
             row_says(&rows, &[Answer::OtherHands], 6, 3),
             format!(
-                "\nthe device ({}), added since change 3 by 1 device that may be in someone \
-                 else's hands, by a record that does not count: 32 devices counted already. It \
-                 signed 8 entries in the personal channel of that change.",
+                "\nthe device ({}), added since change 3 by 1 device that is possibly in someone \
+                 else's hands, by an addition that does not count, because 32 devices count \
+                 already. It signed 8 entries in the list of devices and names of that change.",
                 fingerprint::shown(&[8; 32])
             )
         );
@@ -3296,7 +3309,7 @@ mod tests {
         assert!(
             shown_alone.contains(&format!(
                 "\"pager\", added since change 3, from ({w1}) \"laptop\" at 2027-01-15 08:00 \
-                 UTC, by a record that does not count: 32"
+                 UTC, by an addition that does not count, because 32"
             )),
             "{shown_alone}"
         );
@@ -3304,8 +3317,11 @@ mod tests {
         // The same label from both: nothing is said of labels.
         rows[4].no_room[1].2 = "phone".into();
         let says = row_says(&rows, &[Answer::Have, Answer::Lost], 4, 3);
-        assert!(says.contains("as \"phone\", and from"), "{says}");
-        assert!(!says.contains("The labels differ"), "{says}");
+        assert!(
+            says.contains("which named it \"phone\", and from"),
+            "{says}"
+        );
+        assert!(!says.contains("The names differ"), "{says}");
     }
 
     /// The rows of a test, and a key that the 64 kept out, which the
@@ -3524,7 +3540,7 @@ mod tests {
             will_do_lines(&generation, &answers, &names, &[9; 32], &read_whole(), None).join("\n");
         assert!(
             all.contains(&format!(
-                "It takes nothing from: ({}) \"laptop\", ({}) \"kitchen tablet\".",
+                "It copies in nothing from: ({}) \"laptop\", ({}) \"kitchen tablet\".",
                 fingerprint::shown(&[1; 32]),
                 fingerprint::shown(&[6; 32])
             )),
@@ -3573,17 +3589,17 @@ mod tests {
         let mut tablet = row(5, "tablet", Some(1), false);
         tablet.no_room = vec![([1; 32], 1_800_000_000, "tablet".into())];
         rows.push(tablet);
-        let line = "\n  A device that it added is not shown here: a device that does not count \
-                    adds nothing.";
+        let line = "\n  Cordelia does not show a device that it added. A device that does not \
+                    count adds nothing.";
         let none = row_says(&rows, &[], 4, 7);
-        assert!(!none.contains("A device that it added"), "{none}");
+        assert!(!none.contains("show a device that it added"), "{none}");
         rows[4].signed_a_record = true;
         let signed = row_says(&rows, &[], 4, 7);
         assert_eq!(signed, format!("{none}{line}"));
         // Asked about, the line is said before what the answers do.
         let asked = for_room_says(&rows, &[], 4, 7, 191);
         assert!(
-            asked.starts_with(&format!("{signed}\n  That is the one thing")),
+            asked.starts_with(&format!("{signed}\n  That is the only fault")),
             "{asked}"
         );
     }
@@ -3597,24 +3613,23 @@ mod tests {
         let settles = apart_lines(0);
         assert_eq!(settles.len(), 1, "{settles:?}");
         assert!(
-            settles[0].starts_with("The recovery is made from one of them"),
+            settles[0].starts_with("You choose one of them to recover from."),
             "{settles:?}"
         );
         assert!(
             settles[0].ends_with(
-                "are in no list after it, and what they had written and not sent to a relay \
-                 comes back only by adding them again."
+                "are in no list after it. What they wrote and did not send to a relay comes back \
+                 only when you add them again."
             ),
             "{settles:?}"
         );
         let one = apart_lines(1);
         assert_eq!(
             one[0],
-            "1 more change besides those is on neither's chain, and is not settled by this \
-             recovery."
+            "1 more change is on neither of the two. This recovery does not settle it."
         );
         assert_eq!(one[1], settles[0]);
-        assert!(apart_lines(3)[0].starts_with("3 more changes besides those"));
+        assert!(apart_lines(3)[0].starts_with("3 more changes are on neither of the two."));
     }
 
     /// Where no change of the phrase was found and a relay could not be
@@ -3643,17 +3658,20 @@ mod tests {
         let says = none_found_says(&names);
         assert!(
             says.starts_with(
-                "the recovery phrase's own channel could not be read to its end at two, four, \
-                 and no change of this recovery phrase was found in what was read"
+                "could not read the recovery phrase's own channel to its end at two, four. \
+                 Cordelia found no change of this recovery phrase in what it read."
             ),
             "{says}"
         );
-        assert!(says.contains("whether a relay holds one is not known"));
-        assert!(!says.contains("no relay that was reached holds"), "{says}");
+        assert!(says.contains("So it does not know if a relay has one"));
+        assert!(
+            !says.contains("no relay that Cordelia reached has"),
+            "{says}"
+        );
         assert!(says.ends_with("Nothing was done."));
         let none = none_found_says(&[]);
         assert!(
-            none.starts_with("no relay that was reached holds a change of this recovery phrase"),
+            none.starts_with("no relay that Cordelia reached has a change of this recovery phrase"),
             "{none}"
         );
         assert!(none.ends_with("Nothing was done."));
@@ -3736,26 +3754,24 @@ mod tests {
         // that is not asked about says it, and that one the person
         // still has is added again by hand. And that this machine
         // cannot show its key.
-        let missing_device = "A device that is missing from what was read is not asked about \
-                              here, nothing that it wrote is brought back, and this machine \
-                              cannot show its key. If it is a device of yours that is gone, its \
-                              key is removed afterwards, on this machine, by `cordelia \
-                              remove-device <key>`, and what it wrote then comes in by `cordelia \
-                              sync carry <name> --from <key>`, with the phrase. One that you still \
-                              have is added again by hand.";
+        let missing_device = "Cordelia does not ask about a device that is not in what it read. \
+                              It brings back nothing that the device wrote, and this machine \
+                              cannot show its device ID. If it is a device of yours that is \
+                              gone, run `cordelia remove-device <device ID>` later on this \
+                              machine. Then run `cordelia sync carry <name> --from <device ID>` \
+                              with the recovery phrase, to copy in what it wrote. If you still \
+                              have it, add it again by hand.";
         assert_eq!(A_MISSING_DEVICE, missing_device);
-        assert!(A_MISSING_DEVICE.contains(&format!(
-            "If it is a device of yours that is gone, {}. One that you still have is added \
-             again by hand.",
-            removed_afterwards("<key>")
-        )));
-        let missing_name = "A name that is missing is not carried. What a device that is gone \
-                            wrote under it comes in by `cordelia sync carry <name> --from \
-                            <device>`, with the phrase; what a device that you still have holds \
-                            of it comes once that device is added again and a folder here is \
-                            mapped to the name.";
-        let alone = "No name is carried: none is listed.\n";
-        let in_what_was_read = "No name is carried: none is listed in what was read.\n";
+        assert!(A_MISSING_DEVICE.ends_with(&removed_afterwards("<device ID>")));
+        let missing_name = "Cordelia does not copy over a name that is not in what it read. To \
+                            copy in what a device that is gone wrote under it, run `cordelia \
+                            sync carry <name> --from <device>` with the recovery phrase. A \
+                            device that you still have keeps what it wrote under the name. That \
+                            comes back when you add the device again and map a folder here to \
+                            the name.";
+        let alone = "Cordelia copies over no name. Your devices list no name.\n";
+        let in_what_was_read = "Cordelia copies over no name. No name is listed in what Cordelia \
+                                read.\n";
         for first in [Whole, Part, NotHeld, Nothing] {
             for second in [Whole, Part, NotHeld, Nothing] {
                 let relays = [of(first, "one"), of(second, "two")];
@@ -3782,7 +3798,7 @@ mod tests {
                 let with_a_name = will_do_lines(&generation, &answers, &lab, &own, &read, None);
                 let with_a_name = with_a_name.join("\n");
                 assert!(
-                    with_a_name.contains("1 name is carried: lab.\n"),
+                    with_a_name.contains("Cordelia copies over 1 name: lab.\n"),
                     "{both:?}"
                 );
                 let said_of_it = |all: &str, sentence: &str| all.contains(sentence);
@@ -3803,9 +3819,9 @@ mod tests {
                         }
                         Some(relay) => {
                             let says = format!(
-                                "The personal channel of the change recovered from could not be \
-                                 read to its end at {relay}: devices added since that change, \
-                                 and names, may be missing here.\n"
+                                "Cordelia could not read the list of devices and names of change \
+                                 3 to its end at {relay}. Devices added since that change, and \
+                                 names, are possibly not shown here.\n"
                             );
                             assert!(
                                 all.contains(&format!("{in_what_was_read}{says}")),
@@ -3833,27 +3849,27 @@ mod tests {
                     // In part at one at least: at which in part, and at
                     // which not at all.
                     true => format!(
-                        "The personal channel of change 3 was read to its end at no relay: in \
-                         part at {}{}.{} Devices added since that change, and names, may be \
-                         missing from what was read. A relay that hands it more slowly than a \
-                         channel at its largest needs, or stops, leaves it in part.\n",
+                        "Cordelia read the list of devices and names of change 3 to its end at \
+                         no relay. It read it in part at {}{}. Devices added since that change, \
+                         and names, are possibly not in what Cordelia read. A relay that sends \
+                         it too slowly for a full list, or stops, leaves it in part.{}\n",
                         at(Part),
                         match any(Nothing) {
                             true => format!(", and not at all at {}", at(Nothing)),
                             false => String::new(),
                         },
                         match any(NotHeld) {
-                            true => format!(" {} holds none of it.", at(NotHeld)),
+                            true => format!(" {} has none of it.", at(NotHeld)),
                             false => String::new(),
                         }
                     ),
                     // No relay that answered holds it.
                     false => format!(
-                        "No relay that answered holds the personal channel of change 3: which \
-                         devices were added since that change, and which names they sync, is not \
-                         known.{}\n",
+                        "No relay that answered has the list of devices and names of change 3. \
+                         So Cordelia does not know which devices were added since that change, \
+                         or which names they sync.{}\n",
                         match any(Nothing) {
-                            true => format!(" It was not read at {}.", at(Nothing)),
+                            true => format!(" Cordelia did not read it at {}.", at(Nothing)),
                             false => String::new(),
                         }
                     ),
@@ -3869,22 +3885,22 @@ mod tests {
         let refused = personal_not_read_says(3, &PersonalRead::of(&nothing)).unwrap();
         assert_eq!(
             refused,
-            "nothing of the personal channel of change 3 was read at any relay: one (not \
-             reached), two (the read ended before any entry of it was handed). No relay handed \
-             an entry of it, and none said that it holds none of it: which devices were added \
-             since that change, and which names they sync, is not known. Run `cordelia recover` \
+            "could not read the list of devices and names of change 3 at any relay: one (not \
+             reached), two (the read ended before the relay sent any of it). No relay sent any \
+             of it, and no relay said that it has none. So Cordelia does not know which devices \
+             were added since that change, or which names they sync. Run `cordelia recover` \
              again. Nothing was done."
         );
         let one = personal_not_read_says(4, &PersonalRead::of(&[said("one", changed, 0)]));
         assert!(one.unwrap().starts_with(&format!(
-            "nothing of the personal channel of change 4 was read at any relay: one \
-                 ({changed}). No relay"
+            "could not read the list of devices and names of change 4 at any relay: one \
+             ({changed}). No relay"
         )));
         // The node said nothing of any relay: nothing is known.
         let nowhere = personal_not_read_says(4, &PersonalRead::default()).unwrap();
         assert!(
             nowhere.starts_with(
-                "nothing of the personal channel of change 4 was read at any relay: the node \
+                "could not read the list of devices and names of change 4 at any relay: the node \
                  said nothing of any relay. No relay"
             ),
             "{nowhere}"
@@ -3905,10 +3921,10 @@ mod tests {
         ]);
         assert_eq!(
             read.lines()[0],
-            "The personal channel of change 3 was read to its end at no relay: in part at one, \
-             three. two, four hold none of it. Devices added since that change, and names, may \
-             be missing from what was read. A relay that hands it more slowly than a channel at \
-             its largest needs, or stops, leaves it in part."
+            "Cordelia read the list of devices and names of change 3 to its end at no relay. It \
+             read it in part at one, three. Devices added since that change, and names, are \
+             possibly not in what Cordelia read. A relay that sends it too slowly for a full \
+             list, or stops, leaves it in part. two, four have none of it."
         );
         assert_eq!(read.lines()[1..], [missing_device, missing_name]);
 
@@ -3936,11 +3952,10 @@ mod tests {
         let all = will_do_lines(&generation, &answers, &none, &own, &before, None).join("\n");
         assert!(
             all.contains(&format!(
-                "{in_what_was_read}The personal channel of change 2, which is read for names, \
-                 could not be read to its end at two: names that are listed only there may be \
-                 missing.\nThe personal channel of change 1, which is read for names, could not \
-                 be read to its end at one, two: names that are listed only there may be \
-                 missing.\n"
+                "{in_what_was_read}Cordelia could not read the list of devices and names of \
+                 change 2 to its end at two. Names that only that list has are possibly not \
+                 shown.\nCordelia could not read the list of devices and names of change 1 to \
+                 its end at one, two. Names that only that list has are possibly not shown.\n"
             )),
             "{all}"
         );
@@ -3999,17 +4014,21 @@ mod tests {
         let says = room_says(&room(251, 6)).unwrap();
         assert!(
             says.contains(
-                "Not every answer could be kept. A change has room for 256 removed keys, and \
-                 lists every key removed so far: 251 are removed already, and 6 devices are \
-                 asked about here. At most 5 of them can be said to be gone (`lost` or `hands`)."
+                "Possibly some answers do not fit in the change. A change has room for 256 \
+                 removed devices, and lists each device removed so far. 251 are removed already, \
+                 and 6 devices are asked about here. You can say that at most 5 of them are gone \
+                 (`lost` or `hands`)."
             ),
             "{says}"
         );
         let one = room_says(&room(255, 2)).unwrap();
-        assert!(one.contains("At most 1 of them"), "{one}");
+        assert!(one.contains("at most 1 of them"), "{one}");
         let full = room_says(&room(256, 1)).unwrap();
         assert!(
-            full.contains("256 are removed already, and 1 device is asked about here. At most 0"),
+            full.contains(
+                "256 are removed already, and 1 device is asked about here. You can \
+                           say that at most 0"
+            ),
             "{full}"
         );
     }
@@ -4033,19 +4052,20 @@ mod tests {
     /// where the answers could not all be kept, and again before the yes.
     #[test]
     fn test_what_is_said_of_the_keys_whose_record_was_read_and_that_have_no_row() {
-        let ends = "If it is a device of yours that is gone, its key is removed afterwards, on \
-                    this machine, by `cordelia remove-device <key>`, and what it wrote then comes \
-                    in by `cordelia sync carry <name> --from <key>`, with the phrase. One that you \
-                    still have is added again by hand.";
-        let of_a_key = "Nothing is asked of a device whose key is not shown, and nothing that it \
-                        wrote is brought back. This machine cannot show its key.";
-        let of_a_row = "Where nothing is asked of such a row, nothing that its device wrote is \
-                        brought back, and its line gives its key.";
-        let because = "because more were written than a recovery keeps. Each device that may add \
-                       keeps a row for at least the first 7 devices that it added since change 7 \
-                       and that 32 devices counted already kept out: a device that added more \
-                       than that may have left one of them here. A device of yours that was added \
-                       since change 7 may be among them.";
+        let ends = "If it is a device of yours that is gone, run `cordelia remove-device <device \
+                    ID>` later on this machine. Then run `cordelia sync carry <name> --from \
+                    <device ID>` with the recovery phrase, to copy in what it wrote. If you \
+                    still have it, add it again by hand.";
+        let of_a_key = "Cordelia asks nothing of a device that it does not show, and brings back \
+                        nothing that it wrote. This machine cannot show its device ID.";
+        let of_a_row = "Where Cordelia asks nothing of such a device, it brings back nothing that \
+                        the device wrote. The line of that device shows its device ID.";
+        let because = "This is because your devices wrote more additions than a recovery keeps. \
+                       Cordelia keeps at least 7 of them for each device that can add devices. \
+                       They are the first 7 devices that it added since change 7, past the limit \
+                       of 32 devices that count. A device that added more than 7 possibly has \
+                       one that is not shown here. A device of yours that was added since change \
+                       7 is possibly among them.";
         // The rows of a test, with `let_go` more: each a row that does
         // not count, of a key one of whose records was not kept.
         let of = |no_row: usize, let_go: u8| {
@@ -4063,7 +4083,7 @@ mod tests {
         };
         // Keys with no row, and no such row.
         let two = format!(
-            "Records of additions were read for 2 keys that are not shown here at all, {because} \
+            "Cordelia read additions of 2 devices that it does not show here. {because} \
              {of_a_key} {ends}"
         );
         assert_eq!(no_row_says(&of(0, 0), 7), None);
@@ -4071,16 +4091,19 @@ mod tests {
         let one = no_row_says(&of(1, 0), 3).unwrap();
         assert!(
             one.starts_with(
-                "Records of additions were read for 1 key that is not shown here at all, because"
+                "Cordelia read additions of 1 device that it does not show here. This is \
+                 because"
             ),
             "{one}"
         );
         assert!(
-            one.contains("added since change 3 may be among them"),
+            one.contains("added since change 3 is possibly among them"),
             "{one}"
         );
         assert!(
-            one.contains("the first 7 devices that it added since change 3 and that 32"),
+            one.contains(
+                "the first 7 devices that it added since change 3, past the limit of 32 devices"
+            ),
             "{one}"
         );
         // Under a statement of the old layout that counts 64 devices, the
@@ -4092,29 +4115,31 @@ mod tests {
         assert_eq!(counted_of(&old), 64);
         let under_old = no_row_says(&old, 3).unwrap();
         assert!(
-            under_old.contains("the first 3 devices that it added since change 3 and that 64"),
+            under_old.contains(
+                "the first 3 devices that it added since change 3, past the limit of 64 devices"
+            ),
             "{under_old}"
         );
         // Such a row, and every key has a row: the sentence is said for
         // the row alone.
         let a_row = format!(
-            "1 row that does not count is of a key one of whose records was read and not kept, \
-             {because} {of_a_row} {ends}"
+            "1 device that does not count has another addition that Cordelia read and did not \
+             keep. {because} {of_a_row} {ends}"
         );
         assert_eq!(no_row_says(&of(0, 1), 7), Some(a_row.clone()));
         let rows_alone = no_row_says(&of(0, 3), 7).unwrap();
         assert!(
             rows_alone.starts_with(
-                "3 rows that do not count are of a key one of whose records was read and not \
-                 kept, because"
+                "3 devices that do not count have another addition that Cordelia read and did \
+                 not keep. This is because"
             ),
             "{rows_alone}"
         );
         // Both: each number, and what is said of each.
         let both = format!(
-            "Records of additions were read for 2 keys that are not shown here at all, and 1 row \
-             that does not count is of a key one of whose records was read and not kept, \
-             {because} {of_a_key} {of_a_row} {ends}"
+            "Cordelia read additions of 2 devices that it does not show here. 1 device that \
+             does not count has another addition that Cordelia read and did not keep. {because} \
+             {of_a_key} {of_a_row} {ends}"
         );
         assert_eq!(no_row_says(&of(2, 1), 7), Some(both.clone()));
         // A row that counts is asked about whatever became of another
@@ -4166,23 +4191,24 @@ mod tests {
         let all = will_do_lines(&generation, &answers, &names, &[9; 32], &read, None).join("\n");
         assert!(
             all.contains(&format!(
-                "`cordelia devices` shows it with its key.\n{two}\nNo name is carried"
+                "Run `cordelia devices` to see each with its device ID.\n{two}\nCordelia copies \
+                 over no name"
             )),
             "{all}"
         );
         generation.not_shown.clear();
         let all = will_do_lines(&generation, &answers, &names, &[9; 32], &read, None).join("\n");
         assert!(
-            all.contains(&format!("\n{two}\nNo name is carried")),
+            all.contains(&format!("\n{two}\nCordelia copies over no name")),
             "{all}"
         );
         // Every key has a row, and none of them is such a row: nothing
         // is said of it.
         generation.no_row = 0;
         let all = will_do_lines(&generation, &answers, &names, &[9; 32], &read, None).join("\n");
-        assert!(!all.contains("Records of additions were read"), "{all}");
-        assert!(!all.contains("cannot show its key"), "{all}");
-        assert!(!all.contains("was read and not kept"), "{all}");
+        assert!(!all.contains("Cordelia read additions of"), "{all}");
+        assert!(!all.contains("cannot show its device ID"), "{all}");
+        assert!(!all.contains("Cordelia read and did not keep"), "{all}");
         // Such a row, with every key shown: said before the yes too.
         let with_a_row = of(0, 1);
         let answers = [
@@ -4194,7 +4220,7 @@ mod tests {
         ];
         let all = will_do_lines(&with_a_row, &answers, &names, &[9; 32], &read, None).join("\n");
         assert!(
-            all.contains(&format!("\n{a_row}\nNo name is carried")),
+            all.contains(&format!("\n{a_row}\nCordelia copies over no name")),
             "{all}"
         );
     }
@@ -4248,15 +4274,16 @@ mod tests {
             will_do_lines(&generation, &answers, &names, &[9; 32], &read_whole(), None).join("\n");
         assert!(
             all.contains(&format!(
-                "The look takes what these wrote, as the relays hold it now: ({}) \"laptop\".",
+                "Cordelia copies in what these devices wrote, as the relays have it now: ({}) \
+                 \"laptop\".",
                 fingerprint::shown(&[1; 32])
             )),
             "{all}"
         );
-        assert!(all.contains("It takes nothing from: "), "{all}");
+        assert!(all.contains("It copies in nothing from: "), "{all}");
         assert!(all.contains("\"desktop\", ("), "{all}");
         assert!(
-            all.contains("\"phone\". What they wrote comes in only by"),
+            all.contains("\"phone\". What they wrote comes in only with"),
             "{all}"
         );
         assert!(
@@ -4265,21 +4292,24 @@ mod tests {
         );
         assert!(
             all.contains(
-                "2 records of additions more could not be shown: the look takes nothing from \
-                 those, each is in no list, and this machine keeps each as left out: `cordelia \
-                 devices` shows it with its key."
+                "Cordelia could not show 2 more added devices. It copies in nothing from them, \
+                 and they are in no list. This machine keeps each one as left out. Run `cordelia \
+                 devices` to see each with its device ID."
             ),
             "{all}"
         );
-        assert!(all.contains("2 names are carried: lab, "), "{all}");
+        assert!(all.contains("Cordelia copies over 2 names: lab, "), "{all}");
         assert!(
-            all.contains("1 name is left, beyond the 1024 that a recovery carries: beyond."),
+            all.contains(
+                "1 name is left out, beyond the 1024 that a recovery copies over: \
+                          beyond."
+            ),
             "{all}"
         );
         assert!(
             all.contains(
-                "1 name is left, which only a device listed from which nothing is taken, or a \
-                 key that does not count: theirs."
+                "1 name is left out. Only devices that Cordelia copies in nothing from, or that \
+                 do not count, list it: theirs."
             ),
             "{all}"
         );
@@ -4299,10 +4329,13 @@ mod tests {
         let all =
             will_do_lines(&generation, &none, &empty, &[9; 32], &read_whole(), None).join("\n");
         assert!(
-            all.contains("Nothing that those devices wrote is brought back by this recovery."),
+            all.contains("This recovery brings back nothing that those devices wrote."),
             "{all}"
         );
-        assert!(all.contains("No name is carried: none is listed."), "{all}");
+        assert!(
+            all.contains("Cordelia copies over no name. Your devices list no name."),
+            "{all}"
+        );
 
         // **"None is listed" is said only where none is.** Names are
         // listed, and only by a device from which nothing is taken, or
@@ -4316,21 +4349,21 @@ mod tests {
         for read in [read_whole(), in_part] {
             let lines = will_do_lines(&generation, &none, &left, &[9; 32], &read, None);
             assert!(
-                lines.contains(&"No name is carried.".to_string()),
+                lines.contains(&"Cordelia copies over no name.".to_string()),
                 "{lines:?}"
             );
             let all = lines.join("\n");
-            assert!(!all.contains("none is listed"), "{all}");
+            assert!(!all.contains("list no name"), "{all}");
             assert!(
                 all.contains(
-                    "2 names are left, which only a device listed from which nothing is taken, \
-                     or a key that does not count: theirs, desk."
+                    "2 names are left out. Only devices that Cordelia copies in nothing from, or \
+                     that do not count, list them: theirs, desk."
                 ),
                 "{all}"
             );
             // And where none is listed, that is still said.
             let all = will_do_lines(&generation, &none, &empty, &[9; 32], &read, None).join("\n");
-            assert!(all.contains("No name is carried: none is listed"), "{all}");
+            assert!(all.contains("Cordelia copies over no name. "), "{all}");
         }
     }
 
@@ -4365,31 +4398,32 @@ mod tests {
         let all = lines.join("\n");
         assert_eq!(
             lines[0],
-            "The look is made: 30 names read, and 12 versions carried, in 5 names."
+            "The copy is done. Cordelia read 30 names, and copied in 12 versions in 5 names."
         );
         assert!(
-            all.contains("2 versions left: the new channels hold a higher revision."),
+            all.contains("2 versions left out, because the new channels have a later version."),
             "{all}"
         );
         assert!(
             all.contains(
-                "1 version left, tied with an entry of this machine's own: lab: notes.md."
+                "1 version left out, in a tie with a version of this machine's own: lab: \
+                 notes.md."
             ),
             "{all}"
         );
         assert!(
-            all.contains("Could not read to the end: name-0 (change 4 at one: part); name-1"),
+            all.contains("Could not read to the end: name-0 (change 4 at one: part), name-1"),
             "{all}"
         );
-        assert!(all.contains("; and 3 more."), "{all}");
+        assert!(all.contains(", and 3 more."), "{all}");
         assert!(!all.contains("name-20 "), "{all}");
-        assert!(all.contains("Could not carry lab: no room."), "{all}");
+        assert!(all.contains("Could not copy over lab: no room."), "{all}");
         let words = carry::naming_words(&key);
         assert!(
             all.contains(&format!(
-                "({words}) \"desktop\" signed 3 versions that the new channels lack, in: lab, \
-                 notes. It is brought in only with the phrase: cordelia sync carry <name> --from \
-                 \"{words}\""
+                "({words}) \"desktop\" signed 3 versions that the new channels do not have, in: \
+                 lab, notes. To bring it in, use the recovery phrase: cordelia sync carry <name> \
+                 --from \"{words}\""
             )),
             "{all}"
         );
@@ -4398,8 +4432,8 @@ mod tests {
         let whole = cordelia_crypto::bech32::encode_public_key(&[9u8; 32]).unwrap();
         assert!(
             all.contains(&format!(
-                "\"tablet\" signed 1 version that the new channels lack, in: lab. It is \
-                 brought in only with the phrase: cordelia sync carry <name> --from {whole}"
+                "\"tablet\" signed 1 version that the new channels do not have, in: lab. To \
+                 bring it in, use the recovery phrase: cordelia sync carry <name> --from {whole}"
             )),
             "{all}"
         );
@@ -4418,7 +4452,7 @@ mod tests {
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(
             lines[0].starts_with(
-                "The look took nothing: the new channels could not be read at a relay"
+                "Cordelia copied in nothing. It could not read the new channels at a relay."
             ),
             "{lines:?}"
         );
@@ -4431,7 +4465,7 @@ mod tests {
         let plain = json!({ "names": 1, "carried": 1, "carried_names": 1 });
         assert_eq!(
             look_lines(&plain),
-            ["The look is made: 1 name read, and 1 version carried, in 1 name."]
+            ["The copy is done. Cordelia read 1 name, and copied in 1 version in 1 name."]
         );
     }
 
@@ -4510,40 +4544,42 @@ mod tests {
             }
             .says()
         };
-        let brings = "`cordelia sync carry <name> --from <device>` brings it in, with the phrase, \
-                      and lists those devices where no device is named.";
+        let brings = "Run `cordelia sync carry <name> --from <device>` with the recovery phrase to \
+                      bring it in. With no device named, it lists those devices.";
         assert_eq!(
             says(Whole),
             format!(
-                "The device that this was recovered from, {laptop}, never wrote that it had \
-                 sent what it carried: a recovery, or a change, that was made on it was cut \
-                 short. What it had sent is brought back. What the devices that were gone \
-                 before it wrote, in the files it had not sent, is at the relays in the \
-                 generation before: {brings}"
+                "This recovery used {laptop}. That device never wrote that it sent what it \
+                 copied over. So a recovery or a change made on it was cut short. This recovery \
+                 brings back what it sent. It did not send some files. What the devices that \
+                 were already gone wrote in those files is still at the relays, from before that \
+                 change. {brings}"
             )
         );
         let may_have_been = format!(
-            "A recovery, or a change, that was made on it may have been cut short. What it had \
-             sent is brought back. If it was cut short, what the devices that were gone before \
-             it wrote, in the files it had not sent, is at the relays in the generation before: \
-             {brings}"
+            "Possibly a recovery or a change made on it stopped before its end. This recovery \
+             brings back what it sent. If it was cut short, it did not send some files. What the \
+             devices that were already gone wrote in those files is still at the relays, from \
+             before that change. {brings}"
+        );
+        let not_found = format!(
+            "This recovery used {laptop}. Cordelia did not find where that device wrote that it \
+             sent what it copied over."
         );
         assert_eq!(
             says(InPart),
             format!(
-                "The word of the device that this was recovered from, {laptop}, that it had \
-                 sent what it carried was not found in what was read: its personal channel was \
-                 not read to its end at every relay, and the word may be in what was not read. \
-                 {may_have_been}"
+                "{not_found} Cordelia did not read the list of devices and names of that device \
+                 to its end at every relay. It is possibly in the part that Cordelia did not \
+                 read. {may_have_been}"
             )
         );
         assert_eq!(
             says(HeldByNone),
             format!(
-                "The word of the device that this was recovered from, {laptop}, that it had \
-                 sent what it carried was not found: no relay that answered holds that device's \
-                 personal channel. A device that wrote nothing there, and a relay that has \
-                 dropped the channel, both give this. {may_have_been}"
+                "{not_found} No relay that answered has the list of devices and names of that \
+                 device. A device that wrote nothing there gives this. So does a relay that \
+                 dropped the list. {may_have_been}"
             )
         );
         // It is said as fact in the one case, and in no other.
@@ -4614,13 +4650,16 @@ mod tests {
         // still have: it is said apart, and is not to be added again.
         assert!(
             all.contains(
-                "2 records of additions could not be shown, and nothing was asked of them: \
-                 `cordelia devices` shows each with its key."
+                "Cordelia could not show 2 added devices, and asked nothing of them. Run \
+                 `cordelia devices` to see each with its device ID."
             ),
             "{all}"
         );
         assert!(!all.contains("added 9"), "{all}");
-        assert_eq!(all.matches("cordelia add-device <that key>").count(), 1);
+        assert_eq!(
+            all.matches("cordelia add-device <that device ID>").count(),
+            1
+        );
         // Whether each relay holds the change is the wait's to say, and
         // no line here says it (decision 2026-10-19 §4, rule 9).
         assert!(!all.contains("has the change"), "{all}");
@@ -4631,13 +4670,14 @@ mod tests {
             "{all}"
         );
         assert!(
-            all.contains("Each device that you still have has stopped, and is added again by hand"),
+            all.contains("Each device that you still have has stopped. Add each one again by hand"),
             "{all}"
         );
         assert!(
             all.contains(
-                "(w1 w2 w3 w4) \"desktop\": on it, `cordelia id` prints its key. Here: cordelia \
-                 add-device <that key>. Then on it: cordelia accept cordelia1thismachine"
+                "(w1 w2 w3 w4) \"desktop\": on it, run cordelia id to see its device ID. Here, \
+                 run cordelia add-device <that device ID>. Then on it, run cordelia accept \
+                 cordelia1thismachine"
             ),
             "{all}"
         );
@@ -4646,7 +4686,7 @@ mod tests {
         // nothing is left is named.
         assert!(
             lines.contains(
-                &"`cordelia devices` shows what this machine has still to send, and when \
+                &"Run `cordelia devices` to see what this machine has still to send, and when \
                   nothing is left."
                     .to_string()
             ),
@@ -4660,10 +4700,10 @@ mod tests {
             "names": { "to_go": [], "sent": ["a"] }, "left_out": [],
         });
         let all = after_lines(&done, 0).join("\n");
-        assert!(all.contains("Nothing is waiting to be sent"), "{all}");
+        assert!(all.contains("Nothing waits to go"), "{all}");
         assert!(!all.contains("keep this machine on"), "{all}");
         assert!(!all.contains("has still to send"), "{all}");
-        assert!(!all.contains("added again"), "{all}");
+        assert!(!all.contains("Add each one again"), "{all}");
         let one = json!({ "relays": [], "names": { "to_go": ["a"] } });
         assert!(
             after_lines(&one, 0)
@@ -4690,11 +4730,10 @@ mod tests {
                 "waiting": [{ "relay": "one", "waits": 0 }, { "relay": "two", "waits": waits }],
             })
         };
-        let nothing = "Nothing is waiting to be sent to a relay that is connected. `cordelia \
-                       devices` shows what each relay holds.";
-        let list_waits = "keep this machine on: its personal channel, which lists the names, is \
-                          still to send";
-        let shows = "`cordelia devices` shows what this machine has still to send, and when \
+        let nothing = "Nothing waits to go to a relay that is connected. Run `cordelia devices` \
+                       to see what each relay has.";
+        let list_waits = "keep this machine on: its list of devices and names is still to send";
+        let shows = "Run `cordelia devices` to see what this machine has still to send, and when \
                      nothing is left.";
         // Nothing waits anywhere.
         let all = after_lines(&seen(json!([]), 0), 0);
@@ -4706,7 +4745,7 @@ mod tests {
         let all = after_lines(&seen(json!([]), 1), 0);
         assert!(all.contains(&list_waits.to_string()), "{all:?}");
         assert!(all.contains(&shows.to_string()), "{all:?}");
-        assert!(!all.join("\n").contains("Nothing is waiting"), "{all:?}");
+        assert!(!all.join("\n").contains("Nothing waits"), "{all:?}");
         // Names wait: they are counted, as before.
         let all = after_lines(&seen(json!(["a", "b"]), 3), 0);
         assert!(
@@ -4718,12 +4757,12 @@ mod tests {
         // A folder is not known to have synced since the recovery:
         // nothing is said to be done, whatever waits in the store.
         let first = "keep this machine on: 1 folder mapped here is not known to have synced \
-                     since the recovery, and what it publishes is then to send. `cordelia sync \
-                     status` shows each folder.";
+                     since the recovery. What it publishes then is still to send. Run `cordelia \
+                     sync status` to see each folder.";
         let all = after_lines(&seen(json!([]), 0), 1);
         assert!(all.contains(&first.to_string()), "{all:?}");
         assert!(all.contains(&shows.to_string()), "{all:?}");
-        assert!(!all.join("\n").contains("Nothing is waiting"), "{all:?}");
+        assert!(!all.join("\n").contains("Nothing waits"), "{all:?}");
         let all = after_lines(&seen(json!(["a"]), 1), 2).join("\n");
         assert!(
             all.contains("keep this machine on: 1 name still to send"),
@@ -4732,8 +4771,8 @@ mod tests {
         assert!(
             all.contains(
                 "keep this machine on: 2 folders mapped here are not known to have synced since \
-                 the recovery, and what they publish is then to send. `cordelia sync status` \
-                 shows each folder."
+                 the recovery. What they publish then is still to send. Run `cordelia sync \
+                 status` to see each folder."
             ),
             "{all}"
         );
@@ -4755,8 +4794,8 @@ mod tests {
         assert_eq!(
             all,
             [
-                "keep this machine on: no relay is connected, and what is still to send is not \
-                 known until one is."
+                "keep this machine on. No relay is connected, so Cordelia does not know what is \
+                 still to send."
                     .to_string(),
                 shows.to_string()
             ],
@@ -4924,11 +4963,11 @@ mod tests {
     #[test]
     fn test_what_is_said_of_a_record_of_which_nothing_is_asked() {
         let rows = rows();
-        let no_device = "  It is no device: nothing is asked of it, nothing that it wrote is \
-                         brought back, and its key is not removed.";
-        let stays_removed = "  It is no device: nothing is asked of it, and nothing that it wrote \
-                             is brought back. Its key was removed before this recovery, and stays \
-                             removed.";
+        let no_device = "  It does not count as a device. Cordelia asks nothing of it, and \
+                         brings back nothing that it wrote. It is not removed.";
+        let stays_removed = "  It does not count as a device. Cordelia asks nothing of it, and \
+                             brings back nothing that it wrote. It was removed before this \
+                             recovery, and stays removed.";
         // The tablet: its record fails for another reason than the bound.
         assert_eq!(not_asked_says(&rows[3], false), no_device);
         assert_eq!(not_asked_says(&rows[3], true), stays_removed);
@@ -4940,10 +4979,10 @@ mod tests {
         assert_eq!(
             not_asked_says(&watch, false),
             format!(
-                "{no_device} If it is a device of yours that is gone, its key is removed \
-                 afterwards, on this machine, by `cordelia remove-device {key}`, and what it \
-                 wrote then comes in by `cordelia sync carry <name> --from {key}`, with the \
-                 phrase. One that you still have is added again by hand."
+                "{no_device} If it is a device of yours that is gone, run `cordelia \
+                 remove-device {key}` later on this machine. Then run `cordelia sync carry \
+                 <name> --from {key}` with the recovery phrase, to copy in what it wrote. If you \
+                 still have it, add it again by hand."
             )
         );
         // The key is written as `cordelia remove-device` takes one, and
@@ -4992,10 +5031,10 @@ mod tests {
         assert_eq!(
             not_asked_says(&tablet, false),
             format!(
-                "{no_device} If it is a device of yours that is gone, its key is removed \
-                 afterwards, on this machine, by `cordelia remove-device {key}`, and what it \
-                 wrote then comes in by `cordelia sync carry <name> --from {key}`, with the \
-                 phrase. One that you still have is added again by hand."
+                "{no_device} If it is a device of yours that is gone, run `cordelia \
+                 remove-device {key}` later on this machine. Then run `cordelia sync carry \
+                 <name> --from {key}` with the recovery phrase, to copy in what it wrote. If you \
+                 still have it, add it again by hand."
             )
         );
         // A change has removed its key already: it stays removed.
@@ -5014,17 +5053,17 @@ mod tests {
         assert_eq!(not_shown_says(0), None);
         assert_eq!(
             not_shown_says(46).unwrap(),
-            "46 more records beyond the 256 that are shown: nothing is asked of those. If one of \
-             them is a device of yours that is gone, `cordelia devices` on this machine shows \
-             each with its key: its key is removed afterwards, on this machine, by `cordelia \
-             remove-device <key>`, and what it wrote then comes in by `cordelia sync carry <name> \
-             --from <key>`, with the phrase."
+            "Cordelia does not show 46 more added devices, beyond the 256 that it shows. It asks \
+             nothing of them. Run `cordelia devices` on this machine to see each one with its \
+             device ID. If it is a device of yours that is gone, run `cordelia remove-device \
+             <device ID>` later on this machine. Then run `cordelia sync carry <name> --from \
+             <device ID>` with the recovery phrase, to copy in what it wrote. If you still have \
+             it, add it again by hand."
         );
-        assert!(
-            not_shown_says(1)
-                .unwrap()
-                .starts_with("1 more record beyond the 256 that are shown: nothing is asked")
-        );
+        assert!(not_shown_says(1).unwrap().starts_with(
+            "Cordelia does not show 1 more added device, beyond the 256 that \
+                              it shows."
+        ));
     }
 
     /// The entries of a channel of a test, `n` of them.
@@ -5153,13 +5192,12 @@ mod tests {
         assert_eq!(PersonalRead::of(&said).at(&[ReadAs::Whole]), ["relay-one"]);
         assert_eq!(
             lines.join("\n"),
-            "\nThe personal channel of change 3 is larger than one read. Reading on at relay-one: \
-             a relay may hold up to 16 MiB of it, which takes up to 5 reads: up to 4 more are \
-             made, each of up to 2 minutes and what it takes beyond that. Ctrl-C stops here, and \
-             nothing is made.\n  \
-             relay-one: 4.0 MiB read so far.\n  \
-             relay-one: 8.0 MiB read so far.\n  \
-             relay-one: read to its end, 12.0 MiB."
+            "\nThe list of devices and names of change 3 is larger than one read. Cordelia reads \
+             on at relay-one. A relay can have up to 16 MiB of it, which takes up to 5 reads. \
+             Cordelia makes up to 4 more reads. Each read takes up to 2 minutes, and some time \
+             beyond that. Press Ctrl-C to stop here. Then nothing is made.\n  relay-one: 4.0 MiB \
+             read so far.\n  relay-one: 8.0 MiB read so far.\n  relay-one: read to its end, 12.0 \
+             MiB."
         );
 
         // A channel read to its end at the first round is not read on,
@@ -5196,7 +5234,7 @@ mod tests {
         assert_eq!(asked.len(), 5);
         assert_eq!(entries.len(), 5);
         assert_eq!(asked[4].1, [place("relay-one", 4)]);
-        let made = "its 5 reads were made";
+        let made = "Cordelia made all 5 reads";
         assert_eq!(
             said,
             [json!({ "relay": "relay-one", "read": "part", "entries": 5, "why": made })]
@@ -5204,7 +5242,7 @@ mod tests {
         assert_eq!(PersonalRead::of(&said).at(&[ReadAs::Part]), ["relay-one"]);
         assert_eq!(
             lines.last().unwrap(),
-            "  relay-one: read in part, 6.7 MiB: its 5 reads were made."
+            "  relay-one: read in part, 6.7 MiB, because Cordelia made all 5 reads."
         );
         // Five readings of a round's time are within the bound, and a
         // sixth is not.
@@ -5236,7 +5274,8 @@ mod tests {
         assert_eq!(asked[4].1, [place("relay-one", 1)]);
         assert_eq!(entries.len(), 2);
         assert_eq!(said[0]["why"], made);
-        let again = "  relay-one: its connection changed; it is read again from where it was.";
+        let again = "  relay-one: its connection changed. Cordelia reads it again from the same \
+                     place.";
         assert_eq!(lines[0], again);
         assert_eq!(lines.iter().filter(|line| *line == again).count(), 1);
         assert!(
@@ -5370,13 +5409,13 @@ mod tests {
         assert_eq!(read_as("eight"), (ReadAs::Part, 2));
         assert_eq!(read_as("nine"), (ReadAs::Nothing, 0));
         for line in [
-            "  Could not read the personal channel at eight to its end (part).",
-            "  Could not read the personal channel at nine to its end (part).",
-            "  one: read in part, 4.0 MiB: it was not reached.",
-            "  two: read in part, 4.0 MiB: it holds none of it now.",
-            "  three: read in part, 5.3 MiB: it holds none of it now.",
-            "  four: read in part, 4.0 MiB: it handed nothing more.",
-            "  five: read in part, 4.0 MiB: the node said nothing of it.",
+            "  Could not read the list of devices and names at eight to its end (part).",
+            "  Could not read the list of devices and names at nine to its end (part).",
+            "  one: read in part, 4.0 MiB, because it was not reached.",
+            "  two: read in part, 4.0 MiB, because it has none of it now.",
+            "  three: read in part, 5.3 MiB, because it has none of it now.",
+            "  four: read in part, 4.0 MiB, because it sent nothing more.",
+            "  five: read in part, 4.0 MiB, because the node said nothing of it.",
             "  six: read to its end, 12.0 MiB.",
         ] {
             assert!(lines.contains(&line.to_string()), "{line}: {lines:#?}");
@@ -5404,9 +5443,10 @@ mod tests {
         ];
         let personal = read_whole().personal;
         let was_read = WasRead::of(3, personal.clone(), &phrase, 3);
-        let said = "The recovery phrase's own channel could not be read to its end at relay-two, \
-                    relay-four: it may hold a later change. This recovery is made from change 3, \
-                    the latest in what was read. Only the recovery phrase writes in that channel.";
+        let said = "Cordelia could not read the recovery phrase's own channel to its end at \
+                    relay-two, relay-four. A later change is possibly there. Cordelia makes this \
+                    recovery from change 3, the latest change in what Cordelia read. Only the \
+                    recovery phrase writes in that channel.";
         assert_eq!(was_read.lines(), [said]);
         let generation = Generation {
             rows: rows(),
@@ -5425,7 +5465,7 @@ mod tests {
         // From a change that is not the latest read.
         let apart = WasRead::of(3, personal.clone(), &phrase, 4);
         assert!(
-            apart.lines()[0].contains("This recovery is made from change 3. Only"),
+            apart.lines()[0].contains("Cordelia makes this recovery from change 3. Only"),
             "{:?}",
             apart.lines()
         );
@@ -5494,11 +5534,11 @@ mod tests {
             let of = said.iter().find(|of| of["relay"] == relay).unwrap();
             (read_as(of), entries_handed(of), of["why"].clone())
         };
-        let made = "its 5 reads were made";
-        let made_changed = format!("{made}, and its connection changed at the last");
+        let made = "Cordelia made all 5 reads";
+        let made_changed = format!("{made}, and its connection changed at the last read");
         assert_eq!(read_as("a"), (ReadAs::Part, 50, json!(made)));
         assert_eq!(read_as("b"), (ReadAs::Nothing, 0, json!(made_changed)));
-        let b = format!("  b: nothing of it was read: {made_changed}.");
+        let b = format!("  b: Cordelia read none of it, because {made_changed}.");
         assert!(lines.contains(&b), "{lines:#?}");
         assert!(
             !lines
@@ -5546,12 +5586,12 @@ mod tests {
         let line = &was.lines()[0];
         assert!(
             line.starts_with(
-                "The personal channel of change 3 was read to its end at no relay: in part at a \
-                 (its 5 reads were made), b (its 5 reads were made, and its connection changed at \
-                 the last), c (it holds none of it now). \
-                 Devices added since that change, and names, may be missing from what was read. A \
-                 relay that hands it more slowly than a channel at its largest needs, or stops, \
-                 leaves it in part."
+                "Cordelia read the list of devices and names of change 3 to its end at no relay. \
+                 It read it in part at a (Cordelia made all 5 reads), b (Cordelia made all 5 \
+                 reads, and its connection changed at the last read), c (it has none of it now). \
+                 Devices added since that change, and names, are possibly not in what Cordelia \
+                 read. A relay that sends it too slowly for a full list, or stops, leaves it in \
+                 part."
             ),
             "{line}"
         );
@@ -5616,8 +5656,8 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "  b: its connection changed; it is read again from where it was.",
-                "  b: it holds none of it.",
+                "  b: its connection changed. Cordelia reads it again from the same place.",
+                "  b: it has none of it.",
             ]
         );
         assert_eq!(
@@ -5632,15 +5672,15 @@ mod tests {
         let (_, said, _, lines) = reads(3, "not reached");
         assert_eq!(
             lines[1..],
-            ["  b: nothing of it was read: it was not reached."]
+            ["  b: Cordelia read none of it, because it was not reached."]
         );
         let was = personal(&said);
         assert_eq!(
             was.lines(),
             [
-                "The personal channel of the change recovered from could not be read to its end at \
-              b (it was not reached): devices added since that change, and names, may be missing \
-              here."
+                "Cordelia could not read the list of devices and names of change 3 to its end at \
+                 b (it was not reached). Devices added since that change, and names, are \
+                 possibly not shown here."
             ]
         );
         assert!(!was.to_the_end());
@@ -5745,10 +5785,7 @@ mod tests {
         assert_eq!(to.relays, 1);
         assert_eq!(to.held, format!("the relay with key {a}"));
         let says = elsewhere.says();
-        assert!(
-            says.starts_with("The device that this was recovered from"),
-            "{says}"
-        );
+        assert!(says.starts_with("This recovery used"), "{says}");
         assert!(!says.contains("cut short"), "{says}");
         let mut args = elsewhere.args();
         assert_eq!(
@@ -5779,7 +5816,7 @@ mod tests {
         assert_eq!(cut, Some(elsewhere.clone()));
         let r2 = r2.unwrap();
         assert!(
-            r2.starts_with(&format!("{} wrote that it had sent", elsewhere.device)),
+            r2.starts_with(&format!("{} wrote that it sent", elsewhere.device)),
             "{r2}"
         );
         assert!(
@@ -5811,10 +5848,10 @@ mod tests {
         assert_eq!(
             wait::recovery_first_line(),
             "This command stays until every relay has the change. It ends sooner, with status \
-             3, once each relay that may not have it cannot be reached, or refuses it, \
-             for five minutes. Stopping it stops nothing: the node goes on, and the recovery \
-             stays made. Until the wait ends, each line below starts with the time it was said, \
-             in UTC."
+             3, in one case. That is when each relay that possibly does not have it cannot be \
+             reached, or refuses it, for five minutes. If you stop this command, nothing else \
+             stops. The node continues, and the recovery stays made. Until the wait ends, each \
+             line below starts with its time, in UTC."
         );
         assert_eq!(
             wait::recovery_end_lines(RecoveryEnd::Recovered, &[], 0),
@@ -5835,13 +5872,14 @@ mod tests {
         ];
         assert_eq!(
             carried_elsewhere_says(laptop, &one, &set_up),
-            "(w1 w2 w3 w4) \"laptop\" wrote that it had sent what it carried to a.example:9474. \
+            "(w1 w2 w3 w4) \"laptop\" wrote that it sent what it copied over to a.example:9474. \
              It had not yet sent it to 1 other relay that it was set up with. This machine has \
-             read none of it. The look of this recovery is made once, so what that device \
-             carried may be only there. To bring it in by this recovery, answer no. Make sure \
-             this machine can reach a.example:9474, and run `cordelia recover` again. If you \
-             answer yes, it comes in later only by `cordelia sync carry <name> --from \
-             <device>`, with the phrase, once this machine reaches a.example:9474."
+             read none of it. This recovery copies in only once, so what that device copied over \
+             is possibly only there. To bring it in with this recovery, answer no. Make sure \
+             that this machine can reach a.example:9474. Then run `cordelia recover` again. If \
+             you answer yes, it comes in later only with `cordelia sync carry <name> --from \
+             <device>` and the recovery phrase. That works once this machine reaches \
+             a.example:9474."
         );
         // R2, where it is not set up with any relay that the word names.
         let two = CarriedWordLook {
@@ -5854,14 +5892,14 @@ mod tests {
         assert_eq!(
             carried_elsewhere_says(laptop, &two, &elsewhere),
             format!(
-                "(w1 w2 w3 w4) \"laptop\" wrote that it had sent what it carried to the relay with \
-                 key {a} and the relay with key {b}. This machine has read none of them. The look \
-                 of this recovery is made once, so what that device carried may be only there. To \
-                 bring it in by this recovery, answer no. On this machine, set up the relay with \
-                 key {a}: the configuration of that device (its `[[network.bootnodes]]`) names it. \
-                 Then run `cordelia recover` again. If you answer yes, it comes in later only by \
-                 `cordelia sync carry <name> --from <device>`, with the phrase, once this machine \
-                 reaches that relay."
+                "(w1 w2 w3 w4) \"laptop\" wrote that it sent what it copied over to the relay \
+                 with key {a} and the relay with key {b}. This machine has read none of them. \
+                 This recovery copies in only once, so what that device copied over is possibly \
+                 only there. To bring it in with this recovery, answer no. On this machine, set \
+                 up the relay with key {a}. The configuration of that device names it, in its \
+                 `[[network.bootnodes]]`. Then run `cordelia recover` again. If you answer yes, \
+                 it comes in later only with `cordelia sync carry <name> --from <device>` and \
+                 the recovery phrase. That works once this machine reaches that relay."
             )
         );
         // R2, where it is set up with a relay that it is given no key for
@@ -5878,16 +5916,17 @@ mod tests {
             assert_eq!(
                 carried_elsewhere_says(laptop, &one, relays),
                 format!(
-                    "(w1 w2 w3 w4) \"laptop\" wrote that it had sent what it carried to the relay \
-                     with key {a}. It had not yet sent it to 1 other relay that it was set up \
-                     with. This machine has read none of it. The look of this recovery is made \
-                     once, so what that device carried may be only there. To bring it in by this \
-                     recovery, answer no. Make sure this machine can reach {names}: the relay with \
-                     key {a} may be {may_be}. If it is not, set it up on this machine: the \
-                     configuration of that device (its `[[network.bootnodes]]`) names it. Then run \
-                     `cordelia recover` again. If you answer yes, it comes in later only by \
-                     `cordelia sync carry <name> --from <device>`, with the phrase, once this \
-                     machine reaches that relay."
+                    "(w1 w2 w3 w4) \"laptop\" wrote that it sent what it copied over to the \
+                     relay with key {a}. It had not yet sent it to 1 other relay that it was set \
+                     up with. This machine has read none of it. This recovery copies in only \
+                     once, so what that device copied over is possibly only there. To bring it \
+                     in with this recovery, answer no. Make sure that this machine can reach \
+                     {names}. The relay with key {a} is possibly {may_be}. If it is not, set it \
+                     up on this machine. The configuration of that device names it, in its \
+                     `[[network.bootnodes]]`. Then run `cordelia recover` again. If you answer \
+                     yes, it comes in later only with `cordelia sync carry <name> --from \
+                     <device>` and the recovery phrase. That works once this machine reaches \
+                     that relay."
                 )
             );
         }
@@ -5927,17 +5966,18 @@ mod tests {
         };
         assert_eq!(
             r3("a.example:9474", 1),
-            "The device that this was recovered from, (w1 w2 w3 w4) \"laptop\", wrote that it \
-             had sent what it carried to a.example:9474. This recovery did not read it. What it \
-             carried that is not here is there. Once this machine reaches it, `cordelia sync \
-             carry <name> --from <device>` brings it in, with the phrase."
+            "This recovery used (w1 w2 w3 w4) \"laptop\". That device wrote that it sent what it \
+             copied over to a.example:9474. This recovery did not read it. What it copied over \
+             and is not here is there. When this machine reaches it, run `cordelia sync carry \
+             <name> --from <device>` with the recovery phrase to bring it in."
         );
         assert_eq!(
             r3("a.example:9474 and b.example:9474", 2),
-            "The device that this was recovered from, (w1 w2 w3 w4) \"laptop\", wrote that it \
-             had sent what it carried to a.example:9474 and b.example:9474. This recovery did not \
-             read them. What it carried that is not here is there. Once this machine reaches \
-             them, `cordelia sync carry <name> --from <device>` brings it in, with the phrase."
+            "This recovery used (w1 w2 w3 w4) \"laptop\". That device wrote that it sent what it \
+             copied over to a.example:9474 and b.example:9474. This recovery did not read them. \
+             What it copied over and is not here is there. When this machine reaches them, run \
+             `cordelia sync carry <name> --from <device>` with the recovery phrase to bring it \
+             in."
         );
 
         // R2 comes with the lines that say how the personal channel was
@@ -5958,7 +5998,7 @@ mod tests {
         let r2 = carried_elsewhere_says(laptop, &one, &set_up);
         let lines = will_do_lines(&generation, &[], &names, &[9; 32], &read, Some(&r2));
         let at = |says: &str| lines.iter().position(|line| line.contains(says)).unwrap();
-        let was = at("could not be read to its end at two");
+        let was = at("to its end at two");
         assert_eq!(at(&r2), was + 1, "{lines:?}");
         assert!(at("beyond the") > at(&r2), "{lines:?}");
         let without = will_do_lines(&generation, &[], &names, &[9; 32], &read, None);
@@ -6088,17 +6128,19 @@ mod tests {
         let all = said.join("\n");
         assert_eq!(ended.unwrap(), Recovered::Ended(RecoveryEnd::NotDone));
         assert_eq!(recovered_status(&after(&node).0), 3);
-        assert!(all.contains("The look took nothing"), "{all}");
+        assert!(all.contains("Cordelia copied in nothing"), "{all}");
         assert!(all.contains(&wait::recovery_first_line()), "{all}");
         assert!(
             all.contains(
-                "  relay-1.example:9474 cannot be reached from here, and may not have the change: \
-                 it has not"
+                "  relay-1.example:9474 cannot be reached from here. It possibly does not have the \
+                 change. It has not"
             ),
             "{all}"
         );
         assert!(
-            all.contains("A device of yours that reaches only relay-1.example:9474 may not know"),
+            all.contains(
+                "A device of yours that reaches only relay-1.example:9474 possibly does not know"
+            ),
             "{all}"
         );
         assert!(
@@ -6111,7 +6153,7 @@ mod tests {
         // S8 only of the relay that lacks it.
         assert!(!all.contains("relay-0.example:9474 holds"), "{all}");
         assert!(!all.contains("may be closed"), "{all}");
-        assert!(!all.contains("You may close"), "{all}");
+        assert!(!all.contains("You can close"), "{all}");
 
         // Every relay has the change, one out of reach: R1, status 0,
         // and no R0.
@@ -6156,26 +6198,31 @@ mod tests {
             at.unwrap_or_else(|| panic!("{says}: {said:?}"))
         };
         let r0 = at("\nThis command stays until every relay has");
-        let s3 = at("  relay-0.example:9474 has the change, but cannot be reached from here: it ");
+        let s3 = at("  relay-0.example:9474 has the change, but cannot be reached from here. It ");
         let s2 = at(
-            "  keep this machine on: relay-1.example:9474 cannot be reached from here, and may not \
-             have the change yet: it ",
+            "  keep this machine on, because relay-1.example:9474 cannot be reached from here. It \
+             possibly does not have the change yet. It ",
         );
         assert!(r0 < s3 && s3 < s2, "{said:?}");
         let once = |says: &str| words.iter().filter(|line| line.starts_with(says)).count();
         assert_eq!(once("  relay-0.example:9474 has the change"), 1, "{said:?}");
-        assert_eq!(once("  keep this machine on: relay-1"), 1, "{said:?}");
+        assert_eq!(
+            once("  keep this machine on, because relay-1"),
+            1,
+            "{said:?}"
+        );
         assert_eq!(
             once(
-                "  relay-1.example:9474 cannot be reached from here, and may not have the change: \
-                 it"
+                "  relay-1.example:9474 cannot be reached from here. It possibly does not have the \
+                 change. It"
             ),
             1
         );
         // No S8 of the relay that holds the change: S3 alone, which has its
         // time.
         let s8 = |line: &&String| {
-            line.starts_with("  relay-0.example:9474 holds") && line.ends_with('.')
+            line.starts_with("  relay-0.example:9474 has the change, but cannot be reached")
+                && line.ends_with('.')
         };
         assert_eq!(said.iter().filter(s8).count(), 0, "{said:?}");
         // A relay that refuses the change, beside one that holds it and
@@ -6253,9 +6300,8 @@ mod tests {
             .position(|line| line == &format!("\n{}", wait::recovery_first_line()))
             .unwrap_or_else(|| panic!("{said:?}"));
         assert!(
-            said[r0].ends_with(
-                "Until the wait ends, each line below starts with the time it was said, in UTC."
-            ),
+            said[r0]
+                .ends_with("Until the wait ends, each line below starts with its time, in UTC."),
             "{said:?}"
         );
         let ended = said
@@ -6269,7 +6315,7 @@ mod tests {
         // R0 at 10:53:01, after the look's first pause; the next look a
         // second later.
         let s3 =
-            "  10:53:02  relay-0.example:9474 has the change, but cannot be reached from here: it ";
+            "  10:53:02  relay-0.example:9474 has the change, but cannot be reached from here. It ";
         assert_eq!(
             said.iter().filter(|line| line.starts_with(s3)).count(),
             1,
@@ -6291,13 +6337,13 @@ mod tests {
         assert!(ended.is_err(), "the stand-in's bound: {said:?}");
         let still: Vec<&String> = said
             .iter()
-            .filter(|line| line.contains("still waiting"))
+            .filter(|line| line.contains("the wait continues"))
             .collect();
         assert_eq!(
             still[..2],
             [
-                "  10:54:10  still waiting: no new line since 10:53:10",
-                "  10:55:10  still waiting: no new line since 10:53:10",
+                "  10:54:10  the wait continues, with no new line since 10:53:10",
+                "  10:55:10  the wait continues, with no new line since 10:53:10",
             ],
             "{said:?}"
         );
@@ -6383,7 +6429,7 @@ mod tests {
         let (ended, said) = after(&node);
         assert_eq!(ended.unwrap(), Recovered::Ended(RecoveryEnd::Recovered));
         assert!(
-            !said.iter().any(|line| line.contains("still waiting")),
+            !said.iter().any(|line| line.contains("the wait continues")),
             "{said:?}"
         );
         assert!(
@@ -6466,11 +6512,7 @@ mod tests {
         let node = Stands::of(finished(false), vec![another]);
         let (ended, said) = after(&node);
         assert_eq!(ended.unwrap(), Recovered::Another);
-        assert!(
-            said.last()
-                .unwrap()
-                .contains("since applied another change")
-        );
+        assert!(said.last().unwrap().contains("is on another change now"));
         // The device no longer stands in its phrase: its node shows the
         // change to no relay, and no end would hold.
         let mut removed = looked(&[Reached, OutLacking]);
@@ -6571,8 +6613,8 @@ mod tests {
         let said: Vec<String> = said.iter().map(|line| without_its_time(line)).collect();
         let s3 = "  relay-1.example:9474 has the change, but ";
         assert!(!said.iter().any(|line| line.starts_with(s3)), "{said:?}");
-        let s2 = "  keep this machine on: relay-1.example:9474 cannot be reached from here, and \
-                  may not have";
+        let s2 = "  keep this machine on, because relay-1.example:9474 cannot be reached from \
+                  here. It possibly does not have";
         assert_eq!(
             said.iter().filter(|line| line.starts_with(s2)).count(),
             1,

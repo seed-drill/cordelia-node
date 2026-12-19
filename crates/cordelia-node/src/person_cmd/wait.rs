@@ -255,7 +255,7 @@ pub(crate) fn end_of_look(
     let relays = relays_of(seen)?;
     let word = own_word(seen, number, own);
     let Some(word_to_come) = seen["word_to_come"].as_bool() else {
-        anyhow::bail!("the node does not say whether its next pass writes a word");
+        anyhow::bail!("the node does not say if its next pass notes what this device copied over");
     };
     if !relays
         .iter()
@@ -371,10 +371,10 @@ pub(crate) fn no_longer_stands(seen: &Value) -> Option<String> {
     }
     let why = seen["cannot_go_on"].as_str().unwrap_or(state);
     Some(format!(
-        "This device is no longer under its recovery phrase ({why}): it shows the change to no \
+        "This device is no longer under its recovery phrase ({why}). It shows the change to no \
          relay, and cannot tell what each relay has. This command ends here, with status \
-         {NOT_AT_EVERY_RELAY_STATUS}. It does not say that you may close this machine. `cordelia \
-         devices` says what is so."
+         {NOT_AT_EVERY_RELAY_STATUS}. It does not say that you can close this machine. Run \
+         `cordelia devices` to see the state."
     ))
 }
 
@@ -397,9 +397,10 @@ pub(crate) fn moved_from(seen: &Value, made: &str) -> Option<String> {
 pub(crate) fn recovery_first_line() -> String {
     format!(
         "This command stays until every relay has the change. It ends sooner, with status \
-         {NOT_AT_EVERY_RELAY_STATUS}, once each relay that may not have it cannot be reached, or \
-         refuses it, for five minutes. Stopping it stops nothing: the node goes on, \
-         and the recovery stays made. {TIMES_SAID}"
+         {NOT_AT_EVERY_RELAY_STATUS}, in one case. That is when each relay that possibly does \
+         not have it cannot be reached, or refuses it, for five minutes. If you stop this \
+         command, nothing else stops. The node continues, and the recovery stays made. \
+         {TIMES_SAID}"
     )
 }
 
@@ -452,20 +453,19 @@ fn names(relays: &[&RelayAt]) -> String {
 /// line after it has its time (decision 2026-10-24, rule 3).
 pub(crate) fn first_line() -> String {
     format!(
-        "You may close this machine once every relay has the change, and what this device \
-         copied over is at a relay that it reaches. This command stays until then, and says \
-         what is missing. It ends sooner, with status {NOT_AT_EVERY_RELAY_STATUS}, where for \
-         five minutes a relay that may not have the change cannot be reached or refuses it, or \
-         where no relay that this machine reaches has what this device copied over. It then \
-         does not say that you may close this machine. Stopping it stops nothing: the node \
-         goes on. {TIMES_SAID}"
+        "You can close this machine when every relay has the change. What this device copied \
+         over must also be at a relay that it reaches. This command stays until then, and says \
+         what is not done yet. It ends sooner, with status {NOT_AT_EVERY_RELAY_STATUS}, in two \
+         cases. A relay that possibly does not have the change cannot be reached, or refuses it, \
+         for five minutes. Or no relay that this machine reaches has what this device copied \
+         over. Then it does not say that you can close this machine. If you stop this command, \
+         nothing else stops. The node continues. {TIMES_SAID}"
     )
 }
 
 /// What S1 and R0 end with (decision 2026-10-24, rule 3): the lines of
 /// an end, under the line that the wait has ended, have no time.
-const TIMES_SAID: &str = "Until the wait ends, each line below starts with the time it was said, \
-                          in UTC.";
+const TIMES_SAID: &str = "Until the wait ends, each line below starts with its time, in UTC.";
 
 /// What the wait says of a relay that is out of reach, while it goes on
 /// (decision 2026-10-19 §5, S2 and S3; decision 2026-10-24, rule 7): that
@@ -474,12 +474,12 @@ pub(crate) fn out_of_reach_line(relay: &RelayAt, now: i64) -> String {
     let since = since_of(relay, now);
     match relay.holds() {
         true => format!(
-            "{} has the change, but cannot be reached from here: it {since}",
+            "{} has the change, but cannot be reached from here. It {since}",
             relay.name
         ),
         false => format!(
-            "keep this machine on: {} cannot be reached from here, and may not have the change \
-             yet: it {since}",
+            "keep this machine on, because {} cannot be reached from here. It possibly does not \
+             have the change yet. It {since}",
             relay.name
         ),
     }
@@ -516,9 +516,9 @@ pub(crate) fn count_line(relay: &RelayAt, now: i64) -> Option<String> {
                  command waits for it"
             )),
             m => Some(format!(
-                "{name} has not been reached in the {m} minutes that this command has waited \
-                 for it. This command stops waiting for it once this machine has tried it again \
-                 and failed."
+                "{name} has not been reached in the {m} minutes that this command has waited for \
+                 it. This command stops its wait for it when this machine tries it again and \
+                 fails."
             )),
         };
     }
@@ -606,7 +606,10 @@ impl Told {
         self.last_said = at;
         vec![timed(
             at,
-            &format!("still waiting: no new line since {}", clock(self.last_line)),
+            &format!(
+                "the wait continues, with no new line since {}",
+                clock(self.last_line)
+            ),
         )]
     }
 
@@ -649,7 +652,7 @@ fn stuck_line(relay: &RelayAt, now: i64) -> String {
 pub(crate) fn end_lines(end: End, relays: &[RelayAt], word: OwnWord, now: i64) -> Vec<String> {
     match end {
         End::Done => vec![
-            "Every relay has the change, and this device has sent all it has: you may close \
+            "Every relay has the change, and this device has sent all that it has. You can close \
              this machine. `cordelia devices` shows which devices are up to date."
                 .into(),
         ],
@@ -676,11 +679,11 @@ fn warned_lines(relays: &[RelayAt], word: OwnWord, now: i64) -> Vec<String> {
                 lines.push(match held.iter().any(|at| at.name == relay.name) {
                     true => format!(
                         "  {} has the change and all that this device copied over, but cannot be \
-                         reached from here: it {since}.",
+                         reached from here. It {since}.",
                         relay.name
                     ),
                     false => format!(
-                        "  {} has the change, but cannot be reached from here: it {since}. Some \
+                        "  {} has the change, but cannot be reached from here. It {since}. Some \
                          of what this device copied over is not there yet.",
                         relay.name
                     ),
@@ -690,7 +693,7 @@ fn warned_lines(relays: &[RelayAt], word: OwnWord, now: i64) -> Vec<String> {
             _ => {}
         }
     }
-    let mut last = vec!["Every relay has the change. You may close this machine.".to_string()];
+    let mut last = vec!["Every relay has the change. You can close this machine.".to_string()];
     if !held.is_empty() {
         last.push(format!(
             "All that this device copied over is at {}.",
@@ -733,7 +736,7 @@ fn refusing_line(relay: &RelayAt, now: i64) -> String {
         .and_then(|reach| reach.lacks_for.clone());
     match lacks_for {
         Some(LacksFor::Room(refused)) => format!(
-            "  {} is reached, but has not stored the change: it had no room for it at {} ({}).",
+            "  {} is reached, but has not stored the change. It had no room for it at {} ({}).",
             relay.name,
             when(refused.at, now),
             match refused.over_allowance {
@@ -742,8 +745,8 @@ fn refusing_line(relay: &RelayAt, now: i64) -> String {
             }
         ),
         Some(LacksFor::Another { why }) => format!(
-            "  {} is reached, but has a change to your devices that this device cannot use \
-             ({}), and does not store this one in its place.",
+            "  {} is reached, but has a change to your devices that this device cannot use ({}). \
+             It does not store this change in place of that one.",
             relay.name,
             why.as_deref()
                 .unwrap_or("it is another change than the one this device keeps")
@@ -765,13 +768,13 @@ fn not_done_lines(relays: &[RelayAt], said_of: &[&RelayAt], now: i64) -> Vec<Str
     for relay in said_of {
         match relay.class() {
             Some(Class::OutLacking) => lines.push(format!(
-                "  {} cannot be reached from here, and may not have the change: it {}.",
+                "  {} cannot be reached from here. It possibly does not have the change. It {}.",
                 relay.name,
                 since_of(relay, now)
             )),
             Some(Class::Refusing) => lines.push(refusing_line(relay, now)),
             Some(Class::OutHolding) => lines.push(format!(
-                "  {} has the change, but cannot be reached from here: it {}.",
+                "  {} has the change, but cannot be reached from here. It {}.",
                 relay.name,
                 since_of(relay, now)
             )),
@@ -787,7 +790,7 @@ fn not_done_lines(relays: &[RelayAt], said_of: &[&RelayAt], now: i64) -> Vec<Str
     }
     let ends = format!(
         "This command ends here, with status {NOT_AT_EVERY_RELAY_STATUS}. It does not say that \
-         you may close this machine."
+         you can close this machine."
     );
     lines.push(match (reached, lacking.is_empty()) {
         (true, false) => format!(
@@ -804,7 +807,7 @@ fn not_done_lines(relays: &[RelayAt], said_of: &[&RelayAt], now: i64) -> Vec<Str
                 .collect();
             format!(
                 "Every relay has the change. What this device copied over is at no relay that \
-                 this machine reaches: {} {} no room for it. {ends} Keep it on. `cordelia \
+                 this machine reaches. {} {} no room for it. {ends} Keep it on. `cordelia \
                  devices` says when it is sent.",
                 names(&stuck),
                 verb(stuck.len(), "has", "have")
@@ -821,7 +824,7 @@ fn not_done_lines(relays: &[RelayAt], said_of: &[&RelayAt], now: i64) -> Vec<Str
             }
             said.push(format!(
                 "{ends} Keep it on, on a network from which a relay can be reached. `cordelia \
-                 devices` says what is missing."
+                 devices` says what is not done yet."
             ));
             said.join(" ")
         }
@@ -851,11 +854,11 @@ fn why_not_done(relays: &[RelayAt]) -> String {
     let mut said: Vec<String> = Vec::new();
     if !lacking.is_empty() {
         said.push(format!(
-            "A device of yours that reaches only {} may not know of the change.",
+            "A device of yours that reaches only {} possibly does not know of the change.",
             names(&lacking)
         ));
         said.push(
-            "Until it does, it goes on in the channels from before the change, where every \
+            "Until it does, it continues in the channels from before the change. There, every \
              device that had their secret can still read what it writes."
                 .into(),
         );
@@ -863,8 +866,8 @@ fn why_not_done(relays: &[RelayAt]) -> String {
     if !out.is_empty() {
         let them = it_them(out.len());
         said.push(format!(
-            "{} {} the change from a device that is up to date and reaches {them}, this one \
-             included, and from a relay that works with {them}.",
+            "{} {} the change from a device that is up to date and reaches {them}. This device \
+             is one of those. A relay that works with {them} can also send {them} the change.",
             names(&out),
             verb(out.len(), "gets", "get")
         ));
@@ -930,8 +933,8 @@ fn why_not_done(relays: &[RelayAt]) -> String {
 /// the change is made (decision 2026-10-19 §5).
 pub(crate) fn could_not_go_on(number: u64, error: &anyhow::Error) -> String {
     format!(
-        "The change is made (change {number}). This command could not go on: {error:#}. Do not \
-         make the change again. `cordelia devices` shows whether each relay has it."
+        "The change is made (change {number}). This command could not continue: {error:#}. Do \
+         not make the change again. `cordelia devices` shows if each relay has it."
     )
 }
 
@@ -1647,7 +1650,7 @@ pub(crate) mod tests {
                         assert_eq!(end, End::NotDone, "{relays:?} {word:?} {to_come}");
                         assert_ne!(end.status(), 0);
                         assert!(!lines.contains("may be closed"), "{lines}");
-                        assert!(!lines.contains("You may close"), "{lines}");
+                        assert!(!lines.contains("You can close"), "{lines}");
                     }
                 }
             }
@@ -1834,7 +1837,7 @@ pub(crate) mod tests {
         unsaid.as_object_mut().unwrap().remove("word_to_come");
         let error = end_of_look(&unsaid, 3, &own).unwrap_err().to_string();
         assert!(
-            error.contains("whether its next pass writes a word"),
+            error.contains("if its next pass notes what this device copied over"),
             "{error}"
         );
     }
@@ -1924,13 +1927,14 @@ pub(crate) mod tests {
         let now = noon();
         assert_eq!(
             first_line(),
-            "You may close this machine once every relay has the change, and what this device \
-             copied over is at a relay that it reaches. This command stays until then, and says \
-             what is missing. It ends sooner, with status 3, where for five minutes a relay that \
-             may not have the change cannot be reached or refuses it, or where no relay that this \
-             machine reaches has what this device copied over. It then does not say that you may \
-             close this machine. Stopping it stops nothing: the node goes on. Until the wait ends, \
-             each line below starts with the time it was said, in UTC."
+            "You can close this machine when every relay has the change. What this device copied \
+             over must also be at a relay that it reaches. This command stays until then, and \
+             says what is not done yet. It ends sooner, with status 3, in two cases. A relay \
+             that possibly does not have the change cannot be reached, or refuses it, for five \
+             minutes. Or no relay that this machine reaches has what this device copied over. \
+             Then it does not say that you can close this machine. If you stop this command, \
+             nothing else stops. The node continues. Until the wait ends, each line below starts \
+             with its time, in UTC."
         );
 
         // `<when>`, today and not; `<since>`, both forms.
@@ -1964,9 +1968,9 @@ pub(crate) mod tests {
         // S2 and S3.
         assert_eq!(
             out_of_reach_line(&a, now),
-            "keep this machine on: a.example:9474 cannot be reached from here, and may not have \
-             the change yet: it has not answered since this device took in the latest change at \
-             11:50 UTC"
+            "keep this machine on, because a.example:9474 cannot be reached from here. It \
+             possibly does not have the change yet. It has not answered since this device took \
+             in the latest change at 11:50 UTC"
         );
         let b = relay_at(
             "b.example:9474",
@@ -1976,8 +1980,8 @@ pub(crate) mod tests {
         );
         assert_eq!(
             out_of_reach_line(&b, now),
-            "b.example:9474 has the change, but cannot be reached from here: it has not \
-             answered since this device took in the latest change at 11:50 UTC"
+            "b.example:9474 has the change, but cannot be reached from here. It has not answered \
+             since this device took in the latest change at 11:50 UTC"
         );
 
         // End 2: S6 in both forms, S6b, and S7.
@@ -1999,13 +2003,13 @@ pub(crate) mod tests {
         assert_eq!(
             lines,
             [
-                "  b.example:9474 has the change and all that this device copied over, but cannot \
-                 be reached from here: it has not answered since this device took in the latest \
-                 change at 11:50 UTC.",
-                "Every relay has the change. You may close this machine. All that this device \
-                 copied over is at a.example:9474 and b.example:9474. What this device writes from \
-                 now on waits for b.example:9474. `cordelia devices` shows which devices are up to \
-                 date.",
+                "  b.example:9474 has the change and all that this device copied over, but \
+                 cannot be reached from here. It has not answered since this device took in the \
+                 latest change at 11:50 UTC.",
+                "Every relay has the change. You can close this machine. All that this device \
+                 copied over is at a.example:9474 and b.example:9474. What this device writes \
+                 from now on waits for b.example:9474. `cordelia devices` shows which devices \
+                 are up to date.",
             ]
         );
         let lines = end_lines(
@@ -2017,16 +2021,16 @@ pub(crate) mod tests {
         assert_eq!(
             lines,
             [
-                "  b.example:9474 has the change, but cannot be reached from here: it has not \
+                "  b.example:9474 has the change, but cannot be reached from here. It has not \
                  answered since this device took in the latest change at 11:50 UTC. Some of what \
                  this device copied over is not there yet.",
                 "  c.example:9474 has the change, but has had no room for what this device still \
                  has to send there since 11:53 UTC.",
-                "Every relay has the change. You may close this machine. All that this device \
-                 copied over is at a.example:9474. b.example:9474 and c.example:9474 get the rest \
-                 when this machine next reaches them. What this device writes from now on waits \
-                 for b.example:9474 and c.example:9474. `cordelia devices` shows which devices are \
-                 up to date.",
+                "Every relay has the change. You can close this machine. All that this device \
+                 copied over is at a.example:9474. b.example:9474 and c.example:9474 get the \
+                 rest when this machine next reaches them. What this device writes from now on \
+                 waits for b.example:9474 and c.example:9474. `cordelia devices` shows which \
+                 devices are up to date.",
             ]
         );
         let lines = end_lines(End::Warned, &[ok.clone(), b.clone()], OwnWord::Carried, now);
@@ -2050,8 +2054,8 @@ pub(crate) mod tests {
         assert_eq!(
             end_lines(End::Done, std::slice::from_ref(&ok), OwnWord::Sent, now),
             [
-                "Every relay has the change, and this device has sent all it has: you may close \
-                 this machine. `cordelia devices` shows which devices are up to date."
+                "Every relay has the change, and this device has sent all that it has. You can \
+                 close this machine. `cordelia devices` shows which devices are up to date."
             ]
         );
 
@@ -2116,42 +2120,47 @@ pub(crate) mod tests {
         assert_eq!(
             lines,
             [
-                "  a.example:9474 cannot be reached from here, and may not have the change: it has \
-                 not answered since this device took in the latest change at 11:50 UTC.",
-                "  b.example:9474 has the change, but cannot be reached from here: it has not \
+                "  a.example:9474 cannot be reached from here. It possibly does not have the \
+                 change. It has not answered since this device took in the latest change at \
+                 11:50 UTC.",
+                "  b.example:9474 has the change, but cannot be reached from here. It has not \
                  answered since this device took in the latest change at 11:50 UTC.",
                 "  c.example:9474 has the change, but has had no room for what this device still \
                  has to send there since 11:53 UTC.",
-                "  d.example:9474 is reached, but has not stored the change: it had no room for it \
-                 at 11:45 UTC (it is full).",
-                "  e.example:9474 is reached, but has not stored the change: it had no room for it \
-                 at 11:45 UTC (this address is over its allowance of new channels there).",
+                "  d.example:9474 is reached, but has not stored the change. It had no room for \
+                 it at 11:45 UTC (it is full).",
+                "  e.example:9474 is reached, but has not stored the change. It had no room for \
+                 it at 11:45 UTC (this address is over its allowance of new channels there).",
                 "  f.example:9474 is reached, but has a change to your devices that this device \
-                 cannot use (another key than the phrase's wrote it), and does not store this one \
-                 in its place.",
-                "  g.example:9474 cannot be reached from here, and may not have the change: it has \
-                 not answered since this device took in the latest change at 11:50 UTC.",
-                "  h.example:9474 cannot be reached from here, and may not have the change: it has \
-                 not answered since this device took in the latest change at 11:50 UTC.",
-                "  i.example:9474 cannot be reached from here, and may not have the change: it has \
-                 not answered since this device took in the latest change at 11:50 UTC.",
+                 cannot use (another key than the phrase's wrote it). It does not store this \
+                 change in place of that one.",
+                "  g.example:9474 cannot be reached from here. It possibly does not have the \
+                 change. It has not answered since this device took in the latest change at \
+                 11:50 UTC.",
+                "  h.example:9474 cannot be reached from here. It possibly does not have the \
+                 change. It has not answered since this device took in the latest change at \
+                 11:50 UTC.",
+                "  i.example:9474 cannot be reached from here. It possibly does not have the \
+                 change. It has not answered since this device took in the latest change at \
+                 11:50 UTC.",
                 "A device of yours that reaches only a.example:9474, d.example:9474, \
-                 e.example:9474, f.example:9474, g.example:9474, h.example:9474 and i.example:9474 \
-                 may not know of the change. Until it does, it goes on in the channels from before \
-                 the change, where every device that had their secret can still read what it \
-                 writes. a.example:9474, g.example:9474, h.example:9474 and i.example:9474 get the \
-                 change from a device that is up to date and reaches them, this one included, and \
-                 from a relay that works with them. While this machine is on it dials it every 30 \
-                 seconds. It looks its name up every 30 seconds. It shows it the change again at \
-                 most every ten minutes. It cannot dial i.example:9474 while another relay answers \
-                 at its address. d.example:9474, e.example:9474 and f.example:9474 refuse the \
-                 change. A device that reaches them hears of it only once they store it, or from \
-                 another relay.",
+                 e.example:9474, f.example:9474, g.example:9474, h.example:9474 and \
+                 i.example:9474 possibly does not know of the change. Until it does, it \
+                 continues in the channels from before the change. There, every device that had \
+                 their secret can still read what it writes. a.example:9474, g.example:9474, \
+                 h.example:9474 and i.example:9474 get the change from a device that is up to \
+                 date and reaches them. This device is one of those. A relay that works with \
+                 them can also send them the change. While this machine is on it dials it every \
+                 30 seconds. It looks its name up every 30 seconds. It shows it the change again \
+                 at most every ten minutes. It cannot dial i.example:9474 while another relay \
+                 answers at its address. d.example:9474, e.example:9474 and f.example:9474 \
+                 refuse the change. A device that reaches them hears of it only once they store \
+                 it, or from another relay.",
                 "The change is not known to be at a.example:9474, d.example:9474, \
                  e.example:9474, f.example:9474, g.example:9474, h.example:9474 and \
-                 i.example:9474. This command ends here, with status 3. It does not say that \
-                 you may close this machine. `cordelia devices`, here or on a device of yours \
-                 that reaches them, says when they have the change.",
+                 i.example:9474. This command ends here, with status 3. It does not say that you \
+                 can close this machine. `cordelia devices`, here or on a device of yours that \
+                 reaches them, says when they have the change.",
             ]
         );
         // A relay that holds another change, with no reason known, and one
@@ -2174,8 +2183,8 @@ pub(crate) mod tests {
             lines[..2],
             [
                 "  m.example:9474 is reached, but has a change to your devices that this device \
-                 cannot use (it is another change than the one this device keeps), and does not \
-                 store this one in its place.",
+                 cannot use (it is another change than the one this device keeps). It does not \
+                 store this change in place of that one.",
                 "  n.example:9474 is reached, but has not stored the change.",
             ]
         );
@@ -2233,22 +2242,24 @@ pub(crate) mod tests {
         );
         assert_eq!(
             lines[1],
-            "A device of yours that reaches only k.example:9474 may not know of the change. Until \
-             it does, it goes on in the channels from before the change, where every device that \
-             had their secret can still read what it writes. k.example:9474 refuses the change. A \
-             device that reaches it hears of it only once it stores it, or from another relay."
+            "A device of yours that reaches only k.example:9474 possibly does not know of the \
+             change. Until it does, it continues in the channels from before the change. There, \
+             every device that had their secret can still read what it writes. k.example:9474 \
+             refuses the change. A device that reaches it hears of it only once it stores it, or \
+             from another relay."
         );
         assert_eq!(
             lines[2],
             "The change is not known to be at k.example:9474. This command ends here, with \
-             status 3. It does not say that you may close this machine. `cordelia devices`, \
-             here or on a device of yours that reaches it, says when it has the change."
+             status 3. It does not say that you can close this machine. `cordelia devices`, here \
+             or on a device of yours that reaches it, says when it has the change."
         );
         let lines = end_lines(End::NotDone, &[ok.clone(), a.clone()], OwnWord::None, now);
         assert!(
             lines[1].contains(
-                "a.example:9474 gets the change from a device that is up to date and reaches it, \
-             this one included, and from a relay that works with it."
+                "a.example:9474 gets the change from a device that is up to date and reaches it. \
+                 This device is one of those. A relay that works with it can also send it the \
+                 change."
             ),
             "{lines:?}"
         );
@@ -2263,8 +2274,8 @@ pub(crate) mod tests {
         assert_eq!(
             lines.last().unwrap(),
             "Every relay has the change. What this device copied over is at no relay that this \
-             machine reaches: c.example:9474 has no room for it. This command ends here, with \
-             status 3. It does not say that you may close this machine. Keep it on. `cordelia \
+             machine reaches. c.example:9474 has no room for it. This command ends here, with \
+             status 3. It does not say that you can close this machine. Keep it on. `cordelia \
              devices` says when it is sent."
         );
         // S9 says nothing of a relay that lacks nothing.
@@ -2281,8 +2292,8 @@ pub(crate) mod tests {
             lines.last().unwrap(),
             "No relay can be reached from here. None is known to have the change. No other \
              device of yours can hear of it until one does. This command ends here, with status \
-             3. It does not say that you may close this machine. Keep it on, on a network from \
-             which a relay can be reached. `cordelia devices` says what is missing."
+             3. It does not say that you can close this machine. Keep it on, on a network from \
+             which a relay can be reached. `cordelia devices` says what is not done yet."
         );
         assert_eq!(
             lines.len(),
@@ -2293,19 +2304,19 @@ pub(crate) mod tests {
         assert_eq!(
             lines,
             [
-                "  b.example:9474 has the change, but cannot be reached from here: it has not \
+                "  b.example:9474 has the change, but cannot be reached from here. It has not \
                  answered since this device took in the latest change at 11:50 UTC.",
                 "No relay can be reached from here. This command ends here, with status 3. It \
-                 does not say that you may close this machine. Keep it on, on a network from \
-                 which a relay can be reached. `cordelia devices` says what is missing.",
+                 does not say that you can close this machine. Keep it on, on a network from \
+                 which a relay can be reached. `cordelia devices` says what is not done yet.",
             ]
         );
 
         // An error in the wait.
         assert_eq!(
             could_not_go_on(4, &anyhow::anyhow!("the node did not answer")),
-            "The change is made (change 4). This command could not go on: the node did not answer. \
-             Do not make the change again. `cordelia devices` shows whether each relay has it."
+            "The change is made (change 4). This command could not continue: the node did not \
+             answer. Do not make the change again. `cordelia devices` shows if each relay has it."
         );
 
         // H1, in the help of each command that makes a change, and H2.
@@ -2349,10 +2360,10 @@ pub(crate) mod tests {
             assert_eq!(
                 no_longer_stands(&look(state)).as_deref(),
                 Some(
-                    "This device is no longer under its recovery phrase (why it cannot): it shows \
-                     the change to no relay, and cannot tell what each relay has. This command \
-                     ends here, with status 3. It does not say that you may close this machine. \
-                     `cordelia devices` says what is so."
+                    "This device is no longer under its recovery phrase (why it cannot). It \
+                     shows the change to no relay, and cannot tell what each relay has. This \
+                     command ends here, with status 3. It does not say that you can close this \
+                     machine. Run `cordelia devices` to see the state."
                 ),
                 "{state}"
             );

@@ -782,12 +782,14 @@ mod tests {
         let taken = serde_json::json!({
             "folder": format!("{claude}/-x-src-cn"), "cwd": format!("{home}/src/cn"),
             "name": "github.com/o/cn", "mappable": true, "needs_name": true,
-            "says": "github.com/o/cn already syncs from ~/Work/cn: give this one its own name, or unmap ~/Work/cn first",
+            "says": "github.com/o/cn already syncs from ~/Work/cn. Give this one its own name, \
+                     or unmap ~/Work/cn first",
         });
         assert_eq!(
             row(taken)[1..],
             [
-                "github.com/o/cn already syncs from ~/Work/cn: give this one its own name, or unmap ~/Work/cn first",
+                "github.com/o/cn already syncs from ~/Work/cn. Give this one its own name, or \
+                 unmap ~/Work/cn first",
                 "cordelia sync map ~/src/cn <name>"
             ]
         );
@@ -825,12 +827,12 @@ mod tests {
         for (why, says) in [
             (
                 "outside_home",
-                "outside your home directory: it cannot be mapped",
+                "it is outside your home directory, so it cannot be mapped",
             ),
             ("directory_gone", "its directory is gone"),
             (
                 "home_not_set",
-                "HOME is not set for the node: nothing can be mapped until it is",
+                "HOME is not set for the node. Nothing can be mapped until it is set",
             ),
             ("git_not_run", "the node cannot run git"),
             (
@@ -875,8 +877,8 @@ mod tests {
         let by_hand = serde_json::json!({
             "folder": "/c/projects/workspace", "cwd": null, "directory": home, "name": "~",
             "mappable": false, "why_not": "laid_out_by_hand",
-            "says": "this layout cannot be mapped: Claude Code did not name the folder after \
-                     its directory",
+            "says": "this layout cannot be mapped. Claude Code did not name the folder after its \
+                     directory",
         });
         assert_eq!(
             row(by_hand),
@@ -1064,10 +1066,10 @@ mod tests {
             assert!(why.contains(tree), "{why}");
             assert!(why.contains("(this layout cannot be mapped)"), "{why}");
             assert!(
-                why.contains(&format!("({own}, which is not there)")),
+                why.contains(&format!(": {own}, which is not there.")),
                 "{why}"
             );
-            assert!(why.contains("nothing was mapped"), "{why}");
+            assert!(why.contains("Nothing was mapped"), "{why}");
             // What clears it, both ways.
             assert!(
                 why.contains(&format!(
@@ -1112,7 +1114,7 @@ mod tests {
             "{why}"
         );
         assert!(
-            why.contains("/home/sam/.claude/projects/-home-sam)"),
+            why.contains("/home/sam/.claude/projects/-home-sam. Nothing was mapped"),
             "{why}"
         );
         // The reason is the repository, and not what was said of the
@@ -1127,8 +1129,8 @@ mod tests {
         // folder is Claude Code's own.
         assert!(
             why.contains(
-                "move it into /home/sam/.claude/projects/-home-sam/memory, where Claude Code \
-                 keeps the memory of /home/sam/notes"
+                "move it into /home/sam/.claude/projects/-home-sam/memory. Claude Code keeps \
+                 the memory of /home/sam/notes there"
             ),
             "{why}"
         );
@@ -2556,8 +2558,8 @@ mod tests {
         let read = yes(serde_json::json!({ "let_go": "lab", "let_go_versions": 12 })).unwrap();
         assert_eq!(read, let_go_says("lab", false, Some(12)));
 
-        let waits = "lab is not let go: no relay that this device is set up with held 2 of its \
-                     versions when it was read just now.";
+        let waits = "lab is not removed from this device. When this device read its relays just \
+                     now, none of them had 2 of its versions.";
         let refused = let_go_answered(&Told::No {
             status: 409,
             message: waits.into(),
@@ -3589,6 +3591,12 @@ mod tests {
             "cordelia-api/src/look.rs",
             include_str!("../../cordelia-api/src/look.rs"),
             &[
+                "pub fn named_device(",
+                "pub fn named_few(",
+                "macro_rules! add_or_recover",
+                "macro_rules! ways_on",
+                "pub const NO_PHRASE",
+                "pub const NO_PHRASE_YET",
                 "fn of_its_person(",
                 "pub const CLOSED_BY_HEADS_WHY",
                 "pub const SET_ASIDE_SHORT",
@@ -3597,19 +3605,25 @@ mod tests {
                 "pub const REMOVED_AS_KNOWN_SHORT",
                 "pub const REMOVED_AS_KNOWN_WHY",
                 "pub fn short_why(",
+                "pub fn names_not_shown(",
                 "fn of_its_names(",
+                "fn counted(",
+                "pub fn note_set_aside(",
                 "fn set_aside_line(",
                 "fn not_counted(",
                 "fn left_says(",
                 "fn told(",
+                "fn made_on(",
                 "fn set_aside(",
                 "pub fn relay_named(",
+                "pub fn joined(",
+                "pub fn held_named(",
+                "pub fn when(",
                 "pub fn since(",
                 "fn no_room_says(",
                 "impl AtRelayLook {",
                 "impl Accepting {",
-                "pub fn named_device(",
-                "pub fn named_few(",
+                "fn time_of_day(",
             ],
         ),
         (
@@ -3775,6 +3789,8 @@ mod tests {
                 "pub fn make_drop(",
             ],
         ),
+        // The status and `channels` and `stats` moved out of `main.rs`:
+        // each item is read where it is now.
         (
             "cordelia-api/src/sharing_routes.rs",
             include_str!("../../cordelia-api/src/sharing_routes.rs"),
@@ -3918,7 +3934,205 @@ mod tests {
         (
             "cordelia-node/src/person_cmd.rs",
             include_str!("person_cmd.rs"),
-            &["pub fn status_lines(", "fn relay_says("],
+            &[
+                "const WHOSE_WORDS",
+                "const HAS_ONE_ALREADY",
+                "const SEE_THE_WORDS",
+                "pub(crate) const NOT_A_YES",
+                "fn no_look_says(",
+                "pub(crate) fn own_key(",
+                "pub(crate) fn own_kem(",
+                "pub(crate) fn too_many_devices(",
+                "fn not_this_devices_key_says(",
+                "fn other_relays(",
+                "fn own_carried_line(",
+                "pub(crate) fn words_then(",
+                "pub(crate) fn time_of(",
+                "pub fn status_lines(",
+                "fn waits_says(",
+                "fn alone_says(",
+                "pub fn phrase(",
+                "fn not_typed_back_says(",
+                "fn words_in_a_row(",
+                "fn widest_row(",
+                "fn numbered(",
+                "pub fn add_device(",
+                "fn add_device_yes(",
+                "fn shared_handed(",
+                "pub fn accept(",
+                "fn devices_lines_at(",
+                "fn relay_says(",
+                "fn names_lines(",
+                "pub(crate) fn counted(",
+                "fn clear_notices(",
+                "pub fn remove_device(",
+                "fn of(",
+                "fn received_from(",
+                "fn shared_at_a_removal(",
+                "const ACCESS_ELSEWHERE",
+                "const STAYS_AT_A_REMOVAL",
+                "fn not_shown_stay_behind(",
+                "fn asks_of(",
+                "const SAID_IT_LEFT",
+                "fn questions(",
+                "fn removed_with_it(",
+                "const REPLACING",
+                "fn change(",
+                "fn asked(",
+                "const NO_DEVICE_IT_KNOWS",
+                "const REFUSED_FOR_GOOD",
+                "fn refuses_a_key_it_does_not_know(",
+                "fn own_listing(",
+                "fn own_addition(",
+                "fn lists_shown(",
+                "pub(crate) fn typed_phrase(",
+                "fn stays_in_a_new_process(",
+                "fn wait_not_started(",
+                "fn after_a_change(",
+                "const UNNAMED_RELAY",
+                "fn waits_after(",
+                "pub fn new_key(",
+                "fn after_a_new_key_says(",
+                "fn give_new_key(",
+            ],
+        ),
+        (
+            "cordelia-api/src/person.rs",
+            include_str!("../../cordelia-api/src/person.rs"),
+            &["pub enum PersonError", "fn moved_says("],
+        ),
+        (
+            "cordelia-api/src/recover.rs",
+            include_str!("../../cordelia-api/src/recover.rs"),
+            &[
+                "fn to_look(",
+                "pub async fn make(",
+                "const NOT_READ_BEFORE",
+                "pub async fn the_look(",
+            ],
+        ),
+        (
+            "cordelia-api/src/adding.rs",
+            include_str!("../../cordelia-api/src/adding.rs"),
+            &[
+                "fn stood(",
+                "fn stands(",
+                "impl Accepted {",
+                "impl NotAccepted {",
+            ],
+        ),
+        (
+            "cordelia-api/src/kem.rs",
+            include_str!("../../cordelia-api/src/kem.rs"),
+            &[
+                "pub fn no_new_key(",
+                "pub fn no_new_keys(",
+                "pub(crate) fn and(",
+            ],
+        ),
+        (
+            "cordelia-api/src/found.rs",
+            include_str!("../../cordelia-api/src/found.rs"),
+            &[
+                "pub fn git_run_by(",
+                "impl WhyNot {",
+                "impl WhyAName {",
+                "pub fn map_refused(",
+            ],
+        ),
+        (
+            "cordelia-api/src/let_go.rs",
+            include_str!("../../cordelia-api/src/let_go.rs"),
+            &[
+                "pub async fn round(",
+                "fn shown(",
+                "pub fn started_again_says(",
+                "pub fn folder_mapped_says(",
+                "pub fn took_something_says(",
+                "pub fn changed_says(",
+                "pub fn not_read_says(",
+                "pub(crate) fn ago(",
+                "pub fn relays_say(",
+                "pub fn not_held_says(",
+                "pub fn at_a_terminal_says(",
+                "pub fn not_held_lines(",
+                "pub fn stopped_says(",
+                "pub fn where_says(",
+            ],
+        ),
+        (
+            "cordelia-node/src/terminal.rs",
+            include_str!("terminal.rs"),
+            &[
+                "pub const NOT_A_TERMINAL",
+                "pub const NOT_TO_A_TERMINAL",
+                "pub const INTERRUPTED",
+                "fn set(",
+                "fn drops_keys(",
+                "fn say_unbuffered(",
+                "#[cfg(not(unix))]\nfn say_unbuffered(",
+                "pub fn cannot_be_dumped(",
+                "#[cfg(not(unix))]\npub fn cannot_be_dumped(",
+                "fn line(",
+                "#[cfg(not(unix))]\nfn line(",
+                "fn enter(",
+                "#[cfg(not(unix))]\nfn enter(",
+                "fn word_typed(",
+                "fn input_ended_says(",
+                "fn word_of_the_list(",
+                "pub fn yes(",
+                "pub fn phrase(",
+                "#[cfg(not(unix))]\n    pub fn phrase(",
+                "pub fn phrase_back(",
+                "#[cfg(not(unix))]\n    pub fn phrase_back(",
+            ],
+        ),
+        (
+            "cordelia-node/src/recover_cmd.rs",
+            include_str!("recover_cmd.rs"),
+            &[
+                "const A_REMOVAL_IS_BETTER",
+                "const WHOSE_WORDS",
+                "const THREE_ANSWERS",
+                "fn not_asked_says(",
+                "const REMOVED_APART",
+                "const NOT_ASKED",
+                "fn removed_afterwards(",
+                "fn asked_for_room_says(",
+                "fn room_says(",
+                "fn not_shown_says(",
+                "fn no_row_says(",
+                "fn told(",
+                "fn read_channel(",
+                "fn not_read_to_its_end(",
+                "fn none_found_says(",
+                "fn first(",
+                "fn round(",
+                "fn in_part(",
+                "fn read_on(",
+                "fn read_as(",
+                "fn at_with_why(",
+                "fn personal_not_read_says(",
+                "const A_MISSING_DEVICE",
+                "const A_MISSING_NAME",
+                "fn lines(",
+                "fn apart_lines(",
+                "fn lists_lines(",
+                "fn row_says(",
+                "fn asks_of(",
+                "fn will_do_lines(",
+                "fn at_a_row(",
+                "pub fn recover(",
+                "fn carried_elsewhere_says(",
+                "fn set_it_up(",
+                "fn says(",
+                "fn goes_on_in_a_new_process(",
+                "fn look_not_waited_for(",
+                "fn look_lines(",
+                "fn after_the_recovery(",
+                "fn waits_for_the_change(",
+                "fn after_lines(",
+            ],
         ),
         // The wait after a change says what each relay has (record §6:
         // every relay line is slice 1's).
@@ -3926,12 +4140,19 @@ mod tests {
             "cordelia-node/src/person_cmd/wait.rs",
             include_str!("person_cmd/wait.rs"),
             &[
+                "pub(crate) fn relays_of(",
+                "pub(crate) fn end_of_look(",
                 "pub(crate) fn no_longer_stands(",
                 "pub(crate) fn recovery_first_line(",
                 "pub(crate) fn recovery_end_lines(",
+                "fn since_of(",
                 "pub(crate) fn first_line(",
+                "const TIMES_SAID",
                 "pub(crate) fn out_of_reach_line(",
                 "pub(crate) fn count_line(",
+                "fn timed(",
+                "pub fn of_look(",
+                "pub fn ended(",
                 "fn stuck_line(",
                 "pub(crate) fn end_lines(",
                 "fn warned_lines(",
@@ -4281,6 +4502,17 @@ mod tests {
         "cordelia-api/src/carrying.rs",
         "cordelia-api/src/error.rs",
         "cordelia-node/src/main.rs",
+        "cordelia-api/src/look.rs",
+        "cordelia-api/src/person.rs",
+        "cordelia-api/src/recover.rs",
+        "cordelia-api/src/adding.rs",
+        "cordelia-api/src/kem.rs",
+        "cordelia-api/src/found.rs",
+        "cordelia-api/src/let_go.rs",
+        "cordelia-node/src/terminal.rs",
+        "cordelia-node/src/person_cmd.rs",
+        "cordelia-node/src/person_cmd/wait.rs",
+        "cordelia-node/src/recover_cmd.rs",
     ];
 
     /// The most words in a sentence (decision 2026-12-19 (one model), rule

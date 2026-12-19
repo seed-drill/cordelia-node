@@ -359,7 +359,7 @@ fn own_addition(
         .iter()
         .find(|record| record.key == *own && statement.lists(&record.adder))
         .ok_or_else(|| {
-            PersonError::Held("a device that may add keeps the record of its own addition".into())
+            PersonError::Held("a device that can add keeps the record of its own addition".into())
         })?;
     Ok(Some(SignedAddition::from_bytes(&record.record)?))
 }
@@ -595,7 +595,7 @@ impl Row {
     /// Where a device in this row stood, in words.
     fn stood(self) -> &'static str {
         match self {
-            Self::NoPhrase => "followed no recovery phrase",
+            Self::NoPhrase => "was under no recovery phrase",
             Self::Alone => "was alone under a recovery phrase",
             Self::Several => "was one of several devices",
             Self::NotListed => "was in no list of the last change",
@@ -605,7 +605,7 @@ impl Row {
     /// Where a device in this row stands, in words.
     fn stands(self) -> &'static str {
         match self {
-            Self::NoPhrase => "follows no recovery phrase",
+            Self::NoPhrase => "is under no recovery phrase",
             Self::Alone => "is alone under a recovery phrase",
             Self::Several => "is one of several devices",
             Self::NotListed => "is in no list of the last change",
@@ -1033,23 +1033,16 @@ impl Accepted {
     /// What became of the hand-over, in words for a person.
     pub fn says(&self) -> String {
         match self {
-            Self::Joined(applied) => format!(
-                "this device has joined: it follows the recovery phrase of the device whose key \
-                 was typed, and has applied change {}",
-                applied.number
-            ),
-            Self::Moved(applied) => format!(
-                "this device has left the recovery phrase it followed alone, and has joined: it \
-                 has applied change {}",
-                applied.number
-            ),
-            Self::Applied(applied) => format!(
-                "this device has applied change {}, which it was handed",
-                applied.number
-            ),
-            Self::SetAside => "what was handed over is a change made apart from the one this \
-                               device follows: it is set aside, and this device goes on. The two \
-                               are joined with the phrase (`cordelia settle`)"
+            Self::Joined(_) => "this device joined. It is under the recovery phrase of the \
+                                device whose device ID you typed. It is up to date"
+                .into(),
+            Self::Moved(_) => "this device left the recovery phrase that it was alone under, \
+                               and joined. It is up to date"
+                .into(),
+            Self::Applied(_) => "this device received a change, and it is up to date".into(),
+            Self::SetAside => "the change that this device received was made separately from the \
+                               change it is on. This device put it aside, and goes on. To join \
+                               the two, run `cordelia settle` with the recovery phrase"
                 .into(),
             Self::Closed => crate::look::CLOSED_BY_HEADS_WHY.into(),
             Self::Refused(why) => why.says(),
@@ -1062,70 +1055,73 @@ impl NotAccepted {
     pub fn says(&self) -> String {
         match self {
             Self::NotTypedInTheLastHour => {
-                "the hour in which that key could hand this device what it needs has gone".into()
+                "the hour is over in which that device could send this device what it needs".into()
             }
-            Self::NoPairChannel => "that key has no channel with this device: it is this \
-                                    device's own key, or no device's"
+            Self::NoPairChannel => "that device ID has no channel with this device. It is the \
+                                    device ID of this device, or of no device"
                 .into(),
             Self::NotThePairChannel | Self::SignedByAnotherKey | Self::NotAHandOver => {
-                "what was found is not a hand-over from the device whose key was typed".into()
+                "what this device found was not sent by the device whose device ID you typed".into()
             }
-            Self::HandOver(why) => format!("what was handed over does not hold together: {why}"),
-            Self::NotMadeWithinTheHour => "what was handed over was made more than an hour \
-                                           before or after the key was typed here: it is an \
-                                           old one, or the clocks of the two devices are more \
-                                           than an hour apart. Run `cordelia add-device` again \
-                                           on the other device"
+            Self::HandOver(why) => format!("what the other device sent is not valid: {why}"),
+            Self::NotMadeWithinTheHour => "the other device made what it sent more than one hour \
+                                           before or after you typed its device ID here. It is \
+                                           an old one, or the clocks of the two devices differ \
+                                           by more than one hour. Run `cordelia add-device` \
+                                           again on the other device"
                 .into(),
             Self::NotForThisDevice => {
-                "what was handed over is for another device than this one".into()
+                "what the other device sent is for another device, not this one".into()
             }
-            Self::AddedByAnotherKey => "what was handed over adds this device in the name of \
-                                        another device than the one whose key was typed"
+            Self::AddedByAnotherKey => "what was sent adds this device in the name of another \
+                                        device, not the one whose device ID you typed"
                 .into(),
             Self::RecordDoesNotCount(why) => format!(
-                "the device whose key was typed cannot add this one now ({})",
+                "the device whose device ID you typed cannot add this device now ({})",
                 match why {
-                    NotCounted::Removed => "this device's key was removed",
+                    NotCounted::Removed => "this device was removed",
                     NotCounted::CountsAlready => "this device counts already",
                     NotCounted::MayNotAdd =>
-                        "it was itself added, since the last change, by a device added since",
-                    NotCounted::NoRoom => "32 devices count already: a change makes room",
+                        "it was itself added after the last change, by another device added \
+                         after it",
+                    NotCounted::NoRoom =>
+                        "32 devices count already. A change to your devices \
+                                           makes room",
                 }
             ),
-            Self::SyncIsOn => "sync is on here: `cordelia sync off` first, and then `cordelia \
-                               accept` again"
+            Self::SyncIsOn => "sync is on here. Run `cordelia sync off` first. Then run \
+                               `cordelia accept` again"
                 .into(),
-            Self::AnotherPhrase => "what was handed over is under another recovery phrase than \
-                                    the one this device follows, and this device is one of \
-                                    several: nothing moved. To join other devices it leaves \
-                                    these first: it is removed from them, or `cordelia init \
-                                    --new-key` starts it afresh"
+            Self::AnotherPhrase => "what was sent is under another recovery phrase than this \
+                                    device, and this device is one of several devices. Nothing \
+                                    moved. To join other devices, this device must leave these \
+                                    first. Remove it from them, or run `cordelia init --new-key` \
+                                    to start it again as a new device"
                 .into(),
-            Self::BringsNoChange => "what was handed over brings no change that this device has \
-                                     not applied: nothing was done"
+            Self::BringsNoChange => "what was sent has no change that this device does not have \
+                                     already. Nothing was done"
                 .into(),
             Self::Statement(why) => {
-                format!("the change that was handed over is none that this device takes: {why}")
+                format!("this device cannot use the change that was sent: {why}")
             }
-            Self::NotAfterTheChangeThatStoppedIt => "what was handed over is not the change \
-                                                     that stopped this device, nor one made \
-                                                     after it: add this device again from a \
-                                                     device that has that change"
+            Self::NotAfterTheChangeThatStoppedIt => "what was sent is not the change that \
+                                                     stopped this device, or a later change. Add \
+                                                     this device again from a device that has \
+                                                     that change"
                 .into(),
-            Self::Removed => "this device was removed: `cordelia init --new-key` first".into(),
-            Self::NotClear => "the change that was handed over lists a device that this device \
-                               knows was removed, or hands one its secret: it was not taken. \
-                               Add this device from a device whose last change lists no \
-                               removed device"
+            Self::Removed => "this device was removed. Run `cordelia init --new-key` first".into(),
+            Self::NotClear => "the change that was sent lists a device that this device knows \
+                               was removed, or gives one its secret. This device did not use it. \
+                               Add this device from a device whose last change lists no removed \
+                               device"
                 .into(),
             Self::StoodElsewhere { typed, now } => format!(
-                "that key was typed {}, and its yes was for that. This device {} now: what the \
-                 key handed over was not taken. Run `cordelia accept` again, and read what its \
-                 yes says",
+                "you typed that device ID {}, and your yes was for that. This device {} now. So \
+                 this device did not use what that device sent. Run `cordelia accept` again. \
+                 Then read what a yes does now",
                 match typed {
                     Some(row) => format!("while this device {}", row.stood()),
-                    None => "before this device kept what a yes was for".to_string(),
+                    None => "before this device noted what a yes was for".to_string(),
                 },
                 match now {
                     Some(row) => row.stands(),
@@ -2252,7 +2248,7 @@ mod tests {
         let spent = acts::typed_key(&on.conn, &adder).unwrap().unwrap();
         assert_eq!(spent.taken_at, Some(now));
         assert_eq!(spent.said, Some(accepted.says()));
-        assert!(accepted.says().starts_with("this device has joined"));
+        assert!(accepted.says().starts_with("this device joined"));
         assert!(keys_that_read(&on.conn, now + 1).unwrap().is_empty());
 
         // The device then leaves, by a person's act of its own. The same
@@ -2422,9 +2418,10 @@ mod tests {
         assert_eq!((kept.taken_at, kept.said), (None, Some(refused.says())));
         assert_eq!(
             refused.says(),
-            "that key was typed while this device followed no recovery phrase, and its yes was \
-             for that. This device is alone under a recovery phrase now: what the key handed \
-             over was not taken. Run `cordelia accept` again, and read what its yes says"
+            "you typed that device ID while this device was under no recovery phrase, and your \
+             yes was for that. This device is alone under a recovery phrase now. So this device \
+             did not use what that device sent. Run `cordelia accept` again. Then read what a \
+             yes does now"
         );
 
         // The control: typed again where the device stands, with its yes
@@ -2471,7 +2468,7 @@ mod tests {
         assert!(
             refused
                 .says()
-                .contains("before this device kept what a yes was for")
+                .contains("before this device noted what a yes was for")
         );
     }
 
@@ -2577,7 +2574,7 @@ mod tests {
         assert!(
             refused
                 .to_string()
-                .contains("each holds its place for an hour from when it was typed"),
+                .contains("Each device ID keeps its place for one hour after you type it"),
             "{refused}"
         );
         assert_eq!(kept(), 8);
@@ -2743,7 +2740,7 @@ mod tests {
                 .says()
                 .contains("`cordelia init --new-key`")
         );
-        assert!(NotAccepted::AnotherPhrase.says().contains("nothing moved"));
+        assert!(NotAccepted::AnotherPhrase.says().contains("Nothing moved"));
         assert!(Accepted::SetAside.says().contains("`cordelia settle`"));
         assert!(Accepted::Closed.says().contains("`cordelia settle`"));
         assert_eq!(

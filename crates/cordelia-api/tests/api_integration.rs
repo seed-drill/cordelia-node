@@ -566,10 +566,10 @@ async fn test_map_is_refused_where_it_would_sync_another_folder_than_was_found()
     assert!(said.contains("this layout cannot be mapped"), "{said}");
     assert!(said.contains(&by_hand), "{said}");
     assert!(
-        said.contains(&format!("({own_of_the_tree}, which is not there)")),
+        said.contains(&format!(": {own_of_the_tree}, which is not there.")),
         "{said}"
     );
-    assert!(said.contains("nothing was mapped"), "{said}");
+    assert!(said.contains("Nothing was mapped"), "{said}");
     // What clears it.
     assert!(
         said.contains(&format!(

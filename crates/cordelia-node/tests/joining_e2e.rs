@@ -685,7 +685,7 @@ fn moves(all: &[&Node], n: &Node, name: &str) {
 /// command, still running.
 fn removes_from_an_added(device: &Node, key: &str, words: &str) -> AtTerminal {
     let mut at = device.at_terminal(&["remove-device", key]);
-    at.says("Type `list` to list this machine").types("list");
+    at.says("Type list to list this machine").types("list");
     at.says("Make this change?")
         .says("Type yes to go on")
         .types("yes");

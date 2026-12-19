@@ -1199,7 +1199,7 @@ fn t20_a_key_that_is_no_devices_is_not_added_accepted_or_removed() {
     assert!(said.contains(no_devices_key), "{said}");
     // And it is not removed: it is no device of this person's.
     let said = a.at_terminal(&["remove-device", &listed_as]).refused();
-    assert!(said.contains("no device of yours"), "{said}");
+    assert!(said.contains("not one of your devices"), "{said}");
 
     // Nothing is kept of it, and nothing is said of it: not where the
     // person looks at their devices, and not in the status that panels
@@ -1329,7 +1329,7 @@ async fn t16_a_removed_devices_last_entries_are_kept_and_its_later_ones_are_not(
     assert_ne!(channel_of(&left), channel_of(&moved_to));
     let said = at.done();
     assert!(
-        said.contains("has sent all it has: you may close this machine"),
+        said.contains("has sent all that it has. You can close this machine"),
         "{said}"
     );
 
@@ -1570,7 +1570,7 @@ fn t16_a_removal_is_offered_again_when_the_relay_loses_it() {
     at.says("The change is made (change 2)");
     let said = at.done();
     assert!(said.contains("has the change"), "{said}");
-    assert!(said.contains("has not applied the change yet"), "{said}");
+    assert!(said.contains("is not on the change yet"), "{said}");
     // The relay loses everything it held.
     relay.stop();
     for file in ["cordelia.db", "cordelia.db-wal", "cordelia.db-shm"] {
@@ -1590,7 +1590,7 @@ fn t16_a_removal_is_offered_again_when_the_relay_loses_it() {
         person_of(&a)
     );
     let said = a.cli(&["devices"]);
-    assert!(said.contains("has not applied change 2 yet"), "{said}");
+    assert!(said.contains("is not on the last change yet"), "{said}");
 
     // The relay is back, with nothing. A shows it the removal again. B
     // applies it and says so.
@@ -1604,8 +1604,11 @@ fn t16_a_removal_is_offered_again_when_the_relay_loses_it() {
         (applied_as_heard_by(&a, &b_key) == Some(2)).then_some(())
     });
     let said = a.cli(&["devices"]);
-    assert!(said.contains("has applied change 2"), "{said}");
-    assert!(!said.contains("has not applied change 2 yet"), "{said}");
+    assert!(
+        said.contains("is up to date") || said.contains("is on the last change, and"),
+        "{said}"
+    );
+    assert!(!said.contains("is not on the last change yet"), "{said}");
 }
 
 /// A client of a relay that is not a node: it connects as any node may, and

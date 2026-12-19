@@ -180,10 +180,7 @@ pub async fn waited_for_each(
 /// (decision 2026-12-16 (post-quantum seals), rule 9), with `device` as the
 /// command names it: nothing is sealed to it, and nothing was done.
 pub fn no_new_key(device: &str) -> String {
-    format!(
-        "{device} has no new key at your relays yet: update and start it, then try again. \
-         Nothing was done."
-    )
+    format!("{device} is not updated. Nothing was done. Update and start it. Then try again.")
 }
 
 /// [`no_new_key`], of each of `devices`: one, or several.
@@ -191,8 +188,8 @@ pub fn no_new_keys(devices: &[String]) -> String {
     match devices {
         [one] => no_new_key(one),
         _ => format!(
-            "{} have no new key at your relays yet: update and start each, then try again. \
-             Nothing was done.",
+            "{} are not updated. Nothing was done. Update and start each of them. Then try \
+             again.",
             and(devices)
         ),
     }

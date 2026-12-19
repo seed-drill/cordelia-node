@@ -369,7 +369,7 @@ fn a_removed_devices_later_edit_reaches_nobody_and_the_others_go_on_syncing() {
     let said = at.done();
     assert!(said.contains("1 name sent"), "{said}");
     assert!(
-        said.contains("has sent all it has: you may close this machine"),
+        said.contains("has sent all that it has. You can close this machine"),
         "{said}"
     );
     wait_for(
@@ -378,9 +378,7 @@ fn a_removed_devices_later_edit_reaches_nobody_and_the_others_go_on_syncing() {
         120,
         || {
             let listed = a.cli(&["devices"]);
-            listed
-                .contains("has applied change 2, and has sent what it held")
-                .then_some(())
+            listed.contains("is up to date").then_some(())
         },
     );
 
@@ -515,7 +513,7 @@ fn an_edit_made_before_a_device_heard_of_a_change_arrives_as_an_edit_of_the_carr
     at.says("The change is made (change 2)");
     let said = at.done();
     assert!(
-        said.contains("has sent all it has: you may close this machine"),
+        said.contains("has sent all that it has. You can close this machine"),
         "{said}"
     );
     // The desktop has carried the version: it is the same, at its
@@ -1055,18 +1053,22 @@ fn a_relay_lost_before_the_names_went_does_not_end_the_wait_after_a_change() {
     });
     let said = at.hears_for(std::time::Duration::from_secs(8)).to_string();
     assert!(
-        !said.contains("has sent all it has: you may close this machine"),
+        !said.contains("has sent all that it has. You can close this machine"),
         "{said}"
     );
     // Nor that a name is sent: with the relay gone, that is not known.
     assert!(!said.contains("1 name sent"), "{said}");
     assert!(
-        said.contains("is not connected, and what is still to send there is not known until it is"),
+        said.contains(
+            "is not connected. Until it is, this device does not know what is still to \
+                       send there"
+        ),
         "{said}"
     );
     assert!(
         said.contains(
-            "keep this machine on: this device has not yet sent every relay what it carried"
+            "keep this machine on, because this device has not yet sent every relay what it \
+             copied over"
         ),
         "{said}"
     );
@@ -1078,7 +1080,7 @@ fn a_relay_lost_before_the_names_went_does_not_end_the_wait_after_a_change() {
     assert_eq!(status, Some(3), "{said}");
     assert!(
         said.contains(&format!(
-            "  {name} cannot be reached from here, and may not have the change: it has \
+            "  {name} cannot be reached from here. It possibly does not have the change. It has \
              not been reached since"
         )),
         "{said}"
@@ -1087,16 +1089,16 @@ fn a_relay_lost_before_the_names_went_does_not_end_the_wait_after_a_change() {
         said.contains(
             "No relay can be reached from here. None is known to have the change. No other \
              device of yours can hear of it until one does. This command ends here, with status \
-             3. It does not say that you may close this machine. Keep it on, on a network from \
-             which a relay can be reached. `cordelia devices` says what is missing."
+             3. It does not say that you can close this machine. Keep it on, on a network from \
+             which a relay can be reached. `cordelia devices` says what is not done yet."
         ),
         "{said}"
     );
     assert!(
-        !said.contains("has sent all it has: you may close this machine"),
+        !said.contains("has sent all that it has. You can close this machine"),
         "{said}"
     );
-    assert!(!said.contains("You may close this machine."), "{said}");
+    assert!(!said.contains("You can close this machine."), "{said}");
 }
 
 /// A relay that is set up with no key, by a name, is one line in
@@ -1174,7 +1176,7 @@ fn a_relay_set_up_with_no_key_is_one_line_in_devices() {
     let of_it: Vec<&&str> = block.iter().filter(|line| line.contains(&port)).collect();
     assert_eq!(of_it.len(), 1, "{said}");
     assert!(of_it[0].starts_with(&format!("  {name}: ")), "{said}");
-    assert!(of_it[0].contains("still to send there"), "{said}");
+    assert!(of_it[0].contains("to send there"), "{said}");
     // Under it, what the relay had no room for.
     let under: Vec<&str> = relays
         .iter()
