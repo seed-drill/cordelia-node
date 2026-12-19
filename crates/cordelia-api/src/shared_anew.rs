@@ -1754,8 +1754,10 @@ pub const A_PERSONS_DEVICES: &str = "A device of a person who stays is left out 
                                      devices share what the person holds.";
 
 /// The person's own devices that count, each as a holder: those of the
-/// statement applied, in its order, and then those added.
-fn own_devices(conn: &Connection, held: &Held) -> Result<Holders, PersonError> {
+/// statement applied, in its order, and then those added. The status
+/// names by them the devices a reset after the switch waits for that are
+/// the person's own (decision 2026-12-19 (one model), rule 2).
+pub(crate) fn own_devices(conn: &Connection, held: &Held) -> Result<Holders, PersonError> {
     let counting = crate::person::who_counts(conn)?;
     let additions = cordelia_storage::person::additions(conn)?;
     let mut devices = Holders::new();
@@ -3217,29 +3219,40 @@ pub(crate) fn made_anew_past_a_bound(
 /// it came to be held after the removal. This device sends nothing there
 /// until it is reset here.
 pub fn not_clean_line(name: &str) -> String {
-    not_clean_named_line(name, &[])
+    format!(
+        "\"{}\" has not been reset on this device since you removed a device, so this device \
+         sends nothing there until you reset it: cordelia shared reset {}",
+        crate::messages::cleaned(name),
+        crate::shared_routes::shell_word(name)
+    )
 }
 
 /// [`not_clean_line`], naming `devices`, the removed devices that still
 /// have the channel, each as [`crate::look::named_device`] names one: who
 /// can still read there, and the one command (decision 2026-11-11 (plain
-/// words), rules 2 and 3). The status says it so too, word for word.
+/// words), rules 2 and 3). The status says it so too, word for word. Then
+/// both ways out where a device there is not updated ([`NOT_UPDATED_WAYS`]).
 pub fn not_clean_named_line(name: &str, devices: &[String]) -> String {
     let word = crate::shared_routes::shell_word(name);
     let shown = crate::messages::cleaned(name);
-    match devices.is_empty() {
-        true => format!(
-            "\"{shown}\" has not been reset on this device since you removed a device, so this \
-             device sends nothing there until you reset it: cordelia shared reset {word}"
-        ),
+    let line = match devices.is_empty() {
+        true => not_clean_line(name),
         false => format!(
             "\"{shown}\": {}, which you removed, can still read new messages there, and this \
              device sends nothing there until you reset it. To stop that: cordelia shared reset \
              {word}",
             crate::look::named_few(devices, devices.len(), "", "devices")
         ),
-    }
+    };
+    format!("{line}. {NOT_UPDATED_WAYS}")
 }
+
+/// What the line of a channel not yet clean says last (decision 2026-12-19
+/// (one model), rule 2): the reset goes on where a device there is not
+/// updated, and leaves it out, or the person waits. The hold keeps its
+/// level: the person can end it now.
+pub const NOT_UPDATED_WAYS: &str = "If a device there is not updated, type out for it at the reset. You can also wait until it \
+     is updated.";
 
 /// The removed devices that still have `channel`, not yet clean on this
 /// device, by its mark ([`removed_at_named`]); none where it is clean.

@@ -722,7 +722,8 @@ fn a_channel_not_yet_clean_is_written_in_by_nobody() {
         format!(
             "\"review\": {tablet}, which you removed, can still read new messages there, and \
              this device sends nothing there until you reset it. To stop that: cordelia shared \
-             reset review"
+             reset review. If a device there is not updated, type out for it at the reset. You \
+             can also wait until it is updated."
         )
     );
     let notice = seen
@@ -4826,6 +4827,92 @@ fn a_device_seals_nothing_to_a_key_with_no_kem_key() {
     assert!(!named.contains(&six_words(&alice.public_key())), "{named}");
 }
 
+/// `shared reset` checks before it asks (decision 2026-12-19 (one model),
+/// rule 3): its listing asks for each key it keeps or asks about whose
+/// ML-KEM key this device does not hold, says of each key it asks about
+/// whether it is updated, and names each of the person's own devices that
+/// is not, which the command refuses on before its first question. As
+/// each key is read, the listing says so.
+#[actix_web::test]
+async fn the_listing_of_a_reset_says_which_devices_are_updated() {
+    use crate::several::knows_kem_of;
+    use actix_web::{App, test};
+    use cordelia_crypto::bech32::encode_public_key;
+
+    crate::several::only_what_was_read();
+    let s = bob(2);
+    let now = s.now + 10;
+    let channel = holds(&s, 0, 7, "review", now);
+    let alice = member(1);
+    written_by(&s, 0, &channel, &[&alice], now);
+    forgets_kem_of(&s, 0, &s.key(1));
+    let desktop = NodeIdentity::from_seed(*s[1].identity.seed()).unwrap();
+    let state = actix_web::web::Data::new(crate::several::state_of(
+        s.machines.into_iter().next().unwrap(),
+    ));
+    *state.relays.write().unwrap() = vec![crate::state::RelaySnapshot {
+        host: "relay.example.org:9474".into(),
+        key: Some(encode_public_key(&AT).unwrap()),
+        state: "connected".into(),
+        unreachable_secs: None,
+        last_tried_secs: None,
+        error: None,
+        tried: Default::default(),
+        connection: None,
+    }];
+    let personal = test::init_service(
+        App::new()
+            .app_data(state.clone())
+            .configure(crate::configure_device_routes),
+    )
+    .await;
+    let listing = || {
+        test::TestRequest::post()
+            .uri("/api/v1/shared/anew")
+            .insert_header(("Authorization", "Bearer t"))
+            .set_json(serde_json::json!({ "name": "review" }))
+            .to_request()
+    };
+    let alice_typed = encode_public_key(&alice.public_key()).unwrap();
+
+    // The person's other device, and Alice's, are not updated: the desktop
+    // is named, and Alice is asked about as not updated.
+    let listed: serde_json::Value = test::call_and_read_body_json(&personal, listing()).await;
+    let own = listed["own_not_updated"].as_array().unwrap();
+    assert_eq!(own.len(), 1, "{listed}");
+    let desktop_words = sharing::six_words(&desktop.public_key());
+    assert!(
+        own[0].as_str().unwrap().contains(&desktop_words),
+        "{listed}"
+    );
+    assert_eq!(listed["ask"][0]["key"], alice_typed.as_str());
+    assert_eq!(listed["ask"][0]["updated"], false, "{listed}");
+    // Each key it lacks is asked for at the relays, as a command asks.
+    let asked: Vec<Vec<u8>> = {
+        let conn = state.db.lock().unwrap();
+        let mut rows = conn
+            .prepare("SELECT key FROM kem_keys WHERE signed IS NULL AND asked_at > 0")
+            .unwrap();
+        rows.query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert!(asked.contains(&desktop.public_key().to_vec()), "{asked:?}");
+    assert!(asked.contains(&alice.public_key().to_vec()), "{asked:?}");
+
+    // The desktop's key is read: no own device is named.
+    knows_kem_of(&state.db.lock().unwrap(), &desktop);
+    let listed: serde_json::Value = test::call_and_read_body_json(&personal, listing()).await;
+    assert_eq!(listed["own_not_updated"], serde_json::json!([]), "{listed}");
+    assert_eq!(listed["ask"][0]["updated"], false, "{listed}");
+
+    // And Alice's: she is updated.
+    knows_kem_of(&state.db.lock().unwrap(), &alice);
+    let listed: serde_json::Value = test::call_and_read_body_json(&personal, listing()).await;
+    assert_eq!(listed["ask"][0]["updated"], true, "{listed}");
+}
+
 /// Device `n` owes the channel `channel` a reset after the switch, as
 /// schema step 36 notes each channel held when this version took a
 /// database over (decision 2026-12-16 (post-quantum seals), rule 13).
@@ -5011,6 +5098,7 @@ fn the_maker_waits_for_every_kem_key() {
         serde_json::json!([{
             "channel": "ours",
             "devices": [dave_form],
+            "waits_for": [{ "device": dave_form, "own": false }],
             "says": format!("\"ours\" is not reset yet: {dave_form} has not updated"),
         }])
     );
@@ -5030,6 +5118,60 @@ fn the_maker_waits_for_every_kem_key() {
         .unwrap();
     assert!(offer.sealed_to.contains(&dave.public_key()));
     assert!(offer.sealed_to.contains(&alice.public_key()));
+}
+
+/// Device `n` holds no ML-KEM key of the device whose key is `key`: as
+/// before that device updated.
+fn forgets_kem_of(s: &Several, n: usize, key: &[u8; 32]) {
+    s[n].conn
+        .execute("DELETE FROM kem_keys WHERE key = ?1", [&key[..]])
+        .unwrap();
+}
+
+/// The status says of each device a reset after the switch waits for
+/// whether it is one of the person's own (decision 2026-12-19 (one model),
+/// rule 2): only then can the person end the wait, and the hold keeps its
+/// level. The desktop, and Alice, have no ML-KEM key at the relays.
+#[test]
+fn a_reset_that_waits_says_which_devices_are_the_persons_own() {
+    use crate::sharing::six_words;
+    crate::several::only_what_was_read();
+    let s = bob(2);
+    let now = s.now + 10;
+    let ours = made_new(&s, 0, "ours", now);
+    let alice = member(1);
+    labels(&s, 0, &alice.public_key(), Some("alice"), now);
+    written_by(&s, 0, &ours, &[&alice], now);
+    owes_the_switch(&s, 0, &ours);
+    forgets_kem_of(&s, 0, &s.key(1));
+    let shared = shared_status(&s, 0, now);
+    let waits = &shared["reset_waits"][0];
+    let waits_for = waits["waits_for"].as_array().unwrap();
+    assert_eq!(waits_for.len(), 2, "{shared}");
+    assert_eq!(
+        waits["devices"],
+        serde_json::json!(
+            waits_for
+                .iter()
+                .map(|one| &one["device"])
+                .collect::<Vec<_>>()
+        )
+    );
+    let of = |key: &[u8; 32]| {
+        waits_for
+            .iter()
+            .find(|one| one["device"].as_str().unwrap().contains(&six_words(key)))
+            .unwrap_or_else(|| panic!("{shared}"))
+    };
+    assert_eq!(of(&s.key(1))["own"], true, "{shared}");
+    assert!(
+        of(&s.key(1))["device"]
+            .as_str()
+            .unwrap()
+            .starts_with("your own device"),
+        "{shared}"
+    );
+    assert_eq!(of(&alice.public_key())["own"], false, "{shared}");
 }
 
 /// A reset after the switch that waits for a key's ML-KEM key asks for it

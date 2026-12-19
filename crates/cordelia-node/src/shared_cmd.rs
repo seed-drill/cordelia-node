@@ -337,26 +337,89 @@ fn stays_asked(form: &str) -> String {
 /// What `shared anew` says to an answer it does not take (§5.5).
 pub const KEEP_OR_OUT: &str = "Type keep or out, or out for the rest.";
 
+/// A key that `shared anew` asks about: as `cordelia id` writes it, as a
+/// sender is named, and whether it is updated, as the listing says
+/// (decision 2026-12-19 (one model), rule 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Asked {
+    pub(crate) key: String,
+    pub(crate) form: String,
+    pub(crate) updated: bool,
+}
+
+/// What `shared anew` asks of a device that is not updated, in `channel`
+/// (decision 2026-12-19 (one model), rule 3 and §3): that it is not, and
+/// that only out goes on now.
+fn not_updated_asked(form: &str, channel: &str) -> String {
+    format!(
+        "{form} is not updated, so the reset can only leave it out. Keep it in \"{}\"? Type keep \
+         or out: ",
+        cordelia_api::messages::cleaned(channel)
+    )
+}
+
+/// What `shared anew` says where a device that is not updated is answered
+/// `keep`: it stops at once, with nothing done (rule 3).
+fn not_updated_kept(form: &str) -> String {
+    format!("{form} is not updated, so nothing was done. Reset again when it is updated.")
+}
+
+/// What `shared anew` says, before its yes, of a device that is not
+/// updated and is left out (rule 3).
+fn not_updated_left_out(form: &str) -> String {
+    format!("{form} is not updated, so it is left out.")
+}
+
+/// What `shared anew` refuses with, before its first question, where a
+/// device of the person's own is not updated, as the listing names them
+/// (rule 3): those are kept with no question, and nothing can be sealed to
+/// them. `None` where each is updated.
+fn own_not_updated(listed: &Value, name: &str) -> Option<String> {
+    let devices: Vec<String> = list(listed, "own_not_updated")
+        .filter_map(Value::as_str)
+        .map(crate::history_cmd::printable)
+        .collect();
+    let (are, them) = match devices.len() {
+        0 => return None,
+        1 => ("is", "it"),
+        _ => ("are", "them"),
+    };
+    Some(format!(
+        "{} {are} not updated, so nothing was done. Update {them}, then run cordelia shared reset \
+         {} again.",
+        cordelia_api::look::named_few(&devices, devices.len(), "", "devices"),
+        cordelia_api::shared_routes::shell_word(name)
+    ))
+}
+
 /// The answers of `shared anew` to each key it asks about, in order (§7):
 /// `keep` or `out` typed for each, and `out for the rest` once, for that
 /// key and every key not yet answered. **None is suggested:** anything else
-/// is asked again, and a `keep` past 64 staying is asked again. Returns the
+/// is asked again, and a `keep` past 64 staying is asked again. A device
+/// that is not updated is asked so, and a `keep` of it stops at once, with
+/// nothing done (decision 2026-12-19 (one model), rule 3). Returns the
 /// keys answered `keep`.
 pub(crate) fn answers(
-    asked: &[(String, String)],
+    asked: &[Asked],
+    channel: &str,
     own_devices: usize,
     mut answer: impl FnMut(&str) -> anyhow::Result<Option<String>>,
 ) -> anyhow::Result<Vec<String>> {
     let mut keep = Vec::new();
-    'keys: for (key, form) in asked {
+    'keys: for one in asked {
         loop {
-            let typed = answer(&stays_asked(form))?;
+            let question = match one.updated {
+                true => stays_asked(&one.form),
+                false => not_updated_asked(&one.form, channel),
+            };
+            let typed = answer(&question)?;
             match typed.as_deref() {
+                Some("keep") if !one.updated => anyhow::bail!(not_updated_kept(&one.form)),
                 Some("keep") if own_devices + keep.len() >= SHARED_MAX_KEYS => {
                     println!("{}", cordelia_api::shared_anew::STAY_PAST_64);
                 }
                 Some("keep") => {
-                    keep.push(key.clone());
+                    keep.push(one.key.clone());
                     continue 'keys;
                 }
                 Some("out") => continue 'keys,
@@ -371,9 +434,48 @@ pub(crate) fn answers(
     Ok(keep)
 }
 
+/// What `shared anew` does with its listing, `listed`, of the channel
+/// `name`, before its yes (§7; decision 2026-12-19 (one model), rule 3):
+/// where a device of the person's own is not updated, it refuses, before
+/// it says or asks anything; else it says the listing, asks of each key
+/// in turn, and says each device that is not updated as left out. Returns
+/// the keys answered `keep`, and the keys asked about, in order.
+fn answered(
+    listed: &Value,
+    name: &str,
+    answer: impl FnMut(&str) -> anyhow::Result<Option<String>>,
+    mut say: impl FnMut(String),
+) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+    if let Some(refused) = own_not_updated(listed, name) {
+        anyhow::bail!(refused);
+    }
+    for line in list(listed, "listing").filter_map(Value::as_str) {
+        say(crate::history_cmd::printable(line));
+    }
+    let ask: Vec<Asked> = list(listed, "ask")
+        .map(|key| Asked {
+            key: text(key, "key").to_string(),
+            form: crate::history_cmd::printable(text(key, "form")),
+            // A listing that does not say is taken to be updated: the
+            // check after the yes still holds (rule 3).
+            updated: key["updated"] != false,
+        })
+        .collect();
+    let own_devices = listed["own_devices"].as_u64().unwrap_or(0) as usize;
+    let keep = answers(&ask, name, own_devices, answer)?;
+    for one in ask.iter().filter(|one| !one.updated) {
+        say(not_updated_left_out(&one.form));
+    }
+    Ok((keep, ask.into_iter().map(|one| one.key).collect()))
+}
+
 /// `cordelia shared anew <name> [--relay <relay>]... [--words]` (§5.1, §7):
 /// every key is listed before anything is asked; each is answered; then the
-/// yes, naming how many stay and how many are left out.
+/// yes, naming how many stay and how many are left out. It checks before it
+/// asks (decision 2026-12-19 (one model), rule 3): where a device of the
+/// person's own is not updated, it refuses before the first question; a
+/// device that is not updated is named at its question, and named again,
+/// left out, before the yes.
 pub fn anew(
     config_path: &str,
     name: &str,
@@ -386,22 +488,15 @@ pub fn anew(
     let body = json!({ "name": name, "relays": relays, "words": words });
     let listed = asked(config_path, path, &body)?;
     crate::person_cmd::names_this_device(&listed, &own_key(config_path)?)?;
-    for line in list(&listed, "listing").filter_map(Value::as_str) {
-        println!("{}", crate::history_cmd::printable(line));
-    }
-    let ask: Vec<(String, String)> = list(&listed, "ask")
-        .map(|key| {
-            (
-                text(key, "key").to_string(),
-                crate::history_cmd::printable(text(key, "form")),
-            )
-        })
-        .collect();
-    let own_devices = listed["own_devices"].as_u64().unwrap_or(0) as usize;
-    let keep = answers(&ask, own_devices, |asks| at.answer(asks))?;
+    let (keep, asked_about) = answered(
+        &listed,
+        name,
+        |asks| at.answer(asks),
+        |line| println!("{line}"),
+    )?;
     let mut body = body;
     body["keep"] = json!(keep);
-    body["asked"] = json!(ask.iter().map(|(key, _)| key).collect::<Vec<_>>());
+    body["asked"] = json!(asked_about);
     if let Some(made) = with_a_yes(config_path, &at, path, body)? {
         print_said(&made);
     }
@@ -490,8 +585,9 @@ pub fn show(config_path: &str, keys: bool, verbose: bool) -> anyhow::Result<()> 
 /// from where its list was read, or that it was not yet, and when the next
 /// read is, the members by the list's labels, each in or not yet where
 /// this device can see it, what waits unread, and each line of rules 4 to
-/// 6, an amber one after the line's amber mark, with any channel line it
-/// says to put in the list under it. The members, and the keys new on the
+/// 6, an amber one after the line's amber mark, but a note (decision
+/// 2026-12-19 (one model), rule 2), with any channel line it says to put
+/// in the list under it. The members, and the keys new on the
 /// list (rule 4.5), are each said with `every`, and else the first
 /// [`MEMBERS_LABELS_SHOWN`] and how many more. The fingerprint words show
 /// only with `verbose` (#228).
@@ -569,7 +665,10 @@ pub fn repository_lines(repository: &Value, verbose: bool, every: bool, now: i64
             }
             _ => text(line, "says").to_string(),
         };
-        lines.push(match line["amber"] == true {
+        // A line that only other people end is a note, with no mark
+        // (decision 2026-12-19 (one model), rule 2).
+        let note = crate::indicator::is_repository_note(text(line, "word"));
+        lines.push(match line["amber"] == true && !note {
             true => format!("  {} {says}", crate::indicator::AMBER_MARK),
             false => format!("  {says}"),
         });
@@ -951,13 +1050,17 @@ mod tests {
     /// again.
     #[test]
     fn each_key_is_answered_and_out_for_the_rest_leaves_out_the_rest() {
-        let asked: Vec<(String, String)> = (0..100)
-            .map(|k| (format!("key{k}"), format!("form{k}")))
+        let asked: Vec<Asked> = (0..100)
+            .map(|k| Asked {
+                key: format!("key{k}"),
+                form: format!("form{k}"),
+                updated: true,
+            })
             .collect();
         let script = |typed: Vec<&'static str>| {
             let mut typed = typed.into_iter();
             let mut questions = Vec::new();
-            let keep = answers(&asked, 2, |asks| {
+            let keep = answers(&asked, "ours", 2, |asks| {
                 questions.push(asks.to_string());
                 Ok(typed.next().map(str::to_string))
             })
@@ -987,8 +1090,123 @@ mod tests {
         assert!(questions[46].starts_with("Does form46 stay?"));
         assert!(questions[47].starts_with("Does form46 stay?"));
         // The input ends: nothing is made.
-        let mut none = answers(&asked, 2, |_| Ok(None));
+        let mut none = answers(&asked, "ours", 2, |_| Ok(None));
         assert!(none.as_mut().is_err());
+    }
+
+    /// `shared reset` checks before it asks (decision 2026-12-19 (one
+    /// model), rule 3): a device of the person's own that is not updated
+    /// stops it before it says or asks anything; a device that is not
+    /// updated is named at its question, before any yes; out goes on, and
+    /// names it as left out; keep stops at once.
+    #[test]
+    fn the_reset_checks_before_it_asks() {
+        let alice = "(able bake cold dune east fair) \"alice\"";
+        let carol = "(gift hand iron jazz kind lamp) \"carol\"";
+        let listing = |own_not_updated: &[&str], alice_updated: bool| {
+            json!({
+                "listing": ["Every key this device has held or refused in \"review\":"],
+                "ask": [
+                    { "key": "cordelia_pk1alice", "form": alice, "updated": alice_updated },
+                    { "key": "cordelia_pk1carol", "form": carol, "updated": true },
+                ],
+                "own_devices": 2,
+                "own_not_updated": own_not_updated,
+            })
+        };
+        let run = |listed: &Value, typed: Vec<&'static str>| {
+            let mut typed = typed.into_iter();
+            let mut questions = Vec::new();
+            let mut said = Vec::new();
+            let done = answered(
+                listed,
+                "review",
+                |asks| {
+                    questions.push(asks.to_string());
+                    Ok(typed.next().map(str::to_string))
+                },
+                |line| said.push(line),
+            )
+            .map_err(|e| e.to_string());
+            (done, questions, said)
+        };
+
+        // An own device not updated: refused before anything is said or
+        // asked, naming it and the command.
+        let phone = "your own device (mild note oak pine quiz rust) \"phone\"";
+        let (done, questions, said) = run(&listing(&[phone], true), vec!["keep", "keep"]);
+        assert_eq!(
+            done,
+            Err(format!(
+                "{phone} is not updated, so nothing was done. Update it, then run cordelia shared \
+                 reset review again."
+            ))
+        );
+        assert!(
+            questions.is_empty() && said.is_empty(),
+            "{questions:?} {said:?}"
+        );
+        let tablet = "your own device (sand tide urge vast wave yard) \"tablet\"";
+        let (done, _, _) = run(&listing(&[phone, tablet], true), vec![]);
+        assert!(
+            done.as_ref().is_err_and(|e| e
+                .starts_with(&format!("{phone} and {tablet} are not updated"))
+                && e.contains("Update them,")),
+            "{done:?}"
+        );
+
+        // Alice is not updated: named so at her question.
+        let (done, questions, said) = run(&listing(&[], false), vec!["out", "keep"]);
+        assert_eq!(
+            questions[0],
+            format!(
+                "{alice} is not updated, so the reset can only leave it out. Keep it in \
+                 \"review\"? Type keep or out: "
+            )
+        );
+        assert_eq!(
+            questions[1],
+            format!("Does {carol} stay? Type keep or out, or out for the rest: ")
+        );
+        // Out goes on, and she is named as left out before the yes.
+        assert_eq!(
+            done,
+            Ok((
+                vec!["cordelia_pk1carol".to_string()],
+                vec![
+                    "cordelia_pk1alice".to_string(),
+                    "cordelia_pk1carol".to_string()
+                ],
+            ))
+        );
+        assert_eq!(
+            said.last().unwrap(),
+            &format!("{alice} is not updated, so it is left out.")
+        );
+        // Left out by out for the rest, she is named too.
+        let (done, _, said) = run(&listing(&[], false), vec!["out for the rest"]);
+        assert_eq!(done.unwrap().0, Vec::<String>::new());
+        assert_eq!(
+            said.last().unwrap(),
+            &format!("{alice} is not updated, so it is left out.")
+        );
+        // Keep stops at once: no more questions, nothing done.
+        let (done, questions, _) = run(&listing(&[], false), vec!["keep", "keep"]);
+        assert_eq!(
+            done,
+            Err(format!(
+                "{alice} is not updated, so nothing was done. Reset again when it is updated."
+            ))
+        );
+        assert_eq!(questions.len(), 1);
+        // Updated, she is asked as any key, and keep keeps her.
+        let (done, questions, said) = run(&listing(&[], true), vec!["keep", "out"]);
+        assert_eq!(done.unwrap().0, ["cordelia_pk1alice"]);
+        assert!(questions[0].starts_with(&format!("Does {alice} stay?")));
+        assert!(
+            !said.iter().any(|line| line.contains("not updated")),
+            "{said:?}"
+        );
     }
 
     /// `cordelia channels` is said for what it does now (decision

@@ -76,7 +76,10 @@ fn rfc3339(at: i64) -> String {
 /// One line of a follow's view: a word for a program, what it says, and
 /// whether it is amber. A line that says to put a channel line in the
 /// list carries it. The line of keys new on the list carries its commit,
-/// whole, and each key, as `members` gives them (rule 4.5).
+/// whole, and each key, as `members` gives them (rule 4.5). A line that
+/// waits for a device to act carries that device's label, `waits_for`:
+/// the status names by it who acts (decision 2026-12-19 (one model), rule
+/// 1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Said {
     pub word: String,
@@ -84,6 +87,7 @@ pub struct Said {
     pub amber: bool,
     pub line: Option<String>,
     pub joined: Option<(String, Vec<Value>)>,
+    pub waits_for: Vec<String>,
 }
 
 impl Said {
@@ -94,6 +98,7 @@ impl Said {
             amber: false,
             line: None,
             joined: None,
+            waits_for: Vec::new(),
         }
     }
 
@@ -114,6 +119,9 @@ impl Said {
         if let Some((commit, devices)) = &self.joined {
             said["commit"] = json!(commit);
             said["devices"] = json!(devices);
+        }
+        if !self.waits_for.is_empty() {
+            said["waits_for"] = json!(self.waits_for);
         }
         said
     }
@@ -568,7 +576,10 @@ fn handing(
         Err(NotHanding::LeftOut(labels)) => {
             return Ok(labels
                 .iter()
-                .map(|label| Said::amber("left_out", gate_line(label, name)))
+                .map(|label| Said {
+                    waits_for: vec![label.clone()],
+                    ..Said::amber("left_out", gate_line(label, name))
+                })
                 .collect());
         }
         Err(why) => {
