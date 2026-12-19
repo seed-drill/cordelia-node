@@ -11,6 +11,8 @@
 - **the settled rule S10,** narrowed: a device says when it first held an entry of a new key, not who brought it in (5.4).
 - **the settled rule S5,** `accept <key> --channel <channel>`, stands as it is: the taker types no relay (3.2).
 
+The words are now in the code (decision 2026-12-19 (one model), rule 6).
+
 **It is amended by** [`2026-10-24-removal-fails-safe.md`](2026-10-24-removal-fails-safe.md) (its rules 23 to 26, and the person's ruling of 25 October on the shared list): a removal makes every shared channel anew in the same act (property 20, 3.5), every key stays at it but the removed ones (property 7, section 7), a device sends nothing in a channel that is not yet clean (3.5, 5.5), another person's device pauses after an offer that leaves a key out (section 7), and an act of a removed key taken after its cut time counts for nothing (property 9, 3.4). **Decided 25 October, open to the person.** It follows [`2026-10-25-a-persons-hold-on-messages.md`](2026-10-25-a-persons-hold-on-messages.md) (its schema step 20, its forms 3 and 4, its `person/` and `hold/` slots), and [`2026-10-24-the-words-of-a-change.md`](2026-10-24-the-words-of-a-change.md), rules 1 to 7 (5.2, section 9).
 
 **Cited as**: code comments cite the sections of this record ("decision 2026-10-10 §3.4"), and the numbered properties ("§1, property 7"). The numbers do not change.

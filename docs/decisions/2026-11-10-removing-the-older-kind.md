@@ -2,6 +2,7 @@
 
 **Date**: 2026-11-10
 **Status**: Accepted by the person on 10 November ("ok to remove older channels and schema"); reviewed, and its fixes checked, 10 November. Built in the three slices of section 7.
+The words are now in the code (decision 2026-12-19 (one model), rule 6).
 **Cited as**: "decision 2026-11-10 (older kind), rule 4". The numbers do not change.
 **Lines** are main's (c3cc5756, `v0.2.0-alpha.19`, whose code is alpha.19's); paths are under `crates/`.
 

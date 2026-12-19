@@ -3584,6 +3584,31 @@ mod tests {
         ),
     ];
 
+    /// The sources whose words follow ASD-STE100 (decision 2026-12-19 (one
+    /// model), rules 4 and 5), each by its name in [`PLAIN_SOURCES`], whose
+    /// items the scan reads. An area adds its source by one line, its name,
+    /// when its words are written: a source not yet in `PLAIN_SOURCES` goes
+    /// there too. The last slice of that record adds the test that
+    /// `STE_SOURCES` equals `PLAIN_SOURCES`.
+    const STE_SOURCES: &[&str] = &[];
+
+    /// The most words in a sentence (decision 2026-12-19 (one model), rule
+    /// 4).
+    const STE_MOST_WORDS: usize = 20;
+
+    /// The old words of section 3 of decision 2026-12-19 (one model), where
+    /// they can be matched as words, beside [`OLD_WORDS`], which has "key"
+    /// and "held" already. "refused" is old only of a relay with no room,
+    /// so review checks it.
+    const STE_OLD_WORDS: &[&str] = &[
+        "new key",
+        "ml-kem key",
+        "post-quantum key",
+        "a hold",
+        "owed",
+        "owes",
+    ];
+
     /// Where the code at `at` goes on, past a comment, a string, a raw
     /// string or a char literal that starts there (or `at` itself), with
     /// the text of the string, its `\` line ends taken out.
@@ -3703,6 +3728,12 @@ mod tests {
 
     /// The old words that `line` uses, but those it keeps for a reason.
     fn old_words_in(line: &str) -> Vec<&'static str> {
+        listed_words_in(line, OLD_WORDS)
+    }
+
+    /// The words of `listed` that `line` uses, each as a whole word in any
+    /// case, but those it keeps for a reason ([`KEPT`]).
+    fn listed_words_in(line: &str, listed: &[&'static str]) -> Vec<&'static str> {
         let mut line = line.to_lowercase();
         for (kept, _) in KEPT {
             line = line.replace(kept, " ");
@@ -3720,11 +3751,137 @@ mod tests {
                     && !next.is_some_and(|c| c.is_alphanumeric() || c == '_')
             })
         };
-        OLD_WORDS
+        listed.iter().copied().filter(|word| whole(word)).collect()
+    }
+
+    /// The text of `literal` as a person reads it: its escapes of a line
+    /// end, a tab and a quote read, its colour codes taken out, and each
+    /// placeholder (`{name}`, `<name>`) made `{}`, one word.
+    fn as_read(literal: &str) -> String {
+        let mut text = literal
+            .replace("\\n", "\n")
+            .replace("\\t", " ")
+            .replace("\\\"", "\"");
+        for escape in ["\\x1b[", "\\u{1b}["] {
+            while let Some(at) = text.find(escape) {
+                let from = at + escape.len();
+                let end = text[from..]
+                    .find(|c: char| c.is_ascii_alphabetic())
+                    .map_or(text.len(), |n| from + n + 1);
+                text.replace_range(at..end, "");
+            }
+        }
+        for (open, close) in [('{', '}'), ('<', '>')] {
+            let mut out = String::new();
+            let mut rest = text.as_str();
+            while let Some(at) = rest.find(open) {
+                match rest[at..].find(close) {
+                    Some(n) if !rest[at..at + n].contains('\n') => {
+                        out.push_str(&rest[..at]);
+                        out.push_str("{}");
+                        rest = &rest[at + n + 1..];
+                    }
+                    _ => {
+                        out.push_str(&rest[..=at]);
+                        rest = &rest[at + 1..];
+                    }
+                }
+            }
+            out.push_str(rest);
+            text = out;
+        }
+        text
+    }
+
+    /// The sentences of `text`: each ends at `.`, `?` or `!` followed by a
+    /// space or the end, and at a line end, as a person reads each line
+    /// apart.
+    fn sentences(text: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        for line in text.lines() {
+            let mut start = 0;
+            for (at, c) in line.char_indices() {
+                let next = line[at + c.len_utf8()..].chars().next();
+                if matches!(c, '.' | '?' | '!') && next.is_none_or(char::is_whitespace) {
+                    out.push(&line[start..=at]);
+                    start = at + 1;
+                }
+            }
+            out.push(&line[start..]);
+        }
+        out.retain(|sentence| !sentence.trim().is_empty());
+        out
+    }
+
+    /// The words of `sentence`, as rule 4 of decision 2026-12-19 (one
+    /// model) counts them: a placeholder is one word, and so is a command,
+    /// in backticks or from `cordelia` through its subcommands, flags and
+    /// placeholders.
+    fn words_of(sentence: &str) -> usize {
+        use clap::CommandFactory;
+        let mut text = String::new();
+        for (n, part) in sentence.split('`').enumerate() {
+            text.push_str(if n % 2 == 1 { " `command` " } else { part });
+        }
+        let bare = |token: &str| {
+            token
+                .trim_start_matches(['(', '"', '\''])
+                .trim_end_matches(['.', ',', ':', ';', '?', '!', ')', '"', '\''])
+                .to_string()
+        };
+        let cli = Cli::command();
+        let tokens: Vec<&str> = text.split_whitespace().collect();
+        let (mut words, mut i) = (0, 0);
+        while i < tokens.len() {
+            words += 1;
+            i += 1;
+            if bare(tokens[i - 1]) != "cordelia" || bare(tokens[i - 1]) != tokens[i - 1] {
+                continue;
+            }
+            let mut command = &cli;
+            while let Some(token) = tokens.get(i) {
+                let word = bare(token);
+                if let Some(sub) = command.find_subcommand(&word) {
+                    command = sub;
+                } else if !(word.starts_with('-') || word == "{}") {
+                    break;
+                }
+                i += 1;
+                if word != *token {
+                    break;
+                }
+            }
+        }
+        words
+    }
+
+    /// What `literal` breaks of the rules that the scan of decision
+    /// 2026-12-19 (one model), rule 5, checks: a sentence of more than 20
+    /// words, a semicolon, "please", and an old word of the glossary or of
+    /// that record's section 3.
+    fn ste_faults(literal: &str) -> Vec<String> {
+        let text = as_read(literal);
+        let mut faults = Vec::new();
+        for sentence in sentences(&text) {
+            let words = words_of(sentence);
+            if words > STE_MOST_WORDS {
+                faults.push(format!("{words} words in {:?}", sentence.trim()));
+            }
+        }
+        if text.contains(';') {
+            faults.push("a semicolon".into());
+        }
+        if !listed_words_in(&text, &["please"]).is_empty() {
+            faults.push("\"please\"".into());
+        }
+        let old: Vec<&str> = [OLD_WORDS, STE_OLD_WORDS]
             .iter()
-            .copied()
-            .filter(|word| whole(word))
-            .collect()
+            .flat_map(|listed| listed_words_in(&text, listed))
+            .collect();
+        if !old.is_empty() {
+            faults.push(format!("old words {old:?}"));
+        }
+        faults
     }
 
     /// The plain status of a device that stands as `person` says, with
@@ -3786,7 +3943,9 @@ mod tests {
     /// (plain words), §8): each literal of slice 1's lines that a person
     /// reads, and the plain status rendered as a person sees it, all well
     /// and in each state that it warns of, with its status line and
-    /// tooltip. A line that keeps a word says why ([`KEPT`]).
+    /// tooltip. A line that keeps a word says why ([`KEPT`]). Each source
+    /// in [`STE_SOURCES`] is checked as rule 5 of decision 2026-12-19 (one
+    /// model) says ([`ste_faults`]).
     #[test]
     fn the_plain_lines_use_no_old_words() {
         use cordelia_api::look::{self, AtRelayLook, ReachLook};
@@ -3807,6 +3966,21 @@ mod tests {
         }
         // The scan reads what it should: every item, and the lines in them.
         assert!(read > 150, "{read} literals read");
+        // The sources in ASD-STE100: the checks of decision 2026-12-19 (one
+        // model), rule 5, on each literal that a person reads.
+        for file in STE_SOURCES {
+            let (_, src, items) = PLAIN_SOURCES
+                .iter()
+                .find(|(named, _, _)| named == file)
+                .unwrap_or_else(|| panic!("{file} is in STE_SOURCES, not in PLAIN_SOURCES"));
+            for start in *items {
+                for literal in read_by_a_person(item(src, start)) {
+                    for fault in ste_faults(&literal) {
+                        found.push(format!("{file}, {start} {literal:?}: {fault}"));
+                    }
+                }
+            }
+        }
 
         // The status as a person sees it.
         let well = indicator::Facts {
@@ -4127,7 +4301,44 @@ mod tests {
         assert!(after.contains(&format!("    {not_clean}")), "{after:#?}");
         found.sort();
         found.dedup();
-        assert!(found.is_empty(), "old words:\n{}", found.join("\n"));
+        assert!(
+            found.is_empty(),
+            "old words, and faults of ASD-STE100:\n{}",
+            found.join("\n")
+        );
+    }
+
+    /// **The scan of rule 5 finds each fault** (decision 2026-12-19 (one
+    /// model), rule 5): a sentence of more than 20 words, a semicolon,
+    /// "please", and an old word, each in a small sample. A good sample of
+    /// 20 words has none: a placeholder and a command count as one word.
+    #[test]
+    fn the_ste_scan_finds_each_fault() {
+        // 20 words, with a command in backticks, a bare command with its
+        // placeholder, and a placeholder; and a second sentence and line.
+        let good = "Run `cordelia shared list` on {device}, then run cordelia shared reset {name} \
+                    --keep and type out for each device that is not updated on the laptop.\nIt \
+                    is done.";
+        assert_eq!(ste_faults(good), Vec::<String>::new());
+        let read = as_read(good);
+        let counted: Vec<usize> = sentences(&read).into_iter().map(words_of).collect();
+        assert_eq!(counted, [20, 3]);
+        let too_long = "This device sends nothing to the relay until you run the command on the \
+                        laptop and then on the desktop too.";
+        assert_eq!(ste_faults(too_long), [format!("21 words in {too_long:?}")]);
+        assert_eq!(
+            ste_faults("Reset the channel; then run it again."),
+            ["a semicolon"]
+        );
+        assert_eq!(ste_faults("PLEASE run it again."), ["\"please\""]);
+        assert_eq!(
+            ste_faults("This device owes a change to the relay."),
+            ["old words [\"owes\"]"]
+        );
+        assert_eq!(
+            ste_faults("The relay has the new key of this device."),
+            ["old words [\"key\", \"new key\"]"]
+        );
     }
 
     /// **The plain status says one line for each area when all is well**
@@ -4904,18 +5115,13 @@ mod tests {
         }
     }
 
-    /// What is said of a database from before alpha.19 is the record's
-    /// words, line for line, with the data directory in its place
-    /// (decision 2026-11-10 (older kind), rule 6).
+    /// What is said of a database from before alpha.19: three lines, with
+    /// the data directory in its place (decision 2026-11-10 (older kind),
+    /// rule 6).
     #[test]
     fn a_database_from_before_alpha_19_is_said_in_the_records_words() {
-        const RECORD: &str =
-            include_str!("../../../docs/decisions/2026-11-10-removing-the-older-kind.md");
         let said = from_an_earlier_version(std::path::Path::new("<data directory>"));
         assert_eq!(said.lines().count(), 3, "{said}");
-        for line in said.lines() {
-            assert!(RECORD.contains(&format!("\n> {line}\n")), "{line}");
-        }
         let said = from_an_earlier_version(std::path::Path::new("/home/sam/.cordelia"));
         assert!(said.contains("move /home/sam/.cordelia aside"), "{said}");
     }
