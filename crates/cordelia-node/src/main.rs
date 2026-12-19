@@ -4459,60 +4459,21 @@ mod tests {
             include_str!("../../cordelia-api/src/error.rs"),
             &["pub enum ApiError", "fn from("],
         ),
-    ];
-
-    /// The sources whose words follow ASD-STE100 (decision 2026-12-19 (one
-    /// model), rules 4 and 5), each by its name in [`PLAIN_SOURCES`], whose
-    /// items the scan reads. An area adds its source by one line, its name,
-    /// when its words are written: a source not yet in `PLAIN_SOURCES` goes
-    /// there too. The last slice of that record adds the test that
-    /// `STE_SOURCES` equals `PLAIN_SOURCES`.
-    const STE_SOURCES: &[&str] = &[
-        "cordelia-api/src/sharing.rs",
-        "cordelia-api/src/sharing_routes.rs",
-        "cordelia-api/src/shared_anew.rs",
-        "cordelia-api/src/shared_routes.rs",
-        "cordelia-api/src/shared_status.rs",
-        "cordelia-api/src/following.rs",
-        "cordelia-api/src/repository_status.rs",
-        "cordelia-api/src/members.rs",
-        "cordelia-api/src/members_read.rs",
-        "cordelia-api/src/git_list.rs",
-        "cordelia-node/src/shared_cmd.rs",
-        "cordelia-network/src/connection.rs",
-        "cordelia-node/src/device_entries.rs",
-        "cordelia-node/src/device_entries/leave.rs",
-        "cordelia-node/src/indicator.rs",
-        "cordelia-node/src/status_cmd.rs",
-        "cordelia-node/src/msg_cmd.rs",
-        "cordelia-node/src/sync_cmd.rs",
-        "cordelia-node/src/history_cmd.rs",
-        "cordelia-node/src/carry_cmd.rs",
-        "cordelia-node/src/init_cmd.rs",
-        "cordelia-node/src/start_cmd.rs",
-        "cordelia-node/src/info_cmd.rs",
-        "cordelia-node/src/local_api.rs",
-        "cordelia-node/src/main.rs, its commands",
-        "cordelia-api/src/commands.rs",
-        "cordelia-api/src/sync.rs",
-        "cordelia-api/src/messages.rs",
-        "cordelia-api/src/sender.rs",
-        "cordelia-api/src/history.rs",
-        "cordelia-api/src/carry.rs",
-        "cordelia-api/src/carrying.rs",
-        "cordelia-api/src/error.rs",
-        "cordelia-node/src/main.rs",
-        "cordelia-api/src/look.rs",
-        "cordelia-api/src/person.rs",
-        "cordelia-api/src/recover.rs",
-        "cordelia-api/src/adding.rs",
-        "cordelia-api/src/kem.rs",
-        "cordelia-api/src/found.rs",
-        "cordelia-api/src/let_go.rs",
-        "cordelia-node/src/terminal.rs",
-        "cordelia-node/src/person_cmd.rs",
-        "cordelia-node/src/person_cmd/wait.rs",
-        "cordelia-node/src/recover_cmd.rs",
+        // What a node says of its config file, and of an entry too large.
+        (
+            "cordelia-core/src/config.rs",
+            include_str!("../../cordelia-core/src/config.rs"),
+            &[
+                "/// Refuse a role that this version does not know",
+                "/// Refuse a limit above the protocol's own",
+                "/// Refuse a read interval outside its range",
+            ],
+        ),
+        (
+            "cordelia-core/src/error.rs",
+            include_str!("../../cordelia-core/src/error.rs"),
+            &["pub enum CordeliaError"],
+        ),
     ];
 
     /// The most words in a sentence (decision 2026-12-19 (one model), rule
@@ -4869,9 +4830,9 @@ mod tests {
     /// (plain words), §8): each literal of slice 1's lines that a person
     /// reads, and the plain status rendered as a person sees it, all well
     /// and in each state that it warns of, with its status line and
-    /// tooltip. A line that keeps a word says why ([`KEPT`]). Each source
-    /// in [`STE_SOURCES`] is checked as rule 5 of decision 2026-12-19 (one
-    /// model) says ([`ste_faults`]).
+    /// tooltip. A line that keeps a word says why ([`KEPT`]). Each literal
+    /// of [`PLAIN_SOURCES`] is checked as rule 5 of decision 2026-12-19
+    /// (one model) says ([`ste_faults`]).
     #[test]
     fn the_plain_lines_use_no_old_words() {
         use cordelia_api::look::{self, AtRelayLook, ReachLook};
@@ -4887,27 +4848,15 @@ mod tests {
                     if !old.is_empty() {
                         found.push(format!("{file}, {start} {literal:?}: {old:?}"));
                     }
-                }
-            }
-        }
-        // The scan reads what it should: every item, and the lines in them.
-        assert!(read > 150, "{read} literals read");
-        // The sources in ASD-STE100: the checks of decision 2026-12-19 (one
-        // model), rule 5, on each literal that a person reads.
-        for file in STE_SOURCES {
-            let (_, src, items) = PLAIN_SOURCES
-                .iter()
-                .find(|(named, _, _)| named == file)
-                .unwrap_or_else(|| panic!("{file} is in STE_SOURCES, not in PLAIN_SOURCES"));
-            for start in *items {
-                for literal in read_by_a_person(item(src, start)) {
+                    // The checks of decision 2026-12-19 (one model), rule 5.
                     for fault in ste_faults(&literal) {
                         found.push(format!("{file}, {start} {literal:?}: {fault}"));
                     }
                 }
             }
         }
-
+        // The scan reads what it should: every item, and the lines in them.
+        assert!(read > 150, "{read} literals read");
         // The status as a person sees it.
         let well = indicator::Facts {
             initialised: true,

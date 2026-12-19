@@ -26,7 +26,7 @@ pub enum CordeliaError {
     Validation(String),
 
     /// An entry that is over the size every entry must fit in as it travels.
-    #[error("entry is {bytes} bytes as it travels; the limit is {limit}")]
+    #[error("entry is {bytes} bytes as it travels. The limit is {limit}.")]
     TooLarge { bytes: usize, limit: usize },
 
     #[error("crypto error: {0}")]
