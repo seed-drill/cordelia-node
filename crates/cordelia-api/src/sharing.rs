@@ -1730,12 +1730,40 @@ pub fn rename(
 ) -> Out<String> {
     let held = standing(conn)?;
     let filing = find(conn, name, words, Some((&identity.public_key(), now)))?;
+    // A channel not clean here is renamed nowhere: the act would take the
+    // place of the one in force, and an entry `made/` that this device
+    // wrote before it marked the channel would vouch for it on the
+    // person's other devices (decision 2026-12-19 (one reset), rule 2).
+    // Reset it instead.
+    if crate::shared_anew::is_not_clean(conn, &filing.channel)? {
+        return refused("not_clean", crate::shared_anew::not_clean_line(name));
+    }
     name_free(conn, new)?;
     let renamed = Filing {
         name: new.into(),
         ..filing.clone()
     };
-    act(conn, identity, &held, Do::File(renamed), now)?;
+    // The act in force is this device's then, and it holds the channel
+    // clean: it writes so under the change it follows, before the act that
+    // its read of the lists asks it of, so that the person's devices still
+    // hold it clean (decision 2026-12-19 (one reset), rule 2). A refusal
+    // undoes both.
+    let mut refusal = None;
+    let done = in_one(conn, || -> Result<(), PersonError> {
+        crate::shared::write_made(conn, identity, &filing.channel, now)?;
+        match act(conn, identity, &held, Do::File(renamed.clone()), now) {
+            Ok(()) => Ok(()),
+            Err(Failed::Error(e)) => Err(e),
+            Err(Failed::Refused(refused)) => {
+                refusal = Some(refused);
+                Err(PersonError::Held("refused, and undone".into()))
+            }
+        }
+    });
+    if let Some(refused) = refusal {
+        return Err(Failed::Refused(refused));
+    }
+    done?;
     Ok(format!(
         "Renamed \"{name}\" (channel {}) to \"{new}\" on every device of yours.",
         channel_words(&filing.channel)

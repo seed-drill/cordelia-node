@@ -3373,7 +3373,9 @@ mod tests {
             line,
             "shared: \"design-review\": (a b c d) \"old laptop\", which you removed, can still \
              read new messages there. This device sends nothing there until you reset it. To stop \
-             that, run cordelia shared reset design-review. If a device there is not updated, \
+             that, run cordelia shared reset design-review. \
+             If you reset it on another of your devices, that reset is enough for this device. \
+             If a device there is not updated, \
              type out for it at the reset. Or wait until it is updated before you reset."
         );
         // The summary (`--line`) says it short.
@@ -3665,6 +3667,7 @@ mod tests {
                 "pub fn recovery_lines(",
                 "fn past_a_bound_at_a_recovery(",
                 "pub fn not_clean_line(",
+                "pub const A_RESET_ELSEWHERE",
                 "pub const NOT_UPDATED_WAYS",
             ],
         ),

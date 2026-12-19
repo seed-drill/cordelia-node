@@ -2236,7 +2236,8 @@ fn labels_key(n: &Node, key: &str, label: &str) {
 /// laptop, desktop and tablet and Bob's device hold a channel. The desktop
 /// removes the tablet: `remove-device` names the channel before its yes and
 /// among the lines of its end; the channel is made anew in the same act,
-/// without the tablet; the laptop moves with no yes; no entry of Alice's
+/// without the tablet; the laptop moves with no yes, and holds the new
+/// channel clean (decision 2026-12-19 (one reset)); no entry of Alice's
 /// devices reaches the old channel but the desktop's offer; Bob's device
 /// sends nothing in the old channel once it has read the offer (`paused`)
 /// until Bob stays, and then moves; the tablet holds no seed of the new
@@ -2326,9 +2327,13 @@ fn a_removal_makes_each_shared_channel_anew_and_the_removed_device_reads_nothing
         300,
         || (id_filed(&laptop, "review")? == new).then_some(()),
     );
-    // There it is not clean until the laptop makes it anew once itself
-    // (rule 23, as the person ruled on 2 November), and its status says so.
-    removed_device_holds_review(&laptop, "tablet", Named::AtMost);
+    // There it is clean with no reset of the laptop's own: the desktop
+    // wrote so beside its reset (decision 2026-12-19 (one reset), rules 1
+    // and 2). The entry may come after the list, and the lists are read
+    // again at the next whole fetch.
+    wait_for("the laptop holds it clean", &after_removal, 300, || {
+        (status_json(&laptop)["shared"]["removed_device_holds"] == json!([])).then_some(())
+    });
     // The offer is the desktop's one entry there since; nothing of the
     // laptop's.
     let offer = offer_at(&relay, &old_card, &key_of(&desktop));
@@ -2498,12 +2503,12 @@ fn no_move_goes_into_a_channel_a_removed_key_reads() {
     // The desktop holds a channel not clean that the tablet held: its
     // status is amber for it, from the node to the command (§9, property
     // 16), and names the tablet as the device removed.
-    removed_device_holds_review(&desktop, "tablet", Named::Always);
+    removed_device_holds_review(&desktop, "tablet");
     let after = [&one, &two, &laptop, &desktop, &bob];
     has_applied(&laptop, 2, &after);
     // So is the laptop's, which applied the removal and has not made the
     // channel anew.
-    removed_device_holds_review(&laptop, "tablet", Named::Always);
+    removed_device_holds_review(&laptop, "tablet");
 
     // Bob makes the channel anew, keeping the laptop and the tablet, once
     // his node has read their ML-KEM keys (decision 2026-12-16
@@ -2567,37 +2572,22 @@ fn no_move_goes_into_a_channel_a_removed_key_reads() {
     assert!(!plain.contains("Shared:"), "{plain}");
 }
 
-/// Whether the status names the removed device of a channel not clean:
-/// `Always` where the device held it when it applied the removal;
-/// `AtMost` where it came to hold it after, which names no device, or the
-/// removal's keys where both fell in the same second (the mark keeps only
-/// its time; the review of #282, medium 1).
-#[derive(Clone, Copy)]
-enum Named {
-    Always,
-    AtMost,
-}
-
 /// `n` applied a removal of the device labelled `removed` and holds
-/// "review" not clean: `cordelia status --json` has the amber hold
-/// `shared_removed_device_holds` and names the device of that removal as
-/// `named` says, and the plain status says it on its `Shared:` line
+/// "review" not clean, as it held it then: `cordelia status --json` has
+/// the amber hold `shared_removed_device_holds` and names the device of
+/// that removal, and the plain status says it on its `Shared:` line
 /// (decision 2026-10-10 §9).
-fn removed_device_holds_review(n: &Node, removed: &str, named: Named) {
+fn removed_device_holds_review(n: &Node, removed: &str) {
     let status = status_json(n);
     let holds_it = status["shared"]["removed_device_holds"]
         .as_array()
         .unwrap_or_else(|| panic!("{status}"));
     assert_eq!(holds_it.len(), 1, "{status}");
     assert_eq!(holds_it[0]["channels"], json!(["review"]), "{status}");
-    match (holds_it[0].get("device"), named) {
-        (None, Named::AtMost) => {}
-        (Some(device), _) => {
-            let device = device.as_str().unwrap();
-            assert!(device.starts_with(&format!("\"{removed}\" (")), "{device}");
-        }
-        (None, Named::Always) => panic!("no device named: {status}"),
-    }
+    let device = holds_it[0]["device"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no device named: {status}"));
+    assert!(device.starts_with(&format!("\"{removed}\" (")), "{device}");
     assert!(
         holds_of(&status).contains(&"shared_removed_device_holds".to_string()),
         "{status}"
@@ -3133,17 +3123,28 @@ fn files_as(all: &[&Node], n: &Node, name: &str, channel: [u8; 32]) {
     });
 }
 
-/// After a removal each device makes a shared channel anew once (issue
-/// #279, its second part; item 66; decision 2026-10-24, rules 23 and 25):
-/// Alice's laptop, desktop, phone and tablet hold "review", and the
+/// Wait until `n` sends in `name`. A refusal because the channel is not
+/// clean is waited out: the entry `made/` of a reset may come after the
+/// list, and the lists are read again at the next whole fetch.
+fn sends_in_the_end(all: &[&Node], n: &Node, dir: &Path, name: &str, body: &str) {
+    wait_for("the device sends there", all, 300, || {
+        match send_comes_to(all, n, dir, name, body) {
+            None => Some(()),
+            Some(err) if err.contains("until you reset it") => None,
+            Some(err) => panic!("{}: {err}", n.name),
+        }
+    });
+}
+
+/// After a removal one reset makes a shared channel clean on each device
+/// of the person (decision 2026-12-19 (one reset), rules 1 and 2; issue
+/// #387): Alice's laptop, desktop, phone and tablet hold "review", and the
 /// desktop removes the tablet, making the channel anew. The laptop and the
-/// phone send nothing there until each runs `shared anew`: the laptop's
-/// making leaves the desktop clean and the phone not, and the phone's,
-/// the third, leaves the first two clean; each then sends. A channel Bob
-/// shares with the laptop after the removal is not clean there: `share`
-/// and `send --channel` are refused with `not_clean`.
+/// phone take that reset in their lists and send there, with no reset of
+/// their own. A channel Bob shares with the laptop after the removal is not
+/// clean there: `share` and `send --channel` are refused with `not_clean`.
 #[test]
-fn after_a_removal_each_device_makes_a_shared_channel_anew_once() {
+fn after_a_removal_one_reset_makes_a_shared_channel_clean_on_each_device() {
     let relay = relay_started();
     let laptop = device_started_with_its_relays_key("laptop", &relay);
     let words = makes_a_phrase(&laptop, "laptop");
@@ -3190,57 +3191,14 @@ fn after_a_removal_each_device_makes_a_shared_channel_anew_once() {
         has_applied(device, 2, &after);
         files_as(&after, device, "review", first);
     }
-    let not_clean = "\"review\" was not reset on this device after you removed a device. This \
-                     device sends nothing there until you reset it.";
-    // The desktop made it anew: it sends there. The laptop and the phone
-    // send nothing until each makes it anew once.
+    // The desktop made it anew, and the laptop and the phone take its
+    // reset: each sends there.
     assert_eq!(
         send_comes_to(&after, &desktop, &dirs[1], "review", "from the desktop"),
         None
     );
     for (device, dir) in [(&laptop, &dirs[0]), (&phone, &dirs[2])] {
-        let refused = send_comes_to(&after, device, dir, "review", "not yet")
-            .unwrap_or_else(|| panic!("{} sent in a channel not clean", device.name));
-        assert!(refused.contains(not_clean), "{refused}");
-    }
-
-    // The laptop makes it anew: clean there and on the desktop, which held
-    // the one it was made out of clean; not on the phone.
-    makes_anew(&laptop, "review", &[], &[]);
-    let second = id_filed(&laptop, "review").unwrap();
-    for device in [&desktop, &phone] {
-        files_as(&after, device, "review", second);
-    }
-    for (device, dir) in [(&laptop, &dirs[0]), (&desktop, &dirs[1])] {
-        assert_eq!(
-            send_comes_to(&after, device, dir, "review", "after the second"),
-            None,
-            "{}",
-            device.name
-        );
-    }
-    let refused = send_comes_to(&after, &phone, &dirs[2], "review", "not yet")
-        .expect("the phone sent in a channel not clean");
-    assert!(refused.contains(not_clean), "{refused}");
-
-    // The phone, the third, makes it anew: the first two hold it clean,
-    // and each device sends.
-    makes_anew(&phone, "review", &[], &[]);
-    let third = id_filed(&phone, "review").unwrap();
-    for device in [&laptop, &desktop] {
-        files_as(&after, device, "review", third);
-    }
-    for (device, dir) in [
-        (&laptop, &dirs[0]),
-        (&desktop, &dirs[1]),
-        (&phone, &dirs[2]),
-    ] {
-        assert_eq!(
-            send_comes_to(&after, device, dir, "review", "after the third"),
-            None,
-            "{}",
-            device.name
-        );
+        sends_in_the_end(&after, device, dir, "review", "with no reset");
     }
 
     // A channel taken after the removal is not clean where it is taken.

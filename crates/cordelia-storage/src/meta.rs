@@ -158,6 +158,13 @@ pub const PERSON_MOVED_FROM: &str = "person.moved_from";
 /// it is no longer one made. It goes when the device leaves its person.
 pub const SHARED_FIRST_HELD: &str = "shared.first_held";
 
+/// Set once the steps of a version after alpha.24 have run, once, at the
+/// first whole pass at which the device stood applied under a clear change
+/// (decision 2026-12-19 (one reset), rules 3 and 4): the late entry `made/`
+/// of each reset made before, and a record of first holding for each
+/// channel made anew that is marked not clean.
+pub const SHARED_ONE_RESET: &str = "shared.one_reset";
+
 /// How many times in a row the device's list of what its agents read was
 /// written again for a relay's answer that it holds another at the
 /// revision pushed, since a list was last written for a mark it lacked
