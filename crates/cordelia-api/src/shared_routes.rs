@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use cordelia_core::protocol::{
-    AGENT_MESSAGE_BODY_MAX_BYTES, AGENT_MESSAGE_ID_BYTES, AGENT_MESSAGE_SUMMARY_WAIT_MS,
+    AGENT_MESSAGE_BODY_SENT_MAX_BYTES, AGENT_MESSAGE_ID_BYTES, AGENT_MESSAGE_SUMMARY_WAIT_MS,
     STREAM_TIMEOUT_SECS,
 };
 use cordelia_crypto::acts::Subscription;
@@ -902,10 +902,10 @@ pub fn send_of(
             "{link} is not a link of the form owner/repo#number"
         )));
     }
-    if asked.body.len() > AGENT_MESSAGE_BODY_MAX_BYTES || asked.body.is_empty() {
-        return Err(NotSentHere::Asked(
-            "the message is empty or too large".into(),
-        ));
+    if asked.body.len() > AGENT_MESSAGE_BODY_SENT_MAX_BYTES || asked.body.is_empty() {
+        return Err(NotSentHere::Asked(format!(
+            "the message is empty or over {AGENT_MESSAGE_BODY_SENT_MAX_BYTES} bytes"
+        )));
     }
     let held = sharing::standing(conn)?;
     let agent = agent_of(conn, &asked.folder).map_err(|e| PersonError::Held(e.to_string()))?;

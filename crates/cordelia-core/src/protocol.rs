@@ -2349,9 +2349,15 @@ pub const AGENT_MESSAGE_VALUE_BYTES: usize = AGENT_MESSAGE_CONTENT_BYTES
     - 7
     - (AGENT_MESSAGE_PREFIX.len() + 70 + 1 + 2);
 
-/// The most bytes of a message's body (decision 2026-10-09 §2.2): a
-/// paragraph, and a link to where the rest is.
+/// The most bytes of a message's body that a reader takes (decision
+/// 2026-10-09 §2.2): the bound of the form, so that a message from a
+/// device of an earlier version, which sent up to this, is still shown.
 pub const AGENT_MESSAGE_BODY_MAX_BYTES: usize = 1024;
+/// The most bytes of a message's body that a device sends (decision
+/// 2026-10-09 §2.2, amended 20 December 2026): a few short sentences, and
+/// a link to where the rest is. Below AGENT_MESSAGE_BODY_MAX_BYTES, which
+/// a reader still takes.
+pub const AGENT_MESSAGE_BODY_SENT_MAX_BYTES: usize = 512;
 
 /// The most bytes of a name in a message's `from` and `to` (decision
 /// 2026-10-09 §2.2): a name's own bound, which a test in `cordelia-api`

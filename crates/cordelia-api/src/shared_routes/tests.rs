@@ -928,6 +928,23 @@ fn nothing_is_written_in_a_shared_channel_before_it_is_fetched() {
     assert_eq!(s[0].stored_in(&channel.secret), before);
 }
 
+/// A device sends a body of at most 512 bytes in a shared channel
+/// (decision 2026-10-09 §2.2, amended 20 December 2026). A reader still
+/// takes one of up to 1,024 (`shared_pass`'s test of the form).
+#[test]
+fn a_shared_body_is_sent_up_to_512_bytes() {
+    let (s, channel) = devices(1);
+    let t = s.now + 10;
+    subscribes(&s, 0, &channel, "notes", true, t);
+    let most = "x".repeat(cordelia_core::protocol::AGENT_MESSAGE_BODY_SENT_MAX_BYTES);
+    let over = format!("{most}x");
+    assert!(matches!(
+        sends(&s, 0, &asking("notes", "review", &over), t + 1),
+        Err(NotSentHere::Asked(says)) if says.contains("over 512 bytes")
+    ));
+    assert!(sends(&s, 0, &asking("notes", "review", &most), t + 2).is_ok());
+}
+
 /// `send --channel` says which keys came since this folder last wrote
 /// there, not since this device did, and nothing where none came or where
 /// it does not know when the folder last wrote there (decision 2026-10-10

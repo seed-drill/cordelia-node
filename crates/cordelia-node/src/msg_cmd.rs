@@ -45,13 +45,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use cordelia_api::messages::{cleaned, cut, is_an_id, taken_out};
+use cordelia_api::messages::{cleaned, cut, is_an_id, subject_of, taken_out};
 use cordelia_core::config::{self, Config};
 use cordelia_core::protocol::{
     AGENT_MESSAGE_AGENT_NAME_CHARS, AGENT_MESSAGE_BODY_MAX_BYTES,
-    AGENT_MESSAGE_HOOK_INPUT_MAX_BYTES, AGENT_MESSAGE_HOOK_INPUT_WAIT_MS,
-    AGENT_MESSAGE_ID_SHOWN_CHARS, AGENT_MESSAGE_MARKER_BYTES, AGENT_MESSAGE_SUMMARY_WAIT_MS,
-    STREAM_TIMEOUT_SECS,
+    AGENT_MESSAGE_BODY_SENT_MAX_BYTES, AGENT_MESSAGE_HOOK_INPUT_MAX_BYTES,
+    AGENT_MESSAGE_HOOK_INPUT_WAIT_MS, AGENT_MESSAGE_ID_SHOWN_CHARS, AGENT_MESSAGE_MARKER_BYTES,
+    AGENT_MESSAGE_SUMMARY_WAIT_MS, STREAM_TIMEOUT_SECS,
 };
 use cordelia_crypto::message::is_a_link;
 
@@ -189,8 +189,28 @@ pub mod says {
         "Nothing waits for this agent in the shared channels it subscribes to.";
     pub const REPLY_WITH_TO: &str = "--reply sends to the agent that sent the message it \
 answers. Do not give --to or --all with it.";
-    pub const TOO_LARGE: &str = "The message is larger than 1024 bytes, which is the limit. Put \
-the rest in the issue or pull request that --re names.";
+    /// A body over the most that a device sends (decision 2026-10-09
+    /// §2.2, amended 20 December 2026), with its size where it is known.
+    pub fn too_large(bytes: Option<usize>) -> String {
+        let most = super::AGENT_MESSAGE_BODY_SENT_MAX_BYTES;
+        let size = match bytes {
+            Some(bytes) => format!("{bytes} bytes"),
+            None => format!("more than {most} bytes"),
+        };
+        format!(
+            "The message is {size}, and the most is {most}. Put the rest in the issue or pull \
+             request that --re names."
+        )
+    }
+    /// A first line longer than `summary` shows (decision 2026-10-09
+    /// §2.2, §4.1): said after the message is sent.
+    pub fn long_subject() -> String {
+        format!(
+            "The first line of a message to one of your agents is its subject. The summary shows \
+             only its first {} characters.",
+            cordelia_core::protocol::AGENT_MESSAGE_SUBJECT_CHARS
+        )
+    }
     pub const NOT_ENDED: &str = "The message did not end within 10 seconds, so nothing was sent. \
 Write it on standard input, then close it.";
     pub const EMPTY: &str = "The message is empty. Write it on standard input.";
@@ -839,7 +859,7 @@ pub fn refusal_line(word: &str, said: &Value, folder: &str, does: Does) -> Optio
             "{} is not a link of the form owner/repo#number.",
             cleaned(&text("link"))
         ),
-        "too_large" => says::TOO_LARGE.into(),
+        "too_large" => says::too_large(None),
         "empty" => says::EMPTY.into(),
         "not_text" => says::NOT_TEXT.into(),
         "held_up" => held_up(&text("why")),
@@ -1569,25 +1589,39 @@ pub fn flags_refused(flags: &SendFlags) -> Option<String> {
     None
 }
 
+/// Whether `summary` cuts the subject of this message, which `send` says
+/// after it is sent (decision 2026-10-09 §2.2, amended 20 December 2026):
+/// only a message to one name of the person's own has its subject in a
+/// summary (§4.1). One to every name has none, and nor has one in a shared
+/// channel, whose summary is a count (decision 2026-10-10 §5.3).
+pub fn subject_cut(flags: &SendFlags, body: &str) -> bool {
+    !flags.all && flags.channel.is_none() && subject_of(body).1
+}
+
 /// What was read of the body, or why it is refused, in the order of step
 /// 2 of §4.3: over 1,024 bytes, at its 1,025th byte, whether or not the
 /// input has ended; not ended within `wait`, where fewer than that have
-/// come (a terminal is not timed); empty; not UTF-8.
+/// come (a terminal is not timed); over 512 bytes, with its size (amended
+/// 20 December 2026); empty; not UTF-8. It reads up to the bound that a
+/// reader takes, so that it can say the size of a body up to that.
 pub fn body_from(
     input: impl Read + Send + 'static,
     terminal: bool,
     wait: Duration,
-) -> Result<String, &'static str> {
+) -> Result<String, String> {
     let until = (!terminal).then(|| Instant::now() + wait);
     let came = match arriving(input, AGENT_MESSAGE_BODY_MAX_BYTES, until) {
-        Arrived::TooMuch => return Err(says::TOO_LARGE),
-        Arrived::NotEnded(_) => return Err(says::NOT_ENDED),
+        Arrived::TooMuch => return Err(says::too_large(None)),
+        Arrived::NotEnded(_) => return Err(says::NOT_ENDED.into()),
         Arrived::Ended(came) => came,
     };
-    if came.is_empty() {
-        return Err(says::EMPTY);
+    if came.len() > AGENT_MESSAGE_BODY_SENT_MAX_BYTES {
+        return Err(says::too_large(Some(came.len())));
     }
-    String::from_utf8(came).map_err(|_| says::NOT_TEXT)
+    if came.is_empty() {
+        return Err(says::EMPTY.into());
+    }
+    String::from_utf8(came).map_err(|_| says::NOT_TEXT.into())
 }
 
 /// `cordelia msg send` (decision 2026-10-09 §3, §4.1): the body from
@@ -1603,7 +1637,8 @@ pub fn send(config_path: &str, flags: &SendFlags) -> anyhow::Result<()> {
         written_err(&format!("{TYPE_THE_MESSAGE}\n"));
     }
     let body = body_from(stdin, terminal, Duration::from_secs(STREAM_TIMEOUT_SECS))
-        .unwrap_or_else(|line| refuse(line));
+        .unwrap_or_else(|line| refuse(&line));
+    let long_subject = subject_cut(flags, &body);
     // 3. The folder's agent, and then the node.
     let node = Node::of(config_path)?;
     let (folder, shown) = folder_here(flags.folder.as_deref(), node.git_wait())
@@ -1629,6 +1664,9 @@ pub fn send(config_path: &str, flags: &SendFlags) -> anyhow::Result<()> {
             refuse(&shared_refused_by(status, &answer, &shown, Does::Send));
         }
         written(&shared_sent_says(&answer));
+        if long_subject {
+            written_err(&format!("{}\n", says::long_subject()));
+        }
         return Ok(());
     }
     let request = json!({
@@ -1650,6 +1688,9 @@ pub fn send(config_path: &str, flags: &SendFlags) -> anyhow::Result<()> {
         refuse(&refused_by(status, &answer, &shown, Does::Send));
     }
     written(&sent_says(&answer));
+    if long_subject {
+        written_err(&format!("{}\n", says::long_subject()));
+    }
     Ok(())
 }
 
@@ -3005,9 +3046,19 @@ mod tests {
             "owner/repo is not a link of the form owner/repo#number."
         );
         assert_eq!(
-            says::TOO_LARGE,
-            "The message is larger than 1024 bytes, which is the limit. Put the rest in the issue \
-             or pull request that --re names."
+            says::too_large(Some(734)),
+            "The message is 734 bytes, and the most is 512. Put the rest in the issue or pull \
+             request that --re names."
+        );
+        assert_eq!(
+            says::too_large(None),
+            "The message is more than 512 bytes, and the most is 512. Put the rest in the issue or \
+             pull request that --re names."
+        );
+        assert_eq!(
+            says::long_subject(),
+            "The first line of a message to one of your agents is its subject. The summary shows \
+             only its first 80 characters."
         );
         assert_eq!(
             says::NOT_ENDED,
@@ -4298,38 +4349,67 @@ mod tests {
         assert_eq!(flags_refused(&flags(None, true, None, None)), None);
 
         // The body: too large at its 1,025th byte though the input has
-        // not ended; not ended; empty; not text.
+        // not ended; not ended; over 512 bytes, with its size; empty; not
+        // text.
         let (reads, mut writes) = std::io::pipe().unwrap();
         std::io::Write::write_all(&mut writes, &[0xff; 1_025]).unwrap();
         let began = Instant::now();
         assert_eq!(
             body_from(reads, false, Duration::from_secs(10)),
-            Err(says::TOO_LARGE)
+            Err(says::too_large(None))
         );
         assert!(began.elapsed() < Duration::from_secs(5));
         let (reads, mut writes) = std::io::pipe().unwrap();
         std::io::Write::write_all(&mut writes, &[0xff; 10]).unwrap();
         assert_eq!(
             body_from(reads, false, Duration::from_millis(200)),
-            Err(says::NOT_ENDED)
+            Err(says::NOT_ENDED.into())
         );
         drop(writes);
+        for over in [
+            AGENT_MESSAGE_BODY_SENT_MAX_BYTES + 1,
+            AGENT_MESSAGE_BODY_MAX_BYTES,
+        ] {
+            let (reads, mut writes) = std::io::pipe().unwrap();
+            std::io::Write::write_all(&mut writes, "a".repeat(over).as_bytes()).unwrap();
+            drop(writes);
+            assert_eq!(
+                body_from(reads, false, Duration::from_secs(10)),
+                Err(says::too_large(Some(over)))
+            );
+        }
         let (reads, writes) = std::io::pipe().unwrap();
         drop(writes);
         assert_eq!(
             body_from(reads, false, Duration::from_secs(10)),
-            Err(says::EMPTY)
+            Err(says::EMPTY.into())
         );
         let (reads, mut writes) = std::io::pipe().unwrap();
         std::io::Write::write_all(&mut writes, &[0xff; 10]).unwrap();
         drop(writes);
         assert_eq!(
             body_from(reads, false, Duration::from_secs(10)),
-            Err(says::NOT_TEXT)
+            Err(says::NOT_TEXT.into())
         );
-        // 1,024 bytes are a body, and its ending line feed is kept.
+        // The subject cut: only of a message to one name of the person's
+        // own, past 80 characters.
+        let long = format!("{}\nmore", "s".repeat(81));
+        let short = format!("{}\nmore", "s".repeat(80));
+        assert!(subject_cut(&flags(Some("a"), false, None, None), &long));
+        assert!(subject_cut(
+            &flags(None, false, Some("abcd1234"), None),
+            &long
+        ));
+        assert!(!subject_cut(&flags(Some("a"), false, None, None), &short));
+        assert!(!subject_cut(&flags(None, true, None, None), &long));
+        let in_a_channel = SendFlags {
+            channel: Some("review".into()),
+            ..SendFlags::default()
+        };
+        assert!(!subject_cut(&in_a_channel, &long));
+        // 512 bytes are a body, and its ending line feed is kept.
         let (reads, mut writes) = std::io::pipe().unwrap();
-        let most = format!("{}\n", "a".repeat(AGENT_MESSAGE_BODY_MAX_BYTES - 1));
+        let most = format!("{}\n", "a".repeat(AGENT_MESSAGE_BODY_SENT_MAX_BYTES - 1));
         std::io::Write::write_all(&mut writes, most.as_bytes()).unwrap();
         drop(writes);
         assert_eq!(body_from(reads, false, Duration::from_secs(10)), Ok(most));
