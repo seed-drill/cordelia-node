@@ -51,7 +51,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use cordelia_core::protocol::{
-    AGENT_MESSAGE_BODY_MAX_BYTES, AGENT_MESSAGE_ID_BYTES, AGENT_MESSAGE_ID_SHOWN_CHARS,
+    AGENT_MESSAGE_BODY_SENT_MAX_BYTES, AGENT_MESSAGE_ID_BYTES, AGENT_MESSAGE_ID_SHOWN_CHARS,
     AGENT_MESSAGE_SUBJECT_CHARS, AGENT_MESSAGE_SUMMARY_LINES, AGENT_MESSAGE_SUMMARY_WAIT_MS,
 };
 use cordelia_crypto::identity::NodeIdentity;
@@ -890,10 +890,10 @@ fn step_2(request: &SendRequest) -> Result<(), NotSentHere> {
             format!("{link} is not a link of the form owner/repo#number"),
         ));
     }
-    if request.body.len() > AGENT_MESSAGE_BODY_MAX_BYTES {
+    if request.body.len() > AGENT_MESSAGE_BODY_SENT_MAX_BYTES {
         return Err(NotSentHere::Said(
             "too_large",
-            format!("the message is over {AGENT_MESSAGE_BODY_MAX_BYTES} bytes"),
+            format!("the message is over {AGENT_MESSAGE_BODY_SENT_MAX_BYTES} bytes"),
         ));
     }
     if request.body.is_empty() {
@@ -3145,7 +3145,7 @@ mod tests {
         let mut all_wrong = replying("work", &[0xef; 16]);
         all_wrong.to = Some("notes".into());
         all_wrong.link = Some("not a link".into());
-        all_wrong.body = "x".repeat(AGENT_MESSAGE_BODY_MAX_BYTES + 1);
+        all_wrong.body = "x".repeat(AGENT_MESSAGE_BODY_SENT_MAX_BYTES + 1);
         assert!(matches!(
             sends(&s, 1, &all_wrong, now),
             Err(NotSentHere::Asked(says)) if says.starts_with("--reply sends")
@@ -3298,6 +3298,26 @@ mod tests {
     }
 
     // ── log ──────────────────────────────────────────────────────────
+
+    /// A device sends a body of at most 512 bytes (decision 2026-10-09
+    /// §2.2, amended 20 December 2026). A reader still takes one of up to
+    /// 1,024, as a device of an earlier version sent: the form's tests in
+    /// `cordelia-crypto` and `shared_pass` hold a body at that bound.
+    #[test]
+    fn a_body_is_sent_up_to_512_bytes() {
+        let mut s = devices(2);
+        let t = s.now - 10 * MINUTE;
+        let most = "x".repeat(AGENT_MESSAGE_BODY_SENT_MAX_BYTES);
+        let over = format!("{most}x");
+        assert_eq!(
+            refused_send(&s, 0, &asking("notes", Some("work"), &over), t),
+            "too_large"
+        );
+        let id = sent(&s, 0, &asking("notes", Some("work"), &most), t);
+        s.pass(0, 1);
+        let read = reads(&s, 1, "work", &hex::encode(id), s.now + MINUTE).unwrap();
+        assert_eq!(read.message.body, most);
+    }
 
     /// With no folder `log` lists every message the device shows, of every
     /// name; given a folder, only those of its agent: addressed to its name

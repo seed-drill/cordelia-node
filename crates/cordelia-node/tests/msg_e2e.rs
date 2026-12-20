@@ -1522,7 +1522,7 @@ fn send_reads_at_most_one_byte_over_and_gives_up_on_input_that_does_not_end() {
         drop(stdin);
         (said, took)
     };
-    let too_large = "The message is larger than 1024 bytes, which is the limit. Put the rest in \
+    let too_large = "The message is more than 512 bytes, and the most is 512. Put the rest in \
                      the issue or pull request that --re names.";
     for size in [1_025, 5_000] {
         let (said, took) = held_open(&vec![b'a'; size]);
@@ -1542,6 +1542,36 @@ fn send_reads_at_most_one_byte_over_and_gives_up_on_input_that_does_not_end() {
             took < Duration::from_secs(STREAM_TIMEOUT_SECS + 10),
             "{took:?}"
         );
+    }
+}
+
+/// `send` says, after the message is sent, that the summary cuts a first
+/// line longer than 80 characters (decision 2026-10-09 §2.2, amended 20
+/// December 2026). It says nothing of a first line of 80, or of a message
+/// to every name, whose subject is shown nowhere (§4.1). A message in a
+/// shared channel is `subject_cut`'s test.
+#[test]
+fn send_says_where_the_summary_cuts_the_first_line() {
+    let two = Two::new();
+    sent(
+        &two.all(),
+        &two.laptop,
+        "notes",
+        &["--to", "work"],
+        "first\n",
+    );
+    let long = format!("{}\nthe rest\n", "s".repeat(81));
+    let short = format!("{}\nthe rest\n", "s".repeat(80));
+    let cut = "The first line of a message to one of your agents is its subject. The summary \
+               shows only its first 80 characters.";
+    for (args, body, says) in [
+        (&["--to", "work"][..], &long, true),
+        (&["--to", "work"][..], &short, false),
+        (&["--all"][..], &long, false),
+    ] {
+        let said = send(&two.laptop, "notes", args, body);
+        assert!(said.status.success(), "{args:?}: {}", err(&said));
+        assert_eq!(err(&said).contains(cut), says, "{args:?}: {}", err(&said));
     }
 }
 

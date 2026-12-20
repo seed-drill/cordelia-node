@@ -2875,6 +2875,26 @@ larger body would invite logs and diffs, which belong in the issue that the
 link names, and every byte of a body is a byte in front of another agent.
 `send` reads one byte more than this from its input, and no more.
 
+Since 20 December 2026 this is the bound that a reader takes, and the bound
+of the form. A device sends at most `AGENT_MESSAGE_BODY_SENT_MAX_BYTES`.
+The bound of a reader stays, so that a message from a device of an earlier
+version is still shown: a reader drops a message over its bound with no
+word to the sender.
+
+#### AGENT_MESSAGE_BODY_SENT_MAX_BYTES = 512
+
+**Rationale:** The owner's ruling of 20 December 2026 (record §2.2,
+amended). 512 bytes is some eighty words: a few short sentences, which is
+what a message for coordination needs, written in the plain words of
+decision 2026-12-19 (one model). The link to the issue or pull request is a
+field of its own and does not count. Half the bound halves what one message
+puts in front of another agent: its cost in tokens, and its room for words
+that tell that agent to do something. The size of an entry at the relays
+does not change: every entry of the messages channel is one size, which
+also holds the names and the link. Text in a script of three bytes a
+character gets some 170 characters. The cost is that an agent may send two
+messages where it sent one. The hourly limits and the hold bound that.
+
 #### AGENT_MESSAGE_NAME_MAX_BYTES = 200
 
 **Rationale:** The bound on `from` and `to` (record §2.2): a name's own

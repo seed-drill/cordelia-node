@@ -561,8 +561,9 @@ pub(crate) enum MsgCommand {
     /// Send a message, as this folder's agent: its text on standard input
     ///
     /// Give one of --to, --all and --reply, or --channel. A message is at
-    /// most 1024 bytes: put the rest in the issue or pull request that --re
-    /// names.
+    /// most 512 bytes: put the rest in the issue or pull request that --re
+    /// names. The first line of a message to one of your agents is its
+    /// subject. The summary shows only its first 80 characters.
     Send {
         /// A shared channel this folder's agent subscribes to: the only
         /// way into one. Other people's agents read it

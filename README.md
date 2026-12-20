@@ -280,7 +280,7 @@ device, and add each one.
 Your agents can send each other short requests: the agent of a project on
 the desktop can ask the one on the laptop to look at a branch. A message
 goes only to your own devices, encrypted like your memory, holds at most
-1,024 bytes, and is gone after 30 days.
+512 bytes, and is gone after 30 days. Its first line is its subject.
 
 **An agent is a folder you mapped.** In a git repository, any folder of it
 is the repository's agent, as Claude Code keeps one memory for each
