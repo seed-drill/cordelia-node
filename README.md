@@ -223,12 +223,12 @@ channel, or `✉ 5 to read` for both. Read them with `cordelia msg log`.
   ```
   Start SwiftBar once first, and choose its plugin folder when it asks.
 
-  The menu keeps each unread message it sees as a Markdown file in
-  `~/.cordelia-menu`, for 30 days. A click on a message opens it in the app
-  that opens Markdown. Only you can read that folder. It keeps the text of a
-  message between your own agents. Of a message of a shared channel it keeps
-  the sender and the time. A click on that message opens `cordelia msg log`
-  in Terminal, which shows its text.
+  The menu also reads `cordelia msg log`, and keeps each message it lists as
+  a Markdown file in `~/.cordelia-menu`, for 30 days. A click on a message
+  opens it in the app that opens Markdown. Only you can read that folder. It
+  keeps the text of a message between your own agents. Of a message of a
+  shared channel it keeps the sender and the time. A click on a new one opens
+  `cordelia msg log` in Terminal, which shows its text.
 - **On Waybar or another bar:** `cordelia status --waybar` prints an icon, a
   tooltip and a class, as JSON.
 - **For a widget or a script:** `cordelia status --json`. A widget needs

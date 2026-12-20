@@ -314,12 +314,13 @@ def write_private(path, text):
     os.replace(tmp, path)
 
 
-def keep_messages(msgs):
+def keep_messages(msgs, new_ids):
     """Keep what is new, let go what is old, and write the pages.
 
-    msgs: the unread messages as the menu just read them, or None where it
-    could not tell (what was marked new then stays so). Returns what is kept,
-    newest first; each has "new" where you have not read it yet, and "path".
+    msgs: the messages as the menu just read them. new_ids: the ids of those
+    you have not read yet, or None where the menu could not tell (what was
+    marked new then stays so). Returns what is kept, newest first; each has
+    "new" where you have not read it yet, and "path".
     """
     folder = STORE + "/messages"
     os.makedirs(folder, mode=0o700, exist_ok=True)
@@ -333,10 +334,9 @@ def keep_messages(msgs):
     before = [e.get("id") for e in kept]
     now = time.time()
 
-    new = was_new if msgs is None else []
+    new = was_new if new_ids is None else list(new_ids)
     for i, m in enumerate(msgs or []):
         mid = message_id(m)
-        new.append(mid)
         if mid in before or any(e.get("id") == mid for e in kept):
             continue
         sender = clean(m.get("from") or "an agent")
@@ -411,16 +411,27 @@ channels = {c.get("name"): c for c in shared.get("channels") or []}
 repos = shared.get("repositories") or []
 names = [r.get(k) for r in repos for k in ("identity", "name") if r.get(k)]
 
-unread = (st.get("messages") or {}).get("unread_by_a_person") or 0
-unread += sum(c.get("unread_by_a_person") or 0 for c in channels.values())
-sample = os.environ.get("CORDELIA_MENU_SAMPLE")  # for testing the layout: the sample says what is unread
-msgs, raw = [], ""
-if unread or sample:
-    msgs, raw = unread_messages([m.get("folder") for m in sync.get("mappings") or [] if m.get("folder")])
+counts = st.get("messages") or {}
+unread = (counts.get("unread_by_a_person") or 0) + sum(c.get("unread_by_a_person") or 0 for c in channels.values())
+# The status counts for a person only what another device sent. `log` also
+# lists a message between two agents of this device, until a person has
+# read it. So the menu reads the log each time, and counts what it lists.
+sample = os.environ.get("CORDELIA_MENU_SAMPLE")  # for testing the layout: every message of the sample is new
+msgs, raw = unread_messages([m.get("folder") for m in sync.get("mappings") or [] if m.get("folder")])
+# What is new. Of your own agents, each message the log lists: it lists
+# none that you have read. Of a shared channel, away from a terminal, the
+# log lists each message, read or not. So as many of the newest are new as
+# the status counts unread there.
+fresh = [m for m in msgs if not m.get("no_text")]
+for name, c in channels.items():
+    theirs = sorted((m for m in msgs if m.get("no_text") and m.get("channel") == name),
+                    key=lambda m: age_secs(m.get("sent")))
+    fresh += theirs[:c.get("unread_by_a_person") or 0]
 if sample:
-    unread = len(msgs)
+    fresh, unread = list(msgs), len(msgs)
+listed = max(unread, len(fresh))
 try:
-    kept = keep_messages(msgs if (msgs or not unread) else None)
+    kept = keep_messages(msgs, [message_id(m) for m in fresh] if (msgs or not unread) else None)
 except Exception:  # the folder cannot be written: the menu works all the same, without the pages
     kept = []
 
@@ -456,7 +467,7 @@ for h in st.get("holds") or []:
     todos.append((title, why, term(*cmd)))
 
 # ── Menu bar: the brain, and a count when something waits for you ─────────
-badge = " ".join(x for x in (f"{unread}✉" if unread else "", f"{len(todos)}!" if todos else "") if x)
+badge = " ".join(x for x in (f"{listed}✉" if listed else "", f"{len(todos)}!" if todos else "") if x)
 print(f" {badge} | sfimage=brain sfsize=15")
 print("---")
 
@@ -484,18 +495,18 @@ print("---")
 read_them = term("msg", "log")
 pages = {e["id"]: view(e["path"]) for e in kept}  # a click on a message opens its page
 all_pages = view(PAGE) if kept else read_them
-if unread:
+if listed:
     # A message of a shared channel comes without its text: its line leads to Terminal, which shows it.
-    row(plural(unread, "new message"), read_them if any(m.get("no_text") for m in msgs) else all_pages,
+    row(plural(listed, "new message"), read_them if any(m.get("no_text") for m in fresh) else all_pages,
         sfimage="envelope.badge.fill")
-    for m in msgs[:5]:
+    for m in fresh[:5]:
         page = read_them if m.get("no_text") else pages.get(message_id(m), all_pages)
         to = f" to {short(m['to'])}" if m.get("to") else ""
         where = f"  in {short(m['channel'])}" if m.get("channel") else ""
         small(f"{short(m['from'])}{to}  ·  {clean(m.get('sent') or '')}{where}", {**page, "color": "#1F6472,#6FB3BF"})
         small("Its text shows in Terminal." if m.get("no_text") else " ".join(m["body"]), page, max_lines=6)
-    if len(msgs) > 5:
-        small(f"… and {len(msgs) - 5} more", all_pages)
+    if len(fresh) > 5:
+        small(f"… and {len(fresh) - 5} more", all_pages)
     if not msgs and raw.strip():  # a shape this menu does not know: show it as it came
         for line in [l for l in raw.splitlines() if l.strip()][:20]:
             small(line, read_them, max_lines=3)
