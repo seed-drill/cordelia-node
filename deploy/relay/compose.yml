@@ -45,6 +45,16 @@ services:
     # file: deploy/relay/README.md, section 3.
     mem_limit: 512m
     pids_limit: 512
+    # Docker keeps a container's log until the container is made again, and
+    # a relay writes about 4 MB a day: without a limit a quiet month leaves
+    # about 120 MB, and nothing stops it (#394). Five files of 50 MB keep at
+    # most 250 MB, about two months. Each upgrade makes a new container,
+    # which also starts a new log.
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
     healthcheck:
       # Fails when the node stops answering on its local API.
       test: ["CMD", "cordelia", "peers"]
