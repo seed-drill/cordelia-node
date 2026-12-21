@@ -1,7 +1,7 @@
 # Cordelia: Your Agent's Memory on Every Machine You Use
 
 **Russell Wing, Martin Stevens** -- Seed Drill (https://seeddrill.ai)
-**Version 3.0 draft** -- October 2026. Supersedes v2.3 (archived at
+**Version 3.1 draft** -- December 2026. Supersedes v2.3 (archived at
 [`docs/archive/whitepaper-v2.3.md`](https://github.com/seed-drill/cordelia-node/blob/c3cc5756/docs/archive/whitepaper-v2.3.md)).
 Long-term direction: [`docs/vision.md`](docs/vision.md).
 
@@ -22,14 +22,18 @@ that wrote it and travels through relays that store only ciphertext and hold no
 keys. Each device has its own key. A person's devices hold one secret between
 them, from which every channel of that person's memory is derived, and the
 person keeps a recovery phrase of twelve words: it removes a device that is
-lost, and brings memory back to a new machine. A
+lost, and brings memory back to a new machine. Every secret sent to a device
+is sealed with X25519 and ML-KEM-768 together, so a copy recorded today stays
+shut to a quantum computer later (§4). A
 project's memory follows the project, matched by its git remote, not by where it
 sits on disk. When two devices edit the same memory, both versions are kept.
-The design is in two decision records:
+The design is in three decision records:
 `docs/decisions/2026-10-04-a-persons-devices.md` (a person's devices, the
 recovery phrase, and what a relay does; its sections 1 and 12 state the
-limits) and `docs/decisions/2026-09-30-agent-memory-sync.md` (the sync
-adapter, ties, deletes and local history; its section 9 states theirs).
+limits), `docs/decisions/2026-09-30-agent-memory-sync.md` (the sync
+adapter, ties, deletes and local history; its section 9 states theirs) and
+`docs/decisions/2026-12-16-post-quantum-seals.md` (the hybrid seals; its
+sections 3 and 4 state what they leave out).
 
 Version 1 does this for Claude Code's memory. This paper describes what v1 is,
 how it works, and what it promises; it makes no claim beyond what is built.
@@ -111,7 +115,9 @@ serves a local API on loopback to the command line and the sync adapter.
 ### 3.1 Devices, the person secret and the recovery phrase
 
 Each device generates its own Ed25519 key at `cordelia init`. Keys never leave
-the device that made them. There is no account and no registration.
+the device that made them. There is no account and no registration. From the
+same seed a device derives an ML-KEM-768 key pair, which it signs with its
+Ed25519 key and publishes, so that others can seal secrets to it (§4).
 
 **One secret for each person.** A person's devices share a *person secret*:
 32 random bytes. Every channel of that person's own is derived from it and
@@ -145,7 +151,8 @@ it, with no phrase (§3.6).
 new device's key is typed on a device that is in (`add-device`), and that
 device's key is typed on the new one (`accept`), within an hour. The device
 that adds hands over the statement, the secret and a signed record of the
-addition, in a channel that only those two devices can derive. The phrase is
+addition, in a channel that only those two devices can derive; the secret
+travels in a hybrid seal to the new device (§4). The phrase is
 not typed to add: a device that is in vouches for the new one. So every
 device shows the addition until a person clears it there, and the next
 statement asks of each device added since whether it stays.
@@ -178,7 +185,7 @@ Where each channel's secret comes from:
 |---|---|---|
 | Personal | The person secret | Every device of the person. It holds what the devices tell each other: which names each syncs, the devices added since the last statement, and which statement each has applied |
 | A name's (memory) | The person secret and the name | Every device of the person, for every name |
-| Pair | The two devices' keys (X25519) | Those two devices. It is used for one thing: handing a device what it needs when it is added |
+| Pair | The two devices' keys (X25519) | Those two devices. It is used for one thing: handing a device what it needs when it is added. Nothing secret travels in it outside a hybrid seal (§4) |
 | The phrase's | The phrase | Whoever has the phrase. It holds, as it travels (§3.4), each statement that no later one was made after: one, or more where changes were made apart |
 
 A channel has no key ring, no list of members and no owner, and a node has
@@ -280,8 +287,8 @@ key they do not hold. Two roles matter in v1:
 Three things happen between a device and a relay:
 
 - **The show.** Each statement travels as one entry in the phrase's channel,
-  the *change entry*, always 32 KB: the statement, the new secret sealed to
-  each device it lists, and, sealed for the phrase alone, the new secret and
+  the *change entry*, always 64 KB: the statement, the new secret in a
+  hybrid seal to each device it lists (§4), and, sealed for the phrase alone, the new secret and
   up to eight before it; and, in the clear, its **lineage**: when it was
   made, and the hash of its statement and of each statement it was made
   after. Every device shows each relay, on every pass, the change entry of
@@ -482,6 +489,41 @@ each other, when two were made apart, and when each was made.
 devices, the list of a person's devices, or any key. No relay holds a key in
 any form.
 
+**Against a quantum computer.** Whoever records Cordelia's traffic, or copies
+a relay's store, may hope to open it once a quantum computer can solve
+X25519: harvest now, decrypt later. So every secret sent to a device is
+sealed with X25519 and ML-KEM-768 (FIPS 203) together: the person secret in
+each change entry and recovery, the secret and statement key in a hand-over,
+a shared channel's card in a share, and its new seed in an offer. A fresh
+X25519 key and an ML-KEM encapsulation give two shared secrets. HKDF-SHA256
+combines them, ML-KEM's first as in X25519MLKEM768, bound to the seal's
+purpose, the ephemeral and the recipient's X25519 keys, the ML-KEM ciphertext
+and the recipient's ML-KEM key, into an AES-256-GCM key. A seal stays shut
+while either half holds. A device's ML-KEM key pair is derived from the seed
+of its identity key, never from the Ed25519 scalar, which a quantum computer
+would recover from the public key. The device signs it and publishes it in
+its own key channel, where a relay keeps no other author's entries. A device
+seals nothing to a key whose ML-KEM key it lacks, and never falls back to
+X25519 alone. Connections between nodes and relays negotiate X25519MLKEM768
+in TLS 1.3 (RFC 10024), though what they carry is sealed end to end already.
+
+What stays classical, and why. Content is encrypted with AES-256-GCM, whose
+256-bit key a quantum computer can at best halve to about 128 bits of
+strength; the recovery phrase's 128 bits meet NIST's first security category.
+Signatures remain Ed25519: forging one needs a quantum computer at the time,
+and a recording holds nothing to forge. Once Ed25519 can be forged, a forger
+could sign an ML-KEM key for a device; closing that waits for post-quantum
+signatures. A pair channel's secret is still X25519 of the two devices' keys,
+but nothing secret travels in one outside a hybrid seal.
+
+Versions up to `v0.2.0-alpha.23` sealed with X25519 alone, and later versions
+refuse them at the handshake. What was sealed before the switch still opens
+with X25519: `cordelia renew` puts the person secret, and a reset by each
+shared channel's maker puts that channel, under hybrid seals from then on.
+The statement key outlives a renewal, so whoever opens an old hand-over can
+read the device keys and labels of later statements, never the secret, memory
+or messages.
+
 **Who can read a person's memory:** the devices that hold the person secret,
 and whoever holds the recovery phrase. Nobody else. Memory is never shared
 between people: an agent reads its memory as its own notes, so another
@@ -528,6 +570,7 @@ only a yes. What it cannot do is anything that asks for the recovery phrase.
 | No device left | `recover` on a new machine, with the phrase, brings back what the relays hold, and stops every other device until it is added again (§3.7). |
 | A device of yours that has been taken over adds a device | Made visible, not prevented: every device shows the addition until a person clears it, and the next statement asks whether it stays. It cannot remove a device: that takes the phrase. |
 | Two removals made apart, or an old statement shown again | A statement names every statement it was made after, and its change entry says so in the clear. A relay of this version keeps every change made apart, and one that is behind pushes none out; a relay of `v0.2.0-alpha.17` or earlier keeps one, and a removed device can push a removal out of it with a head of the other branch numbered above it, until it takes this version. Each device follows a change that lists it and that no key it knows to be removed can open, moving to it with no phrase; one for which there is none is closed until a change made with the phrase joins them. No statement brings a removed key back. |
+| A recording kept until a quantum computer can break X25519 | Every seal to a device is X25519 and ML-KEM-768 together, and relay connections negotiate X25519MLKEM768. What was sealed before `v0.2.0-alpha.24` stays open to it: `renew`, and a reset of each shared channel, put the secrets under hybrid seals from then on. |
 | Malicious file names | Only plain names are written, only inside the memory folder. |
 | Burst writes, floods | One size for every entry (64 KB), checked at every hop. Limits for a connection and for its address; a peer that keeps going over is cut off. A storage cap at relays that keeps what was there first. |
 
@@ -628,6 +671,10 @@ settlement layer is chosen), is in [`docs/vision.md`](docs/vision.md).
     list of the recovery phrase).
 11. RFC 8446, *The Transport Layer Security (TLS) Protocol Version 1.3*, 2018
     (§7.5, exporters: the value a proof is made over).
+12. NIST FIPS 203, *Module-Lattice-Based Key-Encapsulation Mechanism Standard*
+    (ML-KEM), 2024.
+13. RFC 10024, *Post-Quantum Traditional (PQ/T) Hybrid Key Agreement Mechanisms
+    for TLS 1.3*, 2026 (X25519MLKEM768).
 
 ## Appendix: parameters
 
@@ -642,7 +689,8 @@ settlement layer is chosen), is in [`docs/vision.md`](docs/vision.md).
 | Largest entry, as it travels | 64 KB of content and at most 1 KB more | `MAX_ITEM_BYTES`, `ENTRY_OVERHEAD_BYTES` |
 | Largest synced memory file, with its name | 60 KB | `MAX_ENTRY_NAME_AND_VALUE_BYTES` |
 | An entry's chain | 100 links | `MAX_ENTRY_LINKS` |
-| A change entry | 32 KB, always | `CHANGE_ENTRY_BYTES` |
+| A change entry | 64 KB, always (32 KB before `v0.2.0-alpha.24`, a layout a device still reads) | `CHANGE_ENTRY_BYTES`, `OLD_CHANGE_ENTRY_BYTES` |
+| A secret sealed to a device | 1,180 bytes, hybrid | `SEALED_SECRET_BYTES` |
 | Changes made apart that a relay, and a device, keep | 8 | `MAX_CHANGE_HEADS` |
 | Keys a device keeps as removed | 2,048 | `MAX_KNOWN_REMOVED` |
 | What a removed device wrote is cut from | the change's time, less 10 minutes | `REMOVAL_TAKEN_MARGIN_SECS` |
@@ -652,7 +700,7 @@ settlement layer is chosen), is in [`docs/vision.md`](docs/vision.md).
 | A relay keeps a channel that nobody uses | 90 days | `ENTRY_CHANNEL_UNUSED_DAYS` |
 | A relay, and a device, keep a delete | 90 days from when they stored it | `KEYED_TOMBSTONE_RETENTION_DAYS` |
 | A device keeps the secret of a generation it left | 90 days | `LEFT_SECRET_KEPT_DAYS` |
-| Devices a statement lists | 64 | `MAX_STATEMENT_DEVICES` |
+| Devices a change lists | 32 (a statement of the old layout, still read, lists up to 64) | `MAX_CHANGE_DEVICES`, `MAX_STATEMENT_DEVICES` |
 | Statements one phrase makes, and keys it removes | 256 each | `MAX_STATEMENT_NUMBER`, `MAX_STATEMENT_REMOVED` |
 | A key typed at `accept` opens for | 1 hour | `PAIR_KEY_TYPED_SECS` |
 | Adapter cycle | 5 s | `cordelia-sync` `CYCLE_SECS` |
@@ -664,4 +712,4 @@ their reasons in `docs/specs/parameter-rationale.md`; the adapter's live in
 
 ---
 
-*Version 3.0 draft -- Seed Drill -- AGPL-3.0-only*
+*Version 3.1 draft -- Seed Drill -- AGPL-3.0-only*
