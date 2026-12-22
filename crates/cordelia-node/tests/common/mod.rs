@@ -1770,10 +1770,29 @@ pub fn makes_a_phrase(device: &Node, label: &str) -> String {
 
 /// `cordelia add-device` on `adder`, for `new` under `label`, and
 /// `cordelia accept` on `new`, each with its yes. Returns what each said.
+/// Where `add-device` says that `new` is not updated, it tries again.
 pub fn adds(adder: &Node, new: &Node, label: &str) -> (String, String) {
-    let mut at = adder.at_terminal(&["add-device", &key_of(new), "--name", label]);
-    at.says("Type yes to go on").types("yes");
-    let added = at.done();
+    // `add-device` waits a minute for the new device's ML-KEM key at the
+    // relay, then says the device is not updated, with nothing done
+    // (decision 2026-12-16 (post-quantum seals), rule 9). On a loaded
+    // machine a device just started can put its key there later than
+    // that: as a person would, the test tries again, five times at most.
+    const NOT_UPDATED: &str = "is not updated. Nothing was done.";
+    let mut tries = 0;
+    let added = loop {
+        tries += 1;
+        let mut at = adder.at_terminal(&["add-device", &key_of(new), "--name", label]);
+        if at.says_one_of(&["Type yes to go on", NOT_UPDATED]) == 0 {
+            at.types("yes");
+            break at.done();
+        }
+        let said = at.refused();
+        assert!(
+            tries < 5,
+            "{}: add-device, {tries} times:\n{said}",
+            adder.name
+        );
+    };
     let accept = added
         .lines()
         .find_map(|line| line.trim().strip_prefix("cordelia accept "))
