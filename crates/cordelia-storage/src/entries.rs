@@ -961,6 +961,14 @@ mod tests {
     /// one from the highest down. Neither is ever refused for the other's
     /// writing: each offer is given one of the three answers. What the
     /// store holds never goes down, and ends at the highest.
+    ///
+    /// Each writer waits for the other's lock for as long as the other
+    /// writes. On a slow disk each commit holds the lock through its sync,
+    /// and SQLite's wait polls: it can miss every gap between the other's
+    /// commits until its usual 5 s run out. On CI's runners the whole test
+    /// has taken 37 s, where a quiet machine takes 0.2 s. A write refused
+    /// for a read made before it is refused at once, whatever the wait, so
+    /// the test still finds that.
     #[test]
     fn test_two_writers_at_once_are_each_given_one_of_the_three_answers() {
         let dir = tempfile::tempdir().unwrap();
@@ -975,6 +983,9 @@ mod tests {
             let path = path.clone();
             std::thread::spawn(move || {
                 let conn = db::open(&path).unwrap();
+                // Longer than the slowest whole test that CI has seen.
+                conn.busy_timeout(std::time::Duration::from_secs(60))
+                    .unwrap();
                 let mut answers = Vec::new();
                 let mut seen = 0;
                 for entry in order {
