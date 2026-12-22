@@ -195,11 +195,16 @@ fn add_device_accept_and_sync_through_a_relay() {
     assert_eq!(v["peers_returning"]["7d"]["node"], 0, "{v}");
     assert!(
         relay.cli(&["stats"]).contains(
-            "Returning:        0 of the 2 seen in the last week were seen before it, 2 are new"
+            "Returning:        0 of this week's 2 peers came before this week. 2 are new."
         ),
         "{}",
         relay.cli(&["stats"])
     );
+    // A device's peers are its relays, which the count leaves out: it
+    // says nothing of returning peers.
+    let said = a.cli(&["stats"]);
+    assert!(said.contains("Peers seen:"), "{said}");
+    assert!(!said.contains("Returning:"), "{said}");
     let metrics = relay.get_text("/api/v1/metrics");
     assert!(
         metrics.contains("cordelia_peers_seen{window=\"1d\",role=\"node\"} 2"),

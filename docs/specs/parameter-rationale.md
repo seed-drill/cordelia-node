@@ -1119,12 +1119,14 @@ it is needed for.
 
 **What it gives the count of returning peers:** a returning peer was seen
 before the week, and was never away for more than 8 days since. So it was
-seen in the 8 days before its first sighting of the week. A peer that comes
-back after more than 8 days away has been forgotten, and is counted as new.
-That holds even where it was seen 8 to 14 days ago, in the week before. To
-count "seen in the week before" exactly, a relay would keep each hash for
-14 days, with the days it was seen. That is a choice for later, and not
-made here.
+seen in the 8 days before its first sighting of the week. Against "seen in
+the week before", the error runs both ways. A peer that comes back after
+more than 8 days away has been forgotten, and is counted as new. That holds
+even where it was seen 8 to 14 days ago, in the week before. And a peer
+counted as returning may have been seen only in the day before the week
+before, 14 to 15 days ago, and then not for up to 8 days. To count "seen in
+the week before" exactly, a relay would keep each hash for 14 days, with
+the days it was seen. That is a choice for later, and not made here.
 
 ## 10. Local History Parameters
 

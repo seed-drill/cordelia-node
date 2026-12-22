@@ -245,7 +245,10 @@ The same counts are on the node's `/api/v1/metrics` (Prometheus format,
 
 To count distinct peers, a relay keeps a keyed hash of each peer's public
 key, made with a secret that never leaves the relay, and drops it 8 days
-after the peer was last seen. It keeps no list of keys.
+after the peer was last seen. It keeps no list of keys. Beside each hash
+it keeps when the peer was first seen and when it was last seen. The
+count of returning peers uses the first-seen time, so a published count
+now rests on it (issue #39).
 
 ## 6. Upgrade
 

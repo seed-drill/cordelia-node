@@ -1714,7 +1714,7 @@ mod tests {
         };
         assert_eq!(
             returning_line(&usage),
-            "Returning:        5 of the 7 seen in the last week were seen before it, 2 are new",
+            "Returning:        5 of this week's 7 peers came before this week. 2 are new.",
         );
     }
 

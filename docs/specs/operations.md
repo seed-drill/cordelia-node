@@ -579,11 +579,11 @@ System channels (prefixed `__`) are hidden by default. Use `--all` to include th
 > the entries stored and their encrypted size, counted on a relay as a
 > device counts them (decision 2026-11-10 (older kind), rule 3); the names
 > held, or the channels a relay holds; the distinct peers seen in the last
-> day and week; of the week's peers, how many were seen before the week and
-> how many are new (issue #39; `peers_returning` and `peers_new` in
-> `--json`); and the channels active in the last day and week. **On a
-> relay it also prints its room against its cap,** `max_storage_bytes`
-> (decision 2026-10-04 §2.5):
+> day and week; and the channels active in the last day and week. **On a
+> relay it also prints** how many of the week's peers came before the week
+> too, and how many are new (issue #39; `peers_returning` and `peers_new`
+> in `--json`, on any node), and **its room against its cap,**
+> `max_storage_bytes` (decision 2026-10-04 §2.5):
 >
 > ```
 > Storage:          <used> used of <allowed> allowed (<n> channels, <m> entries)

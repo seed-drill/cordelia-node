@@ -224,7 +224,11 @@ pub(crate) fn cmd_stats(config_path: &str, json: bool) -> anyhow::Result<()> {
         "Peers seen:       {} in the last day, {} in the last week (plus {} and {} relays)",
         usage.peers_1d, usage.peers_7d, usage.relays_1d, usage.relays_7d
     );
-    println!("{}", returning_line(&usage));
+    // Only a relay's peers are devices: a device's are its relays, which
+    // the count leaves out (issue #39).
+    if config.network.role == "relay" {
+        println!("{}", returning_line(&usage));
+    }
     println!(
         "Active channels:  {} in the last day, {} in the last week",
         usage.channels_active_1d, usage.channels_active_7d
@@ -233,11 +237,12 @@ pub(crate) fn cmd_stats(config_path: &str, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What `cordelia stats` says of the week's peers that are no relay: how
-/// many were seen before the week, and how many are new (issue #39).
+/// What `cordelia stats` says on a relay of the week's peers that are no
+/// relay: how many came before the week too, and how many are new (issue
+/// #39).
 pub(crate) fn returning_line(usage: &cordelia_storage::usage::Usage) -> String {
     format!(
-        "Returning:        {} of the {} seen in the last week were seen before it, {} are new",
+        "Returning:        {} of this week's {} peers came before this week. {} are new.",
         usage.peers_7d_returning, usage.peers_7d, usage.peers_7d_new
     )
 }
