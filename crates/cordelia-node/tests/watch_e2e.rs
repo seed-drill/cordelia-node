@@ -234,17 +234,14 @@ fn the_metrics_listener_serves_the_counts_with_no_token_and_nothing_else() {
             .unwrap_or_else(|| panic!("no {name}:\n{connected}"))
             .1
     };
-    // When it started: before now, and by no more than it has run.
+    // When it started: now, less the time it has run, to within 2 s.
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs_f64();
     let started = value("cordelia_start_time_seconds");
     let ran = value("cordelia_uptime_seconds");
-    assert!(
-        started <= now && now - started <= ran + 2.0,
-        "{started} {ran} {now}"
-    );
+    assert!((started + ran - now).abs() <= 2.0, "{started} {ran} {now}");
     // The governor ticks, every 2 s in the harness.
     let ticks = value("cordelia_governor_ticks_total");
     assert!(ticks >= 1.0, "{connected}");
