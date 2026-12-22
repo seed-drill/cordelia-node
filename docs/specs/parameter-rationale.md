@@ -2871,6 +2871,18 @@ and is less than a person notices at a start; a node that does hold the
 lock holds it for as long as it runs, so a second node still refuses, half a
 second later.
 
+#### LOG_CUT_BYTES = 10,485,760 (10 MiB)
+
+**Rationale:** On macOS, launchd writes a person's node's output to
+`~/.cordelia/logs/cordelia.log`, as the installer's plist says, and nothing
+else ever cuts that file: one Mac had 108 MB after 11 weeks, about 1.3 MB a
+day, and Console stalls on a file of 100 MB (issue #394). So the node cuts
+it: once it holds this much, it is renamed to `cordelia.log.1`, in place of
+the one before, and a new file begins. The log then holds at most about
+20 MiB, a week or two at that rate, which is enough to read back after a
+fault on a person's own machine. Under systemd the journal keeps its own
+limits, and nothing is cut.
+
 ### 12.12 Messages Between Your Own Agents
 
 The constants of the [decision record of 2026-10-09](../decisions/2026-10-09-messages-between-your-own-agents.md),

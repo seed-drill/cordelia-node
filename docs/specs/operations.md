@@ -748,6 +748,8 @@ When logging to a file:
 
 When logging to stderr (default): no rotation. Rely on the system service manager (journald, launchd) for log management.
 
+> **v1 status.** A node logs to its standard output, and the `[logging]` file settings are not built. Under systemd the journal keeps its own limits. On macOS launchd cuts nothing, so where the output is `~/.cordelia/logs/cordelia.log`, as the installer's plist sets it, the node cuts that file itself at `LOG_CUT_BYTES` (10 MiB): it is renamed to `cordelia.log.1`, in place of the one before, and a new file begins (issue #394).
+
 ### 6.4 Sensitive Data Redaction
 
 The following MUST NOT appear in log output at any level:

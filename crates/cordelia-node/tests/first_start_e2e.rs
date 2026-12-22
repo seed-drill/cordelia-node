@@ -190,6 +190,40 @@ fn a_node_that_starts_makes_its_data_directory_its_owners_alone() {
     );
 }
 
+/// A node whose output is the log's file in its data directory, as launchd
+/// writes it on macOS, cuts that file once it is full (issue #394). Here
+/// an earlier version left it full: after the node's first line it is
+/// kept whole as `cordelia.log.1`, and the node's later lines go to a new
+/// `cordelia.log`, through the output launchd gave it. The node goes on.
+#[cfg(unix)]
+#[test]
+fn a_node_whose_output_is_its_full_log_file_cuts_it() {
+    use cordelia_core::protocol::LOG_CUT_BYTES;
+    let mut device = node("laptop", "personal", None);
+    let logs = device.data_dir().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let (file, kept) = (logs.join("cordelia.log"), logs.join("cordelia.log.1"));
+    let line = "a line that an earlier version wrote\n";
+    let full = line.repeat(usize::try_from(LOG_CUT_BYTES).unwrap() / line.len() + 1);
+    std::fs::write(&file, &full).unwrap();
+    let out = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap();
+    device.start_writing_to(out);
+    wait_for("the device is up", &[&device], 30, || healthy(&device));
+    wait_for("the node writes on in a new file", &[&device], 30, || {
+        let new = std::fs::metadata(&file).ok()?.len();
+        (kept.exists() && new > 0).then_some(())
+    });
+    let was = std::fs::read_to_string(&kept).unwrap();
+    assert!(was.starts_with(&full), "the full file is kept whole");
+    assert!(was.len() - full.len() < 64 * 1024, "{}", &was[full.len()..]);
+    let now = std::fs::read_to_string(&file).unwrap();
+    assert!(!now.contains(line) && now.len() < 1024 * 1024, "{now}");
+    healthy(&device).expect("the node goes on");
+}
+
 /// A second node started on the data directory of one that runs says so
 /// and changes nothing (decision 2026-10-04 §10.1): the first holds the
 /// lock for as long as it runs, and goes on. Once the first has stopped,

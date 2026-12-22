@@ -29,6 +29,8 @@ mod indicator;
 mod info_cmd;
 mod init_cmd;
 mod local_api;
+#[cfg(unix)]
+mod log_cut;
 mod msg_cmd;
 mod p2p;
 mod person_cmd;
@@ -300,8 +302,10 @@ async fn shutdown_signal() {
 /// stdout, in `format` (#105). Text is in colour only at a terminal, where
 /// `NO_COLOR` is not set. JSON is one object a line, never in colour, with
 /// each field of an event beside its message and the part of the node
-/// that wrote it (`target`).
-fn init_tracing(level: &str, format: config::LogFormat) {
+/// that wrote it (`target`). Where stdout is the log's file in `data_dir`,
+/// as launchd writes it on macOS, the node cuts the file itself (issue
+/// #394, [`log_cut`]).
+fn init_tracing(level: &str, format: config::LogFormat, data_dir: &std::path::Path) {
     use std::io::IsTerminal;
     use tracing_subscriber::EnvFilter;
 
@@ -309,6 +313,10 @@ fn init_tracing(level: &str, format: config::LogFormat) {
         .unwrap_or_else(|_| EnvFilter::new(format!("cordelia={level},actix_web=warn")));
 
     let log = tracing_subscriber::fmt().with_env_filter(filter);
+    #[cfg(unix)]
+    let log = log.with_writer(std::sync::Mutex::new(log_cut::NodeLog::cut_at(data_dir)));
+    #[cfg(not(unix))]
+    let _ = data_dir;
     match format {
         config::LogFormat::Text => {
             let colour = std::io::stdout().is_terminal()
