@@ -11374,11 +11374,13 @@ async fn a_relay_counts_who_it_turns_away_and_each_churn_where_warm_churn_closes
 
 /// A relay closes no connection by warm churn (decision 2026-10-22 §7.6,
 /// change A; issue #68). A relay that churns every two seconds lists a
-/// second relay, and three devices are connected to it. A fourth device
-/// connects and goes, so the relay holds a cold peer: that is when warm
-/// churn would close a warm one. Through six churns every device keeps
-/// the connection it had, and the link to the listed relay is not
-/// closed. The relay counts each churn, and nothing closed by warm churn.
+/// second relay, and three devices are connected to it. Its governor
+/// keeps no peer hot, so each peer is warm, the listed relay among them:
+/// where warm churn would reach it. A fourth device connects and goes, so
+/// the relay holds a cold peer: that is when warm churn would close a warm
+/// one. Through six churns every device keeps the connection it had, and
+/// the link to the listed relay is not closed. The relay counts each
+/// churn, and nothing closed by warm churn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_relay_closes_no_connection_by_warm_churn() {
     const CHURNS: u64 = 6;
@@ -11391,6 +11393,13 @@ async fn a_relay_closes_no_connection_by_warm_churn() {
     let listed_key = listed.cli(&["id"]).trim().to_string();
     let mut relay = node_with_relays("relay-one", "relay", &[(listed_at, Some(listed_key))]);
     relay.churn_every_secs(2);
+    // No peer hot: a relay keeps a listed relay hot (hot_min_relays), and
+    // warm churn reaches only a warm peer.
+    let config = std::fs::read_to_string(relay.config()).unwrap();
+    let hot = "hot_min = 1\nhot_max = 10\n";
+    assert_eq!(config.matches(hot).count(), 1, "{config}");
+    let none_hot = "hot_min = 0\nhot_max = 0\nhot_min_relays = 0\n";
+    std::fs::write(relay.config(), config.replace(hot, none_hot)).unwrap();
     relay.start();
     let both = [&relay, &listed];
     wait_for("relay healthy", &both, 30, || healthy(&relay));
@@ -11425,6 +11434,13 @@ async fn a_relay_closes_no_connection_by_warm_churn() {
     wait_for("the device that went is a cold peer", &both, 30, || {
         (peers(&text(), "cold") >= 1).then_some(())
     });
+    // Each connected peer is warm, the listed relay among them.
+    let said = text();
+    assert_eq!(
+        (peers(&said, "hot"), peers(&said, "warm")),
+        (0, 4),
+        "{said}"
+    );
     let link_closures = |text: &str| -> u64 {
         text.lines()
             .filter_map(|line| line.strip_prefix("cordelia_relay_link_closures_total{"))

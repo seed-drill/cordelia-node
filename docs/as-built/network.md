@@ -39,9 +39,9 @@ least one hot peer a relay; a relay's own file may set more.
 
 - It promotes warm peers to hot at random, never a bootnode, so a peer cannot choose its place.
 - A peer silent for 90 s (three missed pings, 30 s apart) is reaped.
-- Once an hour, with up to five minutes of jitter, churn closes a fifth of the warm peers and swaps one hot peer.
+- Once an hour, with up to five minutes of jitter, churn swaps one hot peer. On a bootnode it also closes a fifth of the warm peers. A relay's warm churn closes nothing (decision 2026-10-22 §7.6, issue #68).
 - A breach of a rate limit, a bad identity or abuse bans a peer for 15 minutes, an hour or 8 hours, doubling each time up to 7 days.
-- `governor_for` in `p2p.rs` is where the role decides: a personal node dials only relays, and **churn never closes one of its relays** (decision 2026-10-17 §2).
+- `governor_for` in `p2p.rs` is where the role decides. A personal node dials only relays, and **churn never closes one of its relays** (decision 2026-10-17 §2). A relay's warm churn **closes no connection** (decision 2026-10-22 §7.6). A bootnode churns as before.
 
 The loop also dials each configured relay that is not connected, again and
 again: the wait doubles from one tick to 30 s while none is connected, and

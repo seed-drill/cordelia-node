@@ -148,7 +148,7 @@ Defaults match the Personal Node profile (network-protocol.md SS8.6). Override f
 | `warm_max` | integer | `10` | >= `warm_min` | Maximum warm+hot peers. | SS5.3, SS8.6 |
 | `cold_max` | integer | `50` | >= `warm_max` | Maximum cold (known, not connected) peers. | SS5.3, SS8.6 |
 | `tick_interval_secs` | integer | `10` | >= 1 | Governor tick interval. Each tick evaluates promotions, demotions, and churn. | SS5.4, SS12.2 |
-| `churn_interval_secs` | integer | `3600` | > 0 | Base churn interval. Warm peers swapped with cold to prevent topology ossification. A personal node never closes, by churn, its connection to a relay it is set up with. | SS5.4, SS12.2; decision 2026-10-17 §2 |
+| `churn_interval_secs` | integer | `3600` | > 0 | Base churn interval. Warm peers swapped with cold to prevent topology ossification. A personal node never closes, by churn, its connection to a relay it is set up with. A relay's warm churn closes no connection. | SS5.4, SS12.2; decision 2026-10-17 §2; decision 2026-10-22 §7.6 |
 | `churn_jitter_secs` | integer | `300` | >= 0 | Random jitter added to churn interval (0 to this value). Prevents correlated churn across nodes. | SS5.4, SS12.2 |
 | `churn_fraction` | float | `0.2` | (0.0, 1.0] | Fraction of warm peers swapped per churn cycle. | SS5.4, SS12.2 |
 | `min_warm_tenure_secs` | integer | `300` | >= 60 | Minimum warm time before Hot promotion. Anti-Sybil guard. Bypassed when `hot < hot_min`. | SS5.4, SS12.2 |

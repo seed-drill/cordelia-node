@@ -1634,7 +1634,7 @@ fn edits_arrive_as_fast_while_one_of_two_relays_is_down() {
     }
 }
 
-/// **A device that its relay's warm churn closed, while its other relay
+/// **A device whose relay closed its connection, while its other relay
 /// is down, takes what waits for it as soon as its wake is over**
 /// (decision 2026-10-04 §4.6; decision 2026-10-22, bars 2, 9 and 15).
 /// Two devices of one person, each set up with two relays, the second
@@ -1675,7 +1675,7 @@ fn a_device_closed_by_its_relay_takes_what_waits_as_soon_as_its_wake_is_over() {
     for (round, after) in closed_by_its_relay(true).iter().enumerate() {
         assert!(
             *after <= most,
-            "round {round}: the edit arrived {after:?} after the connections were made again, \
+            "round {round}: the edit arrived {after:?} after the reader connected again, \
              above two dials of {STREAM_TIMEOUT_SECS} s and the {:?} after them: the wake \
              waited for a relay whose dial had failed",
             most - Duration::from_secs(2 * STREAM_TIMEOUT_SECS),
@@ -1686,9 +1686,10 @@ fn a_device_closed_by_its_relay_takes_what_waits_as_soon_as_its_wake_is_over() {
 /// Two devices of one person, each set up with a first relay, and with a
 /// second that is stopped where `second_down`. In each of three rounds the
 /// first relay stops and starts again, which closes both devices'
-/// connections: their only path. As soon as both have their connections
-/// made again, an edit is written on one, and its arrival at the other is
-/// timed from then.
+/// connections: their only path. Each device's own connection made again
+/// is seen as it comes. The one that connects again last is the reader.
+/// As soon as it connects, an edit is written on the other, and its
+/// arrival is timed from the reader's own connection.
 fn closed_by_its_relay(second_down: bool) -> Vec<std::time::Duration> {
     use std::time::{Duration, Instant};
     // Each round begins 64 s after the one before, as a churn of 63 s on
@@ -1757,16 +1758,31 @@ fn closed_by_its_relay(second_down: bool) -> Vec<std::time::Duration> {
                 .map(|n| format!("\n===== {} =====\n{}", n.name, n.log_tail()))
                 .collect()
         };
-        wait_for(
-            "both devices connect to the first relay again",
-            &all,
-            120,
-            || (connections(&a) > made.0 && connections(&b) > made.1).then_some(()),
-        );
-        let reconnected = Instant::now();
-        let (reader, reader_mem, writer_mem) = match round % 2 {
-            0 => (&a, &a_mem, &b_mem),
-            _ => (&b, &b_mem, &a_mem),
+        // When each device connected again, by its own count.
+        let mut again: [Option<Instant>; 2] = [None, None];
+        let since = Instant::now();
+        while again.iter().any(Option::is_none) {
+            for (when, (device, before)) in again.iter_mut().zip([(&a, made.0), (&b, made.1)]) {
+                if when.is_none() && connections(device) > before {
+                    *when = Some(Instant::now());
+                }
+            }
+            assert!(
+                since.elapsed() < Duration::from_secs(120),
+                "round {round}: a device did not connect to the first relay again{}",
+                logs()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let [Some(a_again), Some(b_again)] = again else {
+            unreachable!("the loop ends once both are seen")
+        };
+        // The reader is the one that connected again last: the writer is
+        // connected by then, and the reader's wake has just begun.
+        let (reader, reader_mem, writer_mem, reconnected) = if a_again >= b_again {
+            (&a, &a_mem, &b_mem, a_again)
+        } else {
+            (&b, &b_mem, &a_mem, b_again)
         };
         // Written as the reader wakes: it is what waits for it.
         let text = format!("written as the reader woke, round {round}\n");
