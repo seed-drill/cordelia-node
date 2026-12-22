@@ -7035,10 +7035,10 @@ mod tests {
             allowed,
             u64::from(ENTRY_REQUESTS_PER_PEER_PER_MINUTE) * MAX_CONNECTIONS_PER_IP as u64
         );
-        // Another address is not affected.
+        // Another address is not affected, for a key not used above.
         let elsewhere: std::net::IpAddr = "192.0.2.8".parse().unwrap();
         assert_eq!(
-            rates.request(&peer(9), elsewhere, Protocol::EntryPush),
+            rates.request(&peer(99), elsewhere, Protocol::EntryPush),
             Ok(())
         );
 
