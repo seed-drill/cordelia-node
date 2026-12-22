@@ -3712,11 +3712,15 @@ the least of eleven rounds each, taken in turn): about 15 ns a take untimed
 and 84 ns timed, so timing costs about 69 ns; a take with a mutex taken
 under it, about 29 ns untimed and 106 ns timed, so 77 ns. Both are under
 the 120 ns bar, on a machine of 4 cores. So every take is timed, and none
-is sampled. The test is in `cordelia-core`, which is optimised in every
-build (`Cargo.toml`), so the lock it times is compiled optimised, as a
-relay's release build runs it. In a debug build of the node the lock's
-take, which is generic over what it holds, is compiled at the node's level,
-and is not.
+is sampled. The test now takes the least of 1,100 rounds of 10,000 takes:
+on a busy machine a round of a million, about 60 ms, is put off its core
+in every round, and the least of them measured twice the cost (up to 133
+ns). Beside eight busy loops on four cores, the short rounds measured 52 to
+56 ns, as on a quiet machine. The test is in `cordelia-core`, which is
+optimised in every build (`Cargo.toml`), so the lock it times is compiled
+optimised, as a relay's release build runs it. In a debug build of the node
+the lock's take, which is generic over what it holds, is compiled at the
+node's level, and is not.
 
 **Derivation:** `LOCK_HOLD_MEDIAN_NANOS / 100`.
 

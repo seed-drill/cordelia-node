@@ -709,13 +709,18 @@ mod tests {
         assert_eq!(lock.times().hold(Kind::Other).count, 2);
     }
 
-    /// The nanoseconds that one take of each of `takes` costs: a million
-    /// of each, the least of several rounds, the rounds of each taken in
-    /// turn so that each meets the machine as the others do. The least is
-    /// the cost, and the rest is what else the machine was doing.
+    /// The nanoseconds that one take of each of `takes` costs: eleven
+    /// million of each, the least of many rounds, the rounds of each taken
+    /// in turn so that each meets the machine as the others do. The least
+    /// is the cost, and the rest is what else the machine was doing.
+    ///
+    /// A round is short, well under a millisecond, so that many run
+    /// without the thread being put off its core. On a busy machine a
+    /// round of a million timed takes, about 60 ms, was put off in every
+    /// round, and the least of them measured twice the cost.
     fn costs_of<const N: usize>(takes: [&dyn Fn(); N]) -> [f64; N] {
-        const TAKES: u32 = 1_000_000;
-        const ROUNDS: usize = 11;
+        const TAKES: u32 = 10_000;
+        const ROUNDS: usize = 1_100;
         let mut least = [f64::INFINITY; N];
         for _ in 0..ROUNDS {
             for (take, least) in takes.iter().zip(&mut least) {
@@ -730,9 +735,9 @@ mod tests {
         least
     }
 
-    /// What timing a take costs (decision 2026-10-22 §1.1, rule 5): a
-    /// million takes of a timed lock, and a million of the `Mutex` it
-    /// wraps, each the least of several rounds; and the same of a take
+    /// What timing a take costs (decision 2026-10-22 §1.1, rule 5): takes
+    /// of a timed lock, and takes of the `Mutex` it wraps, each the least
+    /// of many rounds ([`costs_of`]); and the same of a take
     /// with a mutex taken under it, as a relay takes its rates or its
     /// room. Each difference is under 1% of the median hold that §1.4
     /// measured (LOCK_TIMING_COST_MAX_NANOS), so every take is timed and
