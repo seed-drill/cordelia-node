@@ -48,6 +48,13 @@ const MEMBER_READS: u64 = 20;
 /// seconds: each read asks the relays for a share once.
 const JOINER_READS: u64 = 5;
 
+/// How often a device whose ask a test looks at reads the list, in
+/// seconds. What its ask came to stays only until the next read, which
+/// types the key again. So the reads are well apart from the passes,
+/// every ten seconds: at reads every [`JOINER_READS`], a read could come
+/// milliseconds after each ask.
+const ASKER_READS: u64 = 30;
+
 /// What every making anew says before its new channel line (decision
 /// 2026-11-06 (joining), rule 5).
 const PUT_THE_LINE: &str = "If a repository's list names this channel, put this line in place \
@@ -1033,7 +1040,7 @@ fn only_the_named_channel_is_taken_and_only_keys_on_the_list_are_handed_it() {
     let relay = relay_started();
     let host = Host::new();
     let bob = person("desktop", "bob-desktop", &relay, Some(MEMBER_READS));
-    let alice = person("laptop", "alice-laptop", &relay, Some(JOINER_READS));
+    let alice = person("laptop", "alice-laptop", &relay, Some(ASKER_READS));
     let all = [&relay, &alice, &bob];
     let (alice_key, bob_key) = (key_of(&alice), key_of(&bob));
     let (carol, dave, erin) = (key_off(0xC0), key_off(0xD0), key_off(0xE0));
@@ -1082,13 +1089,16 @@ fn only_the_named_channel_is_taken_and_only_keys_on_the_list_are_handed_it() {
     )
     .unwrap();
 
+    // One read of the shares, for the wait and the checks after it: a
+    // second could find a share the first did not.
     let shares = wait_for(
         "Bob's node hands the channel to Dave's key",
         &all,
         300,
         || {
             let shares = shares_of(&bob);
-            handed(&bob, &dave, &channel).then_some(shares)
+            let handed = |share: &ShareMade| share.key == dave && share.channel == channel;
+            shares.iter().any(handed).then_some(shares)
         },
     );
     assert_eq!(view_of(&bob)["read"]["commit"], merged.as_str());
