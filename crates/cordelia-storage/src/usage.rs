@@ -293,6 +293,35 @@ mod tests {
         assert_eq!(returning_and_new(&conn, week).unwrap(), (2, 3));
     }
 
+    /// The edges of the week (issue #39). A peer first seen at its very
+    /// start is new, and one first seen a second before is returning. A
+    /// peer last seen at its very start is one of the week's, and one last
+    /// seen a second before is in neither count. The week's peers and its
+    /// two counts agree at each edge.
+    #[test]
+    fn the_weeks_edges_are_counted_as_its_peers_are() {
+        let conn = db::open_in_memory().unwrap();
+        let now = 1_800_000_000;
+        let week = now - 7 * DAY;
+        let seen = |hash: u8, at: &[i64]| {
+            for t in at {
+                record_sighting(&conn, &[hash; 32], false, *t).unwrap();
+            }
+        };
+        // First seen at the week's start: new.
+        seen(1, &[week, now]);
+        // First and last seen at the week's start: one of the week's, new.
+        seen(2, &[week]);
+        // First seen a second before the week: returning.
+        seen(3, &[week - 1, now]);
+        // Last seen at the week's start, first seen before: returning.
+        seen(4, &[week - DAY, week]);
+        // Last seen a second before the week: in neither count.
+        seen(5, &[week - DAY, week - 1]);
+        assert_eq!(returning_and_new(&conn, week).unwrap(), (2, 2));
+        assert_eq!(peers_seen(&conn, week).unwrap(), (0, 4));
+    }
+
     #[test]
     fn test_empty_node_counts_nothing() {
         let conn = db::open_in_memory().unwrap();
