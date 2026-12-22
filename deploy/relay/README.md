@@ -153,7 +153,10 @@ relay to one core, and so to 6 MiB for its cores.
    resolve (step 4). Then each relay shows the other within a minute.
    `docker exec cordelia-relay1 cordelia peers` lists each connected peer:
    its key, role, address, how long it has been connected, and when it was
-   last heard from.
+   last heard from. That last, IDLE, is the time since a packet last came
+   in on the connection, as of the last tick (10 s). A peer that is still
+   there sends one at least every 15 s. One that has gone silent shows
+   longer, until the connection closes after 60 s.
 3. **Restart keeps the identity.** `docker restart cordelia-relay1`, then
    `docker logs --tail 5 cordelia-relay1`: the same node key, and no "first
    start" line.
@@ -186,6 +189,9 @@ what the relay holds and how much it is used, as counts only:
   ([decision 2026-11-10](../../docs/decisions/2026-11-10-removing-the-older-kind.md),
   rule 3);
 - distinct peers seen in the last day and week, relays counted apart;
+- of the week's peers, how many were seen before the week and how many are
+  new (`Returning:`). A peer away for more than 8 days is forgotten, and is
+  new when it comes back;
 - channels in which it stored an entry in the last day and week.
 
 **Storage.** `max_storage_bytes` (under `[node]` in the relay's config; 1
@@ -233,8 +239,9 @@ that stays full needs a larger cap.
 
 The same counts are on the node's `/api/v1/metrics` (Prometheus format,
 127.0.0.1:9473, bearer token in `node-token` on the data volume) as
-`cordelia_peers_seen`, `cordelia_channels_active`, `cordelia_items_stored`
-and `cordelia_content_bytes_stored`.
+`cordelia_peers_seen`, `cordelia_peers_returning`, `cordelia_peers_new`,
+`cordelia_channels_active`, `cordelia_items_stored` and
+`cordelia_content_bytes_stored`.
 
 To count distinct peers, a relay keeps a keyed hash of each peer's public
 key, made with a secret that never leaves the relay, and drops it 8 days

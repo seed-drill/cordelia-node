@@ -1753,7 +1753,10 @@ pub struct PeerSnapshot {
     pub address: String,
     /// Seconds since the connection was made.
     pub connected_secs: u64,
-    /// Seconds since anything was last heard from the peer.
+    /// Seconds since a packet last came in on the connection, as of the
+    /// governor's last tick (#41). A peer that is still there sends one at
+    /// least every QUIC_KEEPALIVE_INTERVAL_SECS (15 s). A silent peer's
+    /// count grows until QUIC_MAX_IDLE_TIMEOUT_SECS (60 s) closes it.
     pub idle_secs: u64,
 }
 

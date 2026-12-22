@@ -184,16 +184,33 @@ fn add_device_accept_and_sync_through_a_relay() {
             .then_some(())
     });
 
-    // The relay's usage counts: two devices seen, as counts only.
+    // The relay's usage counts: two devices seen, as counts only. Both
+    // are new this week, and neither returning (issue #39).
     wait_for("the relay counts two peers", &all, 30, || {
         let v: serde_json::Value = serde_json::from_str(&relay.cli(&["stats", "--json"])).ok()?;
         (v["peers_seen"]["1d"]["node"] == 2 && v["peers_seen"]["7d"]["relay"] == 0).then_some(())
     });
+    let v: serde_json::Value = serde_json::from_str(&relay.cli(&["stats", "--json"])).unwrap();
+    assert_eq!(v["peers_new"]["7d"]["node"], 2, "{v}");
+    assert_eq!(v["peers_returning"]["7d"]["node"], 0, "{v}");
+    assert!(
+        relay.cli(&["stats"]).contains(
+            "Returning:        0 of the 2 seen in the last week were seen before it, 2 are new"
+        ),
+        "{}",
+        relay.cli(&["stats"])
+    );
     let metrics = relay.get_text("/api/v1/metrics");
     assert!(
         metrics.contains("cordelia_peers_seen{window=\"1d\",role=\"node\"} 2"),
         "{metrics}"
     );
+    for line in [
+        "cordelia_peers_new{window=\"7d\",role=\"node\"} 2",
+        "cordelia_peers_returning{window=\"7d\",role=\"node\"} 0",
+    ] {
+        assert!(metrics.contains(line), "{line}\n{metrics}");
+    }
     assert!(
         !metrics.contains(&device_keys[0]),
         "metrics carry counts, not keys"
@@ -773,6 +790,67 @@ fn the_bar_counts_every_relay_the_device_is_connected_to() {
         tooltip.contains(&format!("Relays: {hot} connected")),
         "{tooltip}"
     );
+}
+
+/// IDLE in `cordelia peers` is the time since a packet last came in on the
+/// connection (#41), so a peer that goes silent shows before QUIC's idle
+/// timeout closes it. The device is stopped (SIGSTOP), so it sends
+/// nothing, not even QUIC's acknowledgements. Its relay then shows it
+/// idle for longer than any live peer is: QUIC_KEEPALIVE_INTERVAL_SECS
+/// and a tick, and still connected. Before, IDLE was set again at each
+/// tick of the governor, and stayed under a tick. When the device goes
+/// on (SIGCONT), its packets come in, and IDLE falls back.
+#[test]
+fn a_silent_peer_shows_idle_before_its_connection_is_closed() {
+    use cordelia_core::protocol::{QUIC_KEEPALIVE_INTERVAL_SECS, QUIC_MAX_IDLE_TIMEOUT_SECS};
+    let relay = relay_started();
+    let mut laptop = device_started("laptop", &relay);
+    let key = key_of(&laptop);
+    let idle_of = |relay: &Node| -> Option<u64> {
+        let peers = relay.get("/api/v1/peers")?;
+        peers["peers"]
+            .as_array()?
+            .iter()
+            .find(|peer| peer["key"] == key.as_str())?["idle_secs"]
+            .as_u64()
+    };
+    wait_for("the relay lists the laptop", &[&relay, &laptop], 30, || {
+        idle_of(&relay)
+    });
+    // Longer than a live peer is ever idle: its keep-alive, and two of the
+    // harness's ticks (2 s) for the look.
+    let silent = QUIC_KEEPALIVE_INTERVAL_SECS + 5;
+    let signal = |name: &str| {
+        let pid = laptop.child.as_ref().unwrap().id().to_string();
+        let done = Command::new("kill")
+            .args([&format!("-{name}"), &pid])
+            .status()
+            .unwrap();
+        assert!(done.success(), "kill -{name}");
+    };
+    signal("STOP");
+    let stopped = Instant::now();
+    let seen = wait_for(
+        "the relay shows the stopped laptop idle",
+        &[&relay],
+        QUIC_MAX_IDLE_TIMEOUT_SECS - 5,
+        || idle_of(&relay).filter(|idle| *idle >= silent),
+    );
+    // Seen while QUIC still holds the connection, and so before the idle
+    // timeout could close it.
+    assert!(
+        stopped.elapsed() < Duration::from_secs(QUIC_MAX_IDLE_TIMEOUT_SECS),
+        "seen {seen} s idle after {:?}",
+        stopped.elapsed()
+    );
+    signal("CONT");
+    wait_for(
+        "the laptop's packets come in again",
+        &[&relay, &laptop],
+        30,
+        || idle_of(&relay).filter(|idle| *idle < silent),
+    );
+    laptop.stop();
 }
 
 /// `cordelia channels` names no command that does not exist: a relay that

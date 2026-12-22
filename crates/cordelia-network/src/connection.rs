@@ -16,7 +16,7 @@ use rustls::pki_types::CertificateDer;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tracing::{debug, info};
 
@@ -116,6 +116,44 @@ pub struct PeerConnection {
     /// connections, rule 12): dialled as one, or accepted from a listed
     /// relay's address with its key.
     pub listed_settings: bool,
+    /// When a packet last came in on the connection, as the node last
+    /// looked ([`ConnectionManager::note_received`], #41).
+    pub received: Received,
+}
+
+/// When a packet last came in on a connection (#41): the count of UDP
+/// datagrams that QUIC says the connection has received, as the node last
+/// looked, and when that count last moved. QUIC keeps no time of the last
+/// packet, so the count is looked at, and the time is as good as how often
+/// it is looked at. A peer that is still there sends a packet at least
+/// every QUIC_KEEPALIVE_INTERVAL_SECS, so a time much longer than that is
+/// a peer gone silent, before QUIC_MAX_IDLE_TIMEOUT_SECS closes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Received {
+    datagrams: u64,
+    at: Instant,
+}
+
+impl Received {
+    /// What has come in on a connection when it is kept: `datagrams` so
+    /// far, at `now`.
+    pub fn new(datagrams: u64, now: Instant) -> Self {
+        Self { datagrams, at: now }
+    }
+
+    /// Note the count of datagrams received, `datagrams`, at `now`. Where
+    /// it moved, a packet came in since the last look, and `now` is its
+    /// time.
+    pub fn note(&mut self, datagrams: u64, now: Instant) {
+        if datagrams != self.datagrams {
+            *self = Self::new(datagrams, now);
+        }
+    }
+
+    /// How long it is at `now` since a packet was seen to come in.
+    pub fn since(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.at)
+    }
 }
 
 /// Data needed by spawned connect/accept tasks. All fields Clone.
@@ -227,6 +265,26 @@ impl ConnectionManager {
         self.connections.get(node_id).map(|pc| &pc.conn)
     }
 
+    /// Look at each connection for packets that came in since the last
+    /// look (#41). The node looks at each tick of its governor, before it
+    /// says its peers.
+    pub fn note_received(&mut self) {
+        let now = Instant::now();
+        for peer in self.connections.values_mut() {
+            peer.received.note(peer.conn.stats().udp_rx.datagrams, now);
+        }
+    }
+
+    /// How long since a packet last came in on the connection to
+    /// `node_id`, as of the last look ([`Self::note_received`]): what
+    /// `cordelia peers` shows as IDLE (#41).
+    pub fn idle(&self, node_id: &NodeId) -> Option<Duration> {
+        let now = Instant::now();
+        self.connections
+            .get(node_id)
+            .map(|peer| peer.received.since(now))
+    }
+
     /// List all connected peer NodeIds.
     pub fn connected_peers(&self) -> Vec<NodeId> {
         self.connections.keys().cloned().collect()
@@ -281,7 +339,9 @@ impl ConnectionManager {
         }
 
         let node_id = outcome.node_id.clone();
+        let received = Received::new(outcome.conn.stats().udp_rx.datagrams, Instant::now());
         let peer_conn = PeerConnection {
+            received,
             conn: outcome.conn,
             node_id: outcome.node_id.0,
             handshake: outcome.handshake,
@@ -338,7 +398,9 @@ impl ConnectionManager {
 
         info!(peer = %node_id, version = handshake_result.negotiated_version, "handshake complete (outbound)");
 
+        let received = Received::new(conn.stats().udp_rx.datagrams, Instant::now());
         let peer_conn = PeerConnection {
+            received,
             conn,
             node_id: peer_node_id,
             handshake: handshake_result,
@@ -728,6 +790,28 @@ mod tests {
         ] {
             assert!(!not.timed_out(), "{not}");
         }
+    }
+
+    /// The time of the last packet moves only where the count of
+    /// datagrams moved (#41): a connection that hears nothing grows idle
+    /// from the look at which it last heard, and one packet sets it back.
+    #[test]
+    fn the_last_packet_is_when_the_count_of_datagrams_last_moved() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let mut received = Received::new(7, start);
+        assert_eq!(received.since(at(0)), Duration::ZERO);
+        received.note(9, at(10));
+        assert_eq!(received.since(at(10)), Duration::ZERO);
+        // Nothing comes in: each look leaves the time where it was.
+        for secs in [20, 30, 40] {
+            received.note(9, at(secs));
+            assert_eq!(received.since(at(secs)), Duration::from_secs(secs - 10));
+        }
+        received.note(10, at(50));
+        assert_eq!(received.since(at(55)), Duration::from_secs(5));
+        // A clock read before the look says no time, not a fault.
+        assert_eq!(received.since(at(49)), Duration::ZERO);
     }
 
     fn make_test_identity() -> Arc<NodeIdentity> {

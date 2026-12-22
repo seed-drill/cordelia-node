@@ -180,6 +180,10 @@ pub(crate) fn cmd_stats(config_path: &str, json: bool) -> anyhow::Result<()> {
                 "1d": { "node": usage.peers_1d, "relay": usage.relays_1d },
                 "7d": { "node": usage.peers_7d, "relay": usage.relays_7d },
             },
+            // Of the week's peers, those seen before it and those first
+            // seen in it (issue #39).
+            "peers_returning": { "7d": { "node": usage.peers_7d_returning } },
+            "peers_new": { "7d": { "node": usage.peers_7d_new } },
             "channels_active": {
                 "1d": usage.channels_active_1d,
                 "7d": usage.channels_active_7d,
@@ -220,12 +224,22 @@ pub(crate) fn cmd_stats(config_path: &str, json: bool) -> anyhow::Result<()> {
         "Peers seen:       {} in the last day, {} in the last week (plus {} and {} relays)",
         usage.peers_1d, usage.peers_7d, usage.relays_1d, usage.relays_7d
     );
+    println!("{}", returning_line(&usage));
     println!(
         "Active channels:  {} in the last day, {} in the last week",
         usage.channels_active_1d, usage.channels_active_7d
     );
 
     Ok(())
+}
+
+/// What `cordelia stats` says of the week's peers that are no relay: how
+/// many were seen before the week, and how many are new (issue #39).
+pub(crate) fn returning_line(usage: &cordelia_storage::usage::Usage) -> String {
+    format!(
+        "Returning:        {} of the {} seen in the last week were seen before it, {} are new",
+        usage.peers_7d_returning, usage.peers_7d, usage.peers_7d_new
+    )
 }
 
 /// What a relay holds of the channels from their secrets (decision

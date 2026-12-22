@@ -963,7 +963,8 @@ pub struct Typing {
 /// The node's typings to ask the relays for at `now` (rule 4.4): each
 /// typed at a read that counted, within the hour of that read
 /// (`PAIR_KEY_TYPED_SECS`), and not asked for since. So each listed key is
-/// asked for once at each read, at a pass after it, and not at every pass.
+/// asked for once at each read, at a pass that begins after it, and not at
+/// every pass ([`take`], #336).
 /// No more than [`MEMBERS_ASKED_PER_PASS`] are given, across every follow,
 /// however many there are: the rest are asked for at the passes after.
 pub fn to_ask(conn: &Connection, now: i64) -> Result<Vec<Typing>, PersonError> {
@@ -1002,7 +1003,10 @@ pub fn reads_now(conn: &Connection, typing: &Typing, now: i64) -> Result<bool, P
 /// A read that types the key again while a pass asks for it does not end
 /// that ask (#336): else reads that meet every pass would leave the key
 /// never asked for. What the ask finds is judged against the latest read
-/// (rule 4.4's hour), at [`judge`] and again at [`take`].
+/// (rule 4.4's hour), at [`judge`] and again at [`take`]. But the ask
+/// began before that read, so it answers only its own read: unless it
+/// took the share, the next pass asks again for the later read
+/// ([`take`]).
 fn read_at(conn: &Connection, typing: &Typing, now: i64) -> Result<Option<i64>, PersonError> {
     Ok(follows::typed(conn, &typing.of)?
         .into_iter()
@@ -1047,11 +1051,15 @@ pub fn judge(
 /// typing that failed at every pass would keep its place among those asked
 /// for, ahead of every later follow's ([`to_ask`]).
 ///
+/// **An ask answers the read it was asked for, and no later one** (#336).
 /// Where a read typed the key again during the ask, what the ask came to
-/// is kept for that read too (#336): the ask read the relays as that read
-/// came. Kept only of the typing's own read, a read that met every pass
-/// would have its key asked for at every pass, and never kept as asked or
-/// failed, and a typing that failed at every pass would keep its place.
+/// is not kept, and the next pass asks again for that read: the ask read
+/// the relays before that read came, so a share made in between would
+/// otherwise wait for the read after. A share taken is kept for the
+/// latest read: there is nothing left to ask. The cost: a read that comes
+/// during every pass has its key asked for at every pass, one ask in
+/// each, as long as that lasts. A device reads its lists every ten
+/// minutes, and a pass asks in seconds.
 ///
 /// Nothing is kept where it is [`Became::NotNow`], and that does not come
 /// again at the next pass: the typing that does not read now is not given
@@ -1072,7 +1080,14 @@ pub fn take(
         && reads_now(conn, typing, now).unwrap_or(false)
     {
         let detail = e.to_string();
-        let _ = follows::typed_became(conn, &typing.of, &typing.key, FAILED, Some(&detail));
+        let _ = follows::typed_became(
+            conn,
+            &typing.of,
+            &typing.key,
+            typing.typed_at,
+            FAILED,
+            Some(&detail),
+        );
     }
     took
 }
@@ -1105,8 +1120,9 @@ fn take_in_one(
         let Some(follow) = follows::follow_of(conn, &typing.of)? else {
             return Ok(Became::NotNow);
         };
+        // Kept for the read the ask was for, and not for a later one.
         let became = |word: &str, detail: Option<&str>| {
-            follows::typed_became(conn, &typing.of, &typing.key, word, detail)
+            follows::typed_became(conn, &typing.of, &typing.key, typing.typed_at, word, detail)
         };
         let looks = match takes_in(conn, identity, own_relays, &follow)? {
             Ok(looks) => looks,
@@ -1133,7 +1149,9 @@ fn take_in_one(
                 }
                 Took::Taken(channel) => {
                     let not_subscribed = subscribe_once(conn, identity, &follow, &channel, now)?;
-                    became(TAKEN, not_subscribed.as_deref())?;
+                    // Kept for the latest read too: the share is taken.
+                    let detail = not_subscribed.as_deref();
+                    follows::typed_became(conn, &typing.of, &typing.key, read, TAKEN, detail)?;
                     Became::Taken(channel)
                 }
             },

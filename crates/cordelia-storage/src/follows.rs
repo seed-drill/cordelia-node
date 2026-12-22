@@ -356,24 +356,28 @@ pub fn type_key(
     Ok(())
 }
 
-/// What became of the node's typing of `key` for `identity`. A `detail`
+/// What became of the node's typing of `key` for `identity` at the read
+/// at `typed_at`. Nothing is kept where a later read typed the key again:
+/// what became of that read's typing is its own ask's (#336). A `detail`
 /// longer than the row keeps is cut, at a character, so that what became
-/// of it is always kept.
+/// of it is always kept. Says whether it was kept.
 pub fn typed_became(
     conn: &Connection,
     identity: &str,
     key: &[u8; 32],
+    typed_at: i64,
     became: &str,
     detail: Option<&str>,
-) -> Result<(), CordeliaError> {
+) -> Result<bool, CordeliaError> {
     let detail = detail.map(|detail| cut(detail, TYPED_DETAIL_MAX_BYTES));
-    conn.execute(
-        "UPDATE shared_follow_typed SET became = ?3, detail = ?4
-             WHERE identity = ?1 AND key = ?2",
-        params![identity, &key[..], became, detail],
-    )
-    .map_err(storage)?;
-    Ok(())
+    let kept = conn
+        .execute(
+            "UPDATE shared_follow_typed SET became = ?4, detail = ?5
+                 WHERE identity = ?1 AND key = ?2 AND typed_at = ?3",
+            params![identity, &key[..], typed_at, became, detail],
+        )
+        .map_err(storage)?;
+    Ok(kept > 0)
 }
 
 /// The node's typings for `identity`, by key.

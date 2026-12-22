@@ -168,7 +168,10 @@ fn the_nodes_typings_are_its_own_and_typed_again_start_again() {
     follow(&conn, ID, "origin", "/work/project", 7).unwrap();
     type_key(&conn, ID, &[2; 32], 9).unwrap();
     type_key(&conn, ID, &[1; 32], 9).unwrap();
-    typed_became(&conn, ID, &[1; 32], "taken", Some("from alice-laptop")).unwrap();
+    // Kept only for the read that typed it.
+    assert!(!typed_became(&conn, ID, &[1; 32], 8, "taken", None).unwrap());
+    assert_eq!(typed(&conn, ID).unwrap()[0].became, None);
+    assert!(typed_became(&conn, ID, &[1; 32], 9, "taken", Some("from alice-laptop")).unwrap());
     let kept = typed(&conn, ID).unwrap();
     assert_eq!(kept.len(), 2);
     assert_eq!(
