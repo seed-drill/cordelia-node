@@ -1865,8 +1865,8 @@ fn a_message_whose_signer_no_longer_counts_is_refused_by_read_and_listed_by_log(
 
 /// What a device keeps of its person and its settings, from its store:
 /// every row of the tables of its person, and of its settings, but the
-/// report of its last cycle of sync, which says when it ran, and the
-/// `seq` its list last said, which moves with each read.
+/// report of its last cycle of sync, which says when it ran, and what
+/// its lists of messages count of themselves, which move with each read.
 fn kept_of(n: &Node) -> Vec<String> {
     let db = rusqlite::Connection::open_with_flags(
         n.data_dir().join("cordelia.db"),
@@ -1899,12 +1899,18 @@ fn kept_of(n: &Node) -> Vec<String> {
             rows.push(format!("{table}: {}", values.join(" | ")));
         }
     }
-    // What the lists of messages count of themselves: the agents' list and
-    // the list of a person's reads (decision 2026-10-25, rule 1), which a
-    // yes writes.
+    // What the lists of messages count of themselves: the agents' list,
+    // the `seq` it last said and how often in a row it was written again
+    // (decision 2026-10-09 §2.4), and the list of a person's reads
+    // (decision 2026-10-25, rule 1), which a yes writes. A read writes
+    // the agents' list only once the messages channel was fetched since
+    // the node started, and a pass writes it later where it was not. On a
+    // busy machine the first read came before that, so the list, and its
+    // count of 0, were written after these rows were first read.
     rows.retain(|row| {
         !row.starts_with("node_meta: sync.claude.report |")
             && !row.starts_with("node_meta: messages.listed_seq |")
+            && !row.starts_with("node_meta: messages.list_again |")
             && !row.starts_with("node_meta: messages.person_again |")
     });
     rows.sort();
