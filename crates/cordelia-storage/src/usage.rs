@@ -68,6 +68,24 @@ pub fn peers_seen(conn: &Connection, since: i64) -> Result<(u64, u64), CordeliaE
     .map_err(storage)
 }
 
+/// Of the peers that are no relay seen since `since` (unix seconds), how
+/// many were first seen before it, and how many since it: `(returning,
+/// new)`, counts only (issue #39).
+///
+/// A peer's row is dropped once it has not been seen for
+/// `SIGHTING_RETENTION_DAYS`. So a returning peer was seen before
+/// `since`, and was never away longer than that since. One that comes
+/// back after longer away is counted as new.
+pub fn returning_and_new(conn: &Connection, since: i64) -> Result<(u64, u64), CordeliaError> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(first_seen < ?1), 0), COALESCE(SUM(first_seen >= ?1), 0)
+         FROM peer_sightings WHERE is_relay = 0 AND last_seen >= ?1",
+        params![since],
+        |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
+    )
+    .map_err(storage)
+}
+
 /// Forget peers not seen since `before` (unix seconds). Returns how many.
 pub fn prune_sightings(conn: &Connection, before: i64) -> Result<usize, CordeliaError> {
     conn.execute(
@@ -84,6 +102,10 @@ pub struct Usage {
     pub relays_1d: u64,
     pub peers_7d: u64,
     pub relays_7d: u64,
+    /// Of `peers_7d`, those seen before the week, and those first seen in
+    /// it (issue #39): together they are `peers_7d`.
+    pub peers_7d_returning: u64,
+    pub peers_7d_new: u64,
     pub channels_active_1d: u64,
     pub channels_active_7d: u64,
     pub items_stored: u64,
@@ -134,12 +156,15 @@ pub fn stored_of_channel(
 pub fn snapshot_of_a_device(conn: &Connection, now: i64) -> Result<Usage, CordeliaError> {
     let (relays_1d, peers_1d) = peers_seen(conn, now - 86_400)?;
     let (relays_7d, peers_7d) = peers_seen(conn, now - 7 * 86_400)?;
+    let (peers_7d_returning, peers_7d_new) = returning_and_new(conn, now - 7 * 86_400)?;
     let (items_stored, bytes_stored) = stored_of_own(conn)?;
     Ok(Usage {
         peers_1d,
         relays_1d,
         peers_7d,
         relays_7d,
+        peers_7d_returning,
+        peers_7d_new,
         channels_active_1d: own_channels_active(conn, now - 86_400)?,
         channels_active_7d: own_channels_active(conn, now - 7 * 86_400)?,
         items_stored,
@@ -225,10 +250,54 @@ mod tests {
         assert_eq!(snapshot_of_a_device(&conn, now).unwrap().relays_1d, 1);
     }
 
+    /// Of the week's peers that are no relay, those first seen before the
+    /// week are returning and the others are new (issue #39). A relay is
+    /// in neither count, nor is a peer last seen before the week. A peer
+    /// away longer than the retention is forgotten, and is new when it
+    /// comes back. The two counts add up to the week's peers.
+    #[test]
+    fn the_weeks_peers_are_returning_or_new() {
+        let conn = db::open_in_memory().unwrap();
+        let now = 1_800_000_000;
+        let week = now - 7 * DAY;
+        let seen = |hash: u8, is_relay: bool, at: &[i64]| {
+            for t in at {
+                record_sighting(&conn, &[hash; 32], is_relay, *t).unwrap();
+            }
+        };
+        // Seen the week before, and in this one.
+        seen(1, false, &[now - 10 * DAY, now - 4 * DAY, now - DAY]);
+        // Seen just before the week, and in it.
+        seen(2, false, &[week - 60, now - 100]);
+        // First seen in the week.
+        seen(3, false, &[week + 60, now]);
+        seen(4, false, &[now - DAY]);
+        // A relay seen in both weeks: in neither count.
+        seen(5, true, &[now - 10 * DAY, now - DAY]);
+        // Seen the week before and not since: not a peer of the week.
+        seen(6, false, &[now - 9 * DAY]);
+        assert_eq!(returning_and_new(&conn, week).unwrap(), (2, 2));
+        let usage = snapshot_of_a_device(&conn, now).unwrap();
+        assert_eq!((usage.peers_7d_returning, usage.peers_7d_new), (2, 2));
+        assert_eq!(
+            usage.peers_7d_returning + usage.peers_7d_new,
+            usage.peers_7d
+        );
+
+        // Away longer than the retention: forgotten at the prune, and new
+        // when it comes back.
+        seen(7, false, &[now - 12 * DAY]);
+        let retention = cordelia_core::protocol::SIGHTING_RETENTION_DAYS * DAY;
+        prune_sightings(&conn, now - DAY - retention).unwrap();
+        seen(7, false, &[now - 100]);
+        assert_eq!(returning_and_new(&conn, week).unwrap(), (2, 3));
+    }
+
     #[test]
     fn test_empty_node_counts_nothing() {
         let conn = db::open_in_memory().unwrap();
         assert_eq!(peers_seen(&conn, 0).unwrap(), (0, 0));
+        assert_eq!(returning_and_new(&conn, 0).unwrap(), (0, 0));
         assert_eq!(own_channels_active(&conn, 0).unwrap(), 0);
         assert_eq!(stored_of_own(&conn).unwrap(), (0, 0));
     }
