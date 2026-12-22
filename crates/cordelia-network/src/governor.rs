@@ -570,8 +570,9 @@ impl Governor {
 
         // Its own count of its peers, at its tick: apart from the count of
         // connections (decision 2026-10-22 §1.2).
-        let (hot, warm, cold, _) = self.counts();
-        self.counted.set_peers(hot, warm, cold);
+        let (hot, warm, cold, banned) = self.counts();
+        self.counted.set_peers(hot, warm, cold, banned);
+        self.counted.ticked();
         actions
     }
 
@@ -765,7 +766,7 @@ impl Governor {
             tracing::info!(
                 peer = %id,
                 hot_relays,
-                target = self.targets.hot_min_relays,
+                hot_min_relays = self.targets.hot_min_relays,
                 "gov: warm relay -> hot (ensure relay connectivity)"
             );
             if let Some(peer) = self.peers.get_mut(&id) {
@@ -2477,26 +2478,36 @@ mod tests {
 
     /// The governor's own count of its peers is taken at its tick, after
     /// the tick's moves (decision 2026-10-22 §1.2): it is what the
-    /// governor counts, and not the count of connections.
+    /// governor counts, and not the count of connections. A banned peer
+    /// is counted as banned, and each tick is counted (#105).
     #[test]
     fn the_governors_peers_are_counted_at_its_tick() {
         let counts = Arc::new(GovernorCounts::default());
         let mut gov = counted(1.0, (2, 1, 2), &counts);
         assert_eq!(
             counts.peers(),
-            (0, 0, 0),
+            (0, 0, 0, 0),
             "nothing is counted before a tick"
         );
+        assert_eq!(counts.ticks(), 0);
         gov.tick();
-        assert_eq!(counts.peers(), (0, 3, 2));
+        assert_eq!(counts.peers(), (0, 3, 2, 0));
+        assert_eq!(counts.ticks(), 1);
         gov.last_churn = Instant::now() - Duration::from_secs(3601);
         gov.tick();
-        let (hot, warm, cold, _) = gov.counts();
-        assert_eq!(counts.peers(), (hot as u64, warm as u64, cold as u64));
+        let (hot, warm, cold, banned) = gov.counts();
+        assert_eq!(
+            counts.peers(),
+            (hot as u64, warm as u64, cold as u64, banned as u64)
+        );
         assert_eq!(
             counts.peers().1,
             0,
             "warm churn moved every warm peer to cold"
         );
+        gov.ban_peer(&make_node_id(4), "a test".into(), BanTier::Transient);
+        gov.tick();
+        assert_eq!(counts.peers().3, 1, "{:?}", gov.counts());
+        assert_eq!(counts.ticks(), 3);
     }
 }

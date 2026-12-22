@@ -438,11 +438,18 @@ impl Node {
     /// at where it will dial. That look is at the file, and a variable
     /// could stand in place of what the file says. So only a variable
     /// that is known not to change where a node dials is let through: the
-    /// address of its API, and the path it finds git in.
+    /// address of its API, the path it finds git in, its log's format and
+    /// the address of its metrics listener.
     pub fn start_given(&mut self, vars: &[(&str, &str)]) {
         for (variable, _) in vars {
             assert!(
-                matches!(*variable, "CORDELIA_BIND_ADDRESS" | "PATH"),
+                matches!(
+                    *variable,
+                    "CORDELIA_BIND_ADDRESS"
+                        | "PATH"
+                        | "CORDELIA_LOG_FORMAT"
+                        | "CORDELIA_METRICS_LISTEN"
+                ),
                 "{}: a test node may not be started with {variable}",
                 self.name
             );

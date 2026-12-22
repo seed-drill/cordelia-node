@@ -972,9 +972,14 @@ pub async fn p2p_loop(
         select_iterations += 1;
         tokio::select! {
             // ── P2P heartbeat (30s telemetry) ────────────────────────
+            // At debug, as the tick's line is: a periodic line is no
+            // event, and at info the two were most of a relay's log
+            // (#105). The metrics listener counts the peers by state,
+            // banned among them, and the governor's ticks, which go on
+            // while this loop turns.
             _ = heartbeat_interval.tick() => {
                 let (hot, warm, _cold, _banned) = governor.counts();
-                tracing::info!(
+                tracing::debug!(
                     iterations = select_iterations,
                     hot_peers = hot,
                     warm_peers = warm,
@@ -1514,7 +1519,7 @@ pub async fn p2p_loop(
                 publish_peers(&state, &connected, &conn_mgr);
                 sightings.note(&state, &connected);
 
-                tracing::info!(hot, warm, cold, banned, "gov: tick complete");
+                tracing::debug!(hot, warm, cold, banned, "gov: tick complete");
             }
 
             // ── Shutdown ──────────────────────────────────────────────

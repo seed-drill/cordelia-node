@@ -3749,6 +3749,94 @@ node's level, and is not.
 **If the cost passes the bar:** time one take in sixteen, as rule 5 says,
 and count the rest only.
 
+## 15. Ports, and the Metrics Listener
+
+An operator watches a relay through its log and, where they turn it on,
+its metrics listener (#105). The API stays on this machine.
+
+### P2P_PORT = 9474 (UDP)
+
+**Rationale:** the one port that crosses the internet, and part of the
+default relays' addresses in every binary. It is unassigned at IANA. It is
+above 1023, so no privilege is needed to bind it. It is below every
+system's range for outgoing connections, so no client's connection takes
+it first.
+
+**If you change it:** every binary that names the default relays with
+9474 dials a port where nothing listens. It changes only with a release
+that every device takes.
+
+### HTTP_PORT = 9473 (TCP, loopback)
+
+**Rationale:** the local API, beside the P2P port. It binds `127.0.0.1` or
+`::1` only (configuration.md §2.9), and every route but health needs the
+node's token. A monitoring host reads the metrics listener, not this.
+
+### The metrics listener: no fixed port
+
+**Rationale:** it is off by default. The operator sets its address and
+port (`[metrics] listen`, or `CORDELIA_METRICS_LISTEN`), so there is no
+number to choose here. Its one route, `GET /metrics`, needs no token and
+serves the counts that need no lock, less each series that a relay's key
+labels. Whoever can reach that address reads the counts, so bind it to
+loopback, or to a network the operator trusts.
+
+### METRICS_MAX_CONNECTIONS = 4
+
+**Rationale:** the metrics listener runs on one thread of its own and
+holds at most this many connections at once. It accepts no more until one
+closes, and those wait in the system's queue. It answers one request on a
+connection, with `Connection: close`, so a monitoring host opens one
+connection a scrape. Each connection has one STREAM_TIMEOUT_SECS (§6) for
+its whole life: its request, the answer and the close. A client that
+sends a byte and stops, or never reads its answer, is closed when that is
+up. No second timeout is added: the stream timeout is the one bound of a
+peer's I/O (CLAUDE.md, rule 2). actix's own timers were not enough here:
+they cover the first request's head alone, and the first byte of a second
+request clears the one for keep-alive. So four clients could hold its four
+places for as long as they liked (#105).
+
+**Derivation:** chosen: 2 monitoring hosts + 1 person + 1 to spare. With
+all four held, a scrape waits for one of them to close, behind each
+connection that came before it, first come first served. So whoever
+reaches the address can keep a scrape out for as long as they go on
+opening connections. The bound holds the node's sockets and the
+listener's thread, not its answers to others: only a firewall or a
+private address defends those. A cap for each address that connects is
+an option, not built.
+
+**If you lower it:** a pair of monitoring hosts and a person's request
+can no longer all be served at once. **If you raise it:** whoever can
+reach the address can hold more of the node's sockets open, each for 10 s.
+
+### METRICS_REQUEST_MAX_BYTES = 4096
+
+**Rationale:** the most of a request's head the metrics listener reads
+(CLAUDE.md, rule 3). The listener needs the first line alone. A head that
+does not end within it is refused with 431, and the connection closed.
+
+**Derivation:** a scrape's head is a few hundred bytes: Prometheus sends
+its request line, a host, an accept list and a timeout. 4 KiB is ten
+times that. It is read into a buffer of the connection's task: 16 KiB for
+four.
+
+**If you lower it:** a scraper that sends more headers is refused. **If
+you raise it:** each connection holds more memory, for nothing the
+listener reads.
+
+### METRICS_ACCEPT_RETRY_MS = 100
+
+**Rationale:** where the system refuses the metrics listener a connection,
+as when the process is out of file handles, the listener waits this long
+before it tries again. Out of file handles, every try fails at once, and a
+loop with no wait would take its thread's core.
+
+**Derivation:** short beside a scrape's interval (15 s or more), long
+beside a try (microseconds).
+
+**If you lower it:** the loop takes more of a core while handles are out.
+**If you raise it:** a scrape waits longer once handles are free again.
+
 ---
 
 *Spec version: 1.7*

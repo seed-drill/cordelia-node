@@ -71,6 +71,7 @@ pub mod marks;
 pub mod members;
 pub mod members_read;
 pub mod messages;
+pub mod metrics_listener;
 pub mod names;
 pub mod own_read;
 pub mod person;

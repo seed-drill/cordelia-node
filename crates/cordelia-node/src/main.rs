@@ -296,16 +296,33 @@ async fn shutdown_signal() {
 
 // ── Tracing ───────────────────────────────────────────────────────
 
-fn init_tracing(level: &str) {
+/// The node's log, at `level` unless `RUST_LOG` says otherwise, on
+/// stdout, in `format` (#105). Text is in colour only at a terminal, where
+/// `NO_COLOR` is not set. JSON is one object a line, never in colour, with
+/// each field of an event beside its message and the part of the node
+/// that wrote it (`target`).
+fn init_tracing(level: &str, format: config::LogFormat) {
+    use std::io::IsTerminal;
     use tracing_subscriber::EnvFilter;
 
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(format!("cordelia={level},actix_web=warn")));
 
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .init();
+    let log = tracing_subscriber::fmt().with_env_filter(filter);
+    match format {
+        config::LogFormat::Text => {
+            let colour = std::io::stdout().is_terminal()
+                && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+            log.with_target(false).with_ansi(colour).init();
+        }
+        config::LogFormat::Json => log
+            .json()
+            .flatten_event(true)
+            .with_current_span(false)
+            .with_span_list(false)
+            .with_ansi(false)
+            .init(),
+    }
 }
 
 #[cfg(test)]
@@ -3282,6 +3299,200 @@ mod tests {
         );
     }
 
+    /// The refusal of a metrics address that cannot be bound, and the
+    /// warning of one that other machines can reach, name where the
+    /// address was set: the file, or the variable (#105).
+    #[test]
+    fn test_what_is_said_of_the_metrics_address_names_where_it_was_set() {
+        let file = config::MetricsConfig {
+            listen: Some("0.0.0.0:9475".into()),
+            ..Default::default()
+        };
+        let mut env = file.clone();
+        env.listen_from_env = true;
+        let taken = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        let addr: std::net::SocketAddr = "127.0.0.1:9475".parse().unwrap();
+        assert_eq!(
+            metrics_cannot_listen_says(addr, &taken, &file),
+            format!(
+                "The metrics listener cannot listen at 127.0.0.1:9475: {taken}. Change [metrics] \
+                 listen. To turn the listener off, remove it."
+            )
+        );
+        assert_eq!(
+            metrics_cannot_listen_says(addr, &taken, &env),
+            format!(
+                "The metrics listener cannot listen at 127.0.0.1:9475: {taken}. Change \
+                 CORDELIA_METRICS_LISTEN. To turn the listener off, leave it empty."
+            )
+        );
+        let mut both = env.clone();
+        both.file_listens_too = true;
+        assert_eq!(
+            metrics_cannot_listen_says(addr, &taken, &both),
+            format!(
+                "The metrics listener cannot listen at 127.0.0.1:9475: {taken}. Change \
+                 CORDELIA_METRICS_LISTEN. To turn the listener off, leave it empty, and remove \
+                 [metrics] listen from the config file."
+            )
+        );
+        for here in ["127.0.0.1:9475", "[::1]:9475"] {
+            assert_eq!(
+                metrics_beyond_this_machine_says(here.parse().unwrap(), &file),
+                None
+            );
+        }
+        let beyond: std::net::SocketAddr = "0.0.0.0:9475".parse().unwrap();
+        assert_eq!(
+            metrics_beyond_this_machine_says(beyond, &file).as_deref(),
+            Some(
+                "The metrics listener listens at 0.0.0.0:9475, which other machines can reach. \
+                 Anyone who reaches it reads the counts, with no token. Keep it behind a \
+                 firewall, or set [metrics] listen to a loopback address."
+            )
+        );
+        let said = metrics_beyond_this_machine_says(beyond, &env).unwrap();
+        assert!(
+            said.contains("set CORDELIA_METRICS_LISTEN to a loopback"),
+            "{said}"
+        );
+    }
+
+    /// The events of the node's log in `src`, by the macros of `tracing`:
+    /// for each, its macro and the names of its fields. A field is written
+    /// `name = value`, `%name = value`, or `name`, `%name`, `?name` alone.
+    /// `target: ...` and the like set where the event is from, and are not
+    /// fields. Comments and strings are passed over.
+    fn events_of(src: &str) -> Vec<(&'static str, Vec<String>)> {
+        const MACROS: [&str; 6] = ["trace", "debug", "info", "warn", "error", "event"];
+        let b = src.as_bytes();
+        let is_word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+        let mut events = Vec::new();
+        let mut i = 0;
+        while i < src.len() {
+            let (next, _) = past(src, i);
+            if next != i {
+                i = next;
+                continue;
+            }
+            let called = (i == 0 || !is_word(b[i - 1]))
+                .then(|| {
+                    MACROS
+                        .into_iter()
+                        .find(|m| src[i..].starts_with(&format!("{m}!(")))
+                })
+                .flatten();
+            let Some(name) = called else {
+                i += src[i..].chars().next().map_or(1, char::len_utf8);
+                continue;
+            };
+            // Its arguments, split at each comma outside brackets, with
+            // strings and comments left out.
+            let mut args = vec![String::new()];
+            let mut depth = 0;
+            let mut at = i + name.len() + 2;
+            while at < src.len() {
+                let (next, _) = past(src, at);
+                if next != at {
+                    at = next;
+                    continue;
+                }
+                let c = src[at..].chars().next().unwrap();
+                match c {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' if depth == 0 => break,
+                    ')' | ']' | '}' => depth -= 1,
+                    ',' if depth == 0 => {
+                        args.push(String::new());
+                        at += 1;
+                        continue;
+                    }
+                    _ => {}
+                }
+                args.last_mut().unwrap().push(c);
+                at += c.len_utf8();
+            }
+            let fields = args
+                .iter()
+                .filter_map(|arg| {
+                    let arg = arg.trim().trim_start_matches(['%', '?']);
+                    let end = arg
+                        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+                        .unwrap_or(arg.len());
+                    let (field, rest) = arg.split_at(end);
+                    let rest = rest.trim_start();
+                    let named = rest.is_empty()
+                        || (rest.starts_with('=')
+                            && !rest.starts_with("==")
+                            && !rest.starts_with("=>"));
+                    (!field.is_empty() && named).then(|| field.to_string())
+                })
+                .collect();
+            events.push((name, fields));
+            i = at;
+        }
+        events
+    }
+
+    /// **No event has a field named as a key of the JSON log** (#105): not
+    /// `timestamp`, `level` or `target`. In the JSON log each event's
+    /// fields are beside those three, so a field of one of their names
+    /// writes a key twice in one line, and a log store keeps one of them.
+    /// Each source file of each crate is read.
+    #[test]
+    fn no_event_has_a_field_named_as_a_key_of_the_json_log() {
+        let reads = events_of(
+            "tracing::info!(target: \"x\", peer = %id, hot_relays, \"a, b\");\n\
+             // info!(target = 1)\n\
+             warn!(level = ?l, %target, x.y = 2, n == 3, \"{}\", f(a, b));",
+        );
+        let fields = |n: usize| reads[n].1.iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(reads.len(), 2, "{reads:?}");
+        assert_eq!(fields(0), ["peer", "hot_relays"]);
+        assert_eq!(fields(1), ["level", "target", "x.y"]);
+
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut dirs: Vec<_> = std::fs::read_dir(&crates)
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join("src"))
+            .collect();
+        let mut files = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for path in entries.map(|entry| entry.unwrap().path()) {
+                match path.is_dir() {
+                    true => dirs.push(path),
+                    false if path.extension().is_some_and(|e| e == "rs") => files.push(path),
+                    false => {}
+                }
+            }
+        }
+        let mut events = 0;
+        let mut twice = Vec::new();
+        for path in &files {
+            let src = std::fs::read_to_string(path).unwrap();
+            for (name, fields) in events_of(&src) {
+                events += 1;
+                for field in fields {
+                    if ["timestamp", "level", "target"].contains(&field.as_str()) {
+                        twice.push(format!("{}: {name}!(.. {field} ..)", path.display()));
+                    }
+                }
+            }
+        }
+        assert!(
+            files.len() > 100 && events > 200,
+            "{} files, {events} events",
+            files.len()
+        );
+        assert!(
+            twice.is_empty(),
+            "a field named as a key of the JSON log: {twice:#?}"
+        );
+    }
+
     /// **The plain status says its label once** (decision 2026-10-24, rule
     /// 5): for each summary, of each kind the status says, the line of the
     /// plain `cordelia status` starts with its label, and "memory" is not
@@ -4340,7 +4551,10 @@ mod tests {
             &[
                 "fn lock_data_dir(",
                 "fn cannot_listen_says(",
+                "fn metrics_cannot_listen_says(",
+                "fn metrics_beyond_this_machine_says(",
                 "fn cmd_start(",
+                "fn start_node(",
                 "fn result(self)",
                 "fn p2p_bind_addr(",
                 "fn home_memory_elsewhere(",
@@ -4487,6 +4701,9 @@ mod tests {
                 "/// Refuse a role that this version does not know",
                 "/// Refuse a limit above the protocol's own",
                 "/// Refuse a read interval outside its range",
+                "/// Refuse a log format that this version does not write",
+                "/// Refuse a metrics address that is not an address and a port",
+                "pub fn set_by(",
             ],
         ),
         (
