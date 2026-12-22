@@ -117,6 +117,18 @@ pub(crate) fn cannot_listen_says(listen_addr: &str, why: &std::io::Error, os: &s
     }
 }
 
+/// What a node says where the address of its metrics listener cannot be
+/// bound (#105).
+pub(crate) fn metrics_cannot_listen_says(
+    addr: std::net::SocketAddr,
+    why: &std::io::Error,
+) -> String {
+    format!(
+        "The metrics listener cannot listen at {addr}: {why}. Change [metrics] listen, or \
+         remove it to turn the listener off."
+    )
+}
+
 pub(crate) fn cmd_start(config_path: &str) -> anyhow::Result<()> {
     let config_file = config::expand_tilde(config_path);
     let mut config = Config::load(&config_file)?;
@@ -124,8 +136,12 @@ pub(crate) fn cmd_start(config_path: &str) -> anyhow::Result<()> {
     let data_dir = config.data_dir();
 
     // Logging is set up before anything else is done, so that what the
-    // schema's steps say when the database is opened is in the log.
-    init_tracing(&config.logging.level);
+    // schema's steps say when the database is opened is in the log. A
+    // format or a metrics address that this version does not take is
+    // refused here, before anything is bound or written (#105).
+    let log_format = config.logging.log_format()?;
+    let metrics_addr = config.metrics.address()?;
+    init_tracing(&config.logging.level, log_format);
 
     // Verify init has been run
     let identity_path = data_dir.join("identity.key");
@@ -158,6 +174,14 @@ pub(crate) fn cmd_start(config_path: &str) -> anyhow::Result<()> {
     // nothing.
     let api_listener = std::net::TcpListener::bind(&listen_addr)
         .map_err(|e| anyhow::anyhow!(cannot_listen_says(&listen_addr, &e, std::env::consts::OS)))?;
+    // The metrics listener, where one is set, is bound here too (#105): a
+    // node that cannot listen where it was told to changes nothing.
+    let metrics_listener = metrics_addr
+        .map(|addr| {
+            std::net::TcpListener::bind(addr)
+                .map_err(|e| anyhow::anyhow!(metrics_cannot_listen_says(addr, &e)))
+        })
+        .transpose()?;
 
     // A data directory is one node's (decision 2026-10-04 §10.1): the
     // lock on it is taken before the database is opened, and is held for
@@ -391,6 +415,7 @@ pub(crate) fn cmd_start(config_path: &str) -> anyhow::Result<()> {
         // the Channels API of the older kind (decision 2026-11-10 (older
         // kind), rule 2).
         let serves_a_device = config.network.role == "personal";
+        let metrics_state = state.clone();
         let server = HttpServer::new(move || {
             App::new()
                 .app_data(state.clone())
@@ -421,6 +446,37 @@ pub(crate) fn cmd_start(config_path: &str) -> anyhow::Result<()> {
         let server_handle = server.handle();
         let p2p_shutdown_tx = p2p_shutdown.0;
 
+        // ── The metrics listener (#105) ────────────────────────────
+        // Where one is set: its one route, GET /metrics, with no token, on
+        // one worker that holds a few connections at once. It runs beside
+        // the node and is stopped with it. A scrape reads atomics alone,
+        // so nothing waits for it.
+        let metrics_handle = match metrics_listener {
+            Some(listener) => {
+                let listen = listener.local_addr()?;
+                let metrics = HttpServer::new(move || {
+                    App::new()
+                        .app_data(metrics_state.clone())
+                        .configure(cordelia_api::configure_metrics_routes)
+                })
+                .listen(listener)?
+                .workers(1)
+                .max_connections(cordelia_core::protocol::METRICS_MAX_CONNECTIONS)
+                .disable_signals()
+                .shutdown_timeout(cordelia_core::protocol::STREAM_TIMEOUT_SECS)
+                .run();
+                let handle = metrics.handle();
+                tokio::spawn(async move {
+                    if let Err(e) = metrics.await {
+                        tracing::error!(error = %e, "the metrics listener failed");
+                    }
+                });
+                tracing::info!(%listen, "metrics listener started");
+                Some(handle)
+            }
+            None => None,
+        };
+
         tracing::info!("P2P layer ready, accepting connections");
 
         // The node runs until it is told to stop, or one of its parts ends
@@ -441,6 +497,9 @@ pub(crate) fn cmd_start(config_path: &str) -> anyhow::Result<()> {
                 // actix-server before 2.9.1 could wait for ever here (#99).
                 // The server's own future says when it has stopped.
                 tokio::spawn(server_handle.stop(true));
+                if let Some(metrics) = metrics_handle {
+                    tokio::spawn(metrics.stop(true));
+                }
             },
             std::time::Duration::from_secs(cordelia_core::protocol::NODE_STOP_TIMEOUT_SECS),
         )

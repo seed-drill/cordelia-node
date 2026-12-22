@@ -233,6 +233,15 @@ REST API binding and authentication.
 
 Log output configuration: level, format, rotation.
 
+> **v1 status (#105).** `level` and `format` are read when the node
+> starts. The node writes its log to stdout: `output`, `file_max_bytes`
+> and `file_max_count` are not read, and whatever runs the node keeps the
+> log. `text` is in colour only at a terminal where `NO_COLOR` is not set.
+> `json` is one object a line, never in colour: `timestamp`, `level`,
+> `message`, `target` (the part of the node), and the event's fields
+> beside them. Any other `format` is refused when the node starts. The
+> governor's tick and the P2P heartbeat are written at `debug`.
+
 | Parameter | Type | Default | Valid Values | Description | Source |
 |-----------|------|---------|--------------|-------------|--------|
 | `level` | string | `"info"` | `"trace"`, `"debug"`, `"info"`, `"warn"`, `"error"` | Log verbosity. See operations.md SS6.1 for level semantics. | operations.md SS5.1 |
@@ -275,6 +284,16 @@ The lists of the repositories a device follows (decision 2026-11-06 (joining), r
 | `read_interval_secs` | integer | not set: 600 | 1 to 600 (`MEMBERS_READ_INTERVAL_SECS`) | 1 | Test only. How often the node reads each list it follows, in seconds, besides at its start and when a person follows a repository. It exists so that a test of a join need not wait ten minutes for each read; it may only lower the interval. | parameter-rationale.md §12.14 |
 
 A value outside its range is refused when the configuration is loaded, as `[messages]`'s waits are.
+
+### 2.14 `[metrics]`
+
+A listener of the node's counts, apart from the API (#105). **Off where `listen` is not set,** and a configuration that does not set it is not written with it.
+
+| Parameter | Type | Default | Valid Values | Phase | Description | Source |
+|-----------|------|---------|--------------|-------|-------------|--------|
+| `listen` | string | not set: no listener | An IP address and a port, as `127.0.0.1:9475` or `[::1]:9475` | 1 | Where the listener binds. A name is not taken. Its one route, `GET /metrics`, needs no token and serves the counts in Prometheus's text format: what `/api/v1/metrics/load` serves, less each series that a relay's key labels, and `cordelia_build_info`. Whoever can reach the address reads the counts. It holds at most `METRICS_MAX_CONNECTIONS` (4) connections at once. | parameter-rationale.md §15 |
+
+An address that is not an IP address and a port is refused when the node starts, and so is one that cannot be bound: the node changes nothing, and says why.
 
 ## 3. Example Configuration
 
@@ -410,6 +429,9 @@ Environment variables override `config.toml` values. All use the `CORDELIA_` pre
 | `CORDELIA_LOG_FORMAT` | `logging.format` | `json` | operations.md SS5.2 |
 | `CORDELIA_LISTEN_ADDR` | `network.listen_addr` | `0.0.0.0:9474` | operations.md SS5.2 |
 | `CORDELIA_BIND_ADDRESS` | `api.bind_address` | `127.0.0.1` | operations.md SS5.2 |
+| `CORDELIA_METRICS_LISTEN` | `metrics.listen` | `127.0.0.1:9475` | #105 |
+
+An empty `CORDELIA_LOG_FORMAT` or `CORDELIA_METRICS_LISTEN` is not set: the file's value stands. A Compose file passes each on from `.env` whether or not it is set there (`deploy/relay/compose.yml`).
 
 No variable sets the relays (`network.bootnodes`) or the role: those are read from the file alone. Which file that is can be set: the binary takes `CORDELIA_CONFIG` for the path of the configuration, where `--config` is not given. `CORDELIA_SWARM_INDEX`, `CORDELIA_LEAD_IDENTITY_PATH` and `CORDELIA_LEAD_ENTITY_ID`, for the swarm settings from before v1, are no longer read (decision 2026-11-10 (older kind), rule 2).
 
@@ -566,6 +588,7 @@ Which spec defines each section:
 | `[search]` | [search-indexing.md](https://github.com/seed-drill/cordelia-node/blob/c3cc5756/docs/archive/specs/search-indexing.md) SS7 | [memory-model.md](https://github.com/seed-drill/cordelia-node/blob/c3cc5756/docs/archive/specs/memory-model.md) SS7.2 |
 | `[api]` | operations.md SS5.1, SS5.4 | network-protocol.md SS12.2 |
 | `[logging]` | operations.md SS5.1, SS6 | -- |
+| `[metrics]` | operations.md SS8.2 | parameter-rationale.md §15 |
 
 ---
 

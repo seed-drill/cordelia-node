@@ -831,6 +831,25 @@ fn relay_label(key: Option<&[u8; 32]>) -> String {
 /// the text form that `/api/v1/metrics` uses (decision 2026-10-22 §1.1,
 /// rule 3), and how long it has run. It reads atomics and nothing else.
 pub fn render(load: &Load, lock: &LockTimes, uptime_secs: f64) -> String {
+    render_with(load, lock, uptime_secs, Keys::Labelled)
+}
+
+/// [`render`], less every family whose series a relay's key labels: what
+/// the metrics listener serves, which needs no token (#105). No series
+/// it keeps names a channel, a key or an address. Each label it keeps is
+/// from a small fixed set, such as a kind, a reason or a state.
+pub fn render_unkeyed(load: &Load, lock: &LockTimes, uptime_secs: f64) -> String {
+    render_with(load, lock, uptime_secs, Keys::Left)
+}
+
+/// Whether the families that a relay's key labels are rendered.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keys {
+    Labelled,
+    Left,
+}
+
+fn render_with(load: &Load, lock: &LockTimes, uptime_secs: f64, keys: Keys) -> String {
     let mut out = String::new();
     family(&mut out, "cordelia_uptime_seconds", "gauge", "Node uptime");
     let _ = writeln!(out, "cordelia_uptime_seconds {uptime_secs:.1}");
@@ -949,20 +968,22 @@ pub fn render(load: &Load, lock: &LockTimes, uptime_secs: f64) -> String {
         let n = connections.turned_away[why as usize].load(Ordering::Relaxed);
         let _ = writeln!(out, "{name}{{why=\"{}\"}} {n}", why.name());
     }
-    let name = "cordelia_relay_link_closures_total";
-    family(
-        &mut out,
-        name,
-        "counter",
-        "Closures of the link to each relay",
-    );
-    let (each, rest) = connections.relays.read();
-    for (key, counts) in &each {
-        let relay = relay_label(Some(key));
-        let _ = writeln!(out, "{name}{{relay=\"{relay}\"}} {}", counts[CLOSURES]);
-    }
-    if let Some(counts) = rest {
-        let _ = writeln!(out, "{name}{{relay=\"rest\"}} {}", counts[CLOSURES]);
+    if keys == Keys::Labelled {
+        let name = "cordelia_relay_link_closures_total";
+        family(
+            &mut out,
+            name,
+            "counter",
+            "Closures of the link to each relay",
+        );
+        let (each, rest) = connections.relays.read();
+        for (key, counts) in &each {
+            let relay = relay_label(Some(key));
+            let _ = writeln!(out, "{name}{{relay=\"{relay}\"}} {}", counts[CLOSURES]);
+        }
+        if let Some(counts) = rest {
+            let _ = writeln!(out, "{name}{{relay=\"rest\"}} {}", counts[CLOSURES]);
+        }
     }
 
     // The governor.
@@ -997,7 +1018,10 @@ pub fn render(load: &Load, lock: &LockTimes, uptime_secs: f64) -> String {
         let _ = writeln!(out, "{name}{{state=\"{state}\"}} {n}");
     }
 
-    // What a device asked of each relay.
+    // What a device asked of each relay: each series by a relay's key.
+    if keys == Keys::Left {
+        return out;
+    }
     let (each, rest) = load.device.read();
     let relays: Vec<(String, DeviceRead)> = each
         .iter()
@@ -1440,5 +1464,61 @@ mod tests {
         assert_eq!(rest, None);
         assert_eq!(each.len(), 4);
         assert!(each.iter().all(|(_, counts)| counts[0] == 2000));
+    }
+    /// What the metrics listener serves (#105) is every family of the
+    /// route, less those that a relay's key labels: with relays counted,
+    /// and a device's asks of them, no series of it names a key, and each
+    /// other series is there with its value.
+    #[test]
+    fn the_unkeyed_counts_are_the_routes_less_each_series_a_key_labels() {
+        let load = Load::default();
+        let (relay, other) = ([7; 32], [9; 32]);
+        load.connections.counts_relay(&relay);
+        load.connections.closed(&relay);
+        load.device.asked(&other, Stream::Pull, 120);
+        load.device.held_back(&other);
+        load.device.refused_for_now(&other);
+        load.streams.refused(Stream::Push, Refusal::Room);
+        load.connections.set_open(2);
+        let lock = LockTimes::default();
+        let keyed = render(&load, &lock, 5.0);
+        let unkeyed = render_unkeyed(&load, &lock, 5.0);
+        for key in [relay, other] {
+            assert!(keyed.contains(&hex::encode(key)), "{keyed}");
+            assert!(!unkeyed.contains(&hex::encode(key)), "{unkeyed}");
+        }
+        assert!(!unkeyed.contains("relay=\""), "{unkeyed}");
+        let keyed_families = [
+            "cordelia_relay_link_closures_total",
+            "cordelia_device_requests_total",
+            "cordelia_device_request_bytes_total",
+            "cordelia_device_held_back_total",
+            "cordelia_device_refused_for_now_total",
+        ];
+        let family_of = |series: &str| -> String {
+            series
+                .split(['{', ' '])
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        };
+        let kept: BTreeMap<String, String> = values(&keyed)
+            .into_iter()
+            .filter(|(series, _)| !keyed_families.contains(&family_of(series).as_str()))
+            .collect();
+        assert_eq!(values(&unkeyed), kept);
+        for family in keyed_families {
+            assert!(keyed.contains(&format!("# TYPE {family} ")), "{family}");
+            assert!(!unkeyed.contains(family), "{family}");
+        }
+        // Each family that is kept keeps its help and its type.
+        let heads = |text: &str| -> Vec<String> {
+            text.lines()
+                .filter(|line| line.starts_with('#'))
+                .filter(|line| !keyed_families.iter().any(|family| line.contains(family)))
+                .map(str::to_string)
+                .collect()
+        };
+        assert_eq!(heads(&unkeyed), heads(&keyed));
     }
 }

@@ -31,6 +31,11 @@ services:
     network_mode: host
     environment:
       CORDELIA_CONFIG: /etc/cordelia/${RELAY}.toml
+      # How the relay writes its log, and where its metrics listener
+      # listens, from .env (README, section 5). Unset there: as the
+      # relay's config says, which is text, and no listener.
+      CORDELIA_LOG_FORMAT: ${CORDELIA_LOG_FORMAT:-}
+      CORDELIA_METRICS_LISTEN: ${CORDELIA_METRICS_LISTEN:-}
     volumes:
       # The relay's identity key and store live here; keep it across upgrades.
       - data:/data

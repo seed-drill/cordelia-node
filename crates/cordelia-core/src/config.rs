@@ -31,6 +31,9 @@ pub struct Config {
     pub members: MembersConfig,
     pub api: ApiConfig,
     pub logging: LoggingConfig,
+    /// Off where nothing of it is set, and then not written (#105).
+    #[serde(skip_serializing_if = "MetricsConfig::is_unset")]
+    pub metrics: MetricsConfig,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -317,12 +320,71 @@ pub struct ApiConfig {
     pub token_path: String,
 }
 
+/// What the node writes to its log, and how (#105). `output` is not
+/// read: the node writes its log to stdout, and whatever runs it keeps it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LoggingConfig {
     pub level: String,
+    /// `text`, or `json`: one JSON object a line.
     pub format: String,
     pub output: String,
+}
+
+/// How the node writes each line of its log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFormat {
+    /// Text for a person. In colour only at a terminal.
+    Text,
+    /// One JSON object a line, never in colour, for a log store.
+    Json,
+}
+
+impl LoggingConfig {
+    /// Refuse a log format that this version does not write (#105). It is
+    /// asked when the node starts, after the environment is read.
+    pub fn log_format(&self) -> Result<LogFormat, CordeliaError> {
+        match self.format.as_str() {
+            "text" => Ok(LogFormat::Text),
+            "json" => Ok(LogFormat::Json),
+            other => Err(CordeliaError::Config(format!(
+                "[logging] format is {other:?}. This version takes \"text\" or \"json\"."
+            ))),
+        }
+    }
+}
+
+/// A listener of the node's counts, apart from the API (#105). Off where
+/// `listen` is not set. It needs no token, and it serves nothing else.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MetricsConfig {
+    /// Where it listens: an address and a port, such as 127.0.0.1:9475.
+    /// Whoever can reach that address reads the counts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen: Option<String>,
+}
+
+impl MetricsConfig {
+    /// Whether nothing of it is set.
+    fn is_unset(&self) -> bool {
+        self.listen.is_none()
+    }
+
+    /// Refuse a metrics address that is not an address and a port (#105).
+    /// A name is not taken: what the listener binds is what the file says.
+    /// It is asked when the node starts, after the environment is read.
+    pub fn address(&self) -> Result<Option<std::net::SocketAddr>, CordeliaError> {
+        let Some(listen) = &self.listen else {
+            return Ok(None);
+        };
+        listen.parse().map(Some).map_err(|_| {
+            CordeliaError::Config(format!(
+                "[metrics] listen is {listen:?}. Give an address and a port, such as \
+                 127.0.0.1:9475."
+            ))
+        })
+    }
 }
 
 // ── Defaults (configuration.md §3, sourced from protocol.rs) ───────
@@ -472,7 +534,10 @@ impl Config {
         Ok(())
     }
 
-    /// Apply environment variable overrides (configuration.md §4).
+    /// Apply environment variable overrides (configuration.md §4). An
+    /// empty `CORDELIA_LOG_FORMAT` or `CORDELIA_METRICS_LISTEN` is not set,
+    /// so that a Compose file can pass each on from `.env` whether or not
+    /// it is set there (#105).
     pub fn apply_env_overrides(&mut self) {
         if let Ok(v) = std::env::var("CORDELIA_HTTP_PORT")
             && let Ok(port) = v.parse()
@@ -490,7 +555,9 @@ impl Config {
         if let Ok(v) = std::env::var("CORDELIA_LOG_LEVEL") {
             self.logging.level = v;
         }
-        if let Ok(v) = std::env::var("CORDELIA_LOG_FORMAT") {
+        if let Ok(v) = std::env::var("CORDELIA_LOG_FORMAT")
+            && !v.is_empty()
+        {
             self.logging.format = v;
         }
         if let Ok(v) = std::env::var("CORDELIA_LISTEN_ADDR") {
@@ -498,6 +565,11 @@ impl Config {
         }
         if let Ok(v) = std::env::var("CORDELIA_BIND_ADDRESS") {
             self.api.bind_address = v;
+        }
+        if let Ok(v) = std::env::var("CORDELIA_METRICS_LISTEN")
+            && !v.is_empty()
+        {
+            self.metrics.listen = Some(v);
         }
     }
 
@@ -878,6 +950,65 @@ http_port = 8080
             assert!(!saved.contains(gone), "{gone}: {saved}");
         }
         assert!(saved.contains("relay_ask_again_secs = 120"), "{saved}");
+    }
+
+    /// The log is text unless it is set to JSON, and any other format is
+    /// refused, in words that name both (#105).
+    #[test]
+    fn test_the_log_is_text_or_json_and_nothing_else() {
+        assert_eq!(
+            Config::default().logging.log_format().unwrap(),
+            LogFormat::Text
+        );
+        let with = |format: &str| LoggingConfig {
+            format: format.into(),
+            ..LoggingConfig::default()
+        };
+        assert_eq!(with("json").log_format().unwrap(), LogFormat::Json);
+        for slip in ["JSON", "xml", ""] {
+            let said = with(slip).log_format().unwrap_err().to_string();
+            assert!(said.contains(&format!("format is {slip:?}")), "{said}");
+            assert!(said.contains("\"text\" or \"json\""), "{said}");
+        }
+    }
+
+    /// The metrics listener is off unless its address is set, and a
+    /// configuration that does not set it is saved with no `[metrics]`
+    /// (#105). An address and a port are taken, a name is not, and the
+    /// environment sets it as the file does.
+    #[test]
+    fn test_the_metrics_listener_is_off_unless_its_address_is_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let config = Config::default();
+        assert_eq!(config.metrics.address().unwrap(), None);
+        config.save(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("metrics"), "{saved}");
+
+        let set = |toml: &str| {
+            std::fs::write(&path, toml).unwrap();
+            Config::load(&path).unwrap().metrics
+        };
+        let metrics = set("[metrics]\nlisten = \"127.0.0.1:9475\"\n");
+        assert_eq!(
+            metrics.address().unwrap(),
+            Some("127.0.0.1:9475".parse().unwrap())
+        );
+        let metrics = set("[metrics]\nlisten = \"[::1]:9475\"\n");
+        assert_eq!(
+            metrics.address().unwrap(),
+            Some("[::1]:9475".parse().unwrap())
+        );
+        for slip in ["localhost:9475", "127.0.0.1", "9475", ""] {
+            let said = MetricsConfig {
+                listen: Some(slip.into()),
+            }
+            .address()
+            .unwrap_err()
+            .to_string();
+            assert!(said.contains(&format!("listen is {slip:?}")), "{said}");
+        }
     }
 
     #[test]

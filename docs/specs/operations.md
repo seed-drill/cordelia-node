@@ -891,6 +891,8 @@ Suitable for load balancer probes, container health checks, and monitoring syste
 
 `GET /api/v1/metrics` (bearer token required, Prometheus exposition format). Full metric definitions in channels-api.md §3.15.
 
+> **v1 (#105).** A monitoring host scrapes the metrics listener instead, where the operator turns it on (`[metrics] listen`, configuration.md §2.14). Its one route, `GET /metrics`, needs no token and reads no database: what `/api/v1/metrics/load` serves, less each series that a relay's key labels, and `cordelia_build_info`. The API stays on loopback. `deploy/relay/README.md` §5 says how a relay's operator turns it on.
+
 ### 8.3 Alerting Thresholds
 
 Recommended alerting rules for Prometheus/Alertmanager:

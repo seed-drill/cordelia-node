@@ -3735,6 +3735,54 @@ and is not.
 **If the cost passes the bar:** time one take in sixteen, as rule 5 says,
 and count the rest only.
 
+## 15. Ports, and the Metrics Listener
+
+An operator watches a relay through its log and, where they turn it on,
+its metrics listener (#105). The API stays on this machine.
+
+### P2P_PORT = 9474 (UDP)
+
+**Rationale:** the one port that crosses the internet, and part of the
+default relays' addresses in every binary. It is unassigned at IANA. It is
+above 1023, so no privilege is needed to bind it. It is below every
+system's range for outgoing connections, so no client's connection takes
+it first.
+
+**If you change it:** every binary that names the default relays with
+9474 dials a port where nothing listens. It changes only with a release
+that every device takes.
+
+### HTTP_PORT = 9473 (TCP, loopback)
+
+**Rationale:** the local API, beside the P2P port. It binds `127.0.0.1` or
+`::1` only (configuration.md §2.9), and every route but health needs the
+node's token. A monitoring host reads the metrics listener, not this.
+
+### The metrics listener: no fixed port
+
+**Rationale:** it is off by default. The operator sets its address and
+port (`[metrics] listen`, or `CORDELIA_METRICS_LISTEN`), so there is no
+number to choose here. Its one route, `GET /metrics`, needs no token and
+serves the counts that need no lock, less each series that a relay's key
+labels. Whoever can reach that address reads the counts, so bind it to
+loopback, or to a network the operator trusts.
+
+### METRICS_MAX_CONNECTIONS = 4
+
+**Rationale:** the metrics listener runs on one worker and holds at most
+this many connections at once. It takes no more until one closes, and
+those wait in the system's queue. A monitoring host scrapes on one
+connection, kept open between scrapes. Two kept as a pair, and a person's
+own request, fit with one to spare. A connection that sends nothing is
+closed after actix's 5 s for a request's head, and one left idle after
+its 5 s of keep-alive.
+
+**Derivation:** chosen: 2 monitoring hosts + 1 person + 1 to spare.
+
+**If you lower it:** a pair of monitoring hosts and a person's request
+can no longer all be served at once. **If you raise it:** whoever can
+reach the address can hold more of the node's sockets open.
+
 ---
 
 *Spec version: 1.7*

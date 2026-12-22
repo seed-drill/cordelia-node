@@ -119,6 +119,12 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
     shared_routes(cfg);
 }
 
+/// Configure the one route of the metrics listener (#105): `GET /metrics`,
+/// with no token. Nothing else is served there, of any method or path.
+pub fn configure_metrics_routes(cfg: &mut web::ServiceConfig) {
+    cfg.route("/metrics", web::get().to(handlers::scrape));
+}
+
 /// Configure the routes of a personal node (decision 2026-10-04 §10,
 /// §16). It carries no channel of the older kind, so none of the Channels
 /// API of that kind is served: no subscribing, no groups, no direct

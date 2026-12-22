@@ -90,6 +90,31 @@ pub async fn metrics_load(
         .body(body))
 }
 
+// ── GET /metrics, on the metrics listener (#105) ───────────────────
+
+/// The counts on the metrics listener, apart from the API (#105): the
+/// version that runs, and what `/api/v1/metrics/load` serves, less each
+/// series that a relay's key labels ([`cordelia_core::load::render_unkeyed`]).
+///
+/// **No token, and no lock.** It reads atomics alone, as that route does.
+/// So a scrape neither waits for the node's work nor holds it up, however
+/// often it comes. Whoever can reach the listener reads the counts. The
+/// counts that need the database, such as channels held, are on
+/// `/api/v1/metrics` and `cordelia stats`.
+pub async fn scrape(state: web::Data<AppState>) -> HttpResponse {
+    let version = env!("CARGO_PKG_VERSION");
+    let body = format!(
+        "# HELP cordelia_build_info The version that runs\n\
+         # TYPE cordelia_build_info gauge\n\
+         cordelia_build_info{{version=\"{version}\"}} 1\n\
+         {}",
+        cordelia_core::load::render_unkeyed(&state.load, state.db.times(), state.uptime_secs())
+    );
+    HttpResponse::Ok()
+        .content_type("text/plain; version=0.0.4")
+        .body(body)
+}
+
 // ── GET /api/v1/metrics ────────────────────────────────────────────
 
 pub async fn metrics(

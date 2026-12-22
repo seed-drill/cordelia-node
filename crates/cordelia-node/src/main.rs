@@ -296,16 +296,33 @@ async fn shutdown_signal() {
 
 // ── Tracing ───────────────────────────────────────────────────────
 
-fn init_tracing(level: &str) {
+/// The node's log, at `level` unless `RUST_LOG` says otherwise, on
+/// stdout, in `format` (#105). Text is in colour only at a terminal, where
+/// `NO_COLOR` is not set. JSON is one object a line, never in colour, with
+/// each field of an event beside its message and the part of the node
+/// that wrote it (`target`).
+fn init_tracing(level: &str, format: config::LogFormat) {
+    use std::io::IsTerminal;
     use tracing_subscriber::EnvFilter;
 
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(format!("cordelia={level},actix_web=warn")));
 
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .init();
+    let log = tracing_subscriber::fmt().with_env_filter(filter);
+    match format {
+        config::LogFormat::Text => {
+            let colour = std::io::stdout().is_terminal()
+                && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+            log.with_target(false).with_ansi(colour).init();
+        }
+        config::LogFormat::Json => log
+            .json()
+            .flatten_event(true)
+            .with_current_span(false)
+            .with_span_list(false)
+            .with_ansi(false)
+            .init(),
+    }
 }
 
 #[cfg(test)]
@@ -4340,6 +4357,7 @@ mod tests {
             &[
                 "fn lock_data_dir(",
                 "fn cannot_listen_says(",
+                "fn metrics_cannot_listen_says(",
                 "fn cmd_start(",
                 "fn result(self)",
                 "fn p2p_bind_addr(",
@@ -4487,6 +4505,8 @@ mod tests {
                 "/// Refuse a role that this version does not know",
                 "/// Refuse a limit above the protocol's own",
                 "/// Refuse a read interval outside its range",
+                "/// Refuse a log format that this version does not write",
+                "/// Refuse a metrics address that is not an address and a port",
             ],
         ),
         (

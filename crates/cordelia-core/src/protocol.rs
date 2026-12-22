@@ -59,6 +59,13 @@ pub const HTTP_PORT: u16 = 9473;
 /// Default P2P QUIC port (configuration.md §3).
 pub const P2P_PORT: u16 = 9474;
 
+/// The most connections the metrics listener holds at once (#105): it
+/// takes no more until one closes. It has no port of its own: the
+/// operator sets its address, and it is off where none is set.
+/// Derived: a monitoring host scrapes on one connection. Two of them kept
+/// as a pair, and a person's own request, fit with one to spare.
+pub const METRICS_MAX_CONNECTIONS: usize = 4;
+
 // ── Transport (QUIC) ─────────────────────────────────────────────────
 
 /// QUIC keep-alive interval in seconds (network-protocol.md §2.1).
@@ -3256,6 +3263,12 @@ mod tests {
     #[test]
     fn test_p2p_port_configuration_3() {
         assert_eq!(P2P_PORT, 9474);
+    }
+
+    // The metrics listener (#105; parameter-rationale.md §15)
+    #[test]
+    fn test_metrics_max_connections_parameter_rationale_15() {
+        assert_eq!(METRICS_MAX_CONNECTIONS, 4);
     }
 
     // Transport (network-protocol.md §2.1)

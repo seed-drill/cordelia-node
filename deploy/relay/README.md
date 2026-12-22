@@ -243,6 +243,75 @@ The same counts are on the node's `/api/v1/metrics` (Prometheus format,
 `cordelia_channels_active`, `cordelia_items_stored` and
 `cordelia_content_bytes_stored`.
 
+### The log, for a log store
+
+The relay writes its log to stdout, and Docker keeps it (`docker logs`).
+It is text by default, with no colour, since it is not written to a
+terminal. For a log store, set the log to JSON lines in
+`deploy/relay/.env`, then make the container again:
+
+```bash
+CORDELIA_LOG_FORMAT=json
+```
+
+```bash
+docker compose -f deploy/relay/compose.yml up -d
+```
+
+Each line is then one JSON object: `timestamp`, `level`, `message`,
+`target` (the part of the node that wrote it), and the event's own
+fields beside them. The two lines of `entrypoint.sh` before the node
+starts stay text. `[logging] format = "json"` in the relay's config does
+the same.
+
+At `info`, a relay writes events only: a start, a connection, a refusal,
+a sweep. The lines that came at each tick of the governor and every 30
+s are at `debug`. Use the metrics below to see a relay's state over time.
+`RUST_LOG` still sets a level for each part of the node, as
+`cordelia=info,cordelia_network=debug`.
+
+### Metrics, apart from the API
+
+The relay's API stays on 127.0.0.1, and it needs the node's token. A
+monitoring host scrapes a listener of its own instead. It is off by
+default. To turn it on, give its address and port in `deploy/relay/.env`,
+then make the container again:
+
+```bash
+CORDELIA_METRICS_LISTEN=127.0.0.1:9475
+```
+
+Then `curl -s http://127.0.0.1:9475/metrics` on the host prints the
+counts in Prometheus's text format. `[metrics] listen = "127.0.0.1:9475"`
+in the relay's config does the same. The port is yours to choose: the
+listener has no port of its own.
+
+- **No token, and nothing else.** Its one route is `GET /metrics`. It
+  needs no token, and answers 404 to any other path.
+- **Anyone who can reach the address reads the counts.** That is the cost
+  of no token. The relay uses the host's network (`network_mode: host`),
+  so the address is the host's. Keep it on 127.0.0.1 for a Prometheus on
+  the same host. For a monitoring host elsewhere, give an address on a
+  private network, and open the port to that host alone, for example
+  `sudo ufw allow from <monitoring host> to any port 9475 proto tcp`.
+- **What it serves:** the version that runs (`cordelia_build_info`), the
+  connections (open, closed, turned away by reason), the requests and
+  their answers by kind, the entries refused for room or for new
+  channels, the bytes in and out by kind, the governor's peers by state,
+  and the waits and holds of the node's lock. It is what
+  `/api/v1/metrics/load` serves, less each series that a relay's key
+  labels. No series names a channel, a key or an address.
+- **It reads no database.** A scrape reads counters in memory alone, so
+  it never waits for the relay's work or holds it up. The counts that need
+  the database, such as channels held and storage used, are in
+  `cordelia stats`. `cordelia_entries_refused_total` with
+  `answer="refused_for_room"` counts the entries a full relay turns away.
+- **A few connections at once.** It holds at most four, on one thread,
+  and takes no more until one closes.
+
+A relay whose listener cannot listen at the address it was given does not
+start, and says why in its log.
+
 To count distinct peers, a relay keeps a keyed hash of each peer's public
 key, made with a secret that never leaves the relay, and drops it 8 days
 after the peer was last seen. It keeps no list of keys.
