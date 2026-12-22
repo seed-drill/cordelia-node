@@ -353,7 +353,7 @@ gauge is what it was when last set.
   `cordelia_stream_bytes_total{kind,direction}`: what a relay is asked on the
   streams of entries. A request is counted as it is read, with its bytes in.
 - `cordelia_connections_open`, `cordelia_connections_closed_total` (gone for
-  any reason, warm churn's among them),
+  any reason; a relay's warm churn closes none, issue #68),
   `cordelia_connections_turned_away_total{why="bound"|"address"|"subnet"|"refused_for_a_time"}`
   and `cordelia_relay_link_closures_total{relay}`.
 - `cordelia_churns_total`, `cordelia_closed_by_warm_churn_total{peer="device"|"relay"}`

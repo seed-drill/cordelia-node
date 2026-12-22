@@ -284,7 +284,7 @@ kind), rule 2).
 | Trigger | Sequence |
 |---------|----------|
 | Governor demotes Warm->Cold | `conn_mgr.disconnect(node_id)` -> `governor.mark_disconnected(node_id)` -> `connection_tracker.release(remote_ip)` |
-| Churn (Warm->Cold) | As above. A relay and a bootnode churn their warm peers; a personal node never closes, by churn, its connection to a relay it is set up with (decision 2026-10-17 §2) |
+| Churn (Warm->Cold) | As above. A bootnode churns its warm peers. A relay closes no connection by warm churn (decision 2026-10-22 §7.6, change A; issue #68). A personal node never closes, by churn, its connection to a relay it is set up with (decision 2026-10-17 §2) |
 | A device's proofs are held by channels it no longer proves | The device asks the node to make the connection again (`DoorAsk::Remake`): `conn_mgr.disconnect(node_id)`, and the relay is dialled anew (decision 2026-10-17 §4) |
 | Governor bans peer | Same as above + `governor.ban_peer(node_id, reason, tier)` |
 | Node shutdown (SIGTERM) | `conn_mgr.shutdown_and_wait()` -> all connections close -> `endpoint.wait_idle()` |

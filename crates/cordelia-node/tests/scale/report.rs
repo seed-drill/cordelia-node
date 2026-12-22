@@ -2472,12 +2472,18 @@ fn log_time(word: &str) -> Option<f64> {
     Some(t.timestamp() as f64 + f64::from(t.timestamp_subsec_micros()) / 1e6)
 }
 
+/// Bar 11: on the build with change A (decision 2026-10-22 §7.6, issue
+/// #68), no relay's warm churn closed a connection in the window, of a
+/// device or of a relay. That churn ran is check 7's.
 fn bar_11(read: &Read) -> Line {
     let keep = |_: f64, _: f64| true;
     let mut said = Vec::new();
+    let mut closed = 0.0;
     for r in 0..read.run.plan.relays {
         let series = relay_series(read, r);
         let at = |key: &str| rise(&series, key, read.start, read.end, &keep);
+        closed += at("cordelia_closed_by_warm_churn_total{peer=\"device\"}")
+            + at("cordelia_closed_by_warm_churn_total{peer=\"relay\"}");
         let links: f64 = series
             .last()
             .and_then(|s| s.metrics.as_ref())
@@ -2505,11 +2511,11 @@ fn bar_11(read: &Read) -> Line {
         gaps.len(),
         mm(&gaps, "s")
     ));
-    reported(
+    line(
         "Churn",
         said.join("; "),
-        "on the build without change A, reported and not barred: it decides whether change A \
-         goes in before R1",
+        "no connection closed by warm churn at any relay, of a device or of a relay",
+        closed == 0.0,
     )
 }
 
@@ -3321,13 +3327,14 @@ fn checks(read: &Read, edits: &Edits, bar_12: bool) -> Vec<Line> {
             ));
         }
     }
-    had &= closed > 0.0;
+    // With change A a relay's warm churn closes nothing (decision
+    // 2026-10-22 §7.6): what it closed is bar 11's, and said here.
     said.push(format!("warm churn closed {closed:.0} connections"));
     c.push(line(
         "Churn had its chance",
         said.join("; "),
         "the first relay two churns, the second one before its outage and one after, a cold \
-         peer at each, the window not cut; without change A, some churn closed a connection",
+         peer at each, the window not cut",
         had,
     ));
     c

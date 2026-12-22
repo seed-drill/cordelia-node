@@ -595,6 +595,14 @@ the person set it up with, so it has no other peers to explore. Churn
 closes none of its connections to them; it still rotates them between hot
 and warm (decision 2026-10-17 §2).
 
+**Not by warm churn on a relay:** a relay's peers are devices that dialled
+it, and it holds no address for any of them. Warm churn could only close a
+device's connection, and the device would make it again at once (issue
+#68). So a relay's warm churn closes nothing and dials nothing. Churn still
+runs and is counted, and hot churn still moves peers between hot and warm
+on connections that stay open (decision 2026-10-22 §7.6, change A). A
+bootnode churns as before: it dials the addresses it learns.
+
 **Reference:** Cardano churns on two timescales: normal (with 0-600s jitter)
 and bulk sync (with 0-60s jitter). We use a single interval with 300s jitter.
 

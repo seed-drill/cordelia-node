@@ -1,7 +1,7 @@
 # Decision: a scale test for R1
 
 **Date**: 2026-10-22
-**Status**: Accepted by the person's decision (sections 0 and 13): gate 10 for R1 is stages 100 and 190, with changes C and D in. The counters, the harness and changes C, D and E are built, E in alpha.16; change A is proposed; change B and stages 250 and 500 are after R1. [The record of memory across connections](2026-10-22-memory-across-connections.md) amends W with change F (section 2.5).
+**Status**: Accepted by the person's decision (sections 0 and 13): gate 10 for R1 is stages 100 and 190, with changes C and D in. The counters, the harness and changes C, D and E are built, E in alpha.16; change A is built (issue #68), and the harness bars bar 11 with it; change B and stages 250 and 500 are after R1. [The record of memory across connections](2026-10-22-memory-across-connections.md) amends W with change F (section 2.5).
 **Cited as**: "decision 2026-10-22 §3, rule 4". The numbers do not change. A number that is not used stays unused.
 
 Words used throughout:
@@ -31,7 +31,7 @@ The gate asks for a scale test at a device count agreed beforehand. This record 
 
 - **Gate 10 for R1 is the stages that run as built:** 100 and 190 devices on the build machine, which today's bound of 200 connections allows, on a build with changes C and D in, the counters and the harness. Each runs three times and passes every bar of section 3 that applies to it.
 - **Scaling is after R1:** stages 250 and 500, change B (the bound on connections read from the configuration, its default and its cap, and the deployment files), and larger hosts for the relays. Their text stays in this record, marked "after R1", so that the work is ready when it is taken up.
-- **Change A** (no warm churn at a relay) stays proposed. Stages 100 and 190 measure what warm churn costs without it (bar 11), and whether it goes in before R1 is decided from that measurement.
+- **Change A** (no warm churn at a relay) was proposed, for stages 100 and 190 to measure what warm churn costs without it (bar 11). It is built for issue #68, which saw a running relay close a personal node at each churn. Where it goes in before R1, stages 100 and 190 are run again with it.
 - **What R1's relays carry on the hosts the repository deploys** is a known limit of R1, stated below.
 
 Five things are known before anything is built, and they shape the plan.
@@ -453,7 +453,7 @@ The tests of the harness are tests of `scale.rs`. Tests 1, 2, 3, 6 and 7 start n
 4. **The observer kept its pace.** Its reads of a file were at most 500 ms apart at p99; otherwise the harness was starved, and the latencies are its own.
 5. **The machine was not the bottleneck.** In every minute of the window: the machine's CPU at least 20% idle; iowait at most 10% of its time; the disk's mean write at most 20 ms; memory available above 2 GiB; and the harness's own process under one core. Otherwise the run measured the machine, and is run again with fewer devices, the mask of section 2.4, or more memory. The figures for iowait and the disk are chosen.
 6. **The load was the load.** Bar 12 holds; where it does not, the run is invalid as well as failed.
-7. **Churn had its chance.** Each relay counted the churns of section 4.2 in the window (the first relay two, the second one before its outage and one after), with a cold peer at each; the window was not cut at five hours. On the build without change A, a run in which no churn at either relay closed a connection is invalid: the churn it was to measure did not happen.
+7. **Churn had its chance.** Each relay counted the churns of section 4.2 in the window (the first relay two, the second one before its outage and one after), with a cold peer at each; the window was not cut at five hours. On the build without change A, a run in which no churn at either relay closed a connection was invalid: the churn it was to measure did not happen. With change A built (issue #68) the harness no longer asks it: bar 11 fails where warm churn closed one.
 
 ## 7. The pieces, and their order
 
@@ -532,7 +532,7 @@ What section 1 needs inside the node: the wrapper around the lock, with its kind
 
 **Order.** After change D. Stages 250 and 500 run after it, with the relays given 576 (rule 7 of §2.2).
 
-### 7.6 Change A: a relay closes no connection by warm churn (proposed; decided from stages 100 and 190)
+### 7.6 Change A: a relay closes no connection by warm churn (built, issue #68)
 
 **What it changes.** On a node whose role is `relay`, warm churn (`governor.rs`, `churn_warm`) closes no connection and dials no cold peer: it does nothing, as a personal node's warm churn closes none of its relays (the record of relays §2). `churn` still runs, and is counted; hot churn, which moves peers between hot and warm and closes nothing, is not changed. **A bootnode is not changed.** A relay knows a peer as a relay only where its operator lists it (`p2p.rs`, `is_configured_relay`): a peer that says it is a relay and is not listed is an ordinary peer, so a rule that went on churning some relays and not others could not be kept without trusting what a peer says of itself, and this one does not try.
 
@@ -547,7 +547,9 @@ What section 1 needs inside the node: the wrapper around the lock, with its kind
 
 **What it contradicts, and changes.** `governor.rs`, `test_a_personal_node_keeps_its_relays_through_churn`, asserts that "a relay with the same peers closes a warm one at the first": that half becomes "a relay with the same peers closes none". `p2p.rs`, `a_nodes_governor_keeps_its_relays_through_churn_only_on_a_personal_node`, asserts that a relay's and a bootnode's governor churn: it becomes that a relay's warm churn closes no connection, that a bootnode's churns as before, and that a personal node's keeps its relays as today. The record of relays §2 ("A relay and a bootnode churn their warm peers as before") and `network-protocol.md` §5.4 say the new rule.
 
-**Its tests.** In `governor.rs`: a relay with warm devices, a warm listed relay and cold peers closes none of them and dials none through five churn intervals, and counts five churns; a bootnode with the same peers churns as today; a personal node's churn is as today. In `devices_e2e.rs`: a relay that churns every two seconds (`Node::churn_every_secs`), with two devices and a listed relay, keeps every one of their connections through six intervals, with a device of the person's turned off to give it a cold peer.
+**Its tests.** In `governor.rs`, `test_a_relay_closes_nothing_by_warm_churn`: a relay with four warm devices, a warm listed relay and two cold peers closes none of them and dials none through five churn intervals, and counts five churns; a bootnode with the same peers churns as today. `test_a_personal_node_keeps_its_relays_through_churn`: a personal node's churn is as today. In `p2p.rs`, `a_nodes_governor_churns_by_its_role`. In `device_entries_e2e.rs`, `a_relay_closes_no_connection_by_warm_churn`: a relay process that churns every two seconds, with three devices and a listed relay, keeps every one of their connections through six churns, with a fourth device gone to give it a cold peer. Its governor keeps no peer hot, so every one of them is warm, the link to the listed relay among them. In the harness, `bar_11_fails_where_warm_churn_closed_a_connection`.
+
+**Built** for issue #68, which saw it on a running relay: a personal node was closed once an hour, at each churn. Check 7 of section 6 no longer asks that some churn closed a connection, and bar 11 is barred.
 
 **What the record's test says without it.** Stages 100 and 190 are run first on the build without change A, and their summaries say what warm churn cost (bar 11): the connections it closed, of devices and of the link between relays, how long each device took to be connected again, and whether the closed devices' people kept bar 2. **Whether change A goes in before R1 is decided from that measurement.** Where it does, stages 100 and 190 are run again with it; every stage after R1 is run with it.
 
@@ -597,7 +599,7 @@ The person's word, on the count: "ok with device counts proposed and we optimise
 |---|---|
 | Gate 10 for R1 | Stages 100 and 190 on the build machine, three runs each, with changes C and D in (cordelia-node #187 and #189), the counters and the harness; today's bound of 200 allows them (section 0; section 2.2, rule 1; section 7) |
 | Change C, change D | For R1: both merged (#187; #189 at 5c633f9) (sections 7.1, 7.2) |
-| Change A | Proposed; stages 100 and 190 measure what warm churn costs without it, and whether it goes in before R1 is decided from that (bar 11; section 7.6) |
+| Change A | Built (issue #68). Where it goes in before R1, stages 100 and 190 are run again with it, and those runs are the gate (section 0; bar 11; section 7.6) |
 | Change B, its default and cap, the deployment files | After R1 (sections 2.5, 7.5) |
 | Larger hosts for the relays | After R1, the person's choice, with gate 9 (section 2.5) |
 | Stages 250 and 500 | After R1 (section 2.2, rule 1) |
