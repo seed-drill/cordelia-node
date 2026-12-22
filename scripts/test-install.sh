@@ -206,6 +206,21 @@ esac
 exit 0
 STUB
 
+# osascript: what macOS says of the agent's plist as a login item, the
+# contents of $HOME/.fake/login_item; with no such file it fails, as on a
+# macOS before 13. Each call is written down apart from the calls, on a
+# line: its language, whether its script asks statusForLegacyURL, and its
+# last argument. It is no service manager, but it is macOS's alone.
+cat > "$STUBS/osascript" << 'STUB'
+#!/bin/sh
+[ "${FAKE_OS:-Linux}" = Darwin ] || { echo wrong-manager >> "$HOME/.fake/calls"; exit 1; }
+case "$*" in *statusForLegacyURL*) asks=asks ;; *) asks=other ;; esac
+for last; do :; done
+printf '%s %s %s\n' "$2" "$asks" "$last" >> "$HOME/.fake/osascript"
+[ -f "$HOME/.fake/login_item" ] || { echo "execution error: SMAppService is not defined" >&2; exit 1; }
+cat "$HOME/.fake/login_item"
+STUB
+
 # sleep: as it is, unless the test counts the waits; then each is a call,
 # and takes no time.
 cat > "$STUBS/sleep" << 'STUB'
@@ -812,6 +827,51 @@ check "calls to launchctl that change anything" "$(cat "$HOME_DIR/.fake/calls")"
 # The service's own commands are not listed: the next steps say the one
 # to run.
 has_not "  Stop:"
+
+# A Mac where Login Items has the node switched off, from an earlier
+# install under the same label (issue #89): the node runs now, and will
+# not start at the next login. The script says so, with the one step to
+# switch it on, before the line for a program, and the install stands.
+SWITCHED_OFF="macOS has cordelia switched off in Login Items, so the node will not start when you log in.
+To switch it on, open Login Items with this command, then turn on cordelia:
+  open \"x-apple.systempreferences:com.apple.LoginItems-Settings.extension\""
+switched_off_said() {
+    check "what is said of Login Items" \
+        "$(grep -A 2 '^macOS has cordelia switched off' "$HOME_DIR/.fake/out")" "$SWITCHED_OFF"
+    check "the plist that macOS is asked of" \
+        "$(cat "$HOME_DIR/.fake/osascript")" "JavaScript asks $(PLIST_OF "$HOME_DIR")"
+}
+setup() {
+    service; echo "$OLD" > "$HOME/.fake/node_version"; echo 2 > "$HOME/.fake/login_item"
+}
+run "a-mac-node-switched-off-in-login-items" FAKE_OS=Darwin
+expect "installed=$NEW running=$NEW restart=done" 0 1
+switched_off_said
+has "The node was restarted and is running $NEW."
+
+setup() { echo 2 > "$HOME/.fake/login_item"; }
+run "a-first-install-on-a-mac-switched-off-in-login-items" FAKE_OS=Darwin
+expect "installed=$NEW running=none restart=not-needed" 0 0
+switched_off_said
+first_install_says "launchctl load $HOME_DIR/Library/LaunchAgents/ai.seeddrill.cordelia.plist"
+
+# Every other answer says nothing: enabled, not registered, not found, one
+# that is no status, and none at all (a macOS before 13, or the default
+# of the cases above). On Linux macOS is not asked.
+for status in 1 0 3 "2 or so" ""; do
+    setup() { service; echo "$OLD" > "$HOME/.fake/node_version"; }
+    run "a-mac-whose-login-item-says-${status:-nothing}" FAKE_OS=Darwin
+    [ -n "$status" ] && printf '%s\n' "$status" > "$HOME_DIR/.fake/login_item"
+    again "a-mac-whose-login-item-says-${status:-nothing}-again" FAKE_OS=Darwin
+    expect "installed=$NEW running=$NEW restart=not-needed" 0 0
+    has_not "Login Items"
+    check "macOS is asked" "$(wc -l < "$HOME_DIR/.fake/osascript" | tr -d ' ')" 2
+done
+# Whatever the shell carries.
+setup() { echo 2 > "$HOME/.fake/login_item"; }
+run "a-first-install-on-linux-asks-nothing-of-login-items" PLIST_FILE=/elsewhere.plist
+expect "installed=$NEW running=none restart=not-needed" 0 0
+has_not "Login Items"
 
 if [ "$FAILED" -ne 0 ]; then
     exit 1

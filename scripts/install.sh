@@ -431,6 +431,41 @@ finish() {
     esac
 }
 
+# ── Login Items on macOS ────────────────────────────────────────────
+
+# What macOS says of the agent's plist as an item that runs in the
+# background: SMAppService.statusForLegacyPlist(at:), whose Objective-C
+# name is statusForLegacyURL:, from macOS 13. It needs no root. It prints
+# 0 (not registered), 1 (enabled), 2 (requires approval: switched off in
+# Login Items) or 3 (not found). On an older macOS it prints nothing.
+# The plist's path is given as an argument, never in the script's text.
+login_item_status() {
+    osascript -l JavaScript -e '
+function run(argv) {
+    ObjC.import("ServiceManagement");
+    return $.SMAppService.statusForLegacyURL($.NSURL.fileURLWithPath(argv[0]));
+}' "$PLIST_FILE" 2>/dev/null || true
+}
+
+# Whether a status that login_item_status printed is "requires approval":
+# that, and nothing else, is said.
+login_item_off() {
+    [ "$(printf '%s' "$1" | tr -d ' \t\n')" = 2 ]
+}
+
+# A switch left off in Login Items is kept for the same label, across
+# installs (issue #89). The node then runs now, as it was started by hand
+# or by this script, and does not start at the next login. Nothing else
+# says so, so this script does, with the one step that switches it on.
+login_item_says() {
+    [ "$PLATFORM" = darwin ] || return 0
+    login_item_off "$(login_item_status)" || return 0
+    echo ""
+    echo "macOS has cordelia switched off in Login Items, so the node will not start when you log in."
+    echo "To switch it on, open Login Items with this command, then turn on cordelia:"
+    echo "  open \"x-apple.systempreferences:com.apple.LoginItems-Settings.extension\""
+}
+
 # ── PATH setup ──────────────────────────────────────────────────────
 
 # NOT_ON_PATH is set where the directory is not on this shell's PATH: a
@@ -649,6 +684,7 @@ main() {
 
     # The script ends with what is left to do, and the line for a program.
     settle_running_node
+    login_item_says
     if [ -n "$THERE" ]; then
         echo ""
         finish
