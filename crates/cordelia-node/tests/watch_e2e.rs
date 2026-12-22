@@ -9,7 +9,9 @@
 //! - `[metrics] listen` turns on a listener of its own. Its one route,
 //!   `GET /metrics`, needs no token and serves the counts, with no series
 //!   labelled by a key. The API serves nothing new, and still needs its
-//!   token.
+//!   token. Four connections that stop hold it one stream timeout at most.
+//! - A node that does not start, with its log in JSON, says why in one
+//!   JSON line.
 
 mod common;
 
@@ -81,6 +83,23 @@ fn series(text: &str) -> Vec<(String, f64)> {
             (name.to_string(), value)
         })
         .collect()
+}
+
+/// A request for the counts, as a scraper sends it.
+const SCRAPE: &[u8] = b"GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/plain\r\n\r\n";
+
+/// What the listener at `port` answers [`SCRAPE`] with, read to its close
+/// within `within`.
+fn scraped(port: u16, within: Duration) -> String {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(within)).unwrap();
+    stream.write_all(SCRAPE).unwrap();
+    let mut answer = String::new();
+    stream
+        .read_to_string(&mut answer)
+        .unwrap_or_else(|e| panic!("no answer within {within:?}: {e}"));
+    answer
 }
 
 /// The values of every `relay="..."` label in `text`.
@@ -209,10 +228,35 @@ fn the_metrics_listener_serves_the_counts_with_no_token_and_nothing_else() {
     });
     let said = series(&connected);
     assert!(said.contains(&(version.clone(), 1.0)), "{connected}");
+    let value = |name: &str| {
+        said.iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("no {name}:\n{connected}"))
+            .1
+    };
+    // When it started: before now, and by no more than it has run.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let started = value("cordelia_start_time_seconds");
+    let ran = value("cordelia_uptime_seconds");
+    assert!(
+        started <= now && now - started <= ran + 2.0,
+        "{started} {ran} {now}"
+    );
+    // The governor ticks, every 2 s in the harness.
+    let ticks = value("cordelia_governor_ticks_total");
+    assert!(ticks >= 1.0, "{connected}");
+    eprintln!(
+        "a scrape of a relay with one device is {} bytes",
+        connected.len()
+    );
     for name in [
         "cordelia_uptime_seconds",
         "cordelia_connections_closed_total",
         "cordelia_governor_peers{state=\"hot\"}",
+        "cordelia_governor_peers{state=\"banned\"}",
         "cordelia_entries_refused_total{kind=\"push\",answer=\"refused_for_room\"}",
         "cordelia_connections_turned_away_total{why=\"refused_for_a_time\"}",
     ] {
@@ -269,38 +313,126 @@ fn the_metrics_listener_serves_the_counts_with_no_token_and_nothing_else() {
     relay.stop();
 }
 
-/// A node whose metrics listener cannot listen where it was told does not
-/// start: it says why, and names the setting. A node with no `[metrics]`
-/// starts on the same port, so nothing else stood in its way.
+/// The metrics listener holds at most METRICS_MAX_CONNECTIONS at once,
+/// and each for one STREAM_TIMEOUT_SECS at most, whatever its client does
+/// (T25). Three that send one byte and stop leave room: a scrape is
+/// answered at once. A fourth fills it: the next scrape waits until the
+/// time of the first is up, about one timeout, and is answered then. The
+/// node closes each of the four. Each answer says `Connection: close`.
 #[test]
-fn a_node_whose_metrics_listener_cannot_listen_does_not_start() {
+fn four_connections_that_stop_hold_the_metrics_listener_one_timeout_at_most() {
+    use cordelia_core::protocol::{METRICS_MAX_CONNECTIONS, STREAM_TIMEOUT_SECS};
+    use std::io::{Read, Write};
+    let timeout = Duration::from_secs(STREAM_TIMEOUT_SECS);
     let mut relay = node("relay", "relay", None);
     let port = metrics_on(&relay);
-    let held = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
     relay.start();
+    wait_for("relay healthy", &[&relay], 30, || healthy(&relay));
+    let hold = || {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.write_all(b"G").unwrap();
+        stream
+    };
+    let mut held: Vec<_> = (1..METRICS_MAX_CONNECTIONS).map(|_| hold()).collect();
+    let asked_at = Instant::now();
+    let said = scraped(port, timeout);
+    assert!(said.starts_with("HTTP/1.1 200 OK\r\n"), "{said}");
+    assert!(said.contains("\r\nConnection: close\r\n"), "{said}");
+    assert!(said.contains("cordelia_build_info"), "{said}");
+    assert!(asked_at.elapsed() < timeout / 2, "{:?}", asked_at.elapsed());
+    eprintln!(
+        "a scrape of a relay alone: {} bytes asked, {} bytes answered",
+        SCRAPE.len(),
+        said.len()
+    );
+
+    held.push(hold());
+    let full_at = Instant::now();
+    let said = scraped(port, timeout * 2);
+    let waited = full_at.elapsed();
+    assert!(said.starts_with("HTTP/1.1 200 OK\r\n"), "{said}");
+    assert!(
+        waited >= timeout - Duration::from_secs(3),
+        "answered while four were held: {waited:?}"
+    );
+    assert!(waited <= timeout + Duration::from_secs(5), "{waited:?}");
+    eprintln!("with four held, a scrape waited {waited:?}");
+    for mut stream in held {
+        stream.set_read_timeout(Some(timeout)).unwrap();
+        let mut rest = Vec::new();
+        assert_eq!(stream.read_to_end(&mut rest).unwrap(), 0, "{rest:?}");
+    }
+    relay.stop();
+}
+
+/// Wait for `n`, started, to exit by itself, and give back its status.
+fn exited(n: &mut Node) -> std::process::ExitStatus {
     let deadline = Instant::now() + Duration::from_secs(30);
-    let exit = loop {
-        if let Some(status) = relay.child.as_mut().unwrap().try_wait().unwrap() {
-            break status;
+    loop {
+        if let Some(status) = n.child.as_mut().unwrap().try_wait().unwrap() {
+            n.child = None;
+            return status;
         }
         assert!(
             Instant::now() < deadline,
             "the node kept running:\n{}",
-            relay.log_tail()
+            n.log_tail()
         );
         std::thread::sleep(Duration::from_millis(200));
-    };
-    assert!(!exit.success());
-    let said = relay.log_tail();
-    assert!(
-        said.contains(&format!(
-            "The metrics listener cannot listen at 127.0.0.1:{port}"
-        )),
-        "{said}"
-    );
-    assert!(said.contains("[metrics] listen"), "{said}");
+    }
+}
+
+/// A node whose metrics listener cannot listen where it was told does not
+/// start, and says why. With its log in JSON, the reason is one JSON line
+/// at ERROR, and nothing is written as text. It names where the address
+/// was set: the file, or the variable. An empty `CORDELIA_LOG_FORMAT`
+/// leaves the file's format. A node told nothing else starts on the same
+/// port once it is free, so nothing else stood in its way.
+#[test]
+fn a_node_whose_metrics_listener_cannot_listen_does_not_start() {
+    let mut relay = node("relay", "relay", None);
+    logging(&relay, "level = \"info\"\nformat = \"json\"\n");
+    let port = metrics_on(&relay);
+    let held = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let other_addr = other.local_addr().unwrap().to_string();
+    for (vars, at, named) in [
+        (
+            vec![],
+            format!("127.0.0.1:{port}"),
+            "Change [metrics] listen. To turn the listener off, remove it.",
+        ),
+        (
+            vec![
+                ("CORDELIA_METRICS_LISTEN", other_addr.as_str()),
+                ("CORDELIA_LOG_FORMAT", ""),
+            ],
+            other_addr.clone(),
+            "Change CORDELIA_METRICS_LISTEN. To turn the listener off, leave it empty.",
+        ),
+    ] {
+        relay.start_given(&vars);
+        assert!(!exited(&mut relay).success());
+        let log = std::fs::read_to_string(relay.log()).unwrap();
+        let lines: Vec<serde_json::Value> = log
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                serde_json::from_str(line).unwrap_or_else(|e| panic!("not JSON ({e}): {line:?}"))
+            })
+            .collect();
+        let last = lines.last().unwrap_or_else(|| panic!("no line:\n{log}"));
+        assert_eq!(last["level"], "ERROR", "{last}");
+        assert_eq!(last["message"], "the node failed", "{last}");
+        let why = last["error"].as_str().unwrap_or_default();
+        assert!(
+            why.starts_with(&format!("The metrics listener cannot listen at {at}: ")),
+            "{last}"
+        );
+        assert!(why.ends_with(named), "{last}");
+    }
     drop(held);
-    relay.child = None;
+    drop(other);
     relay.start();
     wait_for("relay healthy", &[&relay], 30, || healthy(&relay));
     let (status, _, body) = asked(port, "/metrics", None);

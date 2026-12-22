@@ -974,7 +974,9 @@ pub async fn p2p_loop(
             // ── P2P heartbeat (30s telemetry) ────────────────────────
             // At debug, as the tick's line is: a periodic line is no
             // event, and at info the two were most of a relay's log
-            // (#105). The metrics listener counts the peers.
+            // (#105). The metrics listener counts the peers by state,
+            // banned among them, and the governor's ticks, which go on
+            // while this loop turns.
             _ = heartbeat_interval.tick() => {
                 let (hot, warm, _cold, _banned) = governor.counts();
                 tracing::debug!(

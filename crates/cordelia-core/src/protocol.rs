@@ -60,11 +60,27 @@ pub const HTTP_PORT: u16 = 9473;
 pub const P2P_PORT: u16 = 9474;
 
 /// The most connections the metrics listener holds at once (#105): it
-/// takes no more until one closes. It has no port of its own: the
+/// accepts no more until one closes, and the rest wait in the system's
+/// queue. Each lasts at most STREAM_TIMEOUT_SECS, its whole life: its
+/// request, the answer and the close. It has no port of its own: the
 /// operator sets its address, and it is off where none is set.
-/// Derived: a monitoring host scrapes on one connection. Two of them kept
-/// as a pair, and a person's own request, fit with one to spare.
+/// Derived: a monitoring host scrapes on one connection at a time. Two of
+/// them kept as a pair, and a person's own request, fit with one to spare.
 pub const METRICS_MAX_CONNECTIONS: usize = 4;
+
+/// The most bytes of a request's head that the metrics listener reads
+/// (#105). A head that does not end within it is refused (431).
+/// Derived: a scrape's head is a few hundred bytes. Four of them on the
+/// stack of a connection's task cost 16 KiB at most for the listener.
+pub const METRICS_REQUEST_MAX_BYTES: usize = 4096;
+
+/// How long the metrics listener waits after the system refuses it a
+/// connection, before it tries again (#105). Out of file handles, the
+/// system refuses every try at once, and a loop with no wait would take a
+/// core.
+/// Derived: short beside a scrape's interval (15 s or more), long beside a
+/// try (microseconds).
+pub const METRICS_ACCEPT_RETRY_MS: u64 = 100;
 
 // ── Transport (QUIC) ─────────────────────────────────────────────────
 
@@ -3269,6 +3285,8 @@ mod tests {
     #[test]
     fn test_metrics_max_connections_parameter_rationale_15() {
         assert_eq!(METRICS_MAX_CONNECTIONS, 4);
+        assert_eq!(METRICS_REQUEST_MAX_BYTES, 4096);
+        assert_eq!(METRICS_ACCEPT_RETRY_MS, 100);
     }
 
     // Transport (network-protocol.md §2.1)

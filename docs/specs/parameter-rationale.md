@@ -3769,19 +3769,53 @@ loopback, or to a network the operator trusts.
 
 ### METRICS_MAX_CONNECTIONS = 4
 
-**Rationale:** the metrics listener runs on one worker and holds at most
-this many connections at once. It takes no more until one closes, and
-those wait in the system's queue. A monitoring host scrapes on one
-connection, kept open between scrapes. Two kept as a pair, and a person's
-own request, fit with one to spare. A connection that sends nothing is
-closed after actix's 5 s for a request's head, and one left idle after
-its 5 s of keep-alive.
+**Rationale:** the metrics listener runs on one thread of its own and
+holds at most this many connections at once. It accepts no more until one
+closes, and those wait in the system's queue. It answers one request on a
+connection, with `Connection: close`, so a monitoring host opens one
+connection a scrape. Each connection has one STREAM_TIMEOUT_SECS (§6) for
+its whole life: its request, the answer and the close. A client that
+sends a byte and stops, or never reads its answer, is closed when that is
+up. No second timeout is added: the stream timeout is the one bound of a
+peer's I/O (CLAUDE.md, rule 2). actix's own timers were not enough here:
+they cover the first request's head alone, and the first byte of a second
+request clears the one for keep-alive. So four clients could hold its four
+places for as long as they liked (#105).
 
-**Derivation:** chosen: 2 monitoring hosts + 1 person + 1 to spare.
+**Derivation:** chosen: 2 monitoring hosts + 1 person + 1 to spare. With
+all four held, a scrape waits one stream timeout at most.
 
 **If you lower it:** a pair of monitoring hosts and a person's request
 can no longer all be served at once. **If you raise it:** whoever can
-reach the address can hold more of the node's sockets open.
+reach the address can hold more of the node's sockets open, each for 10 s.
+
+### METRICS_REQUEST_MAX_BYTES = 4096
+
+**Rationale:** the most of a request's head the metrics listener reads
+(CLAUDE.md, rule 3). The listener needs the first line alone. A head that
+does not end within it is refused with 431, and the connection closed.
+
+**Derivation:** a scrape's head is a few hundred bytes: Prometheus sends
+its request line, a host, an accept list and a timeout. 4 KiB is ten
+times that. It is read into a buffer of the connection's task: 16 KiB for
+four.
+
+**If you lower it:** a scraper that sends more headers is refused. **If
+you raise it:** each connection holds more memory, for nothing the
+listener reads.
+
+### METRICS_ACCEPT_RETRY_MS = 100
+
+**Rationale:** where the system refuses the metrics listener a connection,
+as when the process is out of file handles, the listener waits this long
+before it tries again. Out of file handles, every try fails at once, and a
+loop with no wait would take its thread's core.
+
+**Derivation:** short beside a scrape's interval (15 s or more), long
+beside a try (microseconds).
+
+**If you lower it:** the loop takes more of a core while handles are out.
+**If you raise it:** a scrape waits longer once handles are free again.
 
 ---
 

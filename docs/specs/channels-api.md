@@ -356,9 +356,11 @@ gauge is what it was when last set.
   any reason, warm churn's among them),
   `cordelia_connections_turned_away_total{why="bound"|"address"|"subnet"|"refused_for_a_time"}`
   and `cordelia_relay_link_closures_total{relay}`.
+- `cordelia_governor_ticks_total`, the governor's ticks, which go on while
+  the P2P loop turns (#105).
 - `cordelia_churns_total`, `cordelia_closed_by_warm_churn_total{peer="device"|"relay"}`
-  and `cordelia_governor_peers{state="hot"|"warm"|"cold"}`, the governor's
-  own count at its tick.
+  and `cordelia_governor_peers{state="hot"|"warm"|"cold"|"banned"}`, the
+  governor's own count at its tick.
 - `cordelia_device_requests_total{relay,kind}`,
   `cordelia_device_request_bytes_total{relay,kind}`,
   `cordelia_device_held_back_total{relay}` and

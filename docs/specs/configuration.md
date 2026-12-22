@@ -291,9 +291,9 @@ A listener of the node's counts, apart from the API (#105). **Off where `listen`
 
 | Parameter | Type | Default | Valid Values | Phase | Description | Source |
 |-----------|------|---------|--------------|-------|-------------|--------|
-| `listen` | string | not set: no listener | An IP address and a port, as `127.0.0.1:9475` or `[::1]:9475` | 1 | Where the listener binds. A name is not taken. Its one route, `GET /metrics`, needs no token and serves the counts in Prometheus's text format: what `/api/v1/metrics/load` serves, less each series that a relay's key labels, and `cordelia_build_info`. Whoever can reach the address reads the counts. It holds at most `METRICS_MAX_CONNECTIONS` (4) connections at once. | parameter-rationale.md §15 |
+| `listen` | string | not set: no listener | An IP address and a port, as `127.0.0.1:9475` or `[::1]:9475` | 1 | Where the listener binds. A name is not taken. Its one route, `GET /metrics`, needs no token and serves the counts in Prometheus's text format: what `/api/v1/metrics/load` serves, less each series that a relay's key labels, with `cordelia_build_info` and `cordelia_start_time_seconds`. Whoever can reach the address reads the counts: where it is not a loopback address, the node warns when it starts. The listener runs on one thread of its own. It holds at most `METRICS_MAX_CONNECTIONS` (4) connections at once, answers one request on each with `Connection: close`, and gives each one `STREAM_TIMEOUT_SECS` (10 s) for its whole life. | parameter-rationale.md §15 |
 
-An address that is not an IP address and a port is refused when the node starts, and so is one that cannot be bound: the node changes nothing, and says why.
+An address that is not an IP address and a port is refused when the node starts, and so is one that cannot be bound: the node changes nothing, and says why. It names where the address was set: `[metrics] listen`, or `CORDELIA_METRICS_LISTEN`.
 
 ## 3. Example Configuration
 

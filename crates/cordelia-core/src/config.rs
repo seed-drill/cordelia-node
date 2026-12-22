@@ -329,6 +329,10 @@ pub struct LoggingConfig {
     /// `text`, or `json`: one JSON object a line.
     pub format: String,
     pub output: String,
+    /// Whether `CORDELIA_LOG_FORMAT` set `format`, so that a refusal of it
+    /// names the variable and not the file (#105).
+    #[serde(skip)]
+    pub format_from_env: bool,
 }
 
 /// How the node writes each line of its log.
@@ -348,7 +352,11 @@ impl LoggingConfig {
             "text" => Ok(LogFormat::Text),
             "json" => Ok(LogFormat::Json),
             other => Err(CordeliaError::Config(format!(
-                "[logging] format is {other:?}. This version takes \"text\" or \"json\"."
+                "{} is {other:?}. This version takes \"text\" or \"json\".",
+                match self.format_from_env {
+                    true => "CORDELIA_LOG_FORMAT",
+                    false => "[logging] format",
+                }
             ))),
         }
     }
@@ -363,12 +371,25 @@ pub struct MetricsConfig {
     /// Whoever can reach that address reads the counts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub listen: Option<String>,
+    /// Whether `CORDELIA_METRICS_LISTEN` set `listen`, so that what the
+    /// node says of it names the variable and not the file (#105).
+    #[serde(skip)]
+    pub listen_from_env: bool,
 }
 
 impl MetricsConfig {
     /// Whether nothing of it is set.
     fn is_unset(&self) -> bool {
         self.listen.is_none()
+    }
+
+    /// Where the address was set, as a person names it, and how to turn
+    /// the listener off there (#105).
+    pub fn set_by(&self) -> (&'static str, &'static str) {
+        match self.listen_from_env {
+            true => ("CORDELIA_METRICS_LISTEN", "leave it empty"),
+            false => ("[metrics] listen", "remove it"),
+        }
     }
 
     /// Refuse a metrics address that is not an address and a port (#105).
@@ -378,10 +399,10 @@ impl MetricsConfig {
         let Some(listen) = &self.listen else {
             return Ok(None);
         };
+        let (named, _) = self.set_by();
         listen.parse().map(Some).map_err(|_| {
             CordeliaError::Config(format!(
-                "[metrics] listen is {listen:?}. Give an address and a port, such as \
-                 127.0.0.1:9475."
+                "{named} is {listen:?}. Give an address and a port, such as 127.0.0.1:9475."
             ))
         })
     }
@@ -502,6 +523,7 @@ impl Default for LoggingConfig {
             level: "info".into(),
             format: "text".into(),
             output: "stderr".into(),
+            format_from_env: false,
         }
     }
 }
@@ -539,37 +561,41 @@ impl Config {
     /// so that a Compose file can pass each on from `.env` whether or not
     /// it is set there (#105).
     pub fn apply_env_overrides(&mut self) {
-        if let Ok(v) = std::env::var("CORDELIA_HTTP_PORT")
+        self.apply_overrides_from(|name| std::env::var(name).ok());
+    }
+
+    /// [`Self::apply_env_overrides`], with each variable read by `var`:
+    /// the environment's, except in the tests of this.
+    fn apply_overrides_from(&mut self, var: impl Fn(&str) -> Option<String>) {
+        if let Some(v) = var("CORDELIA_HTTP_PORT")
             && let Ok(port) = v.parse()
         {
             self.node.http_port = port;
         }
-        if let Ok(v) = std::env::var("CORDELIA_P2P_PORT")
+        if let Some(v) = var("CORDELIA_P2P_PORT")
             && let Ok(port) = v.parse()
         {
             self.node.p2p_port = port;
         }
-        if let Ok(v) = std::env::var("CORDELIA_DATA_DIR") {
+        if let Some(v) = var("CORDELIA_DATA_DIR") {
             self.node.data_dir = v;
         }
-        if let Ok(v) = std::env::var("CORDELIA_LOG_LEVEL") {
+        if let Some(v) = var("CORDELIA_LOG_LEVEL") {
             self.logging.level = v;
         }
-        if let Ok(v) = std::env::var("CORDELIA_LOG_FORMAT")
-            && !v.is_empty()
-        {
+        if let Some(v) = var("CORDELIA_LOG_FORMAT").filter(|v| !v.is_empty()) {
             self.logging.format = v;
+            self.logging.format_from_env = true;
         }
-        if let Ok(v) = std::env::var("CORDELIA_LISTEN_ADDR") {
+        if let Some(v) = var("CORDELIA_LISTEN_ADDR") {
             self.network.listen_addr = v;
         }
-        if let Ok(v) = std::env::var("CORDELIA_BIND_ADDRESS") {
+        if let Some(v) = var("CORDELIA_BIND_ADDRESS") {
             self.api.bind_address = v;
         }
-        if let Ok(v) = std::env::var("CORDELIA_METRICS_LISTEN")
-            && !v.is_empty()
-        {
+        if let Some(v) = var("CORDELIA_METRICS_LISTEN").filter(|v| !v.is_empty()) {
             self.metrics.listen = Some(v);
+            self.metrics.listen_from_env = true;
         }
     }
 
@@ -1003,12 +1029,82 @@ http_port = 8080
         for slip in ["localhost:9475", "127.0.0.1", "9475", ""] {
             let said = MetricsConfig {
                 listen: Some(slip.into()),
+                ..MetricsConfig::default()
             }
             .address()
             .unwrap_err()
             .to_string();
-            assert!(said.contains(&format!("listen is {slip:?}")), "{said}");
+            assert!(
+                said.contains(&format!("[metrics] listen is {slip:?}")),
+                "{said}"
+            );
         }
+    }
+
+    /// The two variables of #105 each set their setting where they are
+    /// set and not empty, and leave the file's where they are empty or
+    /// unset. A refusal then names where the value came from.
+    #[test]
+    fn test_the_log_format_and_the_metrics_address_come_from_a_variable_that_is_not_empty() {
+        let file = || {
+            let mut config = Config::default();
+            config.logging.format = "json".into();
+            config.metrics.listen = Some("127.0.0.1:9475".into());
+            config
+        };
+        let with = |format: Option<&str>, listen: Option<&str>| {
+            let mut config = file();
+            config.apply_overrides_from(|name| match name {
+                "CORDELIA_LOG_FORMAT" => format.map(str::to_string),
+                "CORDELIA_METRICS_LISTEN" => listen.map(str::to_string),
+                _ => None,
+            });
+            config
+        };
+        for (format, listen) in [(None, None), (Some(""), Some(""))] {
+            let config = with(format, listen);
+            assert_eq!(config.logging.log_format().unwrap(), LogFormat::Json);
+            assert!(!config.logging.format_from_env);
+            assert_eq!(
+                config.metrics.address().unwrap(),
+                Some("127.0.0.1:9475".parse().unwrap())
+            );
+            assert_eq!(config.metrics.set_by().0, "[metrics] listen");
+        }
+        let config = with(Some("text"), Some("[::1]:9100"));
+        assert_eq!(config.logging.log_format().unwrap(), LogFormat::Text);
+        assert_eq!(
+            config.metrics.address().unwrap(),
+            Some("[::1]:9100".parse().unwrap())
+        );
+        assert_eq!(
+            config.metrics.set_by(),
+            ("CORDELIA_METRICS_LISTEN", "leave it empty")
+        );
+
+        let config = with(Some("xml"), Some("localhost:9100"));
+        let said = config.logging.log_format().unwrap_err().to_string();
+        assert!(said.contains("CORDELIA_LOG_FORMAT is \"xml\""), "{said}");
+        let said = config.metrics.address().unwrap_err().to_string();
+        assert!(
+            said.contains("CORDELIA_METRICS_LISTEN is \"localhost:9100\""),
+            "{said}"
+        );
+        // The file's own, refused, names the file.
+        let mut config = file();
+        config.logging.format = "xml".into();
+        let said = config.logging.log_format().unwrap_err().to_string();
+        assert!(said.contains("[logging] format is \"xml\""), "{said}");
+        // Every other variable is read as before.
+        let mut config = Config::default();
+        config.apply_overrides_from(|name| match name {
+            "CORDELIA_HTTP_PORT" => Some("9999".into()),
+            "CORDELIA_LOG_LEVEL" => Some("debug".into()),
+            _ => None,
+        });
+        assert_eq!(config.node.http_port, 9999);
+        assert_eq!(config.logging.level, "debug");
+        assert_eq!(config.metrics.address().unwrap(), None);
     }
 
     #[test]

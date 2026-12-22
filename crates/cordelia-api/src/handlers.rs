@@ -93,7 +93,8 @@ pub async fn metrics_load(
 // ── GET /metrics, on the metrics listener (#105) ───────────────────
 
 /// The counts on the metrics listener, apart from the API (#105): the
-/// version that runs, and what `/api/v1/metrics/load` serves, less each
+/// version that runs, when the node started (seconds since 1970, as
+/// `started` gives it), and what `/api/v1/metrics/load` serves, less each
 /// series that a relay's key labels ([`cordelia_core::load::render_unkeyed`]).
 ///
 /// **No token, and no lock.** It reads atomics alone, as that route does.
@@ -101,18 +102,28 @@ pub async fn metrics_load(
 /// often it comes. Whoever can reach the listener reads the counts. The
 /// counts that need the database, such as channels held, are on
 /// `/api/v1/metrics` and `cordelia stats`.
-pub async fn scrape(state: web::Data<AppState>) -> HttpResponse {
+pub fn scrape_text(state: &AppState, started: u64) -> String {
     let version = env!("CARGO_PKG_VERSION");
-    let body = format!(
+    format!(
         "# HELP cordelia_build_info The version that runs\n\
          # TYPE cordelia_build_info gauge\n\
          cordelia_build_info{{version=\"{version}\"}} 1\n\
+         # HELP cordelia_start_time_seconds When the node started, in seconds since 1970\n\
+         # TYPE cordelia_start_time_seconds gauge\n\
+         cordelia_start_time_seconds {started}\n\
          {}",
         cordelia_core::load::render_unkeyed(&state.load, state.db.times(), state.uptime_secs())
-    );
-    HttpResponse::Ok()
-        .content_type("text/plain; version=0.0.4")
-        .body(body)
+    )
+}
+
+/// When the node of `state` started, in whole seconds since 1970: now,
+/// less the time it has run. The metrics listener reads it once, as it
+/// starts, so that each scrape gives the same value.
+pub fn started_at_unix(state: &AppState) -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    (now - state.uptime_secs()).max(0.0) as u64
 }
 
 // ── GET /api/v1/metrics ────────────────────────────────────────────

@@ -639,14 +639,26 @@ impl Peer {
 /// count of connections.
 #[derive(Debug, Default)]
 pub struct GovernorCounts {
+    ticks: AtomicU64,
     churns: AtomicU64,
     closed_by_warm_churn: [AtomicU64; Peer::ALL.len()],
     hot: AtomicU64,
     warm: AtomicU64,
     cold: AtomicU64,
+    banned: AtomicU64,
 }
 
 impl GovernorCounts {
+    /// The governor ticked: the sign that the P2P loop turns (#105).
+    pub fn ticked(&self) {
+        self.ticks.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The ticks so far.
+    pub fn ticks(&self) -> u64 {
+        self.ticks.load(Ordering::Relaxed)
+    }
+
     /// The churn interval passed, and churn runs.
     pub fn churned(&self) {
         self.churns.fetch_add(1, Ordering::Relaxed);
@@ -658,10 +670,11 @@ impl GovernorCounts {
     }
 
     /// The governor's tick counted these peers.
-    pub fn set_peers(&self, hot: usize, warm: usize, cold: usize) {
+    pub fn set_peers(&self, hot: usize, warm: usize, cold: usize, banned: usize) {
         self.hot.store(hot as u64, Ordering::Relaxed);
         self.warm.store(warm as u64, Ordering::Relaxed);
         self.cold.store(cold as u64, Ordering::Relaxed);
+        self.banned.store(banned as u64, Ordering::Relaxed);
     }
 
     /// The churns so far.
@@ -674,12 +687,14 @@ impl GovernorCounts {
         self.closed_by_warm_churn[peer as usize].load(Ordering::Relaxed)
     }
 
-    /// The peers hot, warm and cold, as the tick last counted them.
-    pub fn peers(&self) -> (u64, u64, u64) {
+    /// The peers hot, warm, cold and banned, as the tick last counted
+    /// them.
+    pub fn peers(&self) -> (u64, u64, u64, u64) {
         (
             self.hot.load(Ordering::Relaxed),
             self.warm.load(Ordering::Relaxed),
             self.cold.load(Ordering::Relaxed),
+            self.banned.load(Ordering::Relaxed),
         )
     }
 }
@@ -990,6 +1005,13 @@ fn render_with(load: &Load, lock: &LockTimes, uptime_secs: f64, keys: Keys) -> S
     let governor = &load.governor;
     family(
         &mut out,
+        "cordelia_governor_ticks_total",
+        "counter",
+        "The governor's ticks: it ticks while the P2P loop turns",
+    );
+    let _ = writeln!(out, "cordelia_governor_ticks_total {}", governor.ticks());
+    family(
+        &mut out,
         "cordelia_churns_total",
         "counter",
         "Churns: each time the churn interval passed",
@@ -1013,8 +1035,13 @@ fn render_with(load: &Load, lock: &LockTimes, uptime_secs: f64, keys: Keys) -> S
         "gauge",
         "The governor's peers by state, at its tick",
     );
-    let (hot, warm, cold) = governor.peers();
-    for (state, n) in [("hot", hot), ("warm", warm), ("cold", cold)] {
+    let (hot, warm, cold, banned) = governor.peers();
+    for (state, n) in [
+        ("hot", hot),
+        ("warm", warm),
+        ("cold", cold),
+        ("banned", banned),
+    ] {
         let _ = writeln!(out, "{name}{{state=\"{state}\"}} {n}");
     }
 
@@ -1304,6 +1331,12 @@ mod tests {
     fn each_count_of_the_governor_moves_for_what_it_counts_and_for_nothing_else() {
         let load = Load::default();
         let before = said(&load);
+        load.governor.ticked();
+        assert_eq!(
+            moved(&before, &said(&load)),
+            ["cordelia_governor_ticks_total"]
+        );
+        let before = said(&load);
         load.governor.churned();
         assert_eq!(moved(&before, &said(&load)), ["cordelia_churns_total"]);
         for peer in Peer::ALL {
@@ -1318,7 +1351,7 @@ mod tests {
             );
         }
         let before = said(&load);
-        load.governor.set_peers(1, 2, 0);
+        load.governor.set_peers(1, 2, 0, 0);
         let after = said(&load);
         assert_eq!(
             moved(&before, &after),
@@ -1327,6 +1360,14 @@ mod tests {
                 "cordelia_governor_peers{state=\"warm\"}",
             ]
         );
+        let before = said(&load);
+        load.governor.set_peers(1, 2, 0, 3);
+        let after = said(&load);
+        assert_eq!(
+            moved(&before, &after),
+            ["cordelia_governor_peers{state=\"banned\"}"]
+        );
+        assert_eq!(after["cordelia_governor_peers{state=\"banned\"}"], "3");
         assert_eq!(after["cordelia_connections_open"], "0");
     }
 

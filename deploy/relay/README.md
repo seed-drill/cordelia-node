@@ -260,13 +260,23 @@ docker compose -f deploy/relay/compose.yml up -d
 
 Each line is then one JSON object: `timestamp`, `level`, `message`,
 `target` (the part of the node that wrote it), and the event's own
-fields beside them. The two lines of `entrypoint.sh` before the node
-starts stay text. `[logging] format = "json"` in the relay's config does
-the same.
+fields beside them. No event has a field of its own with one of those
+names. `[logging] format = "json"` in the relay's config does the same.
+An empty `CORDELIA_LOG_FORMAT` counts as not set, so the config's format
+stays.
+
+A few lines stay text. The two lines of `entrypoint.sh` before the node
+starts are text. Where the config cannot be read, or its format is
+refused, the reason is text too, since the log is not set up yet. Every
+other reason the relay does not start is one JSON line, at `ERROR`, with
+the reason in `error`.
 
 At `info`, a relay writes events only: a start, a connection, a refusal,
 a sweep. The lines that came at each tick of the governor and every 30
-s are at `debug`. Use the metrics below to see a relay's state over time.
+s are at `debug`. Use the metrics below to see a relay's state over time:
+`cordelia_governor_ticks_total` goes up while the relay's P2P loop turns,
+and `cordelia_governor_peers` counts its peers by state, banned among
+them.
 `RUST_LOG` still sets a level for each part of the node, as
 `cordelia=info,cordelia_network=debug`.
 
@@ -283,22 +293,27 @@ CORDELIA_METRICS_LISTEN=127.0.0.1:9475
 
 Then `curl -s http://127.0.0.1:9475/metrics` on the host prints the
 counts in Prometheus's text format. `[metrics] listen = "127.0.0.1:9475"`
-in the relay's config does the same. The port is yours to choose: the
-listener has no port of its own.
+in the relay's config does the same. An empty `CORDELIA_METRICS_LISTEN`
+counts as not set. The port is yours to choose: the listener has no port
+of its own.
 
 - **No token, and nothing else.** Its one route is `GET /metrics`. It
   needs no token, and answers 404 to any other path.
 - **Anyone who can reach the address reads the counts.** That is the cost
   of no token. The relay uses the host's network (`network_mode: host`),
-  so the address is the host's. Keep it on 127.0.0.1 for a Prometheus on
-  the same host. For a monitoring host elsewhere, give an address on a
-  private network, and open the port to that host alone, for example
+  so the address is the host's. An address that is not loopback, as
+  `0.0.0.0:9475` or the host's public address, is open to the internet
+  unless a firewall closes it. The relay warns of such an address when
+  it starts. Keep it on 127.0.0.1 for a Prometheus on the same host. For
+  a monitoring host elsewhere, give an address on a private network, and
+  open the port to that host alone, for example
   `sudo ufw allow from <monitoring host> to any port 9475 proto tcp`.
-- **What it serves:** the version that runs (`cordelia_build_info`), the
-  connections (open, closed, turned away by reason), the requests and
+- **What it serves:** the version that runs (`cordelia_build_info`), when
+  the relay started (`cordelia_start_time_seconds`), the governor's ticks
+  and its peers by state, the connections (open, closed, turned away by reason), the requests and
   their answers by kind, the entries refused for room or for new
-  channels, the bytes in and out by kind, the governor's peers by state,
-  and the waits and holds of the node's lock. It is what
+  channels, the bytes in and out by kind, and the waits and holds of the
+  node's lock. It is what
   `/api/v1/metrics/load` serves, less each series that a relay's key
   labels. No series names a channel, a key or an address.
 - **It reads no database.** A scrape reads counters in memory alone, so
@@ -306,11 +321,19 @@ listener has no port of its own.
   the database, such as channels held and storage used, are in
   `cordelia stats`. `cordelia_entries_refused_total` with
   `answer="refused_for_room"` counts the entries a full relay turns away.
-- **A few connections at once.** It holds at most four, on one thread,
-  and takes no more until one closes.
+- **A few connections at once, each for 10 s at most.** It runs on one
+  thread of its own, and holds at most four connections. It takes no
+  more until one closes. It answers one request on each and closes it.
+  A connection that sends nothing, or does not read its answer, is closed
+  10 s after it opened. So whoever holds all four keeps a scrape waiting
+  10 s at most.
+- **A small request gets a large answer.** A request of about 35 bytes is
+  answered with all the counts, about 67 KB. That is one more reason to
+  keep the address from the internet.
 
 A relay whose listener cannot listen at the address it was given does not
-start, and says why in its log.
+start, and says why in its log. The reason names where the address was
+set: `[metrics] listen`, or `CORDELIA_METRICS_LISTEN`.
 
 To count distinct peers, a relay keeps a keyed hash of each peer's public
 key, made with a secret that never leaves the relay, and drops it 8 days

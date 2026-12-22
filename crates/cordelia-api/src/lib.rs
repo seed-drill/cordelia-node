@@ -71,6 +71,7 @@ pub mod marks;
 pub mod members;
 pub mod members_read;
 pub mod messages;
+pub mod metrics_listener;
 pub mod names;
 pub mod own_read;
 pub mod person;
@@ -117,12 +118,6 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
         web::get().to(handlers::metrics_load),
     );
     shared_routes(cfg);
-}
-
-/// Configure the one route of the metrics listener (#105): `GET /metrics`,
-/// with no token. Nothing else is served there, of any method or path.
-pub fn configure_metrics_routes(cfg: &mut web::ServiceConfig) {
-    cfg.route("/metrics", web::get().to(handlers::scrape));
 }
 
 /// Configure the routes of a personal node (decision 2026-10-04 §10,
