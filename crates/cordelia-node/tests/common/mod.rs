@@ -86,7 +86,7 @@ impl Node {
     }
 
     /// The binary, told to use this node's configuration, data directory
-    /// and home, and without five things of whoever runs the tests: any
+    /// and home, and without seven things of whoever runs the tests: any
     /// `CORDELIA_` variable and `RUST_LOG` (either would stand in place of
     /// the node's configuration), any proxy (the tests of what a command
     /// does with one set their own), git's own variables (the binary
@@ -97,8 +97,11 @@ impl Node {
     /// of that sets its own), and `CLAUDE_PROJECT_DIR`, which says that
     /// they are run in a Claude Code session (the commands of messages
     /// act as the agent of the folder it names: the tests of that set
-    /// their own). The rest of the environment is left. Of it the binary
-    /// reads `NO_COLOR` and the user's name.
+    /// their own), and `RUST_BACKTRACE` and `RUST_LIB_BACKTRACE` (with
+    /// either, a command that ends with an error prints a backtrace
+    /// after it, which the tests would read as what it said: issue #354).
+    /// The rest of the environment is left. Of it the binary reads
+    /// `NO_COLOR` and the user's name.
     fn binary(&self) -> Command {
         self.binary_given(std::env::vars_os().map(|(name, _)| name))
     }
@@ -125,6 +128,8 @@ impl Node {
                 name.starts_with("CORDELIA_")
                     || name.starts_with("GIT_")
                     || name == "RUST_LOG"
+                    || name == "RUST_BACKTRACE"
+                    || name == "RUST_LIB_BACKTRACE"
                     || name == "STY"
                     || name == "CLAUDE_PROJECT_DIR"
                     || name.to_lowercase().ends_with("_proxy")

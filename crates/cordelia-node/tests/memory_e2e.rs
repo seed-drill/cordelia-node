@@ -99,6 +99,18 @@ fn has_sent_everything(n: &Node) -> Option<()> {
         .then_some(())
 }
 
+/// Whether `n` has sent to `relay` all that waits there, and no name is
+/// still to go at the relays it reaches. It must list `relay` among
+/// the relays it is connected to. Just after a connection is made it
+/// lists none until its next tick, and nothing waits at none of them.
+fn has_sent_everything_to(n: &Node, relay: &Node) -> Option<()> {
+    let address = format!("127.0.0.1:{}", relay.p2p);
+    let seen = person_of(n);
+    let waiting = seen["waiting"].as_array()?;
+    let there = waiting.iter().find(|at| at["relay"] == address.as_str())?;
+    (there["waits"] == 0 && seen["names"]["to_go"].as_array()?.is_empty()).then_some(())
+}
+
 /// A person's memory, end to end (decision 2026-10-04 §5.2, §6, §10):
 ///
 /// - a device that follows no recovery phrase publishes nothing, and
@@ -724,11 +736,12 @@ const AS_THE_DESKTOP_WROTE_IT: &str = "the second, as the desktop wrote it\n";
 /// Three devices of one person sync the name `lab`. The desktop and the
 /// laptop are set up with two relays, and the tablet with one of them.
 /// The laptop is turned off. The tablet's relay is stopped, and the
-/// desktop removes the tablet: the change reaches the other relay, and
-/// the desktop is then turned off, so that it tells the tablet's relay
-/// nothing. That relay comes back. The tablet, which has not heard and
-/// cannot, edits a file and writes a new one, in the channel that the
-/// desktop has left, and its relay holds both.
+/// desktop removes the tablet: the change, and what the desktop carried
+/// to it, reach the other relay, and the desktop is then turned off, so
+/// that it tells the tablet's relay nothing. That relay comes back. The
+/// tablet, which has not heard and cannot, edits a file and writes a new
+/// one, in the channel that the desktop has left, and its relay holds
+/// both.
 fn a_removed_device_writes_late_while_another_is_off() -> LateWrite {
     let has = relay_named("has");
     let mut lacks = relay_named("lacks");
@@ -768,11 +781,22 @@ fn a_removed_device_writes_late_while_another_is_off() -> LateWrite {
         let mut at = removes(&desktop, &key_of(&tablet), &["stays"], &words);
         at.says("The change is made (change 2)");
         // The relay's own store is asked, and not the desktop's status:
-        // what a device says of a relay is what the relay last answered,
-        // and the desktop is turned off as soon as the relay holds it.
+        // what a device says of a relay is what the relay last answered.
         wait_for("the relay holds the change", &[&has, &desktop], 90, || {
             holds_the_change(&has, &desktop, 2).then_some(())
         });
+        // And the relay holds what the desktop carried. The laptop's own
+        // carry cuts the index, which it took after the cut time: every
+        // chain of the index names every removed key (decision 2026-10-24
+        // (removal), rule 7). Its file then takes what the new channel
+        // holds, the index as the desktop carried it. With the desktop off
+        // before it sent that, the file went back to none.
+        wait_for(
+            "the desktop has sent what it carried",
+            &[&has, &desktop],
+            90,
+            || has_sent_everything_to(&desktop, &has),
+        );
     }
     desktop.stop();
 
