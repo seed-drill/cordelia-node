@@ -192,9 +192,9 @@ fn a_node_that_starts_makes_its_data_directory_its_owners_alone() {
 
 /// A node whose output is the log's file in its data directory, as launchd
 /// writes it on macOS, cuts that file once it is full (issue #394). Here
-/// an earlier version left it full: after the node's first line it is
-/// kept whole as `cordelia.log.1`, and the node's later lines go to a new
-/// `cordelia.log`, through the output launchd gave it. The node goes on.
+/// an earlier version left it full: when the node starts it is kept whole
+/// as `cordelia.log.1`, and the node's lines go to a new `cordelia.log`,
+/// through the output launchd gave it. The node goes on.
 #[cfg(unix)]
 #[test]
 fn a_node_whose_output_is_its_full_log_file_cuts_it() {

@@ -2871,18 +2871,6 @@ and is less than a person notices at a start; a node that does hold the
 lock holds it for as long as it runs, so a second node still refuses, half a
 second later.
 
-#### LOG_CUT_BYTES = 10,485,760 (10 MiB)
-
-**Rationale:** On macOS, launchd writes a person's node's output to
-`~/.cordelia/logs/cordelia.log`, as the installer's plist says, and nothing
-else ever cuts that file: one Mac had 108 MB after 11 weeks, about 1.3 MB a
-day, and Console stalls on a file of 100 MB (issue #394). So the node cuts
-it: once it holds this much, it is renamed to `cordelia.log.1`, in place of
-the one before, and a new file begins. The log then holds at most about
-20 MiB, a week or two at that rate, which is enough to read back after a
-fault on a person's own machine. Under systemd the journal keeps its own
-limits, and nothing is cut.
-
 ### 12.12 Messages Between Your Own Agents
 
 The constants of the [decision record of 2026-10-09](../decisions/2026-10-09-messages-between-your-own-agents.md),
@@ -3521,6 +3509,21 @@ Every seal to a device is hybrid from this version on, and the limits grow or co
 **`KEM_KEY_WANTED_SECS` = 3,600 (derived: `PAIR_KEY_TYPED_SECS`).** How long a key whose ML-KEM key the device does not hold stays wanted after anything last asked for it. A command's ask lasts this hour; the node asks again for each key it still wants at each whole pass (a minute) or at each read of a list (ten minutes), well within it. So a key that has gone from every list and every shared channel is wanted no more and its row goes, and the rows a device keeps of keys it wants are bounded by what it was asked for in the last hour. Among the keys that are wanted, those a command waits for are read first, then the node's in the order they were last read, a key never read first: a key that is read and holds nothing goes behind every other, so many keys whose channels hold nothing cannot keep one from its read.
 
 **`KEM_KEY_READ_AGAIN_SECS` = 600.** How long the node waits before it reads again the key channel of a key it found no ML-KEM key for, where no command asks for it: a key of a shared channel or of a repository's list. As a list is read again (`MEMBERS_READ_INTERVAL_SECS`): a key whose device has not updated is not asked of the relays at every pass. A key that a reset after the switch waits for is asked for as a command asks, once, when a device of the maker's first finds it waiting (decision 2026-12-16 (post-quantum seals), rule 13): the person waits from `renew`, and a read just before that key's device first wrote its key would hold the reset back these ten minutes.
+
+### 12.17 A Person's Node's Log on macOS (issue #394)
+
+#### LOG_CUT_BYTES = 10,485,760 (10 MiB)
+
+**Rationale:** On macOS, launchd writes a person's node's output to
+`~/.cordelia/logs/cordelia.log`, as the installer's plist says, and nothing
+else ever cuts that file: one Mac had 108 MB after 11 weeks, about 1.3 MB a
+day, and Console stalls on a file of 100 MB (issue #394). So the node cuts
+it: once it holds this much, at the node's start or after a line of its
+log, it is renamed to `cordelia.log.1`, in place of the one before, and a
+new file begins. The log then holds at most about 20 MiB, a week or two at
+that rate, which is enough to read back after a fault on a person's own
+machine. Under systemd the journal keeps its own
+limits, and nothing is cut.
 
 ## 13. Memory Across Connections (Change F)
 
