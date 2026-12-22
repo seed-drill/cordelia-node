@@ -775,6 +775,67 @@ fn the_bar_counts_every_relay_the_device_is_connected_to() {
     );
 }
 
+/// IDLE in `cordelia peers` is the time since a packet last came in on the
+/// connection (#41), so a peer that goes silent shows before QUIC's idle
+/// timeout closes it. The device is stopped (SIGSTOP), so it sends
+/// nothing, not even QUIC's acknowledgements. Its relay then shows it
+/// idle for longer than any live peer is: QUIC_KEEPALIVE_INTERVAL_SECS
+/// and a tick, and still connected. Before, IDLE was set again at each
+/// tick of the governor, and stayed under a tick. When the device goes
+/// on (SIGCONT), its packets come in, and IDLE falls back.
+#[test]
+fn a_silent_peer_shows_idle_before_its_connection_is_closed() {
+    use cordelia_core::protocol::{QUIC_KEEPALIVE_INTERVAL_SECS, QUIC_MAX_IDLE_TIMEOUT_SECS};
+    let relay = relay_started();
+    let mut laptop = device_started("laptop", &relay);
+    let key = key_of(&laptop);
+    let idle_of = |relay: &Node| -> Option<u64> {
+        let peers = relay.get("/api/v1/peers")?;
+        peers["peers"]
+            .as_array()?
+            .iter()
+            .find(|peer| peer["key"] == key.as_str())?["idle_secs"]
+            .as_u64()
+    };
+    wait_for("the relay lists the laptop", &[&relay, &laptop], 30, || {
+        idle_of(&relay)
+    });
+    // Longer than a live peer is ever idle: its keep-alive, and two of the
+    // harness's ticks (2 s) for the look.
+    let silent = QUIC_KEEPALIVE_INTERVAL_SECS + 5;
+    let signal = |name: &str| {
+        let pid = laptop.child.as_ref().unwrap().id().to_string();
+        let done = Command::new("kill")
+            .args([&format!("-{name}"), &pid])
+            .status()
+            .unwrap();
+        assert!(done.success(), "kill -{name}");
+    };
+    signal("STOP");
+    let stopped = Instant::now();
+    let seen = wait_for(
+        "the relay shows the stopped laptop idle",
+        &[&relay],
+        QUIC_MAX_IDLE_TIMEOUT_SECS - 5,
+        || idle_of(&relay).filter(|idle| *idle >= silent),
+    );
+    // Seen while QUIC still holds the connection, and so before the idle
+    // timeout could close it.
+    assert!(
+        stopped.elapsed() < Duration::from_secs(QUIC_MAX_IDLE_TIMEOUT_SECS),
+        "seen {seen} s idle after {:?}",
+        stopped.elapsed()
+    );
+    signal("CONT");
+    wait_for(
+        "the laptop's packets come in again",
+        &[&relay, &laptop],
+        30,
+        || idle_of(&relay).filter(|idle| *idle < silent),
+    );
+    laptop.stop();
+}
+
 /// `cordelia channels` names no command that does not exist: a relay that
 /// holds no channel says how many it holds, and nothing more (decision
 /// 2026-11-10 (older kind), rule 3).
