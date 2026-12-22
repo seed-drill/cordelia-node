@@ -1638,7 +1638,7 @@ fn edits_arrive_as_fast_while_one_of_two_relays_is_down() {
 /// is down, takes what waits for it as soon as its wake is over**
 /// (decision 2026-10-04 §4.6; decision 2026-10-22, bars 2, 9 and 15).
 /// Two devices of one person, each set up with two relays, the second
-/// stopped as the scale test stops it ([`closed_by_warm_churn`]).
+/// stopped as the scale test stops it ([`closed_by_its_relay`]).
 ///
 /// The device reached no relay, and reaches one again: it wakes, and
 /// takes nothing until every relay has answered or WAKE_WAIT_SECS have
@@ -1656,8 +1656,13 @@ fn edits_arrive_as_fast_while_one_of_two_relays_is_down() {
 /// with it, some 12 s, and some 21 to 22 s in a round that finds a dial in
 /// flight (often the first, when the relay has only just stopped and is
 /// dialled every few seconds).
+///
+/// The connections were closed by the first relay's warm churn, as the
+/// scale test saw. A relay's warm churn closes none now (decision
+/// 2026-10-22 §7.6, change A; issue #68), so the first relay is started
+/// again instead, which closes them as it stops.
 #[test]
-fn a_device_closed_by_warm_churn_takes_what_waits_as_soon_as_its_wake_is_over() {
+fn a_device_closed_by_its_relay_takes_what_waits_as_soon_as_its_wake_is_over() {
     use cordelia_core::protocol::{STREAM_TIMEOUT_SECS, WAKE_WAIT_SECS};
     use std::time::Duration;
     // A pass of the send timer to begin the wake (2 s), a tick of the
@@ -1667,10 +1672,10 @@ fn a_device_closed_by_warm_churn_takes_what_waits_as_soon_as_its_wake_is_over() 
     // 30 s and more.
     let most = Duration::from_secs(2 * STREAM_TIMEOUT_SECS + 8);
     assert!(most < Duration::from_secs(WAKE_WAIT_SECS));
-    for (round, after) in closed_by_warm_churn(true).iter().enumerate() {
+    for (round, after) in closed_by_its_relay(true).iter().enumerate() {
         assert!(
             *after <= most,
-            "round {round}: the edit arrived {after:?} after the connection was made again, \
+            "round {round}: the edit arrived {after:?} after the connections were made again, \
              above two dials of {STREAM_TIMEOUT_SECS} s and the {:?} after them: the wake \
              waited for a relay whose dial had failed",
             most - Duration::from_secs(2 * STREAM_TIMEOUT_SECS),
@@ -1679,25 +1684,21 @@ fn a_device_closed_by_warm_churn_takes_what_waits_as_soon_as_its_wake_is_over() 
 }
 
 /// Two devices of one person, each set up with a first relay, and with a
-/// second that is stopped where `second_down`. The first relay churns
-/// about every minute, with a cold peer, so that its warm churn closes a
-/// device's connection, as it did in the scale test: that device's only
-/// path. As soon as the closed device has its connection made again, an
-/// edit is written on the other, and its arrival is timed from then, in
-/// each of three rounds. (On this machine the connection is made again
-/// within a second, too soon to write in between; the device is waking
-/// from then either way.)
-fn closed_by_warm_churn(second_down: bool) -> Vec<std::time::Duration> {
+/// second that is stopped where `second_down`. In each of three rounds the
+/// first relay stops and starts again, which closes both devices'
+/// connections: their only path. As soon as both have their connections
+/// made again, an edit is written on one, and its arrival at the other is
+/// timed from then.
+fn closed_by_its_relay(second_down: bool) -> Vec<std::time::Duration> {
     use std::time::{Duration, Instant};
-    // The relay checks its churn on its 2 s tick, so a churn of 63 s comes
-    // every 64 s: each round's closure falls 4 s later in the device's 10 s
-    // fetch timer, so the three rounds do not all find the pass just begun,
-    // and one of them falls where the next whole pass is furthest off.
-    const CHURN_SECS: u64 = 63;
+    // Each round begins 64 s after the one before, as a churn of 63 s on
+    // the relay's 2 s tick did: 4 s later in the devices' 10 s fetch
+    // timer, so the three rounds do not all find the pass just begun, and
+    // one of them falls where the next whole pass is furthest off.
+    const ROUND_SECS: u64 = 64;
     const ROUNDS: usize = 3;
 
     let mut first = node("first", "relay", None);
-    first.churn_every_secs(CHURN_SECS);
     first.start();
     wait_for("relay healthy", &[&first], 30, || healthy(&first));
     let mut second = second_down.then(|| relay_named("second"));
@@ -1718,57 +1719,55 @@ fn closed_by_warm_churn(second_down: bool) -> Vec<std::time::Duration> {
             (read(&b_mem.join("edit.md")).as_deref() == Some("the first text\n")).then_some(())
         });
     }
-    // A cold peer at the first relay: its warm churn closes a warm peer
-    // only where it has one.
-    let mut gone = device_at("gone", &[&first]);
-    gone.stop();
-    let all = [&first, &a, &b];
     if let Some(second) = &mut second {
         second.stop();
         for device in [&a, &b] {
-            wait_for("the device sees the second relay gone", &all, 60, || {
-                let relays = relays_of(device);
-                let connected = relays.iter().filter(|r| r["state"] == "connected");
-                (relays.len() == 2 && connected.count() == 1).then_some(())
-            });
+            wait_for(
+                "the device sees the second relay gone",
+                &[&first, &a, &b],
+                60,
+                || {
+                    let relays = relays_of(device);
+                    let connected = relays.iter().filter(|r| r["state"] == "connected");
+                    (relays.len() == 2 && connected.count() == 1).then_some(())
+                },
+            );
         }
     }
 
     // Each connection a device makes is a line of its log; where the
-    // second relay is down, each is one to the first. A closure by churn
-    // is seen by the connection made again: on this machine that is a
-    // few tenths of a second later, too soon to see the closure itself.
+    // second relay is down, each is one to the first.
     let connections = |n: &Node| {
         std::fs::read_to_string(n.log())
             .unwrap_or_default()
             .matches("handshake complete (outbound)")
             .count()
     };
-    let logs = || -> String {
-        all.iter()
-            .map(|n| format!("\n===== {} =====\n{}", n.name, n.log_tail()))
-            .collect()
-    };
     let mut took = Vec::new();
+    let began = Instant::now();
     for round in 0..ROUNDS {
-        let since = Instant::now();
+        let at = began + Duration::from_secs(ROUND_SECS * round as u64);
+        std::thread::sleep(at.saturating_duration_since(Instant::now()));
         let made = (connections(&a), connections(&b));
-        let (reader, reader_mem, writer_mem) = loop {
-            if connections(&a) > made.0 {
-                break (&a, &a_mem, &b_mem);
-            }
-            if connections(&b) > made.1 {
-                break (&b, &b_mem, &a_mem);
-            }
-            assert!(
-                since.elapsed() < Duration::from_secs(2 * CHURN_SECS + 30),
-                "no churn closed a device's connection: {}{}",
-                governor_of(&first),
-                logs()
-            );
-            std::thread::sleep(Duration::from_millis(20));
+        first.stop();
+        first.start();
+        let all = [&first, &a, &b];
+        let logs = || -> String {
+            all.iter()
+                .map(|n| format!("\n===== {} =====\n{}", n.name, n.log_tail()))
+                .collect()
         };
+        wait_for(
+            "both devices connect to the first relay again",
+            &all,
+            120,
+            || (connections(&a) > made.0 && connections(&b) > made.1).then_some(()),
+        );
         let reconnected = Instant::now();
+        let (reader, reader_mem, writer_mem) = match round % 2 {
+            0 => (&a, &a_mem, &b_mem),
+            _ => (&b, &b_mem, &a_mem),
+        };
         // Written as the reader wakes: it is what waits for it.
         let text = format!("written as the reader woke, round {round}\n");
         std::fs::write(writer_mem.join("edit.md"), &text).unwrap();
@@ -1793,23 +1792,4 @@ fn closed_by_warm_churn(second_down: bool) -> Vec<std::time::Duration> {
         took.push(after);
     }
     took
-}
-
-/// What `relay`'s governor counted: its peers by state, its churns and
-/// what its warm churn closed.
-fn governor_of(relay: &Node) -> String {
-    relay
-        .get_text("/api/v1/metrics/load")
-        .lines()
-        .filter(|line| {
-            [
-                "cordelia_governor_peers",
-                "cordelia_churns_total",
-                "cordelia_closed_by_warm_churn",
-            ]
-            .iter()
-            .any(|counted| line.starts_with(counted))
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
