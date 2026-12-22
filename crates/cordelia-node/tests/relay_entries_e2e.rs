@@ -858,7 +858,7 @@ async fn a_short_show_is_only_ever_of_an_entry_the_connection_showed_or_was_hand
     // Counted by bytes. An entry of the largest size, shown whole, counts
     // for 65 KB: a connection may show it some thirty times in a minute.
     // In short it counts for 1 KB, and a hundred shows are all answered.
-    // (An address may have five connections: these are two of the four.)
+    // (An address may have 16 connections: these are two of the four.)
     let large = &other;
     let largest = largest_by(&large.identity, 30, "change");
     assert_eq!(
@@ -1531,10 +1531,12 @@ async fn small_entries_count_for_what_they_take() {
 
 /// An address's allowance lasts as long as what was counted against it,
 /// whether or not its connections do (T3). As many connections as one
-/// address may have each push nearly what a connection may in a minute,
-/// and close. A new connection from that address, under a new key, is
-/// refused fifteen entries of the largest size, which its own allowance
-/// would take: the address's is used.
+/// address may have each push as many entries of the largest size as a
+/// connection may in a minute, and close. A new connection from that
+/// address, under a new key, is refused fifteen entries of the largest
+/// size, which its own allowance would take: the address's is used. What
+/// each left unused is under an entry, so the address has less than
+/// fifteen left while it has under 29 connections (issue #40: 16).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_addresss_allowance_outlasts_its_connections() {
     use cordelia_core::protocol::MAX_CONNECTIONS_PER_IP;
@@ -1551,20 +1553,26 @@ async fn an_addresss_allowance_outlasts_its_connections() {
             .collect()
     };
 
-    // Thirty entries of the largest size are just under two megabytes:
-    // what one connection may push in a minute.
+    // Thirty-one entries of the largest size are as many as fit in two
+    // megabytes: what one connection may push in a minute. What is left
+    // at the address, in all, is under the fifteen asked for at the end.
+    let fit = PUSH_BYTES_PER_PEER_PER_MINUTE / LARGEST;
+    assert_eq!(fit, 31);
+    let left = MAX_CONNECTIONS_PER_IP as u64 * (PUSH_BYTES_PER_PEER_PER_MINUTE - fit * LARGEST);
+    assert!(left < 15 * LARGEST, "{left} bytes are left at the address");
+    let began = std::time::Instant::now();
     let mut clients = Vec::new();
     for c in 1..=MAX_CONNECTIONS_PER_IP as u16 {
         let client = client_of(&relay)
             .await
             .unwrap_or_else(|e| panic!("connection {c} was refused: {e}"));
-        for push in largest(&client, c, 30).chunks(10) {
+        for push in largest(&client, c, fit as usize).chunks(10) {
             let answers = client.push(push.to_vec()).await.unwrap();
             assert!(answers.iter().all(|answer| *answer == PushAnswer::Stored));
         }
         clients.push(client);
     }
-    assert_eq!(holds(&relay), 30 * MAX_CONNECTIONS_PER_IP as u64 * LARGEST);
+    assert_eq!(holds(&relay), fit * MAX_CONNECTIONS_PER_IP as u64 * LARGEST);
 
     // They all close, and the relay tidies its counts.
     for client in clients {
@@ -1578,11 +1586,15 @@ async fn an_addresss_allowance_outlasts_its_connections() {
     // The address comes back under a new key. Its allowance for the minute
     // is still used.
     let again = client_of(&relay).await.expect("the address connects again");
+    let refused = again.push(largest(&again, 99, 15)).await.is_err();
+    // Within the minute, or the first pushes have left the window.
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(55), "the pushes took {took:?}");
     assert!(
-        again.push(largest(&again, 9, 15)).await.is_err(),
+        refused,
         "the address had a fresh allowance after connecting again"
     );
-    assert_eq!(holds(&relay), 30 * MAX_CONNECTIONS_PER_IP as u64 * LARGEST);
+    assert_eq!(holds(&relay), fit * MAX_CONNECTIONS_PER_IP as u64 * LARGEST);
 }
 
 /// Two relays that their operator lists together pass the entries of a
