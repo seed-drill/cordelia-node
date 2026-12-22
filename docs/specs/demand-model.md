@@ -245,7 +245,9 @@ With min_warm_tenure = 300s and random promotion:
 - With per_ip_limit = 16 (raised for a household or an office behind one
   address, issue #40), one IP can hold all 10. The per-/24 limit of 20
   still bounds a subnet.
-- Total attacker cost: 2 IPs × 300s = 10 minutes to fill hot set.
+- Total attacker cost: one IP, and some 10 minutes to fill the hot set.
+  The time is the tenure's and random promotion's, at any bound for an
+  address.
 
 **If min_warm_tenure = 60s:** Attacker fills hot set in 2 minutes.
 Too fast for operator detection.

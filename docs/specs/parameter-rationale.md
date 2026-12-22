@@ -962,9 +962,31 @@ it needed 40).
 **What it costs:** the connections of one address share 16 times what one
 connection may send, where they shared five times (limits for an address,
 §4). One address can make a relay do 3.2 times what it could: 48,000
-requests a minute on the streams of entries, and 32MB pushed and 32MB
+requests a minute on the streams of entries, and 32 MiB pushed and 32 MiB
 fetched a minute. That is still less than a tenth of what the relay serves
 at its bound of 200.
+
+- **Time to fill a relay:** at 32 MiB a minute of pushes, one address fills
+  the default store of 1 GiB (max_storage_bytes) in about 32 minutes. Where
+  the relay also fetches as much from it, about 16. At 5 it was about 100
+  and 50 minutes. Many addresses fill it sooner, at either bound (threat
+  model T3).
+- **One device can take its address off a relay.** Three breaches within
+  10 minutes cut the asker off, and refuse its whole address new
+  connections for 15 minutes (BAN_THRESHOLD, BAN_TRANSIENT_SECS). A breach
+  of the address's shared allowance counts against whichever device asked.
+  So at 16, one bad device, or a stranger behind the same NAT, can keep up
+  to five people's devices off a relay for 15 minutes. At 5 it was one or
+  two people's. Honest devices pace at three quarters of a connection's
+  allowance, so they never trip it alone.
+- **Memory:** an address's counters hold up to 48,000 request times a
+  minute (16 bytes each), and a record of each push and fetch (24 bytes
+  each): with room to grow, up to about 2.5 MiB for a hostile address. Its
+  connections' own counters hold as much again. They are kept until the
+  address is idle, or for 10 minutes after a breach (BAN_WINDOW_SECS). W
+  (decision 2026-10-22 (memory)) counts no rate counter. Across a relay at
+  its bound of 200 it is about what it was at 5, since an address's
+  allowance is that of its connections together.
 
 **Not met:** an office of more than five people with three devices each,
 an enterprise, or many homes behind a carrier's NAT. Devices beyond 16 are
