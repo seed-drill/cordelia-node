@@ -136,6 +136,14 @@ pub(crate) async fn metrics_with(
          cordelia_peers_seen{{window=\"7d\",role=\"node\"}} {}\n\
          cordelia_peers_seen{{window=\"7d\",role=\"relay\"}} {}\n\
          \n\
+         # HELP cordelia_peers_returning Peers of the window seen before it (counts only)\n\
+         # TYPE cordelia_peers_returning gauge\n\
+         cordelia_peers_returning{{window=\"7d\",role=\"node\"}} {}\n\
+         \n\
+         # HELP cordelia_peers_new Peers of the window first seen in it (counts only)\n\
+         # TYPE cordelia_peers_new gauge\n\
+         cordelia_peers_new{{window=\"7d\",role=\"node\"}} {}\n\
+         \n\
          # HELP cordelia_channels_active Channels in which this node stored an entry in the window\n\
          # TYPE cordelia_channels_active gauge\n\
          cordelia_channels_active{{window=\"1d\"}} {}\n\
@@ -152,6 +160,8 @@ pub(crate) async fn metrics_with(
         usage.relays_1d,
         usage.peers_7d,
         usage.relays_7d,
+        usage.peers_7d_returning,
+        usage.peers_7d_new,
         usage.channels_active_1d,
         usage.channels_active_7d,
         usage.items_stored,

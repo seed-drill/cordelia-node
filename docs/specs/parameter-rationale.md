@@ -1092,7 +1092,10 @@ change has a name that does not resolve (decision 2026-10-19, rule 3).
 ## 9. Usage Count Parameters
 
 A relay counts the distinct peers it has seen in the last day and week
-(`cordelia stats`, `/metrics`), from a keyed hash of each peer's key.
+(`cordelia stats`, `/metrics`), from a keyed hash of each peer's key. Of the
+week's peers that are no relay, it counts how many were first seen before
+the week (returning) and how many in it (new), from the first and last
+times it keeps (issue #39).
 
 ### sighting_refresh = 300s
 
@@ -1105,6 +1108,15 @@ the writes to one row per peer every five minutes.
 **Rationale:** How long a peer's hash is kept after it was last seen: the
 weekly window plus a day of slack. Nothing about a peer outlives the count
 it is needed for.
+
+**What it gives the count of returning peers:** a returning peer was seen
+before the week, and was never away for more than 8 days since. So it was
+seen in the 8 days before its first sighting of the week. A peer that comes
+back after more than 8 days away has been forgotten, and is counted as new.
+That holds even where it was seen 8 to 14 days ago, in the week before. To
+count "seen in the week before" exactly, a relay would keep each hash for
+14 days, with the days it was seen. That is a choice for later, and not
+made here.
 
 ## 10. Local History Parameters
 

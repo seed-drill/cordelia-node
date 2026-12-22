@@ -611,6 +611,39 @@ mod tests {
         );
     }
 
+    /// The metrics say, of the week's peers that are no relay, how many
+    /// were seen before the week and how many are new (issue #39), as
+    /// counts only. Together they are the week's peers.
+    #[actix_web::test]
+    async fn test_the_metrics_count_the_weeks_peers_returning_and_new() {
+        let state = node();
+        let now = chrono::Utc::now().timestamp();
+        {
+            let db = state.db.lock().unwrap();
+            let seen = |hash: u8, relay: bool, t: i64| {
+                cordelia_storage::usage::record_sighting(&db, &[hash; 32], relay, t).unwrap()
+            };
+            seen(1, false, now - 10 * 86_400);
+            seen(1, false, now - 60);
+            seen(2, false, now - 60);
+            seen(3, false, now - 3_600);
+            seen(4, true, now - 10 * 86_400);
+            seen(4, true, now - 60);
+        }
+        let response = crate::handlers::metrics(asked(), state.clone())
+            .await
+            .unwrap();
+        let body = to_bytes(response.into_body()).await.unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        for line in [
+            "cordelia_peers_seen{window=\"7d\",role=\"node\"} 3\n",
+            "cordelia_peers_returning{window=\"7d\",role=\"node\"} 1\n",
+            "cordelia_peers_new{window=\"7d\",role=\"node\"} 2\n",
+        ] {
+            assert!(text.contains(line), "{line}{text}");
+        }
+    }
+
     /// What is refused, with nothing written: a device that follows no
     /// phrase publishes nothing; a name it does not hold; no key; and a
     /// key and a value over their bound together, at the bound's edge.

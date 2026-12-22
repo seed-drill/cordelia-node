@@ -1702,6 +1702,22 @@ mod tests {
         assert!(storage_line(1024, &one).ends_with("(1 channel, 1 entry)"));
     }
 
+    /// `cordelia stats` says, of the week's peers, how many were seen
+    /// before the week and how many are new (issue #39).
+    #[test]
+    fn test_stats_says_the_weeks_peers_returning_and_new() {
+        let usage = cordelia_storage::usage::Usage {
+            peers_7d: 7,
+            peers_7d_returning: 5,
+            peers_7d_new: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            returning_line(&usage),
+            "Returning:        5 of the 7 seen in the last week were seen before it, 2 are new",
+        );
+    }
+
     /// Each system's service is restarted by its own command, as the
     /// install script restarts it.
     #[test]
@@ -4339,6 +4355,7 @@ mod tests {
                 "fn cmd_channels(",
                 "fn names_held(",
                 "fn cmd_stats(",
+                "fn returning_line(",
                 "fn storage_line(",
                 "fn format_bytes(",
                 "fn cmd_pubkey(",
