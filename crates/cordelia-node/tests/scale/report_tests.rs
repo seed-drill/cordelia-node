@@ -2984,3 +2984,43 @@ fn bar_3_times_a_device_back_in_its_only_relays_outage_from_its_start() {
         assert!(bar.figure.contains(said), "{case}: {}", bar.figure);
     }
 }
+
+// ── Bar 11: no connection closed by warm churn (change A) ────────────
+
+/// Bar 11 is barred on the build with change A (decision 2026-10-22
+/// §7.6, issue #68): it holds where no relay's warm churn closed a
+/// connection in the window. It fails where relay 1's closed a device's,
+/// and where relay 2's closed the link to relay 1.
+#[test]
+fn bar_11_fails_where_warm_churn_closed_a_connection() {
+    let device = "cordelia_closed_by_warm_churn_total{peer=\"device\"}";
+    let relay = "cordelia_closed_by_warm_churn_total{peer=\"relay\"}";
+    for (closed_at, key, holds) in [
+        (None, device, true),
+        (Some(0), device, false),
+        (Some(1), relay, false),
+    ] {
+        let (_dir, run) = made_up();
+        all_running(&run, 0.0);
+        window(&run, 0.0, 600.0);
+        for node in 0..2 {
+            for t in [0.0, 300.0, 600.0] {
+                let n = if closed_at == Some(node) && t >= 300.0 {
+                    1.0
+                } else {
+                    0.0
+                };
+                let other = if key == device { relay } else { device };
+                relay_at(
+                    &run,
+                    node,
+                    t,
+                    Some(&[(key, n), (other, 0.0), ("cordelia_churns_total", t / 300.0)]),
+                );
+            }
+        }
+        let bar = bar_11(&read_of(&run));
+        let want = if holds { Verdict::Pass } else { Verdict::Fail };
+        assert_eq!(bar.verdict, want, "{closed_at:?} {key}: {}", bar.figure);
+    }
+}

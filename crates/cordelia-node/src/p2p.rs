@@ -2362,7 +2362,11 @@ fn forget_tries(
 ///   relay or a bootnode any peer.
 /// - **A personal node keeps its relays** (decision 2026-10-17 §2):
 ///   every relay it is set up with is one the person chose, and churn
-///   closes none of them. A relay and a bootnode churn as before.
+///   closes none of them.
+/// - **A relay closes nothing by warm churn** (decision 2026-10-22 §7.6,
+///   change A; issue #68): it holds no address for a device that dialled
+///   it, so churn would only close the device's connection.
+/// - A bootnode churns as before: it dials the addresses it learns.
 fn governor_for(
     role: Role,
     gov_config: &cordelia_core::config::GovernorConfig,
@@ -2377,9 +2381,10 @@ fn governor_for(
     let targets = GovernorTargets::from_config(gov_config);
     let governor = Governor::with_dial_policy(targets, dial_policy)
         .with_timeouts(GovernorTimeouts::from_config(gov_config));
-    match personal {
-        true => governor.keeping_its_relays(),
-        false => governor,
+    match role {
+        Role::Personal => governor.keeping_its_relays(),
+        Role::Relay => governor.closing_nothing_by_warm_churn(),
+        Role::Bootnode => governor,
     }
 }
 
@@ -3889,13 +3894,14 @@ mod tests {
         );
     }
 
-    /// A node's governor goes by its role (decision 2026-10-17 §2): built
-    /// as the node builds it, a personal node's keeps the three relays it
-    /// is connected to through several churn intervals, while a fourth
-    /// has gone and is cold. A relay's and a bootnode's, with the same
-    /// peers, close a warm one at the first.
+    /// A node's governor churns by its role: built as the node builds it,
+    /// with three peers connected and a fourth gone and cold. A personal
+    /// node's keeps its three relays through several churn intervals
+    /// (decision 2026-10-17 §2), and so does a relay's (decision
+    /// 2026-10-22 §7.6, change A). A bootnode's closes a warm one at the
+    /// first.
     #[test]
-    fn a_nodes_governor_keeps_its_relays_through_churn_only_on_a_personal_node() {
+    fn a_nodes_governor_churns_by_its_role() {
         let config = cordelia_core::config::GovernorConfig {
             hot_min: 1,
             hot_max: 2,
@@ -3924,11 +3930,10 @@ mod tests {
                 .collect()
         };
         assert!(closes("personal", 5).is_empty());
-        for role in ["relay", "bootnode"] {
-            let closed = closes(role, 1);
-            assert_eq!(closed.len(), 1, "{role}: {closed:?}");
-            assert!(three.contains(&closed[0]), "{role}");
-        }
+        assert!(closes("relay", 5).is_empty());
+        let closed = closes("bootnode", 1);
+        assert_eq!(closed.len(), 1, "{closed:?}");
+        assert!(three.contains(&closed[0]));
     }
 
     /// One relay is one relay, under however many names the configuration

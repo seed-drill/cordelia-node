@@ -1,7 +1,7 @@
 # Decision: a device's relays and its connections
 
 **Date**: 2026-10-17
-**Status**: Built.
+**Status**: Built. §2 is amended by [decision 2026-10-22](2026-10-22-a-scale-test-for-r1.md) §7.6 (change A, built for issue #68): a relay closes no connection by warm churn.
 **Cited as**: code comments cite this record as "decision 2026-10-17".
 
 Words used throughout:
@@ -59,7 +59,7 @@ Churn never closes a personal node's connection to a relay it is set up with.
 
 **What does not change.**
 
-- A relay and a bootnode churn their warm peers as before.
+- A bootnode churns its warm peers as before. A relay closes none by warm churn, and dials none for it ([decision 2026-10-22](2026-10-22-a-scale-test-for-r1.md) §7.6, change A). Its warm peers are devices that dialled it, and it has no address to dial any of them.
 - A personal node still moves its relays between hot and warm. The connection stays open: on a personal node the streams of entries do not go by that state.
 - A connection to a relay that is dead is still closed, as is any dead connection.
 
@@ -67,8 +67,8 @@ Peer-Sharing is answered on any warm or hot peer. `min_warm_tenure_secs` is only
 
 **The tests that hold it.**
 
-- `crates/cordelia-network/src/governor.rs`: `test_a_personal_node_keeps_its_relays_through_churn`. A personal node has three relays connected and a fourth gone, so a peer is cold. Through five churn intervals it closes none of the three. A relay with the same peers closes a warm one at the first.
-- `crates/cordelia-node/src/p2p.rs`: `a_nodes_governor_keeps_its_relays_through_churn_only_on_a_personal_node`. The governor is built as the node builds it, by its role: a personal node's keeps its relays, and a relay's and a bootnode's churn.
+- `crates/cordelia-network/src/governor.rs`: `test_a_personal_node_keeps_its_relays_through_churn`. A personal node has three relays connected and a fourth gone, so a peer is cold. Through five churn intervals it closes none of the three. A relay with the same peers closes none either. A bootnode with the same peers closes a warm one at the first.
+- `crates/cordelia-node/src/p2p.rs`: `a_nodes_governor_churns_by_its_role`. The governor is built as the node builds it, by its role: a personal node's and a relay's close none of their peers by churn, and a bootnode's churns.
 - `crates/cordelia-node/tests/devices_e2e.rs`: `a_device_keeps_every_relay_it_is_set_up_with_through_churn`. A device runs as a real process with four relays of the test's own, and churns every two seconds. The fourth stops. Through six churn intervals the other three stay connected on the connections they had.
 
 ## 3. The requests of the minute of a day's proofs

@@ -208,6 +208,9 @@ pub struct Governor {
     /// Whether churn leaves the relays this node is set up with connected:
     /// so on a personal node (decision 2026-10-17 §2).
     keeps_its_relays: bool,
+    /// Whether warm churn closes connections at all: not on a relay
+    /// (decision 2026-10-22 §7.6, change A).
+    closes_by_warm_churn: bool,
     /// The time, in nanoseconds since the epoch, that a random pick is
     /// seeded with: the system's clock, or one a test gives.
     clock_nanos: fn() -> u128,
@@ -251,6 +254,7 @@ impl Governor {
             last_churn: Instant::now(),
             dial_policy,
             keeps_its_relays: false,
+            closes_by_warm_churn: true,
             clock_nanos: system_nanos,
             churn_jitter: None,
             counted: Arc::default(),
@@ -267,10 +271,22 @@ impl Governor {
     /// Churn closes no connection to a relay this node is set up with
     /// (decision 2026-10-17 §2): for a personal node, whose every relay is
     /// one the person chose. Its relays still move between hot and warm,
-    /// on connections that stay open. Relays and bootnodes churn their
-    /// warm peers as before.
+    /// on connections that stay open. A bootnode churns its warm peers as
+    /// before, and a relay closes none ([`Self::closing_nothing_by_warm_churn`]).
     pub fn keeping_its_relays(mut self) -> Self {
         self.keeps_its_relays = true;
+        self
+    }
+
+    /// Warm churn closes no connection and dials no peer (decision
+    /// 2026-10-22 §7.6, change A; issue #68): for a relay. Its warm peers
+    /// are devices that dialled it, and its cold peers are devices that
+    /// went away. It holds no address for either, so warm churn could
+    /// only close a device's connection, which the device makes again at
+    /// once. Churn still runs and is counted, and hot churn still moves
+    /// peers between hot and warm on connections that stay open.
+    pub fn closing_nothing_by_warm_churn(mut self) -> Self {
+        self.closes_by_warm_churn = false;
         self
     }
 
@@ -827,8 +843,12 @@ impl Governor {
     /// Warm-tier churn: demote random warm peers to cold, promote cold replacements.
     ///
     /// On a node that keeps its relays, a relay it is set up with is never
-    /// among the warm peers that churn closes (decision 2026-10-17 §2).
+    /// among the warm peers that churn closes (decision 2026-10-17 §2). On
+    /// a relay it does nothing (decision 2026-10-22 §7.6, change A).
     fn churn_warm(&mut self, actions: &mut GovernorActions) {
+        if !self.closes_by_warm_churn {
+            return;
+        }
         let churned = |p: &PeerInfo| !(self.keeps_its_relays && p.is_relay);
         let (_, _, cold, _) = self.counts();
         let warm = self
@@ -1795,8 +1815,9 @@ mod tests {
     /// set up with (decision 2026-10-17 §2). A personal node is connected
     /// to three of its relays, and a fourth has gone, so a peer is cold:
     /// through several churn intervals it keeps all three connected. A
-    /// relay with the same peers still churns, and closes a warm one at
-    /// the first interval.
+    /// relay with the same peers closes none either (decision 2026-10-22
+    /// §7.6, change A). A bootnode with the same peers still churns, and
+    /// closes a warm one at the first interval.
     #[test]
     fn test_a_personal_node_keeps_its_relays_through_churn() {
         let targets = GovernorTargets {
@@ -1840,12 +1861,84 @@ mod tests {
             }
         }
 
-        let mut relay = with_relays(Governor::new(targets));
-        relay.last_churn = Instant::now() - Duration::from_secs(1);
-        let actions = relay.tick();
+        let mut relay = with_relays(Governor::new(targets.clone()).closing_nothing_by_warm_churn());
+        for interval in 0..5 {
+            relay.last_churn = Instant::now() - Duration::from_secs(1);
+            let actions = relay.tick();
+            assert!(
+                actions.disconnect.is_empty(),
+                "churn {interval} closed {:?}",
+                actions.disconnect
+            );
+        }
+        assert_eq!(relay.counts().2, 1, "only the relay that went is cold");
+
+        let mut bootnode = with_relays(Governor::new(targets));
+        bootnode.last_churn = Instant::now() - Duration::from_secs(1);
+        let actions = bootnode.tick();
         assert_eq!(actions.disconnect.len(), 1, "{:?}", actions.disconnect);
         assert!(three.contains(&actions.disconnect[0]));
-        assert_eq!(relay.counts().2, 2, "the warm relay that churned is cold");
+        assert_eq!(bootnode.counts().2, 2, "the warm peer that churned is cold");
+    }
+
+    /// A relay closes no connection by warm churn, and dials no peer for it
+    /// (decision 2026-10-22 §7.6, change A; issue #68). Its peers are as a
+    /// relay's are: four devices and the relay it lists are warm, and two
+    /// devices that went away are cold. `warm_max` is what is connected,
+    /// so no step but churn would dial. Through five churn intervals it
+    /// closes none and dials none, and counts five churns. A bootnode with
+    /// the same peers closes a fifth of its warm peers at the first, and
+    /// dials as many cold ones in their place.
+    #[test]
+    fn test_a_relay_closes_nothing_by_warm_churn() {
+        let targets = GovernorTargets {
+            hot_min: 0,
+            hot_max: 10,
+            hot_min_relays: 0,
+            warm_min: 1,
+            warm_max: 5,
+            cold_max: 50,
+            churn_interval_secs: 0, // churn every tick
+            churn_jitter_secs: 0,
+            churn_fraction: 0.2,
+        };
+        // Devices 1 to 4 and relay 5 connected; devices 6 and 7 gone.
+        let peered = |mut gov: Governor| {
+            for i in 1..=7u8 {
+                let id = make_node_id(i);
+                gov.add_peer(id.clone(), vec![]);
+                gov.set_peer_relay(&id, i == 5);
+                gov.mark_connected(&id);
+            }
+            gov.mark_disconnected(&make_node_id(6));
+            gov.mark_disconnected(&make_node_id(7));
+            assert_eq!(gov.counts(), (0, 5, 2, 0));
+            gov
+        };
+
+        let counts = Arc::new(GovernorCounts::default());
+        let relay = Governor::new(targets.clone())
+            .closing_nothing_by_warm_churn()
+            .counting(counts.clone());
+        let mut relay = peered(relay);
+        for interval in 1..=5 {
+            relay.last_churn = Instant::now() - Duration::from_secs(1);
+            let actions = relay.tick();
+            assert!(
+                actions.disconnect.is_empty() && actions.connect.is_empty(),
+                "churn {interval}: {actions:?}"
+            );
+            assert_eq!(counts.churns(), interval);
+        }
+        assert_eq!(relay.counts(), (0, 5, 2, 0));
+        assert_eq!(counts.closed_by_warm_churn_of(Peer::Device), 0);
+        assert_eq!(counts.closed_by_warm_churn_of(Peer::Relay), 0);
+
+        let mut bootnode = peered(Governor::new(targets));
+        bootnode.last_churn = Instant::now() - Duration::from_secs(1);
+        let actions = bootnode.tick();
+        assert_eq!(actions.disconnect.len(), 1, "{actions:?}");
+        assert_eq!(actions.connect.len(), 1, "{actions:?}");
     }
 
     /// Targets for the tests of hot churn: churn at every tick, room for

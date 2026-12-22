@@ -11372,6 +11372,91 @@ async fn a_relay_counts_who_it_turns_away_and_each_churn_where_warm_churn_closes
     assert_eq!(value_of(&said, "cordelia_connections_closed_total"), 0);
 }
 
+/// A relay closes no connection by warm churn (decision 2026-10-22 §7.6,
+/// change A; issue #68). A relay that churns every two seconds lists a
+/// second relay, and three devices are connected to it. A fourth device
+/// connects and goes, so the relay holds a cold peer: that is when warm
+/// churn would close a warm one. Through six churns every device keeps
+/// the connection it had, and the link to the listed relay is not
+/// closed. The relay counts each churn, and nothing closed by warm churn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_closes_no_connection_by_warm_churn() {
+    const CHURNS: u64 = 6;
+    let mut listed = node("relay-two", "relay", None);
+    listed.start();
+    wait_for("the listed relay healthy", &[&listed], 30, || {
+        healthy(&listed)
+    });
+    let listed_at = format!("127.0.0.1:{}", listed.p2p);
+    let listed_key = listed.cli(&["id"]).trim().to_string();
+    let mut relay = node_with_relays("relay-one", "relay", &[(listed_at, Some(listed_key))]);
+    relay.churn_every_secs(2);
+    relay.start();
+    let both = [&relay, &listed];
+    wait_for("relay healthy", &both, 30, || healthy(&relay));
+    wait_for(
+        "the relay is connected to the relay it lists",
+        &both,
+        60,
+        || {
+            relays_of(&relay)
+                .first()
+                .is_some_and(|r| r["state"] == "connected")
+                .then_some(())
+        },
+    );
+
+    let mut devices = Vec::new();
+    for _ in 0..3 {
+        let mut device = Device::new("laptop");
+        device.connects("relay", &relay).await;
+        devices.push(device);
+    }
+    let mut gone = Device::new("desktop");
+    gone.connects("relay", &relay).await;
+    gone.disconnects("relay");
+    let text = || relay.get_text("/api/v1/metrics/load");
+    let peers = |text: &str, state: &str| {
+        value_of(
+            text,
+            &format!("cordelia_governor_peers{{state=\"{state}\"}}"),
+        )
+    };
+    wait_for("the device that went is a cold peer", &both, 30, || {
+        (peers(&text(), "cold") >= 1).then_some(())
+    });
+    let link_closures = |text: &str| -> u64 {
+        text.lines()
+            .filter_map(|line| line.strip_prefix("cordelia_relay_link_closures_total{"))
+            .filter_map(|rest| rest.rsplit_once(' ')?.1.parse::<u64>().ok())
+            .sum()
+    };
+    let before = text();
+    let (churned, closed_links) = (
+        value_of(&before, "cordelia_churns_total"),
+        link_closures(&before),
+    );
+    wait_for("six churns with a cold peer", &both, 60, || {
+        let now = text();
+        for device in &devices {
+            let reason = device.connection("relay").close_reason();
+            assert!(reason.is_none(), "{} was closed: {reason:?}", device.label);
+        }
+        (value_of(&now, "cordelia_churns_total") >= churned + CHURNS).then_some(())
+    });
+
+    let said = text();
+    for peer in ["device", "relay"] {
+        let closed = format!("cordelia_closed_by_warm_churn_total{{peer=\"{peer}\"}}");
+        assert_eq!(value_of(&said, &closed), 0, "{peer}");
+    }
+    assert!(peers(&said, "cold") >= 1, "{said}");
+    assert_eq!(link_closures(&said), closed_links, "{said}");
+    for device in &devices {
+        assert!(device.connection("relay").close_reason().is_none());
+    }
+}
+
 // ── The pass of shared channels (decision 2026-10-10 §8.4) ───────────
 
 impl Device {
