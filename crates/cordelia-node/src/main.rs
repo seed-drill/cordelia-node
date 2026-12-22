@@ -3326,6 +3326,16 @@ mod tests {
                  CORDELIA_METRICS_LISTEN. To turn the listener off, leave it empty."
             )
         );
+        let mut both = env.clone();
+        both.file_listens_too = true;
+        assert_eq!(
+            metrics_cannot_listen_says(addr, &taken, &both),
+            format!(
+                "The metrics listener cannot listen at 127.0.0.1:9475: {taken}. Change \
+                 CORDELIA_METRICS_LISTEN. To turn the listener off, leave it empty, and remove \
+                 [metrics] listen from the config file."
+            )
+        );
         for here in ["127.0.0.1:9475", "[::1]:9475"] {
             assert_eq!(
                 metrics_beyond_this_machine_says(here.parse().unwrap(), &file),

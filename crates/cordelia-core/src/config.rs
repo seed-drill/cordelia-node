@@ -375,6 +375,10 @@ pub struct MetricsConfig {
     /// node says of it names the variable and not the file (#105).
     #[serde(skip)]
     pub listen_from_env: bool,
+    /// Whether the file set `listen` too, where the variable set it in
+    /// its place: to turn the listener off, both are taken away.
+    #[serde(skip)]
+    pub file_listens_too: bool,
 }
 
 impl MetricsConfig {
@@ -386,9 +390,13 @@ impl MetricsConfig {
     /// Where the address was set, as a person names it, and how to turn
     /// the listener off there (#105).
     pub fn set_by(&self) -> (&'static str, &'static str) {
-        match self.listen_from_env {
-            true => ("CORDELIA_METRICS_LISTEN", "leave it empty"),
-            false => ("[metrics] listen", "remove it"),
+        match (self.listen_from_env, self.file_listens_too) {
+            (false, _) => ("[metrics] listen", "remove it"),
+            (true, false) => ("CORDELIA_METRICS_LISTEN", "leave it empty"),
+            (true, true) => (
+                "CORDELIA_METRICS_LISTEN",
+                "leave it empty, and remove [metrics] listen from the config file",
+            ),
         }
     }
 
@@ -594,6 +602,7 @@ impl Config {
             self.api.bind_address = v;
         }
         if let Some(v) = var("CORDELIA_METRICS_LISTEN").filter(|v| !v.is_empty()) {
+            self.metrics.file_listens_too = self.metrics.listen.is_some();
             self.metrics.listen = Some(v);
             self.metrics.listen_from_env = true;
         }
@@ -1077,6 +1086,19 @@ http_port = 8080
             config.metrics.address().unwrap(),
             Some("[::1]:9100".parse().unwrap())
         );
+        // The file set it too: to turn the listener off, both go.
+        assert_eq!(
+            config.metrics.set_by(),
+            (
+                "CORDELIA_METRICS_LISTEN",
+                "leave it empty, and remove [metrics] listen from the config file"
+            )
+        );
+        // The variable alone.
+        let mut config = Config::default();
+        config.apply_overrides_from(|name| {
+            (name == "CORDELIA_METRICS_LISTEN").then(|| "127.0.0.1:9100".to_string())
+        });
         assert_eq!(
             config.metrics.set_by(),
             ("CORDELIA_METRICS_LISTEN", "leave it empty")

@@ -9,7 +9,11 @@
 //!   is answered while the node is busy, and scrapes take no more of the
 //!   machine than the one thread.
 //! - **At most METRICS_MAX_CONNECTIONS at once.** A connection is accepted
-//!   only where there is room. The rest wait in the system's queue.
+//!   only where there is room. The rest wait in the system's queue, first
+//!   come first served. So whoever reaches the address can keep a scrape
+//!   out for as long as they go on opening connections. The bounds keep
+//!   the node's sockets and this thread, not the answers to others: only a
+//!   firewall or a private address keeps those.
 //! - **One timeout for a connection's whole life,** STREAM_TIMEOUT_SECS:
 //!   its request, the answer and the close. A client that sends a byte and
 //!   stops, or never reads the answer, is closed when it is up. actix's own
@@ -57,23 +61,41 @@ pub fn start(
 
 /// [`start`], with each connection's time `each`: STREAM_TIMEOUT_SECS but
 /// in the tests of this.
+///
+/// The listener's runtime is made, and the listener given to it, on the
+/// new thread. A runtime dropped on the caller's thread, where that is in
+/// a runtime of its own, would panic. What the new thread could not do is
+/// given back here. The thread says at once, or ends: it does nothing
+/// first that waits.
 fn start_with(
     listener: std::net::TcpListener,
     counts: Counts,
     each: Duration,
 ) -> std::io::Result<Listening> {
-    listener.set_nonblocking(true)?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let listener = {
-        let _in = runtime.enter();
-        TcpListener::from_std(listener)?
-    };
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let (ready, is_ready) = std::sync::mpsc::sync_channel::<std::io::Result<()>>(1);
     std::thread::Builder::new()
         .name("metrics".into())
         .spawn(move || {
+            let made = (|| -> std::io::Result<_> {
+                listener.set_nonblocking(true)?;
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                let listener = {
+                    let _in = runtime.enter();
+                    TcpListener::from_std(listener)?
+                };
+                Ok((runtime, listener))
+            })();
+            let (runtime, listener) = match made {
+                Ok(made) => made,
+                Err(e) => {
+                    let _ = ready.send(Err(e));
+                    return;
+                }
+            };
+            let _ = ready.send(Ok(()));
             // Told to stop, or its handle dropped: the runtime is dropped
             // with each connection's task, and each connection is closed.
             runtime.block_on(async move {
@@ -83,6 +105,11 @@ fn start_with(
                 }
             });
         })?;
+    is_ready.recv().unwrap_or_else(|_| {
+        Err(std::io::Error::other(
+            "the thread of the metrics listener did not start",
+        ))
+    })?;
     Ok(Listening { _stop: stop })
 }
 
@@ -104,9 +131,13 @@ async fn serve(listener: TcpListener, counts: Counts, each: Duration) {
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,
             Err(e) => {
-                // Out of file handles, every try fails at once.
                 tracing::debug!(error = %e, "the metrics listener could not accept a connection");
-                tokio::time::sleep(Duration::from_millis(METRICS_ACCEPT_RETRY_MS)).await;
+                // Out of file handles, every try fails at once. A failure
+                // of one connection, as one reset before it was accepted,
+                // is no reason to wait for the next.
+                if out_of_room(&e) {
+                    tokio::time::sleep(Duration::from_millis(METRICS_ACCEPT_RETRY_MS)).await;
+                }
                 continue;
             }
         };
@@ -117,6 +148,24 @@ async fn serve(listener: TcpListener, counts: Counts, each: Duration) {
             let _place = place;
             let _ = tokio::time::timeout(each, answer(stream, &counts)).await;
         });
+    }
+}
+
+/// Whether an accept failed for want of the system's room, and the next
+/// try would fail at once too: no file handle for the process (EMFILE) or
+/// the system (ENFILE), or no memory for a socket (ENOBUFS, ENOMEM).
+fn out_of_room(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(
+            e.raw_os_error(),
+            Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM)
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = e;
+        false
     }
 }
 
@@ -330,6 +379,44 @@ mod tests {
             assert!(Instant::now() < deadline, "still listening");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// A listener that cannot be given to the runtime is refused, with the
+    /// reason, and nothing panics where the caller is in a runtime of its
+    /// own, as the node is. A plain file stands in for the socket: epoll
+    /// takes no file.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_listener_that_cannot_start_is_refused_in_a_runtime_without_a_panic() {
+        let file = tempfile::tempfile().unwrap();
+        let listener = std::net::TcpListener::from(std::os::fd::OwnedFd::from(file));
+        let refused = start_with(listener, counts_of("x\n"), Duration::from_secs(5));
+        assert!(refused.is_err());
+    }
+
+    /// The listener waits before it tries again only where the system is
+    /// out of room. A failure of one connection is not waited for.
+    #[cfg(unix)]
+    #[test]
+    fn only_the_want_of_room_is_waited_for() {
+        for out in [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM] {
+            assert!(
+                out_of_room(&std::io::Error::from_raw_os_error(out)),
+                "{out}"
+            );
+        }
+        for one in [
+            libc::ECONNABORTED,
+            libc::ECONNRESET,
+            libc::EPROTO,
+            libc::EPERM,
+        ] {
+            assert!(
+                !out_of_room(&std::io::Error::from_raw_os_error(one)),
+                "{one}"
+            );
+        }
+        assert!(!out_of_room(&std::io::Error::other("x")));
     }
 
     /// Only a loopback address is said to be on this machine alone.

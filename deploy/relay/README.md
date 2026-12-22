@@ -293,8 +293,8 @@ CORDELIA_METRICS_LISTEN=127.0.0.1:9475
 
 Then `curl -s http://127.0.0.1:9475/metrics` on the host prints the
 counts in Prometheus's text format. `[metrics] listen = "127.0.0.1:9475"`
-in the relay's config does the same. An empty `CORDELIA_METRICS_LISTEN`
-counts as not set. The port is yours to choose: the listener has no port
+in the relay's config does the same. Where both are set, the variable is
+used. An empty `CORDELIA_METRICS_LISTEN` counts as not set. The port is yours to choose: the listener has no port
 of its own.
 
 - **No token, and nothing else.** Its one route is `GET /metrics`. It
@@ -325,8 +325,10 @@ of its own.
   thread of its own, and holds at most four connections. It takes no
   more until one closes. It answers one request on each and closes it.
   A connection that sends nothing, or does not read its answer, is closed
-  10 s after it opened. So whoever holds all four keeps a scrape waiting
-  10 s at most.
+  10 s after it opened. Connections past four wait in the system's
+  queue, first come first served. So whoever reaches the address can
+  keep a scrape out for as long as they go on opening connections. Only
+  a firewall or a private address defends against that.
 - **A small request gets a large answer.** A request of about 35 bytes is
   answered with all the counts, about 67 KB. That is one more reason to
   keep the address from the internet.

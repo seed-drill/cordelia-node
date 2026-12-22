@@ -3783,7 +3783,13 @@ request clears the one for keep-alive. So four clients could hold its four
 places for as long as they liked (#105).
 
 **Derivation:** chosen: 2 monitoring hosts + 1 person + 1 to spare. With
-all four held, a scrape waits one stream timeout at most.
+all four held, a scrape waits for one of them to close, behind each
+connection that came before it, first come first served. So whoever
+reaches the address can keep a scrape out for as long as they go on
+opening connections. The bound holds the node's sockets and the
+listener's thread, not its answers to others: only a firewall or a
+private address defends those. A cap for each address that connects is
+an option, not built.
 
 **If you lower it:** a pair of monitoring hosts and a person's request
 can no longer all be served at once. **If you raise it:** whoever can

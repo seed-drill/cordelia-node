@@ -9,7 +9,8 @@
 //! - `[metrics] listen` turns on a listener of its own. Its one route,
 //!   `GET /metrics`, needs no token and serves the counts, with no series
 //!   labelled by a key. The API serves nothing new, and still needs its
-//!   token. Four connections that stop hold it one stream timeout at most.
+//!   token. Four connections that stop are closed after one stream
+//!   timeout, and a scrape that waited behind them is then answered.
 //! - A node that does not start, with its log in JSON, says why in one
 //!   JSON line.
 
@@ -405,7 +406,8 @@ fn a_node_whose_metrics_listener_cannot_listen_does_not_start() {
                 ("CORDELIA_LOG_FORMAT", ""),
             ],
             other_addr.clone(),
-            "Change CORDELIA_METRICS_LISTEN. To turn the listener off, leave it empty.",
+            "Change CORDELIA_METRICS_LISTEN. To turn the listener off, leave it empty, and \
+             remove [metrics] listen from the config file.",
         ),
     ] {
         relay.start_given(&vars);
