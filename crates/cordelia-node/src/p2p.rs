@@ -908,11 +908,8 @@ pub async fn p2p_loop(
     // The loop begins after a wait of up to REPUSH_INTERVAL_SECS, set by the
     // node's key, as it did while it re-pushed the older kind (decision
     // 2026-11-10 (older kind), rule 3), so nodes do not all begin at once.
-    // It also shifts the reads of the lists a device follows against its
-    // whole passes. A read no longer ends a pass's ask (#336), but on a
-    // slow host a read that overtakes every pass can still leave a key
-    // unasked for longer than a test waits, so the wait stays until that
-    // is closed too (#336, reopened 12 November).
+    // The reads of the lists a device follows do not need it: a read during
+    // a pass's ask has its keys asked for again at the next pass (#336).
     let start_after = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();

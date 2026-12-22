@@ -1729,33 +1729,78 @@ fn a_share_older_than_the_hour_of_the_latest_read_is_not_taken() {
 }
 
 /// A read that types the keys again while a pass asks for them does not
-/// end those asks (#336): the share the pass finds is taken, and a key that
-/// handed nothing is kept as asked for that read too.
+/// end those asks (#336): the share the pass finds is taken, and kept as
+/// taken for the later read.
 #[test]
 fn a_read_while_a_pass_asks_for_a_key_does_not_end_the_ask() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let (channel, list) = joins(&s, 7, now);
+    let alice = member(1);
+    let read = now + READ;
+    reads(&s, &list, &commit('a'), read);
+    let at = read + 10;
+    let alices = typing_of(&s, &alice, at);
+    reads(&s, &list, &commit('a'), at + 1);
+
+    let share = share_of(&s, &alice, 7, read - 60);
+    assert_eq!(
+        handed_to(&s, &alices, &[share], at + 2),
+        Became::Taken(channel.id)
+    );
+    let (became, _) = became_of(&s, &alice.public_key());
+    assert_eq!(became.as_deref(), Some(TAKEN));
+}
+
+/// **An ask answers only the read it was asked for** (#336). A read that
+/// types the keys again while a pass asks for them has them asked for
+/// again at the next pass, for that read: the first ask read the relays
+/// before the read came. So a share made in between is taken at the next
+/// pass, and not a read later. A key asked for again that hands nothing is
+/// then kept as asked, and is not asked for again until the next read.
+#[test]
+fn a_key_typed_again_while_a_pass_asks_for_it_is_asked_for_at_the_next_pass() {
     let s = bob(1);
     let now = s.now + 10;
     let (channel, list) = joins(&s, 7, now);
     let (alice, carol) = (member(1), member(2));
     let read = now + READ;
     reads(&s, &list, &commit('a'), read);
-    // The pass takes both typings to ask for, and a read types both keys
-    // again while it asks.
+    // A pass takes both typings to ask for. Neither key has made a share
+    // yet, and a read types both again while the pass asks.
     let at = read + 10;
     let (alices, carols) = (typing_of(&s, &alice, at), typing_of(&s, &carol, at));
     reads(&s, &list, &commit('a'), at + 1);
-
     assert_eq!(handed_to(&s, &carols, &[], at + 2), Became::Nothing);
+    assert_eq!(handed_to(&s, &alices, &[], at + 2), Became::Nothing);
+    for key in [alice.public_key(), carol.public_key()] {
+        assert_eq!(
+            became_of(&s, &key),
+            (None, None),
+            "not kept for the later read"
+        );
+    }
+
+    // The next pass asks for both again, for the later read. Alice made
+    // her share once the first ask had read the relays.
+    let next = at + 10;
+    assert_eq!(
+        asked_for(&s, next),
+        sorted(&[alice.public_key(), carol.public_key()])
+    );
+    let (alices, carols) = (typing_of(&s, &alice, next), typing_of(&s, &carol, next));
+    assert_eq!((alices.typed_at, carols.typed_at), (at + 1, at + 1));
+    assert_eq!(handed_to(&s, &carols, &[], next + 1), Became::Nothing);
     assert_eq!(
         became_of(&s, &carol.public_key()),
         (Some(ASKED.into()), None)
     );
-    let share = share_of(&s, &alice, 7, read - 60);
+    let share = share_of(&s, &alice, 7, at + 5);
     assert_eq!(
-        handed_to(&s, &alices, &[share], at + 2),
+        handed_to(&s, &alices, &[share], next + 1),
         Became::Taken(channel.id)
     );
-    assert!(asked_for(&s, at + 2).is_empty());
+    assert!(asked_for(&s, next + 2).is_empty());
 }
 
 /// A share made within the hour of the read whose typing a pass asks for,

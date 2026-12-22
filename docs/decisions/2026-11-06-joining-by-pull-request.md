@@ -156,6 +156,7 @@ At each read, each device that follows the repository does the following, with n
 3. **Deletes the shares to keys the list no longer names,** whether the node made them or a person did.
 4. **Takes.** A follower whose person does not hold the named channel looks for a share from each listed key, at each read.
    - It types each listed key again for that read, under a count of its own, so the person's own `accept --channel` keeps its eight places. It asks the relays once for each listed key at each read, not at every pass: 64 keys are 128 requests every ten minutes, well within what a relay allows (§8.4 there).
+   - The ask for a read begins after it. A read that types a key again while a pass asks for it has the key asked for again at the next pass, unless that ask took the share (#336, built after alpha.26).
    - It takes only the named channel, from a listed key, once the list names this device's key as `cordelia id` prints it and its `channel` line does not name it after `without`. Rule 1's gate does not hold it back: it cannot see who is in the channel, and the members keep the gate.
    - It takes nothing while the person holds the channel the named one was made anew from: rule 6 says to move.
    - It takes only a share made within the hour of the latest read (`PAIR_KEY_TYPED_SECS`), so a share left at a relay long ago is not taken.
