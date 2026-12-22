@@ -206,19 +206,26 @@ esac
 exit 0
 STUB
 
-# osascript: what macOS says of the agent's plist as a login item, the
-# contents of $HOME/.fake/login_item; with no such file it fails, as on a
-# macOS before 13. Each call is written down apart from the calls, on a
-# line: its language, whether its script asks statusForLegacyURL, and its
-# last argument. It is no service manager, but it is macOS's alone.
+# osascript: what macOS says of the agent's plist as a login item. The
+# Nth call answers line N of $HOME/.fake/login_item, or its last line;
+# with no such file it fails, as on a macOS before 13. With
+# $HOME/.fake/login_item_hangs it answers nothing for a minute, as
+# background task management can hang. Each call is written down apart
+# from the calls, on a line: its language, whether its script asks
+# statusForLegacyURL, and its last argument. It is no service manager,
+# but it is macOS's alone.
 cat > "$STUBS/osascript" << 'STUB'
 #!/bin/sh
 [ "${FAKE_OS:-Linux}" = Darwin ] || { echo wrong-manager >> "$HOME/.fake/calls"; exit 1; }
 case "$*" in *statusForLegacyURL*) asks=asks ;; *) asks=other ;; esac
 for last; do :; done
 printf '%s %s %s\n' "$2" "$asks" "$last" >> "$HOME/.fake/osascript"
+[ -f "$HOME/.fake/login_item_hangs" ] && exec /bin/sleep 60
 [ -f "$HOME/.fake/login_item" ] || { echo "execution error: SMAppService is not defined" >&2; exit 1; }
-cat "$HOME/.fake/login_item"
+n=$(wc -l < "$HOME/.fake/osascript" | tr -d ' ')
+answer=$(sed -n "${n}p" "$HOME/.fake/login_item")
+[ -n "$answer" ] || answer=$(tail -n 1 "$HOME/.fake/login_item")
+printf '%s\n' "$answer"
 STUB
 
 # sleep: as it is, unless the test counts the waits; then each is a call,
@@ -253,8 +260,8 @@ chmod +x "$STUBS"/*
 
 # run <name> [VAR=value...]: a new home, set up by `setup`, then the script.
 # again <name> [VAR=value...]: the script once more in the home of the run
-# before. Each leaves OUT (what it printed), LAST (its last line), CODE
-# and HOME_DIR.
+# before. Each leaves OUT (what it printed), LAST (its last line), CODE,
+# TOOK (its seconds) and HOME_DIR.
 CASES=0
 run() {
     HOME_DIR="$WORK/home-$1"
@@ -267,16 +274,19 @@ again() {
     CASES=$((CASES + 1))
     name="$1"; shift
     : > "$HOME_DIR/.fake/calls"
+    began=$(date +%s)
     set +e
     # None of the settings of whoever runs the test reach the script.
     env -u CORDELIA_NO_RESTART -u CORDELIA_CONFIG -u CORDELIA_DATA_DIR \
         -u CORDELIA_HTTP_PORT -u CORDELIA_P2P_PORT -u CORDELIA_BIND_ADDRESS \
+        -u CORDELIA_LOGIN_ITEM_WAIT_SECS \
         HOME="$HOME_DIR" PATH="$STUBS:$PATH" SHELL=/bin/sh \
         FAKE_RELEASE="$WORK/cordelia.release" \
         CORDELIA_VERSION="v$NEW" CORDELIA_RESTART_WAIT_SECS=2 CORDELIA_ANSWER_WAIT_SECS=1 \
         "$@" sh "$HERE/install.sh" > "$HOME_DIR/.fake/out" 2>&1
     CODE=$?
     set -e
+    TOOK=$(($(date +%s) - began))
     # From the file, not from a variable: a blank line after the line for
     # a program must show as the last line.
     OUT=$(cat "$HOME_DIR/.fake/out")
@@ -456,7 +466,7 @@ setup() {
 run "a-mac-agent-that-is-still-going-once" FAKE_OS=Darwin
 expect "installed=$NEW running=$NEW restart=done" 0 1
 check "the bootstrap is tried again after a second" \
-    "$(grep -v '^sleep 1$' "$HOME_DIR/.fake/calls" | tr '\n' ' ')" \
+    "$(grep -v '^sleep 10\{0,1\}$' "$HOME_DIR/.fake/calls" | tr '\n' ' ')" \
     "print gui/$(id -u)/ai.seeddrill.cordelia bootout gui/$(id -u)/ai.seeddrill.cordelia bootstrap gui/$(id -u) $(PLIST_OF "$HOME_DIR") bootstrap gui/$(id -u) $(PLIST_OF "$HOME_DIR") restart "
 check "the waits before the second bootstrap" \
     "$(sed -n '4,5p' "$HOME_DIR/.fake/calls" | tr '\n' ' ')" \
@@ -833,13 +843,21 @@ has_not "  Stop:"
 # not start at the next login. The script says so, with the one step to
 # switch it on, before the line for a program, and the install stands.
 SWITCHED_OFF="macOS has cordelia switched off in Login Items, so the node will not start when you log in.
-To switch it on, open Login Items with this command, then turn on cordelia:
-  open \"x-apple.systempreferences:com.apple.LoginItems-Settings.extension\""
+Run this command to open Login Items:
+  open \"x-apple.systempreferences:com.apple.LoginItems-Settings.extension\"
+Then switch on cordelia there."
 switched_off_said() {
     check "what is said of Login Items" \
-        "$(grep -A 2 '^macOS has cordelia switched off' "$HOME_DIR/.fake/out")" "$SWITCHED_OFF"
+        "$(grep -A 3 '^macOS has cordelia switched off' "$HOME_DIR/.fake/out")" "$SWITCHED_OFF"
+}
+asked_once() {
     check "the plist that macOS is asked of" \
         "$(cat "$HOME_DIR/.fake/osascript")" "JavaScript asks $(PLIST_OF "$HOME_DIR")"
+}
+# The one that stops osascript after its wait writes nowhere: an answer
+# that comes at once is not held for the wait (10 seconds).
+not_held() {
+    check "the script waits for osascript alone" "$([ "$TOOK" -lt 8 ] && echo yes)" yes
 }
 setup() {
     service; echo "$OLD" > "$HOME/.fake/node_version"; echo 2 > "$HOME/.fake/login_item"
@@ -847,18 +865,22 @@ setup() {
 run "a-mac-node-switched-off-in-login-items" FAKE_OS=Darwin
 expect "installed=$NEW running=$NEW restart=done" 0 1
 switched_off_said
+asked_once
+not_held
 has "The node was restarted and is running $NEW."
 
 setup() { echo 2 > "$HOME/.fake/login_item"; }
 run "a-first-install-on-a-mac-switched-off-in-login-items" FAKE_OS=Darwin
 expect "installed=$NEW running=none restart=not-needed" 0 0
 switched_off_said
+asked_once
+not_held
 first_install_says "launchctl load $HOME_DIR/Library/LaunchAgents/ai.seeddrill.cordelia.plist"
 
-# Every other answer says nothing: enabled, not registered, not found, one
-# that is no status, and none at all (a macOS before 13, or the default
-# of the cases above). On Linux macOS is not asked.
-for status in 1 0 3 "2 or so" ""; do
+# Every other answer says nothing: enabled, not registered, one that is
+# no status, and none at all (a macOS before 13, or the default of the
+# cases above). On Linux macOS is not asked.
+for status in 1 0 "2 or so" ""; do
     setup() { service; echo "$OLD" > "$HOME/.fake/node_version"; }
     run "a-mac-whose-login-item-says-${status:-nothing}" FAKE_OS=Darwin
     [ -n "$status" ] && printf '%s\n' "$status" > "$HOME_DIR/.fake/login_item"
@@ -867,6 +889,33 @@ for status in 1 0 3 "2 or so" ""; do
     has_not "Login Items"
     check "macOS is asked" "$(wc -l < "$HOME_DIR/.fake/osascript" | tr -d ' ')" 2
 done
+
+# Not found (3), as macOS can say for a moment just after the plist is
+# bootstrapped: asked again, half a second apart, while it says so, for
+# up to 3 seconds. One that says 3 then 2 is switched off; one that says
+# 3 throughout says nothing.
+setup() { printf '3\n3\n2\n' > "$HOME/.fake/login_item"; }
+run "a-mac-login-item-not-found-at-first" FAKE_OS=Darwin
+expect "installed=$NEW running=none restart=not-needed" 0 0
+switched_off_said
+check "macOS is asked until it finds it" "$(wc -l < "$HOME_DIR/.fake/osascript" | tr -d ' ')" 3
+
+setup() { echo 3 > "$HOME/.fake/login_item"; }
+run "a-mac-login-item-never-found" FAKE_OS=Darwin
+expect "installed=$NEW running=none restart=not-needed" 0 0
+has_not "Login Items"
+check "macOS is asked for 3 seconds" "$(wc -l < "$HOME_DIR/.fake/osascript" | tr -d ' ')" 7
+check "the waits between" "$([ "$TOOK" -ge 3 ] && echo yes)" yes
+
+# An osascript that hangs is stopped after the wait, the install goes on,
+# and nothing is said of Login Items.
+setup() { touch "$HOME/.fake/login_item_hangs"; }
+run "a-mac-whose-osascript-hangs" FAKE_OS=Darwin CORDELIA_LOGIN_ITEM_WAIT_SECS=1
+expect "installed=$NEW running=none restart=not-needed" 0 0
+has_not "Login Items"
+asked_once
+check "osascript is stopped after its wait" "$([ "$TOOK" -lt 30 ] && echo yes)" yes
+
 # Whatever the shell carries.
 setup() { echo 2 > "$HOME/.fake/login_item"; }
 run "a-first-install-on-linux-asks-nothing-of-login-items" PLIST_FILE=/elsewhere.plist

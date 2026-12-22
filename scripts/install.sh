@@ -48,6 +48,11 @@ ANSWER_WAIT_SECS=$(seconds_or "${CORDELIA_ANSWER_WAIT_SECS:-}" 10)
 # to stop (its default ExitTimeOut): a job still there after 30 seconds
 # does not go by waiting.
 BOOTSTRAP_WAIT_SECS=$(seconds_or "${CORDELIA_BOOTSTRAP_WAIT_SECS:-}" 30)
+# On macOS, how long to wait for macOS to say what it has of the agent as
+# a login item. The call goes to background task management, which can
+# hang, and macOS has no timeout(1). An answer comes in well under a
+# second: one that has not come in 10 seconds is taken as none.
+LOGIN_ITEM_WAIT_SECS=$(seconds_or "${CORDELIA_LOGIN_ITEM_WAIT_SECS:-}" 10)
 
 # ── Platform detection ──────────────────────────────────────────────
 
@@ -439,18 +444,53 @@ finish() {
 # 0 (not registered), 1 (enabled), 2 (requires approval: switched off in
 # Login Items) or 3 (not found). On an older macOS it prints nothing.
 # The plist's path is given as an argument, never in the script's text.
+#
+# osascript is stopped after LOGIN_ITEM_WAIT_SECS, and then nothing is
+# printed. The one that stops it writes nowhere, so the $(...) that reads
+# this waits for osascript alone. Stopped once osascript ends, it stops
+# its own sleep.
 login_item_status() {
     osascript -l JavaScript -e '
 function run(argv) {
     ObjC.import("ServiceManagement");
     return $.SMAppService.statusForLegacyURL($.NSURL.fileURLWithPath(argv[0]));
-}' "$PLIST_FILE" 2>/dev/null || true
+}' "$PLIST_FILE" 2>/dev/null &
+    asking=$!
+    (
+        trap 'kill "${sleeping:-}" 2>/dev/null; exit 0' TERM
+        sleep "$LOGIN_ITEM_WAIT_SECS" &
+        sleeping=$!
+        wait "$sleeping"
+        kill "$asking"
+    ) > /dev/null 2>&1 &
+    stopping=$!
+    wait "$asking" || true
+    kill "$stopping" 2>/dev/null || true
 }
 
-# Whether a status that login_item_status printed is "requires approval":
-# that, and nothing else, is said.
+# A status that login_item_status printed, without its spaces.
+login_item_answer() {
+    printf '%s' "$1" | tr -d ' \t\n'
+}
+
+# What macOS says of the agent. Right after the plist is written and
+# bootstrapped, macOS can say 3 (not found) for under half a second: while
+# it says 3, it is asked again, half a second apart, for up to 3 seconds.
+login_item_settled() {
+    status=$(login_item_status)
+    tries=0
+    while [ "$(login_item_answer "$status")" = 3 ] && [ "$tries" -lt 6 ]; do
+        sleep 0.5
+        tries=$((tries + 1))
+        status=$(login_item_status)
+    done
+    printf '%s' "$status"
+}
+
+# Whether a status is "requires approval": that, and nothing else, is
+# said.
 login_item_off() {
-    [ "$(printf '%s' "$1" | tr -d ' \t\n')" = 2 ]
+    [ "$(login_item_answer "$1")" = 2 ]
 }
 
 # A switch left off in Login Items is kept for the same label, across
@@ -459,11 +499,12 @@ login_item_off() {
 # says so, so this script does, with the one step that switches it on.
 login_item_says() {
     [ "$PLATFORM" = darwin ] || return 0
-    login_item_off "$(login_item_status)" || return 0
+    login_item_off "$(login_item_settled)" || return 0
     echo ""
     echo "macOS has cordelia switched off in Login Items, so the node will not start when you log in."
-    echo "To switch it on, open Login Items with this command, then turn on cordelia:"
+    echo "Run this command to open Login Items:"
     echo "  open \"x-apple.systempreferences:com.apple.LoginItems-Settings.extension\""
+    echo "Then switch on cordelia there."
 }
 
 # ── PATH setup ──────────────────────────────────────────────────────
