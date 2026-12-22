@@ -1513,6 +1513,7 @@ pub async fn p2p_loop(
                 // Which relay each connection is, before the peers list it
                 // or drop it (decision 2026-10-24, rule 2).
                 publish_relays_now(&state, &relays_set_up, &relay_addrs, &relay_tries, &conn_mgr);
+                conn_mgr.note_received();
                 publish_peers(&state, &connected, &conn_mgr);
                 sightings.note(&state, &connected);
 
@@ -1595,7 +1596,10 @@ fn publish_peers(
                 .or_else(|| p.addrs.first().cloned())
                 .unwrap_or_default(),
             connected_secs: p.connected_since.map_or(0, |t| t.elapsed().as_secs()),
-            idle_secs: p.last_activity.elapsed().as_secs(),
+            // Since a packet last came in on the connection, as of the
+            // tick's look, and not since the tick refreshed the governor's
+            // own time (#41).
+            idle_secs: conn_mgr.idle(&p.node_id).map_or(0, |idle| idle.as_secs()),
         })
         .collect();
     list.sort_by(|a, b| a.key.cmp(&b.key));

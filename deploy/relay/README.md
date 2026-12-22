@@ -153,7 +153,10 @@ relay to one core, and so to 6 MiB for its cores.
    resolve (step 4). Then each relay shows the other within a minute.
    `docker exec cordelia-relay1 cordelia peers` lists each connected peer:
    its key, role, address, how long it has been connected, and when it was
-   last heard from.
+   last heard from. That last, IDLE, is the time since a packet last came
+   in on the connection, as of the last tick (10 s). A peer that is still
+   there sends one at least every 15 s. One that has gone silent shows
+   longer, until the connection closes after 60 s.
 3. **Restart keeps the identity.** `docker restart cordelia-relay1`, then
    `docker logs --tail 5 cordelia-relay1`: the same node key, and no "first
    start" line.
