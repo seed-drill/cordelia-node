@@ -167,6 +167,18 @@ fn summary_with(all: &[&Node], n: &Node, name: &str, what: &str) -> String {
     })
 }
 
+/// What a summary that `run` runs printed, where it printed something.
+/// A summary prints nothing where the node did not answer within its
+/// 100 ms (decision 2026-10-09 §4.1, C20), as on a busy machine, so one
+/// that printed nothing is run again (issue #285). A test that a summary
+/// prints nothing runs it once.
+fn until_printed(all: &[&Node], mut run: impl FnMut() -> String) -> String {
+    wait_for("the summary prints something", all, 120, || {
+        let said = run();
+        (!said.is_empty()).then_some(said)
+    })
+}
+
 /// The route by which `summary` tells the node the lines it printed.
 const ANNOUNCED: &str = "/api/v1/messages/announced";
 
@@ -360,7 +372,7 @@ fn a_message_from_one_device_is_announced_once_and_read_on_the_other() {
     assert!(!first.contains("ready for a review"), "{first}");
 
     // Announced once: after that it is counted.
-    let second = summary(&two.desktop, "work");
+    let second = until_printed(&two.all(), || summary(&two.desktop, "work"));
     assert!(
         second.ends_with(&format!("  1 more wait for this agent: {id}\n")),
         "{second}"
@@ -510,8 +522,9 @@ fn the_summary_prints_nothing_and_exits_0_on_any_error() {
     desktop.cli(&["sync", "off"]);
     nothing(msg_in(desktop, &work, &[], &["summary"], b""), "sync off");
     maps(desktop, &[]);
-    // Nothing of that announced it: its line is printed now.
-    let said = summary(desktop, "work");
+    // Nothing of that announced it: its line is printed now, and the node
+    // is told.
+    let said = printed_and_told(&two.all(), desktop, "work", &id);
     assert!(said.contains(&format!("  {id}  ")), "{said}");
     assert!(said.contains(": waits\n"), "{said}");
     // Its output closed before it writes: it writes nothing, says
@@ -528,7 +541,7 @@ fn the_summary_prints_nothing_and_exits_0_on_any_error() {
         .unwrap();
     assert_eq!(closed.status.code(), Some(0), "{}", err(&closed));
     assert_eq!(err(&closed), "");
-    let said = summary(desktop, "work");
+    let said = until_printed(&two.all(), || summary(desktop, "work"));
     assert!(
         said.ends_with(&format!("  1 more wait for this agent: {id}\n")),
         "{said}"
@@ -716,7 +729,7 @@ fn the_summary_shows_five_lines_and_counts_the_rest_and_no_body() {
         std::thread::sleep(Duration::from_millis(1_100));
     }
     holds_what_was_sent(&two);
-    let said = summary(&two.desktop, "work");
+    let said = until_printed(&two.all(), || summary(&two.desktop, "work"));
     let lines: Vec<&str> = said.lines().collect();
     assert_eq!(lines.len(), 7, "{said}");
     for (k, line) in lines[1..6].iter().enumerate() {
@@ -752,7 +765,7 @@ fn the_summary_announces_a_message_once_and_then_counts_it() {
         "{first}"
     );
     for _ in 0..2 {
-        let again = summary(&two.desktop, "work");
+        let again = until_printed(&two.all(), || summary(&two.desktop, "work"));
         assert!(!again.contains(": once"), "{again}");
         assert!(
             again.ends_with(&format!("  1 more wait for this agent: {id}\n")),
@@ -786,7 +799,7 @@ fn a_message_to_every_name_is_counted_and_its_subject_is_never_in_the_summary() 
     assert!(out(&shown).contains("to every agent"), "{}", out(&shown));
     assert!(out(&shown).contains("wallaby subject"));
     // Read by plans, it is still unread by work.
-    assert!(summary(&two.desktop, "work").contains(&id));
+    assert!(until_printed(&two.all(), || summary(&two.desktop, "work")).contains(&id));
     assert_eq!(summary(&two.desktop, "plans"), "");
 }
 
@@ -841,7 +854,7 @@ fn the_summary_takes_its_directory_from_the_hooks_input() {
         out(&said)
     };
     assert_eq!(open(&elsewhere), "");
-    let own = open(&folder(desktop, "work"));
+    let own = until_printed(&two.all(), || open(&folder(desktop, "work")));
     assert!(own.contains(&id), "{own}");
 }
 
@@ -938,11 +951,15 @@ fn the_summarys_folder_comes_before_the_session_and_the_hooks() {
     });
     assert!(said.contains("(work)"), "{said}");
     let work = path(&folder(desktop, "work"));
-    let said = summary_of(&[], &["summary", &format!("--folder={work}")]);
+    let said = until_printed(&two.all(), || {
+        summary_of(&[], &["summary", &format!("--folder={work}")])
+    });
     assert!(said.contains(&id), "{said}");
     let in_session = [(PROJECT_DIR, path(&session))];
     let in_session = [(in_session[0].0, in_session[0].1.as_str())];
-    let said = summary_of(&in_session, &["summary", "--folder", &work]);
+    let said = until_printed(&two.all(), || {
+        summary_of(&in_session, &["summary", "--folder", &work])
+    });
     assert!(said.contains(&id), "{said}");
     // Without it, the session's folder, which syncs under no name.
     assert_eq!(summary_of(&[], &["summary"]), "");
@@ -2097,7 +2114,9 @@ fn a_subdirectory_of_a_mapped_repository_is_its_agent_and_of_another_folder_is_n
         "{}",
         err(&said)
     );
-    let summary = out(&msg_in(&laptop, &deep, &[], &["summary"], b""));
+    let summary = until_printed(&all, || {
+        out(&msg_in(&laptop, &deep, &[], &["summary"], b""))
+    });
     assert!(
         summary.contains("messages for this agent (work)"),
         "{summary}"
