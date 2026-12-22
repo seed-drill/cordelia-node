@@ -179,7 +179,7 @@ Rate limiting and resource caps. Protects against DoS, Sybil attacks, and storag
 | Parameter | Type | Default | Valid Range | Description | Source |
 |-----------|------|---------|-------------|-------------|--------|
 | `max_inbound_connections` | integer | `200` | > 0 | Maximum total inbound QUIC connections. | network-protocol.md SS12.4 |
-| `max_connections_per_ip` | integer | `5` | > 0 | Maximum connections from a single IP address. | network-protocol.md SS12.4 |
+| `max_connections_per_ip` | integer | `16` | > 0 | Maximum connections from a single IP address. | network-protocol.md SS12.4 |
 | `max_connections_per_subnet` | integer | `20` | > 0 | Maximum connections from a single /24 subnet. | network-protocol.md SS12.4 |
 | `max_streams_per_connection` | integer | `64` | > 0 | Maximum concurrent QUIC streams per connection. | network-protocol.md SS12.4 |
 | `max_item_bytes` | integer | `65536` (64 KB) | > 0 | Maximum size of a single item in bytes, as it travels. The limit is compiled in (`MAX_ITEM_BYTES`) and checked by the sender, each relay and the receiving device; this setting is not read. | network-protocol.md SS9.2, SS12.4 |
@@ -340,7 +340,7 @@ relay_ask_again_secs = 600                 # A relay asks its devices what they 
 # --- Rate Limits ---
 [limits]
 max_inbound_connections = 200              # Total inbound QUIC connections
-max_connections_per_ip = 5                 # Connections per IP
+max_connections_per_ip = 16                # Connections per IP
 max_connections_per_subnet = 20            # Connections per /24 subnet
 max_streams_per_connection = 64            # QUIC streams per connection
 max_item_bytes = 65536                     # 64 KB per item

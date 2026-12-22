@@ -11322,24 +11322,27 @@ fn a_device_process_takes_its_lock_as_its_sync_cycle_and_its_local_api() {
 /// A relay counts a connection it turns away by why, and its churns where
 /// warm churn closes nothing, and says its governor's peers apart from its
 /// connections (decision 2026-10-22 §1.2): a relay that churns every two
-/// seconds, with five devices from one address and no cold peer. A sixth
-/// device from that address is turned away for the address; each churn is
-/// counted, and nothing as closed by warm churn.
+/// seconds, with 16 devices from one address and no cold peer. That is
+/// as many as one address may connect (issue #40): each is taken. One
+/// more device from that address is turned away for the address. Each
+/// churn is counted, and nothing as closed by warm churn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_relay_counts_who_it_turns_away_and_each_churn_where_warm_churn_closes_nothing() {
     let mut relay = node("relay", "relay", None);
     relay.churn_every_secs(2);
     relay.start();
     wait_for("relay healthy", &[&relay], 30, || healthy(&relay));
+    let most = cordelia_core::protocol::MAX_CONNECTIONS_PER_IP;
+    assert_eq!(most, 16);
     let mut devices = Vec::new();
-    for _ in 0..cordelia_core::protocol::MAX_CONNECTIONS_PER_IP {
+    for _ in 0..most {
         let mut device = Device::new("laptop");
         device.connects("relay", &relay).await;
         devices.push(device);
     }
-    let mut sixth = Device::new("desktop");
+    let mut one_more = Device::new("desktop");
     let at = format!("127.0.0.1:{}", relay.p2p).parse().unwrap();
-    assert!(sixth.manager.connect_to(at).await.is_err());
+    assert!(one_more.manager.connect_to(at).await.is_err());
 
     let text = || relay.get_text("/api/v1/metrics/load");
     wait_for("three churns", &[&relay], 30, || {
@@ -11361,14 +11364,15 @@ async fn a_relay_counts_who_it_turns_away_and_each_churn_where_warm_churn_closes
         let closed = format!("cordelia_closed_by_warm_churn_total{{peer=\"{peer}\"}}");
         assert_eq!(value_of(&said, &closed), 0, "{peer}");
     }
-    assert_eq!(value_of(&said, "cordelia_connections_open"), 5);
+    assert_eq!(value_of(&said, "cordelia_connections_open"), most as u64);
     let peers = |state: &str| {
         value_of(
             &said,
             &format!("cordelia_governor_peers{{state=\"{state}\"}}"),
         )
     };
-    assert_eq!((peers("hot") + peers("warm"), peers("cold")), (5, 0));
+    let all = most as u64;
+    assert_eq!((peers("hot") + peers("warm"), peers("cold")), (all, 0));
     assert_eq!(value_of(&said, "cordelia_connections_closed_total"), 0);
 }
 

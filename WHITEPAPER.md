@@ -685,7 +685,7 @@ settlement layer is chosen), is in [`docs/vision.md`](docs/vision.md).
 | Leave from a show | 10 s | `SHOW_LEAVE_SECS` |
 | A device that wakes waits for its relays | 30 s | `WAKE_WAIT_SECS` |
 | Relay limit per connection | 3,000 requests and 2 MB / min | `ENTRY_REQUESTS_PER_PEER_PER_MINUTE`, `PUSH_BYTES_PER_PEER_PER_MINUTE` |
-| The same, for one address | 5 times a connection's | `MAX_CONNECTIONS_PER_IP` |
+| The same, for one address | 16 times a connection's | `MAX_CONNECTIONS_PER_IP` |
 | Largest entry, as it travels | 64 KB of content and at most 1 KB more | `MAX_ITEM_BYTES`, `ENTRY_OVERHEAD_BYTES` |
 | Largest synced memory file, with its name | 60 KB | `MAX_ENTRY_NAME_AND_VALUE_BYTES` |
 | An entry's chain | 100 links | `MAX_ENTRY_LINKS` |

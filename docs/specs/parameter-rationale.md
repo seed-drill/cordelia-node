@@ -576,7 +576,8 @@ promotion.
 
 **Derivation:** 5 minutes × 20% churn fraction = an attacker needs to sustain
 at least 5 identities for 5 minutes each to fill a churn cycle. With per-IP
-limits of 5, this requires 1 IP per identity. Economic cost scales linearly.
+limits of 16, one address can hold them all; the /24's 20 bounds a subnet.
+Economic cost scales linearly.
 
 **If you decrease to 60s:** Sybil cycling becomes 5x faster. An attacker
 can attempt Hot promotion every minute instead of every 5 minutes.
@@ -810,8 +811,8 @@ what a relay allows, so that it is never the one refused.
 
 **Derivation:** Two days of our own use is 49KB across five channels. Our
 whole skills folder is 4MB, which takes about three minutes to send the
-first time. From one address, with its five connections, a relay takes at
-most 10MB a minute.
+first time. From one address, with its 16 connections, a relay takes at
+most 32MB a minute.
 
 ### max_channel_bytes_at_relay = 16MB, new_channels_per_address_per_hour = 16
 
@@ -850,10 +851,10 @@ each. Without the wait before a dropped channel is taken again, a relay at
 its cap would fetch the channel, drop it, and fetch it again every cycle.
 
 What a relay fetches from a device counts as what the device may push
-does (push_bytes_per_peer_per_minute, and five times that for the address),
+does (push_bytes_per_peer_per_minute, and 16 times that for the address),
 in an allowance of its own, so that what a relay asks for is never held
 against what the device sends. A connection can therefore make a relay take
-4MB a minute in all, pushed and fetched, and an address 20MB. When the
+4MB a minute in all, pushed and fetched, and an address 64MB. When the
 allowance for fetching is used up the relay asks again one rate window
 later, so a relay that was rebuilt fills from a device at up to 2MB a
 minute. An entry's size is not known until it is fetched: the relay asks
@@ -887,7 +888,7 @@ cycle after it has gone. A place is a channel's ID and a few numbers, with
 what the table around it takes, at most about 230 bytes: 200 connections
 with 1,024 channels each would cost a relay about 46MB.
 
-### limits for an address = 5 x the limits for a connection
+### limits for an address = 16 x the limits for a connection
 
 **Rationale:** A connection's allowance is counted for the key that
 connected. A key costs nothing, so a peer that reconnects under a new one
@@ -935,17 +936,50 @@ most, and what that gives at this bound, is counted in §1.
 **Reference:** Cardano relay nodes accept ~3000 connections. We use 200
 as a conservative Phase 1 default.
 
-### max_connections_per_ip = 5
+### max_connections_per_ip = 16
 
-**Rationale:** Prevents a single IP from consuming all connection slots.
-5 allows legitimate multi-node deployments on the same IP (e.g., Docker
-containers) while limiting Sybil attacks from a single host.
+**Rationale:** Prevents a single IP from consuming all connection slots,
+while the devices of a household, an office or a site behind one address
+all connect (issue #40).
+
+**Derivation:** A person has two or three devices (decision 2026-10-22
+§2.1: two for a casual user, three for a developer or a heavy user). The
+largest group the demand model puts behind one address is the Active
+Developer Team (§1.2): up to five people, in an office. Five people with
+three devices each are 15 connections. One more is for a connection made
+again: a device that wakes or changes network dials at once, and the relay
+holds its old connection until QUIC's idle time closes it. So 16. A
+household of four with three devices each (12) fits, and so does the scale
+test's office of nine devices (decision 2026-10-22 §2.2, rule 6).
+
+**What it still bounds:** one address holds at most 16 of a relay's 200
+connections (max_inbound_connections), less than a tenth. A /24 still holds
+at most 20 (max_connections_per_subnet), so one address cannot fill its
+subnet's share. To fill a relay's 200, an attacker needs ten /24s, as
+before, and two addresses in each where it needed four (20 addresses where
+it needed 40).
+
+**What it costs:** the connections of one address share 16 times what one
+connection may send, where they shared five times (limits for an address,
+§4). One address can make a relay do 3.2 times what it could: 48,000
+requests a minute on the streams of entries, and 32MB pushed and 32MB
+fetched a minute. That is still less than a tenth of what the relay serves
+at its bound of 200.
+
+**Not met:** an office of more than five people with three devices each,
+an enterprise, or many homes behind a carrier's NAT. Devices beyond 16 are
+turned away before the handshake, and try again. Such a site runs a relay
+of its own. The setting `limits.max_connections_per_ip` is read by nothing
+yet (decision 2026-10-22 §7.5, change B, after R1).
 
 ### max_connections_per_subnet = 20 (/24 for IPv4)
 
 **Rationale:** Prevents a single subnet from dominating connections.
 A /24 subnet has 254 usable IPs. Limiting to 20 connections per /24
-allows diversity while preventing subnet-level attacks.
+allows diversity while preventing subnet-level attacks. It stays above
+max_connections_per_ip (16), so an office at its limit leaves room in its
+/24 for others, and it stays a tenth of max_inbound_connections. A home on
+IPv6 gives each device an address of its own, and is bounded by its /48.
 
 ---
 

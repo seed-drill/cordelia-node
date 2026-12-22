@@ -231,7 +231,7 @@ peer_conn.governor_state: Arc<AtomicU8>  // 0=Cold, 1=Warm, 2=Hot
 | Limit | Where Checked | When |
 |-------|--------------|------|
 | MAX_INBOUND_CONNECTIONS (200) | `accept_incoming` pre-check | Before QUIC handshake |
-| MAX_CONNECTIONS_PER_IP (5) | `accept_incoming` pre-check | Before QUIC handshake |
+| MAX_CONNECTIONS_PER_IP (16) | `accept_incoming` pre-check | Before QUIC handshake |
 | MAX_CONNECTIONS_PER_SUBNET (20) | `accept_incoming` pre-check | Before QUIC handshake |
 | MAX_MESSAGE_BYTES (1MB) | `read_frame` in codec | On every frame read |
 | MAX_ITEM_BYTES (64KB) | Where an entry is made, and where one is read: its content is a power of two up to this | On each entry |

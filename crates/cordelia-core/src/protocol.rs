@@ -492,13 +492,23 @@ pub const MAX_CHANNEL_BYTES_AT_RELAY: u64 = 16 * 1024 * 1024;
 /// Primitive: 200 connections; system resource budget for a relay.
 pub const MAX_INBOUND_CONNECTIONS: usize = 200;
 
-/// Maximum connections from a single IP.
-/// Primitive: 5 per IP; anti-Sybil. Legitimate use rarely exceeds 2-3.
-pub const MAX_CONNECTIONS_PER_IP: usize = 5;
+/// Maximum connections from a single IP: 16 (issue #40;
+/// parameter-rationale.md §5). A household, an office or a site has
+/// several people's devices behind one address: a team of five, with
+/// three devices each, and one more for a connection being made again
+/// while the relay still holds the old one. Anti-Sybil: one address
+/// holds at most 16 of a relay's 200, and the subnet's 20 still bounds
+/// its /24.
+pub const MAX_CONNECTIONS_PER_IP: usize = 16;
 
 /// Maximum connections from a single /24 (IPv4) or /48 (IPv6) subnet.
 /// Primitive: 20 per subnet; anti-Sybil at the network level.
 pub const MAX_CONNECTIONS_PER_SUBNET: usize = 20;
+
+// The bound for an address stays a bound (issue #40): below the subnet's,
+// and less than a tenth of the relay's.
+const _: () = assert!(MAX_CONNECTIONS_PER_IP < MAX_CONNECTIONS_PER_SUBNET);
+const _: () = assert!(MAX_CONNECTIONS_PER_IP * 10 < MAX_INBOUND_CONNECTIONS);
 
 /// Maximum concurrent QUIC streams per connection: 8 (decision 2026-10-22
 /// (memory), rule 9). Chosen: a node serves one stream of a connection at
@@ -3542,9 +3552,13 @@ mod tests {
         assert_eq!(MAX_INBOUND_CONNECTIONS, 200);
     }
 
+    /// The bound for an address holds a team of five people with three
+    /// devices each, and one more for a connection made again (issue #40;
+    /// parameter-rationale.md §5).
     #[test]
     fn test_max_connections_per_ip_network_protocol_9_1() {
-        assert_eq!(MAX_CONNECTIONS_PER_IP, 5);
+        assert_eq!(MAX_CONNECTIONS_PER_IP, 16);
+        assert_eq!(MAX_CONNECTIONS_PER_IP, 5 * 3 + 1);
     }
 
     #[test]
