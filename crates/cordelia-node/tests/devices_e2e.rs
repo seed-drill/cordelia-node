@@ -1179,13 +1179,15 @@ fn the_harness_refuses_what_the_node_would_take_for_a_name() {
     assert_on_this_machine("odd", "[127.0.0.1]:9");
 }
 
-/// A node, and each command that the harness runs, is run without three
+/// A node, and each command that the harness runs, is run without these
 /// things of the caller's: any `CORDELIA_` variable, `RUST_LOG` and any
 /// proxy; none of git's own variables, which would point the `git` that
-/// a node runs, and the one a test runs, at the caller's repository; and
-/// not `STY`, which would tell a command that it runs inside GNU
-/// `screen` because the tests do. It is given its own data directory and
-/// home, and the rest is left.
+/// a node runs, and the one a test runs, at the caller's repository; not
+/// `STY`, which would tell a command that it runs inside GNU `screen`
+/// because the tests do; and neither `RUST_BACKTRACE` nor
+/// `RUST_LIB_BACKTRACE`, with which a command that fails prints a
+/// backtrace after what it says (issue #354). It is given its own data
+/// directory and home, and the rest is left.
 ///
 /// This is a test of the function that removes them, given the names: no
 /// node is spawned here with such a variable set, and that the harness
@@ -1201,6 +1203,8 @@ fn a_node_is_given_none_of_the_callers_settings() {
         "no_proxy",
         "PATH",
         "RUST_LOG",
+        "RUST_BACKTRACE",
+        "RUST_LIB_BACKTRACE",
         "GIT_DIR",
         "GIT_WORK_TREE",
         "GITHUB_SHA",
@@ -1219,6 +1223,8 @@ fn a_node_is_given_none_of_the_callers_settings() {
         "all_proxy",
         "no_proxy",
         "RUST_LOG",
+        "RUST_BACKTRACE",
+        "RUST_LIB_BACKTRACE",
         "GIT_DIR",
         "GIT_WORK_TREE",
         "STY",
