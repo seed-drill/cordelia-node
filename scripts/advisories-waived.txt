@@ -2,11 +2,16 @@
 #
 # One to a line: the advisory, the last day of the waiver (UTC), and why it
 # does not reach a node or what is waited for. After that day the check
-# fails again (scripts/check-advisories.sh), and somebody looks again. A
-# waiver is at most three months long. Nobody waives an advisory that
-# reaches a node: it is fixed, or what it reaches is turned off.
+# fails again (scripts/check-advisories.sh), and somebody looks again. The
+# last day is at most 93 days ahead, or the check fails at once. Give each
+# waiver a last day of its own, so that they do not all end together.
+# Nobody waives an advisory that reaches a node: it is fixed, or what it
+# reaches is turned off.
 #
-RUSTSEC-2026-0459 2027-03-23 SQLite, by rusqlite 0.32: it needs a database file and its log from somebody less trusted. A node opens its own alone. rusqlite 0.41 has the fix.
-RUSTSEC-2026-0543 2027-03-23 chrono is unmaintained: no fault is named. A move to another crate is work of its own.
-RUSTSEC-2026-0594 2027-03-23 cookie: ureq names it for a feature that is off, so no build of a node has it.
+# A pull request whose Cargo.lock brings no new match is merged though this
+# check fails: a new advisory, or a waiver that ended, gets a change of its
+# own, and holds up no other.
+#
+RUSTSEC-2026-0459 2027-02-23 SQLite, by rusqlite 0.32: it needs a database file and its log from somebody less trusted. A node opens its own alone. rusqlite 0.41 has the fix.
+RUSTSEC-2026-0543 2027-03-09 chrono is unmaintained: no fault is named. A move to another crate is work of its own.
 RUSTSEC-2026-0620 2027-03-23 curve25519-dalek 4.1: the AVX-512 code alone, which needs a nightly compiler. The toolchain is pinned to a stable one.
