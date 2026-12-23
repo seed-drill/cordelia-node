@@ -211,14 +211,18 @@ install_binary() {
 }
 
 # Whether the node is running as a service now, which makes this an upgrade.
-# A unit that is starting counts: it has a node, or is about to.
+# A unit that is starting counts: it has a node, or is about to. On macOS
+# launchd is asked for the label itself. It answers 0 where the job is
+# loaded, and 113 where it is not. The whole list is not searched: the
+# label of the menu bar app holds this one
+# (application.ai.seeddrill.cordelia.menubar.<n>.<n>).
 service_running() {
     case "$PLATFORM" in
         linux)
             UNIT_STATE=$(systemctl --user is-active cordelia 2>/dev/null) || true
             [ "$UNIT_STATE" = active ] || [ "$UNIT_STATE" = activating ]
             ;;
-        darwin) launchctl list 2>/dev/null | grep -q ai.seeddrill.cordelia ;;
+        darwin) launchctl list ai.seeddrill.cordelia >/dev/null 2>&1 ;;
         *)      return 1 ;;
     esac
 }
@@ -505,6 +509,7 @@ login_item_says() {
     echo "Run this command to open Login Items:"
     echo "  open \"x-apple.systempreferences:com.apple.LoginItems-Settings.extension\""
     echo "Then switch on cordelia there."
+    echo "It is the one in lower case, with the black icon."
 }
 
 # ── PATH setup ──────────────────────────────────────────────────────

@@ -157,7 +157,28 @@ cat > "$STUBS/launchctl" << 'STUB'
 #!/bin/sh
 [ "${FAKE_OS:-Linux}" = Darwin ] || { echo wrong-manager >> "$HOME/.fake/calls"; exit 1; }
 case "$1" in
-    list)      [ -f "$HOME/.fake/service" ] && echo "123 0 ai.seeddrill.cordelia" ;;
+    # Asked for a label, it says that job, or fails with 113 where it is
+    # not loaded. Asked for no label, it lists every job: the menu bar
+    # app's too, where the test says that it runs, whose label holds the
+    # node's.
+    list)
+        if [ -n "${2:-}" ]; then
+            if [ "$2" = ai.seeddrill.cordelia ] && [ -f "$HOME/.fake/service" ]; then
+                printf '{\n\t"Label" = "ai.seeddrill.cordelia";\n\t"PID" = 123;\n};\n'
+            else
+                echo "Could not find service \"$2\" in domain for port" >&2
+                exit 113
+            fi
+        else
+            printf 'PID\tStatus\tLabel\n'
+            if [ -f "$HOME/.fake/menu_bar_app" ]; then
+                printf '456\t0\tapplication.ai.seeddrill.cordelia.menubar.1234.5678\n'
+            fi
+            if [ -f "$HOME/.fake/service" ]; then
+                printf '123\t0\tai.seeddrill.cordelia\n'
+            fi
+        fi
+        ;;
     kickstart) echo "kickstart $2 $3" >> "$HOME/.fake/calls"; restarted ;;
     # The job is in this login's GUI domain, unless the test says that it
     # was loaded in another.
@@ -593,6 +614,38 @@ expect "installed=$NEW running=unknown restart=needed" 3 0
 has "If it stays on the previous version: $(MAC_RESTART "$HOME_DIR")"
 check "calls to launchctl that change anything" "$(cat "$HOME_DIR/.fake/calls")" ""
 
+# The menu bar app runs, and the node's job is not loaded. launchd's
+# whole list then has one line with the node's label in it, the app's
+# (application.ai.seeddrill.cordelia.menubar.<n>.<n>). That is no node:
+# nothing is said of a service or restarted, on an upgrade or at a first
+# install.
+menu_bar_app_only() {
+    check "the list has only the menu bar app's line with the label" \
+        "$(env HOME="$HOME_DIR" FAKE_OS=Darwin "$STUBS/launchctl" list | grep -c ai.seeddrill.cordelia)" 1
+    check "the label itself is not loaded" \
+        "$(env HOME="$HOME_DIR" FAKE_OS=Darwin "$STUBS/launchctl" list ai.seeddrill.cordelia >/dev/null 2>&1 && echo 0 || echo $?)" 113
+    has_not "The service is running"
+    check "calls to launchctl that change anything" "$(cat "$HOME_DIR/.fake/calls")" ""
+}
+setup() {
+    mkdir -p "$HOME/.cordelia"; touch "$HOME/.cordelia/identity.key"
+    touch "$HOME/.fake/menu_bar_app"
+}
+run "a-mac-upgrade-beside-the-menu-bar-app" FAKE_OS=Darwin
+expect "installed=$NEW running=none restart=not-needed" 0 0
+menu_bar_app_only
+
+setup() { touch "$HOME/.fake/menu_bar_app"; }
+run "a-first-install-on-a-mac-beside-the-menu-bar-app" FAKE_OS=Darwin
+expect "installed=$NEW running=none restart=not-needed" 0 0
+menu_bar_app_only
+first_install_says "launchctl load $HOME_DIR/Library/LaunchAgents/ai.seeddrill.cordelia.plist"
+
+# Both run: the node is found by its label, and restarted.
+setup() { service; echo "$OLD" > "$HOME/.fake/node_version"; touch "$HOME/.fake/menu_bar_app"; }
+run "a-running-node-on-a-mac-beside-the-menu-bar-app" FAKE_OS=Darwin
+expect "installed=$NEW running=$NEW restart=done" 0 1
+
 # What the first ten leave open.
 
 
@@ -845,10 +898,11 @@ has_not "  Stop:"
 SWITCHED_OFF="macOS has cordelia switched off in Login Items, so the node will not start when you log in.
 Run this command to open Login Items:
   open \"x-apple.systempreferences:com.apple.LoginItems-Settings.extension\"
-Then switch on cordelia there."
+Then switch on cordelia there.
+It is the one in lower case, with the black icon."
 switched_off_said() {
     check "what is said of Login Items" \
-        "$(grep -A 3 '^macOS has cordelia switched off' "$HOME_DIR/.fake/out")" "$SWITCHED_OFF"
+        "$(grep -A 4 '^macOS has cordelia switched off' "$HOME_DIR/.fake/out")" "$SWITCHED_OFF"
 }
 asked_once() {
     check "the plist that macOS is asked of" \

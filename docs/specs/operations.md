@@ -830,6 +830,27 @@ bootout can return before the job has gone, and 30 seconds is as long as the
 install script waits for it (§10.2). The line ends either way, so a person
 who pastes it is never left at a loop.
 
+**Login Items.** From macOS 13, System Settings lists the agent in Login
+Items as "cordelia", with a black icon. Where the menu bar app is
+installed, it is listed too, as "Cordelia", with the app's icon. What was
+seen on macOS 27:
+
+- Switching the node's item off stops the node at once, and unloads the
+  job.
+- A `launchctl bootstrap` of the plist then starts the node again, with the
+  switch still off. The node then does not start at the next login.
+
+So an upgrade of a node switched off finds no job. It restarts nothing and
+starts nothing. A node that runs with the switch off is restarted by the
+bootout and bootstrap, as any other. At each run on a Mac the install
+script asks macOS whether the item is switched off (`SMAppService`). Where
+it is, the script says so, with the command that opens Login Items.
+
+The script finds the job by its label: `launchctl list
+ai.seeddrill.cordelia` exits 0 where the job is loaded, and 113 where it is
+not. It does not search the whole list. The menu bar app's job has a label
+that holds the node's (`application.ai.seeddrill.cordelia.menubar.<n>.<n>`).
+
 ### 7.2 Linux systemd Unit
 
 Installed to `~/.config/systemd/user/cordelia.service`:
