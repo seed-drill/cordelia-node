@@ -42,18 +42,28 @@ The install script:
 
 > **v1 status.** The script runs `cordelia init --non-interactive` on a
 > machine that has no key yet (`~/.cordelia/identity.key`): so run, `init`
-> does not end by saying to run `cordelia start`. Such a first install ends
-> with, in this order: the one command that starts the node as the service;
-> the three ways on for a machine that follows no recovery phrase (§2.1),
-> each with its command (`cordelia phrase`, `cordelia id` for `cordelia
-> add-device` on a machine that has the phrase, `cordelia recover`); and
-> `cordelia sync claude` and `cordelia sync map <folder>`. A later run ends
-> as it did: with what became of the node that is running, and the line for
-> a program. On Linux with no systemd user session that answers (a
-> container, or a login that has none), the service's file is written and
-> cannot be started: the command that starts the node is then `cordelia
-> start`, run by hand, and the script says that it runs until that terminal
-> is closed.
+> does not end by saying to run `cordelia start`. Such a first install then
+> starts the node as the service, where no node answers here already:
+> `systemctl --user daemon-reload` and `systemctl --user enable --now
+> cordelia` on Linux, and on macOS `launchctl bootstrap gui/<uid>` of the
+> plist, once. It waits for the node to answer, as for a restart
+> (`CORDELIA_ANSWER_WAIT_SECS`). `CORDELIA_NO_START=1` starts nothing. A
+> start that fails prints what the service manager said, and the install
+> stands: the line for a program says `running=none`, and the exit code is
+> 0, as for a first install that starts nothing. A first install ends with,
+> in this order: the one command that starts the node, where it was not
+> started; the three ways on for a machine that follows no recovery phrase
+> (§2.1), each with its command (`cordelia phrase`, `cordelia id` for
+> `cordelia add-device` on a machine that has the phrase, `cordelia
+> recover`); and `cordelia sync claude` and `cordelia sync map <folder>`. A
+> later run starts nothing, since a person may have stopped the node on
+> purpose. It ends as it did: with what became of the node that is
+> running, or the command that starts one, and the line for a program. On
+> Linux with no systemd user session that answers (a container, WSL2
+> without systemd, or a login that has none), the service's file is written
+> and cannot be started: the command that starts the node is then
+> `cordelia start`, run by hand, and the script says that it runs until
+> that terminal is closed.
 
 ### 1.2 Platform Matrix
 

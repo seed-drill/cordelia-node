@@ -128,6 +128,22 @@ if [ ! -f "$HOME/.fake/restart_does_not_take" ]; then
 fi
 STUB
 
+# A first start, as either service manager does it: the service then
+# runs, and its node the version installed, unless the test says that the
+# start fails, or that it does not take.
+cat > "$STUBS/started" << 'STUB'
+#!/bin/sh
+echo start >> "$HOME/.fake/calls"
+if [ -f "$HOME/.fake/start_fails" ]; then
+    echo "Job for cordelia.service failed because the control process exited with error code." >&2
+    exit 1
+fi
+echo active > "$HOME/.fake/service"
+if [ ! -f "$HOME/.fake/start_does_not_take" ]; then
+    "$HOME/.cordelia/bin/cordelia" --version | awk '{print $2}' > "$HOME/.fake/node_version"
+fi
+STUB
+
 # Each service manager answers only on its own system: called on the
 # other, it says so in the calls, and fails.
 cat > "$STUBS/systemctl" << 'STUB'
@@ -144,13 +160,15 @@ case "$*" in
     # A user session answers, unless the test says that none does.
     *show-environment*) [ ! -f "$HOME/.fake/no_user_session" ] ;;
     *daemon-reload*) echo daemon-reload >> "$HOME/.fake/calls" ;;
+    *"enable --now cordelia"*) started ;;
     *restart*)       restarted ;;
 esac
 STUB
 
 # launchctl: bootout takes the agent out, unless the test says that it is
 # gone already (it then fails, as launchctl does); bootstrap loads it from
-# the plist, which must be there, and starts the node. A bootstrap fails
+# the plist, which must be there, and starts the node: a restart where a
+# bootout came before it, and a first start where none did. A bootstrap fails
 # while the job booted out is still going (as many times as
 # $HOME/.fake/still_going says), or always where the test says so.
 cat > "$STUBS/launchctl" << 'STUB'
@@ -221,7 +239,7 @@ case "$1" in
                 exit 5
             fi
         fi
-        restarted
+        if grep -q '^bootout ' "$HOME/.fake/calls"; then restarted; else started; fi
         ;;
 esac
 exit 0
@@ -355,18 +373,24 @@ has_not() {
 }
 
 # The closing words of a first install, in their order, and nothing
-# after them but the line for a program: the one command that starts
-# the node as the service ($1), the three ways on for a machine that
-# follows no recovery phrase, each with its command, and the two commands
-# of memory sync; then, since this run added Cordelia to PATH, to open a
-# new terminal. Nothing that the script printed says `cordelia start`, or
-# names pairing.
+# after them but the line for a program: where the node was not started
+# ($1 is then the one command that starts it as the service), that
+# command; the three ways on for a machine that follows no recovery
+# phrase, each with its command, and the two commands of memory sync;
+# then, since this run added Cordelia to PATH, to open a new terminal.
+# The line for a program says what runs ($2: none where it is not given).
+# Nothing that the script printed says `cordelia start`, or names pairing.
 first_install_says() {
-    want=$(cat << WORDS
-Next steps:
+    if [ -n "$1" ]; then
+        steps="Next steps:
   $1
                         # run the node as a background service
-Then one of these three:
+Then one of these three:"
+    else
+        steps="Next steps, one of these three:"
+    fi
+    want=$(cat << WORDS
+$steps
   cordelia phrase       # this is your first machine: make a phrase here
   cordelia id           # another machine has the phrase: add this one from it.
                         #   Give this key to cordelia add-device there; it
@@ -380,11 +404,11 @@ Then:
 
 Open a new terminal first if 'cordelia' is not found.
 
-cordelia-install: installed=$NEW running=none restart=not-needed
+cordelia-install: installed=$NEW running=${2:-none} restart=not-needed
 WORDS
 )
     check "the closing words" \
-        "$(sed -n '/^Next steps:/,$p' "$HOME_DIR/.fake/out")" "$want"
+        "$(sed -n '/^Next steps/,$p' "$HOME_DIR/.fake/out")" "$want"
     has_not "cordelia start"
     has_not "to pair"
 }
@@ -399,13 +423,72 @@ expect() {
 
 # ── The cases ───────────────────────────────────────────────────────
 
+# A first install starts the node as the service: the unit is read, then
+# enabled and started. The closing words then name no command to start it.
 setup() { :; }
 run "a-first-install"
-expect "installed=$NEW running=none restart=not-needed" 0 0
-first_install_says "systemctl --user enable --now cordelia"
+expect "installed=$NEW running=$NEW restart=not-needed" 0 0
+check "the unit is read, then enabled and started" \
+    "$(tr '\n' ' ' < "$HOME_DIR/.fake/calls")" "daemon-reload start "
+has "Starting the node as a background service...
+The node is running as a background service."
+first_install_says "" "$NEW"
 has_not "enable-linger"
 private
 has_not "could be read, written or entered by others"
+
+# Run again, it finds the node that it started, on this version: an
+# upgrade's end, with nothing started or restarted.
+again "a-first-install-run-again"
+expect "installed=$NEW running=$NEW restart=not-needed" 0 0
+check "nothing is started again" "$(grep -c '^start$' "$HOME_DIR/.fake/calls" || true)" 0
+has_not "Next steps"
+has_not "Starting the node"
+
+# Told not to, a first install starts nothing, and the next steps name the
+# command that does. Only 1 asks it.
+setup() { :; }
+run "a-first-install-told-not-to-start" CORDELIA_NO_START=1
+expect "installed=$NEW running=none restart=not-needed" 0 0
+check "calls to the service manager that change anything" \
+    "$(grep -v '^daemon-reload$' "$HOME_DIR/.fake/calls" || true)" ""
+has "The node was not started, as asked."
+first_install_says "systemctl --user enable --now cordelia"
+
+setup() { :; }
+run "a-zero-does-not-ask-for-the-node-not-to-start" CORDELIA_NO_START=0
+expect "installed=$NEW running=$NEW restart=not-needed" 0 0
+first_install_says "" "$NEW"
+
+# A start that the service manager refuses: what it said, that the service
+# did not start, and the command that starts it. The install stands.
+setup() { touch "$HOME/.fake/start_fails"; }
+run "a-first-install-whose-start-fails"
+expect "installed=$NEW running=none restart=not-needed" 0 0
+has "  Job for cordelia.service failed because the control process exited with error code.
+The service did not start. Start it with the first of the next steps."
+first_install_says "systemctl --user enable --now cordelia"
+
+# A service that starts, with a node that does not answer within the wait:
+# said, with where to look. The last line has a node of no known version.
+setup() { touch "$HOME/.fake/start_does_not_take"; }
+run "a-first-install-whose-node-does-not-answer"
+expect "installed=$NEW running=unknown restart=not-needed" 0 0
+has "The service was started, and the node does not answer yet. It may still be
+starting. Look:
+  cordelia status
+  journalctl --user -u cordelia -n 50"
+first_install_says "" unknown
+
+# A later run with no node running starts nothing: a person may have
+# stopped the node on purpose. The next steps name the command, as before.
+setup() { mkdir -p "$HOME/.cordelia"; touch "$HOME/.cordelia/identity.key"; }
+run "an-upgrade-of-a-node-stopped-on-purpose"
+expect "installed=$NEW running=none restart=not-needed" 0 0
+check "nothing is started" "$(grep -c '^start$' "$HOME_DIR/.fake/calls" || true)" 0
+has "Next steps:
+  systemctl --user enable --now cordelia"
+has_not "Starting the node"
 
 service() { echo "${1:-active}" > "$HOME/.fake/service"; }
 
@@ -678,8 +761,8 @@ done
 # A first install sets the node up where the service will look for it.
 setup() { :; }
 run "a-first-install-in-a-shell-with-settings" CORDELIA_DATA_DIR="$WORK/elsewhere"
-expect "installed=$NEW running=none restart=not-needed" 0 0
-first_install_says "systemctl --user enable --now cordelia"
+expect "installed=$NEW running=$NEW restart=not-needed" 0 0
+first_install_says "" "$NEW"
 check "the key is where the service looks" \
     "$(ls "$HOME_DIR/.cordelia/identity.key" 2>/dev/null)" "$HOME_DIR/.cordelia/identity.key"
 
@@ -719,7 +802,8 @@ setup() { service activating; }
 run "a-unit-that-is-starting"
 expect "installed=$NEW running=unknown restart=needed" 3 0
 
-setup() { service failed; }
+# On an upgrade: a first install would start it.
+setup() { service failed; mkdir -p "$HOME/.cordelia"; touch "$HOME/.cordelia/identity.key"; }
 run "a-unit-that-failed"
 expect "installed=$NEW running=none restart=not-needed" 0 0
 
@@ -764,8 +848,8 @@ has "Open a new terminal first if 'cordelia' is not found."
 setup() { :; }
 run "a-first-install-with-cordelia-on-path" \
     PATH="$WORK/home-a-first-install-with-cordelia-on-path/.cordelia/bin:$STUBS:$PATH"
-expect "installed=$NEW running=none restart=not-needed" 0 0
-has "Next steps:"
+expect "installed=$NEW running=$NEW restart=not-needed" 0 0
+has "Next steps, one of these three:"
 has_not "Open a new terminal"
 has_not "to PATH in"
 
@@ -773,7 +857,7 @@ has_not "to PATH in"
 # logout: they must act, or the service stops when they log out.
 setup() { touch "$HOME/.fake/no_linger"; }
 run "a-first-install-of-a-user-who-does-not-linger"
-expect "installed=$NEW running=none restart=not-needed" 0 0
+expect "installed=$NEW running=$NEW restart=not-needed" 0 0
 has "Note: run 'sudo loginctl enable-linger $(whoami)' to keep
 the service running after logout."
 
@@ -873,6 +957,8 @@ check "the first of the next steps" \
 Then one of these three:"
 has "You have no systemd user session here, so the service cannot start."
 has "Then one of these three:"
+check "nothing is started" "$(cat "$HOME_DIR/.fake/calls")" ""
+has_not "Starting the node"
 has "  cordelia sync claude  # turn on memory sync: lists what it found"
 has_not "systemctl --user enable --now cordelia"
 
@@ -882,10 +968,36 @@ run "a-set-up-that-fails"
 check "the exit code" "$CODE" 1
 check "the last line" "$LAST" "Error: cordelia init failed. The binary is installed; the node is not set up."
 
+# On a Mac a first install bootstraps the agent from its plist, in this
+# login's GUI domain, and boots nothing out.
 setup() { :; }
 run "a-first-install-on-a-mac" FAKE_OS=Darwin
+expect "installed=$NEW running=$NEW restart=not-needed" 0 0
+first_install_says "" "$NEW"
+check "the agent is bootstrapped from its plist" "$(tr '\n' ' ' < "$HOME_DIR/.fake/calls")" \
+    "bootstrap gui/$(id -u) $(PLIST_OF "$HOME_DIR") start "
+has "The node is running as a background service."
+
+setup() { :; }
+run "a-first-install-on-a-mac-told-not-to-start" FAKE_OS=Darwin CORDELIA_NO_START=1
 expect "installed=$NEW running=none restart=not-needed" 0 0
 first_install_says "launchctl load $HOME_DIR/Library/LaunchAgents/ai.seeddrill.cordelia.plist"
+check "calls to launchctl that change anything" "$(cat "$HOME_DIR/.fake/calls")" ""
+
+# A bootstrap refused, as where this login has no GUI domain (over ssh, with
+# nobody logged in at the Mac): tried once, what launchctl said, and the
+# command to run from the Mac's own login.
+setup() { echo 125 > "$HOME/.fake/bootstrap_fails"; }
+run "a-first-install-on-a-mac-whose-bootstrap-fails" FAKE_OS=Darwin
+expect "installed=$NEW running=none restart=not-needed" 0 0
+check "bootstraps" "$(grep -c '^bootstrap ' "$HOME_DIR/.fake/calls")" 1
+has "  Bootstrap failed: 125: Domain does not support specified action
+The service did not start. Start it with the first of the next steps, from a terminal of this Mac's own login."
+first_install_says "launchctl load $HOME_DIR/Library/LaunchAgents/ai.seeddrill.cordelia.plist"
+
+setup() { mkdir -p "$HOME/.cordelia"; touch "$HOME/.cordelia/identity.key"; }
+run "an-upgrade-on-a-mac-of-a-node-stopped-on-purpose" FAKE_OS=Darwin
+expect "installed=$NEW running=none restart=not-needed" 0 0
 check "calls to launchctl that change anything" "$(cat "$HOME_DIR/.fake/calls")" ""
 # The service's own commands are not listed: the next steps say the one
 # to run.
@@ -925,11 +1037,11 @@ has "The node was restarted and is running $NEW."
 
 setup() { echo 2 > "$HOME/.fake/login_item"; }
 run "a-first-install-on-a-mac-switched-off-in-login-items" FAKE_OS=Darwin
-expect "installed=$NEW running=none restart=not-needed" 0 0
+expect "installed=$NEW running=$NEW restart=not-needed" 0 0
 switched_off_said
 asked_once
 not_held
-first_install_says "launchctl load $HOME_DIR/Library/LaunchAgents/ai.seeddrill.cordelia.plist"
+first_install_says "" "$NEW"
 
 # Every other answer says nothing: enabled, not registered, one that is
 # no status, and none at all (a macOS before 13, or the default of the
@@ -950,13 +1062,13 @@ done
 # 3 throughout says nothing.
 setup() { printf '3\n3\n2\n' > "$HOME/.fake/login_item"; }
 run "a-mac-login-item-not-found-at-first" FAKE_OS=Darwin
-expect "installed=$NEW running=none restart=not-needed" 0 0
+expect "installed=$NEW running=$NEW restart=not-needed" 0 0
 switched_off_said
 check "macOS is asked until it finds it" "$(wc -l < "$HOME_DIR/.fake/osascript" | tr -d ' ')" 3
 
 setup() { echo 3 > "$HOME/.fake/login_item"; }
 run "a-mac-login-item-never-found" FAKE_OS=Darwin
-expect "installed=$NEW running=none restart=not-needed" 0 0
+expect "installed=$NEW running=$NEW restart=not-needed" 0 0
 has_not "Login Items"
 check "macOS is asked for 3 seconds" "$(wc -l < "$HOME_DIR/.fake/osascript" | tr -d ' ')" 7
 check "the waits between" "$([ "$TOOK" -ge 3 ] && echo yes)" yes
@@ -965,7 +1077,7 @@ check "the waits between" "$([ "$TOOK" -ge 3 ] && echo yes)" yes
 # and nothing is said of Login Items.
 setup() { touch "$HOME/.fake/login_item_hangs"; }
 run "a-mac-whose-osascript-hangs" FAKE_OS=Darwin CORDELIA_LOGIN_ITEM_WAIT_SECS=1
-expect "installed=$NEW running=none restart=not-needed" 0 0
+expect "installed=$NEW running=$NEW restart=not-needed" 0 0
 has_not "Login Items"
 asked_once
 check "osascript is stopped after its wait" "$([ "$TOOK" -lt 30 ] && echo yes)" yes
@@ -973,7 +1085,7 @@ check "osascript is stopped after its wait" "$([ "$TOOK" -lt 30 ] && echo yes)" 
 # Whatever the shell carries.
 setup() { echo 2 > "$HOME/.fake/login_item"; }
 run "a-first-install-on-linux-asks-nothing-of-login-items" PLIST_FILE=/elsewhere.plist
-expect "installed=$NEW running=none restart=not-needed" 0 0
+expect "installed=$NEW running=$NEW restart=not-needed" 0 0
 has_not "Login Items"
 
 if [ "$FAILED" -ne 0 ]; then

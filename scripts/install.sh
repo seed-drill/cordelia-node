@@ -53,6 +53,9 @@ BOOTSTRAP_WAIT_SECS=$(seconds_or "${CORDELIA_BOOTSTRAP_WAIT_SECS:-}" 30)
 # hang, and macOS has no timeout(1). An answer comes in well under a
 # second: one that has not come in 10 seconds is taken as none.
 LOGIN_ITEM_WAIT_SECS=$(seconds_or "${CORDELIA_LOGIN_ITEM_WAIT_SECS:-}" 10)
+# CORDELIA_NO_START=1: a first install sets the node up and does not start
+# it (start_first_node). CORDELIA_NO_RESTART=1: an upgrade leaves a node
+# that is running as it is (settle_running_node).
 
 # ── Platform detection ──────────────────────────────────────────────
 
@@ -593,6 +596,9 @@ PLIST
 
     AGENT_DOMAIN="gui/$(id -u)"
     AGENT_TARGET="${AGENT_DOMAIN}/ai.seeddrill.cordelia"
+    CAN_START=yes
+    # A bootstrap acts on this login's GUI domain: over ssh there may be none.
+    START_WHERE=", from a terminal of this Mac's own login"
     START_CMD="launchctl load ${PLIST_FILE}"
     START_SAYS="                        # run the node as a background service"
     # Two commands, on one line a person can paste. The bootstrap runs
@@ -634,6 +640,8 @@ Environment=CORDELIA_DATA_DIR=${DATA_DIR}
 WantedBy=default.target
 SERVICE
 
+    CAN_START=yes
+    START_WHERE=""
     START_CMD="systemctl --user enable --now cordelia"
     START_SAYS="                        # run the node as a background service"
     RESTART_CMD="systemctl --user daemon-reload && systemctl --user restart cordelia"
@@ -643,6 +651,7 @@ SERVICE
     # hand: the closing words name that command, and not one that cannot
     # work here. The service's file is written all the same.
     if ! systemd_user_answers; then
+        CAN_START=""
         START_CMD="cordelia start"
         START_SAYS="                        # run the node yourself: you have no systemd user session here.
                         # It runs until you close that terminal"
@@ -660,12 +669,66 @@ SERVICE
     fi
 }
 
+# ── The first start ─────────────────────────────────────────────────
+
+# Start the service that install_service wrote, as a person would with
+# START_CMD. What the service manager said, where it refused, is printed.
+start_service() {
+    case "$PLATFORM" in
+        linux)
+            systemctl --user daemon-reload 2>"${TMPDIR}/start.err" \
+                && systemctl --user enable --now cordelia 2>"${TMPDIR}/start.err"
+            ;;
+        darwin) launchctl bootstrap "$AGENT_DOMAIN" "$PLIST_FILE" 2>"${TMPDIR}/start.err" ;;
+        *) return 1 ;;
+    esac || {
+        sed 's/^/  /' "${TMPDIR}/start.err" 2>/dev/null || true
+        return 1
+    }
+}
+
+# A first install starts the node as the service, so that the one command
+# that installs Cordelia also runs it (R1 gate 8: one command, and on a
+# Mac the node starts at login). Only a first install does: a later run
+# leaves a node that is not running as it is, since a person may have
+# stopped it on purpose. Nothing is started where CORDELIA_NO_START=1,
+# where a node answers here already, or where no service manager can be
+# used: Linux with no systemd user session, as in a container or WSL2
+# without systemd. There the next steps name the command that starts it.
+# A start that fails, or a node that does not answer within
+# ANSWER_WAIT_SECS, is said, and the install stands: the last line says
+# what runs (running=), and the exit code is as for any first install.
+STARTED=""
+start_first_node() {
+    [ -n "$FIRST_INSTALL" ] && [ -z "$THERE" ] && [ -n "$CAN_START" ] || return 0
+    if [ "${CORDELIA_NO_START:-}" = 1 ]; then
+        echo "The node was not started, as asked."
+        return 0
+    fi
+    echo "Starting the node as a background service..."
+    if ! start_service; then
+        echo "The service did not start. Start it with the first of the next steps${START_WHERE}."
+        return 0
+    fi
+    STARTED=yes
+    THERE=yes
+    if wait_for_answer; then
+        RUNNING=$(running_version)
+        echo "The node is running as a background service."
+    else
+        echo "The service was started, and the node does not answer yet. It may still be"
+        echo "starting. Look:"
+        echo "  cordelia status"
+        echo "  ${LOGS_CMD}"
+    fi
+}
+
 # ── Init ────────────────────────────────────────────────────────────
 
 # A machine with no key yet is set up here: that makes this a first
 # install. `--non-interactive` has init say nothing when it works: the
-# closing words below name the one command that starts the node as the
-# service.
+# script then starts the node itself (start_first_node), or its closing
+# words name the one command that does.
 maybe_init() {
     FIRST_INSTALL=""
     if [ ! -f "${DATA_DIR}/identity.key" ]; then
@@ -678,16 +741,20 @@ maybe_init() {
     fi
 }
 
-# What a first install ends with, in this order: the one command that
-# starts the node, as the service or, where no service manager can be
-# used, by hand; the three ways on for a machine that follows no recovery
-# phrase, each with its command; and the two commands that turn memory
-# sync on and say what syncs.
+# What a first install ends with, in this order: where no node runs here,
+# the one command that starts it, as the service or, where no service
+# manager can be used, by hand; the three ways on for a machine that
+# follows no recovery phrase, each with its command; and the two commands
+# that turn memory sync on and say what syncs.
 first_steps() {
-    echo "Next steps:"
-    echo "  ${START_CMD}"
-    echo "${START_SAYS}"
-    echo "Then one of these three:"
+    if [ -z "$THERE" ]; then
+        echo "Next steps:"
+        echo "  ${START_CMD}"
+        echo "${START_SAYS}"
+        echo "Then one of these three:"
+    else
+        echo "Next steps, one of these three:"
+    fi
     echo "  cordelia phrase       # this is your first machine: make a phrase here"
     echo "  cordelia id           # another machine has the phrase: add this one from it."
     echo "                        #   Give this key to cordelia add-device there; it"
@@ -729,9 +796,12 @@ main() {
     private_data_dir
 
     # The script ends with what is left to do, and the line for a program.
+    # A node that was here before the script ends it as it did: with what
+    # became of it, and no steps.
     settle_running_node
+    start_first_node
     login_item_says
-    if [ -n "$THERE" ]; then
+    if [ -n "$THERE" ] && [ -z "$STARTED" ]; then
         echo ""
         finish
         return
