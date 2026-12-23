@@ -1,0 +1,57 @@
+name: Advisories
+
+# Cargo.lock against the published RustSec advisories: on each pull
+# request, on each push to main, once a day and by hand. A crate can come
+# to match an advisory with no change here, so the daily run is what finds
+# most of them. A match fails the run until the crate is updated, or
+# waived for a time with a reason in scripts/advisories-waived.txt. A match
+# that a pull request did not bring does not hold its merge (TESTING.md).
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main, 'feat/**']
+  schedule:
+    - cron: '10 5 * * *'
+  workflow_dispatch:
+
+# It reads the repository, and nothing else.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The release of cargo-audit, and the SHA-256 of its file as this
+  # repository names it: the download is checked against it. The two change
+  # together.
+  AUDIT_VERSION: 0.23.0
+  AUDIT_SHA256: 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811
+
+jobs:
+  advisories:
+    name: advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Test the script
+        run: sh scripts/test-check-advisories.sh
+
+      - name: Install cargo-audit
+        run: |
+          dir="$RUNNER_TEMP/audit"
+          mkdir -p "$dir"
+          file="cargo-audit-x86_64-unknown-linux-musl-v$AUDIT_VERSION.tgz"
+          curl -fsSL -o "$dir/$file" "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v$AUDIT_VERSION/$file"
+          echo "$AUDIT_SHA256  $dir/$file" | sha256sum -c -
+          tar -xzf "$dir/$file" -C "$dir" --strip-components=1
+          echo "$dir" >> "$GITHUB_PATH"
+
+      - name: Check Cargo.lock
+        run: sh scripts/check-advisories.sh

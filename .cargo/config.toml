@@ -1,0 +1,11 @@
+# Settings that cargo reads for every build inside this repository: here,
+# in CI, in the relay's Dockerfile and from a clone.
+
+[env]
+# Build AWS-LC, the C library behind the key exchange, from the source that
+# Cargo.lock names. Without this, aws-lc-sys links an AWS-LC that it finds
+# on the machine, by OPENSSL_DIR or pkg-config, and says nothing: a library
+# that Cargo.lock does not pin and scripts/check-advisories.sh does not see.
+# A value in the environment comes before this one: whoever wants the
+# machine's own AWS-LC sets AWS_LC_SYS_USE_SYSTEM=1.
+AWS_LC_SYS_USE_SYSTEM = "0"
