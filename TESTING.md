@@ -72,8 +72,16 @@ RustSec advisories, with `sh scripts/check-advisories.sh`: on each pull
 request, on each push to main and once a day, since a crate comes to match
 an advisory with no change here. A match fails it. Update the crate. Where
 there is no fix yet, or what is at fault is not in a node, waive it in
-`scripts/advisories-waived.txt`, with the reason and a last day at most
-three months away. After that day the check fails again.
+`scripts/advisories-waived.txt`, with the reason and a last day at most 93
+days ahead, which the script holds it to. After that day the check fails
+again. Give each waiver a last day of its own.
+
+A new advisory, or a waiver that ends, can turn this check red on a pull
+request that has nothing to do with it. **A match that a pull request did
+not bring does not hold its merge.** Where the check fails on `main` for
+the same advisory, the pull request did not bring it: merge, and mend the
+match in a change of its own. The script's own tests are `sh
+scripts/test-check-advisories.sh`, which the workflow runs first.
 
 A merge into main waits for `test` and `out of reach`. A run that is
 cancelled leaves both cancelled, not passed. The archive is kept three

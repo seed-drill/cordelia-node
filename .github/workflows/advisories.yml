@@ -4,7 +4,8 @@ name: Advisories
 # request, on each push to main, once a day and by hand. A crate can come
 # to match an advisory with no change here, so the daily run is what finds
 # most of them. A match fails the run until the crate is updated, or
-# waived for a time with a reason in scripts/advisories-waived.txt.
+# waived for a time with a reason in scripts/advisories-waived.txt. A match
+# that a pull request did not bring does not hold its merge (TESTING.md).
 on:
   push:
     branches: [main]
@@ -38,6 +39,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Test the script
+        run: sh scripts/test-check-advisories.sh
 
       - name: Install cargo-audit
         run: |

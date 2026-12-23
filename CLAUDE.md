@@ -79,7 +79,7 @@ The design today is 2026-10-04 with 2026-09-30, and the later records that add t
 
 - Branch from main (`feat/`, `fix/`, `docs/`, `chore/`). Large work goes on a feature branch, built in slices that branch from it.
 - A slice, a fix or a docs change merges by squash. Main merging into a feature branch, and a feature branch merging into main, keep a merge commit.
-- Merge only with CI green.
+- Merge only with CI green. One exception: `advisories` red for a match that `main` has too (TESTING.md).
 - Commit types: `feat`, `fix`, `docs`, `refactor`, `chore`. The first line is under 72 characters.
 - A change to the wire format (codec, sync protocol) goes on its own branch, never mixed with feature work.
 - Before pushing: `cargo fmt --all`, then `cargo clippy --all-targets -- -D warnings` (as CI runs it).
@@ -94,7 +94,7 @@ cargo nextest run                                     # each test in a process o
 cargo nextest run --profile ci --partition slice:1/8  # one of CI's eight shards
 ```
 
-A pull request's gate (`ci.yml`) is fmt, clippy, the doc tests, the install script's tests (`sh scripts/test-install.sh`), and every other test that `cargo test --all` runs: built once, and run by cargo nextest in eight shards at once (`.config/nextest.toml`). The job `test` passes only when all of it passed and the shards ran every test listed. Beside them, the ignored tests of cordelia-node run in two shards of their own, and the job `out of reach` passes only when both passed; a merge waits for `test` and `out of reach`. Coverage runs on a push to main, each night and by hand, not on a pull request; when it fails, the run on main fails. `advisories.yml` checks `Cargo.lock` against the RustSec advisories on each pull request, on each push to main and once a day: update the crate, or waive the advisory in `scripts/advisories-waived.txt` with a reason and a last day.
+A pull request's gate (`ci.yml`) is fmt, clippy, the doc tests, the install script's tests (`sh scripts/test-install.sh`), and every other test that `cargo test --all` runs: built once, and run by cargo nextest in eight shards at once (`.config/nextest.toml`). The job `test` passes only when all of it passed and the shards ran every test listed. Beside them, the ignored tests of cordelia-node run in two shards of their own, and the job `out of reach` passes only when both passed; a merge waits for `test` and `out of reach`. Coverage runs on a push to main, each night and by hand, not on a pull request; when it fails, the run on main fails. `advisories.yml` checks `Cargo.lock` against the RustSec advisories on each pull request, on each push to main and once a day: update the crate, or waive the advisory in `scripts/advisories-waived.txt` with a reason and a last day at most 93 days ahead.
 
 The real-process tests are `crates/cordelia-node/tests/*_e2e.rs`, with `scale.rs` and `threat_model.rs`; each starts its own nodes and relay on localhost. `CORDELIA_E2E_KEEP=1` keeps the nodes' directories. Long tests there are `#[ignore]`d, and CI's "out of reach" jobs run them. A few tests need the binary of the version before, alpha.23 (`CORDELIA_TEST_BINARY_BEFORE`); without it they pass without running, except in CI. TESTING.md has the rest.
 
