@@ -103,6 +103,13 @@ pub const QUIC_MAX_IDLE_TIMEOUT_SECS: u64 = 60;
 /// pull, the older kind's fetch, repush and push retries.
 pub const QUIC_MAX_BIDI_STREAMS: u32 = MAX_CONCURRENT_STREAMS as u32;
 
+/// How many streams in a row a peer may open and give no first byte on
+/// before its connection is closed (decision 2026-10-22 (memory), rule 9).
+/// Derived: QUIC_MAX_BIDI_STREAMS, as many as it may have open at once. A
+/// peer that gives up every stream it has open, while a node is slow to
+/// reach them, leaves no more than that.
+pub const MAX_EMPTY_STREAMS_IN_A_ROW: u32 = QUIC_MAX_BIDI_STREAMS;
+
 /// Unidirectional QUIC streams a peer may open: none. The protocol uses
 /// only bidirectional ones.
 pub const QUIC_MAX_UNI_STREAMS: u32 = 0;
@@ -3323,6 +3330,7 @@ mod tests {
     fn test_quic_max_bidi_streams_network_protocol_2_1() {
         assert_eq!(QUIC_MAX_BIDI_STREAMS, 8);
         assert_eq!(MAX_CONCURRENT_STREAMS, 8);
+        assert_eq!(MAX_EMPTY_STREAMS_IN_A_ROW, QUIC_MAX_BIDI_STREAMS);
     }
 
     /// A peer may send two small messages on a connection before the

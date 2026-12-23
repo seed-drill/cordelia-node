@@ -112,6 +112,13 @@ streams that were never closed used the allowance up. Those are closed
 now. 1000 streams, each with its own buffer, let one connection hold
 over a gigabyte of a node's memory. It was then 64, until change F.
 
+**A connection whose streams hold nothing** is closed after 8 in a row
+(`MAX_EMPTY_STREAMS_IN_A_ROW`, derived: `QUIC_MAX_BIDI_STREAMS`), each
+counted before its first byte is read (rule 9). Such a stream is no
+request, so the limits of §4 do not count it. A peer that gives up every
+stream it has open leaves 8 at most, so a lower number would close honest
+peers of a node that was slow for a while, and a higher one buys nothing.
+
 **If you raise it:** each stream a peer opens and the node does not read
 can hold 32 KiB of reassembly beyond its data. **If you lower it below
 four:** a device's pass, show, hand-over ask and a command's read could

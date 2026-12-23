@@ -3219,6 +3219,8 @@ pub async fn handle_peer_streams(
     large_permits: std::sync::Arc<LargePermits>,
 ) {
     let mut stream_count: u64 = 0;
+    // The streams in a row that gave no first byte.
+    let mut empty: u32 = 0;
     // The channels of entries whose keys were proved on this connection
     // (decision 2026-10-04 §2.4 item 3). It is this connection's, and is
     // gone when the connection closes.
@@ -3244,10 +3246,33 @@ pub async fn handle_peer_streams(
 
         stream_count += 1;
 
-        let protocol = match cordelia_network::codec::read_protocol_byte(&mut recv).await {
+        // A stream is counted before its first byte is read, and the count
+        // starts again at each byte that comes: a peer whose streams hold
+        // nothing, as many in a row as it may have open at once, is closed
+        // (decision 2026-10-22 (memory), rule 9). No limit on requests
+        // counts such a stream, since it holds no request. A byte that this
+        // node does not know is a byte: a later version may open streams
+        // that this one lacks.
+        empty += 1;
+        let first = cordelia_network::codec::read_protocol_byte(&mut recv).await;
+        if matches!(
+            first,
+            Ok(_) | Err(cordelia_network::codec::CodecError::UnknownProtocol(_))
+        ) {
+            empty = 0;
+        }
+        let protocol = match first {
             Ok(p) => p,
             Err(e) => {
                 tracing::debug!(peer = %peer_id, error = %e, "failed to read protocol byte");
+                if empty >= cordelia_core::protocol::MAX_EMPTY_STREAMS_IN_A_ROW {
+                    tracing::warn!(peer = %peer_id, streams = stream_count, "closing a connection whose streams hold nothing");
+                    conn.close(
+                        quinn::VarInt::from_u32(cordelia_core::protocol::ERR_UNKNOWN_PROTOCOL),
+                        b"empty streams",
+                    );
+                    break;
+                }
                 continue;
             }
         };
