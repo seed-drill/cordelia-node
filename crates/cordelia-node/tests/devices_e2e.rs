@@ -1324,6 +1324,32 @@ fn a_node_is_given_none_of_the_callers_settings() {
     assert_eq!(set("STYLE"), None);
 }
 
+/// A command that fails says only its error where `RUST_BACKTRACE` or
+/// `RUST_LIB_BACKTRACE` asks for a backtrace: what it says, and how it
+/// ends, are as without them (issue #354). The harness takes both out of
+/// each command's environment, so this test sets them itself.
+#[test]
+fn a_command_that_fails_says_its_error_and_no_backtrace() {
+    let idle = node("idle", "personal", None);
+    let plain = idle.command(&["phrase"]);
+    let said = String::from_utf8_lossy(&plain.stderr).into_owned();
+    assert_eq!(plain.status.code(), Some(1), "{said}");
+    assert!(
+        said.starts_with("Error: ")
+            && said.ends_with("Its input is not a terminal. Nothing was done.\n"),
+        "{said}"
+    );
+    for asked in [
+        ("RUST_BACKTRACE", "1"),
+        ("RUST_BACKTRACE", "full"),
+        ("RUST_LIB_BACKTRACE", "1"),
+    ] {
+        let out = idle.command_given(&[asked], &["phrase"]);
+        assert_eq!(String::from_utf8_lossy(&out.stderr), said, "{asked:?}");
+        assert_eq!(out.status.code(), Some(1), "{asked:?}");
+    }
+}
+
 /// A node with no identity does not start: it stops before it opens a
 /// socket or looks a name up. Four of the tests below rest on that. Each
 /// of them starts a node that the harness should have refused, with its
