@@ -40,7 +40,39 @@ mod status_cmd;
 mod sync_cmd;
 mod terminal;
 
-fn main() -> anyhow::Result<()> {
+/// What a command that fails says after "Error: ": its error, and what
+/// caused it, as anyhow says them where no backtrace is asked for, and
+/// never a backtrace. With `RUST_BACKTRACE` or `RUST_LIB_BACKTRACE` set,
+/// anyhow keeps one with each error and its own `Debug` prints it after
+/// what the command said (issue #354). A panic's backtrace is the panic
+/// hook's, and stays.
+struct Said(anyhow::Error);
+
+impl std::fmt::Debug for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)?;
+        let causes: Vec<String> = self.0.chain().skip(1).map(ToString::to_string).collect();
+        if causes.is_empty() {
+            return Ok(());
+        }
+        write!(f, "\n\nCaused by:")?;
+        let numbered = causes.len() > 1;
+        for (n, cause) in causes.iter().enumerate() {
+            for (i, line) in cause.split('\n').enumerate() {
+                match (i, numbered) {
+                    (0, true) => write!(f, "\n{n: >5}: ")?,
+                    (0, false) => write!(f, "\n    ")?,
+                    (_, true) => write!(f, "\n       ")?,
+                    (_, false) => write!(f, "\n    ")?,
+                }
+                f.write_str(line)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn main() -> Result<(), Said> {
     // `cordelia msg summary` keeps to its time from here, and is read
     // before the command line is parsed (decision 2026-10-09 §4.1).
     let started = std::time::Instant::now();
@@ -51,7 +83,7 @@ fn main() -> anyhow::Result<()> {
     }
     let cli = Cli::parse_from(args);
 
-    match cli.command {
+    let done = match cli.command {
         Some(Commands::Init { new_key: true, .. }) => person_cmd::new_key(&cli.config),
         Some(Commands::Init {
             name,
@@ -237,7 +269,8 @@ fn main() -> anyhow::Result<()> {
             println!("Run cordelia --help to see how to use it.");
             Ok(())
         }
-    }
+    };
+    done.map_err(Said)
 }
 
 // ── cordelia status ────────────────────────────────────────────────
@@ -5061,6 +5094,42 @@ mod tests {
         ));
         said.extend(shown.holds.iter().map(indicator::Holds::detail));
         said
+    }
+
+    /// A command's error is said as anyhow says it where no backtrace is
+    /// asked for (issue #354): alone; with one cause, indented under it;
+    /// with several, numbered, each further line of a cause under its
+    /// first. Where this process keeps no backtrace, anyhow's own `Debug`
+    /// says the same.
+    #[test]
+    fn an_error_is_said_with_its_causes_and_no_backtrace() {
+        use std::backtrace::BacktraceStatus;
+        let errors = || {
+            [
+                anyhow::anyhow!("Nothing was done."),
+                anyhow::anyhow!("the cause").context("Nothing was done."),
+                anyhow::anyhow!("the first\nin two lines")
+                    .context("the second")
+                    .context("Nothing was done."),
+            ]
+        };
+        let said: Vec<String> = errors()
+            .into_iter()
+            .map(|e| format!("{:?}", Said(e)))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "Nothing was done.",
+                "Nothing was done.\n\nCaused by:\n    the cause",
+                "Nothing was done.\n\nCaused by:\n    0: the second\n    1: the first\n       in two lines",
+            ]
+        );
+        for (e, said) in errors().iter().zip(&said) {
+            if e.backtrace().status() != BacktraceStatus::Captured {
+                assert_eq!(&format!("{e:?}"), said);
+            }
+        }
     }
 
     /// **No line of the status uses an old word** (decision 2026-11-11
