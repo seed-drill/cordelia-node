@@ -3510,6 +3510,21 @@ Every seal to a device is hybrid from this version on, and the limits grow or co
 
 **`KEM_KEY_READ_AGAIN_SECS` = 600.** How long the node waits before it reads again the key channel of a key it found no ML-KEM key for, where no command asks for it: a key of a shared channel or of a repository's list. As a list is read again (`MEMBERS_READ_INTERVAL_SECS`): a key whose device has not updated is not asked of the relays at every pass. A key that a reset after the switch waits for is asked for as a command asks, once, when a device of the maker's first finds it waiting (decision 2026-12-16 (post-quantum seals), rule 13): the person waits from `renew`, and a read just before that key's device first wrote its key would hold the reset back these ten minutes.
 
+### 12.17 A Person's Node's Log on macOS (issue #394)
+
+#### LOG_CUT_BYTES = 10,485,760 (10 MiB)
+
+**Rationale:** On macOS, launchd writes a person's node's output to
+`~/.cordelia/logs/cordelia.log`, as the installer's plist says, and nothing
+else ever cuts that file: one Mac had 108 MB after 11 weeks, about 1.3 MB a
+day, and Console stalls on a file of 100 MB (issue #394). So the node cuts
+it: once it holds this much, at the node's start or after a line of its
+log, it is renamed to `cordelia.log.1`, in place of the one before, and a
+new file begins. The log then holds at most about 20 MiB, a week or two at
+that rate, which is enough to read back after a fault on a person's own
+machine. Under systemd the journal keeps its own
+limits, and nothing is cut.
+
 ## 13. Memory Across Connections (Change F)
 
 These bound what one connection of an unlisted peer can make a relay hold,

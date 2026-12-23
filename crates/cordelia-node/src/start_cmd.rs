@@ -176,7 +176,7 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
     // format that this version does not take is refused here, and a
     // metrics address next, before anything is bound or written (#105).
     let log_format = config.logging.log_format()?;
-    init_tracing(&config.logging.level, log_format);
+    init_tracing(&config.logging.level, log_format, &data_dir);
     *log_is_json = log_format == config::LogFormat::Json;
     let metrics_addr = config.metrics.address()?;
 

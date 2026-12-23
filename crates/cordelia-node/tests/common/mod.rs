@@ -468,6 +468,23 @@ impl Node {
         self.child = Some(child);
     }
 
+    /// [`Self::start`], with the node's output and errors written to `out`
+    /// in place of its log, as launchd writes them on macOS. The same look
+    /// at where it will dial is made first.
+    pub fn start_writing_to(&mut self, out: std::fs::File) {
+        for host in self.will_dial() {
+            assert_on_this_machine(self.name, &host);
+        }
+        std::fs::create_dir_all(self.home()).unwrap();
+        let child = self
+            .command_for(&[], &["start"])
+            .stdout(Stdio::from(out.try_clone().unwrap()))
+            .stderr(Stdio::from(out))
+            .spawn()
+            .unwrap();
+        self.child = Some(child);
+    }
+
     /// Tell the node to stop with SIGTERM, as a service manager does, so
     /// that it closes its connections on the way out.
     pub fn stop(&mut self) {

@@ -2179,6 +2179,13 @@ pub const FILE_NAME_SHOWN_CHARS: usize = 120;
 /// within this.
 pub const NODE_LOCK_WAIT_MS: u64 = 500;
 
+/// The size at which a person's node cuts the log file that launchd writes
+/// its output to on macOS (issue #394): 10 MiB. The file is renamed to
+/// `cordelia.log.1` and a new one begins, so the log holds at most about
+/// twice this. At about 1.3 MB a day, measured on one Mac, a file lasts a
+/// week.
+pub const LOG_CUT_BYTES: u64 = 10 * 1024 * 1024;
+
 // ── A carry that a person asks for, and a recovery ──────────────────
 
 /// How long a carry by command reads one name at the relays, at most
@@ -4300,6 +4307,12 @@ mod tests {
     #[test]
     fn test_the_wait_for_the_lock_on_a_data_directory_decision_2026_10_04_10_1() {
         assert_eq!(NODE_LOCK_WAIT_MS, 500);
+    }
+
+    /// The size at which a node cuts its log on macOS (issue #394): 10 MiB.
+    #[test]
+    fn test_the_log_is_cut_at_10_mib_issue_394() {
+        assert_eq!(LOG_CUT_BYTES, 10_485_760);
     }
 
     /// The value that a proof is made over is exported from a TLS session
