@@ -1,7 +1,7 @@
 # Decision: what a relay holds across its connections
 
 **Date**: 2026-10-22
-**Status**: Accepted and built: change F (small messages and large permits; QUIC's windows and streams set from a small message; GRO off), in alpha.16, before R1 with change E (the scale record's section 7.7), with R1's relays in containers of 1 GiB. It amends the scale record (section 4.3) and the rationale (section 4.1).
+**Status**: Accepted and built: change F (small messages and large permits; QUIC's windows and streams set from a small message; GRO off), in alpha.16, before R1 with change E (the scale record's section 7.7), with R1's relays in containers of 1 GiB. It amends the scale record (section 4.3) and the rationale (section 4.1). **Corrected on 23 December 2026** (section 3.1): the reassembly row of W, and what follows from it.
 **Cited as**: "decision 2026-10-22 (memory) §2, rule 3". The numbers do not change. A number that is not used stays unused.
 
 Words used throughout:
@@ -29,7 +29,7 @@ This record proposes change F. It does two things.
 1. **Nothing an unlisted peer sends or is sent is larger than a small message, but through a budget of four permits across all connections.** A device of this version never needs a permit: every page, push and show it exchanges fits a small message. So no number of slow peers holds up an honest device of this version by holding permits.
 2. **QUIC's windows and streams are set from a small message,** and the kernel's receive offload is turned off, so that quinn's buffers for a connection are bounded by what the connection's peer may send, and not by what it can make quinn pin.
 
-With E and F, W is about 2.0 MiB (derived; the rows that could be loaded on loopback were measured within it). A container of 1 GiB holds 454 such connections at worst on one core and 409 on sixteen, and the bound of 200 at worst takes 516 MiB of it on one core and 606 MiB on sixteen. **The aim is met** (section 3), on three conditions said there.
+With E and F, W is about 2.0 MiB (derived; the rows that could be loaded on loopback were measured within it). A container of 1 GiB holds 454 such connections at worst on one core and 409 on sixteen, and the bound of 200 at worst takes 516 MiB of it on one core and 606 MiB on sixteen. **The aim is met** (section 3), on three conditions said there. *Section 3.1 corrects these figures: W is about 3.9 MiB, and it was more until alpha.27.*
 
 ## 1. The problem, checked against main and E
 
@@ -61,6 +61,8 @@ Read from main:
 - **How many streams it has open.** `QUIC_MAX_BIDI_STREAMS`, 64. The inbound loop (`handle_peer_streams`) serves one at a time; the other 63 sit in quinn, each with up to a stream's window of data.
 
 ### 1.3 Quinn's reassembly, and the kernel's receive offload
+
+*What this section says of the bound on a stream was not the whole of it: section 3.1.*
 
 Read from quinn-proto 0.11.14 (`connection/assembler.rs`), quinn 0.11.9 (`endpoint.rs`) and quinn-udp 0.5.14 (`unix.rs`); **measured by the review on loopback**, with no root.
 
@@ -132,7 +134,7 @@ Two parts: (a) a budget across all connections for the application's buffers; (b
    - **So the push retries are bounded.** A node runs at most `PUSH_RETRY_STREAMS_AT_ONCE` (4, half the streams) push retries to one peer at once; the others stay in the retry queue for its next round, and are not counted as an attempt (`PUSH_RETRY_MAX`) until they are tried. Without it, at 8 streams most of them would wait for a stream, time out after 10 s and use up their attempts.
    - **What waits that is not a millisecond:** the older kind's sync stream holds the connection's inbound loop for the whole of a fetch, many frames, as it does at 64; the streams behind it wait for it. An opening that waits for a stream waits at most `STREAM_TIMEOUT_SECS` (`open_bi`), and fails as it would on a connection lost. **Streams come back two at a time:** quinn tells a peer it may open more streams only once more than an eighth of the limit has closed (quinn-proto 0.11's `queue_max_stream_id`), so at 8 a stream that ends gives the peer nothing until a second does; and the end that dials holds one of its streams for the handshake for as long as the connection lasts (the accepting end never frees the half it wrote). So a device has 6 or 7 streams to its relay at times, where what it opens at once is about four; an opening that finds every stream in use waits for two to end.
    - **Between relays listed by key,** rule 12 keeps today's 64.
-   - **Added on 23 December 2026: a connection whose streams hold nothing is closed.** A stream is counted before its first byte is read, and the count starts again at each byte that comes. At `MAX_EMPTY_STREAMS_IN_A_ROW` (8) in a row with none, the node closes the connection with `ERR_UNKNOWN_PROTOCOL`, on a relay and on a device alike. Such a stream holds no request, so no limit on requests counts it, and each one cost a turn of the inbound loop. **Why 8:** a peer that gives up every stream it has open, while the node is slow to reach them, leaves no more. **Why a byte that the node does not know is not counted:** a later version may open streams that this one lacks (network-protocol.md §3.3). **What it costs:** a peer over a line so bad that eight streams in a row lose their first byte for 10 s each connects again. Tested by `a_peer_whose_streams_hold_nothing_is_closed_and_costs_nothing_after` and `a_device_closes_a_relay_whose_streams_hold_nothing` (`relay_entries_e2e.rs`).
+   - **Added on 23 December 2026: a connection whose streams hold nothing is closed.** A stream is counted before its first byte is read, and the count starts again at each byte that comes. At `MAX_EMPTY_STREAMS_IN_A_ROW` (8) in a row with none, the node closes the connection with `ERR_UNKNOWN_PROTOCOL`, on a relay and on a device alike. Such a stream holds no request, so no limit on requests counts it, and each one cost a turn of the inbound loop. **Why 8:** a peer that gives up every stream it has open, while the node is slow to reach them, leaves 7 at most, because the handshake holds one. **Why a byte that the node does not know is not counted:** a later version may open streams that this one lacks (network-protocol.md §3.3). **What it costs:** a peer over a line so bad that eight streams in a row lose their first byte for 10 s each connects again. So does one that resets eight in a row before the node reads them, their byte sent or not. Tested by `a_peer_whose_streams_hold_nothing_is_closed_and_costs_nothing_after` and `a_device_closes_a_relay_whose_streams_hold_nothing` (`relay_entries_e2e.rs`).
 
 10. **No node takes UDP datagrams in batches**.
     - **The rule:** the node's endpoint socket has `UDP_GRO` turned off **after** quinn has wrapped it. quinn-udp turns the option on when it wraps a socket (`UdpSocketState::new`), so turning it off before is undone. The endpoint keeps a clone of the socket (`try_clone`), made before it is handed to quinn, and turns the option off on it once the endpoint is made; `create_endpoint` moves from `Endpoint::server` to `Endpoint::new` with a socket of its own to do so. No fork of quinn is needed: `AsyncUdpSocket`, `max_receive_segments` and `Endpoint::new_with_abstract_socket` are public.
@@ -242,6 +244,29 @@ So K + G + L = 110.75 MiB, and with P, **110.75 + 6 × cores** MiB: 116.75 on on
 3. **Honest devices are served.** Every exchange of a device of this version is within a small message and needs no shared permit, so no slow peer holds it up through memory (rules 1 to 5). What a flood within the rate limits does to the store's lock and the CPU is not bounded by F (section 6).
 
 The container of 512 MiB does not hold the bound of 200 at worst on any host, once L is counted at today's windows (197 on one core). The decision gives R1's relays 1 GiB. The repository's `compose.yml` keeps 512 MiB, as its operator decided (section 4.2), and its guide says how to give a container 1 GiB. Giving the container `cpus: 1` (the scale record's change B, after R1) would hold P to 6 MiB on any host.
+
+### 3.1 Corrected: what the pieces of a stream take
+
+*Added on 23 December 2026.* Section 1.3 read quinn's bound on what a stream's buffers waste. It left out what quinn keeps for each piece of a stream that has gaps: a record of 56 bytes, in a list that may have room for twice as many, and the piece's own buffer until pieces are joined. Quinn-proto 0.11.14 put no bound on the number of pieces (RUSTSEC-2026-0185). Quinn-proto 0.11.19 (alpha.27) joins them past 2,048 on a stream, and closes the connection where more than 1,024 are left.
+
+**Measured** with a counting allocator, over quinn-proto 0.11.19's own `assembler.rs`, throwaway, not committed. The most that one stream held, its data included: 299 KiB for a stream's window of 31.5 KiB, and 281 KiB for the handshake's own stream (`CRYPTO`), 16 KiB.
+
+**The row, from alpha.27:** 268 KiB beyond the data, on each of ten streams: the 8 that a peer may open, the relay's own fetch, and the handshake's. That is 2,680 KiB where the table above says 688.
+
+- **W is 4,038 KiB, about 3.9 MiB.**
+- **L is 65.1 MiB** for two connections to relays listed by key: 32.5 MiB each, with 66 streams at 268 KiB. So what is held once is 145.35 + 6 × cores MiB.
+- **N at worst,** and what the bound of 200 takes:
+
+  | Host | Cores | N at worst | 200 connections at worst take |
+  |---|---|---|---|
+  | A container of 1 GiB | 1 | 221 | 940 MiB |
+  | The same | 4 | 216 | 958 MiB |
+  | The same | 16 | 198 | 1,030 MiB |
+  | A container of 512 MiB | 1 and 4 | 91 and 86 | over its memory |
+  | The README's host, with no container | 1 | 156 | over its memory |
+  | The machine of `fly.relay1.toml` | 1 (shared) | 18 | over its memory |
+
+**The aim is met from alpha.27** in a container of 1 GiB on a host of up to 14 cores, with less to spare than the table above says. The tests of section 5 load whole windows and small writes, and not a stream with gaps, so they did not show it. Quinn's own tests hold the bound on the pieces.
 
 ## 4. What changes
 

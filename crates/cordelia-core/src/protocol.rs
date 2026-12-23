@@ -96,7 +96,7 @@ pub const QUIC_MAX_IDLE_TIMEOUT_SECS: u64 = 60;
 /// at once (network-protocol.md §2.1): MAX_CONCURRENT_STREAMS, 8 (decision
 /// 2026-10-22 (memory), rule 9). A node handles one stream of a connection
 /// at a time, so a stream beyond the first only waits, and each open
-/// stream may hold 32 KiB of quinn's reassembly beyond its data. What
+/// stream may hold 268 KiB of quinn's reassembly beyond its data. What
 /// opens streams on one connection at once is a handful: a device's pass,
 /// a waking show, a hand-over ask and a command's read; a relay's fetch;
 /// between relays, which keep 64 (QUIC_LISTED_MAX_BIDI_STREAMS), a pass, a
@@ -107,7 +107,7 @@ pub const QUIC_MAX_BIDI_STREAMS: u32 = MAX_CONCURRENT_STREAMS as u32;
 /// before its connection is closed (decision 2026-10-22 (memory), rule 9).
 /// Derived: QUIC_MAX_BIDI_STREAMS, as many as it may have open at once. A
 /// peer that gives up every stream it has open, while a node is slow to
-/// reach them, leaves no more than that.
+/// reach them, leaves one fewer, because the handshake holds one.
 pub const MAX_EMPTY_STREAMS_IN_A_ROW: u32 = QUIC_MAX_BIDI_STREAMS;
 
 /// Unidirectional QUIC streams a peer may open: none. The protocol uses
@@ -542,8 +542,8 @@ const _: () = assert!(MAX_CONNECTIONS_PER_IP * 10 < MAX_INBOUND_CONNECTIONS);
 
 /// Maximum concurrent QUIC streams per connection: 8 (decision 2026-10-22
 /// (memory), rule 9). Chosen: a node serves one stream of a connection at
-/// a time, and 8 floors quinn's reassembly beyond the data at 256 KiB a
-/// connection where 64 floored it at 2 MiB.
+/// a time, and with 8 quinn's reassembly beyond the data is about 2 MiB a
+/// connection at most, where with 64 it would be about 17 MiB.
 pub const MAX_CONCURRENT_STREAMS: usize = 8;
 
 // ── Rate limits (network-protocol.md §9.2) ──────────────────────────
