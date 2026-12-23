@@ -58,12 +58,14 @@ under a nonce of 96 random bits, and a channel keeps one entry key for as long
 as it has its secret. NIST allows 2^32 seals under one key with such nonces
 (SP 800-38D, section 8.3). The chance that two of them share a nonce is then
 about 1 in 2^33, and at 2^48 it is about 39%. Nothing in the node counts them.
-At 500 entries a minute, the most the demand model has a whole swarm write, a
-key reaches 2^32 in about 16 years. Each change made with the recovery phrase
-gives every channel of the person's own a new key, and a reset gives a shared
-channel one. If two contents did share a nonce, a relay that holds both could
-work out the difference of the two texts. It could still not change an entry:
-two signatures cover each content.
+At 500 entries a minute without a pause, the highest steady rate in the demand
+model, a key reaches 2^32 in about 16 years. Each change made with the recovery
+phrase gives every channel of the person's own a new key, and a reset gives a
+shared channel one. If two contents did share a nonce, a relay that holds both
+would have the difference of the two. A content is filled up with zeros. So
+where the shorter one ends, the relay would read the rest of the longer one
+outright. It could still not change an entry: two signatures cover each
+content.
 
 **The recovery phrase is not stretched, and a phrase that was partly seen
 counts as leaked.** Its twelve words are 128 random bits. The keys come from
@@ -102,7 +104,9 @@ proof is Ed25519 (RFC 8032), and is good only where all of this holds:
 There is no multiplication by the cofactor. RFC 8032, section 5.1.7, also
 allows a check that has one, and such a check takes signatures that this one
 refuses. Another implementation must use this rule, or the two would not agree
-on what is an entry.
+on what is an entry. `refused_proofs` in
+[`entry-test-vectors.json`](../reference/entry-test-vectors.json) has a
+signature for each part of the rule, to be refused.
 
 ## Tests
 
@@ -123,6 +127,7 @@ on what is an entry.
 - `crates/cordelia-storage/src/relay.rs`: `test_a_stranger_with_a_channels_id_and_no_key_gets_nothing`
 - `crates/cordelia-storage/src/relay.rs`: `test_an_entry_with_either_signature_missing_or_wrong_is_refused`
 - `crates/cordelia-storage/src/relay.rs`: `test_a_proof_is_checked_before_the_channel_is_looked_up_and_no_is_one_answer`
+- `crates/cordelia-crypto/src/entry_vectors.rs`: `a_proof_that_breaks_the_signature_rule_is_refused`
 - `crates/cordelia-node/src/relay_entries.rs`: `a_channel_is_handed_only_to_a_connection_that_proved_it`
 - `crates/cordelia-storage/src/relay.rs`: `test_a_slot_goes_only_where_every_authors_entry_is_an_old_delete`
 - `crates/cordelia-node/tests/shared_e2e.rs`: `a_shared_channel_of_alpha_23_is_reset_once_by_its_maker`

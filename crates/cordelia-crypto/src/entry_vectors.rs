@@ -2,12 +2,19 @@
 //! that must agree, in `docs/reference/entry-test-vectors.json`, and the
 //! tests that hold the code to them:
 //!
-//! - an ordinary entry whole, and the delete written over it: the slot, the
-//!   content, both signatures, the bytes on the wire and the ID (decision
-//!   2026-10-04 §2.3);
-//! - the proof that a connection holds a channel's key (§2.4, item 3);
+//! - ordinary entries whole, a text and the delete written over it, and one
+//!   whose name and text are not all ASCII: the slot, the content, both
+//!   signatures, the bytes on the wire and the ID (decision 2026-10-04
+//!   §2.3);
+//! - the proof that a connection holds a channel's key (§2.4, item 3), and
+//!   proofs that must be refused, each for one part of the rule by which a
+//!   signature is checked (`docs/security/threat-model.md`, "The limits of
+//!   the cryptography");
 //! - a hand-over (§6; decision 2026-12-16 (post-quantum seals), rule 16);
-//! - a share and an offer (decision 2026-10-10 §3.1, §7).
+//! - a device's key channel (the same record, rule 7);
+//! - a share, an offer, and an act of a device's list (decision 2026-10-10
+//!   §3.1, §7, §3.4);
+//! - a message and its ID (decision 2026-10-09 §2.2).
 //!
 //! The inputs are those of `step4-test-vectors.json`, and the hand-over's
 //! change entry is the one in `change-entry-test-vectors.json`. Everything
@@ -30,18 +37,21 @@ use std::sync::OnceLock;
 use serde_json::{Value as Json, json};
 
 use cordelia_core::protocol::{
-    HAND_OVER_NAME, HAND_OVER_SEALED_BYTES, LABEL_CHANNEL_PROOF, LABEL_ENTRY_AUTHOR,
-    LABEL_ENTRY_CHANNEL, LABEL_ENTRY_CONTENT, SEALED_SECRET_BYTES, SHARE_SEALED_CARD_BYTES,
-    SHARE_VALUE_BYTES, SHARED_ANEW_VALUE_BYTES,
+    AGENT_MESSAGE_VALUE_BYTES, HAND_OVER_NAME, HAND_OVER_SEALED_BYTES, LABEL_CHANNEL_PROOF,
+    LABEL_ENTRY_AUTHOR, LABEL_ENTRY_CHANNEL, LABEL_ENTRY_CONTENT, LABEL_SHARED_ACT,
+    SEALED_SECRET_BYTES, SHARE_SEALED_CARD_BYTES, SHARE_VALUE_BYTES, SHARED_ANEW_VALUE_BYTES,
 };
 
+use crate::acts::{Act, Came, Filing};
 use crate::addition::{Addition, SignedAddition};
 use crate::change_entry_vectors;
 use crate::derive;
 use crate::entry::{Entry, Inside, Link, Value, signed};
 use crate::hand_over::{HandOver, Written};
 use crate::hybrid::{KemKeys, Purpose};
-use crate::identity::{NodeIdentity, verify_signature};
+use crate::identity::{NodeIdentity, is_usable_public_key, verify_signature};
+use crate::key_channel;
+use crate::message::{Message, To, message_id};
 use crate::proof;
 use crate::share::{Card, Relays, Share, share_name};
 use crate::shared::{Anew, Offer, anew_name};
@@ -122,19 +132,23 @@ fn text(label: &[u8]) -> &str {
 /// The channel of `step4-test-vectors.json`.
 const SECRET: u8 = 0x00;
 
-/// What the two entries hold: a file's first version, and the delete of
-/// it, whose chain names that version.
-fn insides() -> [(u64, Inside); 2] {
+/// What the entries hold: a file's first version; the delete of it, whose
+/// chain names that version; and another file, whose name and text have
+/// letters of more than one byte, so that a length counted in letters is
+/// not the length.
+fn insides() -> [(u64, Inside); 3] {
     let text = Value::Text("We test with real processes.\n".into());
     let link = Link::of(&text, desktop().public_key());
-    let named = |value, chain| Inside {
-        name: "testing.md".into(),
+    let named = |name: &str, value, chain| Inside {
+        name: name.into(),
         value,
         chain: Some(chain),
     };
+    let accented = Value::Text("Zo\u{eb} says: 10 \u{20ac} a day.\n".into());
     [
-        (1, named(text, Vec::new())),
-        (2, named(Value::Delete, vec![link])),
+        (1, named("testing.md", text, Vec::new())),
+        (2, named("testing.md", Value::Delete, vec![link])),
+        (1, named("caf\u{e9}.md", accented, Vec::new())),
     ]
 }
 
@@ -197,6 +211,127 @@ fn proof_vector() -> Json {
         "channel": hex::encode(channel),
         "signed": hex::encode([LABEL_CHANNEL_PROOF, &session, &prover, &channel].concat()),
         "signature": hex::encode(made),
+    })
+}
+
+/// A proof as the prover of [`proof_vector`] would send it on that
+/// connection for `channel`: what is signed, with `signature`.
+fn refused(why: &str, channel: [u8; 32], signature: [u8; 64]) -> Json {
+    let (session, prover) = (counting(0x50), desktop().public_key());
+    json!({
+        "why": why,
+        "session": hex::encode(session),
+        "prover": hex::encode(prover),
+        "channel": hex::encode(channel),
+        "signed": hex::encode([LABEL_CHANNEL_PROOF, &session, &prover, &channel].concat()),
+        "signature": hex::encode(signature),
+    })
+}
+
+/// Proofs that a channel is not to be handed for. A check that is looser
+/// than the rule takes one of them.
+fn refused_vectors() -> Vec<Json> {
+    use curve25519_dalek::constants::{ED25519_BASEPOINT_POINT, EIGHT_TORSION};
+    use curve25519_dalek::edwards::EdwardsPoint;
+    use curve25519_dalek::scalar::Scalar;
+
+    let secret = counting(SECRET);
+    let (session, prover) = (counting(0x50), desktop().public_key());
+    let good = proof::make(&secret, &session, &prover).unwrap();
+    let channel = derive::channel_id(&secret).unwrap();
+    // The scalar that the channel signs with, and a point of order 8.
+    let key = derive::signing_key(&secret).unwrap().x25519_private_key();
+    let key = Scalar::from_bytes_mod_order(key);
+    let small = EIGHT_TORSION[1];
+
+    // S raised by the order of the base point, which is minus one, as a
+    // scalar, and one more.
+    let mut raised = good;
+    let mut carry = 1u16;
+    for (byte, add) in raised[32..].iter_mut().zip((-Scalar::ONE).to_bytes()) {
+        carry += u16::from(*byte) + u16::from(add);
+        *byte = carry as u8;
+        carry >>= 8;
+    }
+
+    // A signature for the key `at`, whose holder knows `scalar`, with
+    // `first` added to its first half; and the number that the key is
+    // multiplied by in the check.
+    let signs = |at: [u8; 32], scalar: Scalar, once: Scalar, first: EdwardsPoint| {
+        let r = (once * ED25519_BASEPOINT_POINT + first)
+            .compress()
+            .to_bytes();
+        let form = [LABEL_CHANNEL_PROOF, &session, &prover, &at].concat();
+        let hash = crate::sha512(&[&r[..], &at, &form].concat());
+        let k = Scalar::from_bytes_mod_order_wide(&hash);
+        let mut signature = [0u8; 64];
+        signature[..32].copy_from_slice(&r);
+        signature[32..].copy_from_slice((once + k * scalar).as_bytes());
+        (signature, k)
+    };
+    // One for a key that is `scalar` times the base point and `small`: the
+    // equation itself holds where the number is a multiple of 8, which
+    // takes `small` out of it.
+    let holds_for = |scalar: Scalar| {
+        let at = (scalar * ED25519_BASEPOINT_POINT + small)
+            .compress()
+            .to_bytes();
+        let signature = (1u8..=255)
+            .map(|n| {
+                signs(
+                    at,
+                    scalar,
+                    Scalar::from_bytes_mod_order([n; 32]),
+                    EIGHT_TORSION[0],
+                )
+            })
+            .find(|(_, k)| k.to_bytes()[0] % 8 == 0)
+            .unwrap()
+            .0;
+        (at, signature)
+    };
+    let (small_order, by_anyone) = holds_for(Scalar::ZERO);
+    let (mixed_order, by_its_holder) = holds_for(key);
+    let with_the_cofactor = signs(
+        channel,
+        key,
+        Scalar::from_bytes_mod_order([0x5a; 32]),
+        small,
+    )
+    .0;
+    vec![
+        refused(
+            "S is not below L: it is the S of channel_proof with L added",
+            channel,
+            raised,
+        ),
+        refused(
+            "the first half is not the point S*B - k*A: the two differ by a point of order 8, so \
+             they agree only once both are multiplied by the cofactor",
+            channel,
+            with_the_cofactor,
+        ),
+        refused(
+            "the key is a point of order 8, for which anyone can make this signature",
+            small_order,
+            by_anyone,
+        ),
+        refused(
+            "the key is the channel's own with a point of order 8 added",
+            mixed_order,
+            by_its_holder,
+        ),
+    ]
+}
+
+// ── A device's key channel ──────────────────────────────────────────
+
+fn key_channel_vector() -> Json {
+    let device = desktop().public_key();
+    json!({
+        "device": hex::encode(device),
+        "secret": hex::encode(key_channel::secret(&device).unwrap()),
+        "channel": hex::encode(key_channel::id(&device).unwrap()),
     })
 }
 
@@ -368,6 +503,70 @@ fn offer_vector(from: &Json) -> Json {
     })
 }
 
+// ── An act of a device's list ───────────────────────────────────────
+
+/// The laptop files the shared channel, which it took from the desktop,
+/// under a name.
+fn act() -> Act<Filing> {
+    let filing = Filing {
+        channel: card().channel_id().unwrap(),
+        card: card(),
+        name: "review".into(),
+        came: Came::Taken(desktop().public_key()),
+    };
+    Act::make(filing, MADE_AT, 0, &laptop(), |_| true).unwrap()
+}
+
+fn act_vector() -> Json {
+    let act = act();
+    let written = act.written().unwrap();
+    let unsigned = &written[..written.len() - 64];
+    json!({
+        "maker_seed": hex::encode(laptop().seed()),
+        "maker": hex::encode(act.maker),
+        "kind": 1,
+        "channel": hex::encode(act.item.channel),
+        "card": hex::encode(act.item.card.to_bytes()),
+        "name": act.item.name,
+        "taken_from": hex::encode(desktop().public_key()),
+        "time": act.time,
+        "count": act.count,
+        "signed": hex::encode([LABEL_SHARED_ACT, &[1], unsigned].concat()),
+        "signature": hex::encode(act.signature),
+        "written": hex::encode(written),
+    })
+}
+
+// ── A message ───────────────────────────────────────────────────────
+
+/// A message from an agent of the desktop's to one name, which answers
+/// none.
+fn message() -> Message {
+    Message {
+        asks: true,
+        sent: MADE_AT,
+        nonce: std::array::from_fn(|n| 0xb0 + n as u8),
+        thread: [0; 16],
+        answers: [0; 16],
+        from: "github.com/owner/repo".into(),
+        to: To::Name("~".into()),
+        link: Some("owner/repo#7".into()),
+        body: "Is the caf\u{e9} test green?".into(),
+    }
+}
+
+fn message_vector() -> Json {
+    let signer = desktop().public_key();
+    let value = message().to_value(|_| true).unwrap();
+    let fields = value.len() - value.iter().rev().take_while(|byte| **byte == 0).count();
+    json!({
+        "signer": hex::encode(signer),
+        "fields": hex::encode(&value[..fields]),
+        "value_bytes": value.len(),
+        "id": hex::encode(message_id(&signer, &value)),
+    })
+}
+
 // ── The file ────────────────────────────────────────────────────────
 
 /// The content of the published file, with what is random taken from
@@ -379,10 +578,12 @@ fn vectors(from: &Json) -> Json {
         .map(|(n, (rev, inside))| entry_vector(*rev, inside, &from["entries"][n]))
         .collect();
     json!({
-        "about": "Test vectors for what two implementations exchange: two ordinary entries of \
-                  one slot, a text and the delete written over it (data-formats.md section 9.2); \
-                  the proof that a connection holds a channel's key (section 9.9); a hand-over \
-                  (9.8); a share (9.10); and an offer (9.11). Bytes are in hex. A number is \
+        "about": "Test vectors for what two implementations exchange: ordinary entries, which \
+                  are a text, the delete written over it, and a text and a name that are not all \
+                  ASCII (data-formats.md section 9.2); the proof that a connection holds a \
+                  channel's key, and proofs that must be refused (section 9.9); a hand-over \
+                  (9.8); a device's key channel (9.1); a share (9.10); an offer (9.11); an act of \
+                  a device's list (9.12); and a message (9.13). Bytes are in hex. A number is \
                   eight bytes, the higher byte first. The desktop, the laptop, the statement, \
                   the phrase and the shared channel are those of step4-test-vectors.json. The \
                   new device and the new seed are this file's own. An entry's inside is \
@@ -392,16 +593,23 @@ fn vectors(from: &Json) -> Json {
                   signs channel_label and then signed. A sealed value is a hybrid seal for the \
                   purpose beside it (encryption-test-vectors.md has one with its randomness). A \
                   hand-over's parts, joined, are the change entry's channel, slot, two signatures \
-                  and content. An offer's value is its fields and then zeros to value_bytes. \
+                  and content. An offer's value and a message's are their fields and then zeros \
+                  to value_bytes. Each refused proof breaks one part of the rule by which a \
+                  signature is checked (threat-model.md, the limits of the cryptography), and \
+                  why says which: L is the order of the base point B, A the key, and k the hash. \
                   This file is written by crates/cordelia-crypto/src/entry_vectors.rs, and tests \
                   there check the code against it.",
         "author_label": text(LABEL_ENTRY_AUTHOR),
         "channel_label": text(LABEL_ENTRY_CHANNEL),
         "entries": entries,
         "channel_proof": proof_vector(),
+        "refused_proofs": refused_vectors(),
+        "key_channel": key_channel_vector(),
         "hand_over": hand_over_vector(&from["hand_over"]),
         "share": share_vector(&from["share"]),
         "offer": offer_vector(&from["offer"]),
+        "act": act_vector(),
+        "message": message_vector(),
     })
 }
 
@@ -456,7 +664,7 @@ fn an_ordinary_entry_is_as_published() {
 
     let file = file();
     let entries = file["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), insides().len());
     for (vector, (_, inside)) in entries.iter().zip(insides()) {
         let secret = array::<32>(&vector["channel_secret"]);
         let (channel, slot) = (
@@ -542,13 +750,22 @@ fn an_ordinary_entry_is_as_published() {
     }
     // The delete's one link names the version before it: the first half of
     // its text's hash, and of its author's key.
-    let [first, second] = &entries[..] else {
-        panic!("two entries");
+    let [first, second, accented] = &entries[..] else {
+        panic!("three entries");
     };
     let hash = crate::sha256(first["text"].as_str().unwrap().as_bytes());
     let link = &second["chain"][0];
     assert_eq!(bytes(&link["hash"]), hash[..16]);
     assert_eq!(bytes(&link["signer"]), bytes(&first["author"])[..16]);
+    // A length counts bytes, and the third entry's name and text have more
+    // of them than letters.
+    let inside = bytes(&accented["inside"]);
+    let (name, text) = (&accented["name"], &accented["text"]);
+    let (name, text) = (name.as_str().unwrap(), text.as_str().unwrap());
+    assert!(name.len() > name.chars().count() && text.len() > text.chars().count());
+    assert_eq!(inside[..2], (name.len() as u16).to_be_bytes());
+    let at = 2 + name.len() + 1;
+    assert_eq!(inside[at..at + 2], (text.len() as u16).to_be_bytes());
 }
 
 /// The published proof is the channel's signature over its label, the
@@ -568,6 +785,123 @@ fn a_channel_proof_is_as_published() {
     assert!(verify_signature(&channel, &form, &signature));
     assert!(proof::check(&channel, &session, &prover, &signature));
     assert!(!proof::check(&channel, &prover, &session, &signature));
+}
+
+/// Each proof of the published list is refused, and each for the part of
+/// the rule that it is there for: the key, S, or the first half. So a
+/// check that leaves out any one of them takes a proof that this refuses.
+#[test]
+fn a_proof_that_breaks_the_signature_rule_is_refused() {
+    use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
+    use curve25519_dalek::scalar::Scalar;
+
+    let file = file();
+    let good = array::<64>(&file["channel_proof"]["signature"]);
+    let own = array::<32>(&file["channel_proof"]["channel"]);
+    let [raised, cofactor, small, mixed] = &file["refused_proofs"].as_array().unwrap()[..] else {
+        panic!("four refused proofs");
+    };
+    // Whether each part of the rule holds: the key's order, S below L, and
+    // the equation with and without the cofactor, whatever S and the key's
+    // order are.
+    let parts = |vector: &Json| {
+        let (channel, session, prover) = (
+            array::<32>(&vector["channel"]),
+            array::<32>(&vector["session"]),
+            array::<32>(&vector["prover"]),
+        );
+        let signature = array::<64>(&vector["signature"]);
+        assert!(
+            !proof::check(&channel, &session, &prover, &signature),
+            "{}",
+            vector["why"]
+        );
+        let form = [&b"cordelia v2 proof"[..], &session, &prover, &channel].concat();
+        assert_eq!(bytes(&vector["signed"]), form);
+        let (r, s): ([u8; 32], [u8; 32]) = (
+            signature[..32].try_into().unwrap(),
+            signature[32..].try_into().unwrap(),
+        );
+        let point = |bytes| CompressedEdwardsY(bytes).decompress().unwrap();
+        let hash = crate::sha512(&[&r[..], &channel, &form].concat());
+        let k = Scalar::from_bytes_mod_order_wide(&hash);
+        let left = EdwardsPoint::mul_base(&Scalar::from_bytes_mod_order(s));
+        let right = point(r) + k * point(channel);
+        (
+            is_usable_public_key(&channel),
+            bool::from(Scalar::from_canonical_bytes(s).is_some()),
+            left == right,
+            left.mul_by_cofactor() == right.mul_by_cofactor(),
+        )
+    };
+    assert_eq!(parts(raised), (true, false, true, true));
+    assert_eq!(parts(cofactor), (true, true, false, true));
+    assert_eq!(parts(small), (false, true, true, true));
+    assert_eq!(parts(mixed), (false, true, true, true));
+    // The first differs from the good proof in S alone, and the first two
+    // are for the channel's own key.
+    assert_eq!(array::<64>(&raised["signature"])[..32], good[..32]);
+    assert_eq!(array::<32>(&raised["channel"]), own);
+    assert_eq!(array::<32>(&cofactor["channel"]), own);
+}
+
+/// The published key channel follows from the device's public key alone:
+/// its secret is HKDF-SHA256 of the key under the channel's label.
+#[test]
+fn a_key_channel_is_as_published() {
+    let vector = &file()["key_channel"];
+    let device = array::<32>(&vector["device"]);
+    let secret = crate::hkdf_sha256(&device, &[], b"cordelia v2 key channel").unwrap();
+    assert_eq!(array::<32>(&vector["secret"]), secret);
+    let channel = array::<32>(&vector["channel"]);
+    assert_eq!(derive::channel_id(&secret).unwrap(), channel);
+    assert!(key_channel::is_key_channel_of(&channel, &device));
+}
+
+/// The published act is its fields in their order, signed under its label
+/// and its kind, and the code takes it.
+#[test]
+fn an_act_is_as_published() {
+    let vector = &file()["act"];
+    let name = vector["name"].as_str().unwrap();
+    let maker = array::<32>(&vector["maker"]);
+    let fields = [
+        &bytes(&vector["channel"])[..],
+        &bytes(&vector["card"]),
+        &[name.len() as u8],
+        name.as_bytes(),
+        &[1],
+        &bytes(&vector["taken_from"]),
+        &vector["time"].as_u64().unwrap().to_be_bytes(),
+        &vector["count"].as_u64().unwrap().to_be_bytes(),
+        &maker,
+    ]
+    .concat();
+    let signed = [&b"cordelia v2 act"[..], &[1], &fields].concat();
+    assert_eq!(bytes(&vector["signed"]), signed);
+    let signature = array::<64>(&vector["signature"]);
+    assert!(verify_signature(&maker, &signed, &signature));
+    assert_eq!(
+        bytes(&vector["written"]),
+        [&fields[..], &signature].concat()
+    );
+    assert!(act().holds());
+    assert_eq!(act().signature, signature);
+}
+
+/// The published message reads back, and its ID is the first half of the
+/// hash of the label, the signer's key and the value with all its zeros.
+#[test]
+fn a_message_is_as_published() {
+    let vector = &file()["message"];
+    let mut value = bytes(&vector["fields"]);
+    assert_eq!(vector["value_bytes"], AGENT_MESSAGE_VALUE_BYTES);
+    value.resize(AGENT_MESSAGE_VALUE_BYTES, 0);
+    let read = Message::from_value(&Value::Other(value.clone()), |_| true).unwrap();
+    assert_eq!(read, message());
+    let signer = bytes(&vector["signer"]);
+    let hash = crate::sha256(&[&b"cordelia v2 message id"[..], &signer, &value].concat());
+    assert_eq!(bytes(&vector["id"]), hash[..16]);
 }
 
 /// The published hand-over is its fields in their order, and the new

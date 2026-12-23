@@ -984,7 +984,7 @@ Items are signed **over the metadata envelope, not the plaintext content.** This
 
 AES-256-GCM is catastrophically broken if an IV is reused with the same key. With 12-byte random IVs:
 - **The limit is 2^32 items under one key** (NIST SP 800-38D §8.3). The chance that two of them share an IV is then about 1 in 2^33. At 2^48 items it is about 39%, so 2^48 is no limit to work to.
-- Nothing counts the items. At 500 a minute, the most the demand model has a whole swarm write, one key reaches 2^32 in about 16 years. The threat model says what follows from an IV used twice ([its limits](../security/threat-model.md#the-limits-of-the-cryptography)).
+- Nothing counts the items. At 500 a minute without a pause, the highest steady rate in the demand model, one key reaches 2^32 in about 16 years. The threat model says what follows from an IV used twice ([its limits](../security/threat-model.md#the-limits-of-the-cryptography)).
 
 ### 12.2 PSK as Static Key
 

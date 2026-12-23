@@ -434,9 +434,11 @@ against each:
   derivations, and two statements;
 - [`change-entry-test-vectors.json`](../reference/change-entry-test-vectors.json):
   the change entry, whole, in each of its layouts;
-- [`entry-test-vectors.json`](../reference/entry-test-vectors.json): an
-  ordinary entry and a delete, whole, the proof on a connection, a hand-over,
-  a share and an offer.
+- [`entry-test-vectors.json`](../reference/entry-test-vectors.json): ordinary
+  entries, whole, the proof on a connection, a hand-over, a key channel, a
+  share, an offer, an act and a message. It has proofs that must be refused
+  too: an implementation that takes one of them checks a signature by another
+  rule than this one.
 
 A **hybrid seal** below is X25519 and ML-KEM-768 together: an ephemeral
 X25519 key (32), an ML-KEM ciphertext (1,088), a nonce (12), the ciphertext
@@ -478,14 +480,16 @@ label begins another.
 - **A name** is in its one spelling (decision 2026-09-30 §4.5), at least one
   byte, and another spelling is refused and not tidied.
 - **A pair channel, and a share pair channel,** refuse a key that is not a
-  usable public key, the device's own key, and a shared secret that is all
-  zeros. The keys are written as Ed25519 public keys. X25519 takes the same
-  two keys, each converted.
+  usable public key, the device's own key, that key with its top bit flipped
+  (the same key to X25519), and a shared secret that is all zeros. The keys
+  are written as Ed25519 public keys. X25519 takes the same two keys, each
+  converted.
 - **The hash of a shared channel's relays** is SHA-256 of `cordelia v2 relays`
   and the list of them as a card holds it (§9.10). So the same seed at other
   relays is another channel.
 - **A key channel is no secret:** anyone who knows a device's public key can
-  derive it. A relay keeps only that device's own entries there.
+  derive it. Once the device's first entry there has come, a relay deletes
+  what others wrote there and takes no more of it.
 - **An ML-KEM seed** is d and then z (FIPS 203). It comes from the seed and
   never from the Ed25519 scalar.
 - **A slot** is `HMAC-SHA256(slot key, "cordelia:slot:v1:" || name)`, as for
@@ -797,8 +801,10 @@ Each is the name of an entry, inside the ciphertext, in the channel named.
 | A pair channel | `hand-over/<the hash>/<n>` | A part of the change entry that the hand-over brings, `n` from 0 to 2 (§9.8). Nothing else in a pair channel is read | 2026-12-16 (post-quantum seals), rule 16 |
 
 A key is written `cordelia_pk1...`. Only a device's own entry under
-`applied/`, `left/`, `reached/`, `kem/` and `shared/` with its key, and under
-a `name/`, is its word, whatever another key wrote there. A word under `name/` is read as a name only
+`applied/`, `left/`, `reached/` and `shared/` with its key, and under a
+`name/`, is its word, whatever another key wrote there. What is under `kem/`
+is taken from any author's entry, since the device named signed the ML-KEM key
+in it. A word under `name/` is read as a name only
 where it is one that this version would itself map, in its one spelling:
 anything else is counted and never shown (decision §16).
 
@@ -835,7 +841,8 @@ records        1 byte: how many, from 0 to 2; then for each its length and
   is one, is the record of the adder's own addition. A key that the statement
   already lists is handed the change with no record.
 - At every bound together the value is 22,495 bytes (`MAX_HAND_OVER_BYTES`),
-  so the entry is one of 32 KB, and so is each part beside it.
+  so the entry is one of 32 KB. So is each part beside it, or one of 16 KB
+  where the change entry is of an older layout.
 - **A hand-over that is read holds together,** and one that does not is
   refused, by whoever makes it and by whoever reads it: the phrase's key
   signed the statement; the statement commits to the secret; the change entry
@@ -917,6 +924,65 @@ seals    1 byte: how many, from 1 to 48; then for each: the key (32), and
   same size. So every device's entry there is one size, whatever it says.
 - **A key stands once,** and each is a usable public key. A reader takes the
   seals in any order.
+- **Refused:** a `made` above 2^40, and an offer whose new channel is the old
+  one.
+
+### 9.12 An Act of a List (decision 2026-10-10 §3.4)
+
+A device's list in the personal channel (`shared/`, §9.7) is made of acts
+(`acts.rs`), each signed by the device that made it, so that a list can carry
+another device's. An act is an item's fields, and then:
+
+```text
+time       8    when it was made, in seconds since 1970, by the maker's
+                clock; at most 2^40
+count      8    what orders two acts at that greatest time; 0 below it
+maker      32   the key of the device that made it
+signature  64   the maker's
+```
+
+The maker signs `cordelia v2 act`, the item's kind (1 byte) and every field up
+to the signature. The items, a length being one byte unless it says otherwise:
+
+```text
+1  filing        the channel's ID (32), its card (65 or 97), the length of
+                 the name it is filed under, the name, and how it came: 0
+                 made; 1 taken, and the key it is from (32); 2 moved, and
+                 the ID of the channel it is from (32)
+2  drop          the channel's ID (32)
+3  subscription  the channel's ID (32), the length of the agent's name, the
+                 name, and 1 subscribed or 0 not
+4  label         a key (32), the label's length (2), 0 for none, and the
+                 label
+```
+
+A filing whose card is not the channel's is refused.
+
+### 9.13 A Message, and its ID (decision 2026-10-09 §2.2)
+
+The value of a message between a person's own agents (`message.rs`), tagged as
+other bytes and always 1,936 bytes (`AGENT_MESSAGE_VALUE_BYTES`), so the
+content is 2,048:
+
+```text
+form       1    1
+flags      1    bit 0: it asks for an answer; every other bit is 0
+sent       8    seconds since 1970, by the sender's clock
+nonce      16   random
+thread     16   the ID of the message that began the thread, or zeros
+answers    16   the ID of the message that it answers, or zeros
+from       its length (2), then the agent's name, 1 to 200 bytes
+to         1 byte: 1 one name, 2 every name; then the name's length (2),
+           which is 0 for every name, and the name
+link       its length (1), then `owner/repo#n`, up to 151 bytes, or nothing
+body       its length (2), then the text, 1 to 1,024 bytes
+           then zeros
+```
+
+**A message's ID** is the first 16 bytes of SHA-256 of
+`cordelia v2 message id`, the key of the device that signs it, and the whole
+value, its zeros included. A message in a shared channel is of another form
+(decision 2026-10-10 §6.1), and its ID is made the same way.
 
 ---
 
