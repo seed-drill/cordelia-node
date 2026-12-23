@@ -47,6 +47,63 @@ belongs to something that is not built or designed in public yet.
 | T24 | Whoever keeps a copy of what was sealed to a device (a relay's store, a recording of the traffic), once a quantum computer exists | Harvest now, decrypt later: open a secret sealed to a device's key, and with a person secret every channel derived from it | Every seal to a device is hybrid, X25519 and ML-KEM-768, and stays shut while either half holds: its key comes from both secrets, bound to its purpose and to both public keys and both ciphertexts. Nothing is sealed with X25519 alone, and a device never falls back to it. A device's ML-KEM key is derived from its seed, never from its Ed25519 key, and travels signed by that key; a key of another signer or form is no key. A device seals nothing to a key whose ML-KEM key it does not hold: it reads one in the key's key channel at its relays, or in the personal channel for the person's own, waits a minute at a command, and refuses. What was sealed before the switch stays open to whoever kept a copy, until `cordelia renew` and a reset of each shared channel replace those secrets. Not defended: once Ed25519 can be forged, a forger can sign an ML-KEM key for a device; that waits for post-quantum signatures. At the switch a node of the version before, which seals with X25519 alone, is refused at the handshake both ways, so it is never handed a hybrid seal; a device of it, taken over, is red until `cordelia renew`; and the person who made a shared channel resets it once, sealed hybrid. The old opener opens a seal of X25519 alone only in a change entry of an old layout, and only while the device's own change is of that layout. Decision 2026-12-16 (post-quantum seals): slice 1 builds the seal and the key; slice 2 makes every seal to a device hybrid, with the key channel; slice 3 makes the switch, and the old opener goes by layout | tested |
 | T25 | Anyone who can reach a node's metrics listener, where its operator turned it on (#105) | Read more than counts through it; call a route of the API; learn a channel, a key or an address; hold up the node; hold one of the listener's connections for ever | The listener is off by default, and listens only where the operator says. Where that is not a loopback address, the node warns when it starts. It serves one route, `GET /metrics`, with no token, and answers 404 to every other path, the API's among them. No series of it has a label that names a channel, a key or an address: what a relay's key labels on the API's load route is left out. It reads counters in memory and takes no lock, so a scrape never waits for the node's work or holds it up. It runs on one thread of its own and holds at most four connections at once. It reads one request's head on each, of 4 KiB at most, answers it once with `Connection: close`, and closes. Each connection has one stream timeout (10 s) for its whole life, whatever its client does: one that sends a byte and stops, or never reads its answer, is closed when its time is up, and another is taken. Not part of the claim: whoever reaches it reads the counts (the version, when the node started, connections, requests and refusals by kind, bytes in and out), which say how busy the node is and when; whoever reaches it can keep a scrape out for as long as they go on opening connections, since those past four wait in the system's queue, first come first served, and only a firewall or a private address defends it; and a request of about 35 bytes is answered with all the counts, about 67 KB | tested |
 
+## The limits of the cryptography
+
+What the primitives themselves do not give. These are bounds to know, not
+faults, and no row above claims more than they allow. The forms are in
+[`docs/specs/data-formats.md`](../specs/data-formats.md), section 9.
+
+**One key may seal 2^32 entries.** Each content is sealed with AES-256-GCM
+under a nonce of 96 random bits, and a channel keeps one entry key for as long
+as it has its secret. NIST allows 2^32 seals under one key with such nonces
+(SP 800-38D, section 8.3). The chance that two of them share a nonce is then
+about 1 in 2^33, and at 2^48 it is about 39%. Nothing in the node counts them.
+At 500 entries a minute, the most the demand model has a whole swarm write, a
+key reaches 2^32 in about 16 years. Each change made with the recovery phrase
+gives every channel of the person's own a new key, and a reset gives a shared
+channel one. If two contents did share a nonce, a relay that holds both could
+work out the difference of the two texts. It could still not change an entry:
+two signatures cover each content.
+
+**The recovery phrase is not stretched, and a phrase that was partly seen
+counts as leaked.** Its twelve words are 128 random bits. The keys come from
+them by HKDF, with no salt and no slow step, so a guess is cheap. To guess all
+twelve words is out of reach. But the phrase's public key is with every relay
+that holds a change made with it. So whoever has that key can test guesses
+alone, and one guess tests every person's phrase at once. Each missing word
+whose place is known is 11 bits, and the checksum takes 4 off the whole: with
+four words missing there are 2^40 phrases to try, which one machine can do.
+What a leaked phrase means, and the remedy, is in the record of 2026-10-04,
+section 5.
+
+**Whoever takes `identity.key` opens each past seal to that device.** The
+device's X25519 key and its ML-KEM key both come from the seed in that file,
+and neither is ever renewed. So the file opens everything that was ever sealed
+to the device, for whoever kept a copy: the secret of each change that lists
+it, each hand-over to it, and each shared channel's card or new seed. The
+fresh key in each seal does not help: this is not forward secrecy. A removal
+stops what is sealed afterwards, and nothing before it. `cordelia init
+--new-key` gives a device another seed, and the old file still opens what was
+sealed to it.
+
+**The one rule by which a signature is checked.** Each signature on an entry,
+a statement, a record of an addition, an act, an ML-KEM key and a channel's
+proof is Ed25519 (RFC 8032), and is good only where all of this holds:
+
+1. The public key is a point on the curve, of the prime order L that every
+   real key has. The identity, the other points of small order, and a real key
+   with one of those added are refused. So is a key whose number is not below
+   2^255 - 19: none of those is of order L.
+2. The second half of the signature, S, is a number below L.
+3. With k the SHA-512 of the first half, the key and the message, reduced by L,
+   the point `S·B - k·A` is written out, and its 32 bytes are the first half of
+   the signature, byte for byte.
+
+There is no multiplication by the cofactor. RFC 8032, section 5.1.7, also
+allows a check that has one, and such a check takes signatures that this one
+refuses. Another implementation must use this rule, or the two would not agree
+on what is an entry.
+
 ## Tests
 
 ### T1
