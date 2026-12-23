@@ -1247,7 +1247,7 @@ database by mistake stops at its first write, with SQLite's words.
 | `Error: address already in use` | Another process on port 9473/9474 | `lsof -i :9473` to find process. Stop it or change port in config.toml |
 | `Error: permission denied on key file` | Key file permissions too restrictive | `chmod 0600 ~/.cordelia/identity.key` |
 | `Error: the node's API address is set to '...'` | `api.bind_address`, or `CORDELIA_BIND_ADDRESS`, is neither `127.0.0.1` nor `::1` | Set it to one of the two. This is a security constraint, not a bug |
-| `Error: database locked` | Stale lock from crashed process | Remove `~/.cordelia/cordelia.db-wal` and `cordelia.db-shm`, restart |
+| `Error: database locked` | Another program has the database open: a second node, a backup or a database tool | Stop that program (`lsof ~/.cordelia/cordelia.db` names it), then start the node again. A lock ends with its program. **Never delete `cordelia.db-wal`:** it holds what was written last, and that is lost with it |
 | `Error: config parse error` | Invalid TOML | Check `config.toml` syntax. Run `cordelia init` to regenerate |
 
 > **v1 status.** Five more, of this version:
