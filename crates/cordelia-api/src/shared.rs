@@ -1142,10 +1142,6 @@ pub fn hourly(conn: &Connection, own: &[u8; 32], now: i64) -> Result<Hourly, Per
             // the take-out's first step; each key's entries go in a step of
             // its own ([`take_out_step`]).
             let quiet = pass_rows::begin_quiet_keys(conn, row.id, now - KEPT_SECS)?;
-            // A FAULT, put in to show that the test catches it, and taken
-            // out before the merge: the quiet keys taken out in this hold,
-            // across keys.
-            while take_out_step(conn, now)? == Stepped::Key {}
             if quiet == 0 {
                 continue;
             }
