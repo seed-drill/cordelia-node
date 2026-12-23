@@ -43,27 +43,54 @@ The install script:
 > **v1 status.** The script runs `cordelia init --non-interactive` on a
 > machine that has no key yet (`~/.cordelia/identity.key`): so run, `init`
 > does not end by saying to run `cordelia start`. Such a first install then
-> starts the node as the service, where no node answers here already:
-> `systemctl --user daemon-reload` and `systemctl --user enable --now
-> cordelia` on Linux, and on macOS `launchctl bootstrap gui/<uid>` of the
-> plist, once. It waits for the node to answer, as for a restart
-> (`CORDELIA_ANSWER_WAIT_SECS`). `CORDELIA_NO_START=1` starts nothing. A
-> start that fails prints what the service manager said, and the install
-> stands: the line for a program says `running=none`, and the exit code is
-> 0, as for a first install that starts nothing. A first install ends with,
-> in this order: the one command that starts the node, where it was not
-> started; the three ways on for a machine that follows no recovery phrase
-> (§2.1), each with its command (`cordelia phrase`, `cordelia id` for
-> `cordelia add-device` on a machine that has the phrase, `cordelia
-> recover`); and `cordelia sync claude` and `cordelia sync map <folder>`. A
-> later run starts nothing, since a person may have stopped the node on
-> purpose. It ends as it did: with what became of the node that is
-> running, or the command that starts one, and the line for a program. On
-> Linux with no systemd user session that answers (a container, WSL2
-> without systemd, or a login that has none), the service's file is written
-> and cannot be started: the command that starts the node is then
-> `cordelia start`, run by hand, and the script says that it runs until
-> that terminal is closed.
+> starts the node as the service: `systemctl --user daemon-reload` and
+> `systemctl --user enable --now cordelia` on Linux, and on macOS `launchctl
+> bootstrap gui/<uid>` of the plist, once. Over ssh, where the job is
+> loaded already in the GUI domain of the Mac's login, it is not
+> bootstrapped again. The script waits for the node to answer, as for a
+> restart (`CORDELIA_ANSWER_WAIT_SECS`). What the line for a program says of
+> a first install:
+>
+> - Started, and the node answers: `running=<version> restart=not-needed`,
+>   exit 0.
+> - Not started, as asked (`CORDELIA_NO_START=1`), or with no service
+>   manager to start it: `running=none restart=not-needed`, exit 0.
+> - Refused by the service manager: what it said is printed, then
+>   `running=none restart=failed`, exit 3.
+> - Started, and the node does not answer in the wait:
+>   `running=unknown restart=needed`, exit 3, as for an upgrade.
+>
+> The install stands in each case. `CORDELIA_NO_RESTART=1` does not stop a
+> first start, nor its exit 3. Nothing is started where the script finds a
+> node already: the service's own job, or the node of this data directory,
+> which answers `cordelia status`.
+>
+> **Known limit:** where another node already holds the API port (another
+> user's node, a node with its own data directory, or a relay in a
+> container), the script starts the service all the same. That service
+> cannot start, and its service manager starts it again and again.
+>
+> On Linux, where the user does not linger, the script says after the
+> start that the node stops at logout. It names the one command that keeps
+> it running: `sudo loginctl enable-linger <user>`. On macOS, where Login
+> Items has the node switched off, the script says so after the start
+> (§7.1). The script refuses to run under `sudo` (`SUDO_USER` set): it sets
+> the node up for the user who runs it.
+>
+> A first install ends with, in this order: the one command that starts
+> the node, where it was not started; the three ways on for a machine that
+> follows no recovery phrase (§2.1), each with its command (`cordelia
+> phrase`, `cordelia id` for `cordelia add-device` on a machine that has
+> the phrase, `cordelia recover`); and `cordelia sync claude` and `cordelia
+> sync map <folder>`. A later run starts nothing, since a person may have
+> stopped the node on purpose. So does a run after a first install that
+> did not finish, since `init` made the key. It ends as it did: with what
+> became of the node that is running, or the command that starts one, and
+> the line for a program. On Linux with no systemd user session that
+> answers (a container, WSL2 without systemd, or a login that has none),
+> the service's file is written and cannot be started: the command that
+> starts the node is then `cordelia start`, run by hand, and the script
+> says that it runs until that terminal is closed.
 
 ### 1.2 Platform Matrix
 
@@ -852,7 +879,8 @@ seen on macOS 27:
 
 So an upgrade of a node switched off finds no job. It restarts nothing and
 starts nothing. A node that runs with the switch off is restarted by the
-bootout and bootstrap, as any other. At each run on a Mac the install
+bootout and bootstrap, as any other. A first install's bootstrap starts the
+node with the switch still off, where an earlier install left it so. At each run on a Mac the install
 script asks macOS whether the item is switched off (`SMAppService`). Where
 it is, the script says so, with the command that opens Login Items.
 

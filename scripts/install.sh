@@ -11,14 +11,24 @@
 # node on the version it installed, and waits until the node says so.
 # CORDELIA_NO_RESTART=1 leaves the node as it is.
 #
+# A first install also starts the node as that service, and waits until it
+# answers. CORDELIA_NO_START=1 sets it up and starts nothing. A later run
+# starts no node that is not running: a person may have stopped it. Run
+# under sudo, the script refuses: it sets the node up for its own user.
+#
 # Where the install completes, the last line it prints is for a program:
 #   cordelia-install: installed=<version> running=<version|none|unknown> restart=<done|not-needed|needed|failed>
 # running: the version of the node on this machine; none where no node is
 # there; unknown where one is there and does not say (it does not answer,
 # or is from before nodes said their version).
+# restart, at a first install: not-needed where the node was started and
+# answers, or was not started (CORDELIA_NO_START=1, or no service manager
+# here); failed where the service manager refused to start it; needed
+# where the service started and the node did not answer in the wait.
 # It exits 0 where the node that is running, if one is, is the version
-# installed, or was left as it is because that was asked; 3 where a node
-# is on another version, or does not answer, when it ends; and otherwise
+# installed, or was left as it is because that was asked, or where a first
+# install started nothing; 3 where a node is on another version, or does
+# not answer, when it ends, or where a first start failed; and otherwise
 # (1, or the code of the step that failed) where the install did not
 # complete: what it printed then says why, and has no such line.
 #
@@ -437,9 +447,11 @@ finish() {
         SHOWN="$RUNNING"
     fi
     printf 'cordelia-install: installed=%s running=%s restart=%s\n' "$INSTALLED" "$SHOWN" "$RESTART"
+    # CORDELIA_NO_RESTART=1 asks to leave a node as it is. A node that a
+    # first install started is not one of those.
     case "$RESTART" in
         failed) exit 3 ;;
-        needed) [ "${CORDELIA_NO_RESTART:-}" = 1 ] || exit 3 ;;
+        needed) [ "${CORDELIA_NO_RESTART:-}" = 1 ] && [ -z "$STARTED" ] || exit 3 ;;
     esac
 }
 
@@ -597,9 +609,7 @@ PLIST
     AGENT_DOMAIN="gui/$(id -u)"
     AGENT_TARGET="${AGENT_DOMAIN}/ai.seeddrill.cordelia"
     CAN_START=yes
-    # A bootstrap acts on this login's GUI domain: over ssh there may be none.
-    START_WHERE=", from a terminal of this Mac's own login"
-    START_CMD="launchctl load ${PLIST_FILE}"
+    START_CMD="launchctl load \"${PLIST_FILE}\""
     START_SAYS="                        # run the node as a background service"
     # Two commands, on one line a person can paste. The bootstrap runs
     # whether or not the bootout found the job, and where it fails it is
@@ -641,7 +651,6 @@ WantedBy=default.target
 SERVICE
 
     CAN_START=yes
-    START_WHERE=""
     START_CMD="systemctl --user enable --now cordelia"
     START_SAYS="                        # run the node as a background service"
     RESTART_CMD="systemctl --user daemon-reload && systemctl --user restart cordelia"
@@ -660,26 +669,47 @@ SERVICE
         return
     fi
 
-    # Check for lingering (required for user services to run without active session)
+    # A user who does not linger has no user services after logout
+    # (linger_says).
+    NO_LINGER=""
     if command -v loginctl >/dev/null 2>&1; then
         if ! loginctl show-user "$(whoami)" 2>/dev/null | grep -q "Linger=yes"; then
-            echo "Note: run 'sudo loginctl enable-linger $(whoami)' to keep"
-            echo "the service running after logout."
+            NO_LINGER=yes
         fi
     fi
+}
+
+# On Linux, where the user does not linger, the node stops at logout. Said
+# after the start, with the one command that keeps it running.
+NO_LINGER=""
+linger_says() {
+    [ -n "$NO_LINGER" ] || return 0
+    echo "The node stops when you log out. To keep it running after you log out, run:"
+    echo "  sudo loginctl enable-linger $(whoami)"
 }
 
 # ── The first start ─────────────────────────────────────────────────
 
 # Start the service that install_service wrote, as a person would with
 # START_CMD. What the service manager said, where it refused, is printed.
+# START_WHERE says where to run START_CMD from instead: only where
+# launchctl answers 125, since this session has no GUI login (as over ssh
+# with nobody logged in at the Mac).
+START_WHERE=""
 start_service() {
     case "$PLATFORM" in
         linux)
             systemctl --user daemon-reload 2>"${TMPDIR}/start.err" \
                 && systemctl --user enable --now cordelia 2>"${TMPDIR}/start.err"
             ;;
-        darwin) launchctl bootstrap "$AGENT_DOMAIN" "$PLIST_FILE" 2>"${TMPDIR}/start.err" ;;
+        darwin)
+            code=0
+            launchctl bootstrap "$AGENT_DOMAIN" "$PLIST_FILE" 2>"${TMPDIR}/start.err" || code=$?
+            if [ "$code" = 125 ]; then
+                START_WHERE=", from a terminal of this Mac's own login"
+            fi
+            [ "$code" = 0 ]
+            ;;
         *) return 1 ;;
     esac || {
         sed 's/^/  /' "${TMPDIR}/start.err" 2>/dev/null || true
@@ -689,35 +719,52 @@ start_service() {
 
 # A first install starts the node as the service, so that the one command
 # that installs Cordelia also runs it (R1 gate 8: one command, and on a
-# Mac the node starts at login). Only a first install does: a later run
+# Mac the node starts at login). Only a first install does. A later run
 # leaves a node that is not running as it is, since a person may have
-# stopped it on purpose. Nothing is started where CORDELIA_NO_START=1,
-# where a node answers here already, or where no service manager can be
-# used: Linux with no systemd user session, as in a container or WSL2
-# without systemd. There the next steps name the command that starts it.
-# A start that fails, or a node that does not answer within
-# ANSWER_WAIT_SECS, is said, and the install stands: the last line says
-# what runs (running=), and the exit code is as for any first install.
+# stopped it on purpose. So does a run after a first install that did not
+# finish: init made the key, so it is a later run. Its next steps name the
+# command that starts the node.
+#
+# Nothing is started where CORDELIA_NO_START=1, or where no service
+# manager can be used: Linux with no systemd user session, as in a
+# container or WSL2 without systemd. Nor where settle_running_node found a
+# node. It sees the service's own job, and a node that answers `cordelia
+# status` with this data directory's configuration and token. It does not
+# see a node of another user or data directory, or a relay in a container,
+# even where that node holds the API port.
+#
+# A start that the service manager refuses ends restart=failed. A node
+# that does not answer within ANSWER_WAIT_SECS ends restart=needed. Both
+# exit 3, as for an upgrade (finish). The install stands either way.
 STARTED=""
 start_first_node() {
     [ -n "$FIRST_INSTALL" ] && [ -z "$THERE" ] && [ -n "$CAN_START" ] || return 0
     if [ "${CORDELIA_NO_START:-}" = 1 ]; then
-        echo "The node was not started, as asked."
+        echo "The script did not start the node, as you asked."
         return 0
     fi
-    echo "Starting the node as a background service..."
-    if ! start_service; then
-        echo "The service did not start. Start it with the first of the next steps${START_WHERE}."
-        return 0
+    # Over ssh, launchctl list asks the domain of the ssh session. The job
+    # may be loaded in the GUI domain of the Mac's login already, from an
+    # earlier install. A second bootstrap there would fail, so none is made.
+    if [ "$PLATFORM" = darwin ] && service_here; then
+        echo "The service is loaded already, in this Mac's own login."
+    else
+        echo "The script now starts the node as a background service."
+        if ! start_service; then
+            RESTART="failed"
+            echo "The service did not start. To start it, run the first of the next steps${START_WHERE}."
+            return 0
+        fi
     fi
     STARTED=yes
     THERE=yes
     if wait_for_answer; then
         RUNNING=$(running_version)
-        echo "The node is running as a background service."
+        echo "The node runs as a background service."
     else
-        echo "The service was started, and the node does not answer yet. It may still be"
-        echo "starting. Look:"
+        RESTART="needed"
+        echo "The service started, and the node does not answer yet. It may still be starting."
+        echo "To see how it is, run:"
         echo "  cordelia status"
         echo "  ${LOGS_CMD}"
     fi
@@ -728,7 +775,9 @@ start_first_node() {
 # A machine with no key yet is set up here: that makes this a first
 # install. `--non-interactive` has init say nothing when it works: the
 # script then starts the node itself (start_first_node), or its closing
-# words name the one command that does.
+# words name the one command that does. A first install that stops after
+# this step, before the start, leaves the key: run again, it is a later
+# run, and starts nothing.
 maybe_init() {
     FIRST_INSTALL=""
     if [ ! -f "${DATA_DIR}/identity.key" ]; then
@@ -782,6 +831,8 @@ next_steps() {
 # ── Main ────────────────────────────────────────────────────────────
 
 main() {
+    # Under sudo, the files and the service would be another user's.
+    [ -z "${SUDO_USER:-}" ] || { echo "Run this script as yourself, without sudo." >&2; exit 1; }
     echo "Cordelia installer"
     echo ""
 
@@ -800,6 +851,7 @@ main() {
     # became of it, and no steps.
     settle_running_node
     start_first_node
+    linger_says
     login_item_says
     if [ -n "$THERE" ] && [ -z "$STARTED" ]; then
         echo ""
