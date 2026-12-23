@@ -717,6 +717,18 @@ impl Inner {
             woke.awake = all_heard
                 || all_answered_or_failed
                 || now.saturating_duration_since(woke.at) >= WAKE_WAIT;
+            // Said once a wake, with what ended it, judged apart from the
+            // test above: every relay's answer, a wait that ran out, or
+            // else the failed dials of those not heard.
+            if woke.awake {
+                let after = now.saturating_duration_since(woke.at);
+                let by = match (all_heard, after >= WAKE_WAIT) {
+                    (true, _) => "answers",
+                    (false, true) => "the_wait",
+                    (false, false) => "failed_dials",
+                };
+                tracing::debug!(by, after_ms = after.as_millis() as u64, "the wake is over");
+            }
         }
         !woke.awake
     }
@@ -869,6 +881,7 @@ impl Leave {
         inner.last = Some(read);
         if reached.is_empty() {
             if inner.woke.take().is_some() {
+                tracing::debug!("no relay is reached: the next one reached begins a wake");
                 inner.unwoken_since = Some(wall);
             }
         } else if inner.woke.is_none() {
@@ -883,6 +896,7 @@ impl Leave {
     /// loop dials each relay that it does not reach at once (decision
     /// 2026-10-24 (removal), section 8).
     fn wakes(&self, inner: &mut Inner, (at, wall): (Instant, i64)) {
+        tracing::debug!("the wake begins");
         inner.woke = Some(Woke {
             at,
             wall,

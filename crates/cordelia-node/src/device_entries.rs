@@ -763,6 +763,9 @@ impl DeviceEntries {
         }
         let whole = kind == Pass::Whole;
         let number = whole.then(|| self.state.own_channels.whole_pass_begins());
+        if let Some(number) = number {
+            tracing::debug!(number, "a whole pass begins");
+        }
         if whole {
             // Off the runtime's threads: a take-out of many keys is many
             // steps, each a short hold of the lock, and the turns wait for
@@ -3635,6 +3638,12 @@ impl DeviceEntries {
             match taken {
                 Ok(Some(page)) if page.entries == 0 && !page.stale => return Step::Done(true),
                 Ok(Some(page)) => {
+                    tracing::debug!(
+                        relay = link.name(),
+                        entries = page.entries,
+                        stored = page.stored,
+                        "a page was taken"
+                    );
                     // A change in what the device keeps wakes the pass
                     // (decision 2026-10-24 (removal), rule 19).
                     if page.kept_changed {

@@ -1661,25 +1661,36 @@ fn edits_arrive_as_fast_while_one_of_two_relays_is_down() {
 /// **A device whose relay closed its connection, while its other relay
 /// is down, takes what waits for it as soon as its wake is over**
 /// (decision 2026-10-04 §4.6; decision 2026-10-22, bars 2, 9 and 15).
-/// Two devices of one person, each set up with two relays, the second
-/// stopped as the scale test stops it ([`closed_by_its_relay`]).
+/// Two devices of one person ([`closed_by_its_relay`]): the reader is set
+/// up with two relays, the second stopped as the scale test stops it, and
+/// the writer with the first alone.
 ///
-/// The device reached no relay, and reaches one again: it wakes, and
+/// The reader reached no relay, and reaches one again: it wakes, and
 /// takes nothing until every relay has answered or WAKE_WAIT_SECS have
 /// gone by, **but for a relay whose dial has failed since the wake
 /// began** (decision 2026-10-24 (removal), section 8). The wake has the
-/// second relay dialled at once; that dial times out
-/// (STREAM_TIMEOUT_SECS: a stopped relay gives no answer), the wake is
-/// over, and a whole pass is made at once. So the edit arrives within a
-/// few seconds of that timeout, well within the wait. **Where a dial of
-/// the second relay is in flight as the device wakes,** begun before the
-/// wake, that dial says nothing of the wake: the device waits for it to
-/// time out, and for the wake's own dial after it. Before the wake read a
-/// failed dial, it was 30.8 to 32.1 s after the connection was made again
-/// (with #263's pass at the wait's end), and 31.4 to 39.4 s before that;
-/// with it, some 12 s, and some 21 to 22 s in a round that finds a dial in
-/// flight (often the first, when the relay has only just stopped and is
-/// dialled every few seconds).
+/// second relay dialled at once. That dial times out (STREAM_TIMEOUT_SECS:
+/// a stopped relay gives no answer), the wake is over, and a whole pass
+/// is made at once. Where a dial of the second relay is in flight as the
+/// reader wakes, begun before the wake, the reader waits for it to time
+/// out, and for the wake's own dial after it.
+///
+/// **The claim is held by what the reader's node says, not by the
+/// machine's clock.** In each round the reader's log says that its wake
+/// began, and that the wake is over by failed dials and not by the wait.
+/// The edit is taken in the whole pass made then, or in one going on as
+/// the wake ended: before a second whole pass begins. The edit was
+/// written while neither device reached a relay. The writer's own wake is
+/// over at the first relay's answer, so the edit waits at the relay
+/// before the reader's wake is over.
+///
+/// By the clock a round takes some 12 s, and some 19 to 22 s where a dial
+/// was in flight: the send pass that begins the wake (up to 2 s), what is
+/// left of a dial from before it (up to 10 s), the dial loop's tick (1 s),
+/// and the wake's own dial (10 s). A loaded machine stretches each. When
+/// the writer had the second relay too, its own wake could end after the
+/// reader's: the edit then waited for the reader's next whole pass, up to
+/// REALTIME_SYNC_INTERVAL_SECS more, and a round ran over 30 s.
 ///
 /// The connections were closed by the first relay's warm churn, as the
 /// scale test saw. A relay's warm churn closes none now (decision
@@ -1687,149 +1698,163 @@ fn edits_arrive_as_fast_while_one_of_two_relays_is_down() {
 /// again instead, which closes them as it stops.
 #[test]
 fn a_device_closed_by_its_relay_takes_what_waits_as_soon_as_its_wake_is_over() {
-    use cordelia_core::protocol::{STREAM_TIMEOUT_SECS, WAKE_WAIT_SECS};
-    use std::time::Duration;
-    // A pass of the send timer to begin the wake (2 s), a tick of the
-    // dial loop (1 s), what is left of a dial in flight from before the
-    // wake, the wake's own dial's timeout, and then the pull, the cycle
-    // and the write. Under the wait: a wake that waited for it would take
-    // 30 s and more.
-    let most = Duration::from_secs(2 * STREAM_TIMEOUT_SECS + 8);
-    assert!(most < Duration::from_secs(WAKE_WAIT_SECS));
-    for (round, after) in closed_by_its_relay(true).iter().enumerate() {
+    for (n, round) in closed_by_its_relay().iter().enumerate() {
+        let lines: Vec<&str> = round.said.lines().collect();
+        let first_after =
+            |what: &str, after: usize| (after..lines.len()).find(|&i| lines[i].contains(what));
+        let shown = || {
+            format!(
+                "\n===== the reader's log in round {n} =====\n{}",
+                round.said
+            )
+        };
+        let began = first_after("the wake begins", 0)
+            .unwrap_or_else(|| panic!("round {n}: the reader did not wake{}", shown()));
+        let over = first_after("the wake is over", began)
+            .unwrap_or_else(|| panic!("round {n}: the reader's wake is not over{}", shown()));
         assert!(
-            *after <= most,
-            "round {round}: the edit arrived {after:?} after the reader connected again, \
-             above two dials of {STREAM_TIMEOUT_SECS} s and the {:?} after them: the wake \
-             waited for a relay whose dial had failed",
-            most - Duration::from_secs(2 * STREAM_TIMEOUT_SECS),
+            lines[over].contains("by=\"failed_dials\""),
+            "round {n}: the reader's wake was not over by the failed dials of the second \
+             relay: {}{}",
+            lines[over],
+            shown()
+        );
+        // Taken in the whole pass made at once, or in one that was going
+        // on as the wake ended: before a second whole pass began.
+        let pass = first_after("a whole pass begins", over).unwrap_or_else(|| {
+            panic!(
+                "round {n}: no whole pass began after the reader's wake{}",
+                shown()
+            )
+        });
+        let next = first_after("a whole pass begins", pass + 1).unwrap_or(lines.len());
+        assert!(
+            lines[over..next]
+                .iter()
+                .any(|line| line.contains("a page was taken") && line.contains("stored=true")),
+            "round {n}: the first whole pass after the reader's wake took nothing{}",
+            shown()
+        );
+        eprintln!(
+            "round {n}: {}; the edit arrived {:.1} s after the reader connected again",
+            lines[over]
+                .split("the wake is over")
+                .nth(1)
+                .unwrap_or("")
+                .trim(),
+            round.after.as_secs_f64(),
         );
     }
 }
 
-/// Two devices of one person, each set up with a first relay, and with a
-/// second that is stopped where `second_down`. In each of three rounds the
-/// first relay stops and starts again, which closes both devices'
-/// connections: their only path. Each device's own connection made again
-/// is seen as it comes. The one that connects again last is the reader.
-/// As soon as it connects, an edit is written on the other, and its
-/// arrival is timed from the reader's own connection.
-fn closed_by_its_relay(second_down: bool) -> Vec<std::time::Duration> {
+/// What a round of [`closed_by_its_relay`] saw of the reader.
+struct Round {
+    /// What the reader's log said in the round, up to the edit's arrival.
+    said: String,
+    /// The time from its connection made again to the edit in its folder:
+    /// said, and not held to a bar.
+    after: std::time::Duration,
+}
+
+/// Two devices of one person: the reader, set up with a first relay and a
+/// second that is stopped, and the writer, set up with the first alone. In
+/// each of three rounds the first relay stops, which closes both devices'
+/// connections, and the writer's folder is edited. Once the reader's log
+/// says that it reaches no relay, the first relay starts again. The
+/// round ends when the edit is in the reader's folder.
+fn closed_by_its_relay() -> Vec<Round> {
     use std::time::{Duration, Instant};
     // Each round begins 64 s after the one before, as a churn of 63 s on
     // the relay's 2 s tick did: 4 s later in the devices' 10 s fetch
-    // timer, so the three rounds do not all find the pass just begun, and
-    // one of them falls where the next whole pass is furthest off.
+    // timer, so the three rounds do not all find the pass just begun.
     const ROUND_SECS: u64 = 64;
     const ROUNDS: usize = 3;
 
     let mut first = node("first", "relay", None);
     first.start();
     wait_for("relay healthy", &[&first], 30, || healthy(&first));
-    let mut second = second_down.then(|| relay_named("second"));
-    let relays: Vec<&Node> = std::iter::once(&first).chain(second.as_ref()).collect();
-    let a = device_at("a", &relays);
-    let b = device_at("b", &relays);
-    let (a_notes, a_mem) = notes_of(&a);
-    let (b_notes, b_mem) = notes_of(&b);
-    std::fs::write(a_mem.join("edit.md"), "the first text\n").unwrap();
+    let mut second = relay_named("second");
+    let reader = device_at("b", &[&first, &second]);
+    let writer = device_at("a", &[&first]);
+    let (writer_notes, writer_mem) = notes_of(&writer);
+    let (reader_notes, reader_mem) = notes_of(&reader);
+    std::fs::write(writer_mem.join("edit.md"), "the first text\n").unwrap();
     {
-        let all: Vec<&Node> = relays.iter().copied().chain([&a, &b]).collect();
-        syncs_notes_as_lab(&a, &a_notes);
-        syncs_notes_as_lab(&b, &b_notes);
-        makes_a_phrase(&a, "desktop");
-        adds(&a, &b, "laptop");
-        has_applied(&b, 1, &all);
+        let all = [&first, &second, &writer, &reader];
+        syncs_notes_as_lab(&writer, &writer_notes);
+        syncs_notes_as_lab(&reader, &reader_notes);
+        makes_a_phrase(&writer, "desktop");
+        adds(&writer, &reader, "laptop");
+        has_applied(&reader, 1, &all);
         wait_for("the two folders hold the same files", &all, 150, || {
-            (read(&b_mem.join("edit.md")).as_deref() == Some("the first text\n")).then_some(())
+            (read(&reader_mem.join("edit.md")).as_deref() == Some("the first text\n")).then_some(())
         });
     }
-    if let Some(second) = &mut second {
-        second.stop();
-        for device in [&a, &b] {
-            wait_for(
-                "the device sees the second relay gone",
-                &[&first, &a, &b],
-                60,
-                || {
-                    let relays = relays_of(device);
-                    let connected = relays.iter().filter(|r| r["state"] == "connected");
-                    (relays.len() == 2 && connected.count() == 1).then_some(())
-                },
-            );
-        }
-    }
+    second.stop();
+    wait_for(
+        "the reader sees the second relay gone",
+        &[&first, &writer, &reader],
+        60,
+        || {
+            let relays = relays_of(&reader);
+            let connected = relays.iter().filter(|r| r["state"] == "connected");
+            (relays.len() == 2 && connected.count() == 1).then_some(())
+        },
+    );
 
-    // Each connection a device makes is a line of its log; where the
-    // second relay is down, each is one to the first.
-    let connections = |n: &Node| {
-        std::fs::read_to_string(n.log())
-            .unwrap_or_default()
-            .matches("handshake complete (outbound)")
-            .count()
-    };
-    let mut took = Vec::new();
+    let log = |n: &Node| std::fs::read_to_string(n.log()).unwrap_or_default();
+    let mut rounds = Vec::new();
     let began = Instant::now();
     for round in 0..ROUNDS {
         let at = began + Duration::from_secs(ROUND_SECS * round as u64);
         std::thread::sleep(at.saturating_duration_since(Instant::now()));
-        let made = (connections(&a), connections(&b));
-        first.stop();
-        first.start();
-        let all = [&first, &a, &b];
-        let logs = || -> String {
+        let from = log(&reader).len();
+        let since = |n: &Node| log(n).get(from..).unwrap_or_default().to_string();
+        let logs = |all: &[&Node]| -> String {
             all.iter()
                 .map(|n| format!("\n===== {} =====\n{}", n.name, n.log_tail()))
                 .collect()
         };
-        // When each device connected again, by its own count.
-        let mut again: [Option<Instant>; 2] = [None, None];
-        let since = Instant::now();
-        while again.iter().any(Option::is_none) {
-            for (when, (device, before)) in again.iter_mut().zip([(&a, made.0), (&b, made.1)]) {
-                if when.is_none() && connections(device) > before {
-                    *when = Some(Instant::now());
-                }
-            }
+        first.stop();
+        // Written while neither device reaches a relay: it waits in the
+        // writer's store until the writer reaches the first relay again.
+        let text = format!("written while the relay was down, round {round}\n");
+        std::fs::write(writer_mem.join("edit.md"), &text).unwrap();
+        // The reader has seen that it reaches no relay, so that reaching
+        // one again is a wake.
+        let stopped = Instant::now();
+        while !since(&reader).contains("no relay is reached") {
             assert!(
-                since.elapsed() < Duration::from_secs(120),
-                "round {round}: a device did not connect to the first relay again{}",
-                logs()
+                stopped.elapsed() < Duration::from_secs(60),
+                "round {round}: the reader did not see that it reaches no relay{}",
+                logs(&[&first, &writer, &reader])
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        first.start();
+        let connected = |n: &Node| since(n).contains("handshake complete (outbound)");
+        let restarted = Instant::now();
+        while !connected(&reader) {
+            assert!(
+                restarted.elapsed() < Duration::from_secs(120),
+                "round {round}: the reader did not connect to the first relay again{}",
+                logs(&[&first, &writer, &reader])
             );
             std::thread::sleep(Duration::from_millis(20));
         }
-        let [Some(a_again), Some(b_again)] = again else {
-            unreachable!("the loop ends once both are seen")
-        };
-        // The reader is the one that connected again last: the writer is
-        // connected by then, and the reader's wake has just begun.
-        let (reader, reader_mem, writer_mem, reconnected) = if a_again >= b_again {
-            (&a, &a_mem, &b_mem, a_again)
-        } else {
-            (&b, &b_mem, &a_mem, b_again)
-        };
-        // Written as the reader wakes: it is what waits for it.
-        let text = format!("written as the reader woke, round {round}\n");
-        std::fs::write(writer_mem.join("edit.md"), &text).unwrap();
-        let arrived = loop {
-            if read(&reader_mem.join("edit.md")).as_ref() == Some(&text) {
-                break Instant::now();
-            }
+        let reconnected = Instant::now();
+        while read(&reader_mem.join("edit.md")).as_ref() != Some(&text) {
             assert!(
                 reconnected.elapsed() < Duration::from_secs(120),
-                "round {round}: the edit did not reach {} within 120 s{}",
-                reader.name,
-                logs()
+                "round {round}: the edit did not reach the reader within 120 s{}",
+                logs(&[&first, &writer, &reader])
             );
             std::thread::sleep(Duration::from_millis(50));
-        };
-        let after = arrived - reconnected;
-        eprintln!(
-            "round {round}: {} was closed and connected again; the edit arrived {:.1} s after that",
-            reader.name,
-            after.as_secs_f64(),
-        );
-        took.push(after);
+        }
+        rounds.push(Round {
+            said: since(&reader),
+            after: reconnected.elapsed(),
+        });
     }
-    took
+    rounds
 }
