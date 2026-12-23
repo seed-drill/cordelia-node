@@ -157,7 +157,28 @@ cat > "$STUBS/launchctl" << 'STUB'
 #!/bin/sh
 [ "${FAKE_OS:-Linux}" = Darwin ] || { echo wrong-manager >> "$HOME/.fake/calls"; exit 1; }
 case "$1" in
-    list)      [ -f "$HOME/.fake/service" ] && echo "123 0 ai.seeddrill.cordelia" ;;
+    # Asked for a label, it says that job, or fails with 113 where it is
+    # not loaded. Asked for no label, it lists every job: the menu bar
+    # app's too, where the test says that it runs, whose label holds the
+    # node's.
+    list)
+        if [ -n "${2:-}" ]; then
+            if [ "$2" = ai.seeddrill.cordelia ] && [ -f "$HOME/.fake/service" ]; then
+                printf '{\n\t"Label" = "ai.seeddrill.cordelia";\n\t"PID" = 123;\n};\n'
+            else
+                echo "Could not find service \"$2\" in domain for port" >&2
+                exit 113
+            fi
+        else
+            printf 'PID\tStatus\tLabel\n'
+            if [ -f "$HOME/.fake/menu_bar_app" ]; then
+                printf '456\t0\tapplication.ai.seeddrill.cordelia.menubar.1234.5678\n'
+            fi
+            if [ -f "$HOME/.fake/service" ]; then
+                printf '123\t0\tai.seeddrill.cordelia\n'
+            fi
+        fi
+        ;;
     kickstart) echo "kickstart $2 $3" >> "$HOME/.fake/calls"; restarted ;;
     # The job is in this login's GUI domain, unless the test says that it
     # was loaded in another.
@@ -206,6 +227,28 @@ esac
 exit 0
 STUB
 
+# osascript: what macOS says of the agent's plist as a login item. The
+# Nth call answers line N of $HOME/.fake/login_item, or its last line;
+# with no such file it fails, as on a macOS before 13. With
+# $HOME/.fake/login_item_hangs it answers nothing for a minute, as
+# background task management can hang. Each call is written down apart
+# from the calls, on a line: its language, whether its script asks
+# statusForLegacyURL, and its last argument. It is no service manager,
+# but it is macOS's alone.
+cat > "$STUBS/osascript" << 'STUB'
+#!/bin/sh
+[ "${FAKE_OS:-Linux}" = Darwin ] || { echo wrong-manager >> "$HOME/.fake/calls"; exit 1; }
+case "$*" in *statusForLegacyURL*) asks=asks ;; *) asks=other ;; esac
+for last; do :; done
+printf '%s %s %s\n' "$2" "$asks" "$last" >> "$HOME/.fake/osascript"
+[ -f "$HOME/.fake/login_item_hangs" ] && exec /bin/sleep 60
+[ -f "$HOME/.fake/login_item" ] || { echo "execution error: SMAppService is not defined" >&2; exit 1; }
+n=$(wc -l < "$HOME/.fake/osascript" | tr -d ' ')
+answer=$(sed -n "${n}p" "$HOME/.fake/login_item")
+[ -n "$answer" ] || answer=$(tail -n 1 "$HOME/.fake/login_item")
+printf '%s\n' "$answer"
+STUB
+
 # sleep: as it is, unless the test counts the waits; then each is a call,
 # and takes no time.
 cat > "$STUBS/sleep" << 'STUB'
@@ -238,8 +281,8 @@ chmod +x "$STUBS"/*
 
 # run <name> [VAR=value...]: a new home, set up by `setup`, then the script.
 # again <name> [VAR=value...]: the script once more in the home of the run
-# before. Each leaves OUT (what it printed), LAST (its last line), CODE
-# and HOME_DIR.
+# before. Each leaves OUT (what it printed), LAST (its last line), CODE,
+# TOOK (its seconds) and HOME_DIR.
 CASES=0
 run() {
     HOME_DIR="$WORK/home-$1"
@@ -252,16 +295,19 @@ again() {
     CASES=$((CASES + 1))
     name="$1"; shift
     : > "$HOME_DIR/.fake/calls"
+    began=$(date +%s)
     set +e
     # None of the settings of whoever runs the test reach the script.
     env -u CORDELIA_NO_RESTART -u CORDELIA_CONFIG -u CORDELIA_DATA_DIR \
         -u CORDELIA_HTTP_PORT -u CORDELIA_P2P_PORT -u CORDELIA_BIND_ADDRESS \
+        -u CORDELIA_LOGIN_ITEM_WAIT_SECS \
         HOME="$HOME_DIR" PATH="$STUBS:$PATH" SHELL=/bin/sh \
         FAKE_RELEASE="$WORK/cordelia.release" \
         CORDELIA_VERSION="v$NEW" CORDELIA_RESTART_WAIT_SECS=2 CORDELIA_ANSWER_WAIT_SECS=1 \
         "$@" sh "$HERE/install.sh" > "$HOME_DIR/.fake/out" 2>&1
     CODE=$?
     set -e
+    TOOK=$(($(date +%s) - began))
     # From the file, not from a variable: a blank line after the line for
     # a program must show as the last line.
     OUT=$(cat "$HOME_DIR/.fake/out")
@@ -441,7 +487,7 @@ setup() {
 run "a-mac-agent-that-is-still-going-once" FAKE_OS=Darwin
 expect "installed=$NEW running=$NEW restart=done" 0 1
 check "the bootstrap is tried again after a second" \
-    "$(grep -v '^sleep 1$' "$HOME_DIR/.fake/calls" | tr '\n' ' ')" \
+    "$(grep -v '^sleep 10\{0,1\}$' "$HOME_DIR/.fake/calls" | tr '\n' ' ')" \
     "print gui/$(id -u)/ai.seeddrill.cordelia bootout gui/$(id -u)/ai.seeddrill.cordelia bootstrap gui/$(id -u) $(PLIST_OF "$HOME_DIR") bootstrap gui/$(id -u) $(PLIST_OF "$HOME_DIR") restart "
 check "the waits before the second bootstrap" \
     "$(sed -n '4,5p' "$HOME_DIR/.fake/calls" | tr '\n' ' ')" \
@@ -567,6 +613,38 @@ run "a-mac-node-that-does-not-answer" FAKE_OS=Darwin
 expect "installed=$NEW running=unknown restart=needed" 3 0
 has "If it stays on the previous version: $(MAC_RESTART "$HOME_DIR")"
 check "calls to launchctl that change anything" "$(cat "$HOME_DIR/.fake/calls")" ""
+
+# The menu bar app runs, and the node's job is not loaded. launchd's
+# whole list then has one line with the node's label in it, the app's
+# (application.ai.seeddrill.cordelia.menubar.<n>.<n>). That is no node:
+# nothing is said of a service or restarted, on an upgrade or at a first
+# install.
+menu_bar_app_only() {
+    check "the list has only the menu bar app's line with the label" \
+        "$(env HOME="$HOME_DIR" FAKE_OS=Darwin "$STUBS/launchctl" list | grep -c ai.seeddrill.cordelia)" 1
+    check "the label itself is not loaded" \
+        "$(env HOME="$HOME_DIR" FAKE_OS=Darwin "$STUBS/launchctl" list ai.seeddrill.cordelia >/dev/null 2>&1 && echo 0 || echo $?)" 113
+    has_not "The service is running"
+    check "calls to launchctl that change anything" "$(cat "$HOME_DIR/.fake/calls")" ""
+}
+setup() {
+    mkdir -p "$HOME/.cordelia"; touch "$HOME/.cordelia/identity.key"
+    touch "$HOME/.fake/menu_bar_app"
+}
+run "a-mac-upgrade-beside-the-menu-bar-app" FAKE_OS=Darwin
+expect "installed=$NEW running=none restart=not-needed" 0 0
+menu_bar_app_only
+
+setup() { touch "$HOME/.fake/menu_bar_app"; }
+run "a-first-install-on-a-mac-beside-the-menu-bar-app" FAKE_OS=Darwin
+expect "installed=$NEW running=none restart=not-needed" 0 0
+menu_bar_app_only
+first_install_says "launchctl load $HOME_DIR/Library/LaunchAgents/ai.seeddrill.cordelia.plist"
+
+# Both run: the node is found by its label, and restarted.
+setup() { service; echo "$OLD" > "$HOME/.fake/node_version"; touch "$HOME/.fake/menu_bar_app"; }
+run "a-running-node-on-a-mac-beside-the-menu-bar-app" FAKE_OS=Darwin
+expect "installed=$NEW running=$NEW restart=done" 0 1
 
 # What the first ten leave open.
 
@@ -812,6 +890,91 @@ check "calls to launchctl that change anything" "$(cat "$HOME_DIR/.fake/calls")"
 # The service's own commands are not listed: the next steps say the one
 # to run.
 has_not "  Stop:"
+
+# A Mac where Login Items has the node switched off, from an earlier
+# install under the same label (issue #89): the node runs now, and will
+# not start at the next login. The script says so, with the one step to
+# switch it on, before the line for a program, and the install stands.
+SWITCHED_OFF="macOS has cordelia switched off in Login Items, so the node will not start when you log in.
+Run this command to open Login Items:
+  open \"x-apple.systempreferences:com.apple.LoginItems-Settings.extension\"
+Then switch on cordelia there.
+It is the one in lower case, with the black icon."
+switched_off_said() {
+    check "what is said of Login Items" \
+        "$(grep -A 4 '^macOS has cordelia switched off' "$HOME_DIR/.fake/out")" "$SWITCHED_OFF"
+}
+asked_once() {
+    check "the plist that macOS is asked of" \
+        "$(cat "$HOME_DIR/.fake/osascript")" "JavaScript asks $(PLIST_OF "$HOME_DIR")"
+}
+# The one that stops osascript after its wait writes nowhere: an answer
+# that comes at once is not held for the wait (10 seconds).
+not_held() {
+    check "the script waits for osascript alone" "$([ "$TOOK" -lt 8 ] && echo yes)" yes
+}
+setup() {
+    service; echo "$OLD" > "$HOME/.fake/node_version"; echo 2 > "$HOME/.fake/login_item"
+}
+run "a-mac-node-switched-off-in-login-items" FAKE_OS=Darwin
+expect "installed=$NEW running=$NEW restart=done" 0 1
+switched_off_said
+asked_once
+not_held
+has "The node was restarted and is running $NEW."
+
+setup() { echo 2 > "$HOME/.fake/login_item"; }
+run "a-first-install-on-a-mac-switched-off-in-login-items" FAKE_OS=Darwin
+expect "installed=$NEW running=none restart=not-needed" 0 0
+switched_off_said
+asked_once
+not_held
+first_install_says "launchctl load $HOME_DIR/Library/LaunchAgents/ai.seeddrill.cordelia.plist"
+
+# Every other answer says nothing: enabled, not registered, one that is
+# no status, and none at all (a macOS before 13, or the default of the
+# cases above). On Linux macOS is not asked.
+for status in 1 0 "2 or so" ""; do
+    setup() { service; echo "$OLD" > "$HOME/.fake/node_version"; }
+    run "a-mac-whose-login-item-says-${status:-nothing}" FAKE_OS=Darwin
+    [ -n "$status" ] && printf '%s\n' "$status" > "$HOME_DIR/.fake/login_item"
+    again "a-mac-whose-login-item-says-${status:-nothing}-again" FAKE_OS=Darwin
+    expect "installed=$NEW running=$NEW restart=not-needed" 0 0
+    has_not "Login Items"
+    check "macOS is asked" "$(wc -l < "$HOME_DIR/.fake/osascript" | tr -d ' ')" 2
+done
+
+# Not found (3), as macOS can say for a moment just after the plist is
+# bootstrapped: asked again, half a second apart, while it says so, for
+# up to 3 seconds. One that says 3 then 2 is switched off; one that says
+# 3 throughout says nothing.
+setup() { printf '3\n3\n2\n' > "$HOME/.fake/login_item"; }
+run "a-mac-login-item-not-found-at-first" FAKE_OS=Darwin
+expect "installed=$NEW running=none restart=not-needed" 0 0
+switched_off_said
+check "macOS is asked until it finds it" "$(wc -l < "$HOME_DIR/.fake/osascript" | tr -d ' ')" 3
+
+setup() { echo 3 > "$HOME/.fake/login_item"; }
+run "a-mac-login-item-never-found" FAKE_OS=Darwin
+expect "installed=$NEW running=none restart=not-needed" 0 0
+has_not "Login Items"
+check "macOS is asked for 3 seconds" "$(wc -l < "$HOME_DIR/.fake/osascript" | tr -d ' ')" 7
+check "the waits between" "$([ "$TOOK" -ge 3 ] && echo yes)" yes
+
+# An osascript that hangs is stopped after the wait, the install goes on,
+# and nothing is said of Login Items.
+setup() { touch "$HOME/.fake/login_item_hangs"; }
+run "a-mac-whose-osascript-hangs" FAKE_OS=Darwin CORDELIA_LOGIN_ITEM_WAIT_SECS=1
+expect "installed=$NEW running=none restart=not-needed" 0 0
+has_not "Login Items"
+asked_once
+check "osascript is stopped after its wait" "$([ "$TOOK" -lt 30 ] && echo yes)" yes
+
+# Whatever the shell carries.
+setup() { echo 2 > "$HOME/.fake/login_item"; }
+run "a-first-install-on-linux-asks-nothing-of-login-items" PLIST_FILE=/elsewhere.plist
+expect "installed=$NEW running=none restart=not-needed" 0 0
+has_not "Login Items"
 
 if [ "$FAILED" -ne 0 ]; then
     exit 1

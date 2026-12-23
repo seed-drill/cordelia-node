@@ -48,6 +48,11 @@ ANSWER_WAIT_SECS=$(seconds_or "${CORDELIA_ANSWER_WAIT_SECS:-}" 10)
 # to stop (its default ExitTimeOut): a job still there after 30 seconds
 # does not go by waiting.
 BOOTSTRAP_WAIT_SECS=$(seconds_or "${CORDELIA_BOOTSTRAP_WAIT_SECS:-}" 30)
+# On macOS, how long to wait for macOS to say what it has of the agent as
+# a login item. The call goes to background task management, which can
+# hang, and macOS has no timeout(1). An answer comes in well under a
+# second: one that has not come in 10 seconds is taken as none.
+LOGIN_ITEM_WAIT_SECS=$(seconds_or "${CORDELIA_LOGIN_ITEM_WAIT_SECS:-}" 10)
 
 # ── Platform detection ──────────────────────────────────────────────
 
@@ -206,14 +211,18 @@ install_binary() {
 }
 
 # Whether the node is running as a service now, which makes this an upgrade.
-# A unit that is starting counts: it has a node, or is about to.
+# A unit that is starting counts: it has a node, or is about to. On macOS
+# launchd is asked for the label itself. It answers 0 where the job is
+# loaded, and 113 where it is not. The whole list is not searched: the
+# label of the menu bar app holds this one
+# (application.ai.seeddrill.cordelia.menubar.<n>.<n>).
 service_running() {
     case "$PLATFORM" in
         linux)
             UNIT_STATE=$(systemctl --user is-active cordelia 2>/dev/null) || true
             [ "$UNIT_STATE" = active ] || [ "$UNIT_STATE" = activating ]
             ;;
-        darwin) launchctl list 2>/dev/null | grep -q ai.seeddrill.cordelia ;;
+        darwin) launchctl list ai.seeddrill.cordelia >/dev/null 2>&1 ;;
         *)      return 1 ;;
     esac
 }
@@ -429,6 +438,78 @@ finish() {
         failed) exit 3 ;;
         needed) [ "${CORDELIA_NO_RESTART:-}" = 1 ] || exit 3 ;;
     esac
+}
+
+# ── Login Items on macOS ────────────────────────────────────────────
+
+# What macOS says of the agent's plist as an item that runs in the
+# background: SMAppService.statusForLegacyPlist(at:), whose Objective-C
+# name is statusForLegacyURL:, from macOS 13. It needs no root. It prints
+# 0 (not registered), 1 (enabled), 2 (requires approval: switched off in
+# Login Items) or 3 (not found). On an older macOS it prints nothing.
+# The plist's path is given as an argument, never in the script's text.
+#
+# osascript is stopped after LOGIN_ITEM_WAIT_SECS, and then nothing is
+# printed. The one that stops it writes nowhere, so the $(...) that reads
+# this waits for osascript alone. Stopped once osascript ends, it stops
+# its own sleep.
+login_item_status() {
+    osascript -l JavaScript -e '
+function run(argv) {
+    ObjC.import("ServiceManagement");
+    return $.SMAppService.statusForLegacyURL($.NSURL.fileURLWithPath(argv[0]));
+}' "$PLIST_FILE" 2>/dev/null &
+    asking=$!
+    (
+        trap 'kill "${sleeping:-}" 2>/dev/null; exit 0' TERM
+        sleep "$LOGIN_ITEM_WAIT_SECS" &
+        sleeping=$!
+        wait "$sleeping"
+        kill "$asking"
+    ) > /dev/null 2>&1 &
+    stopping=$!
+    wait "$asking" || true
+    kill "$stopping" 2>/dev/null || true
+}
+
+# A status that login_item_status printed, without its spaces.
+login_item_answer() {
+    printf '%s' "$1" | tr -d ' \t\n'
+}
+
+# What macOS says of the agent. Right after the plist is written and
+# bootstrapped, macOS can say 3 (not found) for under half a second: while
+# it says 3, it is asked again, half a second apart, for up to 3 seconds.
+login_item_settled() {
+    status=$(login_item_status)
+    tries=0
+    while [ "$(login_item_answer "$status")" = 3 ] && [ "$tries" -lt 6 ]; do
+        sleep 0.5
+        tries=$((tries + 1))
+        status=$(login_item_status)
+    done
+    printf '%s' "$status"
+}
+
+# Whether a status is "requires approval": that, and nothing else, is
+# said.
+login_item_off() {
+    [ "$(login_item_answer "$1")" = 2 ]
+}
+
+# A switch left off in Login Items is kept for the same label, across
+# installs (issue #89). The node then runs now, as it was started by hand
+# or by this script, and does not start at the next login. Nothing else
+# says so, so this script does, with the one step that switches it on.
+login_item_says() {
+    [ "$PLATFORM" = darwin ] || return 0
+    login_item_off "$(login_item_settled)" || return 0
+    echo ""
+    echo "macOS has cordelia switched off in Login Items, so the node will not start when you log in."
+    echo "Run this command to open Login Items:"
+    echo "  open \"x-apple.systempreferences:com.apple.LoginItems-Settings.extension\""
+    echo "Then switch on cordelia there."
+    echo "It is the one in lower case, with the black icon."
 }
 
 # ── PATH setup ──────────────────────────────────────────────────────
@@ -649,6 +730,7 @@ main() {
 
     # The script ends with what is left to do, and the line for a program.
     settle_running_node
+    login_item_says
     if [ -n "$THERE" ]; then
         echo ""
         finish
