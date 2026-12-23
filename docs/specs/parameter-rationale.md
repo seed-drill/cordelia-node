@@ -3229,10 +3229,16 @@ byte and the keys sorted, each once. A card of two relays is 97 bytes.
 **Rationale:** The shared channels a person holds (record §3.4, §8.5). It
 sets the worst case of a device's store at 674 MiB (§6.3), the bytes of
 reading again within the shared pass's share (§8.4), and the requests of a
-pass at 208 a minute. Thirty-two waits until the rules of places (a drop
-and a move take no place; past a bound, makers that count first) are built
-and tested, since they decide whether a full list can block the one way to
-take someone out; it would double each of those costs.
+pass at 208 a minute. It bounds too the hourly task's one hold of the lock
+over every channel's keys (§6.3). It was measured in a release build, over
+a store opened as a device opens it. At 16 channels of 5,461 keys it ran 80
+to 110 ms. In the hour that they all went quiet, it ran 200 to 235 ms. At 3
+channels of 20 keys it ran under 8 ms. In the hour those went quiet it ran
+20 to 82 ms, nearly all of it the disk's syncs. Thirty-two waits until the
+rules of places (a drop and a move take no place; past a bound, makers that
+count first) are built and tested, since they decide whether a full list
+can block the one way to take someone out; it would double each of those
+costs.
 
 #### SHARED_MAX_DROPPED = 64, SHARED_MAX_SUBSCRIPTIONS = 32, SHARED_MAX_LABELS = 48
 
