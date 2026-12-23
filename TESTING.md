@@ -60,6 +60,9 @@ A pull request's gate (`.github/workflows/ci.yml`) is:
 - every other test that `cargo test --all` runs, built once into an
   archive (`cargo nextest archive`) and run by `cargo nextest run` in
   eight shards at once;
+- the tests of cordelia-crypto again, on Linux on ARM, where its libraries
+  compile other code than on x86-64 (macOS on ARM is not run: its machines
+  are scarce);
 - the job `test`, which passes only when all of the above passed, and
   the shards' JUnit reports, added up, count every test that the job
   "count the tests" listed from the archive (`.github/count-runs.py`);
