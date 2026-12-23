@@ -15,9 +15,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cordelia_core::protocol::{
-    BAN_THRESHOLD, ENTRY_REQUESTS_PER_PEER_PER_MINUTE, ERR_RATE_LIMIT,
-    MAX_ENTRY_NAME_AND_VALUE_BYTES, MAX_ITEM_BYTES, MAX_SLOTS_SHOWN_ON_A_CONNECTION,
-    NEW_ENTRY_CHANNELS_PER_ADDRESS_PER_HOUR, PUSH_BYTES_PER_PEER_PER_MINUTE,
+    BAN_THRESHOLD, ENTRY_REQUESTS_PER_PEER_PER_MINUTE, ERR_RATE_LIMIT, ERR_UNKNOWN_PROTOCOL,
+    MAX_EMPTY_STREAMS_IN_A_ROW, MAX_ENTRY_NAME_AND_VALUE_BYTES, MAX_ITEM_BYTES,
+    MAX_SLOTS_SHOWN_ON_A_CONNECTION, NEW_ENTRY_CHANNELS_PER_ADDRESS_PER_HOUR,
+    PUSH_BYTES_PER_PEER_PER_MINUTE,
 };
 use cordelia_crypto::entry::{CheckedEntry, Entry, Inside, Value};
 use cordelia_crypto::identity::NodeIdentity;
@@ -1981,6 +1982,92 @@ async fn stand_in_for_a_relay() -> (u16, tokio::sync::oneshot::Receiver<quinn::C
         }
     });
     (port, connection)
+}
+
+/// Open a stream on `conn` and end it, with `held` written on it.
+async fn opens_holding(conn: &quinn::Connection, held: &[u8]) -> Result<(), String> {
+    let opened = tokio::time::timeout(Duration::from_secs(10), conn.open_bi()).await;
+    let (mut send, _recv) = opened
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    send.write_all(held).await.map_err(|e| e.to_string())?;
+    let _ = send.finish();
+    Ok(())
+}
+
+/// Opens streams that hold nothing on `conn`, as many in a row as close
+/// it, and says that the other end closed it, with its code for a stream
+/// that names no protocol.
+async fn is_closed_for_empty_streams(conn: &quinn::Connection) {
+    for _ in 0..MAX_EMPTY_STREAMS_IN_A_ROW {
+        if opens_holding(conn, &[]).await.is_err() {
+            break;
+        }
+    }
+    let closed = tokio::time::timeout(Duration::from_secs(30), conn.closed())
+        .await
+        .expect("streams that hold nothing did not close the connection");
+    match closed {
+        quinn::ConnectionError::ApplicationClosed(close) => assert_eq!(
+            close.error_code,
+            quinn::VarInt::from_u32(ERR_UNKNOWN_PROTOCOL),
+            "{close:?}"
+        ),
+        other => panic!("closed for another reason: {other:?}"),
+    }
+}
+
+/// A connection whose streams hold nothing is closed (decision 2026-10-22
+/// (memory), rule 9), and costs a relay nothing after. A peer that opens
+/// one fewer in a row than closes it, then a request, and then as many
+/// again, is served throughout; and so is one whose streams begin with a
+/// byte that the relay does not know, as a later version's may. A peer
+/// that opens as many in a row as close it is closed at once, the relay
+/// lets the connection go, and another peer is served as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_whose_streams_hold_nothing_is_closed_and_costs_nothing_after() {
+    let relay = relay_started(None);
+    let client = client_of(&relay).await.expect("the client connects");
+    for _ in 0..3 {
+        for _ in 1..MAX_EMPTY_STREAMS_IN_A_ROW {
+            opens_holding(&client.conn, &[]).await.unwrap();
+        }
+        let served = client.push(Vec::new()).await;
+        assert!(served.is_ok(), "after empty streams: {served:?}");
+    }
+    for _ in 0..2 * MAX_EMPTY_STREAMS_IN_A_ROW {
+        opens_holding(&client.conn, &[0x7f]).await.unwrap();
+    }
+    let served = client.push(Vec::new()).await;
+    assert!(served.is_ok(), "after unknown streams: {served:?}");
+
+    is_closed_for_empty_streams(&client.conn).await;
+    let open = || {
+        let text = relay.get_text("/api/v1/metrics/load");
+        value_of(&text, "cordelia_connections_open")
+    };
+    wait_for("the relay lets the connection go", &[&relay], 60, || {
+        (open() == 0).then_some(())
+    });
+    let other = client_of(&relay).await.expect("another client connects");
+    assert!(other.push(Vec::new()).await.is_ok());
+}
+
+/// So it is on a device, of its own relay (decision 2026-10-22 (memory),
+/// rule 9): a relay whose streams hold nothing is closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_closes_a_relay_whose_streams_hold_nothing() {
+    let (port, connection) = stand_in_for_a_relay().await;
+    let mut device = node("device", "personal", Some(port));
+    device.start();
+    wait_for("the device reaches its relay", &[&device], 60, || {
+        has_hot_peer(&device)
+    });
+    let conn = tokio::time::timeout(Duration::from_secs(30), connection)
+        .await
+        .expect("the device did not connect")
+        .unwrap();
+    is_closed_for_empty_streams(&conn).await;
 }
 
 /// A personal node answers none of the streams of entries, from its own

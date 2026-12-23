@@ -116,7 +116,7 @@ in `transport.rs`):
 | Receive window of a connection (`QUIC_RECEIVE_WINDOW`) | 294,912 bytes, two small messages (288 KiB) | The largest message a device of this version sends is one small message (`SMALL_MESSAGE_BYTES`, 144 KiB, §9.3). A second can arrive while the first is read |
 | Receive window of a stream (`QUIC_STREAM_RECEIVE_WINDOW`) | 32,256 bytes (31.5 KiB): seven eighths of the connection's window, divided by the streams a peer may open | Checked at compile time. A node reads the streams a peer opens one at a time. Every stream a peer may have open fits within seven eighths of the connection's window, so the streams queued behind the one being read cannot hold all of its credit. A stream the node opened itself, such as a relay's own fetch, always has the eighth that is left. Quinn announces more credit for the connection only once an eighth of its window has been read back (`MAX_DATA`), and that eighth is exactly what is left. At an eighth of the window a stream (36,864 bytes), a peer the node had dialled could open all eight of its streams and fill the whole window, so the node's own fetch waited out `STREAM_TIMEOUT_SECS`. A message larger than a stream's window arrives a window at a time as the node reads it; a small message takes five round trips |
 | Send window (`QUIC_SEND_WINDOW`) | 294,912 bytes, two small messages | A write beyond it waits for acknowledgements, and the codec gives it up after `STREAM_TIMEOUT_SECS` |
-| Bidirectional streams a peer may have open (`QUIC_MAX_BIDI_STREAMS`, `MAX_CONCURRENT_STREAMS`) | 8 | The inbound loop serves one stream at a time, so a stream beyond the first only waits. Each open stream may hold up to 32 KiB of quinn's reassembly beyond its data |
+| Bidirectional streams a peer may have open (`QUIC_MAX_BIDI_STREAMS`, `MAX_CONCURRENT_STREAMS`) | 8 | The inbound loop serves one stream at a time, so a stream beyond the first only waits. Each open stream may hold up to 268 KiB of quinn's reassembly beyond its data |
 | Unidirectional streams, datagrams | none | No node uses them; quinn's default would keep 1.25 MB of datagrams unread |
 
 **A connection with a relay configured by key keeps the settings that
@@ -351,7 +351,7 @@ The first byte of each new QUIC stream identifies the mini-protocol:
 | `0x13` | Entry-Push | Request-Response (push) | §4.9.4 |
 | `0x14` | Relay-Entries | Request-Response, between relays that work together | §4.9.5 |
 
-Stream lifecycle: the initiator opens a bidirectional QUIC stream, writes the protocol byte, then the first message. The responder reads the protocol byte to determine the handler. Unknown protocol bytes (0x0A+) cause the stream to be reset with application error code `0x02` (unknown protocol).
+Stream lifecycle: the initiator opens a bidirectional QUIC stream, writes the protocol byte, then the first message. The responder reads the protocol byte to determine the handler. Unknown protocol bytes (0x0A+) cause the stream to be reset with application error code `0x02` (unknown protocol). After 8 streams in a row that give no first byte at all, the responder closes the connection with the same code (`MAX_EMPTY_STREAMS_IN_A_ROW`; decision 2026-10-22, memory across connections, rule 9).
 
 > **v1 status.** `0x10` to `0x14` are the streams of a channel from its secret
 > (§4.9). They begin at `0x10`, apart from the bytes of the older kind, so
@@ -1677,7 +1677,7 @@ The QUIC application error codes a node closes a connection or resets a stream w
 | Code | Name | Meaning |
 |------|------|---------|
 | `0x01` | `ERR_CAPACITY` | The node holds no room for the connection (§9.1) |
-| `0x02` | `ERR_UNKNOWN_PROTOCOL` | Unknown protocol byte (§3.3) |
+| `0x02` | `ERR_UNKNOWN_PROTOCOL` | Unknown protocol byte (§3.3); as a connection's close, 8 streams in a row that gave none |
 | `0x03` | `ERR_RATE_LIMIT` | Over a rate limit: a stream is reset with it where a request is over, and the connection is closed with it where the peer keeps going over (§9.2) |
 | `0x04` | `ERR_STREAM_TIMEOUT` | A write that did not end within `STREAM_TIMEOUT_SECS`: the stream is reset, so that what was written and not acknowledged is let go |
 | `0x05` | `ERR_LARGE_MESSAGE_LATER` | A frame longer than a small message that the node could not take a large permit for within `STREAM_TIMEOUT_SECS` (§9.3). The node stops the stream's receive side and resets its send side with it. It counts no breach, and the same frame may be sent again as it is, a little later |

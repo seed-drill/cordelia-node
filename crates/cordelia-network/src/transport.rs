@@ -118,8 +118,11 @@ fn ed25519_seed_to_pkcs8(seed: &[u8; 32]) -> Vec<u8> {
 ///   it may have open within seven eighths of that together: the streams
 ///   queued behind the one the node reads cannot take the credit that one,
 ///   or a stream this node opened, needs. So one connection can make a node buffer
-///   288 KiB unread, whatever the peer does. A message larger than a
-///   stream's window arrives a window at a time, as the node reads it.
+///   288 KiB unread, whatever the peer does. Beside that quinn keeps a
+///   record of each piece of a stream that came with a gap before it, up
+///   to about 268 KiB a stream (parameter-rationale.md §1). A message
+///   larger than a stream's window arrives a window at a time, as the node
+///   reads it.
 /// - This node may have written two small messages' worth on the
 ///   connection that the peer has not acknowledged (QUIC_SEND_WINDOW). A
 ///   write beyond it waits for acknowledgements, and the codec gives it up

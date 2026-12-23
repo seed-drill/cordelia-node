@@ -65,7 +65,7 @@ cp deploy/relay/relay.env.example deploy/relay/.env
 Then edit `deploy/relay/.env`:
 
 - `RELAY=relay1` or `RELAY=relay2`.
-- **A release (preferred):** `CORDELIA_VERSION` (e.g. `v0.2.0-alpha.26`) and
+- **A release (preferred):** `CORDELIA_VERSION` (e.g. `v0.2.0-alpha.27`) and
   `CORDELIA_SHA256`, the sha256 of `cordelia-linux-amd64` from that release's
   page (its `.sha256` file). The image build downloads the binary and refuses
   it if the hash differs.
@@ -97,23 +97,23 @@ It runs hardened:
 A relay takes at most 200 connections, one for each device and one for
 the other relay, and turns the rest away before the handshake. The
 question for its memory is what those connections can make it hold when
-every one of them behaves as badly as it can. From 0.2.0-alpha.16, a
-connection can make a relay hold about 2.0 MiB at most. Beside that, the
-relay holds a fixed part of its own: about 111 MiB, and 6 MiB more for
+every one of them behaves as badly as it can. From 0.2.0-alpha.27, a
+connection can make a relay hold about 3.9 MiB at most. Beside that, the
+relay holds a fixed part of its own: about 145 MiB, and 6 MiB more for
 each core it may use. This is worked out from the code, not measured as a
-whole (decision 2026-10-22, memory across connections, §3).
+whole (decision 2026-10-22, memory across connections, §3.1).
 
-- **512 MiB, as `compose.yml` sets it:** holds 197 connections at worst
-  on a host of one core, and 188 on four. That is just under the bound of
-  200. With ordinary devices a relay uses far less: the scale test's
+- **512 MiB, as `compose.yml` sets it:** holds 91 connections at worst
+  on a host of one core, and 86 on four. That is under half of the bound
+  of 200. With ordinary devices a relay uses far less: the scale test's
   bar for 199 devices is under about 140 MiB. On a host of 1 GB, as section 1
   names, this is the size to keep, because the host needs the rest.
-- **1 GiB:** holds the whole bound of 200 at worst, at about 516 MiB on
-  one core and 606 MiB on sixteen. It needs a host with memory to spare
+- **1 GiB:** holds the whole bound of 200 at worst, at about 940 MiB on
+  one core, and 198 on a host of sixteen. It needs a host with memory to spare
   beside the container's 1 GiB, for example 2 GB.
 
-Releases before 0.2.0-alpha.16 hold far fewer at worst: about 6 such
-connections can take a container of 512 MiB to its limit.
+Releases before 0.2.0-alpha.27 hold far fewer at worst. A relay should run
+0.2.0-alpha.27 or later.
 
 To give the container 1 GiB, leave `compose.yml` as it is and add an
 override file beside it on the host, `deploy/relay/compose.memory.yml`:

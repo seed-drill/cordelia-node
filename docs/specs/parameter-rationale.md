@@ -81,9 +81,8 @@ once (`QUIC_MAX_BIDI_STREAMS`, decision 2026-10-22, memory across
 connections, rule 9). Each exchange (a push, a sync, an announcement) is
 one stream, and a node handles the streams a peer opens one at a time
 (`handle_peer_streams`), so a stream beyond the first only waits; and each
-open stream may hold 32 KiB of quinn's reassembly beyond its data (below),
-so 64 streams floored that at 2 MiB a connection, and 8 floor it at
-256 KiB. The protocol uses no unidirectional streams, so a peer may open
+open stream may hold 268 KiB of quinn's reassembly beyond its data (below),
+so 64 streams make that about 17 MiB a connection, and 8 about 2 MiB. The protocol uses no unidirectional streams, so a peer may open
 none.
 
 **What opens streams on one connection at once.** A device: one for its
@@ -112,8 +111,16 @@ streams that were never closed used the allowance up. Those are closed
 now. 1000 streams, each with its own buffer, let one connection hold
 over a gigabyte of a node's memory. It was then 64, until change F.
 
+**A connection whose streams hold nothing** is closed after 8 in a row
+(`MAX_EMPTY_STREAMS_IN_A_ROW`, derived: `QUIC_MAX_BIDI_STREAMS`), each
+counted before its first byte is read (rule 9). Such a stream is no
+request, so the limits of §4 do not count it. A peer that gives up every
+stream it has open leaves 7 at most, because the handshake holds one. So a
+lower number would close honest peers of a node that was slow for a while,
+and a higher one buys nothing.
+
 **If you raise it:** each stream a peer opens and the node does not read
-can hold 32 KiB of reassembly beyond its data. **If you lower it below
+can hold 268 KiB of reassembly beyond its data. **If you lower it below
 four:** a device's pass, show, hand-over ask and a command's read could
 not all be open to a relay at once, and one would wait.
 
@@ -273,22 +280,24 @@ each connection (P, below).
 | Part | Before F | With F |
 |------|----------|--------|
 | Receive windows: what the peer sent and the node has not read (`stream_receive_window` lies within `receive_window`) | 2,048 KiB | 288 KiB |
-| Quinn's reassembly beyond them: a stream's received buffers are compacted only once they exceed what is buffered by max(32 KiB, 1.5 x it); with F at most 8 x 32 KiB + 1.5 x 288 KiB. Read from quinn-proto 0.11's source (`assembler.rs`). It holds because a node's socket takes no batches of datagrams (below) | 5,120 KiB | 688 KiB |
+| Quinn's reassembly beyond them: the pieces of each stream that came with gaps before them, a record of each and its buffer, until quinn joins them (past 2,048 pieces, or once their buffers waste max(32 KiB, 1.5 x the data)). 268 KiB on each of ten streams: the 8 a peer may open, the node's own fetch, and the handshake's. Measured over quinn-proto 0.11.19's `assembler.rs` (the record's section 3.1). It holds because a node's socket takes no batches of datagrams (below) | 5,120 KiB (*) | 2,680 KiB |
 | Send window: what the node wrote and the peer has not acknowledged (`QUIC_SEND_WINDOW`) | 2,048 KiB | 288 KiB |
 | Datagrams: none, since `datagram_receive_buffer_size` is off and a peer is told it may send none (quinn's default kept 1.25 MB of them unread) | 0 | 0 |
 | The stream being served, across a wait on the peer: the frame being read, or the answer's encoding being written. A frame over a small message is read only under a large permit (G, below) | 2,048 KiB | 144 KiB |
 | The relay's own fetch from the peer: a frame of a small message, the IDs taken from a page (about 10 KiB) and the channels kept (about 120 KiB) | 1,144 KiB | 274 KiB |
 | The connection's own state: an allowance; measured 41 to 75 KiB a connection at rest | 64 KiB | 64 KiB |
 | The relay's tables for the peer (the scale record's §2.5) | 300 KiB | 300 KiB |
-| **W, one connection** | **12,772 KiB (12.5 MiB)** | **2,046 KiB (about 2.0 MiB)** |
+| **W, one connection** | **12,772 KiB (12.5 MiB)** | **4,038 KiB (about 3.9 MiB)** |
+
+(*) Counted before the pieces were (the record's section 3.1).
 
 At the bound of 200 inbound connections (MAX_INBOUND_CONNECTIONS, §5)
-that is about 400 MiB with F, where it was about 2,500 MiB. Measured for
+that is about 790 MiB with F. Measured for
 the record (its section 7), with relay processes on loopback and hostile
 connections that each opened every stream they could and sent on each a
 frame but its last byte: 4,606 to 4,708 KiB a connection for those rows
-before F (8,256 KiB by the arithmetic), and 715 to 748 KiB with F's
-windows and streams (1,184 by the arithmetic).
+before F, and 715 to 748 KiB with F's windows and streams. Those frames
+came whole, with no gaps.
 
 **What is held once, and not for each connection:**
 
@@ -302,14 +311,14 @@ windows and streams (1,184 by the arithmetic).
 - **G**, the large permits (§13): 16.25 MiB at most.
 - **L**, the connections to relays listed by key (§13, rule 12): today's
   windows and reassembly, a stream served at full size across a wait,
-  and the relay's fetch from it at full size: about 15.3 MiB each, for
+  and the relay's fetch from it at full size: about 32.5 MiB each, for
   one or two.
 - **K**, the relay's fixed part, 64 MiB (the scale record's).
 
 So in a container of 1 GiB a relay holds its bound of 200 connections,
-every one behaving as badly as it can, at about 516 MiB on one core and
-606 MiB on sixteen (the record's section 3, where its conditions are
-said).
+every one behaving as badly as it can, at about 940 MiB on one core; on
+sixteen cores it holds 198 (the record's section 3.1, and section 3 for
+its conditions).
 
 **A batch of datagrams, and why GRO is off.** The reassembly row counts
 each stream frame at the packet it came in, and so it holds only while a

@@ -11,7 +11,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.2.0-alpha.26"
+version = "0.2.0-alpha.27"
 edition = "2024"
 license = "AGPL-3.0-only"
 repository = "https://github.com/seed-drill/cordelia-node"
@@ -63,7 +63,9 @@ hex = "0.4"
 base64 = "0.22"
 
 # QUIC transport
-quinn = "0.11"
+# With quinn-proto 0.11.19 and quinn-udp 0.5.16 (Cargo.lock), the first
+# with the fixes of RUSTSEC-2026-0185, 0339, 0523, 0524 and 0538.
+quinn = "0.11.12"
 libc = "0.2"
 socket2 = "0.6"
 rcgen = "0.13"
