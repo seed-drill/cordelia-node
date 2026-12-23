@@ -35,6 +35,10 @@
 //! (decision 2026-12-16 (post-quantum seals)): the seal and its opening
 //! ([`hybrid`]), and each device's ML-KEM key, derived from its seed and
 //! signed ([`identity`]).
+//!
+//! What two implementations exchange, whole, has vectors in
+//! `docs/reference/entry-test-vectors.json`: an entry, the proof on a
+//! connection, a hand-over, a share and an offer.
 
 pub mod acts;
 pub mod addition;
@@ -66,6 +70,9 @@ mod vectors;
 
 #[cfg(test)]
 mod change_entry_vectors;
+
+#[cfg(test)]
+mod entry_vectors;
 
 pub use aes_gcm::{item_decrypt, item_encrypt};
 pub use bech32::{bech32_decode, bech32_encode};
