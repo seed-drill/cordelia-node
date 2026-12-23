@@ -1058,7 +1058,7 @@ Each property of section 1 has tests, and each test fails on an assertion where 
 
 **The commands' words:** `the_shared_commands_say_what_this_record_says` (unit): the texts of 5.2 to 5.5, byte for byte, and the changed help of `cordelia channels`.
 
-**The take-out in steps:** `a_take_out_holds_the_lock_one_key_at_a_time` (in-process, under the lock's counters of decision 2026-10-22): a drop of a channel at 42 MiB, and the hourly task letting 5,461 quiet keys go, each take the lock once for each key, and no hold of it is over 100 ms; a stop between two steps leaves no key half taken out, and the next start ends the take-out.
+**The take-out in steps:** `a_take_out_holds_the_lock_one_key_at_a_time` (in-process, under the lock's counters of decision 2026-10-22): a drop of a channel at 42 MiB, and the hourly task letting 5,461 quiet keys go, each take the lock once for each key. What each hold of the hourly task took out of the store is counted: the choice of the quiet keys takes no key's entries out, each step takes one key's, and the keeping none. No step runs 100 ms. A stop between two steps leaves no key half taken out, and the next start ends the take-out.
 
 **The constants:** `protocol.rs` gains a test of every constant of section 14's list, its checks where it is compiled, and the counts of 8.4 in `test_requests_on_the_streams_of_entries_decision_2026_10_04_16`.
 

@@ -3247,14 +3247,24 @@ pub(crate) mod tests {
     /// **A take-out holds the lock one key at a time** (decision 2026-10-10
     /// §6.3, "taken out in steps"; §13; §19, item 19): a drop of a channel
     /// at 36 MiB, and the hourly task letting 5,461 quiet keys go, each take
-    /// the lock once for each key, and no hold of it is over 100 ms (bar 5
-    /// of the scale test, decision 2026-10-22). A hold the test takes is
-    /// timed by the time this thread ran in it, not by how long it held the
-    /// lock, which a loaded machine stretches: with four of these tests at
-    /// once, a key's step that runs some milliseconds held it 140 ms. The
-    /// holds of `take_out_in_steps` are held to none over 250 ms, as a
-    /// coarse guard; its steps and its keeping run under 100 ms where the
-    /// test takes them itself. A stop between two steps
+    /// the lock once for each key.
+    ///
+    /// What a hold of the hourly task's did is counted in the store, which
+    /// no machine's speed moves: the choice of the quiet keys, in one hold
+    /// for them all, takes no key's entries out; each step takes out one
+    /// key's entries and ends that key's take-out; and the keeping at the
+    /// next start takes none out. The choice and the keeping are not timed:
+    /// each reads or writes a row for every key, and in a debug build, with
+    /// SQLite unoptimised, the choice ran from about 45 ms to 101 ms by the
+    /// machine, so a bar of 100 ms there measured the machine.
+    ///
+    /// A step is timed as well, by the time this thread ran in it, and runs
+    /// under 100 ms (bar 5 of the scale test, decision 2026-10-22): some
+    /// milliseconds in a debug build. The time a thread ran is not how long
+    /// it held the lock, which a loaded machine stretches: with four of
+    /// these tests at once, a key's step that runs some milliseconds held
+    /// it 140 ms. The holds of `take_out_in_steps` are held to none over
+    /// 250 ms, as a coarse guard. A stop between two steps
     /// leaves no key half taken out: each key is whole in the store and
     /// still going, or gone with its revisions kept; the door stores
     /// nothing more of a key going, and the reader shows nothing of it; and
@@ -3354,18 +3364,54 @@ pub(crate) mod tests {
         let machine = s.machines.remove(0);
         let db = TimedLock::new(machine.conn);
         let later = now + 30 * DAY;
+        // What the store holds: the channel's entries, and its keys whose
+        // take-out is begun and not ended. Each key holds one entry.
+        let counted = |conn: &Connection| -> (i64, i64) {
+            let entries = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM entries WHERE channel_id = ?1",
+                    rusqlite::params![&channel.id[..]],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let going = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM shared_take_out_keys WHERE channel = ?1",
+                    rusqlite::params![id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            (entries, going)
+        };
+        let all = i64::try_from(keys.len()).unwrap();
         {
             let _checkpoint = taking(Kind::Checkpoint);
-            // The choice of quiet keys, written in one hold for them all: in
-            // a debug build it runs about 75 ms.
-            let (chosen, ran) = ran_in(|| super::hourly(&db.lock_whole(), &own, later).unwrap());
-            assert!(ran < 100_000, "the choice ran {ran} µs");
+            // The choice of quiet keys, written in one hold for them all. It
+            // begins each key's take-out, and takes no key's entries out.
+            let conn = db.lock_whole();
+            let (entries, going) = counted(&conn);
+            assert_eq!(going, 0);
+            let chosen = super::hourly(&conn, &own, later).unwrap();
             assert_eq!(chosen.let_go, keys.len());
-            // A stop after a hundred steps.
-            for _ in 0..100 {
-                let (stepped, ran) = ran_in(|| take_out_step(&db.lock_whole(), later).unwrap());
+            assert_eq!(
+                counted(&conn),
+                (entries, all),
+                "what the choice's hold took out"
+            );
+            drop(conn);
+            // A stop after a hundred steps. Each, under a hold of its own,
+            // takes one key's entry out, and ends that key's take-out.
+            for n in 0..100 {
+                let conn = db.lock_whole();
+                let (entries, going) = counted(&conn);
+                let (stepped, ran) = ran_in(|| take_out_step(&conn, later).unwrap());
                 assert_eq!(stepped, Stepped::Key);
                 assert!(ran < 100_000, "a step ran {ran} µs");
+                assert_eq!(
+                    counted(&conn),
+                    (entries - 1, going - 1),
+                    "what step {n}'s hold took out"
+                );
             }
         }
         // What the store holds after the stop, read under a hold of
@@ -3417,8 +3463,12 @@ pub(crate) mod tests {
         let before = db.times().hold(Kind::Checkpoint);
         {
             let _checkpoint = taking(Kind::Checkpoint);
-            let ((), ran) = ran_in(|| super::keep(&db.lock_whole(), &own, later).unwrap());
-            assert!(ran < 100_000, "the keeping ran {ran} µs");
+            let conn = db.lock_whole();
+            let left = counted(&conn);
+            assert_eq!(left.1, all - 100);
+            super::keep(&conn, &own, later).unwrap();
+            assert_eq!(counted(&conn), left, "what the keeping's hold took out");
+            drop(conn);
             take_out_in_steps(&db, &own, later).unwrap();
         }
         let (takes, over) = holds_since(&db, Kind::Checkpoint, &before);
