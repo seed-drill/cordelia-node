@@ -618,8 +618,13 @@ itself is set aside, and the agent's context keeps what it read; and
 until every device of a person's has this
 version, a device of `v0.2.0-alpha.17` or earlier carries
 the removed device's late writing on, and cannot make a change over one made
-on this version. The record's rules for shared channels (rules 23 to 26)
-are built with them.
+on this version. **It also sets honest writing aside.** An index
+(`MEMORY.md`) edit from another device, in the ten minutes before the
+removal or later, is set aside too. `cordelia status` says when this
+happens. The edit comes back when the device that made it next copies its
+memory over. If that device never does, the person copies it back by hand
+from `cordelia history show`. The record's rules for shared channels (rules
+23 to 26) are built with them.
 
 **Shared channels between people are built** (decision record of
 2026-10-10). A shared channel carries short messages between one person's

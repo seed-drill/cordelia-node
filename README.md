@@ -246,6 +246,11 @@ you to type yes, then asks for the phrase.
 - What the removed device wrote after the removal is set aside, into local
   history. To bring it back, if you trust it, run `cordelia sync carry
   <name> --from <its label>` (it asks for the phrase).
+- An index (`MEMORY.md`) edit from another device, in the ten minutes
+  before the removal or later, is set aside too. `cordelia status` says
+  when this happens. The edit comes back when the device that made it next
+  copies its memory over. If that device never does, copy it back by hand
+  from `cordelia history show`.
 - After a removal, run `cordelia shared reset <name>` once on each of your
   other devices, for each shared channel. `cordelia status` says how many
   are left.
