@@ -278,6 +278,22 @@ fn carrying(phrase: &Phrase, content: Vec<u8>) -> CheckedEntry {
     .unwrap()
 }
 
+/// The content of the published entry in the hybrid layout.
+pub(crate) fn hybrid_content() -> Vec<u8> {
+    let file: Value = serde_json::from_str(published()).unwrap();
+    hex::decode(file["entries"]["hybrid"].as_str().unwrap()).unwrap()
+}
+
+/// The second statement, its secret, the statement key and its published
+/// change entry in the hybrid layout: what `entry_vectors.rs` hands over.
+pub(crate) fn second() -> (SignedStatement, [u8; 32], [u8; 32], crate::entry::Entry) {
+    let inputs = inputs();
+    let entry = carrying(&inputs.phrase, hybrid_content()).into_entry();
+    let statement_key = *inputs.phrase.statement_key().unwrap();
+    let [_, statement] = inputs.statements;
+    (statement, inputs.secrets[1], statement_key, entry)
+}
+
 /// The code gives the published vectors, each of them, and the file is as
 /// the helper writes it. Its whole entries are the file's own.
 #[test]

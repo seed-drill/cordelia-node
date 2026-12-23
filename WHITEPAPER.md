@@ -593,7 +593,10 @@ to start again on every device, under a new one.
 The threats Cordelia defends against, the ones it does not, and the tests
 that prove each claim are in
 [docs/security/threat-model.md](docs/security/threat-model.md). CI fails if a
-claim loses its test.
+claim loses its test. It states the limits of the cryptography too: how many
+entries one key may seal, why a recovery phrase that was partly seen counts as
+leaked, that a stolen device key opens everything ever sealed to that device,
+and the one rule by which a signature is checked.
 
 **On a person's own machines**, memory is as protected as their disk: the agent's
 memory files are plaintext, as they are without Cordelia, and the node's data

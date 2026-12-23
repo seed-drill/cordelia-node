@@ -343,8 +343,8 @@ Base64url (RFC 4648 §5) without padding. Not standard base64. This matches mode
 |----------|--------|
 | Confidentiality | AES-256-GCM encrypts PSK |
 | Authenticity | GCM auth tag (AEAD) |
-| Forward secrecy per envelope | Yes (ephemeral key per operation) |
-| Forward secrecy per message | No (same channel PSK for all messages until rotation) |
+| Forward secrecy per envelope | No. The ephemeral key protects nothing once the recipient's key is taken: that key is static, and opens every envelope that was ever sealed to it |
+| Forward secrecy per message | No (a channel has one entry key for as long as it has its secret) |
 | Replay protection | Not at this layer (handled by item deduplication at storage layer) |
 | Key confirmation | Implicit (GCM decryption succeeds or fails) |
 
@@ -982,16 +982,15 @@ Items are signed **over the metadata envelope, not the plaintext content.** This
 
 ### 12.1 IV Reuse
 
-AES-256-GCM is catastrophically broken if an IV is reused with the same key. With 12-byte random IVs and 32-byte keys:
-- Birthday bound: ~2^48 items per channel before collision risk becomes non-negligible
-- At 1000 items/second: ~8,900 years per channel
-- Acceptable for Phase 1. Monitor and alert if any channel exceeds 2^32 items.
+AES-256-GCM is catastrophically broken if an IV is reused with the same key. With 12-byte random IVs:
+- **The limit is 2^32 items under one key** (NIST SP 800-38D §8.3). The chance that two of them share an IV is then about 1 in 2^33. At 2^48 items it is about 39%, so 2^48 is no limit to work to.
+- Nothing counts the items. At 500 a minute without a pause, the highest steady rate in the demand model, one key reaches 2^32 in about 16 years. The threat model says what follows from an IV used twice ([its limits](../security/threat-model.md#the-limits-of-the-cryptography)).
 
 ### 12.2 PSK as Static Key
 
 Channel PSK is a static symmetric key used for all items in the channel. This means:
 - No forward secrecy within a channel (compromise of PSK reveals all items)
-- Mitigated by: PSK rotation on member removal (§6.4), channel-level isolation (one PSK per channel)
+- Mitigated by: a new secret, and so a new key for each channel, at each change made with the recovery phrase (data-formats.md §9.1), and channel-level isolation (one key per channel)
 - Accepted trade-off: static PSK enables any subscriber to decrypt any item without key ratcheting state
 
 ### 12.3 ECIES Ephemeral Key Reuse

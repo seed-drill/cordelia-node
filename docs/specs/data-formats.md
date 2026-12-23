@@ -427,15 +427,33 @@ this section says what the bytes are. In every form below a number is eight
 bytes and a count or a length is two, the higher byte first, unless the form
 says otherwise. Reading is strict throughout: bytes that end early, bytes
 after the end, and a list over its bound are refused, so each thing has one
-form. The derivations have published vectors in
-[`docs/reference/step4-test-vectors.json`](../reference/step4-test-vectors.json),
-and a test checks the code against that file.
+form. The published vectors are in three files, and tests check the code
+against each:
+
+- [`step4-test-vectors.json`](../reference/step4-test-vectors.json): the
+  derivations, and two statements;
+- [`change-entry-test-vectors.json`](../reference/change-entry-test-vectors.json):
+  the change entry, whole, in each of its layouts;
+- [`entry-test-vectors.json`](../reference/entry-test-vectors.json): ordinary
+  entries, whole, the proof on a connection, a hand-over, a key channel, a
+  share, an offer, an act and a message. It has proofs that must be refused
+  too: an implementation that takes one of them checks a signature by another
+  rule than this one.
+
+A **hybrid seal** below is X25519 and ML-KEM-768 together: an ephemeral
+X25519 key (32), an ML-KEM ciphertext (1,088), a nonce (12), the ciphertext
+and a tag (16): 1,148 bytes more than what it seals. It is made for a
+**purpose**, a label and what it names, and opens for no other
+(`hybrid.rs`; decision 2026-12-16 (post-quantum seals), rules 1 and 2). It has
+vectors of its own in
+[`encryption-test-vectors.md`](../reference/encryption-test-vectors.md).
 
 ### 9.1 What Is Derived (decision §2.1, §2.2, §5)
 
 A channel is a secret of 32 bytes. Each thing is derived from it with
-HKDF-SHA256, with an empty salt, under a label of its own. The labels are in
-`protocol.rs`, and no label begins another.
+HKDF-SHA256, with an empty salt, under a label of its own. Each is 32 bytes,
+but an ML-KEM seed, which is 64. The labels are in `protocol.rs`, and no
+label begins another.
 
 | What | From | Label (`info`) |
 |---|---|---|
@@ -444,7 +462,12 @@ HKDF-SHA256, with an empty salt, under a label of its own. The labels are in
 | The seed of a channel's signing key (Ed25519) | the channel's secret | `cordelia v2 sign` |
 | The personal channel's secret | the person secret | `cordelia v2 personal` |
 | The secret of a channel of the person's own, by name | the person secret | `cordelia v2 own`, the name's length, the name |
+| The messages channel's secret | the person secret | `cordelia v2 messages` |
 | A pair channel's secret | X25519 of the two devices' keys | `cordelia v2 pair`, the two public keys, the lower first |
+| A share pair channel's secret (decision 2026-10-10 §3.1) | X25519 of the two devices' keys | `cordelia v2 share pair`, the two public keys, the lower first |
+| A shared channel's secret (decision 2026-10-10 §2.1) | the channel's seed | `cordelia v2 shared`, the hash of its relays |
+| The secret of a device's key channel (decision 2026-12-16 (post-quantum seals), rule 7) | the device's public key | `cordelia v2 key channel` |
+| A device's ML-KEM-768 seed, 64 bytes (the same, rule 5) | the seed in `identity.key` | `cordelia v2 kem seed` |
 | A locked channel's secret (its derivation only, decision §11) | the person secret and the lock's key, 64 bytes | `cordelia v2 locked`, the name's length, the name |
 | The secret of the phrase's channel | the phrase's 16 bytes | `cordelia v2 recovery` |
 | The seed of the phrase's signing key | the phrase's 16 bytes | `cordelia v2 phrase sign` |
@@ -456,8 +479,19 @@ HKDF-SHA256, with an empty salt, under a label of its own. The labels are in
   which is `cordelia_pk1...`. Neither is read as the other.
 - **A name** is in its one spelling (decision 2026-09-30 §4.5), at least one
   byte, and another spelling is refused and not tidied.
-- **A pair channel** refuses a key that is not a usable public key, the
-  device's own key, and a shared secret that is all zeros.
+- **A pair channel, and a share pair channel,** refuse a key that is not a
+  usable public key, the device's own key, that key with its top bit flipped
+  (the same key to X25519), and a shared secret that is all zeros. The keys
+  are written as Ed25519 public keys. X25519 takes the same two keys, each
+  converted.
+- **The hash of a shared channel's relays** is SHA-256 of `cordelia v2 relays`
+  and the list of them as a card holds it (§9.10). So the same seed at other
+  relays is another channel.
+- **A key channel is no secret:** anyone who knows a device's public key can
+  derive it. Once the device's first entry there has come, a relay deletes
+  what others wrote there and takes no more of it.
+- **An ML-KEM seed** is d and then z (FIPS 203). It comes from the seed and
+  never from the Ed25519 scalar.
 - **A slot** is `HMAC-SHA256(slot key, "cordelia:slot:v1:" || name)`, as for
   the older kind. The slot key is derived, so it changes with the channel's
   secret. One slot is not under a slot key: the change entry's (§9.6).
@@ -514,7 +548,9 @@ author can sign two entries at one revision, and they have two IDs.
 it stores an entry and a device makes on what it is sent: the revision is
 within its bound; the content is of an allowed size; the author's key and the
 channel's ID are usable public keys (under a point of small order anyone can
-make a signature that is accepted); and both signatures hold.
+make a signature that is accepted); and both signatures hold, by the one rule
+that the [threat model](../security/threat-model.md#the-limits-of-the-cryptography)
+gives.
 
 **The content** is a nonce (12), a ciphertext and a tag (16), AES-256-GCM
 under the channel's entry key. Its associated data is `cordelia v2 content`,
@@ -656,25 +692,32 @@ phrase's channel and each has to know the change entry's slot from any other.
 It is signed by the phrase's key and by the key of the phrase's channel, as
 every entry is by its author and its channel.
 
-**Its content is always 32,768 bytes,** in two sealed parts and a lineage
-in the clear (decision 2026-10-24 (removal), rule 13). Each part is a nonce
-(12), a ciphertext and a tag (16), and is one size whatever it says: what it
-says is filled up with zeros inside the encryption.
+**Its content is always 65,536 bytes,** in two sealed parts and a lineage
+in the clear (decision 2026-10-24 (removal), rule 13; decision 2026-12-16
+(post-quantum seals), rule 15). Each part is a nonce (12), a ciphertext and a
+tag (16), and is one size whatever it says: what it says is filled up with
+zeros inside the encryption.
 
 ```text
-offset     0  the part for the devices  28672 bytes, under the statement key
-offset 28672  the part for the phrase    1024 bytes, under the phrase's sealing key
-offset 29696  the lineage                3072 bytes, in the clear
+offset     0  the part for the devices  61440 bytes, under the statement key
+offset 61440  the part for the phrase    1024 bytes, under the phrase's sealing key
+offset 62464  the lineage                3072 bytes, in the clear
 ```
 
-**The part for the devices does not move or grow** (`CHANGE_ENTRY_DEVICES_PART_BYTES`
-is fixed, not derived). In the layout of `v0.2.0-alpha.17` and earlier the part for
-the phrase was the last 4,096 bytes, and there was no lineage. A device of
-those versions opens the part for the devices of an entry of this layout as it
-opens its own, and applies the change. Its commands open the part for the
-phrase at its old place, find that it does not open, and refuse: a change
-made over an entry of this layout is made on a device of this version.
-`change-entry-test-vectors.json` pins the three sizes.
+**Two older layouts are still opened, and never made.** Each is 32,768 bytes,
+and its part for the devices is the first 28,672, with each secret sealed by
+X25519 alone in 92 bytes:
+
+- `v0.2.0-alpha.18` to `alpha.23`: the part for the phrase is the 1,024 bytes
+  after it, and the lineage the last 3,072;
+- `v0.2.0-alpha.17` and earlier: the part for the phrase is the last 4,096
+  bytes, and there is no lineage.
+
+The size and the lineage's mark tell the three apart. A device opens a
+secret of an older layout only while the change it stands on is of one
+(decision 2026-12-16 (post-quantum seals), rule 14).
+`change-entry-test-vectors.json` pins every place and size, and has an entry
+of each.
 
 The associated data of the part for the devices is
 `cordelia v2 change devices`, the statement's number and the phrase's public
@@ -684,7 +727,8 @@ two. So a part is no part of another entry.
 ```text
 for the devices   the signed statement's length, the signed statement,
                   a count, and for each device of the statement, in the
-                  statement's order, the secret sealed to its key (92)
+                  statement's order, the secret in a hybrid seal to its
+                  keys (1180)
 for the phrase    the secret (32), a count from 0 to 8, and for each
                   earlier generation its number (8) and its secret (32),
                   the newest first
@@ -713,12 +757,15 @@ lineage of a chain of 256 needs 2,074 (`MAX_LINEAGE_BYTES`).
   lineage matches: it keeps an entry whose lineage is not in its form as
   one with no lineage, by the store's rule.
 
-- **A secret sealed to a device** is 92 bytes: an ephemeral X25519 key (32),
-  a nonce (12), the 32 bytes and a tag (16), as the node seals to a key
-  (`ecies-envelope-encryption.md` §4). The wrapping key is derived under
-  `cordelia v2 change secret`, the statement's number and the phrase's key:
-  what was sealed to a device for any other use, or for another statement,
-  does not open as this statement's secret.
+- **A secret sealed to a device** is a hybrid seal of 1,180 bytes. Its
+  purpose is `cordelia v2 change secret`, the statement's number and the
+  phrase's key: what was sealed to a device for any other use, or for another
+  statement, does not open as this statement's secret. In an older layout it
+  is an ephemeral X25519 key (32), a nonce (12), the 32 bytes and a tag (16)
+  (`ecies-envelope-encryption.md` §4), under a key derived with the same
+  bytes as its `info`.
+- **A change lists at most 32 devices** (`MAX_CHANGE_DEVICES`), so that a
+  seal for each fits. A statement of an older layout may list 64.
 - **The earlier secrets** are in order of number, and by the secret where
   two generations have one number, the newer first, none twice, each of a
   statement before this one.
@@ -734,7 +781,7 @@ lineage of a chain of 256 needs 2,074 (`MAX_LINEAGE_BYTES`).
 - **A count above the number of devices, or anything after the sealed
   secrets but zeros,** is refused, whoever reads.
 
-### 9.7 The Names of the Personal Channel, and of the Other Two
+### 9.7 The Names of the Personal Channel, and of the Other Three
 
 Each is the name of an entry, inside the ciphertext, in the channel named.
 
@@ -744,12 +791,20 @@ Each is the name of an entry, inside the ciphertext, in the channel named.
 | Personal | `added/<the new device's key>` | A signed record of an addition (§9.5). Each device that adds the key has an entry of its own there | §6 |
 | Personal | `applied/<the device's key>` | The number of the statement the device has applied, in digits; and ` sent` after it once the device has sent what it carried | §8 |
 | Personal | `left/<the device's key>` | A device's word that it has left, written before it starts again under another phrase or with another key | §5.2 |
+| Personal | `reached/<the device's key>` | A device's word that what it carried is at the relays it names, where the others are out of reach (`reached.rs`) | 2026-10-19, rules 4 and 5 |
+| Personal | `kem/<the device's key>` | The device's ML-KEM key, signed: a form byte, 1, the key (1,184) and the device's signature (64) over `cordelia v2 kem key`, its Ed25519 key, the form byte and the key | 2026-12-16 (post-quantum seals), rules 6 and 7 |
+| Personal | `shared/<the device's key>` | The device's list of shared channels, subscriptions and labels (`acts.rs`) | 2026-10-10 §3.4 |
+| Personal | `made/<a shared channel's ID, in hex>` | The change that the device followed when it made the channel: its number (8) and its hash (16) | 2026-10-24 (removal), rule 25 |
+| A key channel | `kem` | The same signed ML-KEM key, at revision 1 | 2026-12-16 (post-quantum seals), rule 7 |
 | The phrase's | `change` | The change entry (§9.6). The name gives the slot, and the content holds no name | §2.2, §4.6 |
-| A pair channel | `hand-over` | The hand-over (§9.8). Nothing else in a pair channel is read | §2.2, §6 |
+| A pair channel | `hand-over` | The hand-over (§9.8) | §2.2, §6 |
+| A pair channel | `hand-over/<the hash>/<n>` | A part of the change entry that the hand-over brings, `n` from 0 to 2 (§9.8). Nothing else in a pair channel is read | 2026-12-16 (post-quantum seals), rule 16 |
 
 A key is written `cordelia_pk1...`. Only a device's own entry under
-`applied/` and `left/` with its key, and under a `name/`, is its word,
-whatever another key wrote there. A word under `name/` is read as a name only
+`applied/`, `left/`, `reached/` and `shared/` with its key, and under a
+`name/`, is its word, whatever another key wrote there. What is under `kem/`
+is taken from any author's entry, since the device named signed the ML-KEM key
+in it. A word under `name/` is read as a name only
 where it is one that this version would itself map, in its one spelling:
 anything else is counted and never shown (decision §16).
 
@@ -761,22 +816,33 @@ The value of the entry `hand-over` in a pair channel (`hand_over.rs`):
 made           8      when it was made, in seconds, in UTC, by the clock
                       of the device that adds
 statement      its length, then the signed statement the adder has applied
-secret         32     the person secret of that statement
-statement key  32
-change entry   channel's ID 32, slot 32, author's signature 64,
-               channel's signature 64, content 32768
+sealed         1212   the person secret of that statement (32) and the
+                      statement key (32), in one hybrid seal to the new
+                      device
+change entry   32     SHA-256 of the change entry, as its parts carry it
 records        1 byte: how many, from 0 to 2; then for each its length and
                the signed record
 ```
 
-- The change entry is carried whole, so that the new device can keep it and
-  show it to a relay. Its author and its revision are the statement's phrase
+- **The secret and the statement key are never in the clear** in a pair
+  channel, whose secret is X25519 of two public keys. The seal's purpose is
+  `cordelia v2 hand-over seal`, the adder's key and the new device's key.
+- **The change entry goes beside it,** whole, so that the new device can keep
+  it and show it to a relay. It is the channel's ID (32), the slot (32), the
+  author's signature (64), the channel's signature (64) and the content
+  (65,536, or 32,768 in an older layout): 65,728 bytes at most, more than one
+  entry's value may hold. So it is cut in three: each part is a third, rounded
+  up, and the last is what is left. Part `n` is the value of the entry
+  `hand-over/<the hash in hex>/<n>`, from 0. The
+  parts are taken only where they join to bytes of the hash that the hand-over
+  names. The change entry's author and its revision are the statement's phrase
   key and number, and are not written a second time.
 - The first record is the record of the addition. The second, where there
   is one, is the record of the adder's own addition. A key that the statement
   already lists is handed the change with no record.
-- At every bound together it is 54,275 bytes (`MAX_HAND_OVER_BYTES`), which
-  with its name is within what one entry may hold.
+- At every bound together the value is 22,495 bytes (`MAX_HAND_OVER_BYTES`),
+  so the entry is one of 32 KB. So is each part beside it, or one of 16 KB
+  where the change entry is of an older layout.
 - **A hand-over that is read holds together,** and one that does not is
   refused, by whoever makes it and by whoever reads it: the phrase's key
   signed the statement; the statement commits to the secret; the change entry
@@ -789,6 +855,134 @@ records        1 byte: how many, from 0 to 2; then for each its length and
   above the adder's last (decision §2.2): it orders the hand-overs of one
   device to another, and can run ahead of any clock. The time that is judged
   is the one inside.
+
+### 9.9 The Proof on a Connection (decision §2.4, item 3)
+
+A relay hands a channel's entries only to a connection that has proved that
+it holds the channel's key (`proof.rs`). The proof is 64 bytes: the channel's
+signing key signs `cordelia v2 proof` and these 96:
+
+```text
+session        32   what both ends export from this one TLS session, under
+                    the label `EXPORTER-cordelia v2 session`
+prover         32   the node key of the end that proves
+channel's ID   32
+```
+
+Both ends know the first two from the connection, so what is sent is the
+channel's ID and the signature. A proof made on another connection does not
+hold, nor one that the other end made.
+
+### 9.10 The Card, and the Share (decision 2026-10-10 §2.1, §3.1)
+
+A card is what a device needs to hold a shared channel (`share.rs`):
+
+```text
+seed     32
+relays   1 byte: how many, 1 or 2; then each relay's key (32), the lower
+         first
+```
+
+A share is one entry in the share pair channel of the sharer and the taker,
+under the name `share/` and the channel's ID in hex. Its value, tagged as
+other bytes, is always 1,943 bytes (`SHARE_VALUE_BYTES`), so the content is
+2,048:
+
+```text
+form     1      1
+made     8      seconds since 1970, by the sharer's clock
+for      32     the taker's key
+sealed   1245   the card, filled with zeros to 97 bytes, in a hybrid seal
+                to the taker
+         then zeros
+```
+
+The seal's purpose is `cordelia v2 share seal`, the sharer's key, the taker's
+key and the channel's ID. The card that is opened must give that very ID.
+
+### 9.11 The Offer (decision 2026-10-10 §7)
+
+When a shared channel is reset, its maker writes an offer: the new channel,
+with its seed sealed to each key that stays (`shared.rs`). It is the value of
+the entry `anew/<the maker's key>` in the old channel, tagged as other bytes,
+and always 61,365 bytes (`SHARED_ANEW_VALUE_BYTES`), so the content is 65,536:
+
+```text
+form     1      5
+made     8      seconds since 1970, by the maker's clock
+new      32     the new channel's ID
+relays   as a card holds them
+seals    1 byte: how many, from 1 to 48; then for each: the key (32), and
+         the new seed in a hybrid seal to it (1180)
+         then zeros
+```
+
+- **The seal's purpose** is `cordelia v2 anew seal`, the old channel's ID and
+  the new one's. The seed that is opened, with the relays the offer names, must
+  give the new ID.
+- **A device that has made no offer** writes the form and then zeros, at the
+  same size. So every device's entry there is one size, whatever it says.
+- **A key stands once,** and each is a usable public key. A reader takes the
+  seals in any order.
+- **Refused:** a `made` above 2^40, and an offer whose new channel is the old
+  one.
+
+### 9.12 An Act of a List (decision 2026-10-10 §3.4)
+
+A device's list in the personal channel (`shared/`, §9.7) is made of acts
+(`acts.rs`), each signed by the device that made it, so that a list can carry
+another device's. An act is an item's fields, and then:
+
+```text
+time       8    when it was made, in seconds since 1970, by the maker's
+                clock; at most 2^40
+count      8    what orders two acts at that greatest time; 0 below it
+maker      32   the key of the device that made it
+signature  64   the maker's
+```
+
+The maker signs `cordelia v2 act`, the item's kind (1 byte) and every field up
+to the signature. The items, a length being one byte unless it says otherwise:
+
+```text
+1  filing        the channel's ID (32), its card (65 or 97), the length of
+                 the name it is filed under, the name, and how it came: 0
+                 made; 1 taken, and the key it is from (32); 2 moved, and
+                 the ID of the channel it is from (32)
+2  drop          the channel's ID (32)
+3  subscription  the channel's ID (32), the length of the agent's name, the
+                 name, and 1 subscribed or 0 not
+4  label         a key (32), the label's length (2), 0 for none, and the
+                 label
+```
+
+A filing whose card is not the channel's is refused.
+
+### 9.13 A Message, and its ID (decision 2026-10-09 §2.2)
+
+The value of a message between a person's own agents (`message.rs`), tagged as
+other bytes and always 1,936 bytes (`AGENT_MESSAGE_VALUE_BYTES`), so the
+content is 2,048:
+
+```text
+form       1    1
+flags      1    bit 0: it asks for an answer; every other bit is 0
+sent       8    seconds since 1970, by the sender's clock
+nonce      16   random
+thread     16   the ID of the message that began the thread, or zeros
+answers    16   the ID of the message that it answers, or zeros
+from       its length (2), then the agent's name, 1 to 200 bytes
+to         1 byte: 1 one name, 2 every name; then the name's length (2),
+           which is 0 for every name, and the name
+link       its length (1), then `owner/repo#n`, up to 151 bytes, or nothing
+body       its length (2), then the text, 1 to 1,024 bytes
+           then zeros
+```
+
+**A message's ID** is the first 16 bytes of SHA-256 of
+`cordelia v2 message id`, the key of the device that signs it, and the whole
+value, its zeros included. A message in a shared channel is of another form
+(decision 2026-10-10 §6.1), and its ID is made the same way.
 
 ---
 
