@@ -242,8 +242,12 @@ With min_warm_tenure = 300s and random promotion:
   With 8 warm peers and random selection, expected time to fill 3 more
   Hot slots: 3 × tick_interval / (attacker_fraction_of_warm). If honest
   peers also exist in warm, attacker fraction < 1.0.
-- With per_ip_limit = 5, attacker needs 2+ IPs minimum.
-- Total attacker cost: 2 IPs × 300s = 10 minutes to fill hot set.
+- With per_ip_limit = 16 (raised for a household or an office behind one
+  address, issue #40), one IP can hold all 10. The per-/24 limit of 20
+  still bounds a subnet.
+- Total attacker cost: one IP, and some 10 minutes to fill the hot set.
+  The time is the tenure's and random promotion's, at any bound for an
+  address.
 
 **If min_warm_tenure = 60s:** Attacker fills hot set in 2 minutes.
 Too fast for operator detection.

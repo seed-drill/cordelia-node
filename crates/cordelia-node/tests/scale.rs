@@ -241,11 +241,11 @@ fn the_population_of_each_stage_is_the_records() {
             true => {
                 assert_eq!(office.len(), 3, "{stage:?}");
                 assert!(office.iter().all(|q| q.profile == Profile::Heavy));
-                assert_eq!(p.office_order.len(), 9);
+                assert_eq!(p.office_order.len(), population::OFFICE_DEVICES);
                 let mut order = p.office_order.clone();
                 order.sort();
                 order.dedup();
-                assert_eq!(order.len(), 9);
+                assert_eq!(order.len(), population::OFFICE_DEVICES);
             }
             false => assert!(office.is_empty() && p.office_order.is_empty()),
         }

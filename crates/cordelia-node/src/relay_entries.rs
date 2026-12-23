@@ -5099,21 +5099,23 @@ mod tests {
         not_now(at.pull(1, 1, &proved, mark, after));
         assert_eq!(breaches(&at, 1), (0, 0));
 
-        // An address. Five keys at it are each handed all that a key may
-        // be in pages, and a sixth what is left to pages there.
+        // An address. As many keys at it as it may have connections are
+        // each handed all that a key may be in pages, and one more what
+        // is left to pages there.
         let home = address(50);
         let at_home = |n: u8| Who {
             peer: Box::leak(Box::new(peer(n))),
             address: home,
             listed: false,
         };
-        assert_eq!(MAX_CONNECTIONS_PER_IP, 5);
-        for n in 10..15 {
+        let keys = MAX_CONNECTIONS_PER_IP as u8;
+        for n in 10..10 + keys {
             assert!(lock(&at.rates).handed(&peer(n), home, MINUTE - LARGEST));
         }
-        assert!(lock(&at.rates).handed(&peer(15), home, 4 * LARGEST));
-        // A seventh key there is refused a page of a channel it proved.
-        let seventh = at_home(16);
+        let left = u64::from(keys - 1) * LARGEST;
+        assert!(lock(&at.rates).handed(&peer(10 + keys), home, left));
+        // One more key there is refused a page of a channel it proved.
+        let another = at_home(11 + keys);
         let pull = EntryPull {
             channel: channel(1),
             mark: relay::NO_MARK,
@@ -5122,7 +5124,7 @@ mod tests {
         };
         not_now(
             at.entries
-                .pulling(&at.db, &at.rates, &seventh, &proved, &pull),
+                .pulling(&at.db, &at.rates, &another, &proved, &pull),
         );
         // It shows an earlier entry, and is handed the one that is held.
         let show = |who: &Who| {
@@ -5140,11 +5142,11 @@ mod tests {
                 NOW,
             )
         };
-        assert_eq!(shown(show(&seventh)), ShowAnswer::Another(later.to_wire()));
+        assert_eq!(shown(show(&another)), ShowAnswer::Another(later.to_wire()));
         // That was the address's room for one answer. Whoever shows from
         // that address after it is told "not now", for the minute: that
         // room can be used up from the address itself (§2.5).
-        assert!(matches!(show(&at_home(17)), Answer::NotNow));
+        assert!(matches!(show(&at_home(12 + keys)), Answer::NotNow));
         assert_eq!(
             lock(&at.rates)
                 .breaches_of_address(home)
@@ -5182,21 +5184,22 @@ mod tests {
         );
 
         // An address: its connections are handed in pages, between them,
-        // five times what one may be, less the room for one answer to a
-        // show. Five peers at one address are each handed all that a
-        // connection may be in pages, and a sixth what the address has
-        // left for them.
+        // MAX_CONNECTIONS_PER_IP times what one may be, less the room for
+        // one answer to a show. That many peers at one address are each
+        // handed all that a connection may be in pages, and one more what
+        // the address has left for them.
         let home = address(50);
         let at_home = |n: u8| Who {
             peer: Box::leak(Box::new(peer(n))),
             address: home,
             listed: false,
         };
-        assert_eq!(MAX_CONNECTIONS_PER_IP, 5);
-        for n in 10..15 {
+        let keys = MAX_CONNECTIONS_PER_IP as u8;
+        for n in 10..10 + keys {
             assert!(lock(&at.rates).handed(&peer(n), home, MINUTE - LARGEST));
         }
-        assert!(lock(&at.rates).handed(&peer(15), home, 4 * LARGEST));
+        let left = u64::from(keys - 1) * LARGEST;
+        assert!(lock(&at.rates).handed(&peer(10 + keys), home, left));
         // Another key at that address has a connection's allowance of its
         // own, and the address has none left for a page: nothing is
         // handed.
@@ -5214,11 +5217,11 @@ mod tests {
                 },
             )
         };
-        not_now(pull(&at_home(16), 1));
-        not_now(pull(&at_home(16), 2));
+        not_now(pull(&at_home(11 + keys), 1));
+        not_now(pull(&at_home(11 + keys), 2));
         // However often, and under whatever key: refused, and no breach
         // of the address.
-        for n in 17..17 + 2 * BAN_THRESHOLD as u8 {
+        for n in 12 + keys..12 + keys + 2 * BAN_THRESHOLD as u8 {
             not_now(pull(&at_home(n), 1));
         }
         assert_eq!(

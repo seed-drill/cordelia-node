@@ -656,8 +656,8 @@ impl Run {
     }
 
     /// Step 4: the office's devices stopped, given its one address, and
-    /// started again in the seed's order; then until each relay holds 5
-    /// connections from it, or two minutes.
+    /// started again in the seed's order; then until each relay holds a
+    /// connection from each of its devices, or two minutes.
     fn move_the_office(&self) -> bool {
         let order = self.plan.population.office_order.clone();
         if order.is_empty() {
@@ -680,11 +680,13 @@ impl Run {
         }
         let until = self.now() + 120.0;
         while self.now() < until {
-            let five = (0..self.plan.relays).all(|r| {
+            // Every one of the office's devices, at each relay (rule 6 of
+            // §2.2, as amended for issue #40).
+            let all = (0..self.plan.relays).all(|r| {
                 self.office_connections(r)
-                    .is_some_and(|n| n >= cordelia_core::protocol::MAX_CONNECTIONS_PER_IP)
+                    .is_some_and(|n| n >= crate::population::OFFICE_DEVICES)
             });
-            if five {
+            if all {
                 return true;
             }
             std::thread::sleep(Duration::from_secs(2));

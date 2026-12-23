@@ -7,7 +7,7 @@
 
 use cordelia_core::load::TurnedAway;
 use cordelia_core::protocol;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
@@ -55,12 +55,16 @@ pub const QUEUE_ITEM_PUSH: usize = protocol::QUEUE_ITEM_PUSH;
 
 /// Sliding window counter for rate limiting.
 ///
-/// Tracks event timestamps in a sliding window. O(1) amortized check.
+/// Tracks event timestamps in a sliding window. O(1) amortized check: the
+/// times are kept oldest first, so those that have left the window are
+/// dropped from the front (issue #40). An address's counter holds up to
+/// 48,000 times, and a scan of them all at each request would cost the
+/// square of that in a minute.
 #[derive(Debug, Clone)]
 pub struct RateCounter {
     window: Duration,
     max_count: u32,
-    timestamps: Vec<Instant>,
+    timestamps: VecDeque<Instant>,
 }
 
 impl RateCounter {
@@ -68,48 +72,56 @@ impl RateCounter {
         Self {
             window,
             max_count,
-            timestamps: Vec::new(),
+            timestamps: VecDeque::new(),
         }
+    }
+
+    /// The times at or before which an event has left the window, if any
+    /// time is so early.
+    fn cutoff(&self) -> Option<Instant> {
+        Instant::now().checked_sub(self.window)
     }
 
     /// Record an event. Returns true if within limit, false if exceeded.
     pub fn check_and_record(&mut self) -> bool {
-        let now = Instant::now();
-        let cutoff = now - self.window;
-
-        // Remove expired entries
-        self.timestamps.retain(|t| *t > cutoff);
-
+        if let Some(cutoff) = self.cutoff() {
+            while self.timestamps.front().is_some_and(|t| *t <= cutoff) {
+                self.timestamps.pop_front();
+            }
+        }
         if self.timestamps.len() >= self.max_count as usize {
             false
         } else {
-            self.timestamps.push(now);
+            self.timestamps.push_back(Instant::now());
             true
         }
     }
 
     /// Check without recording.
     pub fn would_exceed(&self) -> bool {
-        let now = Instant::now();
-        let cutoff = now - self.window;
-        let active = self.timestamps.iter().filter(|t| **t > cutoff).count();
-        active >= self.max_count as usize
+        self.count() >= self.max_count as usize
     }
 
-    /// Current count within window.
+    /// Current count within window: those after the cutoff, found by a
+    /// binary search of the times, which are in order.
     pub fn count(&self) -> usize {
-        let now = Instant::now();
-        let cutoff = now - self.window;
-        self.timestamps.iter().filter(|t| **t > cutoff).count()
+        let gone = self.cutoff().map_or(0, |cutoff| {
+            self.timestamps.partition_point(|t| *t <= cutoff)
+        });
+        self.timestamps.len() - gone
     }
 }
 
-/// Sliding window counter for bytes.
+/// Sliding window counter for bytes. It keeps the sum of what is in the
+/// window, so that a look at it is O(1) amortized, as for [`RateCounter`]
+/// (issue #40).
 #[derive(Debug, Clone)]
 pub struct ByteCounter {
     window: Duration,
     max_bytes: u64,
-    events: std::collections::VecDeque<(Instant, u64)>,
+    events: VecDeque<(Instant, u64)>,
+    /// The bytes of `events`.
+    sum: u64,
 }
 
 impl ByteCounter {
@@ -117,21 +129,22 @@ impl ByteCounter {
         Self {
             window,
             max_bytes,
-            events: std::collections::VecDeque::new(),
+            events: VecDeque::new(),
+            sum: 0,
         }
     }
 
     /// The bytes recorded within the window.
     pub fn total(&mut self) -> u64 {
         let now = Instant::now();
-        while self
-            .events
-            .front()
-            .is_some_and(|(at, _)| now.duration_since(*at) >= self.window)
-        {
+        while let Some((at, bytes)) = self.events.front().copied() {
+            if now.duration_since(at) < self.window {
+                break;
+            }
             self.events.pop_front();
+            self.sum -= bytes;
         }
-        self.events.iter().map(|(_, bytes)| bytes).sum()
+        self.sum
     }
 
     /// How many more bytes fit in the window now.
@@ -142,6 +155,7 @@ impl ByteCounter {
     /// Record `bytes`, whether or not they fit.
     pub fn record(&mut self, bytes: u64) {
         self.events.push_back((Instant::now(), bytes));
+        self.sum += bytes;
     }
 
     /// Record `bytes`. Returns false, recording nothing, if that would take
@@ -150,7 +164,7 @@ impl ByteCounter {
         if bytes > self.room() {
             return false;
         }
-        self.events.push_back((Instant::now(), bytes));
+        self.record(bytes);
         true
     }
 }
@@ -418,6 +432,43 @@ mod tests {
         );
         five.record_breach();
         assert!(five.has_recent_breach());
+    }
+
+    /// A counter's look at its window costs no more as the window fills
+    /// (issue #40): an address's whole allowance of entry requests, 16
+    /// connections' worth, is counted well within its window, and what
+    /// leaves the window is no longer counted. A scan of every time at
+    /// each request took longer than the window here.
+    #[test]
+    fn a_full_window_is_counted_well_within_it() {
+        let most = protocol::ENTRY_REQUESTS_PER_PEER_PER_MINUTE * MAX_CONNECTIONS_PER_IP as u32;
+        let began = Instant::now();
+        let mut counter = RateCounter::new(Duration::from_secs(60), most);
+        for _ in 0..most {
+            assert!(counter.check_and_record());
+        }
+        assert!(!counter.check_and_record());
+        assert!(counter.would_exceed());
+        assert_eq!(counter.count(), most as usize);
+        let mut bytes = ByteCounter::new(Duration::from_secs(60), u64::from(most));
+        for _ in 0..most {
+            assert!(bytes.check_and_record(1));
+        }
+        assert!(!bytes.check_and_record(1));
+        assert_eq!(bytes.total(), u64::from(most));
+        let took = began.elapsed();
+        assert!(took < Duration::from_secs(2), "{most} took {took:?}");
+
+        let mut counter = RateCounter::new(Duration::from_millis(200), 3);
+        assert!(counter.check_and_record());
+        assert!(counter.check_and_record());
+        assert!(counter.check_and_record());
+        assert!(counter.would_exceed());
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(counter.count(), 0, "what left the window is not counted");
+        assert!(!counter.would_exceed());
+        assert!(counter.check_and_record());
+        assert_eq!(counter.count(), 1);
     }
 
     #[test]

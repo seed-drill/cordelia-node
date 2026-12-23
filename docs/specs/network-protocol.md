@@ -1053,7 +1053,7 @@ are not held back by this, and are few.
 The limits on bytes are the ones the older kind of channel had, with the
 same numbers. Bytes and
 requests are each counted for the connection and for its address: all the
-connections from one address share 5 times a connection's allowance
+connections from one address share 16 times a connection's allowance
 (`MAX_CONNECTIONS_PER_IP`). Requests on these streams have a count of their
 own. New channels are counted by address alone.
 
@@ -1610,7 +1610,7 @@ node_id = "cordelia_pk1..."
 | Limit | Default | Rationale |
 |-------|---------|-----------|
 | Max inbound connections | 200 | Prevent connection exhaustion |
-| Max connections per IP | 5 | Block naive Sybil from single host |
+| Max connections per IP | 16 | A household or an office of five behind one address; blocks naive Sybil from a single host (issue #40) |
 | Max connections per /24 subnet | 20 | Block Sybil from single subnet |
 | Max concurrent streams per connection | 8 (64 with a relay configured by key, §2.1) | Prevent stream exhaustion; bound quinn's reassembly on each connection |
 
@@ -1904,7 +1904,7 @@ relay_ask_again_secs = 600                 # Relays only
 ```toml
 [limits]
 max_inbound_connections = 200
-max_connections_per_ip = 5
+max_connections_per_ip = 16
 max_connections_per_subnet = 20         # /24
 max_streams_per_connection = 64
 max_item_bytes = 65536                  # 64 KB

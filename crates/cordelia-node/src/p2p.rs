@@ -6962,28 +6962,31 @@ mod tests {
         assert_eq!(rates.by_peer[&peer(1)].breach_count, 0);
 
         // The address: its connections are handed in pages, between
-        // them, what five may be, less the room for one answer to a show.
-        // Five keys at it are each handed all that a key may be in pages;
-        // a sixth, which has a connection's allowance of its own, is
-        // handed what the address has left for pages, and then nothing.
+        // them, what MAX_CONNECTIONS_PER_IP may be, less the room for one
+        // answer to a show. That many keys at it are each handed all that
+        // a key may be in pages. One more, which has a connection's
+        // allowance of its own, is handed what the address has left for
+        // pages, and then nothing.
         let home: std::net::IpAddr = "192.0.2.8".parse().unwrap();
-        for n in 10..10 + MAX_CONNECTIONS_PER_IP as u8 {
+        let keys = MAX_CONNECTIONS_PER_IP as u8;
+        for n in 10..10 + keys {
             assert!(!rates.handed(&peer(n), home, MINUTE - SHOW + 1), "{n}");
             assert!(rates.handed(&peer(n), home, MINUTE - SHOW), "{n}");
         }
+        let (more, other) = (peer(10 + keys), peer(11 + keys));
         let left = u64::from(MAX_CONNECTIONS_PER_IP as u32 - 1) * SHOW;
-        assert_eq!(rates.pull_room(&peer(20), home), left);
-        assert!(rates.handed(&peer(20), home, left));
-        assert!(!rates.handed(&peer(20), home, 1));
+        assert_eq!(rates.pull_room(&more, home), left);
+        assert!(rates.handed(&more, home, left));
+        assert!(!rates.handed(&more, home, 1));
         // The room that is left at that address is the one for the
         // answer to a show, under whichever key.
-        assert_eq!(rates.fetch_room(&peer(21), home), SHOW);
-        assert_eq!(rates.pull_room(&peer(21), home), 0);
+        assert_eq!(rates.fetch_room(&other, home), SHOW);
+        assert_eq!(rates.pull_room(&other, home), 0);
 
         // A request that hands nothing counts for nothing, also where
         // there is no room, and leaves nothing kept for an address.
         assert!(rates.handed(&peer(1), address, 0));
-        assert!(rates.handed(&peer(20), home, 0));
+        assert!(rates.handed(&more, home, 0));
         let quiet: std::net::IpAddr = "192.0.2.9".parse().unwrap();
         assert!(rates.handed(&peer(30), quiet, 0));
         assert!(!rates.by_address.contains_key(&quiet));
@@ -6991,7 +6994,8 @@ mod tests {
     }
 
     /// T3. A connection has an allowance, and so does its address: the
-    /// connections from one address share five times what one may send,
+    /// connections from one address share MAX_CONNECTIONS_PER_IP times
+    /// what one may send,
     /// in requests on the streams of entries and in bytes. A peer that
     /// reconnects, or comes back under another key, does not start again
     /// from nothing. Going over three times cuts a peer off.
@@ -7041,10 +7045,10 @@ mod tests {
             allowed,
             u64::from(ENTRY_REQUESTS_PER_PEER_PER_MINUTE) * MAX_CONNECTIONS_PER_IP as u64
         );
-        // Another address is not affected.
+        // Another address is not affected, for a key not used above.
         let elsewhere: std::net::IpAddr = "192.0.2.8".parse().unwrap();
         assert_eq!(
-            rates.request(&peer(9), elsewhere, Protocol::EntryPush),
+            rates.request(&peer(99), elsewhere, Protocol::EntryPush),
             Ok(())
         );
 
@@ -7063,11 +7067,19 @@ mod tests {
                 .is_ok(),
             "a new connection has its own allowance"
         );
+        // The address's share is MAX_CONNECTIONS_PER_IP connections'
+        // worth: new keys there push a connection's allowance each until
+        // it is used, and then no key pushes a byte.
+        for n in 2..MAX_CONNECTIONS_PER_IP as u8 {
+            assert_eq!(
+                rates.pushed(&peer(n), address, PUSH_BYTES_PER_PEER_PER_MINUTE),
+                Ok(()),
+                "{n}"
+            );
+        }
         assert!(
-            rates
-                .pushed(&peer(2), address, 4 * PUSH_BYTES_PER_PEER_PER_MINUTE)
-                .is_err(),
-            "the address's share is five connections' worth"
+            rates.pushed(&peer(60), address, 1).is_err(),
+            "the address's share is used"
         );
     }
 
@@ -7114,7 +7126,8 @@ mod tests {
     /// are counted, all of them together: a connection may make 3,000 in
     /// a minute, whichever of the five streams each is on. One more is
     /// refused, and is a breach, and as many breaches as cut a peer off
-    /// cut it off. The connections of one address share five times that.
+    /// cut it off. The connections of one address share
+    /// MAX_CONNECTIONS_PER_IP times that.
     /// The older kind's requests are counted apart, as they were.
     #[test]
     fn requests_on_the_streams_of_entries_are_counted_together() {
@@ -7173,7 +7186,8 @@ mod tests {
         }
 
         // The same address under new keys: each has its own count, until
-        // the address's share is used up, which is five connections'.
+        // the address's share is used up: MAX_CONNECTIONS_PER_IP
+        // connections'.
         let mut rates = Rates::default();
         let mut allowed = 0u64;
         let mut key = 1u8;

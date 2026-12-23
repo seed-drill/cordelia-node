@@ -288,6 +288,12 @@ impl Stage {
 /// The office's people: three heavy people (rule 6 of §2.2).
 pub const OFFICE_PEOPLE: usize = 3;
 
+/// The office's devices: three for each of its heavy people. Every one of
+/// them is connected at each relay, since one address may connect as many
+/// as `MAX_CONNECTIONS_PER_IP` (rule 6 of §2.2, as amended for issue #40).
+pub const OFFICE_DEVICES: usize = 9;
+const _: () = assert!(OFFICE_DEVICES <= cordelia_core::protocol::MAX_CONNECTIONS_PER_IP);
+
 /// The one address the office's devices share in the window: a /24 of
 /// its own in 127.0.0.0/8, which no person's address is in.
 pub const OFFICE_ADDRESS: Ipv4Addr = Ipv4Addr::new(127, 10, 0, 1);

@@ -687,7 +687,7 @@ No single peer can consume more than their share. If one peer floods, only their
 
 ```
 max_connections_total:     500   (GCU) / 2000 (GSV)
-max_connections_per_ip:    5
+max_connections_per_ip:    16
 max_connections_per_subnet: 20   (/24)
 max_streams_per_connection: 64   (quinn default is 256, we tighten)
 ```

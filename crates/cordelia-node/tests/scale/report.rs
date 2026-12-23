@@ -9,7 +9,7 @@ use std::path::Path;
 
 use crate::fleet::{Change, Is, KINDS, Sample, What};
 use crate::kept::Kept;
-use crate::population::Profile;
+use crate::population::{OFFICE_DEVICES, Profile};
 use crate::run::{Outcome, Plan, Run};
 
 // ── What is counted ─────────────────────────────────────────────────
@@ -2200,8 +2200,8 @@ fn bar_9(read: &Read) -> Line {
                 }
             }
             if has_office && read.run.setup.office_moved.is_some() {
-                lo += 5.0;
-                hi += 5.0;
+                lo += OFFICE_DEVICES as f64;
+                hi += OFFICE_DEVICES as f64;
             }
             // The other relay: one or two, but none while it is down or
             // within 120 s of its start again.
@@ -2261,11 +2261,13 @@ fn bar_9(read: &Read) -> Line {
     line(
         "Every running device stays connected",
         said.join("; "),
-        "at each sample, between the devices running 120 s or more and every device running \
-         or frozen in the last 90 s, with one or two for the other relay and the office's 5 \
-         (a device that counts a connection closed in the last 150 s is not looked for where \
-         this relay's warm churn closed a device's connection, or it started, then); none \
-         turned away for the bound or the subnet",
+        &format!(
+            "at each sample, between the devices running 120 s or more and every device running \
+             or frozen in the last 90 s, with one or two for the other relay and the office's \
+             {OFFICE_DEVICES} (a device that counts a connection closed in the last 150 s is not \
+             looked for where this relay's warm churn closed a device's connection, or it \
+             started, then); none turned away for the bound or the subnet"
+        ),
         holds,
     )
 }
@@ -2585,11 +2587,12 @@ fn model_of(read: &Read, r: usize, spans: &[(f64, f64)]) -> (f64, f64) {
             t += step;
         }
     }
-    // The office's 5 connected devices at each relay, all heavy.
+    // The office's connected devices at each relay, all of them heavy.
     if plan.stage.has_office() {
         let minutes: f64 = spans.iter().map(|(a, b)| b - a).sum::<f64>() / 60.0;
-        pulls += 5.0 * Profile::Heavy.pulled() as f64 * 6.0 * minutes;
-        shows += 5.0 * 6.0 * minutes;
+        let office = OFFICE_DEVICES as f64;
+        pulls += office * Profile::Heavy.pulled() as f64 * 6.0 * minutes;
+        shows += office * 6.0 * minutes;
     }
     (pulls, shows)
 }
@@ -2824,12 +2827,16 @@ fn bar_13(read: &Read, edits: &Edits) -> Line {
     )
 }
 
+/// Bar 14: each relay holds a connection from each of the office's
+/// devices, and turns none of them away (rule 6 of §2.2, as amended for
+/// issue #40: one address may connect 16).
 fn bar_14(read: &Read, edits: &Edits) -> Line {
+    let all = OFFICE_DEVICES;
     if !read.run.plan.stage.has_office() {
         return reported(
             "The office is as expected",
             "the small run has no office".into(),
-            "exactly 5 connections from its address at each relay",
+            &format!("exactly {all} connections from its address at each relay"),
         );
     }
     let keep = |_: f64, _: f64| true;
@@ -2862,10 +2869,11 @@ fn bar_14(read: &Read, edits: &Edits) -> Line {
             // device's connection, as bar 9 allows: the churn may close
             // one of the office's, and its next dial takes the place
             // again 10 s later at the soonest (the record of a relay out
-            // of reach §2). More than 5 is never excused.
-            if n < 5 && warm_churn_closed_lately(read, i, s.t) {
+            // of reach §2). More than the office's devices is never
+            // excused.
+            if n < all && warm_churn_closed_lately(read, i, s.t) {
                 after_churn += 1;
-            } else if n != 5 {
+            } else if n != all {
                 off.push(format!("{n} at {:.0} s", s.t));
             }
         }
@@ -2883,11 +2891,11 @@ fn bar_14(read: &Read, edits: &Edits) -> Line {
             read.end,
             &keep,
         );
-        holds &= off.is_empty() && away > 0.0 && for_a_time == 0.0;
+        holds &= off.is_empty() && away == 0.0 && for_a_time == 0.0;
         said.push(format!(
-            "relay {}: {} samples not 5 from the office's address{}, {after_churn} fewer within \
-             150 s after a warm churn closed a device; {away:.0} dials turned away for the \
-             address, {for_a_time:.0} refusals for a time",
+            "relay {}: {} samples not {all} from the office's address{}, {after_churn} fewer \
+             within 150 s after a warm churn closed a device; {away:.0} dials turned away for \
+             the address, {for_a_time:.0} refusals for a time",
             r + 1,
             off.len(),
             if off.is_empty() {
@@ -2913,9 +2921,11 @@ fn bar_14(read: &Read, edits: &Edits) -> Line {
     line(
         "The office is as expected",
         said.join("; "),
-        "exactly 5 from its address at each relay at every sample but the outage and the 120 s \
-         after, and fewer only within 150 s after that relay's warm churn closed a device's \
-         connection; other dials turned away and counted; no refusal for a time",
+        &format!(
+            "exactly {all} from its address at each relay at every sample but the outage and the \
+             120 s after, and fewer only within 150 s after that relay's warm churn closed a \
+             device's connection; no dial turned away for the address; no refusal for a time"
+        ),
         holds,
     )
 }
