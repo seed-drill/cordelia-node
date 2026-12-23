@@ -925,10 +925,19 @@ mod tests {
         );
     }
 
+    /// The C library behind the key exchange is built from the source that
+    /// `Cargo.lock` names, and is never one that the machine has:
+    /// `.cargo/config.toml` tells its build so, and cargo gives this test
+    /// the same setting.
+    #[test]
+    fn the_c_library_is_built_from_the_source_that_the_lock_names() {
+        assert_eq!(option_env!("AWS_LC_SYS_USE_SYSTEM"), Some("0"));
+    }
+
     /// A peer whose key exchange offers X25519 and no hybrid still connects
-    /// with a node of this version, whichever of them dials. They agree on X25519 either way, in a full handshake with no
-    /// retry. Over QUIC, each end then knows the other's key, and both get
-    /// the one session value.
+    /// with a node of this version, whichever of them dials. They agree on
+    /// X25519 either way, in a full handshake with no retry. Over QUIC, each
+    /// end then knows the other's key, and both get the one session value.
     #[tokio::test]
     async fn a_peer_that_offers_only_x25519_still_connects_both_ways() {
         let x25519 = (
