@@ -670,7 +670,7 @@ pub fn take_page(
         // since.
         let no_holding = page.mark == NO_MARK && page.entries.is_empty() && kept.place.is_some();
         if another_holding || no_holding {
-            kept_rows::start_again(conn, page.relay, channel)?;
+            start_again(conn, page.relay, channel, now)?;
         }
         let kept = kept_rows::kept(conn, page.relay, channel)?;
         // Whether anything waits to be sent to this relay, before the
@@ -719,14 +719,36 @@ fn through_the_door(
     Ok((each, read_again))
 }
 
-/// `relay` answered a proof of `channel` with no: it does not hold the
-/// channel. Nothing is kept of what it was sent, nor a place in it:
-/// everything the device holds of the channel is sent there again.
+/// `relay` answered a proof of `channel` with no, at `now`: it does not
+/// hold the channel. Nothing is kept of what it was sent, nor a place in
+/// it: everything the device holds of the channel is sent there again
+/// ([`start_again`]).
 pub fn not_held_at(
     conn: &Connection,
     relay: &[u8; 32],
     channel: &[u8; 32],
+    now: i64,
 ) -> Result<(), PersonError> {
+    start_again(conn, relay, channel, now)
+}
+
+/// `relay` holds nothing that it was sent of `channel`, at `now`: the
+/// device forgets its place there, and sends it everything it holds of
+/// the channel.
+///
+/// **Its old deletes are swept first** (decision 2026-12-22 (what a relay
+/// keeps), rule 3), as its daily sweep would sweep them
+/// ([`crate::swept::sweep_deletes`]). A relay sweeps each hour, and may
+/// have dropped the channel because its deletes went. Sent again, they
+/// would start their 90 days there again. A sweep that fails is undone,
+/// and the channel is sent as it is.
+fn start_again(
+    conn: &Connection,
+    relay: &[u8; 32],
+    channel: &[u8; 32],
+    now: i64,
+) -> Result<(), PersonError> {
+    let _ = crate::swept::sweep_deletes(conn, now);
     kept_rows::start_again(conn, relay, channel)?;
     Ok(())
 }
@@ -2307,7 +2329,7 @@ mod tests {
 
         // A proof that the relay answers with no: it does not hold the
         // channel. Nothing is kept of it there.
-        not_held_at(&on.conn, &RELAY, &notes.id).unwrap();
+        not_held_at(&on.conn, &RELAY, &notes.id, now).unwrap();
         assert_eq!(kept(&RELAY, &notes), (NO_MARK, 0));
         assert_eq!(sends(on, &RELAY, &notes, Which::Since).entries.len(), 6);
     }
@@ -2385,6 +2407,80 @@ mod tests {
         // Said again, with no place kept: nothing more happens.
         page(&RELAY, &[], NO_MARK, 0);
         assert!(sends(on, &RELAY, &notes, Which::Since).is_empty());
+    }
+
+    /// A relay that holds nothing of a channel is sent all that the device
+    /// holds of it, but not the deletes that the device has held for 90
+    /// days (decision 2026-12-22 (what a relay keeps), rule 3). They are
+    /// swept first, as the device's daily sweep would sweep them. The
+    /// relay may have dropped the channel because they went from it, and
+    /// sent, they would start their 90 days there again. So it is where a
+    /// proof is answered no, and where a page says that the relay holds
+    /// the channel no more. A delete that is younger is sent.
+    #[test]
+    fn test_a_relay_that_holds_nothing_of_a_channel_is_not_sent_its_old_deletes() {
+        const DAY: i64 = 24 * 60 * 60;
+        let mut s = Several::of_one_person(1);
+        s.hold(&[0], "notes");
+        let stays = s.write(0, "notes", "stays.md", "a text");
+        s.write(0, "notes", "old.md", "a text that is deleted");
+        let old = deleted(&mut s, 0, "notes", "old.md");
+        let old_at = s.now;
+        s.write(0, "notes", "young.md", "a text deleted later");
+        let notes = notes_of(&s[0]);
+        for relay in [&RELAY, &OTHER_RELAY] {
+            assert_eq!(sends_all(&s[0], relay, &notes, Which::Since).len(), 3);
+        }
+        let young = deleted(&mut s, 0, "notes", "young.md");
+        let young_at = s.now;
+        let on = &s[0];
+        let at_both = || {
+            for relay in [&RELAY, &OTHER_RELAY] {
+                kept_rows::keep_place(&on.conn, relay, &notes.id, &MARK, 4).unwrap();
+            }
+        };
+        for relay in [&RELAY, &OTHER_RELAY] {
+            assert_eq!(sends_all(on, relay, &notes, Which::Since), [young.id()]);
+        }
+        at_both();
+        let held = || ids_of(&on.stored_in(&on.own("notes")));
+        let sent_again = |relay: &[u8; 32]| -> BTreeSet<[u8; 32]> {
+            sends_all(on, relay, &notes, Which::Since)
+                .into_iter()
+                .collect()
+        };
+        let no_holding = |relay: &[u8; 32], now: i64| {
+            let page = Page {
+                relay,
+                channel: &notes,
+                entries: &[],
+                mark: NO_MARK,
+                next: 0,
+            };
+            take_page(&on.conn, &on.identity, &page, Places::Kept, now).unwrap()
+        };
+        assert!(held().contains(&old.id()));
+
+        // A proof answered no, at the old delete's 90 days: it goes, and
+        // is not sent.
+        not_held_at(&on.conn, &RELAY, &notes.id, old_at + 90 * DAY).unwrap();
+        assert!(!held().contains(&old.id()));
+        assert_eq!(sent_again(&RELAY), BTreeSet::from([stays.id(), young.id()]));
+
+        // A page of no holding, a day short of the young delete's 90 days:
+        // it is sent.
+        at_both();
+        no_holding(&OTHER_RELAY, young_at + 89 * DAY);
+        assert!(held().contains(&young.id()));
+        assert_eq!(
+            sent_again(&OTHER_RELAY),
+            BTreeSet::from([stays.id(), young.id()])
+        );
+        // And at its 90 days, it goes and is not sent.
+        at_both();
+        no_holding(&OTHER_RELAY, young_at + 90 * DAY);
+        assert!(!held().contains(&young.id()));
+        assert_eq!(sent_again(&OTHER_RELAY), BTreeSet::from([stays.id()]));
     }
 
     /// The place moves only past what the one door has dealt with: a page
@@ -4069,7 +4165,7 @@ mod tests {
     fn dropped_all(s: &Several, relay: &[u8; 32]) {
         let (conn, identity) = (&s[0].conn, &s[0].identity);
         for channel in channels(conn, identity).unwrap() {
-            not_held_at(conn, relay, &channel.id).unwrap();
+            not_held_at(conn, relay, &channel.id, s.now).unwrap();
         }
         assert!(carried_waits_at(conn, identity, relay).unwrap());
     }

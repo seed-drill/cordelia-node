@@ -625,8 +625,9 @@ impl WaitingHeads {
 /// each RELAY_NO_ROOM_WARN_INTERVAL_SECS at most.
 #[derive(Debug, Default)]
 struct NoRoomWarnings {
-    /// When the last line was logged, in seconds, in UTC.
-    last: Option<i64>,
+    /// When the last line was logged, by the relay's monotonic clock: a
+    /// clock set back or forward makes no line due, and keeps none back.
+    last: Option<Instant>,
     /// The entries refused for room since then.
     since: u64,
 }
@@ -635,12 +636,12 @@ impl NoRoomWarnings {
     /// `refused` entries were refused for room at `now`: the count to log,
     /// where a line is due. The count is of every entry refused since the
     /// line before, this one's among them.
-    fn refused(&mut self, refused: u64, now: i64) -> Option<u64> {
+    fn refused(&mut self, refused: u64, now: Instant) -> Option<u64> {
         self.since = self.since.saturating_add(refused);
-        let interval = i64::try_from(RELAY_NO_ROOM_WARN_INTERVAL_SECS).unwrap_or(i64::MAX);
+        let interval = Duration::from_secs(RELAY_NO_ROOM_WARN_INTERVAL_SECS);
         let due = self
             .last
-            .is_none_or(|last| now.saturating_sub(last) >= interval);
+            .is_none_or(|last| now.saturating_duration_since(last) >= interval);
         if !due || self.since == 0 {
             return None;
         }
@@ -1066,6 +1067,14 @@ impl RelayEntries {
     /// pass them back and forth while the channel is used. With the place
     /// kept, only what is stored there after it is pulled. A place in a
     /// channel that the other relay holds no more goes at the next pull.
+    ///
+    /// **A device that holds the channel sends it again** once it is told
+    /// that the relay holds nothing of it. It sweeps its own deletes once
+    /// a day, and the relay each hour. So it sweeps the deletes it has held
+    /// for 90 days first, and sends the rest (`cordelia_api::at_relays`).
+    /// A delete that it stored after the relay did is not 90 days old
+    /// there yet, and nor is one kept for a folder that has not taken it:
+    /// such a delete is sent, and stored here for 90 days more.
     pub fn sweep_deletes(&self, db: &TimedLock<Connection>) {
         self.sweep_deletes_at(db, unix_now());
     }
@@ -1242,7 +1251,7 @@ impl RelayEntries {
         };
         let (showing, not_now) = showing;
         if matches!(showing.answer, Shown::Refused(Refused::NoRoom)) {
-            self.refused_for_room(1, now);
+            self.refused_for_room(1);
         }
         // What was stored is passed on, whatever the answer hands, and
         // also where the asker is told "not now": it is stored all the
@@ -1561,7 +1570,7 @@ impl RelayEntries {
             .iter()
             .filter(|taken| matches!(taken, Taken::Refused(Refused::NoRoom)))
             .count();
-        self.refused_for_room(at_the_cap as u64, now);
+        self.refused_for_room(at_the_cap as u64);
         Some(all)
     }
 
@@ -2283,19 +2292,19 @@ impl RelayEntries {
         None
     }
 
-    /// `refused` entries were refused at `now` because the relay would
-    /// hold more than its cap (decision 2026-12-22 (what a relay keeps),
+    /// `refused` entries were refused, now, because the relay would hold
+    /// more than its cap (decision 2026-12-22 (what a relay keeps),
     /// rule 6): pushed, shown, or pulled from a relay it works with. The
     /// operator is told at once, and then at most once in
     /// RELAY_NO_ROOM_WARN_INTERVAL_SECS, with how many were refused since
     /// the line before. An entry refused because its channel is full, or
     /// is another key's key channel, is no sign of the cap, and is not
     /// told of here: on the wire, and in the counter, it is "no room" too.
-    fn refused_for_room(&self, refused: u64, now: i64) {
+    fn refused_for_room(&self, refused: u64) {
         if refused == 0 {
             return;
         }
-        let Some(since) = lock(&self.no_room).refused(refused, now) else {
+        let Some(since) = lock(&self.no_room).refused(refused, Instant::now()) else {
             return;
         };
         let max_bytes = lock(&self.room).max_bytes;
@@ -2600,9 +2609,9 @@ pub fn pull_from_each(
 mod tests {
     use super::*;
     use cordelia_core::protocol::{
-        BAN_THRESHOLD, MAX_CONNECTIONS_PER_IP, MAX_ENTRY_NAME_AND_VALUE_BYTES,
-        NEW_ENTRY_CHANNELS_PER_ADDRESS_PER_HOUR, PUSH_BYTES_PER_PEER_PER_MINUTE,
-        SMALL_MESSAGE_BYTES,
+        BAN_THRESHOLD, MAX_CONNECTIONS_PER_IP, MAX_ENTRY_CHANNEL_BYTES_AT_RELAY,
+        MAX_ENTRY_NAME_AND_VALUE_BYTES, NEW_ENTRY_CHANNELS_PER_ADDRESS_PER_HOUR,
+        PUSH_BYTES_PER_PEER_PER_MINUTE, SMALL_MESSAGE_BYTES,
     };
     use cordelia_crypto::derive;
     use cordelia_crypto::entry::{Entry, Inside, Value};
@@ -7461,24 +7470,91 @@ mod tests {
     /// relay keeps), rule 6).
     #[test]
     fn a_relay_says_it_refused_for_room_at_most_once_an_hour_with_the_count() {
-        let hour = i64::try_from(RELAY_NO_ROOM_WARN_INTERVAL_SECS).unwrap();
-        let start = 1_000_000;
+        let secs = |n: u64| Duration::from_secs(n);
+        let hour = RELAY_NO_ROOM_WARN_INTERVAL_SECS;
+        let start = Instant::now();
         let mut warnings = NoRoomWarnings::default();
         // Nothing refused: no line, and no hour starts.
-        assert_eq!(warnings.refused(0, start - 10), None);
+        assert_eq!(warnings.refused(0, start), None);
         // The first refusal: a line at once, of it.
-        assert_eq!(warnings.refused(2, start), Some(2));
+        assert_eq!(warnings.refused(2, start + secs(10)), Some(2));
+        let start = start + secs(10);
         // Within the hour: none, though more are refused.
-        assert_eq!(warnings.refused(1, start + 1), None);
-        assert_eq!(warnings.refused(3, start + hour - 1), None);
+        assert_eq!(warnings.refused(1, start + secs(1)), None);
+        assert_eq!(warnings.refused(3, start + secs(hour - 1)), None);
         // At the hour: a line, of all five since the one before.
-        assert_eq!(warnings.refused(1, start + hour), Some(5));
+        assert_eq!(warnings.refused(1, start + secs(hour)), Some(5));
         // Then none in the next hour; and the count starts again.
-        assert_eq!(warnings.refused(1, start + hour + 1), None);
-        assert_eq!(warnings.refused(1, start + 2 * hour), Some(2));
+        assert_eq!(warnings.refused(1, start + secs(hour + 1)), None);
+        assert_eq!(warnings.refused(1, start + secs(2 * hour)), Some(2));
         // An hour with nothing refused has no line at its end.
-        assert_eq!(warnings.refused(0, start + 4 * hour), None);
-        assert_eq!(warnings.refused(1, start + 4 * hour + 1), Some(1));
+        assert_eq!(warnings.refused(0, start + secs(4 * hour)), None);
+        assert_eq!(warnings.refused(1, start + secs(4 * hour + 1)), Some(1));
+    }
+
+    /// Whether `relay` has told its operator that it refused entries at
+    /// its cap, and how many it has refused since it last did.
+    fn told_of_the_cap(relay: &Relay) -> (bool, u64) {
+        let warnings = lock(&relay.entries.no_room);
+        (warnings.last.is_some(), warnings.since)
+    }
+
+    /// The first entry that a relay refuses at its cap may be one that is
+    /// shown: it is told of at once, as one pushed is (decision 2026-12-22
+    /// (what a relay keeps), rule 6).
+    #[test]
+    fn a_relay_says_so_when_the_first_entry_it_refuses_at_its_cap_is_shown() {
+        let at = relay_of(SMALL, &[]);
+        at.hold(&small(1, 1, 5), NOW);
+        assert_eq!(told_of_the_cap(&at), (false, 0));
+        // A new channel, shown: no room for it.
+        assert_eq!(
+            shown(at.show(1, small(2, 1, 5).to_wire())),
+            ShowAnswer::Refused(EntryRefused::NoRoom)
+        );
+        assert_eq!(told_of_the_cap(&at), (true, 0));
+    }
+
+    /// Only an entry that would take the relay past its cap is told of as
+    /// a refusal at its cap (decision 2026-12-22 (what a relay keeps),
+    /// rule 6). An entry that would take its channel past what one channel
+    /// may hold, and a stranger's entry in a key channel, are "no room" on
+    /// the wire, and in the counter. Neither says that the relay is full.
+    #[test]
+    fn a_full_channel_and_a_strangers_entry_in_a_key_channel_are_not_the_cap() {
+        let at = relay_of(u64::MAX, &[]);
+        let no_room = PushAnswer::Refused(EntryRefused::NoRoom);
+        // A channel that holds as much as one channel may.
+        lock(&at.entries.room).max_channel_bytes = SMALL;
+        assert_eq!(
+            pushed(at.push(1, vec![small(1, 1, 5).to_wire()])),
+            [PushAnswer::Stored]
+        );
+        assert_eq!(
+            pushed(at.push(1, vec![made(1, 1, 5, "more.md", "more").to_wire()])),
+            [no_room]
+        );
+        lock(&at.entries.room).max_channel_bytes = MAX_ENTRY_CHANNEL_BYTES_AT_RELAY;
+        // A key channel that holds its key's entry, and a stranger's.
+        let owner = device(40);
+        at.hold(&cordelia_crypto::key_channel::entry(&owner).unwrap(), NOW);
+        let secret = cordelia_crypto::key_channel::secret(&owner.public_key()).unwrap();
+        let inside = Inside {
+            name: "stranger".to_string(),
+            value: Value::Text("not the key's".to_string()),
+            chain: Some(Vec::new()),
+        };
+        let stranger = Entry::seal(&secret, &device(41), 1, &inside).unwrap();
+        assert_eq!(pushed(at.push(1, vec![stranger.to_wire()])), [no_room]);
+        assert_eq!(told_of_the_cap(&at), (false, 0));
+
+        // At the cap, an entry is told of: one.
+        lock(&at.entries.room).max_bytes = at.used();
+        assert_eq!(
+            pushed(at.push(1, vec![small(2, 1, 5).to_wire()])),
+            [no_room]
+        );
+        assert_eq!(told_of_the_cap(&at), (true, 0));
     }
 
     /// The kinds whose takes of the lock moved, and how many each.

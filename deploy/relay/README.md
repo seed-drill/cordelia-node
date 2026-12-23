@@ -214,8 +214,9 @@ an entry is replaced by a smaller one.
 **What a relay keeps, and for how long,** is one rule
 ([decision 2026-12-22](../../docs/decisions/2026-12-22-what-a-relay-keeps.md)):
 a channel is kept while anyone uses it, and dropped whole 90 days after
-its last use. In a channel that is used, nothing is dropped for its age:
-the newest entry of each author in each slot stays. So what a relay holds
+its last use. In a channel that is used, nothing is dropped for its age,
+except old deletes: the newest entry of each author in each slot stays,
+and a slot that holds only deletes goes 90 days after they were stored. So what a relay holds
 grows with people, files and devices, and not with time or with edits.
 After a person renews, or a shared channel is reset, the old channels
 stay for 90 days after their last use.

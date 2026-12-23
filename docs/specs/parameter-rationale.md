@@ -2171,14 +2171,15 @@ term of a recovery: the phrase brings back what the relays hold for 90 days
 after the last device of the person's was on, and no longer (decision §9).
 
 It is R1's retention period (decision 2026-12-22 (what a relay keeps),
-rule 1): a relay drops nothing in a used channel for its age, and drops a
-channel whole 90 days after its last use.
+rule 1): a relay drops nothing in a used channel for its age, except old
+deletes, and drops a channel whole 90 days after its last use.
 
-**Why 90:** a season: a laptop in a drawer, a long holiday. A device of a
-person's whose other devices are on loses nothing in any case: each
-device proves every channel of its person's once a day. What the term
-decides is how long the relays keep a person's channels while every one
-of their devices is off. A device that comes back after that sends what it
+**Why 90:** a season: a laptop in a drawer, a long holiday. While another
+device of a person's is on, the relays keep every channel of the person's,
+whatever the term: each device proves every channel of its person's once
+a day. (The record's section 2.1 says what a device that was off for long
+still misses.) What the term decides is how long the relays keep a
+person's channels while every one of their devices is off. A device that comes back after that sends what it
 holds again, and only a recovery by the phrase alone finds nothing. It is
 as long as a node keeps a delete (`KEYED_TOMBSTONE_RETENTION_DAYS`), and
 90 proofs at one a day (`CHANNEL_PROOF_AGAIN_SECS`). Its cost is the old

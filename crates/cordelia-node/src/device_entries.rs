@@ -3328,6 +3328,7 @@ impl DeviceEntries {
             proof,
         });
         let relay = link.relay().0;
+        let unix = self.unix();
         let answered = self
             .through(
                 at,
@@ -3339,7 +3340,7 @@ impl DeviceEntries {
                 },
                 |db, proved| {
                     if proved == Some(false) && held {
-                        let _ = at_relays::not_held_at(db, &relay, &channel.id);
+                        let _ = at_relays::not_held_at(db, &relay, &channel.id, unix);
                     }
                     proved
                 },

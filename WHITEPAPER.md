@@ -282,9 +282,9 @@ key they do not hold. Two roles matter in v1:
     an entry that the relay holds there. Each device proves every channel
     of its person's once a day, so a person's channels stay while any one
     of their devices is on;
-  - in a channel that is used it drops nothing for its age. It keeps the
-    newest entry of each author in each slot, so a device that was off, a
-    new device and a recovery find every file;
+  - in a channel that is used it drops nothing for its age, except old
+    deletes. It keeps the newest entry of each author in each slot, so a
+    device that was off, a new device and a recovery find every file;
   - a slot in which every entry is a delete goes 90 days after the relay
     stored it;
   - a message's sender clears it in its slot after 30 days, so a relay
@@ -301,19 +301,32 @@ key they do not hold. Two roles matter in v1:
   what the relay lacks, so nothing is lost for good when a relay is
   rebuilt, or drops a channel, while a device still holds it.
 - **A device that is off for a long time.** While any other device of the
-  person's is on, the relays keep every channel, and the device catches up
-  when it comes back. Where every device of the person's is off for more
-  than 90 days, the relays drop the person's channels. Each device still
-  holds its own copy, and the first one back sends it all again. Only a
-  recovery by the phrase alone would then find nothing (§3.7). A file
-  that another device deleted more than 90 days before a device comes
-  back, and that this device never wrote, is not deleted there: it never
-  hears of the delete, keeps the file, and the file can come back to the
-  others from it, at an edit there or where it sends all it holds again
-  (decision record of 2026-09-30, §4.4). A file that it wrote itself is
-  deleted: its own entry stays at the relays beside the delete, so the
-  delete is not swept. A message is shown for 30 days from when it was
-  sent, so a device back after that does not show it.
+  person's is on, the relays keep every channel. The device keeps the files
+  it has, and gets what changed when it comes back, with three exceptions:
+  - a file that another device deleted more than 90 days before it comes
+    back is not deleted there. It never hears of the delete, keeps the
+    file, and the file can come back to the others from it, at an edit
+    there or where it sends all it holds again (decision record of
+    2026-09-30, §4.4). A file that it wrote itself is deleted, as its own
+    entry stays at the relays beside the delete, so the delete is not
+    swept. That holds until the person renews or removes a device: the
+    new channels hold no entry of its beside the delete, and it carries
+    its text into them when it comes back (§7.3 of the record of
+    2026-10-04);
+  - a file deleted and then made again under its old name, once its delete
+    was swept, starts again at revision 1 (§2.3 of the record of
+    2026-10-04, its limits). The device that was off still holds the old
+    text at a higher revision. It refuses the new one, and can send the old
+    text back to the others;
+  - a message is shown for 30 days from when it was sent, or less where its
+    sender has sent 64 more since, as each device writes in a ring of 64.
+    So a device back after that does not show it. A device with sync off
+    proves, pulls and pushes nothing of the messages channel.
+
+  Where every device of the person's is off for more than 90 days, the
+  relays drop the person's channels. Each device still holds its own copy,
+  and the first one back sends what it holds. Only a recovery by the phrase
+  alone would then find nothing (§3.7).
 
 Three things happen between a device and a relay:
 

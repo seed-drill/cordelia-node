@@ -34,10 +34,10 @@ use cordelia_api::state::{
 use cordelia_api::take::take;
 use cordelia_core::protocol::{
     CHANNEL_PROOF_AGAIN_SECS, ENTRY_PAGE_MAX_ENTRIES, HAND_OVER_KEPT_SECS,
-    MAX_CHANNELS_PROVED_ON_A_CONNECTION, OUTBOX_FLUSH_INTERVAL_SECS, OUTBOX_REFUSED_RETRY_MAX_SECS,
-    OWN_ENTRY_REQUESTS_PER_MINUTE, PUSH_BYTES_PER_PEER_PER_MINUTE, SHOW_ANSWER_ROOM_BYTES,
-    SHOW_LEAVE_SECS, SMALL_MESSAGE_BYTES, SMALL_PAGE_BYTES, STATUS_AMBER_WAIT_SECS, WAKE_WAIT_SECS,
-    entry_cost,
+    KEYED_TOMBSTONE_RETENTION_DAYS, MAX_CHANNELS_PROVED_ON_A_CONNECTION,
+    OUTBOX_FLUSH_INTERVAL_SECS, OUTBOX_REFUSED_RETRY_MAX_SECS, OWN_ENTRY_REQUESTS_PER_MINUTE,
+    PUSH_BYTES_PER_PEER_PER_MINUTE, SHOW_ANSWER_ROOM_BYTES, SHOW_LEAVE_SECS, SMALL_MESSAGE_BYTES,
+    SMALL_PAGE_BYTES, STATUS_AMBER_WAIT_SECS, WAKE_WAIT_SECS, entry_cost,
 };
 use cordelia_crypto::addition::Addition;
 use cordelia_crypto::derive;
@@ -3872,6 +3872,70 @@ async fn a_device_back_after_the_relay_dropped_all_its_channels_sends_them_again
             reader.text("notes", file),
             Some(format!("the text of {file}"))
         );
+    }
+}
+
+/// What a delete is held for, and a minute.
+const PAST_A_DELETES_90_DAYS: u64 = KEYED_TOMBSTONE_RETENTION_DAYS as u64 * 24 * 60 * 60 + 60;
+
+/// Time goes by for the deletes that `relay` holds, while it is stopped,
+/// past their 90 days. It sweeps them when it starts.
+fn relay_ages_its_deletes(relay: &mut Node) {
+    relay.stop();
+    {
+        let db = rusqlite::Connection::open(relay.data_dir().join("cordelia.db")).unwrap();
+        db.execute(
+            "UPDATE entries SET stored_at = stored_at - ?1 WHERE is_delete = 1",
+            [PAST_A_DELETES_90_DAYS as i64],
+        )
+        .unwrap();
+    }
+    relay.start();
+    wait_for("relay healthy again", &[&*relay], 30, || healthy(relay));
+}
+
+/// A channel in use that holds only a delete goes from the relay at the
+/// delete's 90 days (decision 2026-12-22 (what a relay keeps), rule 3).
+/// The devices proved it there, and are answered that the relay holds
+/// nothing of it. Each sends the relay all it holds of it, but first its
+/// own sweep takes the deletes it has held for 90 days: a device sweeps
+/// once a day, and they would otherwise be sent back, for 90 days more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_does_not_send_back_the_old_deletes_of_a_channel_that_went_from_a_relay() {
+    let mut relay = relay_started("relay", None);
+    let (mut writer, mut reader) = (Device::new("desktop"), Device::new("laptop"));
+    writer.makes_the_phrase(&phrase());
+    writer.adds(&reader);
+    for device in [&mut writer, &mut reader] {
+        device.holds("notes");
+        device.connects("relay", &relay).await;
+    }
+    writer.writes("notes", "gone.md", "a text");
+    all_pass(&[&writer, &reader], 3).await;
+    writer.deletes("notes", "gone.md");
+    all_pass(&[&writer, &reader], 3).await;
+    let notes = writer.channel("notes");
+    let held = held_at(&relay, &notes);
+    assert!(held.len() == 1 && held[0].delete);
+    for device in [&writer, &reader] {
+        assert_eq!(device.holds_of(&notes).len(), 1);
+    }
+
+    relay_ages_its_deletes(&mut relay);
+    wait_for("the channel goes", &[&relay], 30, || {
+        held_at(&relay, &notes).is_empty().then_some(())
+    });
+    // The devices' 90 days are over too, and neither has swept since.
+    for device in [&mut writer, &mut reader] {
+        device
+            .clock
+            .run_ahead(Duration::from_secs(PAST_A_DELETES_90_DAYS + 3600));
+        device.connects("relay", &relay).await;
+    }
+    all_pass(&[&writer, &reader], 3).await;
+    assert!(held_at(&relay, &notes).is_empty());
+    for device in [&writer, &reader] {
+        assert!(device.holds_of(&notes).is_empty());
     }
 }
 
@@ -8992,9 +9056,7 @@ async fn a_personal_node_makes_its_passes_on_its_timers_and_none_without_a_phras
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_device_sweeps_the_deletes_it_has_held_for_90_days() {
     use cordelia_api::state::Held;
-    use cordelia_core::protocol::{
-        DEVICE_DELETE_SWEEP_INTERVAL_SECS, KEYED_TOMBSTONE_RETENTION_DAYS,
-    };
+    use cordelia_core::protocol::DEVICE_DELETE_SWEEP_INTERVAL_SECS;
     let device = Device::new("laptop");
     device.makes_the_phrase(&phrase());
     device.holds("notes");
