@@ -67,6 +67,14 @@ A pull request's gate (`.github/workflows/ci.yml`) is:
   (below) in two shards, and the job `out of reach`, which passes only
   when both passed and ran every test listed for them.
 
+The workflow `advisories.yml` checks `Cargo.lock` against the published
+RustSec advisories, with `sh scripts/check-advisories.sh`: on each pull
+request, on each push to main and once a day, since a crate comes to match
+an advisory with no change here. A match fails it. Update the crate. Where
+there is no fix yet, or what is at fault is not in a node, waive it in
+`scripts/advisories-waived.txt`, with the reason and a last day at most
+three months away. After that day the check fails again.
+
 A merge into main waits for `test` and `out of reach`. A run that is
 cancelled leaves both cancelled, not passed. The archive is kept three
 days: to run a failed job again after that, run the whole run again.
