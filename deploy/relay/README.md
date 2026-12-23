@@ -203,6 +203,24 @@ and not as the pages of the database. So an entry that replaces one of its
 size changes nothing, and the figure falls when a channel is dropped, where
 the file does not shrink. `Storage:` in `cordelia stats` is that figure.
 
+`Stored:` (`items_stored` and `content_bytes_stored`) counts every entry
+the relay holds, of every kind: each text, each delete until it is swept,
+each message and each entry that clears one, and each head of a change
+entry. So the count goes down only when a channel is dropped or old
+deletes are swept. It does not go down when messages expire: a message is
+cleared by an entry in its own slot, at its own size. The bytes dip when
+an entry is replaced by a smaller one.
+
+**What a relay keeps, and for how long,** is one rule
+([decision 2026-12-22](../../docs/decisions/2026-12-22-what-a-relay-keeps.md)):
+a channel is kept while anyone uses it, and dropped whole 90 days after
+its last use. In a channel that is used, nothing is dropped for its age,
+except old deletes: the newest entry of each author in each slot stays,
+and a slot that holds only deletes goes 90 days after they were stored. So what a relay holds
+grows with people, files and devices, and not with time or with edits.
+After a person renews, or a shared channel is reset, the old channels
+stay for 90 days after their last use.
+
 **At a cap, for a channel from its secret,** a relay favours the channels
 it has held longest:
 
@@ -216,7 +234,10 @@ it has held longest:
 - one channel may hold 16 MB, and one address may make it take 256 new
   channels an hour;
 - a channel whose key nobody has proved, and of which nobody has shown an
-  entry that the relay holds, for 90 days is dropped.
+  entry that the relay holds, for 90 days is dropped;
+- the first time it refuses an entry for room, it writes a warning to its
+  log, and after that at most one an hour, with how many it refused since
+  the last one (below).
 
 **Old deletes are swept.** An entry says in clear whether it is a delete,
 and a relay reads nothing else of it. Once an hour a relay drops each slot
@@ -232,6 +253,25 @@ held for 90 days (decision 2026-10-04 §2.3):
   new entry, in a new channel: its 90 days start again there;
 - the log says how many entries went ("swept the deletes that this relay
   has held for 90 days").
+
+**The lines to watch.** These are the lines in which a relay drops or
+refuses what it is sent. In JSON, the words in quotes are the `message`,
+and the names after them are fields:
+
+- "refused entries for room: this relay is at its cap", at `WARN`, with
+  `refused` (the entries refused for room since the line before) and
+  `max_storage_bytes`. It comes at the first refusal, and then at most
+  once an hour, at the next refusal after the hour. It counts only the
+  entries that would have taken the relay past its cap: pushed or shown
+  by a device, or passed on or pulled from a relay it works with;
+- "dropped channels of entries", at `INFO`, with `channels` and `why`:
+  `unused` (no use for 90 days), `to be within the cap` (at a start,
+  after the cap came down), or `nothing left once its old deletes went`;
+- "over the cap: dropped the channel this relay has held for the shortest
+  time", at `WARN`, with `channel` (its first four bytes) and `entries`,
+  once for each channel dropped at a start where the cap came down;
+- "swept the deletes that this relay has held for 90 days", at `INFO`,
+  with `entries`.
 
 Nothing is lost for good by a drop while a device holds the channel: every
 device holds its channels whole, and sends a relay what it lacks. A relay
@@ -320,7 +360,12 @@ of its own.
   it never waits for the relay's work or holds it up. The counts that need
   the database, such as channels held and storage used, are in
   `cordelia stats`. `cordelia_entries_refused_total` with
-  `answer="refused_for_room"` counts the entries a full relay turns away.
+  `answer="refused_for_room"` counts the entries a relay turns away for
+  room, in its answers to devices and to the relays it works with: at its
+  cap, and also where a channel holds 16 MB, or an entry is not of the key
+  channel it is sent to. The warning in the log counts only the entries
+  refused at its cap, and counts those it pulls from a relay it works
+  with as well.
 - **A few connections at once, each for 10 s at most.** It runs on one
   thread of its own, and holds at most four connections. It takes no
   more until one closes. It answers one request on each and closes it.

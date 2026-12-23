@@ -905,11 +905,24 @@ async fn a_short_show_is_only_ever_of_an_entry_the_connection_showed_or_was_hand
     assert!(held(&relay, 30).unwrap().used_at > before + 60 * 60);
 }
 
+/// The lines in which `relay` told its operator that it refused entries
+/// for room (decision 2026-12-22 (what a relay keeps), rule 6).
+fn no_room_lines(relay: &Node) -> Vec<String> {
+    std::fs::read_to_string(relay.log())
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains("refused entries for room"))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// A relay near its cap: it takes no channel that it does not hold,
 /// pushed or shown, and no entry that makes a channel hold more. A newer
 /// revision that is no larger is still taken, and nothing that it holds
 /// is dropped. What it says of its room is of the channels from their
-/// secrets.
+/// secrets. It tells its operator of the first refusal at once, with
+/// how many entries it refused and its cap, and of no other refusal in
+/// that hour (decision 2026-12-22 (what a relay keeps), rule 6).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_relay_near_its_cap_takes_no_new_channel_and_drops_nothing() {
     // Room for three small entries.
@@ -925,6 +938,8 @@ async fn a_relay_near_its_cap_takes_no_new_channel_and_drops_nothing() {
         [PushAnswer::Stored, PushAnswer::Stored, PushAnswer::Stored]
     );
     assert_eq!(holds(&relay), 3 * SMALL);
+    // It refused nothing, and says nothing of room.
+    assert!(no_room_lines(&relay).is_empty(), "{}", relay.log_tail());
 
     // At its cap: a new channel is refused, pushed and shown, and so is
     // an entry more in a channel that it holds.
@@ -1012,6 +1027,18 @@ async fn a_relay_near_its_cap_takes_no_new_channel_and_drops_nothing() {
     for c in [1, 2, 3] {
         assert_eq!(client.pull(c, NO_MARK, 0).await.entries.len(), 1, "{c}");
     }
+
+    // Its operator was told once in the hour: at the first push that it
+    // refused, of the two entries in it, and of its cap. The show and the
+    // push refused after it are counted for the next line.
+    let lines = no_room_lines(&relay);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("WARN"), "{lines:?}");
+    assert!(lines[0].contains("refused=2"), "{lines:?}");
+    assert!(
+        lines[0].contains(&format!("max_storage_bytes={}", 3 * SMALL)),
+        "{lines:?}"
+    );
 }
 
 /// One address may make a relay take 256 new channels from their secrets

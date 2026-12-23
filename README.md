@@ -283,6 +283,27 @@ your devices was on. Every other device stops; add each one you still have
 again. If you still have a device you trust, remove the lost one from it
 instead.
 
+**A device that is off for a long time** keeps the files it has, and gets
+what changed when it comes back, while another of your devices is on. That
+device keeps your channels at the relays. There are exceptions:
+
+- A file deleted more than 90 days before a device comes back can stay on
+  that device. From there it can come back to your other devices.
+- A file deleted, and then made again under its old name more than 90 days
+  later, can lose its new text to the old one. The device that was off
+  keeps the old text, and can send it back to the others.
+- A message is shown for 30 days after it was sent, or less if its sender
+  has sent 64 more since. A device that comes back later does not show it.
+  A device with sync off gets no messages and keeps none at the relays.
+- If all your devices are off for more than 90 days, the relays drop your
+  channels. Each device still has its own copy. The first one back sends
+  what it holds.
+- Only a recovery with the phrase alone, and no device, would then find
+  nothing.
+
+The rules are in
+[the record of what a relay keeps](docs/decisions/2026-12-22-what-a-relay-keeps.md).
+
 **If you lose the phrase, or someone else has seen it,** start again: run
 `cordelia phrase` on one device, run `cordelia init --new-key` on each other
 device, and add each one.

@@ -275,14 +275,58 @@ key they do not hold. Two roles matter in v1:
     a proof that fails are answered alike;
   - relays that their operator lists together, by key, pass entries between
     them, with how long each has held a channel.
-- **A relay is a cache with a cap.** It favours the channels it has held
-  longest: at its cap it takes no channel it does not already hold, a write
-  that would take it past its cap is refused and drops nothing, and one
-  address may add only so many channels an hour. A channel that nobody has
-  used for 90 days is dropped, and so is a slot in which every entry is a
-  delete that the relay has held for 90 days. Each device holds what it
-  syncs and sends a relay what the relay lacks, so nothing is lost for good
-  when a relay is rebuilt while a device still holds it.
+- **A relay is a cache with a cap.** What it keeps, and for how long, is
+  one rule (decision record of 2026-12-22, what a relay keeps):
+  - it keeps a channel while anyone uses it, and drops it whole 90 days
+    after its last use. A use is a proof of the channel's key, or a show of
+    an entry that the relay holds there. Each device proves every channel
+    of its person's once a day, so a person's channels stay while any one
+    of their devices is on;
+  - in a channel that is used it drops nothing for its age, except old
+    deletes. It keeps the newest entry of each author in each slot, so a
+    device that was off, a new device and a recovery find every file;
+  - a slot in which every entry is a delete goes 90 days after the relay
+    stored it;
+  - a message's sender clears it in its slot after 30 days, so a relay
+    applies no rule of time to a message;
+  - at its cap it takes no channel it does not already hold, and refuses a
+    write that would make it hold more. It drops nothing for a write, and
+    a newer revision that is no larger is always taken. One address may add
+    only so many channels an hour, and a relay whose cap came down drops
+    the channels it has held for the shortest time. It tells its operator
+    when it refuses for room, at most once an hour.
+
+  So what a relay holds grows with people, files and devices, and not with
+  time or with edits. Each device holds what it syncs and sends a relay
+  what the relay lacks, so nothing is lost for good when a relay is
+  rebuilt, or drops a channel, while a device still holds it.
+- **A device that is off for a long time.** While any other device of the
+  person's is on, the relays keep every channel. The device keeps the files
+  it has, and gets what changed when it comes back, with three exceptions:
+  - a file that another device deleted more than 90 days before it comes
+    back is not deleted there. It never hears of the delete, keeps the
+    file, and the file can come back to the others from it, at an edit
+    there or where it sends all it holds again (decision record of
+    2026-09-30, §4.4). A file that it wrote itself is deleted, as its own
+    entry stays at the relays beside the delete, so the delete is not
+    swept. That holds until the person renews or removes a device: the
+    new channels hold no entry of its beside the delete, and it carries
+    its text into them when it comes back (§7.3 of the record of
+    2026-10-04);
+  - a file deleted and then made again under its old name, once its delete
+    was swept, starts again at revision 1 (§2.3 of the record of
+    2026-10-04, its limits). The device that was off still holds the old
+    text at a higher revision. It refuses the new one, and can send the old
+    text back to the others;
+  - a message is shown for 30 days from when it was sent, or less where its
+    sender has sent 64 more since, as each device writes in a ring of 64.
+    So a device back after that does not show it. A device with sync off
+    proves, pulls and pushes nothing of the messages channel.
+
+  Where every device of the person's is off for more than 90 days, the
+  relays drop the person's channels. Each device still holds its own copy,
+  and the first one back sends what it holds. Only a recovery by the phrase
+  alone would then find nothing (§3.7).
 
 Three things happen between a device and a relay:
 
@@ -702,7 +746,8 @@ settlement layer is chosen), is in [`docs/vision.md`](docs/vision.md).
 | One channel at a relay | 16 MB | `MAX_ENTRY_CHANNEL_BYTES_AT_RELAY` |
 | A relay in total | 1 GiB unless its operator sets it | `max_storage_bytes` |
 | New channels from one address | 256 an hour | `NEW_ENTRY_CHANNELS_PER_ADDRESS_PER_HOUR` |
-| A relay keeps a channel that nobody uses | 90 days | `ENTRY_CHANNEL_UNUSED_DAYS` |
+| A relay keeps a channel after its last use | 90 days | `ENTRY_CHANNEL_UNUSED_DAYS` |
+| A relay tells its operator that it refused entries for room | at most once an hour | `RELAY_NO_ROOM_WARN_INTERVAL_SECS` |
 | A relay, and a device, keep a delete | 90 days from when they stored it | `KEYED_TOMBSTONE_RETENTION_DAYS` |
 | A device keeps the secret of a generation it left | 90 days | `LEFT_SECRET_KEPT_DAYS` |
 | Devices a change lists | 32 (a statement of the old layout, still read, lists up to 64) | `MAX_CHANGE_DEVICES`, `MAX_STATEMENT_DEVICES` |

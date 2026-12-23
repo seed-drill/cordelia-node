@@ -149,6 +149,16 @@ request is ~1KB. Total sync bandwidth: ~150KB/min. Negligible.
 With 100 users at Enterprise rate (300 items/day × 10KB = 3MB/user/day),
 a relay storing all channels accumulates ~300MB/day = ~100GB/year.
 
+> **This table assumes a relay keeps every write. It does not.** A relay
+> keeps the newest entry of each author in each slot, so an edit replaces
+> its author's entry. A device's messages go round a fixed ring of 64
+> slots. A channel goes 90 days after its last use. So a relay holds by
+> files and devices, not by writes, and the figures above are far above
+> what it holds. Decision 2026-12-22 (what a relay keeps), section 3,
+> gives what one person costs at one relay: about 1.5 MiB in steady use
+> with messages, growing by about 0.1 MiB a month, so that 1 GiB holds
+> about 700 people.
+
 **max_item_bytes derivation:** The largest persona-driven item is 50KB
 (Agent Swarm state snapshot). With encryption overhead (~40 bytes IV +
 tag) and CBOR encoding (~100 bytes metadata), the encrypted item is

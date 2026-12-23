@@ -62,6 +62,7 @@ Comments cite a record by its date and section or rule: `decision 2026-10-04 §4
 - `2026-12-19-one-model-plain-words.md` (one model): one model of what holds, notes for what another person must do, and the words in ASD-STE100.
 - `2026-12-19-one-reset-per-person.md` (one reset): after a removal, one reset of a shared channel on any device of the person's is clean on the others.
 - `2026-12-22-secrets.md` (secrets): how an agent uses a secret by name, through a vault (OpenBao first), and does not see its value by accident. Accepted, not built.
+- `2026-12-22-what-a-relay-keeps.md` (what a relay keeps): what a relay keeps and for how long, R1's retention period, and the warning at the cap.
 
 The design today is 2026-10-04 with 2026-09-30, and the later records that add to them. Each record's Status line says what is built and what it amends. `2026-11-05` is accepted but not built.
 

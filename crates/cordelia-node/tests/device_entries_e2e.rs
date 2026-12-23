@@ -34,10 +34,10 @@ use cordelia_api::state::{
 use cordelia_api::take::take;
 use cordelia_core::protocol::{
     CHANNEL_PROOF_AGAIN_SECS, ENTRY_PAGE_MAX_ENTRIES, HAND_OVER_KEPT_SECS,
-    MAX_CHANNELS_PROVED_ON_A_CONNECTION, OUTBOX_FLUSH_INTERVAL_SECS, OUTBOX_REFUSED_RETRY_MAX_SECS,
-    OWN_ENTRY_REQUESTS_PER_MINUTE, PUSH_BYTES_PER_PEER_PER_MINUTE, SHOW_ANSWER_ROOM_BYTES,
-    SHOW_LEAVE_SECS, SMALL_MESSAGE_BYTES, SMALL_PAGE_BYTES, STATUS_AMBER_WAIT_SECS, WAKE_WAIT_SECS,
-    entry_cost,
+    KEYED_TOMBSTONE_RETENTION_DAYS, MAX_CHANNELS_PROVED_ON_A_CONNECTION,
+    OUTBOX_FLUSH_INTERVAL_SECS, OUTBOX_REFUSED_RETRY_MAX_SECS, OWN_ENTRY_REQUESTS_PER_MINUTE,
+    PUSH_BYTES_PER_PEER_PER_MINUTE, SHOW_ANSWER_ROOM_BYTES, SHOW_LEAVE_SECS, SMALL_MESSAGE_BYTES,
+    SMALL_PAGE_BYTES, STATUS_AMBER_WAIT_SECS, WAKE_WAIT_SECS, entry_cost,
 };
 use cordelia_crypto::addition::Addition;
 use cordelia_crypto::derive;
@@ -3806,6 +3806,137 @@ async fn a_second_pull_starts_where_the_first_ended_and_a_new_holding_is_read_fr
     assert_ne!(new_mark, mark);
     assert_eq!(reader.counts("relay").pulled, before.pulled + 5);
     assert_eq!(reader.holds_of(&notes), held);
+}
+
+/// Every device of a person's is off for more than 90 days, and the relay
+/// drops every channel of theirs, as nobody used them (decision
+/// 2026-12-22 (what a relay keeps), rule 1). The first device back sends
+/// them again from its own store: the change entry in the phrase's
+/// channel, the personal channel, and each name it holds. The other
+/// device, back later, reads them from the relay's new holdings, and
+/// lacks nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_back_after_the_relay_dropped_all_its_channels_sends_them_again() {
+    let mut relay = relay_started("relay", None);
+    let (mut writer, mut reader) = (Device::new("desktop"), Device::new("laptop"));
+    writer.makes_the_phrase(&phrase());
+    writer.adds(&reader);
+    for device in [&mut writer, &mut reader] {
+        device.holds("notes");
+        device.connects("relay", &relay).await;
+    }
+    for file in ["a.md", "b.md", "c.md"] {
+        writer.writes("notes", file, &format!("the text of {file}"));
+    }
+    all_pass(&[&writer, &reader], 3).await;
+    let (notes, personal, change) = (writer.channel("notes"), writer.personal(), writer.latest());
+    let ids = |held: Vec<Entry>| -> BTreeSet<[u8; 32]> { held.iter().map(Entry::id).collect() };
+    let notes_before = ids(held_at(&relay, &notes));
+    assert_eq!(notes_before.len(), 3);
+    assert!(!held_at(&relay, &personal).is_empty());
+    assert!(holds_at(&relay, &change.channel, &change.id()));
+    assert_eq!(reader.holds_of(&notes), notes_before);
+
+    // Both are off for 91 days. (While the relay is stopped, time goes by
+    // for every channel it holds.) It drops them all.
+    relay.stop();
+    {
+        let db = rusqlite::Connection::open(relay.data_dir().join("cordelia.db")).unwrap();
+        db.execute(
+            "UPDATE relay_channels SET used_at = used_at - ?1",
+            [91 * 24 * 60 * 60],
+        )
+        .unwrap();
+    }
+    relay.start();
+    wait_for("relay healthy again", &[&relay], 30, || healthy(&relay));
+    wait_for("every channel goes", &[&relay], 30, || {
+        (channels_at(&relay) == 0).then_some(())
+    });
+
+    // The writer comes back. It proves each channel, is answered no, and
+    // sends each again; it shows its change entry, which the relay takes.
+    writer.connects("relay", &relay).await;
+    all_pass(&[&writer], 3).await;
+    assert_eq!(ids(held_at(&relay, &notes)), notes_before);
+    assert!(!held_at(&relay, &personal).is_empty());
+    assert!(holds_at(&relay, &change.channel, &change.id()));
+
+    // The reader comes back, and reads from the new holdings: it holds
+    // what it held, and each text is as it was.
+    reader.connects("relay", &relay).await;
+    all_pass(&[&reader], 3).await;
+    assert_eq!(reader.holds_of(&notes), notes_before);
+    for file in ["a.md", "b.md", "c.md"] {
+        assert_eq!(
+            reader.text("notes", file),
+            Some(format!("the text of {file}"))
+        );
+    }
+}
+
+/// What a delete is held for, and a minute.
+const PAST_A_DELETES_90_DAYS: u64 = KEYED_TOMBSTONE_RETENTION_DAYS as u64 * 24 * 60 * 60 + 60;
+
+/// Time goes by for the deletes that `relay` holds, while it is stopped,
+/// past their 90 days. It sweeps them when it starts.
+fn relay_ages_its_deletes(relay: &mut Node) {
+    relay.stop();
+    {
+        let db = rusqlite::Connection::open(relay.data_dir().join("cordelia.db")).unwrap();
+        db.execute(
+            "UPDATE entries SET stored_at = stored_at - ?1 WHERE is_delete = 1",
+            [PAST_A_DELETES_90_DAYS as i64],
+        )
+        .unwrap();
+    }
+    relay.start();
+    wait_for("relay healthy again", &[&*relay], 30, || healthy(relay));
+}
+
+/// A channel in use that holds only a delete goes from the relay at the
+/// delete's 90 days (decision 2026-12-22 (what a relay keeps), rule 3).
+/// The devices proved it there, and are answered that the relay holds
+/// nothing of it. Each sends the relay all it holds of it, but first its
+/// own sweep takes the deletes it has held for 90 days: a device sweeps
+/// once a day, and they would otherwise be sent back, for 90 days more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_does_not_send_back_the_old_deletes_of_a_channel_that_went_from_a_relay() {
+    let mut relay = relay_started("relay", None);
+    let (mut writer, mut reader) = (Device::new("desktop"), Device::new("laptop"));
+    writer.makes_the_phrase(&phrase());
+    writer.adds(&reader);
+    for device in [&mut writer, &mut reader] {
+        device.holds("notes");
+        device.connects("relay", &relay).await;
+    }
+    writer.writes("notes", "gone.md", "a text");
+    all_pass(&[&writer, &reader], 3).await;
+    writer.deletes("notes", "gone.md");
+    all_pass(&[&writer, &reader], 3).await;
+    let notes = writer.channel("notes");
+    let held = held_at(&relay, &notes);
+    assert!(held.len() == 1 && held[0].delete);
+    for device in [&writer, &reader] {
+        assert_eq!(device.holds_of(&notes).len(), 1);
+    }
+
+    relay_ages_its_deletes(&mut relay);
+    wait_for("the channel goes", &[&relay], 30, || {
+        held_at(&relay, &notes).is_empty().then_some(())
+    });
+    // The devices' 90 days are over too, and neither has swept since.
+    for device in [&mut writer, &mut reader] {
+        device
+            .clock
+            .run_ahead(Duration::from_secs(PAST_A_DELETES_90_DAYS + 3600));
+        device.connects("relay", &relay).await;
+    }
+    all_pass(&[&writer, &reader], 3).await;
+    assert!(held_at(&relay, &notes).is_empty());
+    for device in [&writer, &reader] {
+        assert!(device.holds_of(&notes).is_empty());
+    }
 }
 
 /// A relay that drops a channel while a device's connection lasts answers
@@ -8925,9 +9056,7 @@ async fn a_personal_node_makes_its_passes_on_its_timers_and_none_without_a_phras
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_device_sweeps_the_deletes_it_has_held_for_90_days() {
     use cordelia_api::state::Held;
-    use cordelia_core::protocol::{
-        DEVICE_DELETE_SWEEP_INTERVAL_SECS, KEYED_TOMBSTONE_RETENTION_DAYS,
-    };
+    use cordelia_core::protocol::DEVICE_DELETE_SWEEP_INTERVAL_SECS;
     let device = Device::new("laptop");
     device.makes_the_phrase(&phrase());
     device.holds("notes");

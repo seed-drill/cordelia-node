@@ -1793,6 +1793,15 @@ pub const ENTRY_CHANNEL_USED_STEP_SECS: u64 = 60 * 60;
 /// TOMBSTONE_GC_INTERVAL_SECS. Hourly is plenty against 90 days.
 pub const ENTRY_CHANNEL_SWEEP_INTERVAL_SECS: u64 = TOMBSTONE_GC_INTERVAL_SECS;
 
+/// How often, at most, a relay logs that it refused entries at its cap
+/// (decision 2026-12-22 (what a relay keeps), rule 6): the first refusal
+/// at once, then one line in each interval, with the count since the
+/// line before. A relay at its cap may refuse every push of every
+/// device: one line an hour says that it is full, and how fast it
+/// refuses, without a line for each. Derived: an hour, as the relay's
+/// sweeps, ENTRY_CHANNEL_SWEEP_INTERVAL_SECS.
+pub const RELAY_NO_ROOM_WARN_INTERVAL_SECS: u64 = ENTRY_CHANNEL_SWEEP_INTERVAL_SECS;
+
 /// How often a relay writes the uses of channels that it keeps in memory:
 /// once a minute, in one transaction, and at its sweep and a clean stop as
 /// well (issue #214). A proof, and an entry shown that the relay holds,
@@ -4588,6 +4597,9 @@ mod tests {
         assert_eq!(RELAY_USES_WRITE_INTERVAL_SECS, 60);
         const { assert!(RELAY_USES_WRITE_INTERVAL_SECS < ENTRY_CHANNEL_USED_STEP_SECS) };
         const { assert!(RELAY_USES_WRITE_INTERVAL_SECS < ENTRY_CHANNEL_SWEEP_INTERVAL_SECS) };
+        // A relay that refuses for room says so at most once an hour
+        // (decision 2026-12-22 (what a relay keeps), rule 6).
+        assert_eq!(RELAY_NO_ROOM_WARN_INTERVAL_SECS, 3_600);
         // One entry of the largest size is within what a channel may hold.
         assert!(entry_cost(MAX_ITEM_BYTES) <= MAX_ENTRY_CHANNEL_BYTES_AT_RELAY);
         // And is what a pull leaves room for, in what a key may be handed
