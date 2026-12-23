@@ -31,15 +31,21 @@ On each machine, run:
 curl -fsSL https://seeddrill.ai/install.sh | CORDELIA_VERSION=v0.2.0-alpha.27 sh
 ```
 
-The script checks the download, installs `cordelia` in `~/.cordelia/bin`,
-makes the machine's key and sets up the node as a background service
-(launchd or systemd). On a first install, start the service with the
-command it prints under "Next steps".
+The script checks the download and installs `cordelia` in
+`~/.cordelia/bin`. It makes the machine's key, then sets up the node as a
+background service (launchd or systemd) and starts it. On a Mac it then
+starts each time you log in. On Linux it starts at each login, and runs
+after you log out only with `sudo loginctl enable-linger $USER`. Set
+`CORDELIA_NO_START=1` to start it yourself, with the command that the
+script prints under "Next steps". On Linux with no systemd user session, as
+in a container, the script cannot start the service. Run `cordelia start`
+yourself there. Run the script as yourself, not with `sudo`.
 
 **To upgrade,** run the same command with the new version. If the node
-runs as the service the script set up, the script restarts it and waits
-until it runs the new version. Its last line is
-for a program: `cordelia-install: installed=... running=... restart=...`.
+runs as the service, the script restarts it. It waits until the node runs
+the new version. A node that is not running stays stopped. The script's
+last line is for a program: `cordelia-install: installed=... running=...
+restart=...`.
 Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
 
 - **From `v0.2.0-alpha.24` or later, upgrade relays and devices in any

@@ -266,7 +266,7 @@ touch no service: `sh scripts/test-install.sh`. CI runs them.
 | API | `crates/cordelia-api/tests/` | The local API over HTTP: the routes of a person's devices (`commands_api.rs`), and a relay's identity, status and metrics | `cargo test -p cordelia-api` |
 | Adapter | `crates/cordelia-sync/tests/`, `crates/cordelia-sync/src/claude/sequences.rs` | The Claude Code adapter over memory folders; sequences over several devices | `cargo test -p cordelia-sync` |
 | Real processes | `crates/cordelia-node/tests/` | A person's devices, memory sync, a carry by command, recovery, a relay, a device's passes, a node's start, alpha.19's baseline and its takeover, the threat model (above) | `cargo test -p cordelia-node` |
-| Install script | `scripts/test-install.sh` | What `install.sh` does about a node that is running | `sh scripts/test-install.sh` |
+| Install script | `scripts/test-install.sh` | What `install.sh` does about a node that is running, the first start, Login Items on a Mac, and what it says and ends with | `sh scripts/test-install.sh` |
 
 ## Common Failure Modes
 
