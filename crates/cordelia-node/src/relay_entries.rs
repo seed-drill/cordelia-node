@@ -146,8 +146,8 @@ use cordelia_core::protocol::{
     FRAME_LENGTH_BYTES, LINEAGE_HASH_BYTES, MAX_CHANGE_HEADS, MAX_CHANNELS_PROVED_ON_A_CONNECTION,
     MAX_ITEM_BYTES, MAX_SLOTS_SHOWN_ON_A_CONNECTION, MIN_ENTRY_CONTENT_BYTES,
     RELAY_CHANNEL_PAGES_PER_PASS, RELAY_CHANNELS_PAGE_MAX, RELAY_CHECKPOINT_LOG_PAGES,
-    RELAY_ENTRY_PULL_PAGES, SESSION_VALUE_BYTES, SMALL_PAGE_BYTES, SMALL_WINDOWS_PULL_ENTRIES,
-    entry_cost,
+    RELAY_ENTRY_PULL_PAGES, RELAY_NO_ROOM_WARN_INTERVAL_SECS, SESSION_VALUE_BYTES,
+    SMALL_PAGE_BYTES, SMALL_WINDOWS_PULL_ENTRIES, entry_cost,
 };
 use cordelia_crypto::change_entry::{self, Lineage};
 use cordelia_crypto::entry::{CheckedEntry, Entry};
@@ -619,6 +619,36 @@ impl WaitingHeads {
     }
 }
 
+/// When a relay last logged that it refused entries for room, and how
+/// many it has refused since (decision 2026-12-22 (what a relay keeps),
+/// rule 6). The first refusal is logged at once, and then one line in
+/// each RELAY_NO_ROOM_WARN_INTERVAL_SECS at most.
+#[derive(Debug, Default)]
+struct NoRoomWarnings {
+    /// When the last line was logged, in seconds, in UTC.
+    last: Option<i64>,
+    /// The entries refused for room since then.
+    since: u64,
+}
+
+impl NoRoomWarnings {
+    /// `refused` entries were refused for room at `now`: the count to log,
+    /// where a line is due. The count is of every entry refused since the
+    /// line before, this one's among them.
+    fn refused(&mut self, refused: u64, now: i64) -> Option<u64> {
+        self.since = self.since.saturating_add(refused);
+        let interval = i64::try_from(RELAY_NO_ROOM_WARN_INTERVAL_SECS).unwrap_or(i64::MAX);
+        let due = self
+            .last
+            .is_none_or(|last| now.saturating_sub(last) >= interval);
+        if !due || self.since == 0 {
+            return None;
+        }
+        self.last = Some(now);
+        Some(std::mem::take(&mut self.since))
+    }
+}
+
 /// A relay's place in a channel that a relay it works with holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Place {
@@ -759,6 +789,9 @@ pub struct RelayEntries {
     /// that finds one running does nothing, so that ticks do not queue on
     /// the lock behind a long hold.
     checkpointing: AtomicBool,
+    /// When it last logged that it refused entries for room (decision
+    /// 2026-12-22 (what a relay keeps), rule 6).
+    no_room: Mutex<NoRoomWarnings>,
 }
 
 /// What a tick of a relay's checkpoint did (issue #224).
@@ -820,6 +853,7 @@ impl RelayEntries {
             most_proved: MAX_CHANNELS_PROVED_ON_A_CONNECTION,
             counts: Arc::default(),
             checkpointing: AtomicBool::new(false),
+            no_room: Mutex::default(),
         }
     }
 
@@ -1024,6 +1058,14 @@ impl RelayEntries {
     /// held for 90 days (decision 2026-10-04 §2.3, §7.3): the channel's
     /// count of its room follows, and a channel of which nothing is left
     /// is held no more.
+    ///
+    /// **Its places in such a channel are kept** (decision 2026-12-22
+    /// (what a relay keeps), rule 3). A relay it works with may hold the
+    /// same deletes still, stored later. Pulled from the start, they would
+    /// be stored here again, for 90 days more, and the two relays would
+    /// pass them back and forth while the channel is used. With the place
+    /// kept, only what is stored there after it is pulled. A place in a
+    /// channel that the other relay holds no more goes at the next pull.
     pub fn sweep_deletes(&self, db: &TimedLock<Connection>) {
         self.sweep_deletes_at(db, unix_now());
     }
@@ -1040,20 +1082,26 @@ impl RelayEntries {
                         "swept the deletes that this relay has held for 90 days"
                     );
                 }
-                self.dropped(&swept.channels, "nothing left once its old deletes went");
+                Self::said_dropped(&swept.channels, "nothing left once its old deletes went");
             }
             Err(e) => tracing::warn!(error = %e, "could not sweep old deletes"),
         }
     }
 
-    /// The relay dropped `channels`. Its places in them, at the relays it
-    /// pulls from, mean nothing for a channel that it takes again: they
-    /// are forgotten, and such a channel is pulled from the start.
+    /// The relay dropped `channels`, as unused or to be within its cap. Its
+    /// places in them, at the relays it pulls from, mean nothing for a
+    /// channel that it takes again: they are forgotten, and such a channel
+    /// is pulled from the start.
     fn dropped(&self, channels: &[[u8; 32]], why: &str) {
+        lock(&self.places).forget_channels(channels);
+        Self::said_dropped(channels, why);
+    }
+
+    /// The relay dropped `channels`, for `why`: said in its log.
+    fn said_dropped(channels: &[[u8; 32]], why: &str) {
         if channels.is_empty() {
             return;
         }
-        lock(&self.places).forget_channels(channels);
         tracing::info!(
             channels = channels.len(),
             why,
@@ -1193,6 +1241,9 @@ impl RelayEntries {
             (showing, not_now)
         };
         let (showing, not_now) = showing;
+        if matches!(showing.answer, Shown::Refused(Refused::NoRoom)) {
+            self.refused_for_room(1, now);
+        }
         // What was stored is passed on, whatever the answer hands, and
         // also where the asker is told "not now": it is stored all the
         // same, and a later show of it is answered "held", which passes
@@ -1506,6 +1557,11 @@ impl RelayEntries {
             written?
         };
         self.took(stored.into_iter(), from);
+        let at_the_cap = all
+            .iter()
+            .filter(|taken| matches!(taken, Taken::Refused(Refused::NoRoom)))
+            .count();
+        self.refused_for_room(at_the_cap as u64, now);
         Some(all)
     }
 
@@ -2225,6 +2281,29 @@ impl RelayEntries {
             (Some(_), None) => {}
         }
         None
+    }
+
+    /// `refused` entries were refused at `now` because the relay would
+    /// hold more than its cap (decision 2026-12-22 (what a relay keeps),
+    /// rule 6): pushed, shown, or pulled from a relay it works with. The
+    /// operator is told at once, and then at most once in
+    /// RELAY_NO_ROOM_WARN_INTERVAL_SECS, with how many were refused since
+    /// the line before. An entry refused because its channel is full, or
+    /// is another key's key channel, is no sign of the cap, and is not
+    /// told of here: on the wire, and in the counter, it is "no room" too.
+    fn refused_for_room(&self, refused: u64, now: i64) {
+        if refused == 0 {
+            return;
+        }
+        let Some(since) = lock(&self.no_room).refused(refused, now) else {
+            return;
+        };
+        let max_bytes = lock(&self.room).max_bytes;
+        tracing::warn!(
+            refused = since,
+            max_storage_bytes = max_bytes,
+            "refused entries for room: this relay is at its cap"
+        );
     }
 
     /// A request of `stream` was read, in `bytes` with its frame's length
@@ -6718,8 +6797,9 @@ mod tests {
     /// Each hour a relay drops the deletes that it has held for 90 days
     /// (decision 2026-10-04 §2.3, §7.3): what it holds of the channel is
     /// counted less by what went, and a channel of which nothing is left
-    /// is held no more, with the relay's place in it at a relay it works
-    /// with. A text is never swept.
+    /// is held no more. Its place in that channel at a relay it works with
+    /// is kept (decision 2026-12-22 (what a relay keeps), rule 3). A text
+    /// is never swept.
     #[test]
     fn a_relay_sweeps_the_deletes_it_has_held_for_90_days_and_its_room_follows() {
         let at = relay_of(u64::MAX, &[8]);
@@ -6758,14 +6838,100 @@ mod tests {
         assert_eq!(at.used(), SMALL + cost(&gone) + cost(&alone));
         // At 90 days both deletes go. The first channel is counted at its
         // text alone. The second is held no more, and the place in it is
-        // forgotten: taken again, it is pulled from the start.
+        // kept: what the other relay stored before it is not pulled again.
         at.entries.sweep_deletes_at(&at.db, NOW + 90 * DAY);
         assert_eq!(at.used(), SMALL);
         assert_eq!(at.held(1).unwrap().bytes, SMALL);
         assert_eq!(at.held(2), None);
         let places = lock(&at.entries.places);
-        assert_eq!(places.total(), 1);
+        assert_eq!(places.total(), 2);
         assert!(places.get(&peer(8), &channel(1)).is_some());
+        assert!(places.get(&peer(8), &channel(2)).is_some());
+    }
+
+    /// A channel in use that holds only deletes, at two relays that work
+    /// together (decision 2026-12-22 (what a relay keeps), rule 3). The
+    /// relay that took it first sweeps the deletes at their 90 days, and
+    /// the channel goes there. It does not take the channel back from the
+    /// other relay, which took it later and holds it still: that would
+    /// store the same deletes again, for 90 days more, and the two relays
+    /// would pass them back and forth while the channel is used. Then the
+    /// other sweeps them, and neither holds the channel.
+    #[tokio::test]
+    async fn a_channel_of_old_deletes_goes_from_two_relays_and_does_not_come_back() {
+        // Each lists the other, as number 8, and answers it as number 9.
+        let first = relay_of(u64::MAX, &[8, 9]);
+        let second = relay_of(u64::MAX, &[8, 9]);
+        let delete = Entry::seal(
+            &secret(2),
+            &device(1),
+            7,
+            &Inside {
+                name: "gone.md".to_string(),
+                value: Value::Delete,
+                chain: Some(Vec::new()),
+            },
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        // The first takes it ten hours ago. The second pulls it now.
+        let then = now() - 10 * HOUR;
+        first.hold(&delete, then);
+        let (to_first, to_second) = (Link::to(&first), Link::to(&second));
+        second
+            .entries
+            .pull_from(&to_first, peer(8), &second.db)
+            .await;
+        assert!(second.held(2).is_some());
+        // The first reads the second's holding once, and stores nothing
+        // again: it holds the delete.
+        first
+            .entries
+            .pull_from(&to_second, peer(8), &first.db)
+            .await;
+        assert_eq!(to_second.pulls().len(), 1);
+        first
+            .entries
+            .pull_from(&to_second, peer(8), &first.db)
+            .await;
+        assert!(to_second.pulls().is_empty());
+
+        // The channel is in use: a device proves it at each, each day.
+        for relay in [&first, &second] {
+            relay.entries.used(&lock(&relay.db), &channel(2), now());
+            relay.entries.write_uses(&relay.db);
+        }
+
+        // At 90 days from when the first took it, it goes there.
+        first.entries.sweep_deletes_at(&first.db, then + 90 * DAY);
+        assert_eq!(first.held(2), None);
+        // The second holds it still. The first does not take it back.
+        first
+            .entries
+            .pull_from(&to_second, peer(8), &first.db)
+            .await;
+        assert!(to_second.pulls().is_empty());
+        assert_eq!(first.held(2), None);
+
+        // At 90 days from when the second took it, it goes there too.
+        second
+            .entries
+            .sweep_deletes_at(&second.db, now() + 90 * DAY);
+        assert_eq!(second.held(2), None);
+        second
+            .entries
+            .pull_from(&to_first, peer(8), &second.db)
+            .await;
+        first
+            .entries
+            .pull_from(&to_second, peer(8), &first.db)
+            .await;
+        assert_eq!((first.held(2), second.held(2)), (None, None));
+        // And neither keeps a place in it at the other.
+        for relay in [&first, &second] {
+            assert_eq!(lock(&relay.entries.places).total(), 0);
+        }
     }
 
     /// What `relay` holds through the write of its answer to `request`,
@@ -7287,6 +7453,32 @@ mod tests {
         );
         assert_eq!(refusals(&shown(ShowAnswer::Taken)), []);
         assert_eq!(refusals(&pushed(vec![PushAnswer::Held])), []);
+    }
+
+    /// A relay that refuses entries for room says so at the first, and
+    /// then at most once in RELAY_NO_ROOM_WARN_INTERVAL_SECS, with every
+    /// entry refused since the line before (decision 2026-12-22 (what a
+    /// relay keeps), rule 6).
+    #[test]
+    fn a_relay_says_it_refused_for_room_at_most_once_an_hour_with_the_count() {
+        let hour = i64::try_from(RELAY_NO_ROOM_WARN_INTERVAL_SECS).unwrap();
+        let start = 1_000_000;
+        let mut warnings = NoRoomWarnings::default();
+        // Nothing refused: no line, and no hour starts.
+        assert_eq!(warnings.refused(0, start - 10), None);
+        // The first refusal: a line at once, of it.
+        assert_eq!(warnings.refused(2, start), Some(2));
+        // Within the hour: none, though more are refused.
+        assert_eq!(warnings.refused(1, start + 1), None);
+        assert_eq!(warnings.refused(3, start + hour - 1), None);
+        // At the hour: a line, of all five since the one before.
+        assert_eq!(warnings.refused(1, start + hour), Some(5));
+        // Then none in the next hour; and the count starts again.
+        assert_eq!(warnings.refused(1, start + hour + 1), None);
+        assert_eq!(warnings.refused(1, start + 2 * hour), Some(2));
+        // An hour with nothing refused has no line at its end.
+        assert_eq!(warnings.refused(0, start + 4 * hour), None);
+        assert_eq!(warnings.refused(1, start + 4 * hour + 1), Some(1));
     }
 
     /// The kinds whose takes of the lock moved, and how many each.

@@ -3808,6 +3808,73 @@ async fn a_second_pull_starts_where_the_first_ended_and_a_new_holding_is_read_fr
     assert_eq!(reader.holds_of(&notes), held);
 }
 
+/// Every device of a person's is off for more than 90 days, and the relay
+/// drops every channel of theirs, as nobody used them (decision
+/// 2026-12-22 (what a relay keeps), rule 1). The first device back sends
+/// them again from its own store: the change entry in the phrase's
+/// channel, the personal channel, and each name it holds. The other
+/// device, back later, reads them from the relay's new holdings, and
+/// lacks nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_back_after_the_relay_dropped_all_its_channels_sends_them_again() {
+    let mut relay = relay_started("relay", None);
+    let (mut writer, mut reader) = (Device::new("desktop"), Device::new("laptop"));
+    writer.makes_the_phrase(&phrase());
+    writer.adds(&reader);
+    for device in [&mut writer, &mut reader] {
+        device.holds("notes");
+        device.connects("relay", &relay).await;
+    }
+    for file in ["a.md", "b.md", "c.md"] {
+        writer.writes("notes", file, &format!("the text of {file}"));
+    }
+    all_pass(&[&writer, &reader], 3).await;
+    let (notes, personal, change) = (writer.channel("notes"), writer.personal(), writer.latest());
+    let ids = |held: Vec<Entry>| -> BTreeSet<[u8; 32]> { held.iter().map(Entry::id).collect() };
+    let notes_before = ids(held_at(&relay, &notes));
+    assert_eq!(notes_before.len(), 3);
+    assert!(!held_at(&relay, &personal).is_empty());
+    assert!(holds_at(&relay, &change.channel, &change.id()));
+    assert_eq!(reader.holds_of(&notes), notes_before);
+
+    // Both are off for 91 days. (While the relay is stopped, time goes by
+    // for every channel it holds.) It drops them all.
+    relay.stop();
+    {
+        let db = rusqlite::Connection::open(relay.data_dir().join("cordelia.db")).unwrap();
+        db.execute(
+            "UPDATE relay_channels SET used_at = used_at - ?1",
+            [91 * 24 * 60 * 60],
+        )
+        .unwrap();
+    }
+    relay.start();
+    wait_for("relay healthy again", &[&relay], 30, || healthy(&relay));
+    wait_for("every channel goes", &[&relay], 30, || {
+        (channels_at(&relay) == 0).then_some(())
+    });
+
+    // The writer comes back. It proves each channel, is answered no, and
+    // sends each again; it shows its change entry, which the relay takes.
+    writer.connects("relay", &relay).await;
+    all_pass(&[&writer], 3).await;
+    assert_eq!(ids(held_at(&relay, &notes)), notes_before);
+    assert!(!held_at(&relay, &personal).is_empty());
+    assert!(holds_at(&relay, &change.channel, &change.id()));
+
+    // The reader comes back, and reads from the new holdings: it holds
+    // what it held, and each text is as it was.
+    reader.connects("relay", &relay).await;
+    all_pass(&[&reader], 3).await;
+    assert_eq!(reader.holds_of(&notes), notes_before);
+    for file in ["a.md", "b.md", "c.md"] {
+        assert_eq!(
+            reader.text("notes", file),
+            Some(format!("the text of {file}"))
+        );
+    }
+}
+
 /// A relay that drops a channel while a device's connection lasts answers
 /// the device's next pull with the mark of no holding: the device proved
 /// the channel there, and the relay holds it no more. The device then

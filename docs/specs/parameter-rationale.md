@@ -2170,9 +2170,22 @@ an entry that the relay holds, for that long is dropped. It is also the
 term of a recovery: the phrase brings back what the relays hold for 90 days
 after the last device of the person's was on, and no longer (decision §9).
 
-**Why 90:** it is as long as a node keeps a delete
-(`KEYED_TOMBSTONE_RETENTION_DAYS`). Chosen with that; no measurement behind
-it yet.
+It is R1's retention period (decision 2026-12-22 (what a relay keeps),
+rule 1): a relay drops nothing in a used channel for its age, and drops a
+channel whole 90 days after its last use.
+
+**Why 90:** a season: a laptop in a drawer, a long holiday. A device of a
+person's whose other devices are on loses nothing in any case: each
+device proves every channel of its person's once a day. What the term
+decides is how long the relays keep a person's channels while every one
+of their devices is off. A device that comes back after that sends what it
+holds again, and only a recovery by the phrase alone finds nothing. It is
+as long as a node keeps a delete (`KEYED_TOMBSTONE_RETENTION_DAYS`), and
+90 proofs at one a day (`CHANNEL_PROOF_AGAIN_SECS`). Its cost is the old
+channels a person leaves, at each renew, removal or shared reset: they
+stay 90 days after their last use, within the relay's cap. 30 days, the
+figure of issue #38, was set aside: a person away for a month would find
+nothing at the relays by the phrase alone. No measurement behind 90 yet.
 
 #### ENTRY_CHANNEL_USED_STEP_SECS = 3600
 
@@ -2191,6 +2204,22 @@ channel is kept, an hour is nothing.
 The sweep writes the uses that the relay keeps in memory first, in the
 same hold of the lock (`RELAY_USES_WRITE_INTERVAL_SECS`), so that it reads
 every use there was.
+
+#### RELAY_NO_ROOM_WARN_INTERVAL_SECS = 3600
+
+**Rationale:** How often, at most, a relay writes to its log that it
+refused entries at its cap (decision 2026-12-22 (what a relay keeps), rule
+6). The first refusal is logged at once. After it, one line in each
+interval at most, at the next refusal after it, with how many entries were
+refused since the line before. Without the line, a relay at its cap says
+nothing in its log, and a check that reads the log sees nothing. With a
+line for each refusal, a full relay, which may refuse every push of every
+device, would fill its log.
+
+**Derivation:** an hour, as the relay's sweeps,
+`ENTRY_CHANNEL_SWEEP_INTERVAL_SECS`. One line an hour says that the relay
+is full, and how fast it refuses. An operator's check that reads the log
+each hour sees it at its next read.
 
 #### RELAY_USES_WRITE_INTERVAL_SECS = 60
 
