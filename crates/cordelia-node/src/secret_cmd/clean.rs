@@ -10,7 +10,7 @@
 //! private key is found that a program indents, or prints one line of.
 //!
 //! **Base64 and hex are found over the line ends of a tool that wraps them**
-//! ([`Wrapped`]): `base64` does so at 76 characters, `openssl base64` at 64
+//! ([`LineEnds`]): `base64` does so at 76 characters, `openssl base64` at 64
 //! and `xxd -p` at 60.
 //!
 //! A value that was changed in any other way is not found: cut, reversed, or
@@ -27,10 +27,10 @@
 //! them overlap: were the first alone taken out, the rest of the second
 //! would be left to read.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 
-use cordelia_core::protocol::{SECRET_CLEAN_LINE_MIN_BYTES, SECRET_CLEAN_WRAP_HELD_MIN_BYTES};
+use cordelia_core::protocol::SECRET_CLEAN_WRAP_HELD_MIN_BYTES;
+use cordelia_core::secret_forms::{LINE_END_MAX, LineEnds, plain, wrapped};
 use cordelia_core::secrets::SecretName;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -41,7 +41,7 @@ struct Form {
     /// Whose it is: its place in [`Forms::marks`].
     of: usize,
     /// Whether it is base64 or hex, which a tool wraps: then it is looked
-    /// for over line ends ([`Wrapped`]). None has a line end of its own.
+    /// for over line ends ([`LineEnds`]). None has a line end of its own.
     wraps: bool,
     bytes: Zeroizing<Vec<u8>>,
     /// For each length of a beginning of `bytes`, less one, the longest
@@ -110,7 +110,7 @@ impl Forms {
                 continue;
             }
             let value = value.less_the_space_around();
-            for (wraps, mut forms) in [(false, forms_of(value)), (true, wrapped_of(value))] {
+            for (wraps, mut forms) in [(false, plain(value)), (true, wrapped(value))] {
                 // Many are the same: a value of letters and digits is its
                 // own URL encoding.
                 forms.sort_by(|one, other| one.as_slice().cmp(other));
@@ -127,197 +127,6 @@ impl Forms {
     }
 }
 
-/// The value `value` in each form that no tool wraps.
-fn forms_of(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
-    let mut forms = vec![Zeroizing::new(value.to_vec())];
-    for plain in PLAIN_IN_A_URL {
-        for digits in [UPPER, LOWER] {
-            for space in [&b"%20"[..], b"+"] {
-                forms.push(url_encoded(value, plain, digits, space));
-            }
-        }
-    }
-    // Text alone is in a JSON string, and a value is text.
-    if let Ok(text) = std::str::from_utf8(value) {
-        for escapes in 0..8 {
-            for digits in [UPPER, LOWER] {
-                let escapes = InJson {
-                    slash: escapes & 1 != 0,
-                    html: escapes & 2 != 0,
-                    past_ascii: escapes & 4 != 0,
-                    digits,
-                };
-                forms.push(escapes.of(text));
-            }
-        }
-    }
-    forms.extend(lines_of(value));
-    forms
-}
-
-/// The base64 and the hex of `value`, which a tool may wrap.
-fn wrapped_of(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
-    let mut forms = vec![hex(value, LOWER), hex(value, UPPER)];
-    for alphabet in [STANDARD, URL_SAFE] {
-        let whole = base64(value, alphabet);
-        let mut padded = Zeroizing::new(Vec::with_capacity(whole.len() + 2));
-        padded.extend_from_slice(&whole);
-        padded.resize(whole.len().next_multiple_of(4), b'=');
-        forms.push(padded);
-        forms.push(whole);
-        for before in 0..3 {
-            forms.push(base64_within(value, alphabet, before));
-        }
-    }
-    forms
-}
-
-/// Each line of a value of several lines, less the space around it: at least
-/// [`SECRET_CLEAN_LINE_MIN_BYTES`] long, since a shorter one can be ordinary
-/// text. All of them together are no longer than the value.
-fn lines_of(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
-    if !value.contains(&b'\n') {
-        return Vec::new();
-    }
-    value
-        .split(|byte| *byte == b'\n')
-        .map(<[u8]>::trim_ascii)
-        .filter(|line| line.len() >= SECRET_CLEAN_LINE_MIN_BYTES)
-        .map(|line| Zeroizing::new(line.to_vec()))
-        .collect()
-}
-
-/// What a program that writes JSON escapes in a string, beside what each has
-/// to: `"`, `\` and the control characters.
-struct InJson {
-    /// `/` as `\/`: PHP.
-    slash: bool,
-    /// `<`, `>`, `&` and two line separators, for a page: Go.
-    html: bool,
-    /// All that is not ASCII: Python.
-    past_ascii: bool,
-    /// Java and .NET write an escape's digits in capitals.
-    digits: &'static [u8; 16],
-}
-
-impl InJson {
-    /// What a JSON string has between its quotes for `text`.
-    fn of(&self, text: &str) -> Zeroizing<Vec<u8>> {
-        // The longest escape is of a character of one byte.
-        let mut json = Zeroizing::new(Vec::with_capacity(text.len() * 6));
-        for c in text.chars() {
-            let short = match c {
-                '"' => Some(b'"'),
-                '\\' => Some(b'\\'),
-                '/' if self.slash => Some(b'/'),
-                '\n' => Some(b'n'),
-                '\r' => Some(b'r'),
-                '\t' => Some(b't'),
-                '\u{8}' => Some(b'b'),
-                '\u{c}' => Some(b'f'),
-                _ => None,
-            };
-            let by_number = c < ' '
-                || self.html && matches!(c, '<' | '>' | '&' | '\u{2028}' | '\u{2029}')
-                || self.past_ascii && !c.is_ascii();
-            if let Some(short) = short {
-                json.extend_from_slice(&[b'\\', short]);
-            } else if by_number {
-                for unit in c.encode_utf16(&mut [0; 2]) {
-                    json.extend_from_slice(b"\\u");
-                    for shift in [12, 8, 4, 0] {
-                        json.push(self.digits[usize::from(*unit >> shift & 15)]);
-                    }
-                }
-            } else {
-                json.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
-            }
-        }
-        json
-    }
-}
-
-fn hex(value: &[u8], digits: &[u8; 16]) -> Zeroizing<Vec<u8>> {
-    let mut hex = Zeroizing::new(Vec::with_capacity(value.len() * 2));
-    for byte in value {
-        hex.push(digits[usize::from(byte >> 4)]);
-        hex.push(digits[usize::from(byte & 15)]);
-    }
-    hex
-}
-
-const LOWER: &[u8; 16] = b"0123456789abcdef";
-const UPPER: &[u8; 16] = b"0123456789ABCDEF";
-
-const STANDARD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const URL_SAFE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-/// The base64 of `value`, without padding.
-fn base64(value: &[u8], alphabet: &[u8; 64]) -> Zeroizing<Vec<u8>> {
-    let mut text = Zeroizing::new(Vec::with_capacity(value.len().div_ceil(3) * 4));
-    for three in value.chunks(3) {
-        let byte = |at: usize| u32::from(three.get(at).copied().unwrap_or(0));
-        let bits = byte(0) << 16 | byte(1) << 8 | byte(2);
-        for at in 0..=three.len() {
-            text.push(alphabet[(bits >> (18 - 6 * at)) as usize & 63]);
-        }
-    }
-    text
-}
-
-/// The part of the base64 of a longer text that `value` alone decides,
-/// where it stands in that text after `before` bytes, counted from the last
-/// whole three: the commonest is `user:token` in a header. The character at
-/// either end that a neighbour decides too is not in it: it says at most
-/// four bits of the value.
-fn base64_within(value: &[u8], alphabet: &[u8; 64], before: usize) -> Zeroizing<Vec<u8>> {
-    let mut longer = Zeroizing::new(Vec::with_capacity(before + value.len()));
-    longer.resize(before, 0);
-    longer.extend_from_slice(value);
-    let text = base64(&longer, alphabet);
-    let from = (before * 8).div_ceil(6);
-    let to = longer.len() * 8 / 6;
-    Zeroizing::new(text[from..to].to_vec())
-}
-
-/// The marks that each of the common ways to encode for a URL leaves as they
-/// are, beside letters and digits. Each byte that is not plain is written as
-/// `%` and two digits of hex.
-const PLAIN_IN_A_URL: [&[u8]; 8] = [
-    // RFC 3986: curl, Go's queries, and most libraries.
-    b"-._~",
-    // Python's `quote`.
-    b"-._~/",
-    // JavaScript's `encodeURIComponent`.
-    b"-._~!*'()",
-    // JavaScript's `encodeURI`.
-    b"-._~!*'();/?:@&=+$,#",
-    // Go's paths.
-    b"-._~$&+=:@",
-    // A form in a browser, and Java.
-    b"-._*",
-    // PHP's `urlencode`.
-    b"-._",
-    // Every mark encoded.
-    b"",
-];
-
-fn url_encoded(value: &[u8], plain: &[u8], digits: &[u8; 16], space: &[u8]) -> Zeroizing<Vec<u8>> {
-    let mut text = Zeroizing::new(Vec::with_capacity(value.len() * 3));
-    for byte in value {
-        if byte.is_ascii_alphanumeric() || plain.contains(byte) {
-            text.push(*byte);
-        } else if *byte == b' ' {
-            text.extend_from_slice(space);
-        } else {
-            text.push(b'%');
-            text.push(digits[usize::from(byte >> 4)]);
-            text.push(digits[usize::from(byte & 15)]);
-        }
-    }
-    text
-}
-
 /// One form that was found in the output, by its places in all of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Found {
@@ -327,70 +136,6 @@ struct Found {
     of: usize,
 }
 
-/// The most bytes of one line end: `\r\n`.
-const LINE_END_MAX: usize = 2;
-
-/// The output less the line ends that a tool put in its base64 or hex: what
-/// the forms that wrap are looked for in.
-///
-/// One line end is passed over between two characters: `\n`, `\r` or `\r\n`.
-/// A second after it is a blank line, which no tool writes in the middle, and
-/// is read as any other character: so it ends whatever had begun, and what is
-/// held back is never longer than three times the longest form.
-#[derive(Default)]
-struct Wrapped {
-    /// How many bytes were not passed over.
-    taken: u64,
-    /// The line end that the output ends in, as far as it was passed over.
-    line_end: Option<u8>,
-    /// Where bytes were passed over: after how many that were taken, and how
-    /// many in all by then. Those before the oldest that matters are gone.
-    over: VecDeque<(u64, u64)>,
-    /// How many were passed over before the first of `over`.
-    over_before: u64,
-}
-
-impl Wrapped {
-    /// Whether `byte`, the next of the output, is passed over.
-    fn passes_over(&mut self, byte: u8) -> bool {
-        let goes_on = matches!(
-            (self.line_end, byte),
-            (None, b'\n' | b'\r') | (Some(b'\r'), b'\n')
-        );
-        if !goes_on {
-            self.line_end = None;
-            self.taken += 1;
-            return false;
-        }
-        self.line_end = Some(byte);
-        let all = self.over.back().map_or(self.over_before, |(_, all)| *all);
-        self.over.push_back((self.taken, all + 1));
-        true
-    }
-
-    /// The place in all of the output of the first of the last `back` bytes
-    /// that were taken.
-    fn place_of(&self, back: usize) -> u64 {
-        let taken = self.taken - back as u64;
-        let before = self.over.partition_point(|(after, _)| *after <= taken);
-        let over = match before {
-            0 => self.over_before,
-            n => self.over[n - 1].1,
-        };
-        taken + over
-    }
-
-    /// Forget where bytes were passed over before the last `most` taken.
-    fn forgets(&mut self, most: usize) {
-        while let Some((after, all)) = self.over.front()
-            && after + (most as u64) < self.taken
-        {
-            self.over_before = *all;
-            self.over.pop_front();
-        }
-    }
-}
-
 /// One output of a program, as it is cleaned.
 pub struct Cleaner {
     forms: Arc<Forms>,
@@ -398,7 +143,7 @@ pub struct Cleaner {
     begun: Vec<usize>,
     /// How much of each form it ends in, for every form.
     long: Vec<usize>,
-    wrapped: Wrapped,
+    line_ends: LineEnds,
     /// What has been read and not yet written is the first `waiting` bytes of
     /// this; the rest is zeros. The memory is taken once, so that it leaves
     /// no copy where it was as it grows.
@@ -425,7 +170,7 @@ impl Cleaner {
             forms,
             begun: Vec::new(),
             long,
-            wrapped: Wrapped::default(),
+            line_ends: LineEnds::default(),
             waits: Zeroizing::new(vec![0; most]),
             waiting: 0,
             at: 0,
@@ -447,7 +192,7 @@ impl Cleaner {
                 self.takes_one(*byte, place);
             }
             self.writes(self.held_from(place), out);
-            self.wrapped.forgets(self.forms.longest);
+            self.line_ends.forgets(self.forms.longest);
         }
     }
 
@@ -462,7 +207,7 @@ impl Cleaner {
     /// Where the longest ending of the output that could begin a form begins,
     /// before `place`, which is the end of it.
     fn held_from(&self, place: u64) -> u64 {
-        let at_a_line_end = self.wrapped.line_end.is_some();
+        let at_a_line_end = self.line_ends.ends_the_text();
         self.begun
             .iter()
             .filter_map(|which| {
@@ -472,7 +217,7 @@ impl Cleaner {
                     // A few characters at a line's end are written, and the
                     // search goes on from them.
                     true if at_a_line_end && long < SECRET_CLEAN_WRAP_HELD_MIN_BYTES => None,
-                    true => Some(self.wrapped.place_of(long)),
+                    true => Some(self.line_ends.place_of(long)),
                 }
             })
             .min()
@@ -482,7 +227,7 @@ impl Cleaner {
 
     /// One byte more, the last before `place`.
     fn takes_one(&mut self, byte: u8, place: u64) {
-        let over = self.wrapped.passes_over(byte);
+        let over = self.line_ends.passes_over(byte);
         let forms = &self.forms;
         // First those that had begun, and then those that begin here.
         let had = self.begun.len();
@@ -504,7 +249,7 @@ impl Cleaner {
             if long == form.bytes.len() {
                 self.found.push(Found {
                     from: match form.wraps {
-                        true => self.wrapped.place_of(long),
+                        true => self.line_ends.place_of(long),
                         false => place - long as u64,
                     },
                     to: place,
@@ -561,8 +306,10 @@ impl Cleaner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ::base64::Engine;
-    use ::base64::engine::general_purpose as engines;
+    use base64::Engine;
+    use base64::engine::general_purpose as engines;
+    use cordelia_core::protocol::SECRET_CLEAN_LINE_MIN_BYTES;
+    use cordelia_core::secret_forms::lines;
 
     fn forms(values: &[(&str, &[u8])]) -> Arc<Forms> {
         let values: Vec<(SecretName, SecretValue)> = values
@@ -695,66 +442,6 @@ mod tests {
 
     const VALUE: &[u8] = b"inv/ented+value~0001=";
 
-    /// The encodings are those that other programs make: base64 as the crate
-    /// of that name makes it, and the rest as it was seen of the program
-    /// that each stands for.
-    #[test]
-    fn each_encoding_is_the_one_that_other_programs_make() {
-        for long in 0..40u8 {
-            let value: Vec<u8> = (0..long).map(|n| n.wrapping_mul(37) ^ 0xa5).collect();
-            assert_eq!(
-                base64(&value, STANDARD).as_slice(),
-                engines::STANDARD_NO_PAD.encode(&value).as_bytes()
-            );
-            assert_eq!(
-                base64(&value, URL_SAFE).as_slice(),
-                engines::URL_SAFE_NO_PAD.encode(&value).as_bytes()
-            );
-            assert_eq!(
-                hex(&value, b"0123456789abcdef").as_slice(),
-                hex::encode(&value).as_bytes()
-            );
-        }
-        let text = "a b/c+d=e&f~g*h(i)'j!k:l@m$n,o;p?q#r%s-t.u_v\u{e9}\n";
-        let encoded = |plain: usize, space: &[u8]| {
-            let upper = b"0123456789ABCDEF";
-            let text = url_encoded(text.as_bytes(), PLAIN_IN_A_URL[plain], upper, space);
-            String::from_utf8(text.to_vec()).unwrap()
-        };
-        for (plain, space, theirs) in [
-            // `urllib.parse.quote(text, safe='')`, and the default.
-            (
-                0,
-                "%20",
-                "a%20b%2Fc%2Bd%3De%26f~g%2Ah%28i%29%27j%21k%3Al%40m%24n%2Co%3Bp%3Fq%23r%25s-t.u_v%C3%A9%0A",
-            ),
-            (
-                1,
-                "%20",
-                "a%20b/c%2Bd%3De%26f~g%2Ah%28i%29%27j%21k%3Al%40m%24n%2Co%3Bp%3Fq%23r%25s-t.u_v%C3%A9%0A",
-            ),
-            // `encodeURIComponent(text)`, `encodeURI(text)`.
-            (
-                2,
-                "%20",
-                "a%20b%2Fc%2Bd%3De%26f~g*h(i)'j!k%3Al%40m%24n%2Co%3Bp%3Fq%23r%25s-t.u_v%C3%A9%0A",
-            ),
-            (
-                3,
-                "%20",
-                "a%20b/c+d=e&f~g*h(i)'j!k:l@m$n,o;p?q#r%25s-t.u_v%C3%A9%0A",
-            ),
-            // `new URLSearchParams({a: text})`.
-            (
-                5,
-                "+",
-                "a+b%2Fc%2Bd%3De%26f%7Eg*h%28i%29%27j%21k%3Al%40m%24n%2Co%3Bp%3Fq%23r%25s-t.u_v%C3%A9%0A",
-            ),
-        ] {
-            assert_eq!(encoded(plain, space.as_bytes()), theirs);
-        }
-    }
-
     /// Each form of a value is taken out, and its secret named in its place:
     /// the value, its base64, hex and URL encoding, whatever stands around
     /// it (S2).
@@ -855,10 +542,7 @@ mod tests {
                 "{byte}"
             );
         }
-        assert_eq!(
-            super::forms_of(b"abcdefgh12").len(),
-            super::forms_of(b"abcdefgh34").len()
-        );
+        assert_eq!(plain(b"abcdefgh12").len(), plain(b"abcdefgh34").len());
     }
 
     /// **A value of several lines is looked for line by line,** each line of
@@ -899,7 +583,7 @@ mod tests {
             assert_eq!(once(&forms, not_found.as_bytes()), not_found);
         }
         // A value of one line has no line but itself.
-        assert!(lines_of(b"one line that is long enough").is_empty());
+        assert!(lines(b"one line that is long enough").is_empty());
         assert_eq!(SECRET_CLEAN_LINE_MIN_BYTES, 16);
     }
 
@@ -981,7 +665,7 @@ mod tests {
     }
 
     /// `text` in lines of `width`, as a tool wraps it.
-    fn wrapped(text: &str, width: usize, line_end: &str) -> String {
+    fn by_a_tool(text: &str, width: usize, line_end: &str) -> String {
         text.as_bytes()
             .chunks(width)
             .map(|line| String::from_utf8(line.to_vec()).unwrap() + line_end)
@@ -1021,11 +705,11 @@ mod tests {
                     (3, "\r\n"),
                     (1, "\n"),
                 ] {
-                    let text = wrapped(&encoded, width, line_end);
+                    let text = by_a_tool(&encoded, width, line_end);
                     let whole = once(&forms, text.as_bytes());
                     // What stands before the value, and after it the line end
                     // of the file, where the value has one of its own.
-                    let rest = whole.strip_prefix(&wrapped(left, width, line_end)[..left.len()]);
+                    let rest = whole.strip_prefix(&by_a_tool(left, width, line_end)[..left.len()]);
                     let said = whole.replace(['\n', '\r'], "");
                     assert!(rest.is_some() || said.starts_with(left), "{whole}");
                     let after = said.strip_prefix(left).unwrap().strip_prefix(mark);
@@ -1069,7 +753,7 @@ mod tests {
         assert_eq!(cleaner.waiting, one.len());
         cleaner.takes(&vec![b'\n'; READ * 3], &mut out);
         assert_eq!((cleaner.waiting, out.len()), (0, one.len() + READ * 3));
-        assert!(cleaner.wrapped.over.len() <= READ + 1);
+        assert!(cleaner.line_ends.remembered() <= READ + 1);
     }
 
     /// **An ordinary line is shown whole as soon as it is written,** though
@@ -1299,7 +983,7 @@ mod tests {
     fn a_value_of_many_lines_is_looked_for_whole() {
         let value: String = (0..3_855).map(|n| format!("export A{n:07}=\n")).collect();
         assert!(value.len() <= 65_536, "{}", value.len());
-        let lines = lines_of(value.trim_end().as_bytes());
+        let lines = lines(value.trim_end().as_bytes());
         assert_eq!(lines.len(), 3_855);
         assert!(lines.iter().map(|line| line.len()).sum::<usize>() < value.len());
         let forms = forms(&[("env", value.as_bytes())]);

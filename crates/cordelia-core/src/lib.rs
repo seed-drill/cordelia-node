@@ -10,6 +10,7 @@ pub mod load;
 pub mod lock;
 pub mod protocol;
 pub mod revision;
+pub mod secret_forms;
 pub mod secrets;
 pub mod sync_name;
 pub mod types;

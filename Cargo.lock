@@ -630,11 +630,13 @@ dependencies = [
 name = "cordelia-core"
 version = "0.2.0-alpha.29"
 dependencies = [
+ "base64 0.22.1",
  "hex",
  "serde",
  "tempfile",
  "thiserror 2.0.18",
  "toml",
+ "zeroize",
 ]
 
 [[package]]
