@@ -259,8 +259,12 @@ async fn an_answer_is_kept_for_a_moment_by_two_clocks() {
         }
     }
     // The time of day stands still, and the node's own clock does not.
-    std::thread::sleep(Duration::from_secs(STATUS_ANSWER_KEPT_SECS));
-    assert!(!is_kept(&state).await);
+    let kept = state.own_channels.kept_answers().status.0.lock().unwrap();
+    let kept = kept.as_ref().unwrap();
+    let most = Duration::from_secs(STATUS_ANSWER_KEPT_SECS);
+    let just_before = kept.begun + most - Duration::from_millis(1);
+    assert!(kept.is_fresh(just_before, kept.begun_at));
+    assert!(!kept.is_fresh(kept.begun + most, kept.begun_at));
 }
 
 /// An error is not kept, and nor is an answer that lacks a part which could

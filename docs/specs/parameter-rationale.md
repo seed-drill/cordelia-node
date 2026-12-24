@@ -4322,7 +4322,7 @@ sync has stalled.
 **If you lower it:** the disk is written more often. **If you raise it:** the
 time shown just after a restart is older.
 
-### STATUS_ANSWER_KEPT_SECS = 2
+### STATUS_ANSWER_KEPT_SECS = 5
 
 **Rationale:** a menu asks a personal node for its status every few seconds,
 and so does the status line of each Claude Code session. At rest each is told
@@ -4345,7 +4345,10 @@ node's own clock and by the time of day, so that a machine that slept is not
 told what stood before it slept. Whether an answer stands takes one take of
 the lock. A relay's answers are not kept: its rows change with each entry.
 
-**Derivation:** MEASURED.
+**Derivation:** MEASURED. Four askers that were not in step, each every 10
+seconds for five minutes, were given a kept answer 28 times in 100 at 2
+seconds and 48 times in 100 at 5. The whole pass runs every 10 seconds and
+notes when it last reached each relay, so an answer seldom stands for longer.
 
 **If you lower it:** fewer askers are given a kept answer. **If you raise it:**
 "3 minutes ago" is said for longer than it is true.
