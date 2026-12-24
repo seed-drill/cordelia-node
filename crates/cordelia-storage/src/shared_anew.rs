@@ -489,14 +489,15 @@ pub fn switch_done(conn: &Connection, channel: &[u8; 32]) -> Result<(), Cordelia
 }
 
 /// Everything of step 26 goes: the device leaves its person. So does what
-/// it kept of the channels it first held after a removal, and of those
-/// owed a reset after the switch.
+/// it kept of the channels it first held after a removal, of those owed a
+/// reset after the switch, and of the resets that it could not read.
 pub fn forget_all(conn: &Connection) -> Result<(), CordeliaError> {
     conn.execute_batch(
         "DELETE FROM shared_anew_offers; DELETE FROM shared_anew_made;
          DELETE FROM shared_anew_not_clean; DELETE FROM shared_switch_owed;",
     )
     .map_err(storage)?;
+    crate::meta::remove(conn, crate::meta::SHARED_RESETS_UNREAD)?;
     crate::meta::remove(conn, crate::meta::SHARED_FIRST_HELD)
 }
 

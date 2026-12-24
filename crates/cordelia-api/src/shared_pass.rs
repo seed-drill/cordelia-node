@@ -178,6 +178,10 @@ pub fn held(conn: &Connection) -> Result<Vec<[u8; 32]>, PersonError> {
 /// there: what it does not hand is pushed to it again. A relay that was in
 /// other hands for a while, or whose store was restored from a backup, may
 /// lack what it said that it stored.
+///
+/// **And a channel in which an earlier version on this device could not read
+/// a reset is read again at once,** by a version that may (decision 2026-12-24
+/// (no clean break), rule 6).
 pub fn begin_reads_again(
     conn: &Connection,
     own: &[u8; 32],
@@ -185,6 +189,7 @@ pub fn begin_reads_again(
 ) -> Result<Vec<[u8; 32]>, PersonError> {
     let a_week = i64::try_from(CHANNEL_READ_AGAIN_SECS).unwrap_or(i64::MAX);
     in_one(conn, || {
+        crate::shared_anew::unread::read_again_after_an_update(conn)?;
         let mut due = crate::shared::read_again_due(conn, now)?;
         for row in kept::read_long_ago(conn, now, a_week)? {
             if !due.contains(&row.channel) {

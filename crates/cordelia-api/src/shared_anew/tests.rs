@@ -18,6 +18,7 @@ mod not_read;
 mod one_move;
 mod pause_stays;
 mod removed_names;
+mod unread_resets;
 
 /// `lines`, less where each new channel line goes, and who reads the keys in
 /// it: a removal says those at its end in words of its own.
@@ -62,8 +63,6 @@ fn offer_by(
     .unwrap();
     anew_of(maker, old, rev, Anew::Offer(offer).to_value().unwrap())
 }
-
-use cordelia_crypto::entry::CheckedEntry;
 
 mod what_others_see;
 

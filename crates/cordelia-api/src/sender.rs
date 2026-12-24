@@ -181,7 +181,7 @@ pub enum Refused {
     /// A reset of the shared channel was read there, and the person has
     /// neither left it nor stayed (decision 2026-10-24, rule 26).
     #[error("the shared channel was reset")]
-    Paused(crate::shared_anew::Pause),
+    Paused(Box<crate::shared_anew::Pause>),
     /// A reply to a message of a channel this person moved away from
     /// (decision 2026-10-10 §5.5).
     #[error("message {id} is from a channel that was reset")]
