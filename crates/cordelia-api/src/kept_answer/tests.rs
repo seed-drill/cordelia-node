@@ -5,7 +5,7 @@ use super::*;
 use crate::lists::follow;
 use crate::several::state_of;
 use crate::shared::tests::{bob, holds, out};
-use crate::state::{AtRelays, CannotGoOn, PeerSnapshot, RelaySnapshot};
+use crate::state::{AtRelays, CannotGoOn};
 use actix_web::test::TestRequest;
 use actix_web::web::{Data, Json};
 use cordelia_crypto::entry::CheckedEntry;
@@ -98,6 +98,9 @@ async fn a_removal_applied_between_two_asks_shows_in_the_second() {
 /// Each thing that the node holds in memory and an answer says is in the
 /// next answer at once; and so is a row that was written, whatever it is.
 /// How long a peer was connected is the clock's, and changes nothing.
+///
+/// **Each change is of one part of [`MadeOf`] alone,** so that a part which
+/// is not compared makes this fail by its name.
 #[actix_web::test]
 async fn what_changes_in_memory_or_in_the_database_is_in_the_next_answer() {
     let (state, _) = node();
@@ -113,113 +116,121 @@ async fn what_changes_in_memory_or_in_the_database_is_in_the_next_answer() {
     };
     let peer = PeerSnapshot {
         key: "a key".into(),
-        role: "relay".into(),
+        role: "node".into(),
         state: "hot".into(),
         address: "127.0.0.1:9474".into(),
         connected_secs: 1,
         idle_secs: 0,
     };
     type Change = Box<dyn Fn(&AppState)>;
+    let change = |what: &'static str, change: Change| (what, change);
+    let of_own = |what, says: fn(&crate::state::OwnChannels)| {
+        change(what, Box::new(move |state| says(&state.own_channels)))
+    };
+    let of_peer = |what, now: fn(&mut PeerSnapshot)| {
+        change(
+            what,
+            Box::new(move |state| now(&mut state.peers.write().unwrap()[0])),
+        )
+    };
+    let of_relay = |what, now: fn(&mut RelaySnapshot)| {
+        change(
+            what,
+            Box::new(move |state| now(&mut state.relays.write().unwrap()[0])),
+        )
+    };
     let changes: Vec<(&str, Change)> = vec![
-        (
+        change(
             "a row",
             Box::new(|state| {
                 let db = state.db.lock().unwrap();
                 meta::set(&db, meta::SYNC_CLAUDE_LAST_CHANGE, "now").unwrap();
             }),
         ),
-        (
+        change(
             "a node that is held up",
             Box::new(|state| state.held.hold(Held::StepFailed("no room".into()))),
         ),
-        (
+        change(
             "a node that is held up no longer",
             Box::new(|state| state.held.release()),
         ),
-        (
-            "where it stands at its relays",
-            Box::new(|state| {
-                state.own_channels.say(AtRelays {
-                    cannot_go_on: Some(CannotGoOn::NoPhrase),
-                    ..AtRelays::default()
-                })
-            }),
-        ),
-        (
-            "what the shared pass said",
-            Box::new(|state| state.own_channels.say_not_stored(&[1; 32], 1)),
-        ),
-        (
-            "no place for the messages",
-            Box::new(|state| state.own_channels.say_no_place(true)),
-        ),
-        (
-            "no room for the messages",
-            Box::new(|state| state.own_channels.say_no_room_for_messages(&[2; 32])),
-        ),
-        (
-            "when the lists are read next",
-            Box::new(|state| state.own_channels.members_read_next(Instant::now())),
-        ),
-        (
-            "the relays that are connected",
-            Box::new(|state| {
-                state
-                    .own_channels
-                    .relays_connected(&["relay"], Instant::now())
-            }),
-        ),
-        (
-            "no relay that is connected",
-            Box::new(|state| state.own_channels.relays_connected(&[], Instant::now())),
-        ),
-        (
-            "the relays set up",
-            Box::new(|state| {
-                state
-                    .own_channels
-                    .set_up_as(vec![crate::at_relays::known::RelayId {
-                        name: "relay".into(),
-                        key: None,
-                    }])
-            }),
-        ),
-        (
+        of_own("where it stands at its relays", |own| {
+            own.say(AtRelays {
+                cannot_go_on: Some(CannotGoOn::NoPhrase),
+                ..AtRelays::default()
+            })
+        }),
+        of_own("what the shared pass said", |own| {
+            own.say_not_stored(&[1; 32], 1)
+        }),
+        of_own("no place for the messages", |own| own.say_no_place(true)),
+        of_own("no room for the messages", |own| {
+            own.say_no_room_for_messages(&[2; 32])
+        }),
+        of_own("when the lists are read next", |own| {
+            own.members_read_next(Instant::now())
+        }),
+        of_own("no relay that is connected", |own| {
+            own.relays_connected(&[], Instant::now())
+        }),
+        of_own("a relay that is connected", |own| {
+            own.relays_connected(&["relay"], Instant::now())
+        }),
+        of_own("one more relay that is connected", |own| {
+            own.relays_connected(&["relay", "another"], Instant::now())
+        }),
+        of_own("the relays set up", |own| {
+            own.set_up_as(vec![crate::at_relays::known::RelayId {
+                name: "relay".into(),
+                key: None,
+            }])
+        }),
+        change(
             "the settings",
             Box::new(|state| state.sync_control.changed(&state.db.lock().unwrap())),
         ),
-        (
+        // As where the database takes no write, so that no row is written.
+        change(
             "a cycle's report",
+            Box::new(|state| state.sync_control.keep_report("{}".into(), [3; 32])),
+        ),
+        change(
+            "a cycle's report that is written",
             Box::new(|state| stores(state, &["names: no room"], 0)),
         ),
-        (
+        change(
             "the peers that are hot",
             Box::new(|state| state.peers_hot.store(1, Ordering::Relaxed)),
         ),
-        (
+        change(
             "the peers that are warm",
             Box::new(|state| state.peers_warm.store(1, Ordering::Relaxed)),
         ),
-        (
+        change(
             "a peer",
             Box::new(move |state| state.peers.write().unwrap().push(peer.clone())),
         ),
-        (
+        of_peer("a peer's key", |peer| peer.key = "another key".into()),
+        of_peer("a peer's role", |peer| peer.role = "relay".into()),
+        of_peer("a peer's address", |peer| {
+            peer.address = "127.0.0.2:9474".into()
+        }),
+        change(
             "a relay",
             Box::new(move |state| state.relays.write().unwrap().push(relay.clone())),
         ),
-        (
-            "a relay's state",
-            Box::new(|state| state.relays.write().unwrap()[0].state = "connected".into()),
-        ),
-        (
-            "how a relay is tried",
-            Box::new(|state| state.relays.write().unwrap()[0].tried = Tried::NotDialled),
-        ),
-        (
-            "the connection to a relay",
-            Box::new(|state| state.relays.write().unwrap()[0].connection = Some([3; 32])),
-        ),
+        of_relay("a relay's name", |relay| {
+            relay.host = "other.example.org:9474".into()
+        }),
+        of_relay("a relay's key", |relay| relay.key = Some("a key".into())),
+        of_relay("a relay's state", |relay| relay.state = "connected".into()),
+        of_relay("how a relay is tried", |relay| {
+            relay.tried = Tried::NotDialled
+        }),
+        of_relay("the connection to a relay", |relay| {
+            relay.connection = Some([3; 32])
+        }),
     ];
     is_kept(&state).await;
     for (what, change) in changes {
@@ -235,6 +246,25 @@ async fn what_changes_in_memory_or_in_the_database_is_in_the_next_answer() {
     state.peers.write().unwrap()[0].connected_secs = 2;
     state.relays.write().unwrap()[0].last_tried_secs = Some(2);
     assert!(is_kept(&state).await);
+}
+
+/// So is what another connection wrote in the database, which the count of
+/// the node's own connection does not show.
+#[actix_web::test]
+async fn what_another_connection_wrote_is_in_the_next_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || cordelia_storage::db::open(&dir.path().join("cordelia.db")).unwrap();
+    let mut machine = crate::several::Machine::new(9);
+    machine.conn = open();
+    let state = Data::new(state_of(machine));
+    let there = open();
+    for change in ["one", "two"] {
+        is_kept(&state).await;
+        assert!(is_kept(&state).await, "{change}");
+        meta::set(&there, meta::SYNC_CLAUDE_LAST_CHANGE, change).unwrap();
+        assert!(!is_kept(&state).await, "{change}");
+        assert_eq!(asks(&state).await[1]["last_change_at"], change);
+    }
 }
 
 /// An answer is kept for STATUS_ANSWER_KEPT_SECS at the most, by the node's
@@ -267,41 +297,93 @@ async fn an_answer_is_kept_for_a_moment_by_two_clocks() {
     assert!(!kept.is_fresh(kept.begun + most, kept.begun_at));
 }
 
+/// SQLite counts no row for a table that is renamed: one is written with it,
+/// so that no answer from before stands.
+fn rename(state: &AppState, from: &str, to: &str) {
+    let db = state.db.lock().unwrap();
+    db.execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+        .unwrap();
+    meta::set(&db, meta::SYNC_CLAUDE_LAST_CHANGE, to).unwrap();
+}
+
 /// An error is not kept, and nor is an answer that lacks a part which could
 /// not be read: it is worked out again for the next asker, though nothing
-/// that it is made of has changed.
+/// that it is made of has changed. Each table is one that a single part of
+/// the status reads.
 #[actix_web::test]
 async fn an_error_and_an_answer_that_lacks_a_part_are_not_kept() {
     let (state, _) = node();
-    let rename = |from: &str, to: &str| {
-        let db = state.db.lock().unwrap();
-        db.execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
-            .unwrap();
-        // SQLite counts no row for that: one is written, so that no answer
-        // from before stands.
-        meta::set(&db, meta::SYNC_CLAUDE_LAST_CHANGE, to).unwrap();
-    };
+    // A relay that is reached, so that what waits there is counted.
+    state.peers.write().unwrap().push(PeerSnapshot {
+        key: cordelia_crypto::bech32::encode_public_key(&[8; 32]).unwrap(),
+        role: "relay".into(),
+        state: "hot".into(),
+        address: "relay.example.org:9474".into(),
+        connected_secs: 1,
+        idle_secs: 0,
+    });
     let whole = asks(&state).await;
     assert!(whole[0]["shared"].is_object());
-
-    // The status is answered without its shared channels, each time anew.
-    rename("shared_channels", "elsewhere");
-    for _ in 0..3 {
-        assert!(!is_kept(&state).await);
+    assert!(whole[0]["messages"].is_object());
+    for (part, table) in [
+        ("what waits", "person_carried"),
+        ("the messages", "message_index"),
+        ("the shared channels", "shared_channels"),
+        ("the repositories", "shared_follows"),
+    ] {
+        rename(&state, table, "elsewhere");
+        for _ in 0..3 {
+            assert!(!is_kept(&state).await, "{part}");
+        }
+        rename(&state, "elsewhere", table);
+        assert!(!is_kept(&state).await, "{part}");
+        assert!(is_kept(&state).await, "{part}");
     }
-    rename("elsewhere", "shared_channels");
     assert_eq!(asks(&state).await[0]["shared"], whole[0]["shared"]);
 
     // The look is refused, and then answered.
     let look = || crate::commands::list(TestRequest::post().to_http_request(), state.clone(), None);
-    rename("person_names", "elsewhere");
+    rename(&state, "person_names", "elsewhere");
     for _ in 0..2 {
         assert!(look().await.is_err());
     }
     let kept = || state.own_channels.kept_answers().devices.0.lock().unwrap();
     assert!(kept().is_none());
-    rename("elsewhere", "person_names");
+    rename(&state, "elsewhere", "person_names");
     assert_eq!(said(look().await).await["change"], whole[2]["change"]);
+
+    // On a device that follows no phrase, the names alone are read.
+    let state = Data::new(state_of(crate::several::Machine::new(9)));
+    is_kept(&state).await;
+    assert!(is_kept(&state).await);
+    rename(&state, "person_names", "elsewhere");
+    for _ in 0..2 {
+        assert!(!is_kept(&state).await);
+    }
+}
+
+/// What an answer is made of is read before it is worked out: what changes
+/// meanwhile is in the next one.
+#[test]
+fn what_changes_as_an_answer_is_worked_out_is_in_the_next() {
+    let (state, _) = node();
+    let of = KeptAnswer::default();
+    let ask = |writes: bool| {
+        let says = || {
+            if writes {
+                let db = state.db.lock().unwrap();
+                meta::set(&db, meta::SYNC_CLAUDE_LAST_CHANGE, "now").unwrap();
+            }
+            Ok(Worked {
+                says: 1,
+                whole: true,
+            })
+        };
+        of.answer(&state, says).unwrap().1
+    };
+    assert!(!ask(true));
+    assert!(!ask(false));
+    assert!(ask(false));
 }
 
 /// Askers that come at once are given one answer: the first works it out,

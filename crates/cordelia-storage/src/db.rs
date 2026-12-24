@@ -44,6 +44,14 @@ impl Prepared for Connection {
     }
 }
 
+/// A number that differs from the last one asked on `conn` where another
+/// connection has committed to the database since, in this process or in
+/// another (SQLite's `data_version`). What `conn` itself wrote does not move
+/// it: `Connection::total_changes` counts that.
+pub fn written_by_others(conn: &Connection) -> Result<i64, StorageError> {
+    Ok(conn.one_row("PRAGMA data_version", [], |row| row.get(0))?)
+}
+
 /// Open (or create) the Cordelia database and run migrations.
 pub fn open(path: &Path) -> Result<Connection, StorageError> {
     open_as(path, false)

@@ -9,11 +9,12 @@
 //! **A kept answer differs from a new one in what the clock says, and in
 //! nothing else.** An answer is made of three things: the database's rows,
 //! what the node holds in memory, and the time. It is given again only
-//! while SQLite has changed no row on the node's connection since, and
-//! everything in memory that it is made of is as it was ([`MadeOf`]). So a
-//! removal, a reset and a hold are in the next answer at once, each being a
-//! row that was written; and so is a relay that was lost, and a node that is
-//! held up. An age or an uptime is STATUS_ANSWER_KEPT_SECS old at the most.
+//! while no row of the database was written since, by the node or by another
+//! connection, and everything in memory that it is made of is as it was
+//! ([`MadeOf`]). So a removal, a reset and a hold are in the next answer at
+//! once, each being a row that was written; and so is a relay that was lost,
+//! and a node that is held up. An age or an uptime is
+//! STATUS_ANSWER_KEPT_SECS old at the most.
 //!
 //! - **What it is made of is read before it is worked out.** What changes
 //!   meanwhile may be in the answer or not: the next asker finds it changed,
@@ -35,9 +36,10 @@ use std::time::{Duration, Instant};
 use actix_web::HttpResponse;
 use actix_web::web::Bytes;
 use cordelia_core::protocol::STATUS_ANSWER_KEPT_SECS;
+use cordelia_storage::db::written_by_others;
 
 use crate::error::ApiError;
-use crate::state::{AppState, Held, SaidNow, Tried};
+use crate::state::{AppState, Held, PeerSnapshot, RelaySnapshot, SaidNow, Tried};
 
 /// The answers of one node that are kept, one of each route.
 #[derive(Default)]
@@ -69,12 +71,13 @@ struct Kept {
 }
 
 /// Everything that the three answers are made of but the clock: the count of
-/// the rows that SQLite changed on the node's connection, and what the node
-/// holds in memory. **What one of the answers comes to read of memory is
-/// named here too,** or it is late by as long as an answer is kept.
+/// the rows that SQLite changed on the node's connection, with what tells
+/// whether another connection wrote; and what the node holds in memory.
+/// **What one of the answers comes to read of memory is named here too,** or
+/// it is late by as long as an answer is kept.
 #[derive(Debug, PartialEq)]
 struct MadeOf {
-    rows: u64,
+    rows: (u64, i64),
     held: Option<Held>,
     said: SaidNow,
     /// The settings, and what the last cycle's report says, its times aside.
@@ -92,17 +95,25 @@ struct MadeOf {
 type RelayStands = (String, Option<String>, String, Tried, Option<[u8; 32]>);
 
 impl MadeOf {
-    /// As it is now.
-    fn now(state: &AppState) -> Self {
-        let peers = state.peers.read().unwrap_or_else(|e| e.into_inner());
-        let peers = peers
-            .iter()
-            .map(|peer| (peer.key.clone(), peer.role.clone(), peer.address.clone()))
-            .collect();
-        let relays = state.relays.read().unwrap_or_else(|e| e.into_inner());
-        let relays = relays
-            .iter()
-            .map(|relay| {
+    /// As it is now. `None` where the database could not be asked: nothing
+    /// that is kept stands then, and nothing is kept. No lock is held here
+    /// as another is taken.
+    fn now(state: &AppState) -> Option<Self> {
+        let rows = {
+            let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            (db.total_changes(), written_by_others(&db).ok()?)
+        };
+        let peers = {
+            let peers = state.peers.read().unwrap_or_else(|e| e.into_inner());
+            let of = |peer: &PeerSnapshot| {
+                let (key, role) = (peer.key.clone(), peer.role.clone());
+                (key, role, peer.address.clone())
+            };
+            peers.iter().map(of).collect()
+        };
+        let relays = {
+            let relays = state.relays.read().unwrap_or_else(|e| e.into_inner());
+            let of = |relay: &RelaySnapshot| {
                 (
                     relay.host.clone(),
                     relay.key.clone(),
@@ -110,9 +121,11 @@ impl MadeOf {
                     relay.tried,
                     relay.connection,
                 )
-            })
-            .collect();
-        Self {
+            };
+            relays.iter().map(of).collect()
+        };
+        Some(Self {
+            rows,
             held: state.held.why(),
             said: state.own_channels.said_now(),
             cycle: state.sync_control.last_cycle(),
@@ -122,12 +135,7 @@ impl MadeOf {
                 state.peers_warm.load(Ordering::Relaxed),
             ),
             relays,
-            rows: state
-                .db
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .total_changes(),
-        }
+        })
     }
 }
 
@@ -154,7 +162,7 @@ impl KeptAnswer {
         let of = MadeOf::now(state);
         if let Some(kept) = kept.as_ref()
             && kept.is_fresh(begun, begun_at)
-            && kept.of == of
+            && Some(&kept.of) == of.as_ref()
         {
             return Ok((answered(kept.json.clone()), true));
         }
@@ -163,7 +171,7 @@ impl KeptAnswer {
         let worked = work_out()?;
         let json = serde_json::to_vec(&worked.says);
         let json = Bytes::from(json.map_err(|e| ApiError::Internal(e.to_string()))?);
-        *kept = worked.whole.then(|| Kept {
+        *kept = of.filter(|_| worked.whole).map(|of| Kept {
             of,
             begun,
             begun_at,

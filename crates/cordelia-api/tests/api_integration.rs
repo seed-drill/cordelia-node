@@ -691,7 +691,7 @@ async fn test_a_quiet_cycles_report_is_written_once_a_minute_and_answered_as_it_
         whole
     };
     assert_eq!(stores(&[], 0), 1);
-    for secs in [6, 12, 59] {
+    for secs in [5, 10, 59] {
         assert_eq!(stores(&[], secs), 0, "{secs}");
         assert_eq!(answered().await, is_of(&[], secs));
     }

@@ -1900,6 +1900,22 @@ mod tests {
         drop(peers);
         assert_eq!(channels_waiting(&state), (0, true));
         assert!(since(&state).is_null());
+        // What could not be read is not counted, and that is said.
+        for peer in state.peers.write().unwrap().iter_mut() {
+            peer.role = "relay".into();
+        }
+        let waits = channels_waiting(&state);
+        assert_eq!(waits, (2, true));
+        let rename = |from: &str, to: &str| {
+            let rename = format!("ALTER TABLE {from} RENAME TO {to}");
+            state.db.lock().unwrap().execute_batch(&rename).unwrap();
+        };
+        for table in ["person_names", "at_relays_refused"] {
+            rename(table, "elsewhere");
+            assert_eq!(channels_waiting(&state), (0, false), "{table}");
+            rename("elsewhere", table);
+            assert_eq!(channels_waiting(&state), waits, "{table}");
+        }
     }
 
     /// A command that makes a change is handed the names that the
