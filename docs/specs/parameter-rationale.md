@@ -4201,9 +4201,182 @@ beside a try (microseconds).
 **If you lower it:** the loop takes more of a core while handles are out.
 **If you raise it:** a scrape waits longer once handles are free again.
 
+## 16. Secrets
+
+Decision 2026-12-22 (secrets). None of these is on the wire yet: in slice 1
+the names stay in one device's database. The names sync in slice 3, in
+entries of the same form, so the bounds of rule 1 are chosen for that.
+
+### SECRET_FORM_VAULT = 1
+
+**Rationale:** the first byte of a secret's entry says what the rest is.
+Form 1 is a reference to a KV version 2 value in a vault. A reader lists a
+name of another form as one that needs a newer version, does not run it, and
+writes nothing over it. So the native lock, leases and a version in a
+reference can each come as a form of its own.
+
+**Derivation:** the first number. 0 is no form, so that bytes of zeros are
+none.
+
+### SECRET_NAME_MAX_BYTES = 64
+
+**Rationale:** an agent writes a name on a command line, a person reads it,
+and the names stand in each session's context.
+
+**Derivation:** chosen: twice the longest name in common use
+(`aws-production-deploy-credentials` is 33).
+
+**If you lower it:** a name that was set is refused by its reader. **If you
+raise it:** 20 names take more of each session's context (rule 6).
+
+### SECRETS_MAX = 128
+
+**Rationale:** the most names a device keeps and reads. A device of the
+person's that counts can write names (slice 3), and each costs a line of
+`secret list` and room in the session's line.
+
+**Derivation:** chosen: several times what one person's agents use.
+
+**If you lower it:** `secret add` refuses sooner. **If you raise it:** a
+reader reads more entries for each list.
+
+### SECRET_VAULT_NAME_MAX_BYTES = 32
+
+**Rationale:** a vault's name is in each reference, and names two files of
+the data directory, `secrets/<vault>.token` and `secrets/<vault>.login`.
+
+**Derivation:** chosen: a short name, such as `work`.
+
+### SECRET_SEGMENT_MAX_BYTES = 64
+
+**Rationale:** the most bytes of one segment of a mount or a path, and of a
+field. With the set of rule 1, no segment can be an option, a second path or
+a shell word.
+
+**Derivation:** as a secret's name.
+
+**If you lower it:** a path that a vault has cannot be named. **If you raise
+it:** nothing but the whole reference's bound.
+
+### SECRET_REFERENCE_MAX_BYTES = 512
+
+**Rationale:** the most bytes of a whole reference: its vault, mount, path
+and field, each with the newline that ends it.
+
+**Derivation:** a vault's name of 32, a mount and a field of 64, and a path of
+five segments of 64, with their marks between them, are 488. With the
+secret's name beside it, it stays in the smallest sizes of an entry, so a
+relay cannot tell one name from another by its size (slice 3).
+
+### SECRET_ACCESSOR_MAX_BYTES = 64
+
+**Rationale:** the most bytes of a login's accessor. A removal names a login
+by it (slice 3), so a login whose accessor is longer, or has other bytes than
+letters, digits, `.` and `-`, is not kept.
+
+**Derivation:** OpenBao 2.7.4 makes accessors of 24 letters and digits, and
+its documents show an older form of 36.
+
+### SECRET_ANSWER_MAX_BYTES = 262144
+
+**Rationale:** the most that is read of an answer of the program `bao`, in
+memory that is taken once, never moved, and overwritten after (CLAUDE.md,
+rule 3). An answer holds every field at its path, not the one asked for
+alone.
+
+**Derivation:** four of the longest values. A value whose bytes JSON writes
+as two (each line end of a certificate) takes at most half of it.
+
+**If you lower it:** a path with several long fields is refused. **If you
+raise it:** each read takes more memory.
+
+### SECRET_VALUE_MAX_BYTES = 65536
+
+**Rationale:** the most bytes of a value, and the most that is read of each
+of a login's two files. The value goes into one variable of the program's
+environment, and Linux takes at most 128 KiB in one.
+
+**Derivation:** half of that, and more than any token, certificate or
+configuration in common use.
+
+**If you lower it:** a long configuration file cannot be a secret. **If you
+raise it:** over 128 KiB no program starts, and the cleaning's memory grows
+with it. Its forms and their tables take up to 250 times a value of plain
+characters, and up to 750 times one that is not ASCII or is all marks.
+
+### SECRET_BAO_TIMEOUT_SECS = 10
+
+**Rationale:** a timeout of its own, and not the one of a peer's stream
+(CLAUDE.md, rule 2): it bounds a program, and not a stream. An address with no
+answer kept `bao` waiting for longer than 5 seconds, with no limit of its own
+in sight, and an agent waits for the run. `bao login` has none: it waits for
+a person.
+
+**Derivation:** as STREAM_TIMEOUT_SECS (§6): two round trips of a vault on
+the other side of the world, and the start of the program, take under 2.
+
+**If you lower it:** a slow vault is said to be out of reach. **If you raise
+it:** an agent waits longer to learn that it is.
+
+### SECRET_CLEAN_MIN_BYTES = 8
+
+**Rationale:** a value of fewer bytes is not looked for in a program's
+output: it would hide ordinary words and numbers. `secret list` marks such a
+name.
+
+**Derivation:** a text of 8 random letters and digits comes by chance once in
+10^14 places of a program's output.
+
+**If you lower it:** ordinary output is hidden. **If you raise it:** more
+values are printed as they are.
+
+### SECRET_CLEAN_LINE_MIN_BYTES = 16
+
+**Rationale:** a value of several lines, such as a private key, is also
+looked for line by line, as it is. That one rule finds a key that a program
+indents, one with other line ends, and a single line of it. A shorter line is
+not looked for: it can be ordinary text, such as `metadata:` in a
+configuration that is a secret.
+
+**Derivation:** twice SECRET_CLEAN_MIN_BYTES, since a person who chose a
+one-line value of 8 bytes meant all of it, and nobody chose each line of a
+file. The lines of a key are 64 bytes. The number of lines has no bound of
+its own: together they are no longer than the value.
+
+**If you lower it:** more ordinary lines of the output are hidden. **If you
+raise it:** the last line of a key, which is often short, is printed more
+often.
+
+### SECRET_CLEAN_WRAP_HELD_MIN_BYTES = 4
+
+**Rationale:** the base64 and the hex of a value are found over the line ends
+of a tool that wraps them. So a line's last characters could go on in the
+next line, and would be held back until it came. But many an ordinary line
+ends in a character that such a form begins with: a program that says
+"Listening on port 8080", and then waits, would show "port 808" for as long
+as it is quiet. So fewer characters than this are written at a line's end,
+and the search goes on from them.
+
+**Derivation:** a value has up to ten such forms, each with a first character
+of its own, so with a few secrets many a letter or digit begins one. Four
+characters of base64 agree by chance once in 2^24 for each form. What it costs
+is at most 3 characters of a wrapped form, left at a line's end, and only
+where the program writes line by line: they say at most 18 bits of the value.
+
+**If you lower it:** the ends of ordinary lines are shown late. **If you raise
+it:** more of a wrapped value is left in the output.
+
+### SECRET_SESSION_NAMES_MAX = 20
+
+**Rationale:** the most names in the line that a session starts with. It
+stands in the context of every session, in every folder.
+
+**Derivation:** chosen: at 64 bytes a name, 1,280 bytes at most. The line says
+how many more `secret list` shows.
+
 ---
 
-*Spec version: 1.7*
+*Spec version: 1.8*
 *Created: 2026-03-16*
-*Updated: 2026-10-24*
-*Cross-refs: network-protocol.md §4.9, §9, §12; network-behaviour.md §2.2, §5; data-formats.md §9, §12; decisions/2026-10-04-a-persons-devices.md; decisions/2026-10-09-messages-between-your-own-agents.md; decisions/2026-10-10-a-shared-channel-for-messages.md*
+*Updated: 2026-12-24*
+*Cross-refs: network-protocol.md §4.9, §9, §12; network-behaviour.md §2.2, §5; data-formats.md §9, §12; decisions/2026-10-04-a-persons-devices.md; decisions/2026-10-09-messages-between-your-own-agents.md; decisions/2026-10-10-a-shared-channel-for-messages.md; decisions/2026-12-22-secrets.md*

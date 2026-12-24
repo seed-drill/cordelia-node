@@ -17,8 +17,9 @@
 //! last began to read each channel at a relay from its start**
 //! ([`STEP_39`], decision 2026-10-04 §16). **Step 40 keeps each offer that a
 //! device read in a shared channel** ([`STEP_40`], decision 2026-10-24
-//! (removal), rule 26). A new database runs the
-//! baseline, then the steps after it, and owes no reset.
+//! (removal), rule 26). **Step 41 keeps the names of this device's
+//! secrets** ([`STEP_41`], decision 2026-12-22 (secrets), rule 1). A new
+//! database runs the baseline, then the steps after it, and owes no reset.
 //!
 //! **Only alpha.19's to alpha.23's database or a new one is taken** (rules
 //! 4 and 6; decision 2026-12-16 (post-quantum seals), rule 10): one at
@@ -35,7 +36,7 @@ use rusqlite::Connection;
 use crate::StorageError;
 
 /// The schema's version: the last step's number.
-pub const SCHEMA_VERSION: u32 = 40;
+pub const SCHEMA_VERSION: u32 = 41;
 
 /// The step that alpha.19's schema, the baseline, is at.
 pub const ALPHA_19_VERSION: u32 = 33;
@@ -278,6 +279,24 @@ WHERE state = 1
                  WHERE kept_anew_rev IS NOT NULL OR bytes_refused > 0));
 "#;
 
+/// Step 41, decision 2026-12-22 (secrets), rule 1: the secrets of this
+/// device, each a name and what its entry holds, one form byte and a
+/// reference. **No value is ever in it,** and one thing about a value alone:
+/// `short`, whether it was too short to be looked for in a program's output
+/// when it was last read (rule 5), which `secret list` marks. `set_at` is
+/// when the name was last added here, and `ran_at` when it last ran here, in
+/// seconds. The names move into a channel in slice 3.
+pub const STEP_41: &str = r#"
+CREATE TABLE secrets (
+    name    TEXT PRIMARY KEY NOT NULL
+            CHECK(typeof(name) = 'text' AND length(name) >= 1 AND length(name) <= 64),
+    entry   BLOB NOT NULL CHECK(typeof(entry) = 'blob' AND length(entry) >= 1),
+    set_at  INTEGER NOT NULL CHECK(typeof(set_at) = 'integer'),
+    ran_at  INTEGER CHECK(ran_at IS NULL OR typeof(ran_at) = 'integer'),
+    short   INTEGER NOT NULL DEFAULT 0 CHECK(short IN (0, 1))
+) WITHOUT ROWID;
+"#;
+
 /// Run `sql` and set the schema version to `version` as one transaction:
 /// both happen, or neither. So a start cut short between the two leaves
 /// it to be run again from the beginning.
@@ -364,6 +383,10 @@ pub fn init_db(conn: &Connection) -> Result<(), StorageError> {
     if current < 40 {
         migrate_in_one(conn, STEP_40, 40).map_err(|e| failed(40, e))?;
         tracing::info!("applied schema step 40 (each offer that a device read)");
+    }
+    if current < 41 {
+        migrate_in_one(conn, STEP_41, 41).map_err(|e| failed(41, e))?;
+        tracing::info!("applied schema step 41 (the names of this device's secrets)");
     }
     Ok(())
 }
@@ -572,7 +595,8 @@ mod tests {
     /// The definitions the steps after 34 add or change: the table of
     /// other devices' ML-KEM keys, the table of the shared channels owed a
     /// reset (decision 2026-12-16 (post-quantum seals)), the table of what
-    /// a sweep took (decision 2026-10-04 §2.3), and the tables that gain a
+    /// a sweep took (decision 2026-10-04 §2.3), the table of this device's
+    /// secrets (decision 2026-12-22 (secrets)), and the tables that gain a
     /// column.
     fn kem_keys_table(conn: &Connection) -> Vec<String> {
         definitions(conn)
@@ -580,7 +604,7 @@ mod tests {
             .filter(|definition| {
                 matches!(
                     definition.split('|').nth(2),
-                    Some("kem_keys" | "shared_switch_owed" | "swept_revisions")
+                    Some("kem_keys" | "shared_switch_owed" | "swept_revisions" | "secrets")
                 ) || GAINS_A_COLUMN
                     .iter()
                     .any(|table| definition.starts_with(table))
@@ -897,7 +921,7 @@ mod tests {
             .filter(|definition| !of_the_older_kind(definition))
             .collect();
         let added = kem_keys_table(&new);
-        assert_eq!(added.len(), 8, "{added:?}");
+        assert_eq!(added.len(), 9, "{added:?}");
         assert!(
             added
                 .iter()

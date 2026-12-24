@@ -21,13 +21,13 @@ handshake (decision 2026-12-16 (post-quantum seals)).
 
 ## Where things are
 
-- `crates/cordelia-core`: shared types, config, errors; `protocol.rs` holds every protocol constant.
+- `crates/cordelia-core`: shared types, config, errors; `protocol.rs` holds every protocol constant; `secret_forms.rs` the forms that a secret's value is written in.
 - `crates/cordelia-crypto`: keys and what derives from a secret, the phrase, statements, entries sealed and on the wire, shared channels' cards and shares.
 - `crates/cordelia-storage`: SQLite; `schema.rs` has the schema: alpha.19's, as one baseline (`baseline.sql`, never edited), and the numbered steps after it.
 - `crates/cordelia-network`: QUIC transport, the codec (framing), the governor, rate limits, the mini-protocols.
 - `crates/cordelia-api`: the local REST API (actix-web) and the logic behind each device command.
 - `crates/cordelia-sync`: the adapter between Claude Code memory folders and channels.
-- `crates/cordelia-node`: the binary: the CLI (`main.rs`), the commands and their prompts (`*_cmd.rs`), the daemon and P2P (`p2p.rs`), the local API's socket from both ends (`api_socket.rs`), a relay's and a device's sides of the entry streams, the status indicator.
+- `crates/cordelia-node`: the binary: the CLI (`main.rs`), the commands and their prompts (`*_cmd.rs`), the daemon and P2P (`p2p.rs`), the local API's socket from both ends (`api_socket.rs`), a relay's and a device's sides of the entry streams, the status indicator, and secrets (`secret_cmd/`).
 - `docs/decisions/`: the records that code comments cite (below).
 - `docs/specs/`: protocol and component specs, and the TLA+ model. Most predate v1; those open with a "v1 status" note. `parameter-rationale.md` gives every constant's reason; `demand-model.md` the rates they derive from.
 - `docs/security/threat-model.md`: what Cordelia defends against, naming the test of each claim.
@@ -61,7 +61,7 @@ Comments cite a record by its date and section or rule: `decision 2026-10-04 §4
 - `2026-12-16-post-quantum-seals.md` (post-quantum seals): hybrid seals to each device, X25519 and ML-KEM-768.
 - `2026-12-19-one-model-plain-words.md` (one model): one model of what holds, notes for what another person must do, and the words in ASD-STE100.
 - `2026-12-19-one-reset-per-person.md` (one reset): after a removal, one reset of a shared channel on any device of the person's is clean on the others.
-- `2026-12-22-secrets.md` (secrets): how an agent uses a secret by name, through a vault (OpenBao first), and does not see its value by accident. Accepted, not built.
+- `2026-12-22-secrets.md` (secrets): how an agent uses a secret by name, through a vault (OpenBao first), and does not see its value by accident. Slice 1 is built, off by default: section 10 has what the build settled.
 - `2026-12-22-what-a-relay-keeps.md` (what a relay keeps): what a relay keeps and for how long, R1's retention period, and the warning at the cap.
 - `2026-12-23-the-local-api-on-a-socket.md` (socket): the local API is a Unix socket in the data directory, for the node's own user alone; no port, no address and no token.
 - `2026-12-23-what-a-device-forgets.md` (forgetting): what a device deletes, when, and by whose time.
@@ -99,7 +99,7 @@ cargo nextest run --profile ci --partition slice:1/8  # one of CI's eight shards
 
 A pull request's gate (`ci.yml`) is fmt, clippy, the doc tests, the install script's tests (`sh scripts/test-install.sh`), and every other test that `cargo test --all` runs: built once, and run by cargo nextest in eight shards at once (`.config/nextest.toml`). The tests of cordelia-crypto run again on Linux on ARM. The job `test` passes only when all of it passed and the shards ran every test listed. Beside them, the ignored tests of cordelia-node run in two shards of their own, and the job `out of reach` passes only when both passed; a merge waits for `test` and `out of reach`. Coverage runs on a push to main, each night and by hand, not on a pull request; when it fails, the run on main fails. `advisories.yml` checks `Cargo.lock` against the RustSec advisories on each pull request, on each push to main and once a day: update the crate, or waive the advisory in `scripts/advisories-waived.txt` with a reason and a last day at most 93 days ahead.
 
-The real-process tests are `crates/cordelia-node/tests/*_e2e.rs`, with `scale.rs` and `threat_model.rs`; each starts its own nodes and relay on localhost. `CORDELIA_E2E_KEEP=1` keeps the nodes' directories. Long tests there are `#[ignore]`d, and CI's "out of reach" jobs run them. A few tests need the binary of the version before, alpha.23 (`CORDELIA_TEST_BINARY_BEFORE`); without it they pass without running, except in CI. TESTING.md has the rest.
+The real-process tests are `crates/cordelia-node/tests/*_e2e.rs`, with `scale.rs` and `threat_model.rs`; each starts its own nodes and relay on localhost. `CORDELIA_E2E_KEEP=1` keeps the nodes' directories. Long tests there are `#[ignore]`d, and CI's "out of reach" jobs run them. A few tests need the binary of the version before, alpha.23 (`CORDELIA_TEST_BINARY_BEFORE`); without it they pass without running, except in CI. So do the tests of secrets against OpenBao (`CORDELIA_TEST_BAO`). TESTING.md has the rest.
 
 ## Public text
 

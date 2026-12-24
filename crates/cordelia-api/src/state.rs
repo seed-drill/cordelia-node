@@ -50,8 +50,26 @@ pub struct AppState {
     /// own, as the node last said it, and the word that something was
     /// written in one.
     pub own_channels: OwnChannels,
+    /// Whether secrets are on for this device (decision 2026-12-22
+    /// (secrets), rule 10).
+    pub secrets: SecretsOn,
     /// Whether the node is held up, and why.
     pub held: HeldUp,
+}
+
+/// Whether secrets are on (decision 2026-12-22 (secrets), rule 10): off,
+/// until the node reads otherwise in its configuration as it starts.
+#[derive(Default)]
+pub struct SecretsOn(AtomicBool);
+
+impl SecretsOn {
+    pub fn set(&self, on: bool) {
+        self.0.store(on, Ordering::Relaxed);
+    }
+
+    pub fn on(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
 }
 
 /// Why a node is held up (decision 2026-10-04 §10.1; decision 2026-11-10
@@ -2200,6 +2218,7 @@ mod tests {
             relays: Default::default(),
             sync_control: Default::default(),
             own_channels: Default::default(),
+            secrets: Default::default(),
             held: Default::default(),
             history: Default::default(),
         }

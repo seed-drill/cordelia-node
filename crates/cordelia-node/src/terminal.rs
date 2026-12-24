@@ -220,6 +220,23 @@ impl Drop for ReadsKeys {
     }
 }
 
+/// The terminal as it was, while it shows nothing of what is typed
+/// ([`Terminal::shows_nothing`]). When this is dropped, what was typed and not
+/// read is dropped first, as [`ReadsKeys`] does, and then the terminal is put
+/// back. So a secret that was pasted, and that no program read, does not go to
+/// the shell, which would run it as a command and keep it in its history.
+#[cfg(unix)]
+pub struct Unseen(rustix::termios::Termios);
+
+#[cfg(unix)]
+impl Drop for Unseen {
+    fn drop(&mut self) {
+        use rustix::termios::{OptionalActions, tcsetattr};
+        drop_what_was_typed_ahead();
+        let _ = tcsetattr(rustix::stdio::stdin(), OptionalActions::Now, &self.0);
+    }
+}
+
 /// The terminal's other screen, up and cleared: what is shown once is
 /// shown there. **It is cleared, with the lines that scrolled off it, and
 /// put away when this is dropped,** whatever became of the showing: as
@@ -283,8 +300,9 @@ fn say_unbuffered(_shown: &str) -> anyhow::Result<()> {
 }
 
 /// Guard this process against dumps and traces (decision 2026-10-04 §16),
-/// for as long as it runs this program: it is to hold a recovery phrase,
-/// and what comes from one.
+/// for as long as it runs this program: it is to hold `what`, a recovery
+/// phrase and what comes from one, or a secret (decision 2026-12-22
+/// (secrets), rule 4).
 ///
 /// - On Linux its dumpable flag is cleared: it leaves no core file, and
 ///   no other process of the same user can attach to it or read its
@@ -292,18 +310,21 @@ fn say_unbuffered(_shown: &str) -> anyhow::Result<()> {
 /// - On macOS it denies that it be attached to by `ptrace`. **That does
 ///   not close its task port,** the system's other way to its memory: root,
 ///   or a debugger that macOS allows, can still read it.
-/// - On both, the size of a core file it may leave is set to nothing.
+/// - On both, the size of a core file that it may leave is set to nothing,
+///   and with it that of every program that it starts. For a secret on Linux
+///   it is set to one byte ([`Guarded::core_file`]).
 ///
 /// The tests read the guard back on Linux alone.
 ///
-/// A process that could not be guarded reads no phrase: this fails, and
+/// A process that could not be guarded reads neither: this fails, and
 /// the command ends before anything is read.
 #[cfg(unix)]
-pub fn cannot_be_dumped() -> anyhow::Result<()> {
-    let not = |what: &str, e: std::io::Error| {
+pub fn cannot_be_dumped(guarded: Guarded) -> anyhow::Result<()> {
+    let what = guarded.says();
+    let not = |done: &str, e: std::io::Error| {
         anyhow::anyhow!(
-            "could not {what} ({e}). Cordelia reads a recovery phrase only in a guarded \
-             process. Nothing was read."
+            "could not {done} ({e}). Cordelia reads {what} only in a guarded process. Nothing \
+             was read."
         )
     };
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -321,19 +342,60 @@ pub fn cannot_be_dumped() -> anyhow::Result<()> {
             ));
         }
     }
-    use rustix::process::{Resource, Rlimit, setrlimit};
-    let none = Rlimit {
-        current: Some(0),
-        maximum: Some(0),
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    // A limit is lowered and never raised: where this process was started
+    // with less, it has less, and so has what it starts.
+    let most = guarded.core_file();
+    let least = getrlimit(Resource::Core)
+        .maximum
+        .map_or(most, |has| has.min(most));
+    let limit = Rlimit {
+        current: Some(least),
+        maximum: Some(least),
     };
-    setrlimit(Resource::Core, none)
-        .map_err(|e| not("set the size of a core file to zero", e.into()))?;
+    setrlimit(Resource::Core, limit)
+        .map_err(|e| not("set the size of a core file to its least", e.into()))?;
     Ok(())
 }
 
 #[cfg(not(unix))]
-pub fn cannot_be_dumped() -> anyhow::Result<()> {
-    anyhow::bail!("a recovery phrase is read at the terminal of a Unix system");
+pub fn cannot_be_dumped(what: Guarded) -> anyhow::Result<()> {
+    anyhow::bail!("{} is read only on a Unix system", what.says());
+}
+
+/// What a guarded process is to hold ([`cannot_be_dumped`]).
+#[derive(Debug, Clone, Copy)]
+pub enum Guarded {
+    Phrase,
+    Secret,
+}
+
+impl Guarded {
+    fn says(self) -> &'static str {
+        match self {
+            Self::Phrase => "a recovery phrase",
+            Self::Secret => "a secret",
+        }
+    }
+
+    /// The most bytes of a core file that the process, and each program that
+    /// it starts, may leave.
+    ///
+    /// The process itself leaves none on Linux whatever this is, since it is
+    /// not dumpable. A program that it starts is dumpable again. The kernel
+    /// does not hold it to a limit of zero where its core pattern pipes a
+    /// dump to a program, as most desktops' does: only a limit of exactly
+    /// one stops that (`fs/coredump.c`), and a file of one byte is less than
+    /// any dump, so none is written either. So a program that is given a
+    /// secret, and the vault's own, have a limit of one (decision 2026-12-22
+    /// (secrets), rule 4). A phrase is given to no program.
+    #[cfg(unix)]
+    fn core_file(self) -> u64 {
+        match self {
+            Self::Secret if cfg!(target_os = "linux") => 1,
+            Self::Secret | Self::Phrase => 0,
+        }
+    }
 }
 
 /// The key that Ctrl-C is, and the one that Ctrl-\ is, where the
@@ -608,7 +670,7 @@ impl Terminal {
         if !out::is_a_terminal() {
             anyhow::bail!(NOT_TO_A_TERMINAL);
         }
-        cannot_be_dumped()?;
+        cannot_be_dumped(Guarded::Phrase)?;
         Ok(at)
     }
 
@@ -648,6 +710,29 @@ impl Terminal {
         ))?;
         let typed = line()?;
         Ok(typed.is_some_and(|typed| typed.trim() == "yes"))
+    }
+
+    /// Have the terminal show nothing of what is typed, until what is given
+    /// back is dropped or says so ([`Unseen::shows_again`]): for another
+    /// program that asks for a secret at it. `bao` prints its prompt first and
+    /// turns the echo off after, so a token that is pasted early, or at once,
+    /// would stay on the screen.
+    ///
+    /// Its keys still make signals, and what was typed ahead is not dropped.
+    #[cfg(unix)]
+    pub fn shows_nothing(&self) -> anyhow::Result<Unseen> {
+        use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
+        let stdin = rustix::stdio::stdin();
+        let was = tcgetattr(stdin)
+            .map_err(|e| anyhow::anyhow!("could not read how the terminal is set: {e}"))?;
+        let mut unseen = was.clone();
+        unseen
+            .local_modes
+            .remove(LocalModes::ECHO | LocalModes::ECHONL);
+        tcsetattr(stdin, OptionalActions::Now, &unseen).map_err(|e| {
+            anyhow::anyhow!("could not set the terminal for what is typed: {e}. Nothing was read.")
+        })?;
+        Ok(Unseen(was))
     }
 
     /// Ask for one answer on a line: what a person typed, without the space

@@ -488,6 +488,20 @@ pub(crate) enum Commands {
         /// The ids of the versions, each restored by itself in this order
         ids: Vec<String>,
     },
+    /// Secrets that your agents use by name: a trial, off by default
+    ///
+    /// A secret is a name for a value in a vault of yours, an OpenBao
+    /// server. An agent gives the name, and Cordelia gives the value to the
+    /// program that needs it. Cordelia keeps the name and where the value
+    /// is, and never the value.
+    ///
+    /// To turn secrets on, put `enabled = true` under `[secrets]` in the
+    /// configuration, name your vault there, and restart the node. Then log
+    /// in to the vault.
+    Secret {
+        #[command(subcommand)]
+        what: SecretCommand,
+    },
     /// Messages between your agents on your devices
     ///
     /// An agent sends another agent of yours a short request, and reads
@@ -640,6 +654,122 @@ pub(crate) enum MsgCommand {
         /// given)
         #[arg(long = "for", value_name = "TIME")]
         for_time: Option<String>,
+    },
+}
+
+/// `cordelia secret` (decision 2026-12-22 (secrets)).
+#[derive(clap::Subcommand)]
+pub(crate) enum SecretCommand {
+    /// Log in to a vault that your configuration names
+    ///
+    /// Run it in a terminal. It shows where the login goes and asks for a
+    /// yes. Then the vault's own program, `bao`, asks for a token, and
+    /// nothing that you type is shown. After a second yes, Cordelia keeps
+    /// the token in a file of its own, and uses it at that address only.
+    ///
+    /// Make a token for this device alone, as an orphan, with a life and
+    /// with a policy that reads only the paths its secrets need:
+    ///
+    /// bao write auth/token/create-orphan policies=<policy> ttl=<life>
+    /// explicit_max_ttl=<most>
+    ///
+    /// Cordelia never renews a token, so `ttl` is its life, and
+    /// `explicit_max_ttl` is the most that anybody can make of it. Without
+    /// `policies`, a token can do all that its maker can. Do not make a
+    /// periodic token: a thief who renews one has it for ever. Do not use a
+    /// child of your own login: it ends when that login ends.
+    Login {
+        /// The vault's name, from `[secrets.vaults.<vault>]`
+        vault: String,
+    },
+    /// Give a value in a vault a name that your agents use
+    ///
+    /// Run it in a terminal. It reads the value once, says how long it is,
+    /// and keeps nothing of it. Where the value is not there, it says why
+    /// and adds nothing. If the name is there already, it shows where the
+    /// name points now and asks for a yes.
+    Add {
+        /// The name: small letters, digits, `-`, `_` and `.`, with a letter
+        /// first
+        name: String,
+        /// The vault, from `[secrets.vaults.<vault>]`
+        #[arg(long)]
+        vault: String,
+        /// The mount of the vault that the value is in, of KV version 2
+        #[arg(long, default_value = "secret")]
+        mount: String,
+        /// The path in that mount, without `data/`
+        #[arg(long)]
+        path: String,
+        /// The field at that path
+        #[arg(long)]
+        field: String,
+    },
+    /// List the names, and where each value is. Never a value
+    List,
+    /// Print the names in one line, for the start of an agent's session
+    ///
+    /// It is for Claude Code's SessionStart hook: `cordelia secret login`
+    /// shows the command to add. It prints nothing where there are no names,
+    /// where secrets are off, or where the node does not answer at once. It
+    /// never prints a value.
+    Names {
+        /// The line for the start of a session
+        #[arg(long, required = true)]
+        session: bool,
+    },
+    /// Remove a name from this device. The vault keeps the value
+    Rm {
+        /// The name, as `cordelia secret list` shows it
+        name: String,
+    },
+    /// Run a program with secrets in its environment, by their names
+    ///
+    /// cordelia secret run --env GH_TOKEN=github-token -- gh pr list
+    ///
+    /// The program gets each value in the variable that you name. Where it
+    /// prints a value, you see the secret's name in its place. So you do for
+    /// the value in base64, in hex, URL encoded or in JSON, and for each
+    /// line of 16 bytes or more of a value of several lines. Cordelia prints
+    /// one line first: the secrets, their vaults and the program.
+    ///
+    /// This protects against accident. It does not protect against an agent
+    /// that means to show a value, or that was told to: the agent chooses
+    /// the program, and a program can change a value and print it, or send
+    /// it anywhere. So never allow `cordelia secret run *` in an agent's
+    /// permissions. Allow each whole line, with its program.
+    ///
+    /// Not found in the output: a value of fewer than 8 bytes, a value that
+    /// was cut or changed, a line that is cut in two, a line in base64 or
+    /// hex by itself, and a line under 16 bytes. Nor is hex with spaces in
+    /// it, or a value that the shell quotes (`export -p`, `set -x`). An
+    /// ordinary line that is in the value too is hidden. What a program
+    /// writes to `/dev/tty` itself is not looked at.
+    ///
+    /// Give a key a field of its own in the vault. Where the value is a
+    /// whole JSON key file, one field of it is not found, nor is the file
+    /// printed in another layout.
+    ///
+    /// The run ends when its program ends, with its exit code. What another
+    /// program that it left behind writes later is lost.
+    #[command(override_usage = "cordelia secret run --env <VAR>=<NAME>... -- <PROGRAM> [ARGS]...")]
+    Run {
+        /// A variable, and the name of the secret whose value it gets. Give
+        /// it once for each
+        #[arg(long = "env", value_name = "VAR=NAME", required = true)]
+        env: Vec<String>,
+        /// The program, and its arguments
+        #[arg(last = true, required = true, value_name = "PROGRAM")]
+        program: Vec<std::ffi::OsString>,
+    },
+    /// End this device's login to a vault, and remove it
+    ///
+    /// It ends the login at the vault and removes its files here. Where it
+    /// does not see the login end, it says so and how to end it there. It
+    /// works with secrets off too.
+    Logout {
+        /// The vault's name
+        vault: String,
     },
 }
 

@@ -44,6 +44,14 @@ env:
   # together, and only so.
   VERSION_BEFORE: v0.2.0-alpha.23
   VERSION_BEFORE_SHA256: e3fadd6611a303eb13963f15bc8a7c8f15f2d114e47330b695c81d1fbe6ec434
+  # OpenBao, which the tests of secrets run: its program and its dev server,
+  # on loopback (decision 2026-12-22 (secrets), section 5). The SHA-256 is
+  # of its release's openbao_<version>_linux_amd64.tar.gz, as the release's
+  # checksums.txt has it, whose signature by OpenBao's key (66D1 5FDD 8728
+  # 7219 C8E1 5478 D200 CD70 2853 E6D0) was checked when this was written.
+  # The two change together, and only so.
+  OPENBAO_VERSION: 2.7.4
+  OPENBAO_SHA256: 07da74902ea02b35acf06dd5e446e02fd8dd982f82ca06a0ae6c4e27a38d0cd4
   # The cargo nextest that every job here installs.
   NEXTEST_VERSION: 0.9.151
 
@@ -219,6 +227,22 @@ jobs:
           echo "$VERSION_BEFORE_SHA256  $dir/cordelia-linux-amd64" | sha256sum -c -
           chmod +x "$dir/cordelia-linux-amd64"
           echo "CORDELIA_TEST_BINARY_BEFORE=$dir/cordelia-linux-amd64" >> "$GITHUB_ENV"
+
+      - name: Download OpenBao
+        # Checked against the hash that this file names. The tests that run
+        # it read where it is from CORDELIA_TEST_BAO, and fail in CI without
+        # it.
+        run: |
+          dir="$RUNNER_TEMP/openbao"
+          mkdir -p "$dir"
+          file="openbao_${OPENBAO_VERSION}_linux_amd64.tar.gz"
+          base="https://github.com/openbao/openbao/releases/download/v$OPENBAO_VERSION"
+          curl -fsSL --retry 3 -o "$dir/$file" "$base/$file"
+          echo "$OPENBAO_SHA256  $dir/$file" | sha256sum -c -
+          tar -xzf "$dir/$file" -C "$dir" bao
+          rm "$dir/$file"
+          "$dir/bao" version
+          echo "CORDELIA_TEST_BAO=$dir/bao" >> "$GITHUB_ENV"
 
       # The archive is unpacked into this checkout's `target`, where the
       # build job had it: the real-process tests run the `cordelia` that

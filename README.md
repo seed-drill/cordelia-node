@@ -625,6 +625,52 @@ channel's relays: `share` looks for it there and nowhere else. `cordelia
 shared --help` has the rest: renaming, dropping, and making a channel anew
 without someone.
 
+## Secrets: a trial, off by default
+
+An agent can use a token or a password by its name, and not see its value by
+accident. The value stays in a vault of yours, an
+[OpenBao](https://openbao.org) server, version 2 of its KV store. Cordelia
+keeps the name, and where the value is.
+
+**This protects against accident, not against an agent that means to show a
+value, or that was told to.** The agent chooses the program that gets it. So
+never allow `cordelia secret run *` in an agent's permissions: allow each
+whole line, with its program.
+
+1. Turn it on in `~/.cordelia/config.toml`, then restart the node:
+   ```toml
+   [secrets]
+   enabled = true
+
+   [secrets.vaults.work]
+   address = "https://vault.example.org:8200"
+   ```
+2. Make a token for this device alone, with a policy that reads only the
+   paths it needs. A policy has `data/` in the path: `secret/data/github`.
+   ```bash
+   bao write auth/token/create-orphan policies=<policy> ttl=<life> explicit_max_ttl=<most>
+   ```
+3. Log in, and give a value a name. Both ask at a terminal.
+   ```bash
+   cordelia secret login work
+   cordelia secret add github-token --vault work --path github --field token
+   ```
+4. An agent then runs a program with it:
+   ```bash
+   cordelia secret run --env GH_TOKEN=github-token -- gh pr list
+   ```
+
+Where the program prints the value, the agent sees `[secret github-token]` in
+its place. `cordelia secret run --help` says what is not found. `cordelia
+secret login` shows the hook that tells your agents the names. In this trial
+the names stay on one device: add them on each.
+
+If you lose a device, end its login at the vault first: `bao token revoke
+-accessor <accessor>`, with a login that may. `cordelia secret login` shows
+the accessor, so note it. `cordelia secret logout` ends the login from the
+device itself. Where it did not see the login end, it says so, and what to
+run.
+
 ## Relays
 
 By default your node uses two relays that Seed Drill runs. A relay stores

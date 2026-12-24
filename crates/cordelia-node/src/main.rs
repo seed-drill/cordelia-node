@@ -40,6 +40,7 @@ mod p2p;
 mod person_cmd;
 mod recover_cmd;
 mod relay_entries;
+mod secret_cmd;
 mod shared_cmd;
 mod start_cmd;
 mod status_cmd;
@@ -220,6 +221,39 @@ fn main() -> Result<(), Said> {
             }
         },
         Some(Commands::Restore { ids }) => history_cmd::restore(&cli.config, &ids),
+        Some(Commands::Secret { what }) => match what {
+            SecretCommand::Login { vault } => secret_cmd::login(&cli.config, &vault),
+            SecretCommand::Logout { vault } => secret_cmd::logout(&cli.config, &vault),
+            SecretCommand::Add {
+                name,
+                vault,
+                mount,
+                path,
+                field,
+            } => secret_cmd::add(
+                &cli.config,
+                &secret_cmd::Adds {
+                    name,
+                    vault,
+                    mount,
+                    path,
+                    field,
+                },
+            ),
+            SecretCommand::List => secret_cmd::list(&cli.config),
+            SecretCommand::Names { session: _ } => {
+                secret_cmd::names(&cli.config, started);
+                Ok(())
+            }
+            // Its exit code is the program's.
+            SecretCommand::Run { env, program } => {
+                match secret_cmd::run(&cli.config, &env, &program) {
+                    Ok(code) => std::process::exit(code),
+                    Err(why) => Err(why),
+                }
+            }
+            SecretCommand::Rm { name } => secret_cmd::rm(&cli.config, &name),
+        },
         Some(Commands::Msg { what }) => match what {
             // Read before the command line was parsed: here only where
             // the parser printed its help and stopped.
@@ -3841,6 +3875,10 @@ mod tests {
         ("relays with a key", "a relay's key is its setting's name"),
         ("a relay's key", "a relay's key is its setting's name"),
         ("relays' keys", "a relay's key is its setting's name"),
+        (
+            "is sealed, so nobody can read it",
+            "a vault's own word for it, which `bao operator unseal` ends",
+        ),
     ];
 
     /// The sources of slice 1's lines (decision 2026-11-11 (plain words),
@@ -4393,6 +4431,7 @@ mod tests {
                 "pub const INTERRUPTED",
                 "fn set(",
                 "fn drops_keys(",
+                "pub fn shows_nothing(",
                 "fn say_unbuffered(",
                 "#[cfg(not(unix))]\nfn say_unbuffered(",
                 "pub fn cannot_be_dumped(",
@@ -4855,6 +4894,68 @@ mod tests {
             "cordelia-core/src/error.rs",
             include_str!("../../cordelia-core/src/error.rs"),
             &["pub enum CordeliaError"],
+        ),
+        // Secrets (decision 2026-12-22 (secrets), rule 6).
+        (
+            "cordelia-core/src/config.rs",
+            include_str!("../../cordelia-core/src/config.rs"),
+            &["impl std::fmt::Display for NotASetting {"],
+        ),
+        (
+            "cordelia-core/src/secrets.rs",
+            include_str!("../../cordelia-core/src/secrets.rs"),
+            &[
+                "impl fmt::Display for NotOfItsSet {",
+                "impl fmt::Display for Segments {",
+            ],
+        ),
+        (
+            "cordelia-node/src/secret_cmd/refusal.rs",
+            include_str!("secret_cmd/refusal.rs"),
+            &[
+                "impl fmt::Display for Refusal {",
+                "impl fmt::Display for Again<'_> {",
+                "impl fmt::Display for Policy<'_> {",
+            ],
+        ),
+        (
+            "cordelia-node/src/secret_cmd.rs",
+            include_str!("secret_cmd.rs"),
+            &[
+                "fn login_goes_to(",
+                "const NO_LOGIN_MADE",
+                "fn the_vault_says(",
+                "fn end_by_accessor(",
+                "fn not_kept_says(",
+                "fn logged_in_says(",
+                "fn logged_out_says(",
+                "const NODE_NOT_UNDERSTOOD",
+                "const NOTHING_ADDED",
+                "fn found_says(",
+                "fn short_says(",
+                "fn place_of(",
+                "fn points_elsewhere(",
+                "fn added_says(",
+                "fn removed_says(",
+                "fn list_lines(",
+                "fn not_read_says(",
+                "fn gives_says(",
+                "fn session_says(",
+                "const CRASHES_ARE_WRITTEN_DOWN",
+                "const CRASHES_IN_THE_LIST",
+            ],
+        ),
+        (
+            "cordelia-api/src/secrets.rs",
+            include_str!("../../cordelia-api/src/secrets.rs"),
+            &[
+                "fn off_says(",
+                "const NO_ROOM:",
+                "const NOT_AS_SHOWN:",
+                "const NEEDS_A_NEWER_VERSION:",
+                "const NO_SUCH_SECRET:",
+                "const TOO_MANY:",
+            ],
         ),
     ];
 

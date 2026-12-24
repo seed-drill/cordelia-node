@@ -3436,6 +3436,69 @@ pub const LABELS: [&[u8]; 41] = [
     LABEL_KEY_CHANNEL,
 ];
 
+// ── Secrets (decision 2026-12-22 (secrets)) ─────────────────────────
+
+/// The first byte of a secret's entry whose reference is to a KV version 2
+/// value in a vault (rule 1). A reader lists a name of any other form as
+/// one that needs a newer version, and does not run it.
+pub const SECRET_FORM_VAULT: u8 = 1;
+
+/// The most bytes of a secret's name (rule 1). An agent writes it on a
+/// command line, and it stands in each session's context (rule 6).
+pub const SECRET_NAME_MAX_BYTES: usize = 64;
+
+/// The most secrets that a device keeps and reads (rule 1).
+pub const SECRETS_MAX: usize = 128;
+
+/// The most bytes of a vault's name (rule 1). It names two files of the
+/// data directory.
+pub const SECRET_VAULT_NAME_MAX_BYTES: usize = 32;
+
+/// The most bytes of one segment of a mount or a path, and of a field
+/// (rule 1).
+pub const SECRET_SEGMENT_MAX_BYTES: usize = 64;
+
+/// The most bytes of a whole reference: its four parts, each with the
+/// newline that ends it (rule 1).
+pub const SECRET_REFERENCE_MAX_BYTES: usize = 512;
+
+/// The most bytes of a login's accessor (rule 9). A login with a longer
+/// one is not kept: it could not be named at a removal.
+pub const SECRET_ACCESSOR_MAX_BYTES: usize = 64;
+
+/// The most that a run reads of an answer of the program `bao` (rule 3),
+/// in memory that is overwritten after.
+pub const SECRET_ANSWER_MAX_BYTES: usize = 262_144;
+
+/// The most bytes of a secret's value (rule 3), and the most that is read
+/// of each of a login's two files.
+pub const SECRET_VALUE_MAX_BYTES: usize = 65_536;
+
+/// How long one call of the program `bao` may take (rule 3), but for
+/// `bao login`, which waits for a person. Without it, a vault that does not
+/// answer keeps the program waiting.
+pub const SECRET_BAO_TIMEOUT_SECS: u64 = 10;
+
+/// The fewest bytes of a value that a run looks for in a program's output
+/// (rule 5): a shorter one would hide ordinary output.
+pub const SECRET_CLEAN_MIN_BYTES: usize = 8;
+
+/// The fewest bytes of one line of a value of several lines that a run
+/// looks for by itself (rule 5): a key that is indented, or one line of it,
+/// is found so. An ordinary line of as many bytes that also stands in the
+/// value is hidden with it.
+pub const SECRET_CLEAN_LINE_MIN_BYTES: usize = 16;
+
+/// The fewest characters of a wrapped base64 or hex of a value that a run
+/// holds back where a read ends at a line's end (rule 5). Fewer are written,
+/// and the search goes on from them: many an ordinary line ends in a
+/// character that such a form begins with, and "port 8080" would show as
+/// "port 808" for as long as the program is quiet.
+pub const SECRET_CLEAN_WRAP_HELD_MIN_BYTES: usize = 4;
+
+/// The most names in the line that a session starts with (rule 6).
+pub const SECRET_SESSION_NAMES_MAX: usize = 20;
+
 // ── Assertion tests ──────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -5314,5 +5377,37 @@ mod tests {
         let a_day = SHARED_BYTES_PER_MINUTE * (SHARED_READ_AGAIN_SECS / 60);
         assert_eq!(a_day, 720 * 1024 * 1024);
         assert!(read_again <= a_day);
+    }
+
+    /// The constants of secrets, slice 1 (decision 2026-12-22 (secrets),
+    /// section 3), and how they stand to each other.
+    #[test]
+    fn test_the_constants_of_secrets_decision_2026_12_22_3() {
+        assert_eq!(SECRET_FORM_VAULT, 1);
+        assert_eq!(SECRET_NAME_MAX_BYTES, 64);
+        assert_eq!(SECRETS_MAX, 128);
+        assert_eq!(SECRET_VAULT_NAME_MAX_BYTES, 32);
+        assert_eq!(SECRET_SEGMENT_MAX_BYTES, 64);
+        assert_eq!(SECRET_REFERENCE_MAX_BYTES, 512);
+        assert_eq!(SECRET_ACCESSOR_MAX_BYTES, 64);
+        assert_eq!(SECRET_ANSWER_MAX_BYTES, 256 * 1024);
+        assert_eq!(SECRET_VALUE_MAX_BYTES, 64 * 1024);
+        assert_eq!(SECRET_BAO_TIMEOUT_SECS, 10);
+        assert_eq!(SECRET_CLEAN_MIN_BYTES, 8);
+        assert_eq!(SECRET_CLEAN_LINE_MIN_BYTES, 16);
+        assert_eq!(SECRET_CLEAN_WRAP_HELD_MIN_BYTES, 4);
+        assert_eq!(SECRET_SESSION_NAMES_MAX, 20);
+        // The parts of the usual reference fit with room to spare: a vault's
+        // name, a mount and a field of one segment, and four segments of
+        // path.
+        const {
+            let each_newline = SECRET_SEGMENT_MAX_BYTES + 1;
+            assert!(SECRET_VAULT_NAME_MAX_BYTES + 6 * each_newline < SECRET_REFERENCE_MAX_BYTES);
+            // A value fits in the answer that holds it, with each byte
+            // written as two (a line end is), and room beside it.
+            assert!(3 * SECRET_VALUE_MAX_BYTES <= SECRET_ANSWER_MAX_BYTES);
+            // The names of a session are among those a device reads.
+            assert!(SECRET_SESSION_NAMES_MAX <= SECRETS_MAX);
+        }
     }
 }

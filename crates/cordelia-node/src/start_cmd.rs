@@ -296,6 +296,7 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
         relays: Default::default(),
         sync_control: Default::default(),
         own_channels: Default::default(),
+        secrets: Default::default(),
         held: Default::default(),
         history: Default::default(),
     });
@@ -306,6 +307,9 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
         .own_channels
         .set_per_folder_per_hour(config.messages.per_folder_per_hour as usize);
     cordelia_api::bounds::set_usual(config.messages.hold());
+    // Read as the node starts, and not again (decision 2026-12-22
+    // (secrets), rule 10).
+    state.secrets.set(config.secrets.enabled);
 
     // A node whose database is from a later version, or from before
     // alpha.19, is held up for as long as it runs, and touches nothing. A
