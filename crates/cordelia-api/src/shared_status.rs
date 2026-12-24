@@ -73,6 +73,17 @@ pub fn status_of(
     beside: &Beside,
     now: i64,
 ) -> Result<Option<Value>, PersonError> {
+    Ok(status_read(conn, identity, beside, now)?.map(|(says, _)| says))
+}
+
+/// [`status_of`], and whether each repository followed could be worked out:
+/// one that could not is said in a line of its own.
+pub(crate) fn status_read(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    beside: &Beside,
+    now: i64,
+) -> Result<Option<(Value, bool)>, PersonError> {
     in_one(conn, || {
         if stands(conn)? != Stands::Applied {
             return Ok(None);
@@ -249,7 +260,7 @@ pub fn status_of(
                 ))
             })
             .collect();
-        let repositories = crate::repository_status::views(
+        let (repositories, whole) = crate::repository_status::views_read(
             conn,
             identity,
             beside.own_relays,
@@ -331,7 +342,7 @@ pub fn status_of(
             }
         }
 
-        Ok(Some(json!({
+        let says = json!({
             "channels": channels,
             "typed": typed,
             "paused": paused,
@@ -344,7 +355,8 @@ pub fn status_of(
             "past_a_bound": past_a_bound,
             "made_anew_past_a_bound": made_anew_past_a_bound,
             "repositories": repositories,
-        })))
+        });
+        Ok(Some((says, whole)))
     })
 }
 

@@ -2869,6 +2869,12 @@ pub const ENTRY_IDS_REMEMBERED: usize = (1 << 4) / 8 * 7;
 /// cycle's time is at most this much older than it was.
 pub const SYNC_REPORT_WRITE_SECS: i64 = 60;
 
+/// For how long, in seconds, a personal node gives again an answer to a
+/// status that it worked out, while no row of its database has changed and
+/// nothing else that the answer is made of but the clock. So an age or an
+/// uptime in it is this much old at the most.
+pub const STATUS_ANSWER_KEPT_SECS: u64 = 2;
+
 /// The statements that a connection to the database keeps prepared, by
 /// their text: SQLite would work each out again at each read. Past it the
 /// one that was used longest ago goes.
@@ -5056,6 +5062,7 @@ mod tests {
         assert_eq!(CHANNEL_IDS_REMEMBERED, 896);
         assert_eq!(ENTRY_IDS_REMEMBERED, 14);
         assert_eq!(STATEMENTS_KEPT_PREPARED, 128);
+        assert_eq!(STATUS_ANSWER_KEPT_SECS, 2);
         assert_eq!(SYNC_REPORT_WRITE_SECS, 60);
         for label in [
             LABEL_REMEMBERED_SIGNATURE,

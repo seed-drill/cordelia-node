@@ -4322,6 +4322,34 @@ sync has stalled.
 **If you lower it:** the disk is written more often. **If you raise it:** the
 time shown just after a restart is older.
 
+### STATUS_ANSWER_KEPT_SECS = 2
+
+**Rationale:** a menu asks a personal node for its status every few seconds,
+and so does the status line of each Claude Code session. At rest each is told
+the same, and each answer was worked out anew. Now the last answer to each of
+the three things that a status line asks is kept as its bytes, and given
+again (`cordelia-api/src/kept_answer.rs`).
+
+**What it never hides.** An answer is made of the database's rows, of what
+the node holds in memory, and of the time. It is given again only while
+SQLite has changed no row on the node's connection since, and all that it is
+made of in memory is as it was. So a kept answer differs from a new one in
+what the clock says, and in nothing else. A removal, a reset and a hold are
+each a row that was written, and the next asker is told. A relay that was
+lost, a cycle's error and a node that is held up are in memory, and are
+compared. An error is never kept, nor an answer that lacks a part which could
+not be read.
+
+**Its cost:** an age or an uptime is this much old at the most. It goes by the
+node's own clock and by the time of day, so that a machine that slept is not
+told what stood before it slept. Whether an answer stands takes one take of
+the lock. A relay's answers are not kept: its rows change with each entry.
+
+**Derivation:** MEASURED.
+
+**If you lower it:** fewer askers are given a kept answer. **If you raise it:**
+"3 minutes ago" is said for longer than it is true.
+
 ---
 
 *Spec version: 1.8*

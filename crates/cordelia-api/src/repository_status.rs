@@ -828,21 +828,37 @@ pub fn views(
     next_read: Option<i64>,
     now: i64,
 ) -> Vec<Value> {
+    views_read(conn, identity, own_relays, unread, next_read, now).0
+}
+
+/// [`views`], and whether each could be worked out.
+pub(crate) fn views_read(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    own_relays: &[OwnRelay],
+    unread: Option<&Unread>,
+    next_read: Option<i64>,
+    now: i64,
+) -> (Vec<Value>, bool) {
     let followed = match follows::follows(conn) {
         Ok(followed) => followed,
         Err(e) => {
             tracing::warn!("the repositories followed were not read: {e}");
-            return Vec::new();
+            return (Vec::new(), false);
         }
     };
     let known = Known::of(conn);
     let mut subscriptions = None;
-    followed
+    let mut whole = true;
+    let views = followed
         .iter()
         .map(|follow| {
             let known = match &known {
                 Ok(known) => known,
-                Err(e) => return not_worked_out(follow, &e.to_string()),
+                Err(e) => {
+                    whole = false;
+                    return not_worked_out(follow, &e.to_string());
+                }
             };
             let view = view_of(
                 conn,
@@ -855,9 +871,13 @@ pub fn views(
                 next_read,
                 now,
             );
-            view.unwrap_or_else(|e| not_worked_out(follow, &e.to_string()))
+            view.unwrap_or_else(|e| {
+                whole = false;
+                not_worked_out(follow, &e.to_string())
+            })
         })
-        .collect()
+        .collect();
+    (views, whole)
 }
 
 /// The view of a follow whose view could not be worked out: its identity,

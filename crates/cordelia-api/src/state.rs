@@ -285,6 +285,22 @@ pub struct OwnChannels {
     /// (decision 2026-12-16 (post-quantum seals), rule 7). In memory: after
     /// a start the command is run again.
     kem_typed: Mutex<std::collections::HashMap<[u8; 32], (crate::kem::AskAt, i64)>>,
+    /// The answers to a status that are kept for a moment.
+    kept_answers: crate::kept_answer::KeptAnswers,
+}
+
+/// Everything that an answer to a status says of what is held here, but for
+/// what the clock makes of it ([`OwnChannels::said_now`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SaidNow {
+    at_relays: AtRelays,
+    shared: SharedSaid,
+    set_up_as: Vec<crate::at_relays::known::RelayId>,
+    no_place: bool,
+    no_room_for_messages: Option<[u8; 32]>,
+    members_read_due: Option<Instant>,
+    connected_since: std::collections::HashMap<String, Instant>,
+    none_since: Option<Instant>,
 }
 
 /// How far the read of a command's channels is at one relay (decision
@@ -320,7 +336,7 @@ pub type OffersRefused = std::collections::HashMap<([u8; 32], [u8; 32]), u64>;
 /// What the shared pass said since the node started, for the status's
 /// `shared` object (decision 2026-10-10 §9). Kept in memory: each is said
 /// again at the next pass that meets it.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct SharedSaid {
     /// For each shared channel, by its ID: how many entries the door did
     /// not store, as no honest member writes them (§2.3, rule 3).
@@ -550,6 +566,36 @@ impl OwnChannels {
     /// The node says where the device stands at its relays now.
     pub fn say(&self, now: AtRelays) {
         *self.said.lock().unwrap_or_else(|e| e.into_inner()) = now;
+    }
+
+    /// The answers to a status that are kept for a moment.
+    pub(crate) fn kept_answers(&self) -> &crate::kept_answer::KeptAnswers {
+        &self.kept_answers
+    }
+
+    /// What an answer to a status is made of here, as it is now: a kept
+    /// answer stands only while this is as it was ([`crate::kept_answer`]).
+    pub(crate) fn said_now(&self) -> SaidNow {
+        let (connected_since, none_since) = {
+            let connected = self.connected.lock().unwrap_or_else(|e| e.into_inner());
+            (connected.since.clone(), connected.none_since)
+        };
+        SaidNow {
+            at_relays: self.read(),
+            shared: self.shared_said(),
+            set_up_as: self.relays_set_up_as(),
+            no_place: self.no_place(),
+            no_room_for_messages: *self
+                .no_room_for_messages
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+            members_read_due: *self
+                .members_read_due
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+            connected_since,
+            none_since,
+        }
     }
 
     /// The node is configured with `relays` relays, whether or not it
@@ -1570,6 +1616,8 @@ pub struct SyncControl {
     /// The report of the last cycle, as JSON. The database has it too, but
     /// for its times, unless it took no write ([`crate::sync::store_report`]).
     report: Mutex<Option<String>>,
+    /// A hash of what that report says, its times aside.
+    report_says: Mutex<Option<[u8; 32]>>,
     /// The time that another node last agreed to, in seconds, with when
     /// that was by the clock that cannot be set; and what wakes who waits
     /// for the first ([`Self::by_age`]).
@@ -1797,9 +1845,19 @@ impl SyncControl {
         self.wake.notify_one();
     }
 
-    /// Keep `report`, the last cycle's, as JSON.
-    pub(crate) fn keep_report(&self, report: String) {
+    /// Keep `report`, the last cycle's, as JSON. `says` is a hash of it, its
+    /// times aside.
+    pub(crate) fn keep_report(&self, report: String, says: [u8; 32]) {
         *self.report.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
+        *self.report_says.lock().unwrap_or_else(|e| e.into_inner()) = Some(says);
+    }
+
+    /// What an answer says of the settings and of the last cycle, but for
+    /// what the clock makes of it: how often the settings have changed, and a
+    /// hash of what the cycle's report says, its times aside.
+    pub(crate) fn last_cycle(&self) -> (u64, Option<[u8; 32]>) {
+        let says = *self.report_says.lock().unwrap_or_else(|e| e.into_inner());
+        (self.generation(), says)
     }
 
     /// The report of the last cycle of this run of the node, as JSON.

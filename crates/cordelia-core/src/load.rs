@@ -795,18 +795,27 @@ impl DeviceCounts {
 /// time that each took from being asked to being ready, all together. The
 /// waits for the node's lock are in it. A menu and a status line ask every
 /// few seconds, so what one answer costs is what a node at rest costs.
+/// Beside them, how many were an answer kept from a moment before.
 #[derive(Debug, Default)]
 pub struct AnswerCounts {
     answers: AtomicU64,
+    kept: AtomicU64,
     nanos: AtomicU64,
 }
 
 impl AnswerCounts {
-    /// One answer was ready `took` after it was asked for.
-    pub fn answered(&self, took: Duration) {
+    /// One answer was ready `took` after it was asked for; `kept` says that
+    /// it was one kept from a moment before.
+    pub fn answered(&self, took: Duration, kept: bool) {
         self.answers.fetch_add(1, Ordering::Relaxed);
+        self.kept.fetch_add(u64::from(kept), Ordering::Relaxed);
         let nanos = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
         self.nanos.fetch_add(nanos, Ordering::Relaxed);
+    }
+
+    /// Of the answers so far, those kept from a moment before.
+    pub fn kept(&self) -> u64 {
+        self.kept.load(Ordering::Relaxed)
     }
 
     /// The answers so far, and the time that they took together.
@@ -924,6 +933,14 @@ fn render_with(load: &Load, lock: &LockTimes, ran: Ran, keys: Keys) -> String {
     let name = "cordelia_status_answers_total";
     family(&mut out, name, "counter", "Answers to GET /api/v1/status");
     let _ = writeln!(out, "{name} {answers}");
+    let name = "cordelia_status_answers_kept_total";
+    family(
+        &mut out,
+        name,
+        "counter",
+        "Of the answers to GET /api/v1/status, those kept from a moment before",
+    );
+    let _ = writeln!(out, "{name} {}", load.status.kept());
     let name = "cordelia_status_answer_microseconds_total";
     family(
         &mut out,
@@ -1396,17 +1413,19 @@ mod tests {
     fn the_answers_to_a_status_and_the_processor_time_are_said() {
         let load = Load::default();
         let before = said(&load);
-        load.status.answered(Duration::from_micros(1_500));
-        load.status.answered(Duration::from_nanos(500_900));
+        load.status.answered(Duration::from_micros(1_500), false);
+        load.status.answered(Duration::from_nanos(500_900), true);
         let after = said(&load);
         assert_eq!(
             moved(&before, &after),
             [
                 "cordelia_status_answer_microseconds_total",
+                "cordelia_status_answers_kept_total",
                 "cordelia_status_answers_total"
             ]
         );
         assert_eq!(after["cordelia_status_answers_total"], "2");
+        assert_eq!(after["cordelia_status_answers_kept_total"], "1");
         assert_eq!(after["cordelia_status_answer_microseconds_total"], "2000");
         assert!(!after.contains_key("cordelia_process_cpu_seconds_total"));
         let ran = Ran {
