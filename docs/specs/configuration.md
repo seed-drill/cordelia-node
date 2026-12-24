@@ -302,7 +302,7 @@ Each vault is a table of its own, `[secrets.vaults.<vault>]`. Its name has 1 to 
 |-----------|------|---------|--------------|-------|-------------|--------|
 | `address` | string | none: required | `https://` and a host, or `http://` and a loopback address, each with a port or without | 1 | Where the vault answers. Nothing may follow the port. `localhost` is a name, and not a loopback address: write `127.0.0.1`. | rule 2 |
 | `namespace` | string | not set | Parts of letters, digits, `_`, `.` and `-`, with `/` between them | 1 | The vault's namespace. | rule 2 |
-| `ca_cert` | string | not set: the system's roots | The full path of a file | 1 | The certificates that the vault's own is checked by. | rule 2 |
+| `ca_cert` | string | not set: the system's roots alone | The full path of a file, of 64 KiB at most | 1 | The certificate, in PEM, of the authority that signed the vault's own, for a vault whose authority the system does not know. OpenBao's program trusts it beside the system's roots, and not in their place. | rules 2 and 3 |
 | `bao` | string | not set: found on the PATH at `cordelia secret login` | The full path of a program | 1 | OpenBao's program, which reads the vault. | rules 2 and 3 |
 
 A login is bound to all four. Where any of them changes, a run refuses until the person logs out and in again.

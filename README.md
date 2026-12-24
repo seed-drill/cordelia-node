@@ -668,7 +668,8 @@ the names stay on one device: add them on each.
 If you lose a device, end its login at the vault first: `bao token revoke
 -accessor <accessor>`, with a login that may. `cordelia secret login` shows
 the accessor, so note it. `cordelia secret logout` ends the login from the
-device itself.
+device itself. Where it did not see the login end, it says so, and what to
+run.
 
 ## Relays
 

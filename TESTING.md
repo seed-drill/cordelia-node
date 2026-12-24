@@ -212,7 +212,7 @@ One of them, `a_program_that_crashes_under_a_run_leaves_no_core_dump`, sets
 where the kernel of the whole machine sends a core dump. So it runs on
 GitHub's own machines alone, which are thrown away after, and says so
 anywhere else. `secrets_e2e.rs` needs no OpenBao: a program of the test's own
-stands in its place.
+stands in its place, and asks for a token at the terminal as `bao` does.
 
 ```bash
 cargo test -p cordelia-node --test person_e2e

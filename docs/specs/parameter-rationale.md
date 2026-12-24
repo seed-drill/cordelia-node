@@ -4346,6 +4346,25 @@ its own: together they are no longer than the value.
 raise it:** the last line of a key, which is often short, is printed more
 often.
 
+### SECRET_CLEAN_WRAP_HELD_MIN_BYTES = 4
+
+**Rationale:** the base64 and the hex of a value are found over the line ends
+of a tool that wraps them. So a line's last characters could go on in the
+next line, and would be held back until it came. But many an ordinary line
+ends in a character that such a form begins with: a program that says
+"Listening on port 8080", and then waits, would show "port 808" for as long
+as it is quiet. So fewer characters than this are written at a line's end,
+and the search goes on from them.
+
+**Derivation:** a value has up to ten such forms, each with a first character
+of its own, so with a few secrets many a letter or digit begins one. Four
+characters of base64 agree by chance once in 2^24 for each form. What it costs
+is at most 3 characters of a wrapped form, left at a line's end, and only
+where the program writes line by line: they say at most 18 bits of the value.
+
+**If you lower it:** the ends of ordinary lines are shown late. **If you raise
+it:** more of a wrapped value is left in the output.
+
 ### SECRET_SESSION_NAMES_MAX = 20
 
 **Rationale:** the most names in the line that a session starts with. It

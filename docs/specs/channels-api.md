@@ -840,7 +840,7 @@ the route does not name is refused. With secrets off (`[secrets] enabled`),
 | `/api/v1/secrets/list` | `{}` | `secrets`: each with `name`, `set_at`, `ran_at`, `short`, and `at` (`vault`, `mount`, `path`, `field`), `newer` or `damaged`; `passed_over`; and `on` |
 | `/api/v1/secrets/references` | `names` | `secrets`: what `list` says of each, in the order asked, and `null` for one that is not there |
 | `/api/v1/secrets/add` | `name`, `to` (as `at`), `over` (what the person was shown there, where there was one), `short` | `{}`; 409 where the device has 128, where `over` is not what is there now, or where the name is of a newer form |
-| `/api/v1/secrets/remove` | `name` | `{}`; 404 where there is none; 409 for a newer form |
+| `/api/v1/secrets/remove` | `name` | `at`: where it pointed, as `list` says it, or `null` for a damaged one; 404 where there is none; 409 for a newer form |
 | `/api/v1/secrets/ran` | `names`: each with `name` and `short` | `{}`, for all of them or none; 404 where one is not there |
 | `/api/v1/secrets/names` | `{}` | `names`, 20 at most, those that ran last first; and `more` |
 
