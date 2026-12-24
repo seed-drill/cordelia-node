@@ -83,11 +83,20 @@ pub(crate) fn cannot_ask_says(config: &Config, why: &NotAnswered) -> Option<Stri
     }
 }
 
-/// Whether the node took the connection, and gave no answer in the time
-/// that a command waits: it runs, as nobody else holds its socket open,
-/// and can be busy. Where no node runs, the socket refuses at once.
-pub(crate) fn is_slow(why: &NotAnswered) -> bool {
-    matches!(why, NotAnswered::NotKnown(why) if why.kind() == std::io::ErrorKind::TimedOut)
+/// Whether the node took the connection, and gave no whole answer in the
+/// time that a command waits: it runs, as nobody else holds its socket
+/// open, and can be busy. Where no node runs, the socket refuses at once.
+/// Where the connection ended first, the node may have stopped meanwhile:
+/// the data directory's lock says whether one runs (decision 2026-12-23
+/// (socket), rule 8).
+pub(crate) fn is_slow(config: &Config, why: &NotAnswered) -> bool {
+    match why {
+        NotAnswered::NotKnown(why) => {
+            why.kind() == std::io::ErrorKind::TimedOut
+                || lock_of(&config.data_dir()) == DirLock::Held
+        }
+        _ => false,
+    }
 }
 
 /// What a command says of a node that [`is_slow`]. It is not to be started,
@@ -105,7 +114,7 @@ pub(crate) fn no_answer_says(config: &Config, why: &NotAnswered) -> String {
     let socket = api_socket::path_of(&data_dir).display().to_string();
     match cannot_ask_says(config, why) {
         Some(says) => says,
-        None if is_slow(why) => SLOW_SAYS.into(),
+        None if is_slow(config, why) => SLOW_SAYS.into(),
         None if !data_dir.join("identity.key").exists() => NOT_SET_UP.into(),
         None => cannot_reach_says(&socket, why, std::env::consts::OS),
     }

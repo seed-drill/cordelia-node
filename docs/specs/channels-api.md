@@ -705,8 +705,8 @@ never held, comes in only under **a word that the phrase signed:**
   2026-11-10 (older kind), rule 3).
 - **`cordelia status --json`,** which a panel reads, is worked out by the
   command from `GET /api/v1/status` and `sync/status`, and carries what
-  `devices/list` answers under `person`. Its `state` is one of seven names
-  (`synced`, `syncing`, `offline`, `attention`, `off`, `stopped`,
+  `devices/list` answers under `person`. Its `state` is one of eight names
+  (`synced`, `syncing`, `offline`, `attention`, `off`, `busy`, `stopped`,
   `uninitialised`). Where the node runs and sync is on, a device with a
   folder mapped and no recovery phrase has the state `attention`, so that a panel
   which draws from the state alone does not show it as synced. So has a
@@ -760,8 +760,9 @@ never held, comes in only under **a word that the phrase signed:**
     - `shared_repository`: last of all, one for each amber line of a
       repository this device follows (decision 2026-11-06 (joining), rule
       7).
-  - Of the node: `running` (null where the command did not ask it, with why
-    under `not_asked`); `version`, the command's own, and `node_version`;
+  - Of the node: `running` (null where it did not say: the command did not
+    ask it, with why under `not_asked`, or it did not answer in time, with
+    `slow` true; decision 2026-12-23 (socket), rule 8); `version`, the command's own, and `node_version`;
     `held`, where it is set; `uptime_secs`;
     `no_relay_secs`; `peers`; `outbox_waiting`.
   - **`messages`,** at the top level, as the node gave it, where it gave

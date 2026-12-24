@@ -189,6 +189,15 @@ pub(crate) fn cmd_status(
             };
             out["not_asked"] = why.clone().into();
         }
+        // A node that did not answer in time is not said to be stopped, nor
+        // to run: `running` is what the node said, so it is null where it
+        // did not say its status (decision 2026-12-23 (socket), rule 8).
+        if status.facts.slow {
+            out["slow"] = true.into();
+            if !status.facts.running {
+                out["running"] = serde_json::Value::Null;
+            }
+        }
         if let Some(live) = &status.live {
             // Why the node is held up, where it is: by what, and why.
             if !live["held"].is_null() {
@@ -412,7 +421,7 @@ pub(crate) fn cmd_status(
         }
         // A node that could not be asked is not said to be stopped.
         None => match &status.not_asked {
-            None if status.slow => println!("{SLOW_LINE}"),
+            None if status.facts.slow => println!("{SLOW_LINE}"),
             None => println!("{}", not_running_line(std::env::consts::OS)),
             Some(why) => println!("  Running:   not asked: {why}"),
         },
@@ -567,7 +576,8 @@ pub(crate) fn not_running_line(os: &str) -> String {
 }
 
 /// The line of `cordelia status` of a node that took the connection and did
-/// not answer in time ([`is_slow`]). It is not to be started.
+/// not answer in time ([`is_slow`]). It is not to be started. The line of a
+/// bar and `--json` say the same of it ([`indicator::State::Busy`]).
 pub(crate) const SLOW_LINE: &str =
     "  Running:   yes, but it did not answer in time. It can be busy.";
 
@@ -656,9 +666,6 @@ pub(crate) struct GatheredStatus {
     /// A node that could not be asked holds the data directory's lock: one
     /// runs.
     pub(crate) holds_the_lock: bool,
-    /// The node took the connection and did not answer in time
-    /// ([`is_slow`]). The plain status alone says so.
-    pub(crate) slow: bool,
     /// `POST /api/v1/devices/list` from the running node, where it is a
     /// personal one: what it holds of its person.
     pub(crate) person: Option<serde_json::Value>,
@@ -684,7 +691,6 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
         sync: None,
         not_asked: None,
         holds_the_lock: false,
-        slow: false,
         person: None,
     };
     let Ok(mut config) = Config::load(&config::expand_tilde(config_path)) else {
@@ -708,11 +714,15 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
     );
     let live = match answered.map(|answered| (answered.is_success(), answered.json())) {
         Ok((true, Some(live))) => live,
-        Ok(_) => return out,
+        // It runs, since it answered, and did not say its status.
+        Ok(_) => {
+            out.facts.slow = true;
+            return out;
+        }
         Err(why) => {
             out.not_asked = cannot_ask_says(&config, &why);
             out.facts.not_asked = out.not_asked.is_some();
-            out.slow = is_slow(&why);
+            out.facts.slow = is_slow(&config, &why);
             out.holds_the_lock = lock_of(&config.data_dir()) == DirLock::Held;
             return out;
         }
@@ -720,7 +730,20 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
     indicator::running(&mut out.facts, &live);
     out.live = Some(live);
 
-    if let Ok(sync) = local_api(&config, true, "/api/v1/sync/status", timeout) {
+    let answered = api_socket::ask(
+        &config.data_dir(),
+        "POST",
+        "/api/v1/sync/status",
+        Some(&serde_json::json!({})),
+        Some(timeout),
+    );
+    // Where it answered its status and not this in time, sync is not said
+    // to be off: whether it is on is not known.
+    if let Err(why) = &answered {
+        out.facts.slow = out.facts.role == "personal" && is_slow(&config, why);
+    }
+    let sync = answered.ok().filter(|sync| sync.is_success());
+    if let Some(sync) = sync.and_then(|sync| sync.json()) {
         let report = &sync["report"];
         out.facts.sync_enabled = sync["enabled"].as_bool().unwrap_or(false);
         out.facts.mapped = sync["mappings"].as_array().map_or(0, Vec::len);

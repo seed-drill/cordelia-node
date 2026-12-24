@@ -81,6 +81,12 @@ case "$1" in
                 exit 0
             fi
         fi
+        # A node that runs and is too busy to answer in time.
+        if [ -f "$HOME/.fake/busy" ]; then
+            echo '{ "state": "busy", "summary": "memory: the node is busy", "version": "@NEW@",'
+            echo '  "running": null, "slow": true }'
+            exit 0
+        fi
         # A node of a version before the socket, until it is restarted: it
         # runs, and the command installed cannot ask it anything.
         if [ -f "$HOME/.fake/no_socket" ] && [ ! -f "$HOME/.fake/restarted" ]; then
@@ -844,6 +850,13 @@ expect "installed=$NEW running=$NEW restart=done" 0 1
 # A service that is running with a node that does not answer is left alone.
 setup() { service; }
 run "a-node-that-does-not-answer"
+expect "installed=$NEW running=unknown restart=needed" 3 0
+has "it may still be"
+
+# Nor is one that says it is busy restarted: it is waited for, as one that
+# says nothing is, though the command says of it that it took the connection.
+setup() { service; echo "$OLD" > "$HOME/.fake/node_version"; : > "$HOME/.fake/busy"; }
+run "a-node-that-is-busy"
 expect "installed=$NEW running=unknown restart=needed" 3 0
 has "it may still be"
 

@@ -61,10 +61,23 @@ count.
 The state and the level are worked out in the command and nowhere else
 (`crates/cordelia-node/src/indicator.rs`, functions `derive` and `holds`).
 
-- **State**: `synced`, `syncing` (sending, fetching or starting), `offline` (no relay connected), `attention`, `off` (sync off or nothing mapped), `stopped` (node not running), `uninitialised`.
+- **State**: `synced`, `syncing` (sending, fetching or starting), `offline` (no relay connected), `attention`, `off` (sync off or nothing mapped), `busy` (the node did not answer in time), `stopped` (node not running), `uninitialised`.
 - **Red** is what you should act on now: a device that stopped (removed, not listed, a fork, a change that could not be opened or is not clear), a node held up (a database from another version), a device still on a change of alpha.23 (`memory: finish the update: run cordelia renew`), no phrase with folders mapped, a sync error or stall, a conflict file, a file too large.
 - **Amber** is what you should know of: a relay out of reach, with no room, that never gives this device everything, or that may not have the last change; no relay for over five minutes; a device added, or one that left, and not yet cleared; a removal not every device knows yet; a change set aside; the personal channel nearly full; a removed device that still holds a shared channel; a device of yours that has not updated (`memory: <device> has not updated yet`), and a shared channel you made that waits for one before it is reset; names copied over and not yet sent; the node is another version; a repository's notices.
 - The level is the gravest that holds, and the line shows the first thing of that level. Messages never set a level.
+
+**For a reader of `--json`: go by `state`.** `running` is true where the node
+answered, false where none runs, and null where the node did not say.
+`slow: true` says that it took the connection and did not answer in time. The
+field is absent otherwise.
+
+- **A node that does not say its status in time** has the state `busy`,
+  `running` null and no level. Do not start it, and do not restart it.
+- **One that says its status, and not in time whether sync is on,** is `busy`
+  too, with `running` true.
+- **`not_asked`** says why a node could not be asked at all, as one of a
+  version before the socket. `running` is then true where it holds the lock
+  on its data directory, and null otherwise.
 
 ## The status line
 
@@ -76,7 +89,7 @@ status line: a mark and a few words, coloured unless told not to.
 | `▲` red | act now | `memory: 2 conflicts`, `memory sync stopped: this device was removed` |
 | `◆` amber | know of it | `memory: a relay is out of reach and may not have the latest change to your devices` |
 | `●` green | synced | `memory synced` |
-| `◐` yellow | working | `memory sending 3`, `memory fetching 1 folder` |
+| `◐` yellow | working | `memory sending 3`, `memory fetching 1 folder`, `memory: the node is busy` |
 | `○` dim | nothing moving | `memory offline`, `memory sync off`, `memory: node stopped` |
 
 It prints nothing before `cordelia init`. After the words it adds what
