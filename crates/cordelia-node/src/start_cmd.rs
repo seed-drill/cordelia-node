@@ -926,13 +926,12 @@ pub(crate) async fn run_sync_loop(state: web::Data<cordelia_api::state::AppState
             for e in &report.errors {
                 tracing::warn!(error = %e, "sync cycle error");
             }
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = chrono::Utc::now();
             let changed = report.folders.iter().any(|f| f.published + f.pulled > 0);
-            let mut json = serde_json::to_value(&report).unwrap_or_default();
-            json["at"] = serde_json::Value::String(now.clone());
+            let json = serde_json::to_value(&report).unwrap_or_default();
             if let Ok(db) = state.db.lock() {
                 if report_stands(&report, state.sync_control.generation_under(&db)) {
-                    let _ = meta::set(&db, meta::SYNC_CLAUDE_REPORT, &json.to_string());
+                    let _ = cordelia_api::sync::store_report(&state, &db, json, now);
                     // By the node's own clock: a status says by it
                     // whether the cycle has stalled.
                     state
@@ -940,7 +939,7 @@ pub(crate) async fn run_sync_loop(state: web::Data<cordelia_api::state::AppState
                         .report_stored(std::time::Instant::now());
                 }
                 if changed {
-                    let _ = meta::set(&db, meta::SYNC_CLAUDE_LAST_CHANGE, &now);
+                    let _ = meta::set(&db, meta::SYNC_CLAUDE_LAST_CHANGE, &now.to_rfc3339());
                 }
             }
             !report.stopped

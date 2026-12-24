@@ -646,6 +646,71 @@ async fn test_a_sync_status_says_for_how_long_no_report_was_stored() {
     assert_eq!(state.sync_control.no_report_for(earlier, now).as_secs(), 0);
 }
 
+/// A cycle's report that says what the one before said, its times aside, is
+/// written to the database once a minute, and each is answered with its own
+/// times; one that says something else is written at once; and none is
+/// answered once the settings changed (`cordelia_api::sync::store_report`).
+#[actix_web::test]
+async fn test_a_quiet_cycles_report_is_written_once_a_minute_and_answered_as_it_is() {
+    use chrono::TimeDelta;
+    let state = test_state();
+    let app = test::init_service(
+        App::new()
+            .app_data(state.clone())
+            .configure(cordelia_api::configure_routes),
+    )
+    .await;
+    let start = chrono::Utc::now();
+    let report = |available: &[&str], secs: i64| {
+        let at = (start + TimeDelta::seconds(secs)).to_rfc3339();
+        json!({
+            "folders": [], "available": available, "generation": 0,
+            "personal_channel": { "total": 7, "words": 7, "by": [], "at": at },
+        })
+    };
+    // Store the report of a cycle that ended `secs` after the start: how
+    // many rows that changed.
+    let stores = |available: &[&str], secs: i64| {
+        let db = state.db.lock().unwrap();
+        let before = db.total_changes();
+        let now = start + TimeDelta::seconds(secs);
+        cordelia_api::sync::store_report(&state, &db, report(available, secs), now).unwrap();
+        db.total_changes() - before
+    };
+    let answered = || async {
+        let (status, body) = sync_post!(&app, "/api/v1/sync/status", json!({}));
+        assert_eq!(status, 200, "{body}");
+        body["report"].clone()
+    };
+    let is_of = |available: &[&str], secs: i64| {
+        let mut whole = report(available, secs);
+        whole["at"] = (start + TimeDelta::seconds(secs)).to_rfc3339().into();
+        whole
+    };
+    assert_eq!(stores(&[], 0), 1);
+    for secs in [5, 10, 59] {
+        assert_eq!(stores(&[], secs), 0, "{secs}");
+        assert_eq!(answered().await, is_of(&[], secs));
+    }
+    assert_eq!(stores(&[], 60), 1);
+    assert_eq!(stores(&[], 65), 0);
+    assert_eq!(stores(&["lab"], 70), 1);
+    assert_eq!(answered().await, is_of(&["lab"], 70));
+    // The clock was set back.
+    assert_eq!(stores(&["lab"], 20), 1);
+    assert_eq!(answered().await, is_of(&["lab"], 20));
+    // A change of the settings takes the row away: the cycle before it is
+    // answered for no more, and the next is written.
+    cordelia_storage::meta::remove(
+        &state.db.lock().unwrap(),
+        cordelia_storage::meta::SYNC_CLAUDE_REPORT,
+    )
+    .unwrap();
+    assert!(answered().await.is_null());
+    assert_eq!(stores(&["lab"], 25), 1);
+    assert_eq!(answered().await, is_of(&["lab"], 25));
+}
+
 /// Local history over HTTP (decision 2026-09-30 §4.5b): a kept text is
 /// listed, shown, put back, and dropped, by its four endpoints.
 #[actix_web::test]

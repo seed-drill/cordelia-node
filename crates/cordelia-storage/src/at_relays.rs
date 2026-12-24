@@ -110,6 +110,11 @@ fn row(conn: &Connection, relay: &[u8; 32], channel: &[u8; 32]) -> Result<(), Co
 /// The device's place in the holding that `relay` has of `channel` is
 /// `place`, in the holding marked `mark`. The mark of no holding is no
 /// mark, and is refused.
+///
+/// A place that has not moved writes nothing: each fetch hands the end of
+/// each channel again. The one time in the row, of the last read from the
+/// start, is written by [`from_the_start`] and [`began_from_the_start`]
+/// alone.
 pub fn keep_place(
     conn: &Connection,
     relay: &[u8; 32],
@@ -119,7 +124,8 @@ pub fn keep_place(
 ) -> Result<(), CordeliaError> {
     row(conn, relay, channel)?;
     conn.execute(
-        "UPDATE at_relays SET mark = ?3, place = ?4 WHERE relay = ?1 AND channel = ?2",
+        "UPDATE at_relays SET mark = ?3, place = ?4
+         WHERE relay = ?1 AND channel = ?2 AND (mark IS NOT ?3 OR place != ?4)",
         params![
             relay.as_slice(),
             channel.as_slice(),
@@ -704,6 +710,17 @@ mod tests {
             kept(&conn, &OTHER_RELAY, &channel(1)).unwrap().place,
             Some((OTHER_MARK, 2))
         );
+        // A place that has not moved writes nothing: another place, or
+        // another mark, does.
+        let writes = |mark: &Mark, place: u64| {
+            let before = conn.total_changes();
+            keep_place(&conn, &RELAY, &channel(1), mark, place).unwrap();
+            conn.total_changes() - before
+        };
+        assert_eq!(writes(&OTHER_MARK, 3), 0);
+        assert_eq!(writes(&OTHER_MARK, 4), 1);
+        assert_eq!(writes(&MARK, 4), 1);
+        assert_eq!(writes(&MARK, 4), 0);
         // The furthest place there is, is kept as the furthest the
         // database holds.
         keep_place(&conn, &RELAY, &channel(1), &MARK, u64::MAX).unwrap();

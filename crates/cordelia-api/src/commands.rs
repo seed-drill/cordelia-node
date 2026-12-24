@@ -554,7 +554,7 @@ pub async fn list(
             seen,
             sync_is_on(&conn)?,
             folders_mapped(&conn)?,
-            personal_channel(&conn)?,
+            personal_channel(&state, &conn)?,
         )
     };
     let mut answer = serde_json::to_value(&seen).map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -640,10 +640,11 @@ fn shared_goes(conn: &rusqlite::Connection) -> Result<serde_json::Value, PersonE
 /// What the personal channel holds, from the report of the last sync
 /// cycle that the node stored (decision 2026-10-19 §2, rules 2 and 5):
 /// null where there is none.
-fn personal_channel(conn: &rusqlite::Connection) -> Result<serde_json::Value, ApiError> {
-    let report: Option<serde_json::Value> =
-        meta::get(conn, meta::SYNC_CLAUDE_REPORT)?.and_then(|r| serde_json::from_str(&r).ok());
-    Ok(report
+fn personal_channel(
+    state: &AppState,
+    conn: &rusqlite::Connection,
+) -> Result<serde_json::Value, ApiError> {
+    Ok(crate::sync::last_report(state, conn)?
         .and_then(|report| report.get("personal_channel").cloned())
         .unwrap_or(serde_json::Value::Null))
 }

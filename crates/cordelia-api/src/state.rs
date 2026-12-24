@@ -1567,6 +1567,10 @@ pub struct SyncControl {
     /// When the node last stored a cycle's report in this run, by its
     /// own clock.
     report_stored: Mutex<Option<Instant>>,
+    /// The report of the last cycle, as JSON: the database has it but for
+    /// its times, or one that is other by less than
+    /// SYNC_REPORT_WRITE_SECS ([`crate::sync::store_report`]).
+    report: Mutex<Option<String>>,
     /// The time that another node last agreed to, in seconds, with when
     /// that was by the clock that cannot be set; and what wakes who waits
     /// for the first ([`Self::by_age`]).
@@ -1792,6 +1796,19 @@ impl SyncControl {
     /// the entry is written to its folder at once.
     pub fn ask_cycle(&self) {
         self.wake.notify_one();
+    }
+
+    /// Keep `report`, the last cycle's, as JSON.
+    pub(crate) fn keep_report(&self, report: String) {
+        *self.report.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
+    }
+
+    /// The report of the last cycle of this run of the node, as JSON.
+    pub(crate) fn last_report(&self) -> Option<String> {
+        self.report
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// The node has stored a cycle's report, at `now` by its own clock.

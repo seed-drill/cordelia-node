@@ -2852,6 +2852,12 @@ pub const KEYS_REMEMBERED: usize = (1 << 12) / 8 * 7;
 /// about 70 KB.
 pub const CHANNEL_IDS_REMEMBERED: usize = (1 << 10) / 8 * 7;
 
+/// The most seconds between two writes of a sync cycle's report to the
+/// database while the node runs, where the cycles say the same: a report
+/// that says something else is written at once. So after a restart the last
+/// cycle's time is at most this much older than it was.
+pub const SYNC_REPORT_WRITE_SECS: i64 = 60;
+
 /// The statements that a connection to the database keeps prepared, by
 /// their text: SQLite would work each out again at each read. Past it the
 /// one that was used longest ago goes.
@@ -5037,6 +5043,7 @@ mod tests {
         assert_eq!(KEYS_REMEMBERED, 3_584);
         assert_eq!(CHANNEL_IDS_REMEMBERED, 896);
         assert_eq!(STATEMENTS_KEPT_PREPARED, 128);
+        assert_eq!(SYNC_REPORT_WRITE_SECS, 60);
         for label in [
             LABEL_REMEMBERED_SIGNATURE,
             LABEL_REMEMBERED_KEY,

@@ -4271,6 +4271,25 @@ use together, so that none of them pushes another's out.
 again at its next use. **If you raise it:** some kilobytes for each statement
 that is in use, and nothing for the rest.
 
+### SYNC_REPORT_WRITE_SECS = 60
+
+**Rationale:** the sync cycle runs every five seconds, and its report was
+written to the database each time, with only its times changed. So a device
+at rest wrote to its disk twelve times a minute, and each write had every
+sending pass look at every channel again. Now a report that says something
+else is written at once, and one that says the same once a minute. While the
+node runs, a status is answered from memory, with the last cycle's times. So
+nothing that is shown changes, and whether the cycle has stalled is judged by
+the node's own clock, as before.
+
+**Derivation:** chosen: after a restart, and until the first cycle ends, the
+last cycle's time comes from the database. It is then at most this much older
+than it was. A minute is as long as a status waits before it says that the
+sync has stalled.
+
+**If you lower it:** the disk is written more often. **If you raise it:** the
+time shown just after a restart is older.
+
 ---
 
 *Spec version: 1.8*

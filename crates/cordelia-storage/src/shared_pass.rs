@@ -53,7 +53,7 @@ pub fn place(
 }
 
 /// The device's place at `relay` in the channel of row `id` is now `next`
-/// in the holding of `mark`.
+/// in the holding of `mark`. One that has not moved writes nothing.
 pub fn keep_place(
     conn: &Connection,
     id: i64,
@@ -63,7 +63,8 @@ pub fn keep_place(
 ) -> Result<(), CordeliaError> {
     conn.execute(
         "INSERT INTO shared_relay_places (channel, relay, mark, next) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(channel, relay) DO UPDATE SET mark = excluded.mark, next = excluded.next",
+         ON CONFLICT(channel, relay) DO UPDATE SET mark = excluded.mark, next = excluded.next
+         WHERE mark != excluded.mark OR next != excluded.next",
         params![id, &relay[..], &mark[..], to_sql(next)],
     )
     .map_err(storage)?;
