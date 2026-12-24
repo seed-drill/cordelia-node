@@ -13,6 +13,8 @@
 
 `v0.2.0-alpha.24` broke with every version before it, and each person had to upgrade everything on one day. That is what this record rules out.
 
+**Security is the one exception** (the owner, 24 December 2026). A serious security fault that only a clean break can close is closed by one. The release then says so plainly: what broke, why, and what each person has to do, and on which day. It is no way round the rules for anything else.
+
 Two things make the promise true:
 
 - **A later version keeps to rules 1 to 5.** They say how to add something without a break.
