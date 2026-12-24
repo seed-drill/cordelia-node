@@ -716,4 +716,23 @@ mod tests {
             Err(NotAnswered::NotReached(_))
         ));
     }
+
+    /// An answer of more than one read is whole, though the node closes the
+    /// connection as soon as it has given it. macOS hands over 8,192 bytes
+    /// at a time, and takes no new time limit on a socket that the other
+    /// end has closed, so there the last read is made without one. This
+    /// shows nothing on Linux, whose sockets take a limit at any time: it
+    /// must run on macOS too. A race, so many times.
+    #[test]
+    fn a_long_answer_is_whole_though_the_node_has_closed() {
+        let (dir, reached) = serves(note_the_peer);
+        let long = json!({ "said": "x".repeat(20_000) });
+        for time in 1..=200 {
+            match ask(dir.path(), "POST", "/said", Some(&long), SOON) {
+                Ok(answer) => assert_eq!(answer.json().as_ref(), Some(&long), "time {time}"),
+                Err(why) => panic!("time {time}: {why:?}"),
+            }
+        }
+        assert_eq!(reached.load(Ordering::SeqCst), 200);
+    }
 }
