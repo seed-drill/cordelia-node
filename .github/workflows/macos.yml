@@ -25,9 +25,6 @@ on:
   schedule:
     - cron: '30 4 * * *'
   workflow_dispatch:
-  # Until this file is on main, GitHub starts it by hand on no branch.
-  push:
-    branches: [chore/tests-on-macos]
 
 # What every job may do: read the repository.
 permissions:
@@ -99,7 +96,7 @@ jobs:
           ATTEMPT: ${{ github.run_attempt }}
         run: |
           began=$(gh api "$RUN/attempts/$ATTEMPT" --jq .run_started_at)
-          until=$(( $(date -d "$began" +%s) + 13 * 60 ))
+          last=$(( $(date -d "$began" +%s) + 13 * 60 ))
           while :; do
             # Empty where GitHub did not answer: it is asked again.
             status=$(gh api "$RUN/attempts/$ATTEMPT/jobs" \
@@ -110,7 +107,7 @@ jobs:
                 echo "GitHub gave the tests a Mac."
                 exit 0 ;;
             esac
-            [ "$(date +%s)" -lt "$until" ] || break
+            [ "$(date +%s)" -lt "$last" ] || break
             sleep 20
           done
           # Only a job that is known to wait is given up.
