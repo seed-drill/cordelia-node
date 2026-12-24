@@ -319,10 +319,17 @@ cordelia_items_synced_total 45
 
 The same text form as §3.15. It is
 answered while a node is held up, as every GET is. **It takes no lock:**
-atomics alone are read, so a read neither waits for the
-node's work nor holds it up. Each counter counts from the node's start; a
-gauge is what it was when last set.
+it reads atomics, and asks the system for the processor time, so a read
+neither waits for the node's work nor holds it up. Each counter counts from
+the node's start; a gauge is what it was when last set.
 
+- `cordelia_process_cpu_seconds_total`: the processor time that the node's
+  process has had, user and system together. It is absent where the system
+  does not say.
+- `cordelia_status_answers_total` and
+  `cordelia_status_answer_microseconds_total`: the answers given to
+  `GET /api/v1/status`, and the time from asked to ready of all of them
+  together, the waits for the lock among it.
 - `cordelia_lock_wait_microseconds` and `cordelia_lock_hold_microseconds`:
   histograms of the node's lock on its database, `kind` one of `show_whole`,
   `show_short`, `proof`, `pull`, `push`, `relays`, `sweep`, `checkpoint`,

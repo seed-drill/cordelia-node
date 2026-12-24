@@ -390,10 +390,24 @@ of its own.
   the relay started (`cordelia_start_time_seconds`), the governor's ticks
   and its peers by state, the connections (open, closed, turned away by reason), the requests and
   their answers by kind, the entries refused for room or for new
-  channels, the bytes in and out by kind, and the waits and holds of the
-  node's lock. It is what
+  channels, the bytes in and out by kind, the waits and holds of the
+  node's lock, the processor time of the relay's process, and the answers to
+  a status. It is what
   `/api/v1/metrics/load` serves, less each series that a relay's key
   labels. No series names a channel, a key or an address.
+- **An OpenTelemetry Collector can read it,** as Prometheus text, with its
+  `prometheus` receiver. The relay itself speaks no OpenTelemetry:
+
+  ```yaml
+  receivers:
+    prometheus:
+      config:
+        scrape_configs:
+          - job_name: cordelia-relay
+            scrape_interval: 60s
+            static_configs:
+              - targets: ["127.0.0.1:9475"]
+  ```
 - **It reads no database.** A scrape reads counters in memory alone, so
   it never waits for the relay's work or holds it up. The counts that need
   the database, such as channels held and storage used, are in
