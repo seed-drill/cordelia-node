@@ -4561,6 +4561,8 @@ mod tests {
                 "fn device_named(",
                 "fn already_read_says(",
                 "fn log_says(",
+                "fn not_known_read_says(",
+                "fn not_known_read_list(",
                 "fn allow_asked(",
                 "fn set_on_said(",
                 "fn allow_look_says(",

@@ -2515,8 +2515,10 @@ fn list_in(n: &Node, secret: &[u8; 32], author: &[u8; 32]) -> Vec<[u8; 16]> {
 /// the new generation's messages channel at the relay holds nothing but
 /// the lists; the next message laptop sends is number 1 of its ring; what
 /// each held is still shown, and `read` says that it is from before the
-/// last change; and tablet's message is shown by no `read` and no
-/// `summary` (decision 2026-10-09 §9.1, C11, property 16, T16).
+/// last change; laptop's `log` counts, of its own from before the change,
+/// only the one that no agent read; and tablet's message is shown by no
+/// `read` and no `summary` (decision 2026-10-09 §9.1, C11, property 16,
+/// T16).
 #[test]
 fn a_statement_starts_an_empty_messages_channel_and_what_was_held_is_shown_until_it_expires() {
     let two = Two::new();
@@ -2540,6 +2542,8 @@ fn a_statement_starts_an_empty_messages_channel_and_what_was_held_is_shown_until
         "from desktop\n",
     );
     let from_tablet = sent(&all, &tablet, "plans", &["--to", "work"], "from tablet\n");
+    let to = ["--to", "plans"];
+    let nobody_reads = sent(&all, &two.laptop, "notes", &to, "nobody reads this\n");
     summary_with(&all, &two.desktop, "work", &from_tablet);
     summary_with(&all, &two.laptop, "notes", &from_desktop);
     let said = read(&two.desktop, "work", &from_laptop);
@@ -2626,6 +2630,21 @@ fn a_statement_starts_an_empty_messages_channel_and_what_was_held_is_shown_until
         "{}",
         out(&said)
     );
+
+    // Of laptop's two from before the change, desktop's agent read one, so
+    // `log` counts the other alone, in one line, and names it with `-v`
+    // (issue #431).
+    let line = "No agent is known to have read 1 message that this device sent before the last \
+                change of your devices.\n";
+    let named = format!("{line}  {nobody_reads} to plans: nobody reads this\n");
+    let said = wait_for("log counts the one that nobody read", &all, 60, || {
+        let said = logged(&two.laptop, "notes");
+        said.contains(line).then_some(said)
+    });
+    assert!(!said.contains(&named), "{said}");
+    let folder = folder(&two.laptop, "notes");
+    let said = out(&msg_in(&two.laptop, &folder, &[], &["log", "-v"], b""));
+    assert!(said.contains(&named), "{said}");
 
     // Tablet's is shown by no `read` and no `summary`.
     refused_with(
