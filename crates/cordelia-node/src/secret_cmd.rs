@@ -14,9 +14,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use cordelia_api::look::when;
+use cordelia_api::secrets::Parts;
 use cordelia_core::config::{self, Config, VaultSettings};
-use cordelia_core::secrets::VaultName;
+use cordelia_core::protocol::{SECRET_CLEAN_MIN_BYTES, STREAM_TIMEOUT_SECS};
+use cordelia_core::secrets::{Reference, SecretName, VaultName};
+use serde_json::{Value, json};
 
+use crate::local_api::{Told, api_post_told, note_another_version, refuse_another_version};
 use crate::terminal::{Guarded, Terminal, cannot_be_dumped};
 
 mod answer;
@@ -75,6 +79,70 @@ impl Device {
             why,
         })
     }
+}
+
+impl Device {
+    /// The vault `name`, where this device's login to it is bound to the
+    /// settings that the configuration has now ([`login::bound`]).
+    fn bound(&self, name: &VaultName) -> Result<Vault, Refusal> {
+        login::bound(&self.places, name, &self.settings(name)?, now())
+    }
+}
+
+/// What the node keeps under a name that was asked for.
+enum Kept {
+    Reference(Reference),
+    /// Of a form that this version does not know.
+    Newer,
+    /// Not to be read: `add` and `rm` may write over it.
+    Damaged,
+    None,
+}
+
+/// Ask the node `body` at a route of secrets, or say why it refuses, in its
+/// words.
+fn asks(config_path: &str, route: &str, body: Value) -> anyhow::Result<Value> {
+    let route = format!("/api/v1/secrets/{route}");
+    let limit = std::time::Duration::from_secs(STREAM_TIMEOUT_SECS);
+    match api_post_told(config_path, &route, body, Some(limit))? {
+        Told::Yes(answer) => Ok(answer),
+        Told::No { message, .. } => {
+            let says = message.strip_prefix("not found: ").unwrap_or(&message);
+            anyhow::bail!("{says}")
+        }
+    }
+}
+
+/// Ask the node what each of `names` stands for.
+fn ask_for(config_path: &str, names: &[SecretName]) -> anyhow::Result<Vec<Kept>> {
+    let names: Vec<&str> = names.iter().map(SecretName::as_str).collect();
+    let answer = asks(config_path, "references", json!({ "names": names }))?;
+    let kept: Vec<Kept> = answer["secrets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(kept_of)
+        .collect();
+    anyhow::ensure!(kept.len() == names.len(), NODE_NOT_UNDERSTOOD);
+    Ok(kept)
+}
+
+/// What a command says of an answer of the node's that it cannot read.
+const NODE_NOT_UNDERSTOOD: &str = "The answer of the node could not be read. Run cordelia status.";
+
+/// What the node keeps, as it shows one secret. Each part of the reference
+/// is checked again, here where it is used.
+fn kept_of(secret: &Value) -> Kept {
+    if secret.is_null() {
+        return Kept::None;
+    }
+    if secret["newer"] == true {
+        return Kept::Newer;
+    }
+    serde_json::from_value::<Parts>(secret["at"].clone())
+        .ok()
+        .and_then(|parts| parts.reference().ok())
+        .map_or(Kept::Damaged, Kept::Reference)
 }
 
 fn now() -> i64 {
@@ -380,4 +448,184 @@ fn logged_out_says(name: &VaultName, login: Option<&Login>, ended: &Ends, now: i
              find it there, and end it."
         ),
     }
+}
+
+// ── add, list and rm (rules 1 and 6) ──────────────────────────────
+
+/// What `cordelia secret add` was given.
+pub struct Adds {
+    pub name: String,
+    pub vault: String,
+    pub mount: String,
+    pub path: String,
+    pub field: String,
+}
+
+/// `cordelia secret add <name>`: at a terminal. It reads the value once, as
+/// a run would, so that a slip in a path shows here and not later in an
+/// agent's run. It says how long the value is, and keeps nothing of it but
+/// whether it is too short to be looked for. Where the value cannot be read
+/// it says why, and adds nothing.
+pub fn add(config_path: &str, adds: &Adds) -> anyhow::Result<()> {
+    let at = Terminal::at()?;
+    let device = Device::of(config_path)?;
+    device.is_on()?;
+    let name = SecretName::of(&adds.name)?;
+    let to = Reference::of(&adds.vault, &adds.mount, &adds.path, &adds.field)?;
+    cannot_be_dumped(Guarded::Secret)?;
+    refuse_another_version(config_path)?;
+    let kept = ask_for(config_path, std::slice::from_ref(&name))?.pop();
+    let over = match kept {
+        Some(Kept::Newer) => return Err(Refusal::NeedsANewerVersion(name).into()),
+        Some(Kept::Reference(over)) => Some(over),
+        Some(Kept::Damaged | Kept::None) | None => None,
+    };
+    let (long, short) = {
+        let vault = device.bound(to.vault())?;
+        let value = vault
+            .read(&device.places, &to)
+            .map_err(|why| anyhow::anyhow!("{why}\n{NOTHING_ADDED}"))?;
+        (value.len(), value.is_short())
+    };
+    println!("{}", found_says(long, short));
+    if let Some(over) = &over
+        && !at.yes(&points_elsewhere(&name, over, &to))?
+    {
+        anyhow::bail!(NOTHING_ADDED);
+    }
+    asks(
+        config_path,
+        "add",
+        json!({
+            "name": name.as_str(), "to": Parts::of(&to), "over": over.as_ref().map(Parts::of),
+            "short": short,
+        }),
+    )?;
+    println!("{}", added_says(&name));
+    Ok(())
+}
+
+const NOTHING_ADDED: &str = "Nothing was added or changed.";
+
+/// What `secret add` says of the value that it read, which is not what it
+/// is.
+fn found_says(long: usize, short: bool) -> String {
+    let found = match long {
+        1 => "The vault has a value there, of 1 byte.".to_string(),
+        long => format!("The vault has a value there, of {long} bytes."),
+    };
+    match short {
+        true => format!("{found} {}", short_says()),
+        false => found,
+    }
+}
+
+/// What is said of a value that is too short to be looked for (rule 5).
+fn short_says() -> String {
+    format!(
+        "It is too short to hide where a program prints it: fewer than \
+         {SECRET_CLEAN_MIN_BYTES} bytes, without a line end."
+    )
+}
+
+/// Where a value lives, on one line.
+fn place_of(at: &Parts) -> String {
+    let Parts {
+        vault,
+        mount,
+        path,
+        field,
+    } = at;
+    format!("vault {vault}, mount {mount}, path {path}, field {field}")
+}
+
+/// What a person says yes to where the name is there already.
+fn points_elsewhere(name: &SecretName, over: &Reference, to: &Reference) -> String {
+    format!(
+        "This device has a secret {name} already. It is now:\n  {}\nIt will be:\n  {}\nEvery \
+         agent that uses the name gets the value from there.",
+        place_of(&Parts::of(over)),
+        place_of(&Parts::of(to))
+    )
+}
+
+fn added_says(name: &SecretName) -> String {
+    format!(
+        "Added the secret {name}. An agent gives it to a program like this:\n  cordelia secret \
+         run --env <VAR>={name} -- <program>\nThe program can show the value to the agent. In \
+         an agent's permissions, allow each whole line with its program. Never allow cordelia \
+         secret run with any program."
+    )
+}
+
+/// `cordelia secret rm <name>`: delete a name, and never the value. It works
+/// with secrets off (rule 10).
+pub fn rm(config_path: &str, name: &str) -> anyhow::Result<()> {
+    let name = SecretName::of(name)?;
+    refuse_another_version(config_path)?;
+    asks(config_path, "remove", json!({ "name": name.as_str() }))?;
+    println!("{}", removed_says(&name));
+    Ok(())
+}
+
+fn removed_says(name: &SecretName) -> String {
+    format!("Removed the name {name} from this device. The vault still has the value.")
+}
+
+/// `cordelia secret list`: each name, and where its value lives. Never a
+/// value. It works with secrets off (rule 10).
+pub fn list(config_path: &str) -> anyhow::Result<()> {
+    note_another_version(config_path);
+    let answer = asks(config_path, "list", json!({}))?;
+    for line in list_lines(&answer, now()) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// The lines of `secret list`, from what the node answered.
+fn list_lines(answer: &Value, now: i64) -> Vec<String> {
+    let mut lines = Vec::new();
+    if answer["on"] == false {
+        lines.push("Secrets are off on this device, so no program gets one.".into());
+    }
+    let secrets: Vec<&Value> = answer["secrets"].as_array().into_iter().flatten().collect();
+    if secrets.is_empty() {
+        lines.push(
+            "This device has no secrets. A person can add one at a terminal:\n  cordelia secret \
+             add <name> --vault <vault> --path <path> --field <field>"
+                .into(),
+        );
+    }
+    for secret in secrets {
+        lines.push(secret["name"].as_str().unwrap_or_default().into());
+        match serde_json::from_value::<Parts>(secret["at"].clone()) {
+            Ok(at) => lines.push(format!("  {}", place_of(&at))),
+            Err(_) if secret["newer"] == true => {
+                lines.push("  This secret needs a newer version of Cordelia.".into());
+            }
+            Err(_) => lines.push(
+                "  What this device keeps under this name is damaged. Add it again, or remove it \
+                 with cordelia secret rm <name>."
+                    .into(),
+            ),
+        }
+        let set = when(secret["set_at"].as_i64().unwrap_or_default(), now);
+        lines.push(match secret["ran_at"].as_i64() {
+            Some(ran) => format!(
+                "  added on this device at {set}, last used at {}",
+                when(ran, now)
+            ),
+            None => format!("  added on this device at {set}, not used yet"),
+        });
+        if secret["short"] == true {
+            lines.push(format!("  ! {}", short_says()));
+        }
+    }
+    if let Some(passed_over @ 1..) = answer["passed_over"].as_u64() {
+        lines.push(format!(
+            "This device has {passed_over} names more. It does not read them."
+        ));
+    }
+    lines
 }

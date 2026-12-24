@@ -226,6 +226,24 @@ fn main() -> Result<(), Said> {
         Some(Commands::Secret { what }) => match what {
             SecretCommand::Login { vault } => secret_cmd::login(&cli.config, &vault),
             SecretCommand::Logout { vault } => secret_cmd::logout(&cli.config, &vault),
+            SecretCommand::Add {
+                name,
+                vault,
+                mount,
+                path,
+                field,
+            } => secret_cmd::add(
+                &cli.config,
+                &secret_cmd::Adds {
+                    name,
+                    vault,
+                    mount,
+                    path,
+                    field,
+                },
+            ),
+            SecretCommand::List => secret_cmd::list(&cli.config),
+            SecretCommand::Rm { name } => secret_cmd::rm(&cli.config, &name),
         },
         Some(Commands::Msg { what }) => match what {
             // Read before the command line was parsed: here only where
@@ -4899,6 +4917,27 @@ mod tests {
                 "fn not_kept_says(",
                 "fn logged_in_says(",
                 "fn logged_out_says(",
+                "const NODE_NOT_UNDERSTOOD",
+                "const NOTHING_ADDED",
+                "fn found_says(",
+                "fn short_says(",
+                "fn place_of(",
+                "fn points_elsewhere(",
+                "fn added_says(",
+                "fn removed_says(",
+                "fn list_lines(",
+            ],
+        ),
+        (
+            "cordelia-api/src/secrets.rs",
+            include_str!("../../cordelia-api/src/secrets.rs"),
+            &[
+                "fn off_says(",
+                "const NO_ROOM:",
+                "const NOT_AS_SHOWN:",
+                "const NEEDS_A_NEWER_VERSION:",
+                "const NO_SUCH_SECRET:",
+                "const TOO_MANY:",
             ],
         ),
     ];

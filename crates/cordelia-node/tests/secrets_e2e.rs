@@ -174,6 +174,37 @@ fn a_device() -> (Node, StandIn) {
     (device, vault)
 }
 
+/// [`a_device`], started and logged in to its vault.
+fn a_device_that_runs() -> (Node, StandIn) {
+    let (mut device, vault) = a_device();
+    logs_in(&device);
+    device.start();
+    wait_for("healthy", &[&device], 30, || healthy(&device));
+    vault.calls();
+    (device, vault)
+}
+
+impl StandIn {
+    /// Keep `fields` at a path of a mount, as KV version 2 answers them.
+    fn has(&self, at: &str, fields: serde_json::Value) {
+        let answer = serde_json::json!({
+            "data": { "data": fields, "metadata": { "version": 1 } }, "warnings": null,
+        });
+        self.answers(&format!("kv-get/{at}"), &answer.to_string(), "", 0);
+    }
+}
+
+/// The value that a secret stands for.
+const VALUE: &str = "invented-value-0001";
+
+/// Add a name that no secret has yet, at a terminal.
+fn adds(device: &Node, name: &str, path: &str) -> String {
+    let add = [
+        "secret", "add", name, "--vault", "work", "--path", path, "--field", "token",
+    ];
+    device.at_terminal(&add).done()
+}
+
 fn of_the_login(device: &Node, end: &str) -> PathBuf {
     device.data_dir().join(format!("secrets/work.{end}"))
 }
@@ -715,4 +746,279 @@ fn a_login_is_refused_with_the_next_step() {
         .refused_within(Duration::from_secs(30));
     assert!(said.contains("must be an empty folder"), "{said}");
     assert_eq!(vault.calls(), [""; 0]);
+}
+
+/// **`secret add` reads the value once, says how long it is, and keeps
+/// nothing of it** (decision 2026-12-22 (secrets), rule 6), but whether it
+/// is too short to be looked for, which `secret list` marks (rule 5). Over
+/// a name that is there it shows where the name points and asks for a yes.
+/// The value is in no output, and in no file of the device's.
+#[test]
+fn a_name_is_added_shown_and_removed_and_its_value_is_kept_nowhere() {
+    let (mut device, vault) = a_device_that_runs();
+    let none = device.cli(&["secret", "list"]);
+    assert!(none.contains("This device has no secrets."), "{none}");
+
+    vault.has("secret/team/github", serde_json::json!({ "token": VALUE }));
+    let mut outputs = adds(&device, "github-token", "team/github");
+    assert!(
+        outputs.contains("The vault has a value there, of 19 bytes."),
+        "{outputs}"
+    );
+    assert!(
+        outputs.contains("run --env <VAR>=github-token --"),
+        "{outputs}"
+    );
+    assert_eq!(
+        vault.calls(),
+        ["kv get -format=json -mount=secret -- team/github"]
+    );
+    // A short one, that a number stands for as text, in another mount.
+    vault.has("kv/pin", serde_json::json!({ "code": "1234567\n" }));
+    let add = ["secret", "add", "pin", "--vault", "work", "--mount", "kv"];
+    let add: Vec<&str> = add
+        .into_iter()
+        .chain(["--path", "pin", "--field", "code"])
+        .collect();
+    let said = device.at_terminal(&add).done();
+    assert!(
+        said.contains("of 8 bytes. It is too short to hide"),
+        "{said}"
+    );
+    outputs.push_str(&said);
+
+    let list = device.cli(&["secret", "list"]);
+    outputs.push_str(&list);
+    let lines: Vec<&str> = list.lines().collect();
+    let github = lines.iter().position(|l| *l == "github-token").unwrap();
+    assert_eq!(
+        lines[github + 1],
+        "  vault work, mount secret, path team/github, field token"
+    );
+    assert!(lines[github + 2].ends_with("not used yet"), "{list}");
+    let pin = lines.iter().position(|l| *l == "pin").unwrap();
+    assert_eq!(
+        lines[pin + 1],
+        "  vault work, mount kv, path pin, field code"
+    );
+    assert!(
+        lines[pin + 3].starts_with("  ! It is too short to hide"),
+        "{list}"
+    );
+    assert_eq!(list.matches("  ! ").count(), 1, "{list}");
+
+    // Over the name: what it is and what it will be, and a yes. A no
+    // changes nothing.
+    vault.has("secret/team/two", serde_json::json!({ "token": VALUE }));
+    let over = ["secret", "add", "github-token", "--vault", "work"];
+    let over: Vec<&str> = over
+        .into_iter()
+        .chain(["--path", "team/two", "--field", "token"])
+        .collect();
+    for (typed, path) in [("no", "team/github"), ("yes", "team/two")] {
+        let mut at = device.at_terminal(&over);
+        at.says("path team/github, field token");
+        at.says("path team/two, field token")
+            .says("Type yes")
+            .types(typed);
+        let (done, said) = at.ends();
+        assert_eq!(done, typed == "yes", "{said}");
+        outputs.push_str(&said);
+        let list = device.cli(&["secret", "list"]);
+        assert!(
+            list.contains(&format!("path {path}, field token")),
+            "{list}"
+        );
+    }
+
+    let said = device.cli(&["secret", "rm", "pin"]);
+    assert!(
+        said.contains("Removed the name pin from this device."),
+        "{said}"
+    );
+    let said = device.refused(&["secret", "rm", "pin"]);
+    assert!(said.contains("No secret has that name."), "{said}");
+    assert!(!device.cli(&["secret", "list"]).contains("pin"));
+
+    // The value is nowhere: not in what was printed, and in no file of the
+    // device's, its log and its database among them.
+    for value in [VALUE, "1234567"] {
+        assert!(!outputs.contains(value), "{outputs}");
+    }
+    device.stop();
+    assert_eq!(
+        files_containing(device.dir.path(), VALUE),
+        [PathBuf::new(); 0]
+    );
+}
+
+/// Where `secret add` cannot read the value it says why, with the next
+/// step, and adds nothing (rule 6): each way that a vault refuses, a login
+/// that is not there or is bound to other settings, a name or a path
+/// outside its set, a node that does not run, and no terminal.
+#[test]
+fn an_add_that_reads_no_value_adds_nothing_and_says_why() {
+    let (mut device, vault) = a_device_that_runs();
+    let refused = |name: &str, path: &str| {
+        let add = [
+            "secret", "add", name, "--vault", "work", "--path", path, "--field", "token",
+        ];
+        let said = device
+            .at_terminal(&add)
+            .refused_within(Duration::from_secs(60));
+        assert!(!said.contains("invented"), "{said}");
+        said
+    };
+    let api = |path: &str, code: u16, says: &str| {
+        format!(
+            "Error making API request.\n\nURL: GET {ADDRESS}/v1/{path}\nCode: {code}. Errors:\n\n* {says}\n"
+        )
+    };
+    let mount = "sys/internal/ui/mounts/secret";
+    let preflight = "preflight capability check returned 403, please ensure client's policies";
+    for (err, says) in [
+        (
+            "No value found at secret/data/a\n".to_string(),
+            "has nothing at secret/a.",
+        ),
+        (
+            api("secret/data/a", 403, "permission denied"),
+            "path \"secret/data/a\"",
+        ),
+        (api(mount, 403, preflight), "or has no mount secret"),
+        (api(mount, 403, "permission denied"), "which of two reasons"),
+        (api(mount, 503, "Vault is sealed"), "bao operator unseal"),
+        (
+            format!("Get \"{ADDRESS}/v1/{mount}\": EOF"),
+            "did not answer at",
+        ),
+        ("invented words".into(), "failed with exit code 2"),
+    ] {
+        vault.answers("kv-get/secret/a", "", &err, 2);
+        let said = refused("a", "a");
+        assert!(said.contains(says), "{err}: {said}");
+        assert!(said.contains("Nothing was added or changed."), "{said}");
+    }
+    for (fields, says) in [
+        (
+            serde_json::json!({ "other": "invented" }),
+            "has no field token",
+        ),
+        (serde_json::json!({ "token": 5 }), "is not text"),
+        (
+            serde_json::json!({ "token": "invented\u{0}" }),
+            "has a zero byte",
+        ),
+        (
+            serde_json::json!({ "token": "invented".repeat(8_193) }),
+            "is too long",
+        ),
+        (
+            serde_json::json!({ "token": "invented".repeat(40_000) }),
+            "is too long",
+        ),
+        (serde_json::Value::Null, "Somebody deleted the value"),
+    ] {
+        vault.has("secret/a", fields);
+        let said = refused("a", "a");
+        assert!(said.contains(says), "{said}");
+    }
+    vault.answers(
+        "kv-get/secret/a",
+        r#"{"data": {"token": "invented"}}"#,
+        "",
+        0,
+    );
+    assert!(refused("a", "a").contains("is KV version 1"));
+    vault.has("secret/a", serde_json::json!({ "token": VALUE }));
+    vault.calls();
+    assert!(refused("A", "a").contains("is not a secret's name"));
+    assert!(refused("a", "../a").contains("cannot use that path"));
+    assert!(
+        refused("a", "-address=http://192.0.2.1").contains("unexpected argument")
+            || refused("a", "x/-address").contains("cannot use that path")
+    );
+
+    // The settings are not those of the login.
+    let on = on_with(&vault, "");
+    configured(&device, &on.replace(ADDRESS, "https://evil.example.org"));
+    let said = refused("a", "a");
+    assert!(
+        said.contains("The address of the vault work changed since you logged in."),
+        "{said}"
+    );
+    configured(&device, &on);
+    device.cli(&["secret", "logout", "work"]);
+    vault.calls();
+    assert!(refused("a", "a").contains("is not logged in to the vault work"));
+    assert_eq!(vault.calls(), [""; 0], "nothing was asked of any vault");
+    let add = [
+        "secret", "add", "a", "--vault", "work", "--path", "a", "--field", "token",
+    ];
+    assert!(device.refused(&add).contains("asks at a terminal"));
+
+    assert!(
+        device
+            .cli(&["secret", "list"])
+            .contains("This device has no secrets.")
+    );
+    device.stop();
+    let said = device
+        .at_terminal(&add)
+        .refused_within(Duration::from_secs(60));
+    assert!(said.contains("cannot reach the local node"), "{said}");
+}
+
+/// With secrets off, `list`, `rm` and `logout` work, and every other
+/// command refuses and says which setting turns them on (rule 10): by the
+/// configuration that the command reads, and by the one that the node
+/// started with.
+#[test]
+fn with_secrets_off_a_person_can_still_put_away_what_is_left() {
+    let (mut device, vault) = a_device_that_runs();
+    vault.has("secret/a", serde_json::json!({ "token": VALUE }));
+    adds(&device, "one", "a");
+    adds(&device, "two", "a");
+    let on = on_with(&vault, "");
+    let off = on.replace("enabled = true", "enabled = false");
+    let add = [
+        "secret", "add", "three", "--vault", "work", "--path", "a", "--field", "token",
+    ];
+    let says = "enabled = true";
+
+    // Off in the configuration: the command says so by itself.
+    configured(&device, &off);
+    for command in [&add[..], &["secret", "login", "work"]] {
+        let said = device
+            .at_terminal(command)
+            .refused_within(Duration::from_secs(60));
+        assert!(
+            said.contains("Secrets are off on this device."),
+            "{command:?}: {said}"
+        );
+        assert!(said.contains(says), "{command:?}: {said}");
+    }
+    // The node still runs as it started, and a restart turns it off.
+    device.stop();
+    device.start();
+    wait_for("healthy", &[&device], 30, || healthy(&device));
+    let list = device.cli(&["secret", "list"]);
+    assert!(list.contains("Secrets are off on this device"), "{list}");
+    assert!(list.contains("one\n") && list.contains("two\n"), "{list}");
+    device.cli(&["secret", "rm", "one"]);
+    assert!(!device.cli(&["secret", "list"]).contains("one\n"));
+
+    // On in the file, and not in the node that runs: the node says so.
+    configured(&device, &on);
+    let said = device
+        .at_terminal(&add)
+        .refused_within(Duration::from_secs(60));
+    assert!(
+        said.contains("The running node started with secrets off."),
+        "{said}"
+    );
+    configured(&device, &off);
+    let said = device.cli(&["secret", "logout", "work"]);
+    assert!(said.contains("The vault ended it"), "{said}");
+    assert_eq!(login_files(&device), [""; 0]);
 }

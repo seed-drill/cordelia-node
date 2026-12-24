@@ -681,6 +681,36 @@ pub(crate) enum SecretCommand {
         /// The vault's name, from `[secrets.vaults.<vault>]`
         vault: String,
     },
+    /// Give a value in a vault a name that your agents use
+    ///
+    /// Run it in a terminal. It reads the value once, says how long it is,
+    /// and keeps nothing of it. Where the value is not there, it says why
+    /// and adds nothing. If the name is there already, it shows where the
+    /// name points now and asks for a yes.
+    Add {
+        /// The name: small letters, digits, `-`, `_` and `.`, with a letter
+        /// first
+        name: String,
+        /// The vault, from `[secrets.vaults.<vault>]`
+        #[arg(long)]
+        vault: String,
+        /// The mount of the vault that the value is in, of KV version 2
+        #[arg(long, default_value = "secret")]
+        mount: String,
+        /// The path in that mount, without `data/`
+        #[arg(long)]
+        path: String,
+        /// The field at that path
+        #[arg(long)]
+        field: String,
+    },
+    /// List the names, and where each value is. Never a value
+    List,
+    /// Remove a name from this device. The vault keeps the value
+    Rm {
+        /// The name, as `cordelia secret list` shows it
+        name: String,
+    },
     /// End this device's login to a vault, and remove it
     ///
     /// It ends the login at the vault and removes its files here. Where the

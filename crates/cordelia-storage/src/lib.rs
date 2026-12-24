@@ -18,6 +18,7 @@ pub mod meta;
 pub mod person;
 pub mod relay;
 pub mod schema;
+pub mod secrets;
 pub mod shared;
 pub mod shared_anew;
 pub mod shared_lists;
