@@ -67,6 +67,10 @@ fn store_exclusions(db: &rusqlite::Connection, list: &[String]) -> Result<(), Ap
 /// the node runs, whoever asks is answered from memory, with the last
 /// cycle's times ([`last_report`]). After a restart, and until the first
 /// cycle ends, a time is at most that minute older than it would be.
+///
+/// **It is kept in memory first,** whatever the database then does: where
+/// the disk is full, a cycle's errors say so, and the report that holds them
+/// cannot be written.
 pub fn store_report(
     state: &AppState,
     db: &rusqlite::Connection,
@@ -74,6 +78,8 @@ pub fn store_report(
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), ApiError> {
     report["at"] = now.to_rfc3339().into();
+    let json = report.to_string();
+    state.sync_control.keep_report(json.clone());
     let stored: Option<serde_json::Value> =
         meta::get(db, meta::SYNC_CLAUDE_REPORT)?.and_then(|r| serde_json::from_str(&r).ok());
     let stands = stored.is_some_and(|stored| {
@@ -84,13 +90,11 @@ pub fn store_report(
             let age = (now - at.with_timezone(&chrono::Utc)).num_seconds();
             (0..SYNC_REPORT_WRITE_SECS).contains(&age)
         });
-        lately && without_its_times(stored) == without_its_times(report.clone())
+        lately && without_its_times(stored) == without_its_times(report)
     });
-    let report = report.to_string();
     if !stands {
-        meta::set(db, meta::SYNC_CLAUDE_REPORT, &report)?;
+        meta::set(db, meta::SYNC_CLAUDE_REPORT, &json)?;
     }
-    state.sync_control.keep_report(report);
     Ok(())
 }
 
@@ -104,19 +108,24 @@ fn without_its_times(mut report: serde_json::Value) -> serde_json::Value {
     report
 }
 
-/// The report of the last cycle, where there is one that stands: the
-/// database holds none once the settings changed ([`store_report`]), and
-/// what a run of the node before this one stored is all there is until the
-/// first cycle ends.
+/// The report of the last cycle, where there is one that stands: the one in
+/// memory ([`store_report`]), or, until the first cycle of this run ends,
+/// what a run before it stored.
+///
+/// A change of the settings that ends a report takes the database's away,
+/// and is counted under the same hold of the lock. So where the database
+/// holds none, the one in memory stands only where it was made under the
+/// settings as they are: it could not be written, and is said all the same.
 pub(crate) fn last_report(
     state: &AppState,
     db: &rusqlite::Connection,
 ) -> Result<Option<serde_json::Value>, ApiError> {
-    let Some(stored) = meta::get(db, meta::SYNC_CLAUDE_REPORT)? else {
-        return Ok(None);
-    };
-    let last = state.sync_control.last_report().unwrap_or(stored);
-    Ok(serde_json::from_str(&last).ok())
+    let read = |json: String| serde_json::from_str::<serde_json::Value>(&json).ok();
+    let stored = meta::get(db, meta::SYNC_CLAUDE_REPORT)?;
+    let now = state.sync_control.generation_under(db);
+    let last = state.sync_control.last_report().and_then(read);
+    let last = last.filter(|last| stored.is_some() || last["generation"].as_u64() == Some(now));
+    Ok(last.or_else(|| stored.and_then(read)))
 }
 
 fn status(state: &AppState) -> Result<SyncStatusResponse, ApiError> {

@@ -931,7 +931,10 @@ pub(crate) async fn run_sync_loop(state: web::Data<cordelia_api::state::AppState
             let json = serde_json::to_value(&report).unwrap_or_default();
             if let Ok(db) = state.db.lock() {
                 if report_stands(&report, state.sync_control.generation_under(&db)) {
-                    let _ = cordelia_api::sync::store_report(&state, &db, json, now);
+                    let stored = cordelia_api::sync::store_report(&state, &db, json, now);
+                    if let Err(e) = stored {
+                        tracing::warn!(error = %e, "sync: the cycle's report could not be written");
+                    }
                     // By the node's own clock: a status says by it
                     // whether the cycle has stalled.
                     state

@@ -699,16 +699,72 @@ async fn test_a_quiet_cycles_report_is_written_once_a_minute_and_answered_as_it_
     // The clock was set back.
     assert_eq!(stores(&["lab"], 20), 1);
     assert_eq!(answered().await, is_of(&["lab"], 20));
-    // A change of the settings takes the row away: the cycle before it is
-    // answered for no more, and the next is written.
-    cordelia_storage::meta::remove(
-        &state.db.lock().unwrap(),
-        cordelia_storage::meta::SYNC_CLAUDE_REPORT,
-    )
-    .unwrap();
+    // A change of the settings is counted, and takes the row away: the cycle
+    // before it is answered for no more, and the next is written.
+    {
+        let db = state.db.lock().unwrap();
+        state.sync_control.changed(&db);
+        cordelia_storage::meta::remove(&db, cordelia_storage::meta::SYNC_CLAUDE_REPORT).unwrap();
+    }
     assert!(answered().await.is_null());
     assert_eq!(stores(&["lab"], 25), 1);
     assert_eq!(answered().await, is_of(&["lab"], 25));
+}
+
+/// **A cycle's error is answered though the database takes no write,** as on
+/// a disk that is full: the report that holds it cannot be written, and is
+/// said from memory. So it is of the first report, where the database holds
+/// none, and of a later one, where it holds one that says that all is well.
+/// A report from before the settings changed is not said so. SQLite's
+/// `query_only` stands in for the full disk.
+#[actix_web::test]
+async fn test_a_cycles_error_is_answered_though_the_database_takes_no_write() {
+    let state = test_state();
+    let app = test::init_service(
+        App::new()
+            .app_data(state.clone())
+            .configure(cordelia_api::configure_routes),
+    )
+    .await;
+    let full = |full: bool| {
+        let db = state.db.lock().unwrap();
+        db.pragma_update(None, "query_only", full).unwrap();
+    };
+    // The report of a cycle under the settings as they are, with `errors`:
+    // whether the database took it.
+    let written = |errors: &[&str]| {
+        let db = state.db.lock().unwrap();
+        let generation = state.sync_control.generation();
+        let report = json!({ "folders": [], "errors": errors, "generation": generation });
+        let now = chrono::Utc::now();
+        cordelia_api::sync::store_report(&state, &db, report, now).is_ok()
+    };
+    let errors = || async {
+        let (status, body) = sync_post!(&app, "/api/v1/sync/status", json!({}));
+        assert_eq!(status, 200, "{body}");
+        body["report"]["errors"].clone()
+    };
+    // The first report of a node.
+    full(true);
+    assert!(errors().await.is_null());
+    assert!(!written(&["names: the disk is full"]));
+    assert_eq!(errors().await, json!(["names: the disk is full"]));
+    // There is room, and all is well; then there is none again.
+    full(false);
+    assert!(written(&[]));
+    assert_eq!(errors().await, json!([]));
+    full(true);
+    assert!(!written(&["lab: the disk is full"]));
+    assert_eq!(errors().await, json!(["lab: the disk is full"]));
+    // The settings change, once there is room: what was said is of the
+    // settings before, though it was never written.
+    full(false);
+    {
+        let db = state.db.lock().unwrap();
+        state.sync_control.changed(&db);
+        cordelia_storage::meta::remove(&db, cordelia_storage::meta::SYNC_CLAUDE_REPORT).unwrap();
+    }
+    assert!(errors().await.is_null());
 }
 
 /// Local history over HTTP (decision 2026-09-30 §4.5b): a kept text is

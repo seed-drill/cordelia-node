@@ -1567,9 +1567,8 @@ pub struct SyncControl {
     /// When the node last stored a cycle's report in this run, by its
     /// own clock.
     report_stored: Mutex<Option<Instant>>,
-    /// The report of the last cycle, as JSON: the database has it but for
-    /// its times, or one that is other by less than
-    /// SYNC_REPORT_WRITE_SECS ([`crate::sync::store_report`]).
+    /// The report of the last cycle, as JSON. The database has it too, but
+    /// for its times, unless it took no write ([`crate::sync::store_report`]).
     report: Mutex<Option<String>>,
     /// The time that another node last agreed to, in seconds, with when
     /// that was by the clock that cannot be set; and what wakes who waits
