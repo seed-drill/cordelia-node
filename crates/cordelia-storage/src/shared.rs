@@ -1784,7 +1784,8 @@ pub fn received_and_gone(
 /// (§3.4). Returns how many rows went.
 pub fn drop_gone(conn: &Connection, now: i64) -> Result<usize, CordeliaError> {
     let ids = |condition: String| -> Result<Vec<(i64, Vec<u8>)>, CordeliaError> {
-        conn.prepare_cached(&format!(
+        // Not kept prepared: a time is written in the statement's text.
+        conn.prepare(&format!(
             "SELECT i.channel, i.id FROM shared_index i WHERE {condition}"
         ))
         .map_err(storage)?

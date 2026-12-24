@@ -12,10 +12,13 @@ use crate::{meta, schema};
 /// (`docs/specs/parameter-rationale.md` §16). SQLite works a statement's
 /// text out in more time than most of the store's reads then take.
 ///
-/// It is for a text that is the same each time: a value goes in as a
-/// parameter, and never in the text. Where the schema changes, SQLite works
-/// a kept statement out again by itself. What a statement was given is
-/// cleared before it is kept.
+/// It is for a text that comes again: a value goes in as a parameter, and a
+/// time never in the text, or each asking would leave a statement that is
+/// not used again. Two texts hold the public keys of the person's devices
+/// that count (`messages::pair_counts` and `messages::pairs_with`), and
+/// change only when those do. Where the schema changes, SQLite works a kept
+/// statement out again by itself. What a statement was given is cleared
+/// before it is kept.
 pub(crate) trait Prepared {
     /// [`Connection::query_row`], by a statement that is kept.
     fn one_row<T, P, F>(&self, sql: &str, params: P, read: F) -> rusqlite::Result<T>

@@ -4280,9 +4280,11 @@ more than that.
 runs it, and for a read of one row that is most of its time. After the checks
 above were remembered, it was 60 % of an answer to a status. So each read of
 the store keeps its statement on the connection, by its text
-(`cordelia-storage/src/db.rs`, `Prepared`). A text holds no value: values are
-parameters, and are cleared before the statement is kept. SQLite works a kept
-statement out again by itself where the schema changes.
+(`cordelia-storage/src/db.rs`, `Prepared`). Values are parameters, and are
+cleared before the statement is kept. A read with a time in its text keeps no
+statement, since that text does not come again. Two texts hold the public
+keys of the person's devices that count, and change only when those do.
+SQLite works a kept statement out again by itself where the schema changes.
 
 **Derivation:** chosen: more than a device's passes, its cycle and its answers
 use together, so that none of them pushes another's out.

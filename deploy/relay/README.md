@@ -408,7 +408,8 @@ of its own.
             static_configs:
               - targets: ["127.0.0.1:9475"]
   ```
-- **It reads no database.** A scrape reads counters in memory alone, so
+- **It reads no database.** A scrape reads counters in memory, and the
+  processor time of the relay's process from the system, so
   it never waits for the relay's work or holds it up. The counts that need
   the database, such as channels held and storage used, are in
   `cordelia stats`. `cordelia_entries_refused_total` with

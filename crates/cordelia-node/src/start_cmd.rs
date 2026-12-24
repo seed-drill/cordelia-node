@@ -481,7 +481,7 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
         // on a thread of its own. It holds METRICS_MAX_CONNECTIONS at
         // once, each for one stream timeout at most
         // (cordelia_api::metrics_listener). It is stopped with the node. A
-        // scrape reads atomics alone, so nothing waits for it.
+        // scrape takes no lock, so nothing waits for it.
         let metrics = match metrics_listener {
             Some(listener) => {
                 let listen = listener.local_addr()?;
