@@ -839,6 +839,26 @@ Gone, with the older kind's channel states (decision 2026-11-10 (older kind)).
 
 Gone, with the older kind's fetch (decision 2026-11-10 (older kind)).
 
+**A pass by this timer first asks whether anything can wait.** Where the last
+pass that ran its turns found nothing to send at any relay, and nothing in
+its way, and since that pass began SQLite has changed no row on the node's
+connection and the connections to relays are the same, the pass ends before
+its turns (`device_entries.rs`, `Settled`). The question is one integer
+(`total_changes`), read under one take of the lock. It can only hold back a
+sending pass, and never cause one, and a miss costs one whole pass's wait
+(`realtime_sync_interval`, 10 s): that pass asks nothing first. A pass that a
+writer asks for asks nothing either. The count needs no word from a writer:
+the sync cycle gives none for what it publishes.
+
+What comes to be due by the clock alone, with nothing written:
+
+- The wait after a refusal for room, the minute's bytes and requests, and a
+  relay that does not answer. Each was in the way at that pass, so the next
+  pass by the timer runs its turns.
+- A list of the messages channel that a bound or a mark leaves by its age,
+  and what is written again once the wait for a first fetch is over. The
+  whole pass finds these, within its interval.
+
 ### push_bytes_per_peer_per_minute = 2MB, outbox_bytes_per_minute = 1.5MB
 
 **Rationale:** The count of pushes a minute bounds little by itself, since

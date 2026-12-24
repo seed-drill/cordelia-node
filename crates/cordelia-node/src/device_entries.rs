@@ -342,8 +342,40 @@ enum Asking {
 pub enum Pass {
     /// Show, prove, pull and push: as often as the node fetches.
     Whole,
-    /// Push what waits: as often as the node sends, and at a publish.
+    /// Push what waits: at a publish, and at whatever else was written.
     Send,
+    /// [`Pass::Send`], by the node's timer, as often as the node sends:
+    /// it ends before its turns where nothing can wait ([`Settled`]).
+    Timer,
+}
+
+/// What a pass that found nothing to send found, for the timer's passes
+/// after it: SQLite's count of the rows changed on the node's connection,
+/// read before the pass's turns, and the connections it had to relays.
+///
+/// **While both are as they were, a pass by the timer ends before its
+/// turns.** The pass found nothing to send at any relay and nothing in its
+/// way there ([`Read::quiet`]), and nothing was written since. So this can
+/// only hold a sending pass back, and never cause one. A miss costs one
+/// whole pass's wait: that pass asks nothing here, and runs every
+/// REALTIME_SYNC_INTERVAL_SECS.
+///
+/// The count sees every writer, with no word from it: the sync cycle gives
+/// none for what it publishes. A pass that a writer asks for
+/// ([`Pass::Send`]) does not ask here either.
+///
+/// What comes to be due by the clock alone, with nothing written:
+///
+/// - What was in the way at that pass, which then is not quiet: the wait
+///   after a relay's refusal for room, the minute's bytes and requests, a
+///   relay that does not answer.
+/// - What only a whole pass finds, within its interval: a list of the
+///   messages channel that a bound or a mark leaves by its age, and what is
+///   written again once the wait for a first fetch is over.
+#[derive(Debug, PartialEq, Eq)]
+struct Settled {
+    rows: u64,
+    links: HashSet<LinkId>,
 }
 
 /// What a device has asked of one relay since the node started, for a
@@ -635,6 +667,10 @@ struct Read {
     /// Something the store did not hold, of a channel that was not read to
     /// its end, the messages channel aside.
     new: bool,
+    /// Nothing waits to be sent there, and nothing was in the way of it.
+    quiet: bool,
+    /// The pass ended before its turns ([`Settled`]).
+    idle: bool,
 }
 
 impl Read {
@@ -642,12 +678,14 @@ impl Read {
         all: false,
         personal: false,
         new: false,
+        quiet: false,
+        idle: false,
     };
     /// Of a device with no channel of its own to read.
     const ALL: Read = Read {
         all: true,
         personal: true,
-        new: false,
+        ..Read::NOTHING
     };
 }
 
@@ -771,6 +809,9 @@ pub struct DeviceEntries {
     /// ([`Leave::watch_commits`]): from the first pass, which is the first
     /// that can push.
     watching: AtomicBool,
+    /// What the last pass that ran its turns found, where it found nothing
+    /// to send.
+    settled: Mutex<Option<Settled>>,
     /// What the passes found last of what decides whether the lists of a
     /// person's reads and of bounds are due (issue #221).
     lists_seen: Mutex<marks::ListsSeen>,
@@ -826,6 +867,7 @@ impl DeviceEntries {
             reach,
             set_up: Mutex::default(),
             started: AtomicBool::new(false),
+            settled: Mutex::default(),
             lists_seen: Mutex::default(),
             held_lists_read: AtomicBool::new(false),
             upgrade_steps_done: AtomicBool::new(false),
@@ -995,6 +1037,9 @@ impl DeviceEntries {
             }
         }
         let read = self.pass_at(relays, &links, kind, number).await;
+        if read.idle {
+            return;
+        }
         // Where at least one relay handed the personal channel to its end,
         // the device works out the person's lists of shared channels again,
         // and writes its own where it differs (decision 2026-10-10 §3.4,
@@ -1601,7 +1646,22 @@ impl DeviceEntries {
             }
         }
 
-        // Awake: each relay has its turn, and none waits for another.
+        // Awake: each relay has its turn, and none waits for another. But a
+        // pass by the timer has nothing to do where nothing was written
+        // since a pass that found nothing to send.
+        let before = Settled {
+            rows: lock(&self.state.db).total_changes(),
+            links: links.iter().map(|link| link.id()).collect(),
+        };
+        if kind == Pass::Timer && lock(&self.settled).as_ref() == Some(&before) {
+            // What waits is as it was noted. But a relay comes to be out of
+            // reach by the clock, and a status says so.
+            self.say_as_noted(relays, stands);
+            return Read {
+                idle: true,
+                ..Read::NOTHING
+            };
+        }
         let mut turns = tokio::task::JoinSet::new();
         for link in links {
             let shown = shown.get(&link.id()).copied();
@@ -1617,20 +1677,24 @@ impl DeviceEntries {
         }
         let mut read = Read {
             all: true,
+            quiet: true,
             ..Read::NOTHING
         };
         while let Some(turn) = turns.join_next().await {
             let Ok((link, there)) = turn else {
                 read.all = false;
+                read.quiet = false;
                 continue;
             };
             read.all &= there.all;
+            read.quiet &= there.quiet;
             read.personal |= there.personal;
             read.new |= there.new;
             if whole {
                 self.was_read(&link, there);
             }
         }
+        *lock(&self.settled) = read.quiet.then_some(before);
         // Where it does not say that it has sent what it carried, it may
         // say that what it carried is at the relays it reaches (decision
         // 2026-10-19 §4, rule 4, condition 4).
@@ -1932,7 +1996,7 @@ impl DeviceEntries {
         // that a pass goes through. And one that wakes while this turn
         // runs has no leave from then on, anywhere: the one way in
         // refuses what the turn asks.)
-        let read = match whole && gave_leave != Some(true) {
+        let mut read = match whole && gave_leave != Some(true) {
             true => Read::NOTHING,
             false => self.relay_pass(link, kind).await,
         };
@@ -1940,7 +2004,7 @@ impl DeviceEntries {
         // of the device's own there, through doors of their own, with no
         // show and no leave (decision 2026-10-10 §8.4): a shared channel
         // holds nothing of the device's own up.
-        self.shared_pass(link, kind).await;
+        read.quiet &= self.shared_pass(link, kind).await && !closed;
         read
     }
 
@@ -3399,7 +3463,8 @@ impl DeviceEntries {
 
     /// [`Self::relay_pass`], over `own`, the channels of the device's own:
     /// says whether it read every one to its end, and notes in `read`, as it
-    /// goes, the rest of what it read.
+    /// goes, the rest of what it read; and at its end, whether nothing waits
+    /// to be sent. One that stops before its end leaves that unsaid.
     async fn channels_at(&self, at: &At<'_>, own: &[Own], kind: Pass, read: &mut Read) -> bool {
         let link = at.link;
         let whole = kind == Pass::Whole;
@@ -3414,6 +3479,7 @@ impl DeviceEntries {
             self.reads_one_again(link, own);
         }
         let mut read_all = true;
+        let mut quiet = true;
         for channel in own {
             let messages = channel.kind == Kind::Messages;
             // What a pass that stops at this channel says, where the
@@ -3424,6 +3490,7 @@ impl DeviceEntries {
             // messages (decision 2026-10-09 §2.1). Its memory comes first.
             // Its place is what `prove` would find here and now.
             if messages && !self.has_room(link, &channel.id) {
+                quiet = false;
                 continue;
             }
             let mut read_to_its_end = false;
@@ -3434,6 +3501,7 @@ impl DeviceEntries {
                     // channel is passed by, and the pass has not read it.
                     Step::Done(false) => {
                         read_all &= messages;
+                        quiet = false;
                         continue;
                     }
                     Step::Stop => return self.stopped(at, stopped),
@@ -3493,6 +3561,7 @@ impl DeviceEntries {
                     Step::Stop => return self.stopped(at, stopped),
                 };
             }
+            quiet &= sent;
             // What was carried into a name goes after the channel was
             // fetched from the relay, and after what came since (§7.3).
             if read_to_its_end
@@ -3506,6 +3575,7 @@ impl DeviceEntries {
         if whole {
             self.prove_listed(at, own.len()).await;
         }
+        read.quiet = quiet;
         read_all
     }
 
@@ -4833,10 +4903,10 @@ impl DeviceEntries {
     /// only where that relay is the device's own by key and the share's card
     /// names it; each within what the device pushes to the relay and the
     /// shared pass's quarter of it, and counted in both. A share the relay
-    /// refused for room waits for a later pass.
-    async fn share_pushes(&self, link: &Link) {
+    /// refused for room waits for a later pass. Says whether none waited.
+    async fn share_pushes(&self, link: &Link) -> bool {
         if !self.is_own_by_key(link) {
-            return;
+            return true;
         }
         let relay = link.relay().0;
         let waiting = sharing::shares_to_push(&lock(&self.state.db), &self.state.identity, &relay);
@@ -4844,16 +4914,17 @@ impl DeviceEntries {
             Ok(waiting) => waiting,
             Err(e) => {
                 tracing::debug!(error = %e, "could not read the shares that wait");
-                return;
+                return false;
             }
         };
+        let none = waiting.is_empty();
         for (key, channel, entry) in waiting {
             let cost = entry_cost(entry.content.len());
             let Some(whole) = self.room_to_push(link) else {
-                return;
+                return none;
             };
             if (whole as u64) < cost || self.shared_room_to_push(link) < cost {
-                return;
+                return none;
             }
             {
                 let mut kept = lock(&self.kept);
@@ -4881,10 +4952,11 @@ impl DeviceEntries {
                 }
                 Err(refused) => {
                     self.shared_refused(link, &refused);
-                    return;
+                    return none;
                 }
             }
         }
+        none
     }
 
     /// The shared channels that live at the relay of `link`: none where
@@ -4917,15 +4989,18 @@ impl DeviceEntries {
     /// Past its counter of requests, or where the relay does not answer,
     /// it stops at that relay until the next pass; what it did not ask
     /// waits. Nothing it is refused sets the status (§9).
-    async fn shared_pass(&self, link: &Link, kind: Pass) {
-        self.share_pushes(link).await;
+    ///
+    /// Says whether nothing waits to be pushed there, and nothing was in the
+    /// way of it.
+    async fn shared_pass(&self, link: &Link, kind: Pass) -> bool {
+        let no_share = self.share_pushes(link).await;
         // A shared message that waits to be sent again is written again
         // under the next number before the pushes (decision 2026-10-10
         // §6.1).
         self.shared_write_again();
         let channels = self.shared_at(link);
         if channels.is_empty() {
-            return;
+            return no_share;
         }
         if kind == Pass::Whole {
             let own: Vec<[u8; 32]> =
@@ -4940,15 +5015,15 @@ impl DeviceEntries {
                 match self.shared_prove(link, channel, &own).await {
                     Some(true) => proved.push(*channel),
                     Some(false) => {}
-                    None => return,
+                    None => return false,
                 }
             }
             if !self.shared_pages(link, &proved).await {
-                return;
+                return false;
             }
             self.shared_make_owed();
         }
-        self.shared_pushes(link, &channels).await;
+        self.shared_pushes(link, &channels).await && no_share
     }
 
     /// Prove the key of the shared channel `channel` at `link`, where it was
@@ -5133,7 +5208,12 @@ impl DeviceEntries {
     /// channel after the one that last pushed there, so that one channel
     /// that a relay refuses for room, pushed again at every pass, does not
     /// come first in each and take the quarter from the others.
-    async fn shared_pushes(&self, link: &Link, channels: &[[u8; 32]]) {
+    ///
+    /// Says whether nothing waits in any of them: each was asked with room
+    /// for an entry of the largest size, since one that does not fit is not
+    /// said to wait, and none had anything to push.
+    async fn shared_pushes(&self, link: &Link, channels: &[[u8; 32]]) -> bool {
+        let mut quiet = true;
         let next = lock(&self.kept)
             .relays
             .get(link.name())
@@ -5141,13 +5221,14 @@ impl DeviceEntries {
         for channel in &in_turn(channels, next) {
             loop {
                 let Some(whole) = self.room_to_push(link) else {
-                    return;
+                    return false;
                 };
                 let share = self.shared_room_to_push(link);
                 let most = Most {
                     entries: ENTRY_PAGE_MAX_ENTRIES as usize,
                     bytes: whole.min(usize::try_from(share).unwrap_or(usize::MAX)),
                 };
+                quiet &= most.bytes as u64 >= entry_cost(MAX_ITEM_BYTES);
                 let counted = |cost: u64| {
                     let mut kept = lock(&self.kept);
                     let of = kept.relays.entry(link.name().to_string()).or_default();
@@ -5166,6 +5247,7 @@ impl DeviceEntries {
                     .await;
                 match done {
                     Ok(SharedDone::Pushed { sent, refused, .. }) => {
+                        quiet = false;
                         let mut kept = lock(&self.kept);
                         let of = kept.relays.entry(link.name().to_string()).or_default();
                         let at = channels.iter().position(|one| one == channel);
@@ -5180,11 +5262,12 @@ impl DeviceEntries {
                     Ok(_) | Err(SharedRefused::NotUsable(_)) => break,
                     Err(refused) => {
                         self.shared_refused(link, &refused);
-                        return;
+                        return false;
                     }
                 }
             }
         }
+        quiet
     }
 
     /// What the shared pass may still be handed by the relay at `link` in
@@ -5230,8 +5313,16 @@ impl DeviceEntries {
             .retain(|id, _| links.iter().any(|link| link.id() == *id));
     }
 
-    /// Say where the device stands at its relays, for a status.
+    /// Say where the device stands at its relays, for a status, once what
+    /// waits at each relay that is reached is noted: whether it is in a
+    /// class goes by that (decision 2026-10-19 §1).
     fn say(&self, relays: &[Relay], stands: Stands) {
+        self.note_waits(&lock(&self.state.db), relays);
+        self.say_as_noted(relays, stands);
+    }
+
+    /// [`Self::say`], by what was noted last of what waits.
+    fn say_as_noted(&self, relays: &[Relay], stands: Stands) {
         // The entries that a relay holds in another form are counted
         // from what the store holds (§16): one that the store holds no
         // more at its place was replaced by the file's next edit, which
@@ -5246,9 +5337,6 @@ impl DeviceEntries {
         };
         let (latest, gone, keys, word_to_come) = {
             let db = lock(&self.state.db);
-            // What waits at each relay that is reached says whether it is
-            // in a class (decision 2026-10-19 §1).
-            self.note_waits(&db, relays);
             let latest = at_relays::kept_id(&db).ok().flatten();
             let gone: HashSet<([u8; 32], i64)> = said
                 .into_iter()
