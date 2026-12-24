@@ -1370,6 +1370,19 @@ pub struct Counted {
     pub held_back: u64,
 }
 
+/// One of the device's own messages, as `log` names it to a person who may
+/// want to send it again (issue #431).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotKnownRead {
+    pub id: Id,
+    /// The name it is to, or `None` for every name.
+    pub to: Option<String>,
+    /// Its first line, cleaned and cut, and whether it was cut
+    /// ([`subject_of`]).
+    pub subject: String,
+    pub subject_cut: bool,
+}
+
 /// What `log` answers (decision 2026-10-09 §4.1, §4.2).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Log {
@@ -1401,6 +1414,11 @@ pub struct Log {
     /// The device's own messages of a generation before the one it stands
     /// under: they may not have reached every device (§9.1).
     pub not_every_device: Vec<Id>,
+    /// Of those, the ones that no agent is known to have read, oldest
+    /// first: neither here, nor by the latest list of a device that counts
+    /// (issue #431). What an agent read on a device removed since is not
+    /// known.
+    pub not_known_read: Vec<NotKnownRead>,
     /// How many were marked read by a person.
     pub marked: usize,
     /// The revision of the list of a person's reads written after them,
@@ -1720,12 +1738,27 @@ fn log_in(
         .into_iter()
         .filter(own_of_the_agent)
         .collect();
+    let read = marks::read_now(conn, &counting)?;
     let mut not_every_device = Vec::new();
+    let mut not_known_read = Vec::new();
     for message in &shown {
         if message.signer[..] == own[..] && current != Some(message.generation) {
             let id = id_of(&message.id)?;
             if own_of_the_agent(&id) {
                 not_every_device.push(id);
+                let read_by_one = match &message.to {
+                    Some(to) => read.is_read(&id, to),
+                    None => names.iter().any(|name| read.is_read(&id, name)),
+                };
+                if !read_by_one {
+                    let (subject, subject_cut) = subject_of(&message.body);
+                    not_known_read.push(NotKnownRead {
+                        id,
+                        to: message.to.clone(),
+                        subject,
+                        subject_cut,
+                    });
+                }
             }
         }
     }
@@ -1754,6 +1787,7 @@ fn log_in(
         room,
         not_every_relay,
         not_every_device,
+        not_known_read,
         marked,
         list,
         sync_on: meta::get(conn, meta::SYNC_CLAUDE_DIR)
@@ -1885,6 +1919,18 @@ impl Log {
             .iter()
             .map(|(device, count)| json!({ "device": set_on(device), "count": count }))
             .collect();
+        let not_known_read: Vec<Value> = self
+            .not_known_read
+            .iter()
+            .map(|m| {
+                json!({
+                    "id": hex::encode(m.id),
+                    "to": m.to,
+                    "subject": m.subject,
+                    "subject_cut": m.subject_cut,
+                })
+            })
+            .collect();
         json!({
             "name": self.name,
             "threads": threads,
@@ -1897,6 +1943,7 @@ impl Log {
             "filled_by": filled_by,
             "not_every_relay": ids(&self.not_every_relay),
             "not_every_device": ids(&self.not_every_device),
+            "not_known_read": not_known_read,
             "marked": self.marked,
         })
     }
@@ -3631,6 +3678,8 @@ mod tests {
                 .not_every_device,
             [refused_one]
         );
+        // Nobody read any of them, on any device.
+        assert_eq!(not_known_read(&renewed).len(), 3);
         // What waited was of the generation left: it waits no more.
         assert!(renewed.waiting.is_empty());
         assert_eq!(
@@ -3640,6 +3689,95 @@ mod tests {
                 .len(),
             3
         );
+    }
+
+    /// The messages that `log` says no agent is known to have read, by ID.
+    fn not_known_read(log: &Log) -> Vec<Id> {
+        log.not_known_read.iter().map(|m| m.id).collect()
+    }
+
+    /// **What an agent read stays read across a change of the person's
+    /// devices**, for the device that sent it: the marks of each device
+    /// that stays outlast a renewal and a removal, before that device has
+    /// written a list under the new change and after. So `log` counts, of
+    /// this device's messages from before the change, only those that no
+    /// agent is known to have read (issue #431; decision 2026-10-09 §7.2,
+    /// §9.1). The marks of a device that was removed count no longer, and a
+    /// person's read is no agent's. `not_every_device` names every one of
+    /// them, read or not, as it did.
+    #[test]
+    fn log_counts_as_not_read_after_a_change_only_what_no_agent_is_known_to_have_read() {
+        let mut s = devices(3);
+        let t = s.now;
+        let of = |s: &Several, to, body: &str, at| sent(s, 0, &asking("notes", to, body), at);
+        let on_1 = of(&s, Some("work"), "read on device 1", t);
+        let to_all = of(&s, None, "to every name, read on device 1", t + 1);
+        let on_2 = of(&s, Some("work"), "read on device 2", t + 2);
+        let here = of(&s, Some("work"), "read on this device", t + 3);
+        let nobody = of(&s, Some("work"), "read by nobody\nmore of it", t + 4);
+        let late = of(&s, Some("work"), "read after the renewal", t + 5);
+        let every = vec![on_1, to_all, on_2, here, nobody, late];
+        let now = t + MINUTE;
+        s.pass(0, 1);
+        s.pass(0, 2);
+        let agent_reads = |s: &Several, n: usize, name: &str, id: &Id, now: i64| {
+            assert!(reads(s, n, name, &hex::encode(id), now).is_ok());
+        };
+        agent_reads(&s, 1, "work", &on_1, now);
+        agent_reads(&s, 1, "plans", &to_all, now);
+        agent_reads(&s, 2, "work", &on_2, now);
+        agent_reads(&s, 0, "work", &here, now);
+        s.pass(1, 0);
+        s.pass(2, 0);
+        // Before a change, nothing is from before one.
+        let before = log_on(&s, 0, None, &[], now).unwrap();
+        assert!(before.not_every_device.is_empty() && before.not_known_read.is_empty());
+
+        // A renewal: at once, after the hourly task, and once the others
+        // have applied it.
+        s.change(0, &[0, 1, 2], &[]);
+        let says = |s: &Several, now: i64, not_read: &[Id], when: &str| {
+            let log = log_on(s, 0, None, &[], now).unwrap();
+            assert_eq!(log.not_every_device, every, "{when}");
+            assert_eq!(not_known_read(&log), not_read, "{when}");
+            log
+        };
+        let now = s.now + MINUTE;
+        says(&s, now, &[nobody, late], "at once");
+        crate::reader::hourly(&s[0].conn, &s[0].identity, now, true).unwrap();
+        says(&s, now, &[nobody, late], "after the hourly task");
+        s.meet(&[0, 1, 2]);
+        says(&s, now, &[nobody, late], "once every device applied it");
+        // Device 1's list under the new change takes the place of its old
+        // one, and holds what its agents read before.
+        agent_reads(&s, 1, "work", &late, now);
+        s.pass(1, 0);
+        says(&s, now, &[nobody], "with a list of the new change");
+
+        // Device 2 is removed: what was read there alone is not known.
+        s.change(0, &[0, 1], &[2]);
+        let now = s.now + MINUTE;
+        says(&s, now, &[on_2, nobody], "after a removal");
+        crate::reader::hourly(&s[0].conn, &s[0].identity, now, true).unwrap();
+        s.meet(&[0, 1]);
+        crate::marks::write_list(&s[1].conn, &s[1].identity, now, true).unwrap();
+        s.pass(1, 0);
+        let log = says(&s, now, &[on_2, nobody], "with a list after the removal");
+        assert_eq!(
+            log.answered()["not_known_read"][1],
+            json!({
+                "id": hex::encode(nobody),
+                "to": "work",
+                "subject": "read by nobody",
+                "subject_cut": false,
+            })
+        );
+        // Of a folder's agent, only what it sent.
+        let of_plans = log_on(&s, 0, Some("plans"), &[], now).unwrap();
+        assert!(of_plans.not_known_read.is_empty());
+        // A person reads it here: no agent has.
+        assert_eq!(log_on(&s, 0, None, &[nobody], now).unwrap().marked, 1);
+        says(&s, now, &[on_2, nobody], "after a person read it");
     }
 
     /// A message that has no place yet is listed by its ID and its sender,

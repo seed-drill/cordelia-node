@@ -1713,7 +1713,8 @@ fn of_the_log(posted: Posted) -> Posted {
 /// lists the folder's agent's messages, and marks nothing. Each body is
 /// between the bare fence where both are terminals and `verbose` (`-v`)
 /// is not given, and inside `read`'s whole frame anywhere else
-/// ([`log_fence`]).
+/// ([`log_fence`]). With `-v` it also lists this device's own old messages
+/// that no agent is known to have read ([`not_known_read_list`]).
 pub fn log(config_path: &str, since: Option<&str>, verbose: bool) -> anyhow::Result<()> {
     written(&format!("{FOR_A_PERSON}\n"));
     // 2. What the command checks alone.
@@ -1745,6 +1746,9 @@ pub fn log(config_path: &str, since: Option<&str>, verbose: bool) -> anyhow::Res
     }
     let (said, printed) = log_says(&answer, fence, marker);
     written(&said);
+    if verbose {
+        written(&not_known_read_list(&answer));
+    }
     // The shared channels, after the person's own threads (decision
     // 2026-10-10 §5.1): with bodies only at a terminal.
     let shared_request =
@@ -2272,17 +2276,53 @@ pub fn log_says(
             "Message {id} from this device may not have reached every relay.\n"
         ));
     }
-    for id in own("not_every_device") {
-        after.push_str(&format!(
-            "Message {id} from this device is from before the last change of your devices. It \
-             may not reach every device.\n"
-        ));
-    }
+    after.push_str(&not_known_read_says(
+        answer["not_known_read"].as_array().map_or(0, Vec::len),
+    ));
     if !after.is_empty() {
         out.push('\n');
         out.push_str(&after);
     }
     (out, printed)
+}
+
+/// The one line of `log` of this device's own messages from before the last
+/// change of the person's devices: how many of them no agent is known to
+/// have read. Nothing where there are none (issue #431). It says "no agent",
+/// and not that nobody read them: a person may have, at `log`.
+fn not_known_read_says(count: usize) -> String {
+    let messages = match count {
+        0 => return String::new(),
+        1 => "1 message".to_string(),
+        n => format!("{n} messages"),
+    };
+    format!(
+        "No agent is known to have read {messages} that this device sent before the last change \
+         of your devices.\n"
+    )
+}
+
+/// Those messages, which `log` lists under that line with `-v`, for a person
+/// who wants to send one again: each with the start of its ID, whom it is
+/// to, and its subject (issue #431).
+pub fn not_known_read_list(answer: &Value) -> String {
+    let text = |value: &Value| cleaned(value.as_str().unwrap_or_default());
+    answer["not_known_read"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|message| {
+            let to = match message["to"].as_str() {
+                Some(to) => name_shown(to),
+                None => "every agent".into(),
+            };
+            let subject = subject_shown(
+                message["subject"].as_str().unwrap_or_default(),
+                message["subject_cut"] == true,
+            );
+            format!("  {} to {to}: {subject}\n", short(&text(&message["id"])))
+        })
+        .collect()
 }
 
 // ── allow ────────────────────────────────────────────────────────────
@@ -2607,6 +2647,7 @@ mod tests {
     /// are not listed; and what is counted after.
     fn a_log() -> Value {
         let (a, b, c) = ("a".repeat(32), "b".repeat(32), "c".repeat(32));
+        let d = "9".repeat(32);
         let laptop = json!({ "label": "laptop", "fingerprint": "apple banana cherry date" });
         json!({
             "name": null,
@@ -2638,7 +2679,10 @@ mod tests {
             "refused_for_room": ["e".repeat(32)],
             "filled_by": { "label": "tablet", "entries": 5461 },
             "not_every_relay": ["f".repeat(32)],
-            "not_every_device": [c],
+            "not_every_device": [c, d],
+            "not_known_read": [
+                { "id": c, "to": null, "subject": "to all", "subject_cut": false },
+            ],
             "marked": 0,
         })
     }
@@ -3168,8 +3212,8 @@ mod tests {
                 "Message eeeeeeee from this device did not go to a relay, because the relay has no \
                  room for it. \"tablet\" fills that room with 5461 entries.",
                 "Message ffffffff from this device may not have reached every relay.",
-                "Message cccccccc from this device is from before the last change of your \
-                 devices. It may not reach every device.",
+                "No agent is known to have read 1 message that this device sent before the last \
+                 change of your devices.",
             ]
         );
         // At a terminal, the bare fence: the marker and nothing more.
@@ -3323,8 +3367,8 @@ mod tests {
                  limit has room.\nMessage dddddddd from this device waits to be sent.\nMessage \
                  eeeeeeee from this device did not go to a relay, because the relay has no room \
                  for it. \"tablet\" fills that room with 5461 entries.\nMessage ffffffff from \
-                 this device may not have reached every relay.\nMessage cccccccc from this device \
-                 is from before the last change of your devices. It may not reach every device.\n"
+                 this device may not have reached every relay.\nNo agent is known to have read 1 \
+                 message that this device sent before the last change of your devices.\n"
             )
         };
 
@@ -3404,6 +3448,7 @@ mod tests {
             "refused_for_room",
             "not_every_relay",
             "not_every_device",
+            "not_known_read",
         ] {
             nothing[field] = json!([]);
         }
@@ -3440,6 +3485,47 @@ mod tests {
             "Marked 1 of the 2 messages shown as read by you. The others are no longer shown \
              here. Sync is off on this device, so your other devices hear of it once you turn \
              sync on.\n"
+        );
+    }
+
+    /// Of this device's messages from before the last change, `log` says
+    /// one line, however many there are: how many no agent is known to have
+    /// read. It says none where each was read. With `-v` it lists them, with
+    /// whom each is to and its subject (issue #431).
+    #[test]
+    fn log_says_one_line_of_the_old_messages_that_no_agent_is_known_to_have_read() {
+        let old = |k: usize, to: Value, subject: &str, cut: bool| {
+            json!({
+                "id": format!("{k:032x}").chars().rev().collect::<String>(),
+                "to": to, "subject": subject, "subject_cut": cut,
+            })
+        };
+        let mut log = a_log();
+        // Thirty-two from before the change, each read: no line.
+        log["not_every_device"] = json!(vec!["7".repeat(32); 32]);
+        log["not_known_read"] = json!([]);
+        let (said, _) = log_says(&log, Fence::Bare, marker);
+        assert!(!said.contains("from this device is from before"), "{said}");
+        assert!(!said.contains("No agent is known"), "{said}");
+        assert!(!said.contains("77777777"), "{said}");
+        assert_eq!(not_known_read_list(&log), "");
+
+        log["not_known_read"] = json!([
+            old(1, json!("work"), "look at the build", false),
+            old(2, Value::Null, "a long one", true),
+            old(3, json!("pl\u{202e}ans"), "\u{202e}", false),
+        ]);
+        let (said, _) = log_says(&log, Fence::Bare, marker);
+        let line = "No agent is known to have read 3 messages that this device sent before the \
+                    last change of your devices.\n";
+        assert!(said.ends_with(line), "{said}");
+        assert_eq!(said.matches("No agent is known").count(), 1, "{said}");
+        // The IDs and the subjects are for `-v`.
+        assert!(!said.contains("look at the build"), "{said}");
+        assert_eq!(
+            not_known_read_list(&log),
+            "  10000000 to work: look at the build\n  20000000 to every agent: a long one...\n  \
+             30000000 to plans: (no subject)\n"
         );
     }
 
