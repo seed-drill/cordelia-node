@@ -957,6 +957,11 @@ seals    1 byte: how many, from 1 to 48; then for each: the key (32), and
   seals in any order.
 - **Refused:** a `made` above 2^40, and an offer whose new channel is the old
   one.
+- **Of this size and in no form that this version reads:** a reset by a later
+  version. The device writes nothing more in that channel until its person acts
+  (decision 2026-12-24 (no clean break), rule 6). So a later version writes one
+  of two things in this slot, the empty record above or a reset, and each has
+  this size.
 
 ### 9.12 An Act of a List (decision 2026-10-10 §3.4)
 
