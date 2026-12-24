@@ -738,7 +738,8 @@ never held, comes in only under **a word that the phrase signed:**
       (`PERSONAL_CHANNEL_WARN_BYTES`; decision 2026-10-19 §2).
     - `relay_version`: a relay and this device run versions that do not work
       together, one for each such relay (decision 2026-12-24 (no clean
-      break), rule 8).
+      break), rule 8). It is here where no relay is connected, and after
+      every other one where one is.
     - `no_relay`: no relay has been reached for five minutes.
     - `other_version`: the node runs another version than the command.
     - `removal_not_applied`: a removal is not yet applied by every device,

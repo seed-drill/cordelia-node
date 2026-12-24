@@ -900,9 +900,10 @@ fn reset_command(channel: &str) -> String {
 /// on, something mapped and a report: with none of them, nothing would
 /// move anyway. What is about a person's devices holds wherever this
 /// device follows a phrase, with sync on or off, and with or without a
-/// folder mapped. **And after the first, on any personal node that runs,** a
-/// relay that it cannot use, since the two run versions that do not work
-/// together (decision 2026-12-24 (no clean break), rule 8).
+/// folder mapped. **And on any personal node that runs,** a relay that it
+/// cannot use, since the two run versions that do not work together (decision
+/// 2026-12-24 (no clean break), rule 8): after the first of these where no
+/// relay is connected, and after all of them where one is.
 /// 0. the personal channel past the line, as the last report that read
 ///    it found (decision 2026-10-19 §2, rule 3): first, above every line
 ///    that the overflow itself can cause;
@@ -1056,10 +1057,15 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
             });
         }
     }
-    // Whatever is mapped, and before a relay that is only not connected: it
-    // says why, and what ends it. Only an update does, so it is said at once.
-    for says in &f.relays_of_another_version {
-        out.push(Holds::amber("relay_version", format!("memory: {says}")));
+    // Whatever is mapped. With no relay connected, before the line that says
+    // only so: it says why, and what ends it. Beside one that is, it is last
+    // (below).
+    let of_another_version = || {
+        let each = f.relays_of_another_version.iter();
+        each.map(|says| Holds::amber("relay_version", format!("memory: {says}")))
+    };
+    if f.peers_hot == 0 {
+        out.extend(of_another_version());
     }
     if of_folders {
         if let Some(secs) = f.no_relay_secs.filter(long) {
@@ -1261,6 +1267,11 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
             true => Holds::note(REPOSITORY_HOLD, says, line.waits_for.clone()),
             false => Holds::amber(REPOSITORY_HOLD, says),
         });
+    }
+    // With another relay connected everything still syncs, and this can last
+    // for good, as where the relay is somebody else's: so it hides nothing.
+    if f.peers_hot > 0 {
+        out.extend(of_another_version());
     }
     out
 }
@@ -4335,12 +4346,13 @@ mod tests {
     /// It ranks below every hold about the person's devices and memory,
     /// red and amber: beside each, the level and the line are what that
     /// one alone gives, and the hold of agents comes last among the holds,
-    /// so that it hides none of them.
+    /// so that it hides none of them. But for a relay of another version, which
+    /// hides nothing at all while another relay is connected.
     #[test]
     fn agents_held_rank_below_every_hold_of_devices_and_memory() {
         let past = channel_of(12 * 1024 * 1024, 0, WORD);
         let mut edits: Vec<Edit> = RED.iter().map(|(edit, _, _)| *edit).collect();
-        edits.extend(AMBER.iter().map(|(edit, _, _)| *edit));
+        edits.extend(AMBER[1..].iter().map(|(edit, _, _)| *edit));
         let shared: Edit = &|f| {
             f.devices.removed_holds_shared = vec![HeldShared::default()];
             f.devices.removed_holds_shared_secs = Some(60);
@@ -4362,7 +4374,7 @@ mod tests {
                 checked += 1;
             }
         }
-        assert!(checked >= RED.len() + AMBER.len(), "{checked}");
+        assert!(checked >= RED.len() + AMBER.len() - 1, "{checked}");
         // The personal channel past its line, first among the amber.
         let both = with(&|f| {
             f.channel = Some(past.clone());
@@ -4598,7 +4610,7 @@ mod tests {
         });
         assert_eq!(whats(&none), ["no_relay"]);
         // Last: after every other amber, which it hides nothing of.
-        for (edit, what, says) in &AMBER[..11] {
+        for (edit, what, says) in &AMBER[1..11] {
             let shown = with(&|f| {
                 out(f);
                 edit(f);
@@ -4706,10 +4718,40 @@ mod tests {
         }
     }
 
+    /// **With another relay connected, a relay of another version hides no other
+    /// line** (decision 2026-12-24 (no clean break), rule 8): everything still
+    /// syncs, and it can last for good, as where the relay is somebody else's.
+    /// Beside each other amber, a device that was added among them, the line
+    /// says that one, and lists this last. Alone, it is said.
+    #[test]
+    fn a_relay_of_another_version_hides_no_other_line_while_a_relay_is_connected() {
+        let (its, _, alone) = AMBER[0];
+        assert_eq!(with(its).summary, alone);
+        for (edit, what, says) in &AMBER[1..] {
+            let shown = with(&|f| {
+                its(f);
+                edit(f);
+            });
+            match *what {
+                // None is connected: it says why.
+                "no_relay" => assert_eq!(whats(&shown), ["relay_version", "no_relay"]),
+                _ => {
+                    assert_eq!(shown.summary, *says, "{what}");
+                    assert_eq!(whats(&shown).last(), Some(&"relay_version"), "{what}");
+                }
+            }
+        }
+        // Nor what the person's agents, or a repository, wait for.
+        let shown = with(&|f| {
+            its(f);
+            f.held_pairs = 1;
+        });
+        assert_eq!(shown.summary, MESSAGES_HELD_SAYS);
+    }
+
     /// A relay that refuses this device's version is said at once, whatever is
-    /// mapped, and with a relay connected or none (decision 2026-12-24 (no
-    /// clean break), rule 8): with none, before the line which says only that
-    /// there is none. It says to update this device, and the relay only where
+    /// mapped (decision 2026-12-24 (no clean break), rule 8): with no relay
+    /// connected, before the line which says only that there is none. It says to update this device, and the relay only where
     /// it is not one that comes with Cordelia. The node says which relay; a
     /// name in it that is not printable is made so.
     #[test]

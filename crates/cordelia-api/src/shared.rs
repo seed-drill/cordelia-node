@@ -403,15 +403,16 @@ fn read_offer(
     entry: &CheckedEntry,
     now: i64,
 ) -> Result<(), PersonError> {
-    let read = entry
-        .open(secret)
-        .ok()
+    let inside = entry.open(secret).ok();
+    let value = inside.as_ref().map(|inside| &inside.value);
+    let read = inside
+        .as_ref()
         .and_then(|inside| forms::take(&inside.name, &entry.author, entry.rev, &inside.value).ok());
     match read {
         Some(SharedTaken::Anew(record)) => {
             crate::shared_anew::read(conn, own, row, entry, &record, now)
         }
-        _ => crate::shared_anew::not_read(conn, own, row, entry),
+        _ => crate::shared_anew::not_read(conn, own, entry, value),
     }
 }
 

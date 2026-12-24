@@ -354,6 +354,10 @@ signature for each part of the rule, to be refused.
 - `crates/cordelia-api/src/shared_anew/tests/unread_resets.rs`: `the_unread_resets_kept_are_bounded_and_the_bound_ends_no_pause`
 - `crates/cordelia-api/src/shared_anew/tests/unread_resets.rs`: `a_removals_reset_keeps_none_that_an_unread_reset_can_have_left_out`
 - `crates/cordelia-api/src/shared_anew/tests/unread_resets.rs`: `after_an_update_the_reset_is_read_again_at_once_and_is_as_any_other`
+- `crates/cordelia-api/src/shared_anew/tests/unread_resets.rs`: `a_reset_that_its_maker_wrote_again_is_one`
+- `crates/cordelia-api/src/shared_anew/tests/unread_resets.rs`: `only_what_says_so_ends_the_pause_of_an_unread_reset`
+- `crates/cordelia-api/src/shared_anew/tests/unread_resets.rs`: `a_share_and_an_accept_say_that_an_unread_reset_may_have_left_the_device_out`
+- `crates/cordelia-api/src/members_read/tests.rs`: `a_list_hands_no_channel_on_after_a_reset_that_cannot_be_read`
 - `crates/cordelia-node/tests/shared_e2e.rs`: `a_reset_in_a_later_form_pauses_the_channel_until_the_person_stays`
 - `crates/cordelia-node/tests/shared_e2e.rs`: `a_reset_that_the_version_before_could_not_read_is_read_soon_after_an_update`
 

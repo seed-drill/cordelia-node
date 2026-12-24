@@ -1052,9 +1052,9 @@ pub fn share_plan(
     );
     let own = identity.public_key();
     let ways = crate::shared_anew::ways_to(conn, &filing.channel)?;
-    if crate::shared_anew::a_reset_left_out(conn, &own, &ways, &key)? {
+    if let Some(said) = crate::shared_anew::said_of_letting_in(conn, &own, &ways, &key)? {
         asks.push('\n');
-        asks.push_str(crate::shared_anew::LEFT_OUT_THIS_DEVICE);
+        asks.push_str(said);
     }
     Ok(Plan {
         asks,
@@ -1505,9 +1505,9 @@ pub fn accept_plan(
     for row in kept::channels(conn).map_err(PersonError::Storage)? {
         held_here.push(row.channel);
     }
-    if crate::shared_anew::a_reset_left_out(conn, &own, &held_here, &key)? {
+    if let Some(said) = crate::shared_anew::said_of_letting_in(conn, &own, &held_here, &key)? {
         asks.push('\n');
-        asks.push_str(crate::shared_anew::LEFT_OUT_THIS_DEVICE);
+        asks.push_str(said);
     }
     Ok(Plan {
         asks,

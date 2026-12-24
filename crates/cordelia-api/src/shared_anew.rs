@@ -104,8 +104,9 @@ pub(crate) fn card_of(row: &Channel) -> Result<Card, PersonError> {
 /// 26). In the door's write.
 ///
 /// One that an earlier version on this device could not read is noted as
-/// that no longer. Where the person stayed after it then, they stayed after
-/// this very reset (decision 2026-12-24 (no clean break), rule 6).
+/// that no longer, whatever it turned out to be. Where the person stayed after
+/// it then, they stayed after this very reset (decision 2026-12-24 (no clean
+/// break), rule 6).
 pub(crate) fn read(
     conn: &Connection,
     own: &[u8; 32],
@@ -114,10 +115,10 @@ pub(crate) fn read(
     record: &Anew,
     now: i64,
 ) -> Result<(), PersonError> {
+    let stayed = unread::was_read(conn, entry, record)?;
     let Anew::Offer(offer) = record else {
         return Ok(());
     };
-    let stayed = unread::was_read(conn, entry)?;
     let own_seal = offer
         .seals
         .iter()
@@ -143,20 +144,20 @@ pub(crate) fn read(
     Ok(())
 }
 
-/// The anew record in `entry`, in its signer's own slot of the shared channel
-/// of `row`, could not be read: a later version wrote it, as a reset or not,
-/// and it pauses the channel as a reset does (decision 2026-12-24 (no clean
-/// break), rule 6). Only in a channel that this device holds: in one that it
-/// left it writes nothing. Never one of its own.
+/// The anew record in `entry`, in its signer's own slot of a shared channel,
+/// could not be read: a later version wrote it, as a reset or not, and it
+/// pauses the channel as a reset does (decision 2026-12-24 (no clean break),
+/// rule 6). `value` is what the entry holds, where it opens. Never one of this
+/// device's own.
 pub(crate) fn not_read(
     conn: &Connection,
     own: &[u8; 32],
-    row: &Channel,
     entry: &CheckedEntry,
+    value: Option<&Value>,
 ) -> Result<(), PersonError> {
-    match row.state == State::Held && entry.author != *own {
-        true => unread::note(conn, own, entry),
-        false => Ok(()),
+    match entry.author == *own {
+        true => Ok(()),
+        false => unread::note(conn, own, entry, value),
     }
 }
 
@@ -563,6 +564,50 @@ fn left_out_perhaps(
 pub(crate) const LEFT_OUT_THIS_DEVICE: &str = "A reset that you read left out this device. Ask \
                                                who made that reset before you type yes.";
 
+/// And before one that lets in a device which a reset that this version could
+/// not read can have left out (decision 2026-12-24 (no clean break), rule 6).
+pub(crate) const LEFT_OUT_PERHAPS: &str = "A reset that this version cannot read may have left \
+                                           out this device. Ask who made that reset before you \
+                                           type yes.";
+
+/// What is said last before a yes that lets the device `key` in, of a reset in
+/// one of `channels` that left it out ([`a_reset_left_out`]), or that this
+/// device could not read, in one where it knew that device.
+pub(crate) fn said_of_letting_in(
+    conn: &Connection,
+    own: &[u8; 32],
+    channels: &[[u8; 32]],
+    key: &[u8; 32],
+) -> Result<Option<&'static str>, PersonError> {
+    if a_reset_left_out(conn, own, channels, key)? {
+        return Ok(Some(LEFT_OUT_THIS_DEVICE));
+    }
+    for at in channels {
+        let by = unread::seen_by(conn, own, at)?.by;
+        let by_another = by.iter().any(|maker| Holder::of(maker) != Holder::of(key));
+        if by_another && was_there(conn, own, at, key)? {
+            return Ok(Some(LEFT_OUT_PERHAPS));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether this device knows `key` from the channel `at`: it wrote there, or
+/// moved there by a reset that this device read.
+fn was_there(
+    conn: &Connection,
+    own: &[u8; 32],
+    at: &[u8; 32],
+    key: &[u8; 32],
+) -> Result<bool, PersonError> {
+    let Some(row) = st(kept::channel(conn, at))? else {
+        return Ok(false);
+    };
+    let table = st(kept::keys(conn, row.id))?.into_iter().map(|one| one.key);
+    let mut there = table.chain(moved_with(conn, own, at)?);
+    Ok(there.any(|one| Holder::of(&one) == Holder::of(key)))
+}
+
 /// The channels whose resets say whom to let into `channel`: itself, each that
 /// the person moved from on the way to it, and each that a reset read there led
 /// out of into one of those, as where they took it by an accept.
@@ -589,15 +634,8 @@ pub(crate) fn a_reset_left_out(
         return Ok(false);
     };
     for at in channels {
-        let Some(row) = st(kept::channel(conn, at))? else {
-            continue;
-        };
-        let table = st(kept::keys(conn, row.id))?.into_iter().map(|one| one.key);
-        let mut there = table.chain(moved_with(conn, own, at)?);
         let offers = st(rows::offers_in(conn, at))?;
-        if there.any(|one| Holder::of(&one) == Holder::of(key))
-            && !left_out_of(&judging, &offers, &[*key]).is_empty()
-        {
+        if was_there(conn, own, at, key)? && !left_out_of(&judging, &offers, &[*key]).is_empty() {
             return Ok(true);
         }
     }
@@ -923,7 +961,7 @@ pub(crate) fn paused_line(
     );
     if !pause.unread.is_empty() {
         line.push_str(&format!(
-            " There is another reset. {not_read} {} Do that before you move.",
+            " There is another reset. {not_read} {}",
             what_reads_it(&pause.unread)
         ));
     }
@@ -965,11 +1003,18 @@ fn unread_said(
     })
 }
 
-/// What has the resets `unread` read.
+/// What has the resets `unread` read, and what to do where that does not: no
+/// update may read it, and no relay may have it any more.
 fn what_reads_it(unread: &UnreadResets) -> &'static str {
     match unread.needs_an_update {
-        true => UPDATE_THIS_DEVICE,
-        false => "This device asks its relays for it again.",
+        true => {
+            "Update Cordelia on this device. If that does not change this, ask whoever made the \
+             reset."
+        }
+        false => {
+            "This device asks its relays for it again. If that does not change this, ask whoever \
+             made the reset."
+        }
     }
 }
 
@@ -3734,9 +3779,11 @@ pub fn move_plan(
                     line.truncate(line.trim_end().len());
                     // One that the pause gave this command for: its seal for
                     // this device does not open.
-                    if !unread::seen_by(conn, &own, &row.channel)?.is_empty() {
+                    let not_read = unread::seen_by(conn, &own, &row.channel)?;
+                    if !not_read.is_empty() {
                         line.push_str(&format!(
-                            " It could not read another reset. {UPDATE_THIS_DEVICE}"
+                            " It could not read another reset. {}",
+                            what_reads_it(&not_read)
                         ));
                     }
                     if all.iter().any(|one| one.resets) && !without_you {
@@ -3924,7 +3971,7 @@ pub fn move_plan(
         if !not_read.is_empty() {
             let what = format!("\"{shown_name}\"");
             lines.push(format!(
-                "There is another reset. {} {} If you are not sure, do not move before.",
+                "There is another reset. {} {} If you are not sure, do not move yet.",
                 unread_said(conn, &held, &own, &not_read, &what, a_few)?,
                 what_reads_it(&not_read)
             ));

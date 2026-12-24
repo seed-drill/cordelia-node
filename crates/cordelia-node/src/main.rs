@@ -3933,6 +3933,7 @@ mod tests {
                 "const A_RESET_NOT_READ",
                 "const ASK_FOR_IT",
                 "pub(crate) const LEFT_OUT_THIS_DEVICE",
+                "pub(crate) const LEFT_OUT_PERHAPS",
                 "fn another_left_out(",
                 "fn listed_and_not_kept_line(",
                 "impl NotRead {",

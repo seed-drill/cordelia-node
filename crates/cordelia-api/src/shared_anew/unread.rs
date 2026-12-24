@@ -11,13 +11,23 @@
 //!   hold: no schema step keeps them, but one value of `node_meta`
 //!   ([`meta::SHARED_RESETS_UNREAD`]). At most [`SHARED_MAX_KEYS`] of a
 //!   channel, as of the offers read, and the bound ends no pause.
+//! - **A reset that its maker wrote again is one reset.** A device writes its
+//!   record again, with the same value at a later revision, where a relay holds
+//!   another of its entries. It is told by a hash of the value, so a stay holds
+//!   for it, and it is said once.
 //! - **It is read once this device can read it.** The door may not have
 //!   stored it, and the device's place at each relay is past it. So each is
 //!   kept with the version that could not read it, and a device that runs
 //!   another has the channel read again from its start at its next whole pass
 //!   ([`read_again_after_an_update`]).
-//! - **Only its own reading ends it,** beside what the person says: what its
-//!   maker writes later takes nothing back, as of an offer that was read.
+//! - **Reading it ends it,** beside what the person says, and so does reading
+//!   a later reset by the same maker: a relay keeps one record of a device, the
+//!   last, so the one before is handed no more. The later reset then pauses the
+//!   channel in its place. Nothing else that its maker writes takes it back, as
+//!   of an offer that was read: not an empty record.
+//! - **What is kept is read by a later version, and by this one after it**
+//!   (the same record, rule 5): a field that this version does not know is
+//!   ignored, and one that is not there is as if it said nothing.
 
 use std::collections::BTreeSet;
 
@@ -25,7 +35,8 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use cordelia_core::protocol::SHARED_MAX_KEYS;
-use cordelia_crypto::entry::CheckedEntry;
+use cordelia_crypto::entry::{CheckedEntry, Link, Value};
+use cordelia_crypto::shared::Anew;
 use cordelia_storage::meta;
 use cordelia_storage::shared as kept;
 
@@ -42,15 +53,26 @@ struct Unread {
     channel: String,
     /// The key that wrote it, in hex.
     maker: String,
-    /// What the entry is named by, in hex.
+    /// What the entry is named by, in hex: the last that says this.
+    #[serde(default)]
     id: String,
+    /// The revision of that entry.
+    #[serde(default)]
+    rev: u64,
+    /// The first bytes of the hash of what the entry holds, in hex: what tells
+    /// the same reset written again. Empty where the entry does not open.
+    #[serde(default)]
+    says: String,
     /// Whether a person said, at a terminal, to go on in the channel after
     /// this device saw it.
+    #[serde(default)]
     stayed: bool,
     /// The last version that could not read it.
+    #[serde(default)]
     version: String,
     /// The last version that had the channel read again for it: the one that
     /// saw it first, before any did.
+    #[serde(default)]
     asked: String,
 }
 
@@ -97,7 +119,24 @@ fn key_of(hex: &str) -> Option<[u8; 32]> {
     hex::decode(hex).ok()?.try_into().ok()
 }
 
+/// What `value` is told by ([`Unread::says`]).
+fn told_by(value: &Value) -> String {
+    hex::encode(Link::of(value, [0; 32]).hash)
+}
+
 impl Unread {
+    /// Whether it is by the maker of `entry`, in its channel.
+    fn is_by_the_maker_of(&self, entry: &CheckedEntry) -> bool {
+        self.channel == hex::encode(entry.channel) && self.maker == hex::encode(entry.author)
+    }
+
+    /// Whether it is the reset in `entry`, whose value is told by `says`: that
+    /// very entry, or the same written again.
+    fn is_the_one_in(&self, entry: &CheckedEntry, says: &str) -> bool {
+        self.is_by_the_maker_of(entry)
+            && (self.id == hex::encode(entry.id()) || (!says.is_empty() && self.says == says))
+    }
+
     /// Whether it pauses the channel, by whose it is and whether the person
     /// stayed after it.
     fn pauses(&self, judging: &Judging) -> bool {
@@ -107,27 +146,37 @@ impl Unread {
 
 /// The record `entry`, in its signer's own `anew/` slot of the channel it is
 /// of, could not be read: it is noted, once, with this version as the last
-/// that could not. In the door's write. Past the bound, one that pauses
-/// nothing goes first, and then the last seen: so the bound ends no pause.
+/// that could not. `value` is what it holds, where it opens: the same written
+/// again is the one noted, and whether the person stayed after it stands. In
+/// the door's write. Past the bound, one that pauses nothing goes first, and
+/// then the last seen: so the bound ends no pause.
 pub(super) fn note(
     conn: &Connection,
     own: &[u8; 32],
     entry: &CheckedEntry,
+    value: Option<&Value>,
 ) -> Result<(), PersonError> {
     let mut unread = all(conn)?;
     let (channel, id) = (hex::encode(entry.channel), hex::encode(entry.id()));
-    let known = |one: &&mut Unread| one.channel == channel && one.id == id;
+    let says = value.map(told_by).unwrap_or_default();
+    let known = |one: &&mut Unread| one.is_the_one_in(entry, &says);
     if let Some(one) = unread.iter_mut().find(known) {
-        if one.version == THIS_VERSION {
-            return Ok(());
-        }
+        let before = one.clone();
         one.version = THIS_VERSION.into();
-        return keep(conn, &unread);
+        if entry.rev > one.rev {
+            (one.id, one.rev, one.says) = (id, entry.rev, says);
+        }
+        return match *one == before {
+            true => Ok(()),
+            false => keep(conn, &unread),
+        };
     }
     unread.push(Unread {
         channel: channel.clone(),
         maker: hex::encode(entry.author),
         id,
+        rev: entry.rev,
+        says,
         stayed: false,
         version: THIS_VERSION.into(),
         asked: THIS_VERSION.into(),
@@ -148,21 +197,36 @@ pub(super) fn note(
     keep(conn, &unread)
 }
 
-/// The offer in `entry` was read: where an earlier version could not read that
-/// very entry, what was noted of it goes, and the offer kept says the rest.
-/// Says whether the person had stayed after it: they said so of this reset.
-pub(super) fn was_read(conn: &Connection, entry: &CheckedEntry) -> Result<bool, PersonError> {
-    let mut unread = all(conn)?;
-    let (channel, id) = (hex::encode(entry.channel), hex::encode(entry.id()));
-    let at = unread
-        .iter()
-        .position(|one| one.channel == channel && one.id == id);
-    let Some(at) = at else {
+/// The record in `entry` was read, and is `record`. Where an earlier version
+/// could not read that very one, what was noted of it goes: an offer kept says
+/// the rest, and an empty record was no reset. **A reset takes each older one
+/// that this maker wrote and that could not be read with it:** no relay hands
+/// them any more, and this one pauses the channel in their place. An empty
+/// record takes none, as it takes back no offer. Says whether the person had
+/// stayed after this very one.
+pub(super) fn was_read(
+    conn: &Connection,
+    entry: &CheckedEntry,
+    record: &Anew,
+) -> Result<bool, PersonError> {
+    if !any(conn)? {
         return Ok(false);
-    };
-    let read = unread.remove(at);
-    keep(conn, &unread)?;
-    Ok(read.stayed)
+    }
+    let mut unread = all(conn)?;
+    let value = record.to_value().map(Value::Other);
+    let says = value.as_ref().map(told_by).unwrap_or_default();
+    let is_a_reset = matches!(record, Anew::Offer(_));
+    let (before, mut stayed) = (unread.len(), false);
+    unread.retain(|one| {
+        let this_one = one.is_the_one_in(entry, &says);
+        stayed |= this_one && one.stayed;
+        let older = is_a_reset && one.is_by_the_maker_of(entry) && one.rev <= entry.rev;
+        !this_one && !older
+    });
+    if unread.len() != before {
+        keep(conn, &unread)?;
+    }
+    Ok(stayed)
 }
 
 /// The ones that pause `channel`.
@@ -182,7 +246,7 @@ pub(super) fn any(conn: &Connection) -> Result<bool, PersonError> {
 
 /// [`seen`], as the device whose key is `own` judges whose each is. None on a
 /// device that follows no phrase.
-pub(super) fn seen_by(
+pub(crate) fn seen_by(
     conn: &Connection,
     own: &[u8; 32],
     channel: &[u8; 32],

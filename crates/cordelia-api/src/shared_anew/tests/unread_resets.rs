@@ -169,6 +169,7 @@ fn a_reset_that_this_version_cannot_read_pauses_the_channel() {
         for part in [
             " reset \"review\" in a form that this version cannot read.",
             "This device sends nothing more there. Update Cordelia on this device.",
+            "If that does not change this, ask whoever made the reset.",
             "cordelia shared drop review",
             "cordelia shared stay review",
         ] {
@@ -374,7 +375,6 @@ fn an_unread_reset_beside_one_that_was_read_is_said_and_holds_the_pause() {
     let (says, short, command) = said(&s, now).remove(0);
     assert!(says.contains("There is another reset."), "{says}");
     assert!(says.contains("cordelia shared move review"), "{says}");
-    assert!(says.contains("Do that before you move."), "{says}");
     assert!(short.contains("Update Cordelia on this device."), "{short}");
     assert!(!command);
     let plan = move_plan(conn, identity, &relays(), "review", None, None, now).unwrap();
@@ -445,10 +445,12 @@ fn the_unread_resets_kept_are_bounded_and_the_bound_ends_no_pause() {
     let channel = holds(&s, LAPTOP, 7, "review", now);
     let other = holds(&s, LAPTOP, 8, "other", now);
     let (conn, own) = (&s[LAPTOP].conn, s.key(LAPTOP));
-    let value = later_form(&channel, &[own], now);
+    // Each its own, and not one written again.
     let reads = |maker: u32, rev: u64| {
+        let mut value = later_form(&channel, &[own], now);
+        value[1..9].copy_from_slice(&rev.to_be_bytes());
         let reset = anew_of(&member(maker), &channel, rev, value.clone());
-        unread::note(conn, &own, &reset).unwrap();
+        unread::note(conn, &own, &reset, Some(&Value::Other(value))).unwrap();
     };
     let kept = || -> Vec<[u8; 32]> {
         pause_of(conn, &s[LAPTOP].identity, &row(&s, LAPTOP, &channel))
@@ -457,7 +459,7 @@ fn the_unread_resets_kept_are_bounded_and_the_bound_ends_no_pause() {
             .unwrap_or_default()
     };
     let elsewhere = anew_of(&member(1), &other, 2, later_form(&other, &[own], now));
-    unread::note(conn, &own, &elsewhere).unwrap();
+    unread::note(conn, &own, &elsewhere, None).unwrap();
     for maker in 0..100 {
         reads(100 + maker, 2);
     }
@@ -590,6 +592,11 @@ fn after_an_update_the_reset_is_read_again_at_once_and_is_as_any_other() {
     );
     assert!(!says.contains("Update"), "{says}");
     assert!(!short.contains("Update"), "{short}");
+    // No relay may have it any more: the words say what to do then.
+    assert!(
+        says.contains("If that does not change this, ask whoever made the reset."),
+        "{says}"
+    );
     assert_eq!(stands(&s, &channel), PAUSED);
 
     hands(std::slice::from_ref(&reset), 9, now + 2);
@@ -657,4 +664,224 @@ fn what_was_noted_goes_when_the_device_leaves_its_person() {
     );
     st(rows::forget_all(conn)).unwrap();
     assert_eq!(meta::get(conn, meta::SHARED_RESETS_UNREAD).unwrap(), None);
+}
+
+/// **A reset that its maker writes again is one reset.** A device does so where
+/// a relay holds another of its entries, at a later revision and with the same
+/// value, and the relay then hands the last alone. The person is told of one. A
+/// stay after it holds for it written again. And an updated device that is
+/// handed the last alone has read it: nothing waits for the first, which no
+/// relay has any more.
+#[test]
+fn a_reset_that_its_maker_wrote_again_is_one() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let channel = holds(&s, LAPTOP, 7, "review", now);
+    let (conn, own) = (&s[LAPTOP].conn, s.key(LAPTOP));
+    let kept = || meta::get(conn, meta::SHARED_RESETS_UNREAD).unwrap();
+    let value = later_form(&channel, &[own], now);
+    for rev in [2, 3] {
+        stores(
+            &s,
+            LAPTOP,
+            &anew_of(&member(1), &channel, rev, value.clone()),
+            now,
+        );
+        let (says, ..) = said(&s, now).remove(0);
+        assert!(!says.contains("2 devices"), "{says}");
+        assert_eq!(kept().unwrap().matches("\"maker\"").count(), 1);
+    }
+    make_stay(conn, &channel.id, "review").unwrap();
+    for rev in [4, 3] {
+        given(
+            &s,
+            LAPTOP,
+            &anew_of(&member(1), &channel, rev, value.clone()),
+            now + 1,
+        );
+        assert_eq!(stands(&s, &channel), WRITES, "{rev}");
+    }
+
+    // An earlier version noted the first and, apart, the last.
+    let alices = member(2);
+    let reset = |rev: u64| offer_by(&alices, &channel, 21, &[alices.public_key(), own], now, rev);
+    let (first, last) = (reset(2), reset(3));
+    let noted = |entry: &CheckedEntry| {
+        serde_json::json!({
+            "channel": hex::encode(entry.channel), "maker": hex::encode(entry.author),
+            "id": hex::encode(entry.id()), "rev": entry.rev,
+        })
+    };
+    let left = serde_json::json!([noted(&first), noted(&last)]).to_string();
+    meta::set(conn, meta::SHARED_RESETS_UNREAD, &left).unwrap();
+    given(&s, LAPTOP, &last, now + 2);
+    assert_eq!(kept(), None);
+    assert_eq!(st(rows::offers_in(conn, &channel.id)).unwrap().len(), 1);
+    let (says, ..) = said(&s, now + 2).remove(0);
+    assert!(!says.contains("There is another reset"), "{says}");
+}
+
+/// A record that a later version reads as no reset pauses the channel no
+/// more: it goes with the reading of that very one. **An empty record that its
+/// maker writes over an unread reset takes nothing back,** as it takes back no
+/// reset that was read. Nor does reading an older reset end the pause of a
+/// later one, or a reset by one maker that by another.
+#[test]
+fn only_what_says_so_ends_the_pause_of_an_unread_reset() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let channel = holds(&s, LAPTOP, 7, "review", now);
+    let (conn, own) = (&s[LAPTOP].conn, s.key(LAPTOP));
+    let empty = anew(&member(1), &channel, 2);
+    as_an_earlier_version_left_it(&s, &empty, false);
+    assert_eq!(stands(&s, &channel), PAUSED);
+    given(&s, LAPTOP, &empty, now + 1);
+    assert_eq!(stands(&s, &channel), WRITES, "it was no reset");
+
+    let unread = anew_of(&member(1), &channel, 5, later_form(&channel, &[own], now));
+    stores(&s, LAPTOP, &unread, now + 2);
+    let still = || {
+        let pause = pause_of(conn, &s[LAPTOP].identity, &row(&s, LAPTOP, &channel));
+        pause
+            .unwrap()
+            .map(|pause| pause.unread.by)
+            .unwrap_or_default()
+    };
+    given(&s, LAPTOP, &anew(&member(1), &channel, 6), now + 3);
+    assert_eq!(still(), [member(1).public_key()], "an empty record above");
+    for (maker, rev, takes) in [(1, 4, false), (2, 9, false), (1, 7, true)] {
+        let reads = offer_by(&member(maker), &channel, 20 + rev as u8, &[own], now, rev);
+        given(&s, LAPTOP, &reads, now + 4);
+        assert_eq!(still().is_empty(), takes, "by {maker}, at {rev}");
+        assert_eq!(stands(&s, &channel), PAUSED, "by one of the two");
+    }
+}
+
+/// A share with a device, and an accept from it, that a reset which this version
+/// cannot read may have left out say so last, before the yes: while the channel
+/// is paused, and where the person moved on from it. Not of a device that this
+/// one never saw there, nor of the one that made the reset.
+#[test]
+fn a_share_and_an_accept_say_that_an_unread_reset_may_have_left_the_device_out() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let channel = holds(&s, LAPTOP, 7, "review", now);
+    let (conn, identity) = (&s[LAPTOP].conn, &s[LAPTOP].identity);
+    let (alices, carols, tablet) = (member(1), member(2), member(3));
+    written_by(&s, LAPTOP, &channel, &[&alices, &carols, &tablet], now);
+    let value = later_form(&channel, &[alices.public_key()], now);
+    let typed = |key: &NodeIdentity| encode_public_key(&key.public_key()).unwrap();
+    let accept = |key: &NodeIdentity| {
+        let plan = sharing::accept_plan(conn, identity, &relays(), &typed(key), "another", now);
+        plan.unwrap().asks.ends_with(LEFT_OUT_PERHAPS)
+    };
+    assert!(!accept(&tablet), "nothing was reset");
+    stores(&s, LAPTOP, &anew_of(&alices, &channel, 2, value), now);
+    assert!(accept(&tablet));
+    assert!(!accept(&alices), "who made it");
+    assert!(!accept(&member(9)), "one that was never there");
+
+    // Carol resets it too, for each of them: he moves by hers.
+    let keys = [&alices, &carols, &tablet].map(NodeIdentity::public_key);
+    let keys = [&keys[..], &[s.key(LAPTOP)]].concat();
+    stores(
+        &s,
+        LAPTOP,
+        &offer_by(&carols, &channel, 22, &keys, now, 2),
+        now,
+    );
+    let words = channel_words(&new_card(22).channel_id().unwrap());
+    let plan = move_plan(conn, identity, &relays(), "review", None, Some(&words), now).unwrap();
+    make_move(conn, identity, &plan.what, now).unwrap();
+    out(&s, LAPTOP, now);
+    let share = |key: &NodeIdentity| {
+        let plan = sharing::share_plan(
+            conn,
+            identity,
+            &relays(),
+            "review",
+            &typed(key),
+            None,
+            now + 1,
+        );
+        plan.unwrap().asks.ends_with(LEFT_OUT_PERHAPS)
+    };
+    assert!(share(&tablet));
+    assert!(!share(&alices));
+}
+
+/// **What is kept here is read by another version than wrote it** (the same
+/// record, rule 5). A later version may add a field, which this one passes over;
+/// one that is not there counts as if it said nothing, and what is not said
+/// ends no pause. What says neither which channel nor whose it is says
+/// nothing at all: the device does not go on as if it kept none.
+#[test]
+fn what_another_version_keeps_of_an_unread_reset_is_read() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let channel = holds(&s, LAPTOP, 7, "review", now);
+    let conn = &s[LAPTOP].conn;
+    let least = |more: &str| {
+        let (channel, maker) = (channel.id, member(1).public_key());
+        format!(
+            "[{{\"channel\":\"{}\",\"maker\":\"{}\"{more}}}]",
+            hex::encode(channel),
+            hex::encode(maker)
+        )
+    };
+    for more in [
+        "",
+        ",\"leaves_out\":[1,2],\"seen\":{\"at\":7}",
+        ",\"stayed\":false",
+    ] {
+        meta::set(conn, meta::SHARED_RESETS_UNREAD, &least(more)).unwrap();
+        assert_eq!(stands(&s, &channel), PAUSED, "{more}");
+        assert_eq!(said(&s, now).len(), 1, "{more}");
+    }
+    meta::set(conn, meta::SHARED_RESETS_UNREAD, &least(",\"stayed\":true")).unwrap();
+    assert_eq!(stands(&s, &channel), WRITES);
+    meta::set(conn, meta::SHARED_RESETS_UNREAD, "[{\"channel\":\"00\"}]").unwrap();
+    assert!(writes_there(conn, &s[LAPTOP].identity, &row(&s, LAPTOP, &channel)).is_err());
+}
+
+/// With one reset that an earlier version could not read and one that this
+/// version cannot, an update is what helps: the words say so.
+#[test]
+fn one_that_this_version_cannot_read_is_enough_to_say_to_update() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let channel = holds(&s, LAPTOP, 7, "review", now);
+    let own = s.key(LAPTOP);
+    let earlier = offer_by(&member(1), &channel, 21, &[own], now, 2);
+    as_an_earlier_version_left_it(&s, &earlier, false);
+    let value = later_form(&channel, &[own], now);
+    stores(&s, LAPTOP, &anew_of(&member(2), &channel, 2, value), now);
+    let (says, short, _) = said(&s, now).remove(0);
+    assert!(says.contains("Update Cordelia on this device."), "{says}");
+    assert!(short.contains("Update Cordelia on this device."), "{short}");
+}
+
+/// What was noted of a channel goes with its last row, where no list of the
+/// person's carries an act on it any more, as it goes with a drop.
+#[test]
+fn what_was_noted_goes_when_the_channel_is_forgotten() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let channel = holds(&s, LAPTOP, 7, "review", now);
+    let other = holds(&s, LAPTOP, 8, "other", now);
+    let (conn, own) = (&s[LAPTOP].conn, s.key(LAPTOP));
+    for one in [&channel, &other] {
+        let value = later_form(one, &[own], now);
+        stores(&s, LAPTOP, &anew_of(&member(1), one, 2, value), now);
+    }
+    let id = row(&s, LAPTOP, &channel).id;
+    st(kept::set_state(conn, id, State::Dropped, now)).unwrap();
+    st(pass_rows::begin_channel(conn, id, ChannelOut::Forgotten)).unwrap();
+    while crate::shared::take_out_step(conn, now).unwrap() != crate::shared::Stepped::Nothing {}
+    assert!(st(kept::channel(conn, &channel.id)).unwrap().is_none());
+    let left = meta::get(conn, meta::SHARED_RESETS_UNREAD)
+        .unwrap()
+        .unwrap();
+    assert!(!left.contains(&hex::encode(channel.id)), "{left}");
+    assert!(left.contains(&hex::encode(other.id)), "{left}");
 }
