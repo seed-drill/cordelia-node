@@ -13,7 +13,7 @@ use crate::members_read::tests::{
 };
 use crate::members_read::{CloneRead, Done, after_read};
 use crate::several::Several;
-use crate::shared::tests::{Shared, acts, bob, holds, member, stores};
+use crate::shared::tests::{Shared, acts, anew_of, bob, holds, member, stores};
 use crate::shared_anew::tests::{anew_keeping, filed_as, holds_at_line_at, written_by};
 use cordelia_storage::shared_anew::MadeRow;
 
@@ -861,6 +861,49 @@ fn a_reset_by_a_device_not_on_the_list_puts_no_line_of_its_in() {
             true
         )]
     );
+}
+
+/// One that this version cannot read is said in amber, with what to do: to
+/// update, and then to ask whoever made it, or to reset the channel where that
+/// device is not on the list (decision 2026-12-24 (no clean break), rule 6).
+#[test]
+fn a_reset_that_cannot_be_read_says_to_update() {
+    for on_the_list in [true, false] {
+        let s = bob(1);
+        let now = s.now + 10;
+        let channel = holds(&s, 0, 7, "review", now);
+        let alice = member(1);
+        write_in(&s, &channel, &[&alice], now);
+        let mut devices = vec![(member(4).public_key(), "dave")];
+        if on_the_list {
+            devices.push((alice.public_key(), "alice-laptop"));
+        }
+        let list = list_named(&channel.id, &[], &devices);
+        follows_at(&s, &list, &commit('a'), now);
+        let reset = offer_by(&alice, &channel, 21, &[alice.public_key(), s.key(0)], now);
+        let inside = reset.open(&channel.secret).unwrap();
+        let cordelia_crypto::entry::Value::Other(mut value) = inside.value else {
+            panic!("a reset is of other bytes");
+        };
+        value[0] = 7;
+        stores(&s, 0, &anew_of(&alice, &channel, 2, value), now);
+        reads(&s, &list, &commit('a'), now + 1);
+        let (who, ask) = match on_the_list {
+            true => ("alice-laptop", "ask them for the new channel line"),
+            false => (
+                "A device that is not on the list",
+                "reset it yourself, and put the line that it prints in the list",
+            ),
+        };
+        let says = format!(
+            "{who} reset review in a form that this version cannot read. This device shares it \
+             with no one new. Update Cordelia on this device. If that does not change this, {ask}."
+        );
+        assert_eq!(
+            lines(&view_now(&s, now + 1)),
+            [("reset_not_read".to_string(), says, true)]
+        );
+    }
 }
 
 /// A channel none of whose relays is the device's own is not reached:

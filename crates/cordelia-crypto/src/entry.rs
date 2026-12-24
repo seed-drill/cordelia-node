@@ -51,11 +51,16 @@
 //! (`cordelia_core::protocol` checks it when it is compiled). So what an
 //! entry says always fits, whatever its value.
 //!
-//! The chain is read strictly. A count over 100, or anything left over
-//! after the last link but the zeros that fill the content to its size,
-//! and the entry lacks what it should say: it is a version all the same,
-//! and shows nothing. [`known_to_follow`] is the one question that a chain
-//! answers.
+//! A count over 100, or a link that is not whole, and the entry lacks what
+//! it should say: it is a version all the same, and shows nothing.
+//! [`known_to_follow`] is the one question that a chain answers.
+//!
+//! **What follows the last link is passed over** (decision 2026-12-24 (no
+//! clean break), rule 7): today it is the zeros that fill the content, and a
+//! later version may say more there. Its author sealed and signed it with the
+//! rest, and [`Entry::id`] names it with the rest. Nothing here reads it or
+//! trusts it, and an entry that this version makes of another's value and
+//! chain, as at a carry, does not have it.
 //!
 //! A link may stand in a chain twice. A file that held a text, then
 //! another, then the first again descends from one version twice, and so
@@ -292,8 +297,8 @@ pub struct Inside {
     /// and a new name's chain is empty.
     ///
     /// `None` where the entry lacks what it should say: what its content
-    /// holds after its value is not a chain and the fill. It shows
-    /// nothing. No entry is made so.
+    /// holds after its value is not a chain. It shows nothing. No entry is
+    /// made so.
     pub chain: Option<Vec<Link>>,
 }
 
@@ -333,11 +338,12 @@ impl Inside {
     }
 
     /// Read what a content says, from all that its encryption held: the
-    /// form above, and then the zeros that fill the content.
+    /// form above, and then the zeros that fill the content, or what a later
+    /// version says there, which is passed over.
     ///
     /// A name and a value that are not in the form are no entry's content.
-    /// What follows them is the chain, read strictly: where it cannot be
-    /// read, the entry lacks what it should say.
+    /// What follows them is the chain: where it cannot be read, the entry
+    /// lacks what it should say.
     fn from_bytes(filled: &[u8]) -> Result<Self, EntryError> {
         let other = || EntryError::NotThisForm;
         let mut reader = Reader::new(filled);
@@ -365,20 +371,20 @@ impl Inside {
         // An entry over the bound is said to be that, whatever follows.
         within_the_bound(&name, &value)?;
 
-        let chain = chain_in(&mut reader, filled.len());
+        let chain = chain_in(&mut reader);
         Ok(Self { name, value, chain })
     }
 }
 
-/// Read an entry's chain, strictly: `reader` is at the chain's count, in
-/// a content that held `filled` bytes. `None` where the entry lacks what
-/// it should say:
+/// Read an entry's chain: `reader` is at the chain's count. `None` where the
+/// entry lacks what it should say: the count is not there, or is over 100, or
+/// a link is not whole.
 ///
-/// - the count is not there, or is over 100;
-/// - a link is not whole;
-/// - something is left over after the last link: anything but zeros, or
-///   more zeros than fill the smallest size that holds what is said.
-fn chain_in(reader: &mut Reader, filled: usize) -> Option<Vec<Link>> {
+/// What follows the last link is passed over, whatever it is and however much
+/// (decision 2026-12-24 (no clean break), rule 7): read strictly, one field
+/// more would take an entry its chain, and each edit of a later version would
+/// leave a conflict file on a device of this one.
+fn chain_in(reader: &mut Reader) -> Option<Vec<Link>> {
     let count = reader.count()?;
     if count > MAX_ENTRY_LINKS {
         return None;
@@ -389,13 +395,6 @@ fn chain_in(reader: &mut Reader, filled: usize) -> Option<Vec<Link>> {
             hash: reader.array()?,
             signer: reader.array()?,
         });
-    }
-    if !reader.rest().iter().all(|byte| *byte == 0) {
-        return None;
-    }
-    let said = filled - reader.rest().len();
-    if content_size(said) != Some(filled + ITEM_SEAL_OVERHEAD_BYTES) {
-        return None;
     }
     Some(chain)
 }
@@ -1736,22 +1735,29 @@ mod tests {
             saying(chain_of(4))
         );
 
-        // Bytes left over after the last link: anything but zeros,
-        // wherever it is.
+        // What a later version says after the last link takes the entry
+        // nothing (decision 2026-12-24 (no clean break), rule 7): anything
+        // but zeros, wherever it is, and a content in a larger size than its
+        // chain needs, with or without a field there.
         for place in [14, 15, 100, 227] {
             let mut filled = with(&counted(0, &[]), 256);
             filled[place] = 1;
-            assert_eq!(open(&filled), lacking, "{place}");
+            assert_eq!(open(&filled), saying(Vec::new()), "{place}");
         }
         let mut filled = with(&counted(2, &[a, b]), 256);
         filled[14 + 64] = 0xff;
-        assert_eq!(open(&filled), lacking);
-        // And more zeros than fill the smallest size that holds what is
-        // said: a content in a larger size than it needs.
+        assert_eq!(open(&filled), saying(vec![a, b]));
         for size in [512, 1024, 65_536] {
-            assert_eq!(open(&with(&counted(0, &[]), size)), lacking, "{size}");
-            assert_eq!(open(&with(&counted(2, &[a, b]), size)), lacking, "{size}");
+            let mut filled = with(&counted(2, &[a, b]), size);
+            assert_eq!(open(&filled), saying(vec![a, b]), "{size}");
+            filled[14 + 64..].fill(0xab);
+            assert_eq!(open(&filled), saying(vec![a, b]), "{size}");
         }
+        // It is never read as a link: a count that says fewer than are there
+        // has those it says.
+        let mut fewer = counted(2, &[a, b, c]);
+        fewer[1] = 1;
+        assert_eq!(open(&with(&fewer, 256)), saying(vec![a]));
 
         // A link that is not whole: the content ends before the chain
         // does. Six links are there, three of them zeros, and 22 bytes of
@@ -1920,22 +1926,25 @@ mod tests {
         assert!(!known_to_follow(None, &[0; 16], everyone));
 
         // As it is opened: an entry whose chain names the agreed text, and
-        // has a byte after its last link that is no fill.
+        // counts more links than a chain has.
         let says = Inside {
             chain: Some(vec![link("agreed", 1)]),
             ..text("a.md", "t")
         };
-        let mut and_more = says.to_bytes();
-        and_more.push(1);
-        let opened = saying(1, 5, "a.md", &and_more, false)
-            .open(&SECRET)
-            .unwrap();
-        assert_eq!(opened.chain, None);
+        let mut too_many = says.to_bytes();
+        let count = too_many.len() - 32 - 2;
+        too_many[count..count + 2].copy_from_slice(&[0, 101]);
+        let opened = |said: &[u8]| saying(1, 5, "a.md", said, false).open(&SECRET).unwrap();
+        assert_eq!(opened(&too_many).chain, None);
         let agreed = named("agreed");
-        assert!(!known_to_follow(opened.chain.as_deref(), &agreed, everyone));
-        // The control: without that byte, it follows.
-        let opened = entry(1, 5, &says).open(&SECRET).unwrap();
-        assert!(known_to_follow(opened.chain.as_deref(), &agreed, everyone));
+        let follows =
+            |said: &[u8]| known_to_follow(opened(said).chain.as_deref(), &agreed, everyone);
+        assert!(!follows(&too_many));
+        // The controls: as it was made, it follows; and so it does where it
+        // says more after its chain (decision 2026-12-24 (no clean break),
+        // rule 7).
+        assert!(follows(&says.to_bytes()));
+        assert!(follows(&[&says.to_bytes()[..], &[1]].concat()));
     }
 
     /// A link may stand in a chain twice. A file that one device wrote as

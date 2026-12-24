@@ -25,8 +25,8 @@ use cordelia_crypto::identity::NodeIdentity;
 use cordelia_crypto::{derive, proof};
 use cordelia_network::messages::{
     ChannelProve, EntryPull, EntryPulled, EntryPush, EntryRefused, EntryShow, EntryShowShort,
-    Protocol, PushAnswer, RelayChannelsAsk, RelayEntry, RelayPull, RelayPush, ShowAnswer,
-    WireMessage,
+    HandshakePropose, Protocol, PushAnswer, RelayChannelsAsk, RelayEntry, RelayPull, RelayPush,
+    ShowAnswer, WireMessage,
 };
 use cordelia_network::{codec, connection, transport};
 use cordelia_storage::relay::HeldChannel;
@@ -2402,6 +2402,135 @@ async fn a_first_packet_whose_address_never_answers_takes_no_place_at_a_relay() 
     for why in ["address", "subnet", "bound", "refused_for_a_time"] {
         let away = format!("cordelia_connections_turned_away_total{{why=\"{why}\"}}");
         assert_eq!(value_of(&said, &away), 0, "{why}");
+    }
+}
+
+/// A peer of [`holds_a_handshake`], for as long as it is kept.
+struct HoldsAHandshake {
+    _endpoint: quinn::Endpoint,
+    _conn: quinn::Connection,
+    // Its end of the stream: one that is dropped says to stop.
+    _stream: (quinn::SendStream, quinn::RecvStream),
+}
+
+/// A peer whose handshake `relay` waits on, dialled from the address `from`:
+/// one that `asks` for a version of the protocol that the relay does not have,
+/// and takes in nothing from then on, so that it never acknowledges the
+/// refusal; or one that says nothing. `None` where the relay turned it away.
+/// What is returned keeps it so.
+async fn holds_a_handshake(relay: &Node, from: &str, asks: bool) -> Option<HoldsAHandshake> {
+    use cordelia_core::protocol::{HANDSHAKE_MAGIC, PROTOCOL_VERSION};
+    // Its way to the relay: a path of the test's own, which loses what the
+    // relay sends once `deaf` is set.
+    let deaf = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let front = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let back = Arc::new(tokio::net::UdpSocket::bind((from, 0)).await.unwrap());
+    back.connect(("127.0.0.1", relay.p2p)).await.unwrap();
+    let here = front.local_addr().unwrap();
+    let identity = NodeIdentity::generate().unwrap();
+    let endpoint =
+        transport::create_client_endpoint(&identity, "127.0.0.1".parse().unwrap()).unwrap();
+    let client = endpoint.local_addr().unwrap();
+    {
+        let (front, back) = (front.clone(), back.clone());
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 65_536];
+            while let Ok((n, _)) = front.recv_from(&mut buf).await {
+                let _ = back.send(&buf[..n]).await;
+            }
+        });
+    }
+    {
+        let deaf = deaf.clone();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 65_536];
+            while let Ok(n) = back.recv(&mut buf).await {
+                if !deaf.load(std::sync::atomic::Ordering::SeqCst) {
+                    let _ = front.send_to(&buf[..n], client).await;
+                }
+            }
+        });
+    }
+    let conn = endpoint.connect(here, "cordelia").unwrap().await.ok()?;
+    let (mut send, recv) = conn.open_bi().await.ok()?;
+    deaf.store(true, std::sync::atomic::Ordering::SeqCst);
+    if asks {
+        let later = PROTOCOL_VERSION + 1;
+        let propose = WireMessage::HandshakePropose(HandshakePropose {
+            magic: HANDSHAKE_MAGIC,
+            version_min: later,
+            version_max: later,
+            node_id: identity.public_key().to_vec(),
+            timestamp: chrono::Utc::now().timestamp() as u64,
+            channel_digest: vec![0; 32],
+            channel_count: 0,
+            roles: vec![],
+            p2p_port: 0,
+        });
+        codec::write_protocol_byte(&mut send, Protocol::Handshake)
+            .await
+            .unwrap();
+        codec::write_frame(&mut send, &propose).await.unwrap();
+    }
+    Some(HoldsAHandshake {
+        _endpoint: endpoint,
+        _conn: conn,
+        _stream: (send, recv),
+    })
+}
+
+/// A peer that is refused at the handshake, and never acknowledges it, gains
+/// nothing over one that never speaks (decision 2026-12-24 (no clean break),
+/// rule 8): the relay waits for the refusal to arrive within the handshake's
+/// own time, and the connection counts all that while as one that is still
+/// arriving. One address dials forty times. The relay lets in as many as an
+/// address may have, and turns the rest away. A device at another address
+/// connects at once meanwhile. After the handshake's time the relay has let go
+/// of each, and a device at the first address connects. All of it is the same
+/// for forty peers that say nothing.
+///
+/// Not on a Mac: its loopback has 127.0.0.1 alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg_attr(target_os = "macos", ignore = "its loopback has one address")]
+async fn a_refused_handshake_holds_a_place_no_longer_than_one_that_never_speaks() {
+    use cordelia_core::protocol::HANDSHAKE_TIMEOUT_SECS;
+    // Another subnet than the honest device's, as a subnet has a share too.
+    const STRANGER: &str = "127.0.1.2";
+    let away = "cordelia_connections_turned_away_total{why=\"address\"}";
+    for asks in [true, false] {
+        let relay = relay_started(None);
+        let began = std::time::Instant::now();
+        let mut held = Vec::new();
+        for _ in 0..40 {
+            held.extend(holds_a_handshake(&relay, STRANGER, asks).await);
+        }
+        assert_eq!(held.len(), MAX_CONNECTIONS_PER_IP, "asks: {asks}");
+        let honest = std::time::Instant::now();
+        let device = client_of(&relay).await.expect("a device was turned away");
+        assert!(honest.elapsed() < Duration::from_secs(2), "asks: {asks}");
+        let at_the_first = client_from(STRANGER, &relay).await;
+        assert!(at_the_first.is_err(), "its share was not counted: {asks}");
+        assert!(
+            began.elapsed() < Duration::from_secs(HANDSHAKE_TIMEOUT_SECS),
+            "too slow a machine to judge by: {:?}",
+            began.elapsed()
+        );
+        let said = relay.get_text("/api/v1/metrics/load");
+        // At least one for each dial over the share: a dial's first flight is two
+        // packets, and one that comes apart from the other is counted as well.
+        let turned_away = value_of(&said, away);
+        let over = 40 + 1 - MAX_CONNECTIONS_PER_IP as u64;
+        assert!(turned_away >= over, "{turned_away}, asks: {asks}");
+
+        // Each goes at the end of the handshake's time.
+        while client_from(STRANGER, &relay).await.is_err() {
+            assert!(
+                began.elapsed() < Duration::from_secs(2 * HANDSHAKE_TIMEOUT_SECS),
+                "still held: {asks}"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert!(device.conn.close_reason().is_none());
     }
 }
 

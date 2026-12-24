@@ -1296,6 +1296,7 @@ async fn test_the_look_carries_the_word_to_come_each_class_and_how_each_relay_is
         unreachable_secs: None,
         last_tried_secs: None,
         error: None,
+        another_version: false,
         tried,
         connection: None,
     };

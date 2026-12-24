@@ -3865,6 +3865,7 @@ mod tests {
                 "pub const REMOVED_AS_KNOWN_WHY",
                 "pub fn short_why(",
                 "pub fn names_not_shown(",
+                "pub fn versions_apart(",
                 "fn of_its_names(",
                 "fn counted(",
                 "pub fn note_set_aside(",
@@ -3926,8 +3927,13 @@ mod tests {
                 "impl WayOn {",
                 "impl Pause {",
                 "pub(crate) fn paused_line(",
+                "pub(crate) const UPDATE_THIS_DEVICE",
+                "fn unread_said(",
+                "fn what_reads_it(",
+                "const A_RESET_NOT_READ",
                 "const ASK_FOR_IT",
                 "pub(crate) const LEFT_OUT_THIS_DEVICE",
+                "pub(crate) const LEFT_OUT_PERHAPS",
                 "fn another_left_out(",
                 "fn listed_and_not_kept_line(",
                 "impl NotRead {",
@@ -5357,6 +5363,10 @@ mod tests {
             Box::new(move |f| f.channel = Some(filled(13 * mib, mib, mib, "laptop"))),
             Box::new(move |f| f.channel = Some(filled(6 * mib, 4 * mib, 4 * mib, "laptop"))),
             Box::new(|f| f.no_relay_secs = Some(400)),
+            Box::new(|f| {
+                let of = |own| cordelia_api::look::versions_apart("relay.example.org:9474", own);
+                f.relays_of_another_version = vec![of(false), of(true)];
+            }),
             Box::new(|f| f.other_version = true),
             Box::new(|f| f.devices.removal_not_applied_secs = Some(60)),
             Box::new(|f| {

@@ -2259,12 +2259,14 @@ fn has_let_go_of(all: &[&Node], n: &Node, channel: &[u8; 32], quiet: &[&Node]) {
 /// A send into `name` on `n` in `dir` is refused, as an offer pauses the
 /// channel: what it says.
 fn is_paused(n: &Node, dir: &Path, name: &str) -> String {
+    is_paused_saying(n, dir, name, "Your devices send nothing more there.")
+}
+
+/// [`is_paused`], where what it says has `says`.
+fn is_paused_saying(n: &Node, dir: &Path, name: &str, says: &str) -> String {
     let said = send_refused(n, dir, name, "into the old channel")
         .expect("a send into a paused channel is refused");
-    assert!(
-        said.contains("Your devices send nothing more there."),
-        "{said}"
-    );
+    assert!(said.contains(says), "{said}");
     said
 }
 
@@ -2306,6 +2308,133 @@ fn a_pause_lasts_once_the_device_that_made_the_reset_is_quiet() {
     three.bob.start();
     let all = three.all();
     has_let_go_of(&all, &three.bob, &old, &[&three.alice]);
+    is_paused(&three.bob, &three.bob_dir, "review");
+    let after = at_the_relay_by(&three.relay, &old, &key_of(&three.bob));
+    assert_eq!(after, before, "nothing of Bob's reached the old channel");
+    moves(&all, &three.bob, "review", None);
+    assert_eq!(id_filed(&three.bob, "review"), Some(new));
+    let (bob, dir) = (&three.bob, &three.bob_dir);
+    sends_into(&all, bob, dir, "review", &[], "in the new channel");
+}
+
+/// **A reset in a form that a device cannot read stops its writing in that
+/// channel** (decision 2026-12-24 (no clean break), rule 6; T16, T23), with real
+/// processes and a relay of the test's own. Carol's device writes a reset in a
+/// form that no version has: a record of today's size with another first byte,
+/// sealed and signed as any other. The relay stores it, as it reads nothing of
+/// it. Bob's device reads it and writes nothing more there: a send is refused,
+/// nothing of his reaches the relay, and the refusal and `cordelia status` say
+/// to update. The status is amber. Then he says, at a terminal, to stay, and
+/// writes there again.
+#[test]
+fn a_reset_in_a_later_form_pauses_the_channel_until_the_person_stays() {
+    let three = Shared3::new();
+    let all = three.all();
+    let (relay, bob, carol) = (&three.relay, &three.bob, &three.carol);
+    let channel = id_filed(bob, "review").unwrap();
+    let author = identity_of(carol);
+    let name = cordelia_crypto::shared::anew_name(&author.public_key()).unwrap();
+    let secret = card_of_node(bob, &channel).secret().unwrap();
+    // Above the empty record that her device wrote when it took the channel.
+    let under = opened_at(relay, &card_of_node(bob, &channel))
+        .into_iter()
+        .filter(|(entry, inside)| entry.author == author.public_key() && inside.name == name)
+        .map(|(entry, _)| entry.rev)
+        .max()
+        .expect("the relay holds her empty record");
+    let mut later = vec![0; cordelia_core::protocol::SHARED_ANEW_VALUE_BYTES];
+    later[..2].copy_from_slice(&[0x7f, 1]);
+    let inside = Inside {
+        name,
+        value: Value::Other(later),
+        chain: Some(Vec::new()),
+    };
+    let entry = Entry::seal(&secret, &author, under + 1, &inside).unwrap();
+    let entry = entry.check().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    cordelia_storage::entries::store(&store_of(relay), &entry, now).unwrap();
+
+    wait_for("Bob's device sees the reset", &all, 300, || {
+        let status = status_json(bob);
+        let holds = status["holds"].as_array()?;
+        holds
+            .iter()
+            .any(|hold| {
+                hold["what"] == "shared_paused"
+                    && hold["says"]
+                        .as_str()
+                        .is_some_and(|says| says.contains("Update Cordelia on this device."))
+            })
+            .then_some(())
+    });
+    assert_eq!(status_json(bob)["level"], "amber");
+    let before = at_the_relay_by(relay, &channel, &key_of(bob));
+    let dir = &three.bob_dir;
+    is_paused_saying(bob, dir, "review", "Update Cordelia on this device.");
+    assert_eq!(at_the_relay_by(relay, &channel, &key_of(bob)), before);
+
+    let mut at = bob.at_terminal(&["shared", "stay", "review"]);
+    at.says("Type yes to go on").types("yes");
+    at.done();
+    sends_into(&all, bob, dir, "review", &[], "he stays, and writes here");
+}
+
+/// **What a version could not read is read at once after the update** (decision
+/// 2026-12-24 (no clean break), rule 6). Alice resets the channel without
+/// Carol, and Bob's device takes the offer. It is then put back to where an
+/// earlier version, which could not read that entry, would have left it: the
+/// offer is not known, the entry is not in its store, what it could not read is
+/// noted, and its place at the relay is past it. It starts, as after an update.
+/// The channel is paused from its first moment, and the offer is read in its
+/// first passes, with nobody's doing. He moves, and writes in the new channel.
+#[test]
+fn a_reset_that_the_version_before_could_not_read_is_read_soon_after_an_update() {
+    let mut three = Shared3::new();
+    let old = id_filed(&three.bob, "review").unwrap();
+    makes_anew(
+        &three.alice,
+        "design-review",
+        &[(key_of(&three.bob), "keep"), (key_of(&three.carol), "out")],
+        &[],
+    );
+    let new = id_filed(&three.alice, "design-review").unwrap();
+    offer_read(&three.all(), &three.bob, "review", None);
+    let maker = identity_of(&three.alice).public_key();
+    let (entry, _) = opened_at(&three.relay, &card_of_node(&three.bob, &old))
+        .into_iter()
+        .find(|(entry, inside)| {
+            entry.author == maker
+                && matches!(
+                    cordelia_crypto::shared::Anew::from_value(&inside.value),
+                    Ok(cordelia_crypto::shared::Anew::Offer(_))
+                )
+        })
+        .expect("the relay holds the offer");
+    three.bob.stop();
+    {
+        use cordelia_storage::{entries, meta, shared_anew};
+        let db = store_of(&three.bob);
+        shared_anew::forget_offers_in(&db, &old).unwrap();
+        entries::remove_author_row(&db, &old, &entry.slot, &maker, b"").unwrap();
+        let left = json!([{
+            "channel": hex::encode(old), "maker": hex::encode(maker),
+            "id": hex::encode(entry.id()), "stayed": false,
+            "version": "0.0.0-before", "asked": "0.0.0-before",
+        }]);
+        meta::set(&db, meta::SHARED_RESETS_UNREAD, &left.to_string()).unwrap();
+    }
+    assert!(!offer_kept(&three.bob, &old, &key_of(&three.alice)));
+    three.bob.start();
+    let all = three.all();
+    wait_for("Bob's device answers", &all, 30, || healthy(&three.bob));
+    let before = at_the_relay_by(&three.relay, &old, &key_of(&three.bob));
+    let asks = "This device asks its relays for it again.";
+    is_paused_saying(&three.bob, &three.bob_dir, "review", asks);
+    // Well within a minute: its places are read from in its first passes, and
+    // a pass after that is a quiet one's wait away.
+    wait_for("the offer is read", &all, 45, || {
+        offer_kept(&three.bob, &old, &key_of(&three.alice)).then_some(())
+    });
     is_paused(&three.bob, &three.bob_dir, "review");
     let after = at_the_relay_by(&three.relay, &old, &key_of(&three.bob));
     assert_eq!(after, before, "nothing of Bob's reached the old channel");

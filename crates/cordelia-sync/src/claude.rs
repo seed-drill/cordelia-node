@@ -3115,9 +3115,8 @@ mod tests {
     /// An entry by `author`, of the channel whose secret is `secret`, that
     /// holds `value` under `key` at `rev` and lacks what it should say:
     /// what follows its value in its content is not a chain and the fill.
-    /// No device makes one, so it is made here from a whole entry: after
-    /// the count of its links, which is none, a byte is put that is no
-    /// fill.
+    /// No device makes one, so it is made here from a whole entry: the
+    /// count of its links, which is none, is made one that no chain has.
     fn lacking_its_chain(
         secret: &[u8; 32],
         author: &cordelia_crypto::identity::NodeIdentity,
@@ -3152,7 +3151,7 @@ mod tests {
         .concat();
         let mut filled = cordelia_crypto::item_decrypt(&entry_key, &entry.content, &bound).unwrap();
         assert!(filled[said..].iter().all(|byte| *byte == 0));
-        filled[said] = 7;
+        filled[said - 1] = 101;
         entry.content = cordelia_crypto::item_encrypt(&entry_key, &filled, &bound).unwrap();
         // The signatures are over the content's hash: both are made again.
         let channel_key = derive::signing_key(secret).unwrap();
@@ -3162,6 +3161,36 @@ mod tests {
         let entry = entry.check().unwrap();
         assert_eq!(entry.open(secret).unwrap().chain, None);
         entry
+    }
+
+    /// The entry of `inside` as a later version could make it (decision
+    /// 2026-12-24 (no clean break), rule 7): with `more` after its chain, in
+    /// the smallest size that holds it all.
+    fn saying_more(
+        secret: &[u8; 32],
+        author: &cordelia_crypto::identity::NodeIdentity,
+        inside: &Inside,
+        rev: u64,
+        more: &[u8],
+    ) -> CheckedEntry {
+        use cordelia_core::protocol::{ITEM_SEAL_OVERHEAD_BYTES, LABEL_ENTRY_CONTENT};
+        let made = Entry::seal(secret, author, rev, inside).unwrap();
+        let entry_key = derive::entry_key(secret).unwrap();
+        let bound = [
+            LABEL_ENTRY_CONTENT,
+            &made.channel[..],
+            &made.slot[..],
+            &rev.to_be_bytes()[..],
+        ]
+        .concat();
+        let mut says = cordelia_crypto::item_decrypt(&entry_key, &made.content, &bound).unwrap();
+        let takes = 2 + inside.name.len() + 1 + 2 + inside.value.bytes().len();
+        says.truncate(takes + 2 + 32 * inside.chain.as_ref().unwrap().len());
+        says.extend_from_slice(more);
+        let size = (says.len() + ITEM_SEAL_OVERHEAD_BYTES).next_power_of_two();
+        says.resize(size - ITEM_SEAL_OVERHEAD_BYTES, 0);
+        let content = cordelia_crypto::item_encrypt(&entry_key, &says, &bound).unwrap();
+        signed_in(secret, author, made.slot, rev, content)
     }
 
     /// What `st` takes as the channel's version of `key`: what its slot
@@ -8929,6 +8958,45 @@ mod tests {
             chain: None,
         };
         assert_eq!(p.record("notes.md"), Some(taken));
+    }
+
+    /// **An entry that says more after its chain is an edit as any other**
+    /// (decision 2026-12-24 (no clean break), rule 7). The other device runs a
+    /// later version, whose entries hold a signature of 3,309 bytes there. The
+    /// folder takes its edit and keeps no conflict file, as its text is in the
+    /// chain; its own edit after it follows in turn. What this device writes
+    /// says today's form and no more.
+    #[test]
+    fn an_edit_that_says_more_after_its_chain_leaves_no_conflict_file() {
+        let p = Pair::new();
+        p.file("notes.md", "mine\n");
+        assert_eq!(p.cycle().published, 1);
+        let secret = name_secret(&p.st, NAME);
+        let inside = Inside {
+            name: "notes.md".into(),
+            value: text("theirs\n"),
+            chain: Some(vec![link(Some("mine\n"), &p.st)]),
+        };
+        let later = saying_more(&secret, &p.other.identity, &inside, 2, &[0xa5; 3309]);
+        assert_eq!(later.content.len(), 4096);
+        assert_eq!(later.open(&secret).unwrap(), inside);
+        take::take(&p.st.db.lock().unwrap(), &p.st.identity, &later, now()).unwrap();
+        assert_eq!(did(&p.cycle()), (0, 1, 0));
+        assert_eq!(files_in(&p.mem), these(&[("notes.md", "theirs\n")]));
+
+        p.file("notes.md", "mine again\n");
+        assert_eq!(did(&p.cycle()), (1, 0, 0));
+        assert_eq!(
+            said(&p.st, NAME, "notes.md").unwrap(),
+            [
+                link(Some("theirs\n"), &p.other),
+                link(Some("mine\n"), &p.st)
+            ]
+        );
+        let own = p.st.identity.public_key();
+        let held = held(&p.st, NAME);
+        let written = held.iter().find(|entry| entry.author == own).unwrap();
+        assert_eq!(written.content.len(), 256, "today's form, and no more");
     }
 
     /// A chain holds a hundred links, and the oldest fall off it. A

@@ -175,6 +175,15 @@ pub const SHARED_FIRST_HELD: &str = "shared.first_held";
 /// when the device leaves its person.
 pub const SHARED_TAKEN_OUT_OF: &str = "shared.taken_out_of";
 
+/// JSON array of the resets that this device saw in a shared channel and
+/// could not read, as a later version writes one (decision 2026-12-24 (no
+/// clean break), rule 6): for each, the channel, the key that wrote it, the
+/// entry, whether the person stayed after it, the last version that could not
+/// read it, and the last that had the channel read again for it. At most 48
+/// of a channel. It goes when the device leaves its
+/// person.
+pub const SHARED_RESETS_UNREAD: &str = "shared.resets_unread";
+
 /// Set once the steps of a version after alpha.24 have run, once, at the
 /// first whole pass at which the device stood applied under a clear change
 /// (decision 2026-12-19 (one reset), rules 3 and 4): the late entry `made/`

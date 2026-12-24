@@ -608,10 +608,13 @@ chain    a count, from 0 to 100, then for each link 32 bytes:
   `MAX_ENTRY_NAME_AND_VALUE_BYTES`). At that bound, with 100 links, the
   content is 64,675 bytes of the 65,536 it may be: the chain always fits, and
   no link is left out for room.
-- **The chain is read strictly.** A count over 100, a link that is not whole,
-  or anything after the last link but the zeros that fill the smallest size
-  which holds what is said: the entry then lacks what it should say. It is a
-  version all the same, and is known to follow nothing.
+- **A chain that cannot be read:** a count over 100, or a link that is not
+  whole. The entry then lacks what it should say. It is a version all the
+  same, and is known to follow nothing.
+- **What follows the last link is passed over** (decision 2026-12-24 (no clean
+  break), rule 7). Today it is the zeros that fill the smallest size which
+  holds what is said. A later version may say more there, and nothing here
+  reads it or trusts it.
 - **An entry that is no version:** one whose content does not open; one that
   opens to something that is not this form (a name of no bytes, a name or a
   text that is not UTF-8, a kind of value that there is not); one whose name
@@ -954,6 +957,11 @@ seals    1 byte: how many, from 1 to 48; then for each: the key (32), and
   seals in any order.
 - **Refused:** a `made` above 2^40, and an offer whose new channel is the old
   one.
+- **Of this size and in no form that this version reads:** a reset by a later
+  version. The device writes nothing more in that channel until its person acts
+  (decision 2026-12-24 (no clean break), rule 6). So a later version writes one
+  of two things in this slot, the empty record above or a reset, and each has
+  this size.
 
 ### 9.12 An Act of a List (decision 2026-10-10 §3.4)
 

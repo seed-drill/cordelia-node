@@ -52,7 +52,8 @@ and sufficient for high-latency WAN (~500ms RTT × multiple round trips).
 It is `STREAM_TIMEOUT_SECS`. Cordelia's own handshake has
 `HANDSHAKE_TIMEOUT_SECS` after it, the wait for its first stream included
 (decision 2026-10-22 (memory), rule 14), so a connection holds a place for
-at most 20 s before its peer has said its handshake.
+at most 20 s before its peer has said its handshake. The wait for a refusal
+to arrive is within that too (decision 2026-12-24 (no clean break), rule 8).
 
 **If you increase to 30s:** Stalled handshakes block accept for longer.
 Other operations (push, sync, peer-sharing) are delayed. Not recommended.

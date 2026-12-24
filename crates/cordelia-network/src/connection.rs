@@ -846,15 +846,25 @@ async fn inbound_on(
         tokio::time::timeout(Duration::from_secs(HANDSHAKE_TIMEOUT_SECS), async {
             let (mut send, mut recv) = conn.accept_bi().await.map_err(ended)?;
             let mut stream = tokio::io::join(&mut recv, &mut send);
-            handshake::accept_handshake(
+            let accepted = handshake::accept_handshake(
                 &mut stream,
                 &ctx.public_key,
                 &ctx.roles,
                 &peer_node_id,
                 ctx.p2p_port,
             )
-            .await
-            .map_err(ConnectionError::from)
+            .await;
+            if accepted.is_err() && send.finish().is_ok() {
+                // The connection closes as it is dropped, and takes with it
+                // what was not yet sent: the peer would read a connection
+                // lost, and not why it is refused. So it is kept until the
+                // peer has the refusal or closes, and at most for the
+                // handshake's own time: it holds the place of a handshake in
+                // progress for no longer than a peer that says nothing
+                // (decision 2026-12-24 (no clean break), rule 8).
+                let _ = send.stopped().await;
+            }
+            accepted.map_err(ConnectionError::from)
         })
         .await
         .map_err(|_| ConnectionError::Handshake(handshake::HandshakeError::Timeout))??;
@@ -1090,6 +1100,67 @@ mod tests {
             assert!(error.contains(how), "{error}");
             assert!(!error.contains(WORDS), "{error}");
             dials.await.unwrap();
+        }
+    }
+
+    /// A node that is refused at the handshake reads why (decision 2026-12-24
+    /// (no clean break), rule 8): the end that refuses closes the connection
+    /// only once the refusal is there. Here one that speaks only a later
+    /// version of the protocol dials, twenty times, over real QUIC.
+    #[tokio::test]
+    async fn a_node_that_is_refused_reads_why() {
+        use crate::handshake::HandshakeError;
+        use crate::messages::{HandshakePropose, Protocol, WireMessage};
+        let (id_a, id_b) = (make_test_identity(), make_test_identity());
+        let mgr_b = ConnectionManager::new(id_b.clone(), make_endpoint(&id_b), vec![], 0);
+        let b_addr = mgr_b.local_addr().unwrap();
+        let (ep_b, ctx_b) = (mgr_b.endpoint(), mgr_b.connect_context());
+        let ep_a = make_endpoint(&id_a);
+        let later = cordelia_core::protocol::PROTOCOL_VERSION + 1;
+        let propose = WireMessage::HandshakePropose(HandshakePropose {
+            magic: cordelia_core::protocol::HANDSHAKE_MAGIC,
+            version_min: later,
+            version_max: later,
+            node_id: id_a.public_key().to_vec(),
+            timestamp: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+            channel_digest: vec![0; 32],
+            channel_count: 0,
+            roles: vec![],
+            p2p_port: 0,
+        });
+        for n in 0..20 {
+            let accepting = tokio::spawn({
+                let (ep_b, ctx_b) = (ep_b.clone(), ctx_b.clone());
+                async move { inbound_accept(&ctx_b, ep_b.accept().await.unwrap()).await }
+            });
+            let conn = ep_a.connect(b_addr, "cordelia").unwrap().await.unwrap();
+            let (send, recv) = conn.open_bi().await.unwrap();
+            let mut stream = tokio::io::join(recv, send);
+            crate::codec::write_protocol_byte(&mut stream, Protocol::Handshake)
+                .await
+                .unwrap();
+            crate::codec::write_frame(&mut stream, &propose)
+                .await
+                .unwrap();
+            let answer = crate::codec::read_handshake_frame(&mut stream).await;
+            let Ok(WireMessage::HandshakeAccept(refusal)) = answer else {
+                panic!("dial {n}: {answer:?}");
+            };
+            assert_eq!(refusal.version, 0);
+            assert_eq!(
+                refusal.reject_reason.as_deref(),
+                Some("incompatible version range")
+            );
+            let ended = tokio::time::timeout(Duration::from_secs(5), conn.closed());
+            assert!(ended.await.is_ok(), "the connection ends once it is read");
+            let refused = accepting.await.unwrap().err().expect("it was refused");
+            assert!(matches!(
+                refused,
+                ConnectionError::Handshake(HandshakeError::IncompatibleVersion)
+            ));
         }
     }
 

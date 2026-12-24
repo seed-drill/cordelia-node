@@ -348,6 +348,21 @@ fn not_handing_line(why: &NotHanding, name: &str, list: &Members, identity: &str
                  device. Reset it yourself, and put the line that it prints in the list."
             ),
         },
+        // Any device that holds the channel can write one, here too.
+        NotHanding::NotRead { maker } => {
+            let (who, ask) = match list.label_of(maker) {
+                Some(label) => (label, "ask them for the new channel line"),
+                None => (
+                    "A device that is not on the list",
+                    "reset it yourself, and put the line that it prints in the list",
+                ),
+            };
+            format!(
+                "{who} reset {name} in a form that this version cannot read. This device shares \
+                 it with no one new. Update Cordelia on this device. If that does not change \
+                 this, {ask}."
+            )
+        }
         NotHanding::NotReached => format!("This device cannot reach {name} at its relays. {until}"),
         NotHanding::Full => format!("{name} is full. {until}"),
     }
@@ -641,7 +656,9 @@ fn handing(
             // A reset lasts until the list names another channel, which a
             // person sees to.
             return Ok(vec![match why {
-                NotHanding::MadeAnew { .. } => Said::amber(why.word(), says),
+                NotHanding::MadeAnew { .. } | NotHanding::NotRead { .. } => {
+                    Said::amber(why.word(), says)
+                }
                 _ => Said::plain(why.word(), says),
             }]);
         }

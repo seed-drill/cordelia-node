@@ -1631,12 +1631,13 @@ fn a_refusals_counts_are_said_with_their_nouns() {
         "{rate}"
     );
     let pause = |by: std::ops::RangeInclusive<u32>, left_out: u32| {
-        Refused::Paused(crate::shared_anew::Pause {
+        Refused::Paused(Box::new(crate::shared_anew::Pause {
+            unread: Default::default(),
             by: by.map(|n| (member(n).public_key(), 0)).collect(),
             named: true,
             left_out: (0..left_out).map(|n| member(90 + n).public_key()).collect(),
             way_on: crate::shared_anew::WayOn::a_move(),
-        })
+        }))
     };
     let paused = line_of(pause(1..=1, 1));
     assert!(
