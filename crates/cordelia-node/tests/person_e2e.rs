@@ -4787,10 +4787,13 @@ fn a_command_that_changes_anything_refuses_a_node_whose_version_it_cannot_learn(
             "{args:?}: {said}"
         );
         assert!(said.contains("Nothing was done."), "{args:?}: {said}");
+        // It holds its lock, so it runs, and nobody is told to start it
+        // (decision 2026-12-23 (socket), rule 8).
         assert!(
-            said.contains("cannot reach the local node at"),
+            said.contains("The node runs, but it did not answer in time."),
             "{args:?}: {said}"
         );
+        assert!(!said.contains("Start it with"), "{args:?}: {said}");
         let asked = silent.asked();
         assert!(asked.len() > before, "{args:?} did not ask the node");
         for (path, _) in &asked[before..] {
