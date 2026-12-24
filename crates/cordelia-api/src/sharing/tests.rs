@@ -7,6 +7,7 @@ use crate::shared::tests::{DAY, HOUR, bob, member};
 use crate::shared::{Judged, NotAShare, accept_typed};
 use cordelia_storage::meta;
 use serde_json::json;
+use std::collections::BTreeSet;
 
 /// The relay a device of these tests knows by its key.
 const AT: [u8; 32] = [3; 32];
@@ -512,6 +513,58 @@ fn a_share_waits_for_one_key_at_a_time_and_goes_after_two_hours() {
     // Where no relay ever took it, it goes when none keeps the share either.
     drop_old_shares(conn, identity, now + 91 * DAY).unwrap();
     assert!(rows::shares(conn).unwrap().is_empty());
+}
+
+/// Two channels shared with one key are in one share pair channel, and what
+/// a relay answered of the one says nothing of the other (§3.1, §8.4): once
+/// both shares are answered, nothing waits; and a delete then written over
+/// one of them waits, though the other is still at the revision that the
+/// relay answered.
+#[test]
+fn a_delete_over_one_of_two_shares_to_one_key_waits_though_both_were_answered() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let (conn, identity) = (&s[0].conn, &s[0].identity);
+    let alice = encode_public_key(&member(1).public_key()).unwrap();
+    let waits = || -> Vec<([u8; 32], bool)> {
+        let waiting = shares_to_push(conn, identity, &AT).unwrap();
+        let each = waiting.iter();
+        each.map(|(_, channel, entry)| (*channel, entry.delete))
+            .collect()
+    };
+    let answers_all = || {
+        for (key, channel, entry) in shares_to_push(conn, identity, &AT).unwrap() {
+            share_pushed(conn, &key, &channel, &AT, entry.rev).unwrap();
+        }
+    };
+    let mut channels = Vec::new();
+    for (name, at) in [("review", now), ("design", now + 1)] {
+        let plan = new_plan(conn, &relays(), name, &[]).unwrap();
+        make_new(conn, identity, &plan.what, at).unwrap();
+        let to = share_plan(conn, identity, &relays(), name, &alice, None, at).unwrap();
+        make_share(conn, identity, &relays(), &to.what, false, at).unwrap();
+        channels.push(to.what.filing.channel);
+        // The second share writes a delete over the first, which the relay
+        // answered as a share.
+        match channels[..] {
+            [review] => assert_eq!(waits(), [(review, false)]),
+            [review, design] => {
+                assert_eq!(
+                    BTreeSet::from_iter(waits()),
+                    [(review, true), (design, false)].into()
+                );
+            }
+            _ => unreachable!(),
+        }
+        answers_all();
+        assert_eq!(waits(), []);
+    }
+    // Two hours on, the second is written over too, beside the first, of
+    // which nothing changed.
+    drop_old_shares(conn, identity, now + 2 * HOUR + 2).unwrap();
+    assert_eq!(waits(), [(channels[1], true)]);
+    answers_all();
+    assert_eq!(waits(), []);
 }
 
 /// `label` refuses a key of the person's own, a key that is not one, and a

@@ -1753,6 +1753,70 @@ async fn a_pass_by_the_timer_offers_again_what_a_relay_refused_for_room() {
     assert_eq!(offered(), 0);
 }
 
+/// **A channel that a whole pass could not prove is not one with nothing to
+/// send.** The pass pushes nothing of it, and so does each whole pass after
+/// it; but a pass by the timer needs no proof, and sends what waits there.
+/// Were such a pass taken to have found nothing to send, the timer's passes
+/// would end before their turns, and nothing would ever send it.
+///
+/// So it is of a name for whose proof the connection has no place left,
+/// where the pass goes on to its end, and of one whose proof gets no answer
+/// to a proof, where the turn stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_by_the_timer_sends_what_a_whole_pass_could_not_prove() {
+    for (places, answered) in [(2, true), (MAX_CHANNELS_PROVED_ON_A_CONNECTION, false)] {
+        let of = format!("{places} places, answered: {answered}");
+        let relay = StandIn::started().await;
+        relay.holds_what_is_proved(true);
+        let mut device = Device::proving_at_most("laptop", places);
+        device.makes_the_phrase(&phrase());
+        device.holds("lab");
+        device.holds("notes");
+        let notes = device.channel("notes");
+        let file = device.writes("notes", "a.md", "what the file holds");
+        let proofs = Arc::new(AtomicU64::new(0));
+        let asked = proofs.clone();
+        relay.hook(move |request| match request {
+            WireMessage::ChannelProve(prove) if prove.channel == notes => {
+                asked.fetch_add(1, Ordering::SeqCst);
+                (!answered).then_some(Say::Answer(ShowAnswer::Held))
+            }
+            _ => None,
+        });
+        let pushed = || {
+            let of = |request: &WireMessage| match request {
+                WireMessage::EntryPush(push) => push.entries.clone(),
+                _ => Vec::new(),
+            };
+            let entries = relay.requests().iter().flat_map(of).collect::<Vec<_>>();
+            let ids = entries
+                .iter()
+                .map(|entry| Entry::from_wire(entry).unwrap().id());
+            ids.collect::<Vec<_>>()
+        };
+        device.connects_to("relay", relay.port, relay.key).await;
+        // Whole passes alone, until one writes nothing more: none sends the
+        // file.
+        for n in 0..4 {
+            device.passes().await;
+            assert!(!pushed().contains(&file.id()), "{of}: {n}");
+        }
+        let rows = device.db().total_changes();
+        device.passes().await;
+        assert_eq!(
+            device.db().total_changes(),
+            rows,
+            "{of}: it wrote something"
+        );
+        assert!(!pushed().contains(&file.id()), "{of}");
+        let proofs = proofs.load(Ordering::SeqCst);
+        assert_eq!(proofs > 0, !answered, "{of}: {proofs} proofs");
+        // The timer's pass sends it.
+        device.sends().await;
+        assert_eq!(pushed(), [file.id()], "{of}");
+    }
+}
+
 /// A show that gets no leave is made again after a wait that doubles, as
 /// what a relay refuses for room is sent again: four seconds, eight,
 /// sixteen, up to ten minutes. Nothing is shown while a wait lasts, by

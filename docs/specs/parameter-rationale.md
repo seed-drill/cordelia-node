@@ -852,9 +852,9 @@ the sync cycle gives none for what it publishes.
 
 What comes to be due by the clock alone, with nothing written:
 
-- The wait after a refusal for room, the minute's bytes and requests, and a
-  relay that does not answer. Each was in the way at that pass, so the next
-  pass by the timer runs its turns.
+- The wait after a refusal for room, the minute's bytes and requests, a relay
+  that does not answer, and a channel that a whole pass could not prove. Each
+  was in the way at that pass, so the next pass by the timer runs its turns.
 - A list of the messages channel that a bound or a mark leaves by its age,
   and what is written again once the wait for a first fetch is over. The
   whole pass finds these, within its interval.

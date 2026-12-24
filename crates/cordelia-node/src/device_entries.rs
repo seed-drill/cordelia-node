@@ -368,7 +368,8 @@ pub enum Pass {
 ///
 /// - What was in the way at that pass, which then is not quiet: the wait
 ///   after a relay's refusal for room, the minute's bytes and requests, a
-///   relay that does not answer.
+///   relay that does not answer, a channel that a whole pass could not
+///   prove.
 /// - What only a whole pass finds, within its interval: a list of the
 ///   messages channel that a bound or a mark leaves by its age, and what is
 ///   written again once the wait for a first fetch is over.
