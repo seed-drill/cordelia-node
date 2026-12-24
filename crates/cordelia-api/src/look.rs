@@ -973,6 +973,27 @@ pub fn short_why(state: State) -> &'static str {
     }
 }
 
+/// What is said of a relay that this device cannot use since the two speak no
+/// version of the protocol that both know (decision 2026-12-24 (no clean
+/// break), rule 8), called `relay`. It says no more of which is the older:
+/// what a relay answers does not say so. `own` says that it is a relay of the
+/// person's, or of someone they know, and not one that comes with Cordelia:
+/// then the update can be the relay's.
+pub fn versions_apart(relay: &str, own: bool) -> String {
+    let or_there = if own { ", or on the relay" } else { "" };
+    format!(
+        "{relay} and this device run versions that do not work together. Update Cordelia on this \
+         device{or_there}."
+    )
+}
+
+/// Whether the relay dialled at `host`, whose key is `key` as a key is
+/// written, is not one of those that come with Cordelia.
+pub fn is_an_own_relay(host: &str, key: Option<&str>) -> bool {
+    use cordelia_core::protocol::{FALLBACK_PEER_KEYS, FALLBACK_PEERS};
+    !FALLBACK_PEERS.contains(&host) && !key.is_some_and(|key| FALLBACK_PEER_KEYS.contains(&key))
+}
+
 /// What is said of the things that a device lists as names and that are
 /// no names as this version would map one (decision 2026-10-04 §16):
 /// their number, and nothing of what they hold.

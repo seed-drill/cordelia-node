@@ -751,6 +751,7 @@ async fn the_routes_ask_their_yes_and_refuse_a_field_they_do_not_know() {
             unreachable_secs: None,
             last_tried_secs: None,
             error: None,
+            another_version: false,
             tried: Default::default(),
             connection: None,
         },
@@ -761,6 +762,7 @@ async fn the_routes_ask_their_yes_and_refuse_a_field_they_do_not_know() {
             unreachable_secs: None,
             last_tried_secs: None,
             error: None,
+            another_version: false,
             tried: Default::default(),
             connection: None,
         },
@@ -856,6 +858,7 @@ async fn the_accept_route_answers_the_label_given_the_key() {
         unreachable_secs: None,
         last_tried_secs: None,
         error: None,
+        another_version: false,
         tried: Default::default(),
         connection: None,
     }];

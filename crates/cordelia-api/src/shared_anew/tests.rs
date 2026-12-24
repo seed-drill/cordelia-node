@@ -5323,6 +5323,7 @@ async fn the_listing_of_a_reset_says_which_devices_are_updated() {
         unreachable_secs: None,
         last_tried_secs: None,
         error: None,
+        another_version: false,
         tried: Default::default(),
         connection: None,
     }];

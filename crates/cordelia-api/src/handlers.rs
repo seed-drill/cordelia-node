@@ -344,6 +344,19 @@ pub(crate) async fn status_with(
         .no_relay_for(std::time::Instant::now())
         .map(|none_for| none_for.as_secs());
 
+    // Each relay that the node cannot use since the two run versions that do
+    // not work together (decision 2026-12-24 (no clean break), rule 8).
+    let relays = state.relays.read().map(|relays| relays.clone());
+    let relays_of_another_version: Vec<serde_json::Value> = relays
+        .unwrap_or_default()
+        .iter()
+        .filter(|relay| relay.another_version)
+        .map(|relay| {
+            let own = crate::look::is_an_own_relay(&relay.host, relay.key.as_deref());
+            serde_json::json!({ "relay": relay.host, "own": own })
+        })
+        .collect();
+
     // Why the node is held up, where it is (decision 2026-10-04 §10.1):
     // by what, and why in words for a person.
     let held = state
@@ -366,6 +379,7 @@ pub(crate) async fn status_with(
         // clock, which does not run while the machine sleeps (decision
         // 2026-10-04 §10.1). Null while one is connected.
         "no_relay_secs": no_relay_secs,
+        "relays_of_another_version": relays_of_another_version,
     });
     if let Some(messages) = messages {
         status["messages"] = messages.answered();

@@ -2245,6 +2245,7 @@ fn dial_errored(
                     None => ("its address changed while it was dialled".into(), false),
                 }
             }
+            None if ended == DialEnd::AnotherVersion => (ANOTHER_VERSION.to_string(), false),
             None => (error.clone(), false),
         };
         dial_failed(
@@ -2592,6 +2593,10 @@ enum DialEnd {
     /// Another key answered at the address of relays configured by key,
     /// as TLS gave it (the key that answered): the dial was closed there.
     AnotherKey([u8; 32]),
+    /// The relay speaks no version of the protocol that this node does: it
+    /// refused the dial for that, or this node refused its answer (decision
+    /// 2026-12-24 (no clean break), rule 8).
+    AnotherVersion,
     /// Refused, closed, or answered wrongly in any other way.
     Failed,
 }
@@ -2602,6 +2607,9 @@ impl DialEnd {
             cordelia_network::connection::ConnectionError::NotTheRelay(answered) => {
                 Self::AnotherKey(answered.0)
             }
+            cordelia_network::connection::ConnectionError::Handshake(
+                cordelia_network::handshake::HandshakeError::IncompatibleVersion,
+            ) => Self::AnotherVersion,
             error if error.timed_out() => Self::TimedOut,
             _ => Self::Failed,
         }
@@ -3009,6 +3017,11 @@ const SAME_RELAY: &str = "same relay";
 /// What is said of a relay that another key answered for at its address.
 const ANOTHER_KEY_ANSWERED: &str = "another key answered at this address";
 
+/// Why a relay's last dial failed where it and this node speak no version of
+/// the protocol that both know: what is said of it to a person is
+/// [`cordelia_api::look::versions_apart`]'s, which names the way on.
+const ANOTHER_VERSION: &str = "it runs a version that does not work with this one";
+
 /// What is said of a relay given no key at the place of `other`, a relay
 /// given a key (decision 2026-10-17 §1): why it is not reached, and what
 /// the person can do.
@@ -3067,6 +3080,7 @@ fn relay_snapshots(
                     unreachable_secs: None,
                     last_tried_secs: None,
                     error: Some(format!("the same relay as {}", set_up[first].host)),
+                    another_version: false,
                     tried: Default::default(),
                     connection: None,
                 };
@@ -3082,6 +3096,7 @@ fn relay_snapshots(
                     unreachable_secs: None,
                     last_tried_secs: None,
                     error: Some(NAME_DOES_NOT_RESOLVE.into()),
+                    another_version: false,
                     tried: cordelia_api::state::Tried::LookedUp,
                     connection: None,
                 };
@@ -3111,6 +3126,8 @@ fn relay_snapshots(
                     None => "connecting",
                 }
             };
+            let another_version = !passed_over
+                && failing.is_some_and(|t| t.error.as_deref() == Some(ANOTHER_VERSION));
             cordelia_api::state::RelaySnapshot {
                 host: relay.host.clone(),
                 key: key_of(relay.key),
@@ -3122,10 +3139,16 @@ fn relay_snapshots(
                     .map(|t| t.elapsed().as_secs()),
                 error: match keyless_at {
                     Some(other) if passed_over => Some(no_key_at(other)),
+                    _ if another_version => {
+                        let key = key_of(relay.key);
+                        let own = cordelia_api::look::is_an_own_relay(&relay.host, key.as_deref());
+                        Some(cordelia_api::look::versions_apart("This relay", own))
+                    }
                     _ => failing
                         .and_then(|t| t.error.clone())
                         .or_else(|| wrong_key_at.then(|| ANOTHER_KEY_ANSWERED.to_string())),
                 },
+                another_version,
                 // A relay with the wrong key, where another answers at its
                 // address, is not dialled (decision 2026-10-19 §5, S9); one
                 // given no key at a keyed relay's place is never reached.
@@ -5975,6 +5998,77 @@ mod tests {
         }
     }
 
+    /// A relay whose dial ended since the two speak no version that both know
+    /// (decision 2026-12-24 (no clean break), rule 8) is listed so, with what
+    /// to do: to update this device, or the relay, where it is not one that
+    /// comes with Cordelia, by its name or its key. Any other failure keeps
+    /// its own words, and so does this one once the relay is connected.
+    #[test]
+    fn a_relay_of_another_version_is_listed_with_what_to_do() {
+        use cordelia_core::protocol::FALLBACK_PEERS;
+        use cordelia_network::bootstrap::{Relay, default_relay_key};
+        use cordelia_network::connection::ConnectionError;
+        use cordelia_network::handshake::HandshakeError;
+        let of = |e: HandshakeError| DialEnd::of(&ConnectionError::Handshake(e));
+        assert_eq!(
+            of(HandshakeError::IncompatibleVersion),
+            DialEnd::AnotherVersion
+        );
+        assert_eq!(of(HandshakeError::Rejected("clock skew")), DialEnd::Failed);
+
+        let default = FALLBACK_PEERS[0];
+        let key = default_relay_key(default).unwrap();
+        let named =
+            |host: &str, key: Option<[u8; 32]>, last: u8| cordelia_network::bootstrap::RelayAddr {
+                host: host.into(),
+                addr: std::net::SocketAddr::from(([127, 0, 0, last], 9474)),
+                key,
+            };
+        let apart = "This relay and this device run versions that do not work together. Update \
+                     Cordelia on this device";
+        for (relay, says) in [
+            (named(default, Some(key), 1), format!("{apart}.")),
+            (named("192.0.2.1:9474", Some(key), 2), format!("{apart}.")),
+            (
+                named("relay.example.org:9474", None, 3),
+                format!("{apart}, or on the relay."),
+            ),
+        ] {
+            let set_up = [Relay {
+                host: relay.host.clone(),
+                key: relay.key,
+            }];
+            let resolved = std::slice::from_ref(&relay);
+            let mut tries: std::collections::HashMap<TriedRelay, RelayTry> = Default::default();
+            let mut ends = |ended: DialEnd| {
+                dial_errored(
+                    &mut tries,
+                    &mut Dialling::default(),
+                    (&set_up, resolved),
+                    (relay.addr, "handshake error: x".into(), ended),
+                    (10, false),
+                    None,
+                );
+                let listed = |connected: bool| {
+                    relay_snapshots(&set_up, resolved, &tries, &[], &|_| connected)
+                        .pop()
+                        .unwrap()
+                };
+                (listed(false), listed(true))
+            };
+            let (not, connected) = ends(DialEnd::AnotherVersion);
+            assert_eq!(not.error, Some(says));
+            assert_eq!(
+                (not.state.as_str(), not.another_version),
+                ("unreachable", true)
+            );
+            assert_eq!((connected.error, connected.another_version), (None, false));
+            let (failed, _) = ends(DialEnd::Failed);
+            assert_eq!(failed.error.as_deref(), Some("handshake error: x"));
+            assert!(!failed.another_version);
+        }
+    }
+
     /// A failed dial is credited as a timeout, which ends a wake's wait
     /// for the relay, only where it timed out and the relay is still at
     /// the address dialled (decision 2026-10-24 (removal), section 8; the
@@ -5990,6 +6084,7 @@ mod tests {
             (DialEnd::TimedOut, false, true),
             (DialEnd::TimedOut, true, false),
             (DialEnd::AnotherKey([3; 32]), false, false),
+            (DialEnd::AnotherVersion, false, false),
             (DialEnd::Failed, false, false),
         ] {
             let (reach, clock) = reach_of(&[(&tried, Holds::Lacks)]);

@@ -3213,6 +3213,89 @@ fn relay_that_asks() -> (u16, std::sync::mpsc::Receiver<quinn::Connection>) {
     (port, connections)
 }
 
+/// A stand-in for a relay that speaks only a later version of the protocol: it
+/// answers each handshake as a relay of this version answers a version that it
+/// does not have, and closes once the refusal is there. Its port, and its key.
+fn relay_of_a_later_version() -> (u16, String) {
+    use cordelia_network::messages::{HandshakeAccept, WireMessage};
+    use cordelia_network::{codec, transport};
+    let identity = cordelia_crypto::identity::NodeIdentity::generate().unwrap();
+    let endpoint = transport::create_endpoint(&identity, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = endpoint.local_addr().unwrap().port();
+    let refusal = WireMessage::HandshakeAccept(HandshakeAccept {
+        version: 0,
+        node_id: identity.public_key().to_vec(),
+        timestamp: 0,
+        channel_digest: vec![0; 32],
+        channel_count: 0,
+        roles: vec!["relay".into()],
+        reject_reason: Some("incompatible version range".into()),
+        p2p_port: port,
+    });
+    let key = cordelia_crypto::bech32::encode_public_key(&identity.public_key()).unwrap();
+    tokio::spawn(async move {
+        while let Some(incoming) = endpoint.accept().await {
+            let refusal = refusal.clone();
+            tokio::spawn(async move {
+                let conn = incoming.await.ok()?;
+                let (mut send, mut recv) = conn.accept_bi().await.ok()?;
+                codec::read_protocol_byte(&mut recv).await.ok()?;
+                codec::read_handshake_frame(&mut recv).await.ok()?;
+                codec::write_frame(&mut send, &refusal).await.ok()?;
+                send.finish().ok()?;
+                send.stopped().await.ok()
+            });
+        }
+    });
+    (port, key)
+}
+
+/// **Where a relay and a device speak no version that both know, the device
+/// says so, and what to do** (decision 2026-12-24 (no clean break), rule 8). A
+/// device, which follows no phrase and maps no folder, is set up with a relay
+/// that speaks only a later version. `cordelia status` says it, amber, and so
+/// does the relay's line in `cordelia peers`. The relay is not one that comes
+/// with Cordelia, so the update can be the relay's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relay_of_a_later_version_is_said_in_the_status_and_in_its_line() {
+    let (port, key) = relay_of_a_later_version();
+    let mut device = node_with_relays(
+        "laptop",
+        "personal",
+        &[(format!("127.0.0.1:{port}"), Some(key))],
+    );
+    device.start();
+    says_that_its_relay_runs_another_version(&device, port);
+}
+
+/// `device`, whose one relay is at `port` and runs a version that it cannot
+/// use, says so.
+fn says_that_its_relay_runs_another_version(device: &Node, port: u16) {
+    wait_for("device healthy", &[device], 30, || healthy(device));
+    let apart = "run versions that do not work together. Update Cordelia on this device, or on \
+                 the relay.";
+    let says = format!("127.0.0.1:{port} and this device {apart}");
+    let status = wait_for("the status says it", &[device], 60, || {
+        let status: serde_json::Value =
+            serde_json::from_str(&device.cli(&["status", "--json"])).unwrap();
+        let says = format!("memory: {says}");
+        let holds = status["holds"].as_array()?;
+        holds
+            .iter()
+            .any(|holds| holds["what"] == "relay_version" && holds["says"] == says.as_str())
+            .then_some(status.clone())
+    });
+    assert_eq!(status["level"], "amber", "{status}");
+    let line = format!("This relay and this device {apart}");
+    for (said, says) in [
+        (device.cli(&["peers"]), line),
+        (device.cli(&["status"]), says),
+    ] {
+        assert!(said.contains(&says), "{said}");
+        assert!(!said.contains("handshake"), "{said}");
+    }
+}
+
 /// What a node of alpha.19 that carries the older kind of channel asks
 /// and sends of it, asked of the node at the other end of `conn` (decision
 /// 2026-11-10 (older kind), rule 7): a sync of `channel` (0x05) is answered

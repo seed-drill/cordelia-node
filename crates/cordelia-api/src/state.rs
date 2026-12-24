@@ -2039,6 +2039,10 @@ pub struct RelaySnapshot {
     pub last_tried_secs: Option<u64>,
     /// Why the last attempt failed.
     pub error: Option<String>,
+    /// The last attempt failed because the relay and this node speak no
+    /// version of the protocol that both know (decision 2026-12-24 (no clean
+    /// break), rule 8): only an update of one of them ends that.
+    pub another_version: bool,
     /// How the node tries it while it is not connected (decision
     /// 2026-10-19 §5, S9): what the wait after a change says of a relay
     /// that lacks the change.

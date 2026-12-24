@@ -103,6 +103,10 @@ pub struct Facts {
     /// `None` while one is connected, and beside a node that does not
     /// say: a missing relay then gives no level.
     pub no_relay_secs: Option<u64>,
+    /// The relays that the node cannot use, since each and this device run
+    /// versions that do not work together (decision 2026-12-24 (no clean
+    /// break), rule 8): what is said of each, after `memory: `.
+    pub relays_of_another_version: Vec<String>,
     /// The running node is another version than this command.
     pub other_version: bool,
     /// What the node says of this person's devices.
@@ -896,7 +900,9 @@ fn reset_command(channel: &str) -> String {
 /// on, something mapped and a report: with none of them, nothing would
 /// move anyway. What is about a person's devices holds wherever this
 /// device follows a phrase, with sync on or off, and with or without a
-/// folder mapped.
+/// folder mapped. **And after the first, on any personal node that runs,** a
+/// relay that it cannot use, since the two run versions that do not work
+/// together (decision 2026-12-24 (no clean break), rule 8).
 /// 0. the personal channel past the line, as the last report that read
 ///    it found (decision 2026-10-19 §2, rule 3): first, above every line
 ///    that the overflow itself can cause;
@@ -1049,6 +1055,13 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
                 None => holds,
             });
         }
+    }
+    // Whatever is mapped, and before a relay that is only not connected: it
+    // says why, and what ends it. Only an update does, so it is said at once.
+    for says in &f.relays_of_another_version {
+        out.push(Holds::amber("relay_version", format!("memory: {says}")));
+    }
+    if of_folders {
         if let Some(secs) = f.no_relay_secs.filter(long) {
             out.push(Holds::amber(
                 "no_relay",
@@ -1347,6 +1360,16 @@ pub fn running(f: &mut Facts, live: &serde_json::Value) {
     // Only the command knows that the node is another version than it.
     f.other_version = live["version"].as_str() != Some(env!("CARGO_PKG_VERSION"));
     f.held = live["held"]["by"].as_str().map(str::to_string);
+    f.relays_of_another_version = live["relays_of_another_version"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|relay| {
+            let host = printable(relay["relay"].as_str()?);
+            let own = relay["own"] == true;
+            Some(cordelia_api::look::versions_apart(&host, own))
+        })
+        .collect();
     f.peers_hot = live["peers_hot"].as_u64().unwrap_or(0);
     f.outbox_waiting = live["outbox_waiting"].as_u64().unwrap_or(0);
     f.held_pairs = live["messages"]["held_pairs"].as_u64().unwrap_or(0);
@@ -1927,7 +1950,18 @@ mod tests {
     ];
 
     /// Each thing of the amber list, alone, in the list's order.
-    const AMBER: [(Edit, &str, &str); 12] = [
+    const AMBER: [(Edit, &str, &str); 13] = [
+        (
+            &|f| {
+                f.relays_of_another_version = vec![cordelia_api::look::versions_apart(
+                    "relay.example.org:9474",
+                    true,
+                )];
+            },
+            "relay_version",
+            "memory: relay.example.org:9474 and this device run versions that do not work \
+             together. Update Cordelia on this device, or on the relay.",
+        ),
         (
             &|f| {
                 f.peers_hot = 0;
@@ -2111,6 +2145,7 @@ mod tests {
             f.stands = "removed".into();
         });
         let amber = [
+            "relay_version",
             "no_relay",
             "other_version",
             "removal_not_applied",
@@ -2170,7 +2205,7 @@ mod tests {
         });
         assert_eq!(whats(&all_amber), amber);
         assert_eq!(all_amber.level, Some(Level::Amber));
-        assert_eq!(all_amber.summary, "memory: no relay for 6 minutes");
+        assert_eq!(all_amber.summary, AMBER[0].2);
         // Names not yet listed are said before names not yet sent, and
         // the lines of a relay that is not well after everything.
         let says: Vec<&str> = all_amber.holds.iter().map(|h| h.says.as_str()).collect();
@@ -2764,7 +2799,7 @@ mod tests {
     /// each time, with the other line after it.
     #[test]
     fn the_warning_is_shown_before_every_other_amber_memory_line() {
-        assert_eq!(AMBER.len(), 12);
+        assert_eq!(AMBER.len(), 13);
         let past = channel_of(12 * 1024 * 1024, 0, WORD);
         assert!(past.past_the_line());
         for (edit, what, says) in AMBER {
@@ -3090,7 +3125,7 @@ mod tests {
             }
             // Amber: each of the five, alone, with the state as it is
             // without it.
-            for (amber, what, says) in &AMBER[2..7] {
+            for (amber, what, says) in &AMBER[3..8] {
                 let without = with(place);
                 let shown = with(&|f| {
                     amber(f);
@@ -3101,15 +3136,17 @@ mod tests {
                 assert_eq!(whats(&shown), [*what], "{where_}");
                 assert_eq!(shown.state, without.state, "{where_}");
             }
-            // Everything amber at once: the five, in their order, and
-            // nothing that is about folders.
+            // Everything amber at once: a relay of another version, which
+            // holds on any device, the five in their order, and nothing that
+            // is about folders.
             let all = with(&|f| {
                 for (edit, _, _) in AMBER {
                     edit(f);
                 }
                 place(f);
             });
-            assert_eq!(whats(&all), OF_DEVICES, "{where_}");
+            assert_eq!(whats(&all)[0], "relay_version", "{where_}");
+            assert_eq!(whats(&all)[1..], OF_DEVICES, "{where_}");
             // A device that follows no phrase is no person's: none of
             // them holds there.
             let no_phrase = with(&|f| {
@@ -3143,7 +3180,7 @@ mod tests {
         // Sync off with errors, conflicts and no relay:
         // nothing of folders holds, and the line says off.
         let off = with(&|f| {
-            for (edit, _, _) in RED.iter().skip(8).chain(&AMBER[..2]).chain(&AMBER[7..]) {
+            for (edit, _, _) in RED.iter().skip(8).chain(&AMBER[1..3]).chain(&AMBER[8..]) {
                 edit(f);
             }
             f.sync_enabled = false;
@@ -3286,7 +3323,7 @@ mod tests {
     #[test]
     fn with_nothing_mapped_or_no_report_yet_there_is_no_amber_of_folders() {
         let of_folders = |f: &mut Facts| {
-            for (edit, _, _) in AMBER[..2].iter().chain(&AMBER[7..]) {
+            for (edit, _, _) in AMBER[1..3].iter().chain(&AMBER[8..]) {
                 edit(f);
             }
         };
@@ -3316,7 +3353,7 @@ mod tests {
         assert_eq!(no_report.summary, "memory sync starts");
         // Each thing of folders needs all three: with one of them
         // missing, none holds.
-        for (edit, what, _) in AMBER[..2].iter().chain(&AMBER[7..]) {
+        for (edit, what, _) in AMBER[1..3].iter().chain(&AMBER[8..]) {
             for missing in [
                 (&|f: &mut Facts| f.mapped = 0) as &dyn Fn(&mut Facts),
                 &|f: &mut Facts| f.report_age_secs = None,
@@ -3713,7 +3750,7 @@ mod tests {
             (State::Offline, Some(Level::Amber))
         );
         // Each thing of a person's devices leaves the state as it was.
-        for (edit, what, _) in &AMBER[2..] {
+        for (edit, what, _) in &AMBER[3..] {
             assert_eq!(of(edit), (State::Synced, Some(Level::Amber)), "{what}");
         }
         // And for every thing of the two lists, the state is what it is
@@ -4475,7 +4512,7 @@ mod tests {
     #[test]
     fn its_place_is_after_names_carried() {
         let all = with(&|f| {
-            for (edit, _, _) in &AMBER[2..] {
+            for (edit, _, _) in &AMBER[3..] {
                 edit(f);
             }
         });
@@ -4487,7 +4524,7 @@ mod tests {
             "{whats:?}"
         );
         assert!(at("relay_without_latest") < at("names"), "{whats:?}");
-        for (edit, what, says) in &AMBER[2..6] {
+        for (edit, what, says) in &AMBER[3..7] {
             let shown = with(&|f| {
                 lacking(f);
                 edit(f);
@@ -4561,7 +4598,7 @@ mod tests {
         });
         assert_eq!(whats(&none), ["no_relay"]);
         // Last: after every other amber, which it hides nothing of.
-        for (edit, what, says) in &AMBER[..10] {
+        for (edit, what, says) in &AMBER[..11] {
             let shown = with(&|f| {
                 out(f);
                 edit(f);
@@ -4667,6 +4704,53 @@ mod tests {
             });
             assert!(!whats(&shown).contains(&"relay_reads_short"), "{n}");
         }
+    }
+
+    /// A relay that refuses this device's version is said at once, whatever is
+    /// mapped, and with a relay connected or none (decision 2026-12-24 (no
+    /// clean break), rule 8): with none, before the line which says only that
+    /// there is none. It says to update this device, and the relay only where
+    /// it is not one that comes with Cordelia. The node says which relay; a
+    /// name in it that is not printable is made so.
+    #[test]
+    fn a_relay_of_another_version_is_amber_at_once_and_says_to_update() {
+        let live = |own: bool| {
+            serde_json::json!({
+                "version": env!("CARGO_PKG_VERSION"), "peers_hot": 0, "no_relay_secs": 360,
+                "relays_of_another_version": [{ "relay": "a\u{1b}[8m.example:9474", "own": own }],
+            })
+        };
+        let places: [Edit; 3] = [&|_| {}, &|f| f.sync_enabled = false, &|f| {
+            f.mapped = 0;
+            f.folders = 0;
+            f.stands = "no_phrase".into();
+        }];
+        for place in places {
+            for own in [false, true] {
+                let shown = with(&|f| {
+                    running(f, &live(own));
+                    place(f);
+                });
+                assert_eq!(whats(&shown)[0], "relay_version", "{:?}", whats(&shown));
+                assert_eq!(shown.level, Some(Level::Amber));
+                let or_there = if own { ", or on the relay" } else { "" };
+                assert_eq!(
+                    shown.holds[0].says,
+                    format!(
+                        "memory: a\\u{{1b}}[8m.example:9474 and this device run versions that do \
+                         not work together. Update Cordelia on this device{or_there}."
+                    )
+                );
+            }
+        }
+        // A node of a version before says nothing of it.
+        let quiet = with(&|f| {
+            running(
+                f,
+                &serde_json::json!({ "version": env!("CARGO_PKG_VERSION") }),
+            )
+        });
+        assert!(!whats(&quiet).contains(&"relay_version"));
     }
 
     /// The two records of 2026-10-19 place their amber lines together: the

@@ -679,8 +679,11 @@ never held, comes in only under **a word that the phrase signed:**
   `step_failed` for a step of the schema that did not finish) and why
   (`why`); `no_relay_secs`, for
   how long no relay has been connected, by the node's own clock, or null
-  while one is; and, on a personal node that stands applied and is not
-  held up, `messages` (decision 2026-10-09 §8). Working it out gives
+  while one is; `relays_of_another_version`, each relay that the node cannot
+  use since the two speak no version that both know (`relay`, the name it is
+  dialled at, and `own`, false for one that comes with Cordelia; decision
+  2026-12-24 (no clean break), rule 8); and, on a personal node that stands
+  applied and is not held up, `messages` (decision 2026-10-09 §8). Working it out gives
   places, as a show of messages does. It is absent from a relay, from a
   node of the version before, and from a device that does not stand
   applied:
@@ -733,6 +736,9 @@ never held, comes in only under **a word that the phrase signed:**
     Amber:
     - `channel_nearly_full`: the personal channel is past its warning size
       (`PERSONAL_CHANNEL_WARN_BYTES`; decision 2026-10-19 §2).
+    - `relay_version`: a relay and this device run versions that do not work
+      together, one for each such relay (decision 2026-12-24 (no clean
+      break), rule 8).
     - `no_relay`: no relay has been reached for five minutes.
     - `other_version`: the node runs another version than the command.
     - `removal_not_applied`: a removal is not yet applied by every device,
