@@ -35,6 +35,10 @@ pub struct Config {
     /// Off where nothing of it is set, and then not written (#105).
     #[serde(skip_serializing_if = "MetricsConfig::is_unset")]
     pub metrics: MetricsConfig,
+    /// Off where nothing of it is set, and then not written (decision
+    /// 2026-12-22 (secrets), rule 10).
+    #[serde(skip_serializing_if = "SecretsConfig::is_unset")]
+    pub secrets: SecretsConfig,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -407,6 +411,183 @@ impl MetricsConfig {
             ))
         })
     }
+}
+
+/// Secrets, which an agent uses by name (decision 2026-12-22 (secrets)): a
+/// trial, off by default (rule 10). The node reads `enabled` when it
+/// starts. The vaults are read by the commands, each time.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecretsConfig {
+    /// Turns secrets on for this device.
+    pub enabled: bool,
+    /// The vaults that this device can read, each by the name that a
+    /// secret's reference has for it. **Only this names a vault's
+    /// address** (rule 2): no reference holds one, and no command takes
+    /// one.
+    pub vaults: std::collections::BTreeMap<String, VaultConfig>,
+}
+
+impl SecretsConfig {
+    /// Whether nothing of it is set.
+    fn is_unset(&self) -> bool {
+        !self.enabled && self.vaults.is_empty()
+    }
+}
+
+/// One vault, as the configuration names it: `[secrets.vaults.<vault>]`. It
+/// is checked where a command uses it ([`Self::checked`]), and not when the
+/// file is loaded: a slip here stops no node.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VaultConfig {
+    /// `https://host:port`, or `http://` to a loopback address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// The vault's namespace, where it has them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    /// The file of the certificates that the vault's own is checked by,
+    /// where they are not the system's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ca_cert: Option<String>,
+    /// The full path of the program `bao`. Where it is not set, `secret
+    /// login` finds the program and keeps its path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bao: Option<String>,
+}
+
+/// A vault's settings, each of the form that rule 2 takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultSettings {
+    pub address: String,
+    pub namespace: Option<String>,
+    pub ca_cert: Option<PathBuf>,
+    pub bao: Option<PathBuf>,
+}
+
+impl VaultConfig {
+    /// These settings, or which of them this version does not take
+    /// (decision 2026-12-22 (secrets), rule 2). An empty one is not taken
+    /// for one that is not set.
+    pub fn checked(&self) -> Result<VaultSettings, NotASetting> {
+        let address = self.address.as_deref().ok_or(NotASetting::NoAddress)?;
+        if !is_a_vaults_address(address) {
+            return Err(NotASetting::Address);
+        }
+        if let Some(namespace) = &self.namespace
+            && !crate::secrets::are_segments(namespace)
+        {
+            return Err(NotASetting::Namespace);
+        }
+        let full = |path: &Option<String>, not: NotASetting| match path {
+            None => Ok(None),
+            Some(path) => {
+                let path = expand_tilde(path);
+                // The path is one line of the login's file.
+                let plain = path
+                    .to_str()
+                    .is_some_and(|path| !path.chars().any(char::is_control));
+                (path.is_absolute() && plain)
+                    .then_some(Some(path))
+                    .ok_or(not)
+            }
+        };
+        Ok(VaultSettings {
+            address: address.into(),
+            namespace: self.namespace.clone(),
+            ca_cert: full(&self.ca_cert, NotASetting::CaCert)?,
+            bao: full(&self.bao, NotASetting::Bao)?,
+        })
+    }
+}
+
+/// Which setting of a vault this version does not take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotASetting {
+    NoAddress,
+    Address,
+    Namespace,
+    CaCert,
+    Bao,
+}
+
+impl std::fmt::Display for NotASetting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoAddress => {
+                "It has no address. Give it one, such as https://vault.example.org:8200."
+            }
+            Self::Address => {
+                "Its address must be https://, a host and a port, with nothing after them. It can \
+                 be http:// only for an address of this machine, such as http://127.0.0.1:8200."
+            }
+            Self::Namespace => {
+                "Its namespace has characters that Cordelia does not take. It is made of parts \
+                 with `/` between them, and none at the end."
+            }
+            Self::CaCert => "Its ca_cert must be the full path of a file.",
+            Self::Bao => "Its bao must be the full path of the program.",
+        })
+    }
+}
+
+impl std::error::Error for NotASetting {}
+
+/// Whether `address` is one that a login may go to (decision 2026-12-22
+/// (secrets), rule 2): `https://` and a host, or `http://` and a loopback
+/// address, each with a port or without one, and nothing else.
+///
+/// **It takes one plain spelling,** so that this reading and the vault
+/// program's cannot differ: no user before the host, no path, no query, and
+/// only the bytes that a host name or an address has. A name is not a
+/// loopback address, `localhost` among them: what it leads to is the
+/// resolver's to say.
+fn is_a_vaults_address(address: &str) -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    let (loopback_alone, rest) = match address.split_once("://") {
+        Some(("https", rest)) => (false, rest),
+        Some(("http", rest)) => (true, rest),
+        _ => return false,
+    };
+    let is_a_port = |port: &str| {
+        !port.starts_with('0')
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u16>().is_ok()
+    };
+    // An IPv6 address is in brackets, and has colons of its own.
+    if let Some(rest) = rest.strip_prefix('[') {
+        let Some((host, after)) = rest.split_once(']') else {
+            return false;
+        };
+        let port_is_one = match after.strip_prefix(':') {
+            Some(port) => is_a_port(port),
+            None => after.is_empty(),
+        };
+        return port_is_one
+            && host
+                .parse::<Ipv6Addr>()
+                .is_ok_and(|ip| !loopback_alone || ip.is_loopback());
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (rest, None),
+    };
+    if port.is_some_and(|port| !is_a_port(port)) {
+        return false;
+    }
+    if loopback_alone {
+        return host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback());
+    }
+    host.len() <= 253
+        && host.split('.').all(|label| {
+            let b = label.as_bytes();
+            !b.is_empty()
+                && b.len() <= 63
+                && b.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+                && b[0] != b'-'
+                && b[b.len() - 1] != b'-'
+        })
 }
 
 // ── Defaults (configuration.md §3, sourced from protocol.rs) ───────
@@ -1128,5 +1309,172 @@ p2p_port = 8080
 
         let loaded = Config::load(&path).unwrap();
         assert_eq!(loaded.identity.entity_id, "test_a1b2");
+    }
+
+    /// Secrets are off where nothing says otherwise (decision 2026-12-22
+    /// (secrets), rule 10): a configuration that does not set them has none,
+    /// and is not written with them.
+    #[test]
+    fn test_secrets_are_off_unless_they_are_turned_on() {
+        let of = |toml: &str| -> SecretsConfig {
+            let config: Config = toml::from_str(toml).unwrap();
+            config.secrets
+        };
+        assert!(!of("").enabled);
+        assert!(!of("[secrets]\n").enabled);
+        assert!(!of("[secrets]\nenabled = false\n").enabled);
+        // A vault turns nothing on.
+        let one = of("[secrets.vaults.work]\naddress = \"https://vault.example.org:8200\"\n");
+        assert!(!one.enabled);
+        assert_eq!(one.vaults.len(), 1);
+        assert!(of("[secrets]\nenabled = true\n").enabled);
+        // Only `true` does.
+        for not_true in ["1", "\"true\"", "\"yes\""] {
+            let set = format!("[secrets]\nenabled = {not_true}\n");
+            assert!(toml::from_str::<Config>(&set).is_err(), "{not_true}");
+        }
+        let written = toml::to_string_pretty(&Config::default()).unwrap();
+        assert!(!written.contains("secrets"), "{written}");
+        let mut set = Config::default();
+        set.secrets.enabled = true;
+        set.secrets.vaults.insert(
+            "work".into(),
+            VaultConfig {
+                address: Some("https://vault.example.org".into()),
+                ..Default::default()
+            },
+        );
+        let read: Config = toml::from_str(&toml::to_string_pretty(&set).unwrap()).unwrap();
+        assert!(read.secrets.enabled);
+        assert_eq!(read.secrets.vaults, set.secrets.vaults);
+    }
+
+    /// A vault's address is `https`, or `http` to a loopback address alone,
+    /// in one plain spelling (decision 2026-12-22 (secrets), rule 2).
+    #[test]
+    fn test_a_vaults_address_is_https_or_a_loopback_address() {
+        for taken in [
+            "https://vault.example.org",
+            "https://vault.example.org:8200",
+            "https://vault",
+            "https://192.0.2.7:8200",
+            "https://[2001:db8::7]:8200",
+            "https://127.0.0.1:8200",
+            "http://127.0.0.1:8200",
+            "http://127.0.0.1",
+            "http://127.8.9.10:1",
+            "http://[::1]:8200",
+            "http://[::1]",
+        ] {
+            assert!(is_a_vaults_address(taken), "{taken}");
+        }
+        for refused in [
+            "",
+            "https://",
+            "http://",
+            "vault.example.org:8200",
+            "//vault.example.org",
+            "http://vault.example.org:8200",
+            "http://192.0.2.7:8200",
+            "http://localhost:8200",
+            "http://127.0.0.1.example.org",
+            "http://127.0.0.1@example.org",
+            "http://127.0.0.1:8200@example.org",
+            "http://127.1",
+            "http://2130706433",
+            "http://0x7f.0.0.1",
+            "http://0.0.0.0:8200",
+            "http://[2001:db8::7]:8200",
+            "http://[::ffff:192.0.2.7]:8200",
+            "http://[::1%25eth0]:8200",
+            "http://[::1]x:8200",
+            "http://[::1",
+            "https://someone@vault.example.org",
+            "https://someone:word@vault.example.org",
+            "https://vault.example.org/",
+            "https://vault.example.org/v1",
+            "https://vault.example.org?a=b",
+            "https://vault.example.org#a",
+            "https://vault.example.org:",
+            "https://vault.example.org:0",
+            "https://vault.example.org:08200",
+            "https://vault.example.org:65536",
+            "https://vault.example.org:82 00",
+            "https://vault.example.org:+82",
+            "https://vault..example.org",
+            "https://.example.org",
+            "https://-vault.example.org",
+            "https://vault_a.example.org",
+            "https://vault.example.org\n",
+            "https://vault.example.org\\@evil.example",
+            "https://v\u{430}ult.example.org",
+            "HTTPS://vault.example.org",
+            "Http://127.0.0.1",
+            " https://vault.example.org",
+            "unix:///run/vault.sock",
+            "ftp://127.0.0.1",
+            "https:vault.example.org",
+        ] {
+            assert!(!is_a_vaults_address(refused), "{refused}");
+        }
+    }
+
+    /// Each setting of a vault is checked where it is used, and the first
+    /// that is not taken is named (decision 2026-12-22 (secrets), rule 2).
+    /// A file with one still loads: a slip there stops no node.
+    #[test]
+    fn test_each_setting_of_a_vault_is_checked_where_it_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let checked = |toml: &str| {
+            std::fs::write(&path, format!("[secrets.vaults.work]\n{toml}")).unwrap();
+            let config = Config::load(&path).unwrap_or_else(|e| panic!("{toml}: {e}"));
+            config.secrets.vaults["work"].checked()
+        };
+        let address = "address = \"https://vault.example.org:8200\"\n";
+        let with = |more: &str| checked(&format!("{address}{more}"));
+        assert_eq!(
+            with(""),
+            Ok(VaultSettings {
+                address: "https://vault.example.org:8200".into(),
+                namespace: None,
+                ca_cert: None,
+                bao: None,
+            })
+        );
+        assert_eq!(
+            with("namespace = \"team/one\"\nca_cert = \"/etc/ca.pem\"\nbao = \"/usr/bin/bao\"\n"),
+            Ok(VaultSettings {
+                address: "https://vault.example.org:8200".into(),
+                namespace: Some("team/one".into()),
+                ca_cert: Some("/etc/ca.pem".into()),
+                bao: Some("/usr/bin/bao".into()),
+            })
+        );
+        assert_eq!(checked(""), Err(NotASetting::NoAddress));
+        assert_eq!(checked("address = \"\"\n"), Err(NotASetting::Address));
+        assert_eq!(
+            checked("address = \"http://vault.example.org\"\n"),
+            Err(NotASetting::Address)
+        );
+        for namespace in ["", "/", "a/", "../a", "a b", "a\\nb"] {
+            assert_eq!(
+                with(&format!("namespace = \"{namespace}\"\n")),
+                Err(NotASetting::Namespace),
+                "{namespace:?}"
+            );
+        }
+        for path in ["", "bao", "./bao", "bin/bao", "/usr/bin/bao\\nx"] {
+            assert_eq!(
+                with(&format!("bao = \"{path}\"\n")),
+                Err(NotASetting::Bao),
+                "{path:?}"
+            );
+            assert_eq!(
+                with(&format!("ca_cert = \"{path}\"\n")),
+                Err(NotASetting::CaCert),
+                "{path:?}"
+            );
+        }
     }
 }
