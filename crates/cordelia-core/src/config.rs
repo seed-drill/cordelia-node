@@ -447,8 +447,8 @@ pub struct VaultConfig {
     /// The vault's namespace, where it has them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
-    /// The file of the certificates that the vault's own is checked by,
-    /// where they are not the system's.
+    /// The file of the authority that signed the vault's certificate, where
+    /// the system does not know it. It is trusted beside the system's own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ca_cert: Option<String>,
     /// The full path of the program `bao`. Where it is not set, `secret

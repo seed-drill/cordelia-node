@@ -11,7 +11,8 @@
 //!
 //! **Base64 and hex are found over the line ends of a tool that wraps them**
 //! ([`LineEnds`]): `base64` does so at 76 characters, `openssl base64` at 64
-//! and `xxd -p` at 60.
+//! and `xxd -p` at 60. So they are inside a JSON string, which writes a line
+//! end as an escape.
 //!
 //! A value that was changed in any other way is not found: cut, reversed, or
 //! in another encoding. Nor is a line of it that is cut in two, or that is
@@ -30,7 +31,7 @@
 use std::sync::Arc;
 
 use cordelia_core::protocol::SECRET_CLEAN_WRAP_HELD_MIN_BYTES;
-use cordelia_core::secret_forms::{LINE_END_MAX, LineEnds, plain, wrapped};
+use cordelia_core::secret_forms::{Byte, LineEnds, PASSED_OVER_MAX, Written, plain, wrapped};
 use cordelia_core::secrets::SecretName;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -41,7 +42,8 @@ struct Form {
     /// Whose it is: its place in [`Forms::marks`].
     of: usize,
     /// Whether it is base64 or hex, which a tool wraps: then it is looked
-    /// for over line ends ([`LineEnds`]). None has a line end of its own.
+    /// for over line ends, in each of [`WAYS`]. None has a line end or a
+    /// backslash of its own.
     wraps: bool,
     bytes: Zeroizing<Vec<u8>>,
     /// For each length of a beginning of `bytes`, less one, the longest
@@ -49,6 +51,10 @@ struct Form {
     /// it is overwritten too.
     back: Zeroizing<Vec<u32>>,
 }
+
+/// The ways that a form which wraps is looked for. One that does not is
+/// looked for in the first alone, and passes nothing over.
+const WAYS: [Written; 2] = [Written::AsTheyAre, Written::InAJsonString];
 
 impl Form {
     fn of(of: usize, wraps: bool, bytes: Zeroizing<Vec<u8>>) -> Self {
@@ -69,6 +75,11 @@ impl Form {
             bytes,
             back,
         }
+    }
+
+    /// How many of [`WAYS`] it is looked for in, from the first on.
+    fn ways(&self) -> usize {
+        if self.wraps { WAYS.len() } else { 1 }
     }
 
     /// How much of this form the output ends in after `byte`, where it ended
@@ -94,8 +105,8 @@ pub struct Forms {
 }
 
 impl Forms {
-    /// The forms of `values`. A value that is too short to be looked for
-    /// has none ([`SecretValue::is_short`]).
+    /// The forms of `values`. A value that is too short to be looked for has
+    /// none ([`plain`]).
     pub fn of(values: &[(&SecretName, &SecretValue)]) -> Self {
         let mut all = Self {
             forms: Vec::new(),
@@ -106,9 +117,6 @@ impl Forms {
         for (name, value) in values {
             let of = all.marks.len();
             all.marks.push(format!("[secret {name}]").into_bytes());
-            if value.is_short() {
-                continue;
-            }
             let value = value.less_the_space_around();
             for (wraps, mut forms) in [(false, plain(value)), (true, wrapped(value))] {
                 // Many are the same: a value of letters and digits is its
@@ -116,8 +124,12 @@ impl Forms {
                 forms.sort_by(|one, other| one.as_slice().cmp(other));
                 forms.dedup();
                 for bytes in forms {
-                    let line_ends = if wraps { LINE_END_MAX * bytes.len() } else { 0 };
-                    all.longest = all.longest.max(bytes.len() + line_ends);
+                    let over = if wraps {
+                        PASSED_OVER_MAX * bytes.len()
+                    } else {
+                        0
+                    };
+                    all.longest = all.longest.max(bytes.len() + over);
                     all.begin[usize::from(bytes[0])].push(all.forms.len());
                     all.forms.push(Form::of(of, wraps, bytes));
                 }
@@ -127,23 +139,34 @@ impl Forms {
     }
 }
 
-/// One form that was found in the output, by its places in all of it.
+/// A stretch of the output that is all forms of one secret, by its places in
+/// all of the output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Found {
     from: u64,
-    to: u64,
     /// Whose it is.
     of: usize,
+    to: u64,
+}
+
+/// A form that the output ends in some of.
+#[derive(Clone, Copy)]
+struct Begun {
+    form: usize,
+    /// Which of [`WAYS`] it is read in.
+    way: usize,
+    /// How much of it.
+    long: usize,
 }
 
 /// One output of a program, as it is cleaned.
 pub struct Cleaner {
     forms: Arc<Forms>,
-    /// The forms that the output ends in some of now.
-    begun: Vec<usize>,
-    /// How much of each form it ends in, for every form.
-    long: Vec<usize>,
-    line_ends: LineEnds,
+    /// The forms that the output ends in some of now, and for every form
+    /// whether it is one of them, in each way.
+    begun: Vec<Begun>,
+    is_begun: Vec<[bool; WAYS.len()]>,
+    line_ends: [LineEnds; WAYS.len()],
     /// What has been read and not yet written is the first `waiting` bytes of
     /// this; the rest is zeros. The memory is taken once, so that it leaves
     /// no copy where it was as it grows.
@@ -151,8 +174,10 @@ pub struct Cleaner {
     waiting: usize,
     /// The place of the first byte of `waits` in all of the output.
     at: u64,
-    /// What was found, and not all of it passed yet.
-    found: Vec<Found>,
+    /// What was found of each secret, and is not written yet. Two that
+    /// overlap are kept as one, so all of them together are never more than
+    /// what waits has room for, however many forms end at each byte.
+    found: Vec<Vec<Found>>,
     /// Up to where a mark has been written for what was found, and for
     /// which secrets.
     marked_to: u64,
@@ -165,16 +190,17 @@ pub const READ: usize = 64 * 1024;
 impl Cleaner {
     pub fn of(forms: Arc<Forms>) -> Self {
         let most = forms.longest + READ;
-        let long = vec![0; forms.forms.len()];
+        let is_begun = vec![[false; WAYS.len()]; forms.forms.len()];
+        let found = vec![Vec::new(); forms.marks.len()];
         Self {
             forms,
             begun: Vec::new(),
-            long,
-            line_ends: LineEnds::default(),
+            is_begun,
+            line_ends: WAYS.map(LineEnds::of),
             waits: Zeroizing::new(vec![0; most]),
             waiting: 0,
             at: 0,
-            found: Vec::new(),
+            found,
             marked_to: 0,
             marked: Vec::new(),
         }
@@ -192,32 +218,34 @@ impl Cleaner {
                 self.takes_one(*byte, place);
             }
             self.writes(self.held_from(place), out);
-            self.line_ends.forgets(self.forms.longest);
+            for line_ends in &mut self.line_ends {
+                line_ends.forgets(self.forms.longest);
+            }
         }
     }
 
     /// The output has ended: put what was held back at the end of `out`.
     pub fn ends(&mut self, out: &mut Vec<u8>) {
-        for form in self.begun.drain(..) {
-            self.long[form] = 0;
-        }
+        self.begun.clear();
+        self.is_begun.fill([false; WAYS.len()]);
         self.writes(self.at + self.waiting as u64, out);
     }
 
     /// Where the longest ending of the output that could begin a form begins,
     /// before `place`, which is the end of it.
     fn held_from(&self, place: u64) -> u64 {
-        let at_a_line_end = self.line_ends.ends_the_text();
         self.begun
             .iter()
-            .filter_map(|which| {
-                let long = self.long[*which];
-                match self.forms.forms[*which].wraps {
-                    false => Some(place - long as u64),
+            .filter_map(|Begun { form, way, long }| {
+                let (line_ends, long) = (&self.line_ends[*way], *long);
+                if !self.forms.forms[*form].wraps {
+                    Some(place - long as u64)
+                } else if line_ends.ends_a_line() && long < SECRET_CLEAN_WRAP_HELD_MIN_BYTES {
                     // A few characters at a line's end are written, and the
                     // search goes on from them.
-                    true if at_a_line_end && long < SECRET_CLEAN_WRAP_HELD_MIN_BYTES => None,
-                    true => Some(self.line_ends.place_of(long)),
+                    None
+                } else {
+                    Some(line_ends.place_of(long))
                 }
             })
             .min()
@@ -227,44 +255,62 @@ impl Cleaner {
 
     /// One byte more, the last before `place`.
     fn takes_one(&mut self, byte: u8, place: u64) {
-        let over = self.line_ends.passes_over(byte);
-        let forms = &self.forms;
-        // First those that had begun, and then those that begin here.
-        let had = self.begun.len();
-        for form in &forms.begin[usize::from(byte)] {
-            if self.long[*form] == 0 {
-                self.begun.push(*form);
+        let is = self.line_ends.each_mut().map(|ends| ends.takes(byte));
+        let forms = Arc::clone(&self.forms);
+        for which in &forms.begin[usize::from(byte)] {
+            let wraps = forms.forms[*which].wraps;
+            for (way, is) in is.iter().enumerate().take(forms.forms[*which].ways()) {
+                let is_begun = &mut self.is_begun[*which][way];
+                if !*is_begun && !(wraps && *is == Byte::PassedOver) {
+                    *is_begun = true;
+                    self.begun.push(Begun {
+                        form: *which,
+                        way,
+                        long: 0,
+                    });
+                }
             }
         }
         let mut go_on = 0;
         for at in 0..self.begun.len() {
-            let which = self.begun[at];
-            let form = &forms.forms[which];
-            let mut long = match at < had {
+            let mut one = self.begun[at];
+            let form = &forms.forms[one.form];
+            one.long = match is[one.way] {
+                _ if !form.wraps => form.after(one.long, byte),
                 // Neither more of the form nor the end of it.
-                true if form.wraps && over => self.long[which],
-                true => form.after(self.long[which], byte),
-                false => 1,
+                Byte::PassedOver => one.long,
+                Byte::Taken => form.after(one.long, byte),
+                Byte::TakenApart => form.after(0, byte),
             };
-            if long == form.bytes.len() {
-                self.found.push(Found {
-                    from: match form.wraps {
-                        true => self.line_ends.place_of(long),
-                        false => place - long as u64,
-                    },
-                    to: place,
-                    of: form.of,
-                });
+            if one.long == form.bytes.len() {
+                let from = match form.wraps {
+                    true => self.line_ends[one.way].place_of(one.long),
+                    false => place - one.long as u64,
+                };
+                self.finds(form.of, from, place);
                 // What it ends in could begin the form again.
-                long = form.back[long - 1] as usize;
+                one.long = form.back[one.long - 1] as usize;
             }
-            self.long[which] = long;
-            if long > 0 {
-                self.begun[go_on] = which;
+            if one.long > 0 {
+                self.begun[go_on] = one;
                 go_on += 1;
+            } else {
+                self.is_begun[one.form][one.way] = false;
             }
         }
         self.begun.truncate(go_on);
+    }
+
+    /// The output from `from` to `to`, its end, is a form of the secret `of`.
+    fn finds(&mut self, of: usize, mut from: u64, to: u64) {
+        let found = &mut self.found[of];
+        while let Some(last) = found.last()
+            && last.to > from
+        {
+            from = from.min(last.from);
+            found.pop();
+        }
+        found.push(Found { from, of, to });
     }
 
     /// Write what waits before the place `end`, less what was found in it: no
@@ -272,9 +318,13 @@ impl Cleaner {
     fn writes(&mut self, end: u64, out: &mut Vec<u8>) {
         // Up to where all is written, or left out.
         let mut done = self.at.max(self.marked_to);
-        self.found.sort_unstable();
-        let passed = self.found.partition_point(|found| found.from < end);
-        for found in self.found.drain(..passed) {
+        let mut passed = Vec::new();
+        for found in &mut self.found {
+            let before = found.partition_point(|found| found.from < end);
+            passed.extend(found.drain(..before));
+        }
+        passed.sort_unstable();
+        for found in passed {
             if found.from >= self.marked_to {
                 // Apart from what was found before it: a mark of its own.
                 self.marked.clear();
@@ -335,51 +385,98 @@ mod tests {
         String::from_utf8_lossy(&cleaned(forms, [text])).into_owned()
     }
 
-    /// Which bytes of `text` a form that wraps is looked for over: the first
-    /// line end of each run of them, by looking at each run.
-    fn over(text: &[u8]) -> Vec<bool> {
-        let is_one = |at: usize| text.get(at).is_some_and(|b| matches!(b, b'\r' | b'\n'));
-        (0..text.len())
-            .map(|at| {
-                let begins = is_one(at) && (at == 0 || !is_one(at - 1));
-                let ends = at > 0 && text[at - 1..=at] == *b"\r\n" && (at == 1 || !is_one(at - 2));
-                begins || ends
-            })
-            .collect()
+    /// How much of the text at `at` is one line end, or the beginning of one
+    /// where the text ends in it, as each way writes it.
+    fn line_end(way: usize, text: &[u8], at: usize) -> usize {
+        let each: [[&[u8]; 3]; 2] = [[b"\r\n", b"\n", b"\r"], [br"\r\n", br"\n", br"\r"]];
+        let left = &text[at..];
+        let is_one = |end: &&[u8]| left.starts_with(end) || end.starts_with(left);
+        let one = each[way].into_iter().find(is_one);
+        one.map_or(0, |end| end.len().min(left.len()))
     }
 
-    /// How much of `form` stands in `text` from `from` on, and where that
-    /// ends: all of it, or as much as there is text for. `None` where the
-    /// text there is another.
-    fn stands(form: &Form, text: &[u8], over: &[bool], from: usize) -> Option<(usize, usize)> {
+    /// Which bytes of `text` are of a line end that JSON escapes, with a run of
+    /// them read as one line end, then one that is none, and so on.
+    fn escaped_line_ends(text: &[u8]) -> Vec<bool> {
+        let mut are = vec![false; text.len()];
+        let (mut at, mut after_one) = (0, false);
+        while at < text.len() {
+            let long = if after_one { 0 } else { line_end(1, text, at) };
+            are[at..at + long].fill(true);
+            after_one = long > 0;
+            at += match text[at] {
+                _ if after_one => long,
+                b'\\' => 2,
+                _ => 1,
+            };
+        }
+        are
+    }
+
+    /// How much of `form` stands in `text` from `from` on, read in the way
+    /// `way`, and where that ends: all of it, or as much as there is text for.
+    /// `None` where the text there is another. `line_ends` is what
+    /// [`escaped_line_ends`] says of the text.
+    fn stands(
+        form: &Form,
+        way: usize,
+        (text, line_ends): (&[u8], &[bool]),
+        from: usize,
+    ) -> Option<(usize, usize)> {
+        let json = WAYS[way] == Written::InAJsonString;
+        if form.wraps && json && line_ends[from] {
+            return None;
+        }
         let (mut long, mut at) = (0, from);
         while at < text.len() && long < form.bytes.len() {
-            if form.wraps && long > 0 && over[at] {
-                at += 1;
-            } else if text[at] == form.bytes[long] {
-                (long, at) = (long + 1, at + 1);
-            } else {
+            if form.wraps && long > 0 {
+                at += line_end(way, text, at);
+                let slash = text[at..].starts_with(br"\/") || text[at..] == *br"\";
+                at += usize::from(json && slash);
+                if at == text.len() {
+                    break;
+                }
+            }
+            if text[at] != form.bytes[long] {
                 return None;
             }
+            (long, at) = (long + 1, at + 1);
         }
         (long > 0).then_some((long, at))
+    }
+
+    /// Every form, in each way that it is looked for.
+    fn each_way(forms: &Forms) -> impl Iterator<Item = (&Form, usize)> {
+        let ways = |form| (0..Form::ways(form)).map(move |way| (form, way));
+        forms.forms.iter().flat_map(ways)
     }
 
     /// Where the longest ending of `text` begins that a form could begin
     /// with, but for the first three characters of a wrapped one at a line's
     /// end.
     fn could_begin(forms: &Forms, text: &[u8]) -> usize {
-        let over = over(text);
-        let at_a_line_end = over.last() == Some(&true);
+        let at_a_line_end = is_at_a_line_end(text);
+        let line_ends = escaped_line_ends(text);
         (0..text.len())
             .find(|from| {
-                forms.forms.iter().any(|form| {
-                    stands(form, text, &over, *from).is_some_and(|(long, _)| {
-                        long < form.bytes.len() && !(form.wraps && at_a_line_end && long < 4)
+                each_way(forms).any(|(form, way)| {
+                    let few = form.wraps && way == 0 && at_a_line_end;
+                    stands(form, way, (text, &line_ends), *from).is_some_and(|(long, to)| {
+                        to == text.len() && long < form.bytes.len() && !(few && long < 4)
                     })
                 })
             })
             .unwrap_or(text.len())
+    }
+
+    /// Whether `text` ends in the first line end of a run of them, after which
+    /// a form that had begun can go on.
+    fn is_at_a_line_end(text: &[u8]) -> bool {
+        let ends = |end: &[u8]| {
+            let before = text.strip_suffix(end);
+            before.is_some_and(|before| !matches!(before.last(), Some(b'\n' | b'\r')))
+        };
+        ends(b"\n") || ends(b"\r") || ends(b"\r\n")
     }
 
     /// What the cleaning is to write of `text`, read up to each of `reads` in
@@ -387,14 +484,14 @@ mod tests {
     /// and each byte that is in none is written, or that was written before
     /// the rest of the form was read.
     fn worked_out(forms: &Forms, text: &[u8], reads: &[usize]) -> Vec<u8> {
-        let over = over(text);
+        let line_ends = escaped_line_ends(text);
         let mut found: Vec<(usize, usize, usize)> = Vec::new();
-        for form in &forms.forms {
+        for (form, way) in each_way(forms) {
             for from in 0..text.len() {
-                if let Some((long, to)) = stands(form, text, &over, from)
+                if let Some((long, to)) = stands(form, way, (text, &line_ends), from)
                     && long == form.bytes.len()
                 {
-                    found.push((from, to, form.of));
+                    found.push((from, form.of, to));
                 }
             }
         }
@@ -408,8 +505,8 @@ mod tests {
             Some((*read, *written))
         });
         for (read, end) in settled.chain([(text.len(), text.len())]) {
-            let known = |(from, to, _): &(usize, usize, usize)| *to <= read && *from < end;
-            for (from, to, of) in found.iter().copied().filter(known) {
+            let known = |(from, _, to): &(usize, usize, usize)| *to <= read && *from < end;
+            for (from, of, to) in found.iter().copied().filter(known) {
                 if from >= covered_to {
                     out.extend_from_slice(&text[done..from.max(done)]);
                     marked.clear();
@@ -731,14 +828,96 @@ mod tests {
         }
     }
 
-    /// What is stated as not found is not: a base64 with a blank line in it,
-    /// and one that was wrapped and then indented (rule 5).
+    /// **Wrapped base64 and hex are found inside a JSON string too** (rule 5),
+    /// where a line end is an escape: as Python's `encodebytes` makes one, with
+    /// `\r\n`, and with PHP's `\/`. Wherever the reads split it, nothing of it
+    /// is left. JSON inside JSON is stated as not found, and is not.
+    #[test]
+    fn a_wrapped_form_is_found_inside_a_json_string() {
+        let value =
+            "a-token/with~more>than?one line of base64, so that a tool wraps it: 0123456789";
+        let forms = forms(&[("github", value.as_bytes())]);
+        let mark = "[secret github]";
+        let encoded = [
+            engines::STANDARD.encode(value),
+            engines::URL_SAFE.encode(value),
+            hex::encode(value),
+        ];
+        for encoded in &encoded {
+            for (width, line_end) in [(76, "\n"), (60, "\r\n"), (64, "\r"), (7, "\n"), (1, "\r\n")]
+            {
+                let wrapped = by_a_tool(encoded, width, line_end);
+                let json = serde_json::json!({ "content": wrapped }).to_string();
+                let end = serde_json::to_string(line_end).unwrap().replace('"', "");
+                let php = json.replace('/', r"\/");
+                for json in [json, php] {
+                    let left = format!(r#"{{"content":"{mark}{end}"}}"#);
+                    assert_eq!(once(&forms, json.as_bytes()), left, "{json}");
+                    let (json, step) = (json.as_bytes(), if width == 1 { 7 } else { 1 });
+                    for at in (0..=json.len()).step_by(step) {
+                        let split = cleaned(&forms, [&json[..at], &json[at..]]);
+                        assert_eq!(String::from_utf8_lossy(&split), left, "{at}");
+                    }
+                }
+            }
+            // On one line, with the `/` escaped.
+            let php = format!("\"{}\"", encoded.replace('/', r"\/"));
+            assert_eq!(once(&forms, php.as_bytes()), format!("\"{mark}\""));
+        }
+        let json = serde_json::to_string(&by_a_tool(&encoded[0], 76, "\n")).unwrap();
+        let twice = serde_json::to_string(&json).unwrap();
+        assert_eq!(once(&forms, twice.as_bytes()), twice);
+        // A backslash before a form that begins with an `n` hides nothing.
+        let forms = self::forms(&[("one", b"\x9einvented-value")]);
+        let begins_so = engines::STANDARD.encode(b"\x9einvented-value");
+        assert!(begins_so.starts_with('n'), "{begins_so}");
+        let path = format!(r"C:\{begins_so}");
+        assert_eq!(once(&forms, path.as_bytes()), r"C:\[secret one]");
+    }
+
+    /// **However many forms end at each byte, what is kept of them is small:**
+    /// a value of hundreds of lines, each the beginning of the next, in an
+    /// output that is made of them. What overlaps is one stretch.
+    #[test]
+    fn what_was_found_takes_little_memory_however_much_ends_at_each_byte() {
+        let value: Vec<String> = (17..350).map(|long| "-".repeat(long)).collect();
+        let value = value.join("\n");
+        assert!(value.len() < 65_536, "{}", value.len());
+        let forms = forms(&[("one", value.as_bytes()), ("two", &[b'-'; 9])]);
+        assert!(forms.forms.len() > 330);
+        let mut cleaner = Cleaner::of(Arc::clone(&forms));
+        for place in 1..=READ as u64 {
+            cleaner.takes_one(b'-', place);
+        }
+        let of = |of, found: &[Found]| {
+            let all = Found {
+                from: 0,
+                of,
+                to: READ as u64,
+            };
+            assert_eq!(found, [all]);
+        };
+        of(0, &cleaner.found[0]);
+        of(1, &cleaner.found[1]);
+        assert_eq!(
+            once(&forms, &vec![b'-'; READ * 2]),
+            "[secret one][secret two]"
+        );
+    }
+
+    /// What is stated as not found is not: a base64 with a blank line in it or
+    /// with a line end of `\r\r\n`, and one that was wrapped and then indented
+    /// (rule 5).
     #[test]
     fn a_blank_line_or_an_indent_ends_a_wrapped_form() {
         let forms = forms(&[("github", b"invented-value-0001")]);
         let encoded = engines::STANDARD.encode("invented-value-0001");
         let (one, two) = encoded.split_at(12);
-        for text in [format!("{one}\n\n{two}"), format!("  {one}\n  {two}")] {
+        for text in [
+            format!("{one}\n\n{two}"),
+            format!("{one}\r\r\n{two}"),
+            format!("  {one}\n  {two}"),
+        ] {
             assert_eq!(once(&forms, text.as_bytes()), text);
         }
         assert_eq!(
@@ -753,7 +932,7 @@ mod tests {
         assert_eq!(cleaner.waiting, one.len());
         cleaner.takes(&vec![b'\n'; READ * 3], &mut out);
         assert_eq!((cleaner.waiting, out.len()), (0, one.len() + READ * 3));
-        assert!(cleaner.line_ends.remembered() <= READ + 1);
+        assert!(cleaner.line_ends[0].remembered() <= READ + 1);
     }
 
     /// **An ordinary line is shown whole as soon as it is written,** though
@@ -858,13 +1037,16 @@ mod tests {
                     let form = &forms.forms[numbers.below(forms.forms.len())].bytes;
                     // As it is, or as a tool wraps it, at some width.
                     let width = [form.len(), 1 + numbers.below(6)][numbers.below(2)];
-                    let line_end = [&b"\n"[..], b"\r\n", b"\r", b"\n\n"][numbers.below(4)];
+                    let line_ends: [&[u8]; 9] = [
+                        b"\n", b"\r\n", b"\r", b"\n\n", br"\n", br"\r\n", br"\r", br"\n\n", br"\\n",
+                    ];
+                    let line_end = line_ends[numbers.below(9)];
                     let form = &form.chunks(width).collect::<Vec<_>>().join(line_end);
                     match numbers.below(5) {
                         0 => text.extend_from_slice(form),
                         1 => text.extend_from_slice(&form[..numbers.below(form.len())]),
                         2 => text.extend_from_slice(&form[numbers.below(form.len())..]),
-                        3 => text.push(b"ab0%2 pA=\n\r"[numbers.below(11)]),
+                        3 => text.push(b"ab0%2 pA=\n\r\\nr/"[numbers.below(15)]),
                         _ => text.push(numbers.below(256) as u8),
                     }
                 }
@@ -879,6 +1061,10 @@ mod tests {
                     written = could_begin(&forms, &text[..read]).max(written);
                     let waits = &cleaner.waits[..cleaner.waiting];
                     assert_eq!(waits, &text[written..read], "{round}");
+                    for found in &cleaner.found {
+                        let apart = |two: &[Found]| two[0].to <= two[1].from;
+                        assert!(found.windows(2).all(apart), "{round}: {found:?}");
+                    }
                 }
                 cleaner.ends(&mut out);
                 assert_eq!(cleaner.waiting, 0);
@@ -960,6 +1146,17 @@ mod tests {
         let bytes: usize = forms.forms.iter().map(|form| form.bytes.len()).sum();
         // What `parameter-rationale.md` says of the memory it takes.
         assert!(bytes * 5 < 250 * value.len(), "{}", bytes * 5 / value.len());
+        // One with every mark that a URL can leave as it is, so that no two of
+        // those forms are the same, and then what each form writes the longest.
+        for many in ["\u{e9}", "\u{2028}", "/<\u{e9}", "\u{1}", "\"/<"] {
+            let value = format!(
+                "-._~!*'();/?:@&=+$,#<> {}",
+                many.repeat(60_000 / many.len())
+            );
+            let forms = self::forms(&[("kube", value.as_bytes())]);
+            let bytes: usize = forms.forms.iter().map(|form| form.bytes.len()).sum();
+            assert!(bytes * 5 < 750 * value.len(), "{many:?}");
+        }
         for form in [value.clone(), engines::STANDARD.encode(&value).into_bytes()] {
             let text = [b"a", &form[..], b"b"].concat();
             let mut cleaner = Cleaner::of(Arc::clone(&forms));
@@ -972,6 +1169,24 @@ mod tests {
             assert_eq!(cleaner.waits.as_ptr(), was);
             assert!(out.starts_with(b"a[secret kube]b..."));
             assert_eq!(out.len(), "a[secret kube]b".len() + READ * 2 + 1);
+        }
+    }
+
+    /// **What waits has room for the longest form with the most line ends that
+    /// a tool can put in it:** one character on each line, and each line end the
+    /// four characters that a JSON string writes. It is found over many reads,
+    /// of which nothing is written before its end.
+    #[test]
+    fn there_is_room_for_a_long_form_and_all_of_its_line_ends() {
+        let value = "0123456789abcdef".repeat(1_500);
+        let forms = forms(&[("kube", value.as_bytes())]);
+        for line_end in ["\r\n", r"\r\n"] {
+            let text = by_a_tool(&hex::encode(&value), 1, line_end);
+            assert!(text.len() > READ * 2);
+            assert_eq!(
+                once(&forms, text.as_bytes()),
+                format!("[secret kube]{line_end}")
+            );
         }
     }
 

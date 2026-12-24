@@ -1428,7 +1428,8 @@ fn a_run_gives_the_program_the_value_and_the_agent_its_name() {
 /// **The base64 and the hex that a tool wraps are cleaned too** (rule 5): of
 /// a value longer than one of its lines, and of a key file, as `base64`
 /// writes them, and as `fold` does at the widths of `openssl base64` and
-/// `xxd -p`.
+/// `xxd -p`; and inside a JSON string, whose line ends are escapes, as a
+/// file's content comes back from many an API.
 #[test]
 fn a_run_cleans_what_a_tool_wraps() {
     let (device, vault) = a_device_that_runs();
@@ -1441,6 +1442,10 @@ fn a_run_cleans_what_a_tool_wraps() {
         printf 'user:%s' "$T" | base64
         printf %s "$T" | base64 | tr -d '\n' | fold -w 64; echo
         printf %s "$T" | od -An -v -tx1 | tr -d ' \n' | fold -w 60; echo
+        printf %s "$T" | base64 | awk '
+            BEGIN { printf "{ \"content\": \"" }
+            { printf "%s\\n", $0 }
+            END { print "\" }" }'
     "#;
     for value in [long, &key] {
         vault.has("secret/github", serde_json::json!({ "token": value }));
@@ -1451,11 +1456,19 @@ fn a_run_cleans_what_a_tool_wraps() {
         let (out, err) = out_of(&output);
         assert!(output.status.success(), "{err}");
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines.len(), 4, "{out}");
-        for (line, before) in lines.iter().zip(["", "dXNlcjp", "", ""]) {
+        assert_eq!(lines.len(), 5, "{out}");
+        let around = [
+            ("", ""),
+            ("dXNlcjp", ""),
+            ("", ""),
+            ("", ""),
+            (r#"{ "content": ""#, r#"\n" }"#),
+        ];
+        for (line, (before, after)) in lines.iter().zip(around) {
             // After it, at most the line end of the file, encoded.
-            let after = line.strip_prefix(&format!("{before}[secret github-token]"));
-            assert!(after.is_some_and(|after| after.len() <= 4), "{out}");
+            let left = line.strip_prefix(&format!("{before}[secret github-token]"));
+            let left = left.and_then(|left| left.strip_suffix(after));
+            assert!(left.is_some_and(|left| left.len() <= 4), "{out}");
         }
     }
 }
@@ -1489,19 +1502,22 @@ fn a_line_of_a_program_that_then_waits_is_shown_whole() {
         .spawn()
         .unwrap();
     use std::io::{BufRead, BufReader};
-    let mut said = String::new();
+    let (says, line) = std::sync::mpsc::channel();
     let mut out = BufReader::new(child.stdout.take().unwrap());
-    out.read_line(&mut said).unwrap();
-    assert_eq!(said, "Listening on port 8080\n");
-    assert!(
-        child.try_wait().unwrap().is_none(),
-        "it was shown only at its end"
-    );
+    std::thread::spawn(move || {
+        let mut said = String::new();
+        let _ = out.read_line(&mut said);
+        let _ = says.send(said);
+    });
+    // The program says one line and then nothing for ten minutes, so where the
+    // line is held back it is ended here, and the test says what is wrong.
+    let shown = line.recv_timeout(Duration::from_secs(30));
+    kill("TERM", child.id());
+    child.wait().unwrap();
+    assert_eq!(shown.as_deref(), Ok("Listening on port 8080\n"));
     let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
     err.next();
     assert_eq!(err.next().unwrap().unwrap(), "0", "the case that is meant");
-    kill("TERM", child.id());
-    child.wait().unwrap();
 }
 
 /// **Where anything that a run needs is not to be had, nothing starts**
@@ -1970,9 +1986,13 @@ fn a_run_passes_its_signals_on_to_its_program() {
     assert_eq!(output.status.code(), Some(137));
 }
 
-/// What a run of `script` shows at a terminal of its own where Ctrl-C is
-/// typed once the script has said that it is ready, and its exit code.
-fn interrupted_at_a_terminal(device: &Node, script: &str) -> (String, Option<i32>) {
+/// The keys that a terminal makes a signal of: Ctrl-C and Ctrl-\\.
+const INTERRUPT: u8 = 0x03;
+const QUIT: u8 = 0x1c;
+
+/// What a run of `script` shows at a terminal of its own where `key` is typed
+/// once the script has said that it is ready, and its exit code.
+fn typed_at_a_terminal(device: &Node, script: &str, key: u8) -> (String, Option<i32>) {
     use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
     use std::io::{Read, Write};
     use std::os::unix::process::CommandExt;
@@ -2009,29 +2029,31 @@ fn interrupted_at_a_terminal(device: &Node, script: &str) -> (String, Option<i32
     while let Ok(n @ 1..) = terminal.read(&mut bytes) {
         said.push_str(&String::from_utf8_lossy(&bytes[..n]));
         if !typed && said.contains("ready") {
-            terminal.write_all(&[0x03]).unwrap();
+            terminal.write_all(&[key]).unwrap();
             typed = true;
         }
     }
     (said, child.wait().unwrap().code())
 }
 
-/// Says each interrupt that it gets, for two seconds.
-const SAYS_INTERRUPTS: &str = "trap 'echo interrupted' INT; echo ready; i=0; while [ $i -lt 40 ]; \
-                               do /bin/sleep 0.05; i=$((i+1)); done; echo done";
+/// Says each interrupt and each quit that it gets, for two seconds.
+const SAYS_INTERRUPTS: &str = "trap 'echo interrupted' INT QUIT; echo ready; i=0; while [ $i -lt 40 \
+                               ]; do /bin/sleep 0.05; i=$((i+1)); done; echo done";
 
-/// An interrupt that is typed at the terminal reaches the program, by the
-/// terminal, and the run goes on until the program ends (rule 4).
+/// An interrupt or a quit that is typed at the terminal reaches the program, by
+/// the terminal, and the run goes on until the program ends (rule 4).
 #[test]
 fn an_interrupt_that_is_typed_reaches_the_program() {
     let (device, _vault) = a_device_with_a_secret();
-    let (said, code) = interrupted_at_a_terminal(&device, SAYS_INTERRUPTS);
-    assert_eq!(code, Some(0), "{said}");
-    assert_eq!(said.matches("interrupted").count(), 1, "{said}");
-    assert!(said.contains("done"), "{said}");
+    for key in [INTERRUPT, QUIT] {
+        let (said, code) = typed_at_a_terminal(&device, SAYS_INTERRUPTS, key);
+        assert_eq!(code, Some(0), "{said}");
+        assert_eq!(said.matches("interrupted").count(), 1, "{key}: {said}");
+        assert!(said.contains("done"), "{said}");
+    }
 }
 
-/// **A run does not send on an interrupt that was typed** (rule 4): the
+/// **A run does not send on an interrupt or a quit that was typed** (rule 4): the
 /// terminal sent it to the program already, and a second is, for many
 /// programs, the order to leave their work undone. Two that come at once are
 /// one to a shell, so this is seen of a program that the terminal does not
@@ -2042,10 +2064,12 @@ fn an_interrupt_that_is_typed_is_not_sent_a_second_time() {
     let (device, _vault) = a_device_with_a_secret();
     let apart = format!("exec setsid /bin/sh -c \"{SAYS_INTERRUPTS}\"").replace("$i", "\\$i");
     let apart = apart.replace("$((", "\\$((");
-    let (said, code) = interrupted_at_a_terminal(&device, &apart);
-    assert_eq!(code, Some(0), "{said}");
-    assert!(said.contains("done"), "{said}");
-    assert!(!said.contains("interrupted"), "{said}");
+    for key in [INTERRUPT, QUIT] {
+        let (said, code) = typed_at_a_terminal(&device, &apart, key);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains("done"), "{said}");
+        assert!(!said.contains("interrupted"), "{key}: {said}");
+    }
 }
 
 /// A run ends when its program ends, with all that the program wrote: it

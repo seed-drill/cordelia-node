@@ -9,7 +9,7 @@
 //!
 //! **Base64 and hex are found over the line ends of a tool that wraps them**
 //! ([`LineEnds`]): `base64` does so at 76 characters, `openssl base64` at 64
-//! and `xxd -p` at 60.
+//! and `xxd -p` at 60. So they are where a JSON string has such a text.
 //!
 //! Each form is a copy of the value, so each is in memory that is taken once
 //! and overwritten when it is dropped.
@@ -18,10 +18,16 @@ use std::collections::VecDeque;
 
 use zeroize::Zeroizing;
 
-use crate::protocol::SECRET_CLEAN_LINE_MIN_BYTES;
+use crate::protocol::{SECRET_CLEAN_LINE_MIN_BYTES, SECRET_CLEAN_MIN_BYTES};
 
-/// The value `value` in each form that no tool wraps.
+/// The value `value` in each form that no tool wraps. **A value of fewer than
+/// [`SECRET_CLEAN_MIN_BYTES`] has no form,** here and in [`wrapped`]: it would be
+/// found in ordinary text, and one of a byte or two is nothing at all in the
+/// base64 of a longer text.
 pub fn plain(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
+    if value.len() < SECRET_CLEAN_MIN_BYTES {
+        return Vec::new();
+    }
     let mut forms = vec![Zeroizing::new(value.to_vec())];
     for plain in PLAIN_IN_A_URL {
         for digits in [UPPER, LOWER] {
@@ -48,8 +54,12 @@ pub fn plain(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
     forms
 }
 
-/// The base64 and the hex of `value`, which a tool may wrap.
+/// The base64 and the hex of `value`, which a tool may wrap. A value that is
+/// too short has none, as in [`plain`].
 pub fn wrapped(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
+    if value.len() < SECRET_CLEAN_MIN_BYTES {
+        return Vec::new();
+    }
     let mut forms = vec![hex(value, LOWER), hex(value, UPPER)];
     for alphabet in [STANDARD, URL_SAFE] {
         let whole = base64(value, alphabet);
@@ -211,8 +221,44 @@ fn url_encoded(value: &[u8], plain: &[u8], digits: &[u8; 16], space: &[u8]) -> Z
     text
 }
 
-/// The most bytes of one line end: `\r\n`.
-pub const LINE_END_MAX: usize = 2;
+/// The most bytes that are passed over before one character of a form: an
+/// escaped `\r\n`, and the backslash of an escaped `/`.
+pub const PASSED_OVER_MAX: usize = 5;
+
+/// How the line ends that a tool put in its base64 or hex stand in a text.
+/// A form is looked for in each of the two ways, apart: what is a line end in
+/// the one is two characters in the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Written {
+    /// As the tool wrote them: `\n`, `\r` or `\r\n`.
+    AsTheyAre,
+    /// As a JSON string writes them, each byte as a backslash and a letter.
+    /// PHP writes `/` as `\/` there, so that is read as the character it is.
+    /// JSON inside a JSON string, whose backslashes are escaped again, is not
+    /// read so.
+    InAJsonString,
+}
+
+/// What a byte of a text is to a form that is looked for over line ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Byte {
+    /// The next character, to compare with the form's next.
+    Taken,
+    /// Part of a line end, or of an escape: the form stands where it stood.
+    PassedOver,
+    /// The next character, and nothing that the text ended in before it goes
+    /// on: a backslash stood between that was no part of a line end.
+    TakenApart,
+}
+
+/// How much of a line end the text ends in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineEnd {
+    None,
+    /// `\r`, which `\n` can go on.
+    HasReturn,
+    Whole,
+}
 
 /// A text less the line ends that a tool put in its base64 or hex, taken a
 /// byte at a time: what the forms that wrap are looked for in, and where what
@@ -221,13 +267,15 @@ pub const LINE_END_MAX: usize = 2;
 /// One line end is passed over between two characters: `\n`, `\r` or `\r\n`.
 /// A second after it is a blank line, which no tool writes in the middle, and
 /// is read as any other character: so it ends whatever had begun, and a form
-/// never stands in more than three times its own length.
-#[derive(Default)]
+/// never stands in more than `1 + PASSED_OVER_MAX` times its own length.
 pub struct LineEnds {
+    written: Written,
     /// How many bytes were not passed over.
     taken: u64,
     /// The line end that the text ends in, as far as it was passed over.
-    line_end: Option<u8>,
+    line_end: LineEnd,
+    /// Whether the text ends in a backslash that begins an escape.
+    backslash: bool,
     /// Where bytes were passed over: after how many that were taken, and how
     /// many in all by then. Those before the oldest that matters are gone.
     over: VecDeque<(u64, u64)>,
@@ -236,32 +284,78 @@ pub struct LineEnds {
 }
 
 impl LineEnds {
-    /// Whether the text ends in a line end that was passed over.
-    pub fn ends_the_text(&self) -> bool {
-        self.line_end.is_some()
+    pub fn of(written: Written) -> Self {
+        Self {
+            written,
+            taken: 0,
+            line_end: LineEnd::None,
+            backslash: false,
+            over: VecDeque::new(),
+            over_before: 0,
+        }
     }
 
-    /// How many line ends' bytes are remembered: for a test that there is a
-    /// bound.
+    /// Whether the text ends in a line end that was passed over, and so in a
+    /// line that a reader can wait for. An escaped one ends no line.
+    pub fn ends_a_line(&self) -> bool {
+        self.written == Written::AsTheyAre && self.line_end != LineEnd::None
+    }
+
+    /// How many bytes that were passed over are remembered: for a test that
+    /// there is a bound.
     pub fn remembered(&self) -> usize {
         self.over.len()
     }
 
-    /// Whether `byte`, the next of the text, is passed over.
-    pub fn passes_over(&mut self, byte: u8) -> bool {
-        let goes_on = matches!(
-            (self.line_end, byte),
-            (None, b'\n' | b'\r') | (Some(b'\r'), b'\n')
-        );
-        if !goes_on {
-            self.line_end = None;
+    /// What `byte`, the next of the text, is.
+    pub fn takes(&mut self, byte: u8) -> Byte {
+        let is = match self.written {
+            Written::AsTheyAre => match self.goes_on(byte) {
+                true => Byte::PassedOver,
+                false => Byte::Taken,
+            },
+            Written::InAJsonString => self.of_an_escape(byte),
+        };
+        if is == Byte::PassedOver {
+            let all = self.over.back().map_or(self.over_before, |(_, all)| *all);
+            self.over.push_back((self.taken, all + 1));
+        } else {
+            self.line_end = LineEnd::None;
             self.taken += 1;
-            return false;
         }
-        self.line_end = Some(byte);
-        let all = self.over.back().map_or(self.over_before, |(_, all)| *all);
-        self.over.push_back((self.taken, all + 1));
+        is
+    }
+
+    /// Whether `byte` begins a line end, or goes on with the one that the
+    /// text ends in.
+    fn goes_on(&mut self, byte: u8) -> bool {
+        self.line_end = match (self.line_end, byte) {
+            (LineEnd::None, b'\r') => LineEnd::HasReturn,
+            (LineEnd::None | LineEnd::HasReturn, b'\n') => LineEnd::Whole,
+            _ => return false,
+        };
         true
+    }
+
+    fn of_an_escape(&mut self, byte: u8) -> Byte {
+        if !self.backslash {
+            self.backslash = byte == b'\\';
+            return match self.backslash {
+                true => Byte::PassedOver,
+                false => Byte::Taken,
+            };
+        }
+        self.backslash = false;
+        let stands_for = match byte {
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b'/' => return Byte::Taken,
+            _ => return Byte::TakenApart,
+        };
+        match self.goes_on(stands_for) {
+            true => Byte::PassedOver,
+            false => Byte::TakenApart,
+        }
     }
 
     /// The place in all of the text of the first of the last `back` bytes that
@@ -386,48 +480,100 @@ mod tests {
         assert!(lines(b"one line that is long enough").is_empty());
     }
 
-    /// One line end is passed over between two characters, `\n`, `\r` or
-    /// `\r\n`, and no second one; and the place of what was taken is its place
-    /// in the text, line ends and all, also once what is older was forgotten.
+    /// A value that is too short to be looked for has no form at all, and no
+    /// form is ever empty: an empty one would be found everywhere.
     #[test]
-    fn a_line_end_is_passed_over_and_places_stay_those_of_the_text() {
-        let passed = |text: &str| -> String {
-            let mut ends = LineEnds::default();
-            text.bytes()
-                .map(|byte| if ends.passes_over(byte) { '_' } else { '.' })
-                .collect()
-        };
-        for (text, over) in [
+    fn a_short_value_has_no_form() {
+        for long in 0..SECRET_CLEAN_MIN_BYTES {
+            let value = vec![b'a'; long];
+            assert!(plain(&value).is_empty() && wrapped(&value).is_empty());
+        }
+        let value = [b'a'; SECRET_CLEAN_MIN_BYTES];
+        for forms in [plain(&value), wrapped(&value)] {
+            assert!(!forms.is_empty());
+            assert!(
+                forms
+                    .iter()
+                    .all(|form| form.len() >= SECRET_CLEAN_MIN_BYTES)
+            );
+        }
+    }
+
+    /// What each byte of `text` is: `.` for one that is taken, `|` for one
+    /// that is taken apart from what stood before it, and `_` for one that is
+    /// passed over.
+    fn read(written: Written, text: &str) -> String {
+        let mut ends = LineEnds::of(written);
+        text.bytes()
+            .map(|byte| match ends.takes(byte) {
+                Byte::Taken => '.',
+                Byte::TakenApart => '|',
+                Byte::PassedOver => '_',
+            })
+            .collect()
+    }
+
+    /// One line end is passed over between two characters, `\n`, `\r` or
+    /// `\r\n`, and no second one straight after it.
+    #[test]
+    fn one_line_end_is_passed_over_between_two_characters() {
+        for (text, is) in [
             ("ab\ncd", ".._.."),
             ("ab\r\ncd\re", "..__.._."),
             ("ab\n\ncd", ".._..."),
-            ("ab\r\n\r\nc", "..__._."),
             ("ab\n\rc", ".._.."),
+            ("ab\r\rc", ".._.."),
+            ("ab\\ncd", "......"),
         ] {
-            let said = passed(text);
-            // After a second line end the count begins again.
-            assert_eq!(said.len(), text.len());
-            let first = over.find("__").unwrap_or(over.find('_').unwrap());
-            assert_eq!(said[..=first], over[..=first], "{text:?}");
+            assert_eq!(read(Written::AsTheyAre, text), is, "{text:?}");
         }
-        let text = "abc\ndef\r\nghi\njkl";
-        for forget in [None, Some(4), Some(6)] {
-            let mut ends = LineEnds::default();
-            let mut taken = Vec::new();
-            for (place, byte) in text.bytes().enumerate() {
-                if !ends.passes_over(byte) {
-                    taken.push(place as u64);
-                }
-                if let Some(most) = forget {
-                    ends.forgets(most);
-                }
-                let most = forget.unwrap_or(taken.len()).min(taken.len());
-                for back in 1..=most {
-                    assert_eq!(
-                        ends.place_of(back),
-                        taken[taken.len() - back],
-                        "{place} {back}"
-                    );
+    }
+
+    /// **In a JSON string a line end is two characters or four, and is passed
+    /// over as a real one is,** one between two characters. `\/` is `/`. Any
+    /// other escape, a real line end and an escaped backslash are none.
+    #[test]
+    fn a_line_end_is_passed_over_as_a_json_string_writes_it() {
+        for (text, is) in [
+            (r"ab\ncd", "..__.."),
+            (r"ab\r\ncd\re", "..____..__."),
+            (r"ab\n\ncd", "..___|.."),
+            (r"ab\n\rc", "..___|."),
+            (r"ab\r\rc", "..___|."),
+            (r"ab\/cd\n\/e", ".._...___.."),
+            (r#"ab\"cd"#, ".._|.."),
+            (r"ab\u000acd", ".._|......"),
+            // JSON in a JSON string: the backslash is one itself.
+            (r"ab\\ncd", ".._|..."),
+            ("ab\ncd", "....."),
+        ] {
+            assert_eq!(read(Written::InAJsonString, text), is, "{text:?}");
+        }
+    }
+
+    /// The place of what was taken is its place in the text, with all that
+    /// was passed over, also once what is older was forgotten.
+    #[test]
+    fn places_stay_those_of_the_text() {
+        for (written, text) in [
+            (Written::AsTheyAre, "abc\ndef\r\nghi\njkl"),
+            (Written::InAJsonString, r"abc\ndef\r\ng\/i\njkl\"),
+        ] {
+            for forget in [None, Some(4), Some(6)] {
+                let mut ends = LineEnds::of(written);
+                let mut taken = Vec::new();
+                for (place, byte) in text.bytes().enumerate() {
+                    if ends.takes(byte) != Byte::PassedOver {
+                        taken.push(place as u64);
+                    }
+                    if let Some(most) = forget {
+                        ends.forgets(most);
+                    }
+                    let most = forget.unwrap_or(taken.len()).min(taken.len());
+                    for back in 1..=most {
+                        let place_of = taken[taken.len() - back];
+                        assert_eq!(ends.place_of(back), place_of, "{place} {back}");
+                    }
                 }
             }
         }
