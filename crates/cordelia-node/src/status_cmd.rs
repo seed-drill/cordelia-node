@@ -133,6 +133,7 @@ pub(crate) fn cmd_status(
         for file in &status.facts.too_large {
             details.push(format!("Too large to sync: {file}"));
         }
+        details.extend(status.facts.holds_a_secret.iter().cloned());
         for e in &status.facts.errors {
             details.push(format!("Error: {e}"));
         }
@@ -240,6 +241,7 @@ pub(crate) fn cmd_status(
                         "error": f["error"],
                         "conflicts": f["conflict_files"],
                         "too_large": f["too_large"],
+                        "holds_a_secret": f["holds_a_secret"],
                         // Files that could not be synced in the last
                         // cycle, each with why: always a list. Past the
                         // first hundred they are only counted.
@@ -586,6 +588,7 @@ pub(crate) fn folder_facts(facts: &mut indicator::Facts, report: &serde_json::Va
                 .into_iter()
                 .map(|name| format!("{folder}/memory/{name}")),
         );
+        facts.holds_a_secret.extend(stopped_by_secrets(f));
         // A folder that does not sync waits for nothing.
         if f["waiting"].as_bool().unwrap_or(false) && syncs(f) {
             facts.projects_waiting += 1;

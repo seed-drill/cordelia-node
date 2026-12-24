@@ -730,6 +730,9 @@ never held, comes in only under **a word that the phrase signed:**
     - `stalled`: memory sync has stopped reporting.
     - `conflicts`: a memory folder holds conflict copies.
     - `too_large`: a memory file is too large to sync.
+    - `holds_a_secret`: a memory file has the value of a secret in it, or the
+      check of it took too long, so it is not synced (decision 2026-12-22
+      (secrets), rule 7).
 
     Amber:
     - `channel_nearly_full`: the personal channel is past its warning size

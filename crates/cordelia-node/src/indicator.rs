@@ -70,6 +70,9 @@ pub struct Facts {
     pub conflicts: Vec<String>,
     /// Memory files that are too large to sync (full paths).
     pub too_large: Vec<String>,
+    /// Memory files that are not synced because of a secret's value
+    /// (decision 2026-12-22 (secrets), rule 7), each in words, with its path.
+    pub holds_a_secret: Vec<String>,
     /// Folders that wait for their channel to be fetched from a relay
     /// before their first cycle there (decision 2026-10-04 §6).
     pub projects_waiting: usize,
@@ -1026,6 +1029,10 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
                 format!("memory: {files} too large"),
             ));
         }
+        if !f.holds_a_secret.is_empty() {
+            let says = holds_a_secret_says(f.holds_a_secret.len());
+            out.push(Holds::red("holds_a_secret", says));
+        }
     }
 
     let long = |secs: &u64| *secs > AMBER_WAIT_SECS;
@@ -1624,6 +1631,9 @@ fn of_its_folders(f: &Facts) -> (State, String) {
             format!("memory: {n} {} too large", plural(n, "file")),
         );
     }
+    if !f.holds_a_secret.is_empty() {
+        return (Attention, holds_a_secret_says(f.holds_a_secret.len()));
+    }
     if f.folders == 0 {
         return (Off, "memory: nothing mapped".into());
     }
@@ -1644,6 +1654,14 @@ fn of_its_folders(f: &Facts) -> (State, String) {
         );
     }
     (Synced, "memory synced".into())
+}
+
+/// The memory files that a secret stops, in a line.
+fn holds_a_secret_says(files: usize) -> String {
+    match files {
+        1 => "memory: a secret stops 1 file".into(),
+        n => format!("memory: a secret stops {n} files"),
+    }
 }
 
 /// The mark of amber: the line's, and that of each amber line the plain
@@ -1841,7 +1859,7 @@ mod tests {
 
     /// Each thing of the red list, alone: what makes it, its word, and
     /// what the line says of it.
-    const RED: [(Edit, &str, &str); 12] = [
+    const RED: [(Edit, &str, &str); 13] = [
         (
             &|f| f.stands = "removed".into(),
             "stopped",
@@ -1887,6 +1905,11 @@ mod tests {
             &|f| f.errors = vec!["x".into()],
             "errors",
             "memory sync error",
+        ),
+        (
+            &|f| f.holds_a_secret = vec!["x".into()],
+            "holds_a_secret",
+            "memory: a secret stops 1 file",
         ),
         (
             &|f| f.report_age_secs = Some(STALE_REPORT_SECS + 1),
@@ -2109,6 +2132,7 @@ mod tests {
             "stalled",
             "conflicts",
             "too_large",
+            "holds_a_secret",
         ];
         let both: Vec<&str> = red.iter().chain(amber.iter()).copied().collect();
         assert_eq!(whats(&stopped), both);
@@ -2123,7 +2147,7 @@ mod tests {
         let mut red_with_no_phrase = red.to_vec();
         red_with_no_phrase[0] = "held";
         red_with_no_phrase[1] = "no_phrase";
-        assert_eq!(whats(&no_phrase)[..6], red_with_no_phrase);
+        assert_eq!(whats(&no_phrase)[..red.len()], red_with_no_phrase);
         // Answered with a change that it could not apply, with nothing
         // else of the device's own: in the first place too.
         let not_applied = with(&|f| {

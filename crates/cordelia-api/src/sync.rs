@@ -77,6 +77,7 @@ fn status(state: &AppState) -> Result<SyncStatusResponse, ApiError> {
         Ok(crate::at_relays::Stands::Stopped(_)) => "not_opened",
         Err(e) => return Err(ApiError::Internal(e.to_string())),
     };
+    let leaks = &state.secrets.leaks;
     Ok(SyncStatusResponse {
         enabled: dir.is_some(),
         dir,
@@ -88,10 +89,14 @@ fn status(state: &AppState) -> Result<SyncStatusResponse, ApiError> {
         home_name: meta::get(&db, meta::SYNC_CLAUDE_HOME_NAME)?,
         generation: state.sync_control.generation(),
         report,
+        // A cycle that checks one file after another for the values of secrets
+        // goes on, however long that takes.
         no_report_secs: state
             .sync_control
             .no_report_for(state.started_at, std::time::Instant::now())
+            .min(leaks.since_a_check().unwrap_or(std::time::Duration::MAX))
             .as_secs(),
+        checking: leaks.checking_long(),
         last_change_at,
         stands,
         held: state.held.why().map(|held| held.says().to_string()),

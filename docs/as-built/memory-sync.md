@@ -24,7 +24,10 @@ Each cycle (every 5 s) reads a name's channel, plans every file against it,
 and writes the result. A file syncs if it is a regular file with a plain
 name: no `/` or `\`, not hidden, at most 255 bytes, not a link, and text
 (UTF-8). Its name and text together must fit 60 KiB. A file that cannot is
-reported (a file too large shows red) and is never deleted anywhere.
+reported (a file too large shows red) and is never deleted anywhere. So is a
+file that has the value of a secret in it which ran on this device: it stays
+as it is, and the other devices keep its last version (decision 2026-12-22
+(secrets), rule 7).
 Writes go to a temporary file and then rename.
 
 The unit of storage is an **entry**: one per author (device key) per
