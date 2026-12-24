@@ -50,9 +50,10 @@ path = "junit.xml"
 
 # The tests that macos.yml runs on one of GitHub's Macs. It has 3 or 4
 # cores, and one job runs what CI's shards share. The longest of these tests
-# took five minutes there, and six and a half on another Mac (24 December
-# 2026). A test is stopped after 45, about seven times as long: a test that
-# is only slow must not make a night red, and one that hangs costs only time.
+# took under six minutes there, and six and a half on another Mac (24
+# December 2026). A test is stopped after 45, about seven times as long: a
+# test that is only slow must not make a night red, and one that hangs costs
+# only time.
 [profile.ci-macos]
 fail-fast = false
 retries = 0
