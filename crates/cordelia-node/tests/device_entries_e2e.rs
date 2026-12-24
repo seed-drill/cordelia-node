@@ -9318,6 +9318,9 @@ async fn one_round_of_a_read_runs_at_a_time_on_the_node() {
     relay.hook(move |request| {
         if let WireMessage::EntryPull(pull) = request {
             seen.lock().unwrap().push(pull.channel);
+            // A page that takes no time has the first read ask all that a
+            // device asks a relay in a minute, and leaves the second none.
+            std::thread::sleep(Duration::from_millis(2));
         }
         None
     });
