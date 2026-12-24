@@ -252,6 +252,36 @@ fn a_status_asked_again_checks_no_signature_and_no_key_again() {
     assert_eq!(least, Some([0; 3]));
 }
 
+thread_local! {
+    /// The statements that ran while [`traced`] was the connection's.
+    static RAN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn traced(sql: &str) {
+    RAN.with(|ran| ran.borrow_mut().push(sql.into()));
+}
+
+/// What an agent has unread is worked out once for one answer, and not again
+/// for each channel that it subscribes to: each of the four channels is read
+/// once for the agent and once for the person. Read for each channel anew, it
+/// was four times four, and four.
+#[test]
+fn an_answer_reads_the_messages_of_each_channel_twice_whatever_their_number() {
+    let (mut s, now) = with_four_channels();
+    object(&s, 0, &SharedSaid::default(), now).unwrap();
+    s.machines[0].conn.trace(Some(traced));
+    let shared = object(&s, 0, &SharedSaid::default(), now).unwrap();
+    s.machines[0].conn.trace(None);
+    let subscribed = shared["channels"].as_array().unwrap().iter();
+    let subscribed = subscribed.map(|channel| channel["subscribed"].as_array().unwrap().len());
+    assert_eq!(subscribed.collect::<Vec<_>>(), [1; 4]);
+    let reads = RAN.with(|ran| {
+        let shows = |sql: &&String| sql.contains("AS shown_at") && sql.contains("shared_index");
+        ran.borrow().iter().filter(shows).count()
+    });
+    assert_eq!(reads, 8);
+}
+
 /// What is remembered hides no removal: a removal applied between two
 /// answers shows in the second, in the look and in the shared channels,
 /// though every signature of the first was remembered.
