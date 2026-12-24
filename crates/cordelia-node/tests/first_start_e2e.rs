@@ -222,6 +222,28 @@ fn a_node_whose_output_is_its_full_log_file_cuts_it() {
     healthy(&device).expect("the node goes on");
 }
 
+/// A node whose output takes nothing, as a log on a full disk, goes on: it
+/// loses the lines, and answers. macOS writes the node's output and errors
+/// into one file in the data directory, so what cannot be logged cannot be
+/// reported there either. (`/dev/full` takes no write, on Linux.)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_node_whose_log_takes_no_write_goes_on() {
+    let mut n = node("laptop", "personal", None);
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    n.start_writing_to(full);
+    wait_for("the node is up", &[&n], 30, || healthy(&n));
+    // It writes a line for each of these, and is there after them.
+    for _ in 0..5 {
+        n.cli(&["status"]);
+    }
+    assert_eq!(status_of(&n)["running"], true);
+    n.stop();
+}
+
 /// A second node started on the data directory of one that runs says so
 /// and changes nothing (decision 2026-10-04 §10.1): the first holds the
 /// lock for as long as it runs, and goes on. Once the first has stopped,
