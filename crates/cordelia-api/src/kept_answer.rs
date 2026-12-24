@@ -39,7 +39,7 @@ use cordelia_core::protocol::STATUS_ANSWER_KEPT_SECS;
 use cordelia_storage::db::written_by_others;
 
 use crate::error::ApiError;
-use crate::state::{AppState, Held, PeerSnapshot, RelaySnapshot, SaidNow, Tried};
+use crate::state::{AppState, Held, PeerSnapshot, RelaySnapshot, SaidNow};
 
 /// The answers of one node that are kept, one of each route.
 #[derive(Default)]
@@ -75,6 +75,14 @@ struct Kept {
 /// whether another connection wrote; and what the node holds in memory.
 /// **What one of the answers comes to read of memory is named here too,** or
 /// it is late by as long as an answer is kept.
+///
+/// So that this is not forgotten, a peer and a relay are compared whole but
+/// for their times, and [`Self::now`], [`OwnChannels::said_now`] and
+/// [`SyncControl::last_cycle`] name each field of what they read: one that is
+/// added does not compile until it is said here whether an answer reads it.
+///
+/// [`OwnChannels::said_now`]: crate::state::OwnChannels::said_now
+/// [`SyncControl::last_cycle`]: crate::state::SyncControl::last_cycle
 #[derive(Debug, PartialEq)]
 struct MadeOf {
     rows: (u64, i64),
@@ -82,58 +90,70 @@ struct MadeOf {
     said: SaidNow,
     /// The settings, and what the last cycle's report says, its times aside.
     cycle: (u64, Option<[u8; 32]>),
-    /// The peers connected: each by its key, role and address, less for how
-    /// long.
-    peers: Vec<(String, String, String)>,
-    hot_and_warm: (u64, u64),
-    /// The relays set up, each with how it stands, less for how long.
-    relays: Vec<RelayStands>,
+    /// The peers connected, less for how long.
+    peers: Vec<PeerSnapshot>,
+    peers_hot: u64,
+    peers_warm: u64,
+    sync_errors: u64,
+    /// The relays set up, less for how long each has stood as it does.
+    relays: Vec<RelaySnapshot>,
 }
-
-/// A relay's name, the key given it, its state, how it is tried, and the key
-/// of the connection to it.
-type RelayStands = (String, Option<String>, String, Tried, Option<[u8; 32]>);
 
 impl MadeOf {
     /// As it is now. `None` where the database could not be asked: nothing
     /// that is kept stands then, and nothing is kept. No lock is held here
     /// as another is taken.
     fn now(state: &AppState) -> Option<Self> {
+        let AppState {
+            db,
+            peers_hot,
+            peers_warm,
+            sync_errors,
+            peers,
+            relays,
+            sync_control,
+            own_channels,
+            held,
+            // Fixed while the node runs, but for the counters of the load,
+            // and the history, whose rows are the database's.
+            load: _,
+            identity: _,
+            home_dir: _,
+            started_at: _,
+            networked: _,
+            history: _,
+        } = state;
         let rows = {
-            let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            let db = db.lock().unwrap_or_else(|e| e.into_inner());
             (db.total_changes(), written_by_others(&db).ok()?)
         };
         let peers = {
-            let peers = state.peers.read().unwrap_or_else(|e| e.into_inner());
-            let of = |peer: &PeerSnapshot| {
-                let (key, role) = (peer.key.clone(), peer.role.clone());
-                (key, role, peer.address.clone())
+            let peers = peers.read().unwrap_or_else(|e| e.into_inner());
+            let of = |peer: &PeerSnapshot| PeerSnapshot {
+                connected_secs: 0,
+                idle_secs: 0,
+                ..peer.clone()
             };
             peers.iter().map(of).collect()
         };
         let relays = {
-            let relays = state.relays.read().unwrap_or_else(|e| e.into_inner());
-            let of = |relay: &RelaySnapshot| {
-                (
-                    relay.host.clone(),
-                    relay.key.clone(),
-                    relay.state.clone(),
-                    relay.tried,
-                    relay.connection,
-                )
+            let relays = relays.read().unwrap_or_else(|e| e.into_inner());
+            let of = |relay: &RelaySnapshot| RelaySnapshot {
+                unreachable_secs: None,
+                last_tried_secs: None,
+                ..relay.clone()
             };
             relays.iter().map(of).collect()
         };
         Some(Self {
             rows,
-            held: state.held.why(),
-            said: state.own_channels.said_now(),
-            cycle: state.sync_control.last_cycle(),
+            held: held.why(),
+            said: own_channels.said_now(),
+            cycle: sync_control.last_cycle(),
             peers,
-            hot_and_warm: (
-                state.peers_hot.load(Ordering::Relaxed),
-                state.peers_warm.load(Ordering::Relaxed),
-            ),
+            peers_hot: peers_hot.load(Ordering::Relaxed),
+            peers_warm: peers_warm.load(Ordering::Relaxed),
+            sync_errors: sync_errors.load(Ordering::Relaxed),
             relays,
         })
     }

@@ -5,7 +5,7 @@ use super::*;
 use crate::lists::follow;
 use crate::several::state_of;
 use crate::shared::tests::{bob, holds, out};
-use crate::state::{AtRelays, CannotGoOn};
+use crate::state::{AtRelays, CannotGoOn, Tried};
 use actix_web::test::TestRequest;
 use actix_web::web::{Data, Json};
 use cordelia_crypto::entry::CheckedEntry;
@@ -111,6 +111,7 @@ async fn what_changes_in_memory_or_in_the_database_is_in_the_next_answer() {
         unreachable_secs: None,
         last_tried_secs: None,
         error: None,
+        another_version: false,
         tried: Tried::Dialled,
         connection: None,
     };
@@ -208,6 +209,10 @@ async fn what_changes_in_memory_or_in_the_database_is_in_the_next_answer() {
             Box::new(|state| state.peers_warm.store(1, Ordering::Relaxed)),
         ),
         change(
+            "the errors of the sync",
+            Box::new(|state| state.sync_errors.store(1, Ordering::Relaxed)),
+        ),
+        change(
             "a peer",
             Box::new(move |state| state.peers.write().unwrap().push(peer.clone())),
         ),
@@ -225,6 +230,9 @@ async fn what_changes_in_memory_or_in_the_database_is_in_the_next_answer() {
         }),
         of_relay("a relay's key", |relay| relay.key = Some("a key".into())),
         of_relay("a relay's state", |relay| relay.state = "connected".into()),
+        of_relay("a relay of another version", |relay| {
+            relay.another_version = true
+        }),
         of_relay("how a relay is tried", |relay| {
             relay.tried = Tried::NotDialled
         }),

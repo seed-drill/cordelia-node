@@ -576,23 +576,57 @@ impl OwnChannels {
     /// What an answer to a status is made of here, as it is now: a kept
     /// answer stands only while this is as it was ([`crate::kept_answer`]).
     pub(crate) fn said_now(&self) -> SaidNow {
+        // Each field is named, so that one added is either in an answer's
+        // making or said here to be in none.
+        let Self {
+            said,
+            set_up_as,
+            no_place,
+            no_room_for_messages,
+            connected,
+            members_read_due,
+            shared_said,
+            // What the passes and the commands go by, and no answer says.
+            set_up_with: _,
+            written: _,
+            asked: _,
+            begun: _,
+            ended: _,
+            short: _,
+            read_all_at: _,
+            fetched: _,
+            per_folder_per_hour: _,
+            door: _,
+            door_asked: _,
+            own: _,
+            own_asked: _,
+            members_asked: _,
+            reads: _,
+            carrying: _,
+            shelf: _,
+            reading: _,
+            kept_reading: _,
+            kept_readings: _,
+            making: _,
+            look: _,
+            shared_recovered: _,
+            kem_typed: _,
+            kept_answers: _,
+        } = self;
+        fn now<T: Clone>(of: &Mutex<T>) -> T {
+            of.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        }
         let (connected_since, none_since) = {
-            let connected = self.connected.lock().unwrap_or_else(|e| e.into_inner());
+            let connected = connected.lock().unwrap_or_else(|e| e.into_inner());
             (connected.since.clone(), connected.none_since)
         };
         SaidNow {
-            at_relays: self.read(),
-            shared: self.shared_said(),
-            set_up_as: self.relays_set_up_as(),
-            no_place: self.no_place(),
-            no_room_for_messages: *self
-                .no_room_for_messages
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()),
-            members_read_due: *self
-                .members_read_due
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()),
+            at_relays: now(said),
+            shared: now(shared_said),
+            set_up_as: now(set_up_as),
+            no_place: no_place.load(Ordering::SeqCst),
+            no_room_for_messages: now(no_room_for_messages),
+            members_read_due: now(members_read_due),
             connected_since,
             none_since,
         }
@@ -1856,8 +1890,26 @@ impl SyncControl {
     /// what the clock makes of it: how often the settings have changed, and a
     /// hash of what the cycle's report says, its times aside.
     pub(crate) fn last_cycle(&self) -> (u64, Option<[u8; 32]>) {
-        let says = *self.report_says.lock().unwrap_or_else(|e| e.into_inner());
-        (self.generation(), says)
+        // Each field is named, as in [`OwnChannels::said_now`].
+        let Self {
+            generation,
+            report_says,
+            // It goes where `report_says` does, and is a time.
+            report: _,
+            report_stored: _,
+            // What the cycles go by, and no answer says.
+            wake: _,
+            kept: _,
+            looks: _,
+            clock: _,
+            cycles_begun: _,
+            cycles_ended: _,
+            cycles_cut_short: _,
+            agreed: _,
+            first_agreed: _,
+        } = self;
+        let says = *report_says.lock().unwrap_or_else(|e| e.into_inner());
+        (generation.load(Ordering::SeqCst), says)
     }
 
     /// The report of the last cycle of this run of the node, as JSON.
@@ -2094,7 +2146,7 @@ pub enum Came {
 }
 
 /// One connected peer, as `cordelia peers` shows it.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PeerSnapshot {
     /// The peer's public key (bech32).
     pub key: String,
