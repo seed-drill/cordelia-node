@@ -226,8 +226,8 @@ pub async fn add(
     )?)
 }
 
-/// `POST /api/v1/secrets/remove`: delete a name. It is answered with secrets
-/// off too.
+/// `POST /api/v1/secrets/remove`: delete a name, and answer with where it
+/// pointed. It is answered with secrets off too.
 pub async fn remove(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -236,7 +236,14 @@ pub async fn remove(
     held::refuse_while_held(&req, &state)?;
     let name = SecretName::of(&asked.name).map_err(not_of_its_set)?;
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-    done(kept::remove(&db, &name)?)
+    let was = kept::of(&db, &name)?.as_ref().map(shown);
+    match kept::remove(&db, &name)? {
+        Done::Yes => {
+            let at = was.and_then(|was| was.get("at").cloned());
+            Ok(HttpResponse::Ok().json(json!({ "at": at })))
+        }
+        not => done(not),
+    }
 }
 
 /// `POST /api/v1/secrets/ran`: these names run here now, all of them or
@@ -386,7 +393,8 @@ mod tests {
         let (_, answer) = asks(&node, "names", json!({})).await;
         assert_eq!(answer, json!({ "names": ["github", "db"], "more": 0 }));
 
-        assert_eq!(asks(&node, "remove", json!({ "name": "db" })).await.0, 200);
+        let removed = asks(&node, "remove", json!({ "name": "db" })).await;
+        assert_eq!(removed, (200, json!({ "at": at("b") })));
         assert_eq!(asks(&node, "remove", json!({ "name": "db" })).await.0, 404);
     }
 

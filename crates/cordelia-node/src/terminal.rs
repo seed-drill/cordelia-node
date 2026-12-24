@@ -220,6 +220,27 @@ impl Drop for ReadsKeys {
     }
 }
 
+/// The terminal as it was, while it shows nothing of what is typed
+/// ([`Terminal::shows_nothing`]). It is put back when this is dropped, and
+/// where a signal ends the process before that, by whoever took the signal.
+#[cfg(unix)]
+pub struct Unseen(rustix::termios::Termios);
+
+#[cfg(unix)]
+impl Unseen {
+    pub fn shows_again(&self) {
+        use rustix::termios::{OptionalActions, tcsetattr};
+        let _ = tcsetattr(rustix::stdio::stdin(), OptionalActions::Now, &self.0);
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Unseen {
+    fn drop(&mut self) {
+        self.shows_again();
+    }
+}
+
 /// The terminal's other screen, up and cleared: what is shown once is
 /// shown there. **It is cleared, with the lines that scrolled off it, and
 /// put away when this is dropped,** whatever became of the showing: as
@@ -693,6 +714,29 @@ impl Terminal {
         ))?;
         let typed = line()?;
         Ok(typed.is_some_and(|typed| typed.trim() == "yes"))
+    }
+
+    /// Have the terminal show nothing of what is typed, until what is given
+    /// back is dropped or says so ([`Unseen::shows_again`]): for another
+    /// program that asks for a secret at it. `bao` prints its prompt first and
+    /// turns the echo off after, so a token that is pasted early, or at once,
+    /// would stay on the screen.
+    ///
+    /// Its keys still make signals, and what was typed ahead is not dropped.
+    #[cfg(unix)]
+    pub fn shows_nothing(&self) -> anyhow::Result<Unseen> {
+        use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
+        let stdin = rustix::stdio::stdin();
+        let was = tcgetattr(stdin)
+            .map_err(|e| anyhow::anyhow!("could not read how the terminal is set: {e}"))?;
+        let mut unseen = was.clone();
+        unseen
+            .local_modes
+            .remove(LocalModes::ECHO | LocalModes::ECHONL);
+        tcsetattr(stdin, OptionalActions::Now, &unseen).map_err(|e| {
+            anyhow::anyhow!("could not set the terminal for what is typed: {e}. Nothing was read.")
+        })?;
+        Ok(Unseen(was))
     }
 
     /// Ask for one answer on a line: what a person typed, without the space

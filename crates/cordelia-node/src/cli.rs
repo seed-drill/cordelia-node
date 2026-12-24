@@ -662,9 +662,9 @@ pub(crate) enum SecretCommand {
     /// Log in to a vault that your configuration names
     ///
     /// Run it in a terminal. It shows where the login goes and asks for a
-    /// yes. Then the vault's own program, `bao`, asks for a token. Cordelia
-    /// keeps the token in a file of its own, and uses it at that address
-    /// only.
+    /// yes. Then the vault's own program, `bao`, asks for a token, and
+    /// nothing that you type is shown. After a second yes, Cordelia keeps
+    /// the token in a file of its own, and uses it at that address only.
     ///
     /// Make a token for this device alone, as an orphan, with a life and
     /// with a policy that reads only the paths its secrets need:
@@ -709,8 +709,9 @@ pub(crate) enum SecretCommand {
     /// Print the names in one line, for the start of an agent's session
     ///
     /// It is for Claude Code's SessionStart hook: `cordelia secret login`
-    /// shows the line to add. It prints nothing where there are no names,
-    /// and never a value.
+    /// shows the command to add. It prints nothing where there are no names,
+    /// where secrets are off, or where the node does not answer at once. It
+    /// never prints a value.
     Names {
         /// The line for the start of a session
         #[arg(long, required = true)]
@@ -739,8 +740,14 @@ pub(crate) enum SecretCommand {
     ///
     /// Not found in the output: a value of fewer than 8 bytes, a value that
     /// was cut or changed, a line that is cut in two, a line in base64 or
-    /// hex by itself, and a line under 16 bytes. An ordinary line that is in
-    /// the value too is hidden.
+    /// hex by itself, and a line under 16 bytes. Nor is hex with spaces in
+    /// it, or a value that the shell quotes (`export -p`, `set -x`). An
+    /// ordinary line that is in the value too is hidden. What a program
+    /// writes to `/dev/tty` itself is not looked at.
+    ///
+    /// Give a key a field of its own in the vault. Where the value is a
+    /// whole JSON key file, one field of it is not found, nor is the file
+    /// printed in another layout.
     ///
     /// The run ends when its program ends, with its exit code. What another
     /// program that it left behind writes later is lost.
@@ -756,9 +763,9 @@ pub(crate) enum SecretCommand {
     },
     /// End this device's login to a vault, and remove it
     ///
-    /// It ends the login at the vault and removes its files here. Where the
-    /// vault does not answer, it removes the files and says how to end the
-    /// login there. It works with secrets off too.
+    /// It ends the login at the vault and removes its files here. Where it
+    /// does not see the login end, it says so and how to end it there. It
+    /// works with secrets off too.
     Logout {
         /// The vault's name
         vault: String,

@@ -241,7 +241,10 @@ fn main() -> Result<(), Said> {
                 },
             ),
             SecretCommand::List => secret_cmd::list(&cli.config),
-            SecretCommand::Names { session: _ } => secret_cmd::names(&cli.config),
+            SecretCommand::Names { session: _ } => {
+                secret_cmd::names(&cli.config, started);
+                Ok(())
+            }
             // Its exit code is the program's.
             SecretCommand::Run { env, program } => {
                 match secret_cmd::run(&cli.config, &env, &program) {
@@ -4428,6 +4431,7 @@ mod tests {
                 "pub const INTERRUPTED",
                 "fn set(",
                 "fn drops_keys(",
+                "pub fn shows_nothing(",
                 "fn say_unbuffered(",
                 "#[cfg(not(unix))]\nfn say_unbuffered(",
                 "pub fn cannot_be_dumped(",

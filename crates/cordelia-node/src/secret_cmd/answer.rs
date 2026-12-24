@@ -62,10 +62,13 @@ impl SecretValue {
 pub enum NoValue {
     /// It is not the JSON that `bao kv get` answers.
     NotUnderstood,
-    /// It has no `data.metadata`: the mount is KV version 1.
-    KvVersion1,
+    /// It has no `data.metadata`: the mount is not KV version 2.
+    NotVersion2,
     /// Its `data.data` is null: the value was deleted at the vault.
     Deleted,
+    /// So it is, and its `data.metadata.destroyed` is true: it is gone for
+    /// good.
+    Destroyed,
     NoSuchField,
     NotText,
     ZeroByte,
@@ -73,17 +76,17 @@ pub enum NoValue {
 }
 
 impl NoValue {
-    /// The refusal of a read of `at`; `not_understood` is the one of an
-    /// answer that is not what `bao` answers.
-    pub fn at(self, at: &Reference, not_understood: Refusal) -> Refusal {
+    /// The refusal of a read of `at`.
+    pub fn at(self, at: &Reference) -> Refusal {
+        let at = at.clone();
         match self {
-            Self::NotUnderstood => not_understood,
-            Self::KvVersion1 => Refusal::KvVersion1(at.clone()),
-            Self::Deleted => Refusal::Deleted(at.clone()),
-            Self::NoSuchField => Refusal::NoSuchField(at.clone()),
-            Self::NotText => Refusal::NotText(at.clone()),
-            Self::ZeroByte => Refusal::ZeroByte(at.clone()),
-            Self::TooLong => Refusal::TooLong(at.clone()),
+            Self::NotUnderstood | Self::NotVersion2 => Refusal::NotKvVersion2 { at, kind: None },
+            Self::Deleted => Refusal::Deleted(at),
+            Self::Destroyed => Refusal::Destroyed(at),
+            Self::NoSuchField => Refusal::NoSuchField(at),
+            Self::NotText => Refusal::NotText(at),
+            Self::ZeroByte => Refusal::ZeroByte(at),
+            Self::TooLong => Refusal::TooLong(at),
         }
     }
 }
@@ -104,12 +107,14 @@ struct OfVersion2<'a> {
     metadata: Option<&'a RawValue>,
 }
 
-/// The one part of `data.metadata` that is read. A KV version 1 mount can
-/// have a field of that name, and it is no such thing.
+/// What is read of `data.metadata`. A KV version 1 mount can have a field of
+/// that name, and it is no such thing.
 #[derive(Deserialize)]
 struct Metadata {
     #[allow(dead_code)]
     version: u64,
+    #[serde(default)]
+    destroyed: bool,
 }
 
 /// The `data` of an answer, or that it is none.
@@ -126,13 +131,15 @@ pub fn value_in(answer: &[u8], field: &str) -> Result<SecretValue, NoValue> {
     let data = data_of(answer)?.get();
     // Version 1 has the fields straight under `data`, whatever they are.
     let of: OfVersion2 = serde_json::from_str(data).map_err(|_| NoValue::NotUnderstood)?;
-    let is_version_2 = of
+    let metadata = of
         .metadata
-        .is_some_and(|metadata| serde_json::from_str::<Metadata>(metadata.get()).is_ok());
-    if !is_version_2 {
-        return Err(NoValue::KvVersion1);
-    }
-    let fields = of.data.ok_or(NoValue::Deleted)?.get();
+        .and_then(|metadata| serde_json::from_str::<Metadata>(metadata.get()).ok())
+        .ok_or(NoValue::NotVersion2)?;
+    let fields = of.data.ok_or(match metadata.destroyed {
+        true => NoValue::Destroyed,
+        false => NoValue::Deleted,
+    })?;
+    let fields = fields.get();
     let fields: BTreeMap<String, &RawValue> =
         serde_json::from_str(fields).map_err(|_| NoValue::NotUnderstood)?;
     let value = fields.get(field).ok_or(NoValue::NoSuchField)?.get();
@@ -231,6 +238,60 @@ pub struct Looked {
     pub period: Option<u64>,
 }
 
+/// What a mount of a vault is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mount {
+    KvVersion2,
+    KvVersion1,
+    /// Another of the kinds that are known here.
+    Other(&'static str),
+    /// A kind that is not known here.
+    NotKnown,
+}
+
+/// The kinds of mount that OpenBao has, beside KV. A person reads the word of
+/// this list, and never the vault's own: nothing that a vault writes is
+/// passed on.
+const KINDS: [&str; 12] = [
+    "cubbyhole",
+    "database",
+    "identity",
+    "kubernetes",
+    "ldap",
+    "openldap",
+    "pki",
+    "rabbitmq",
+    "ssh",
+    "system",
+    "totp",
+    "transit",
+];
+
+/// What an answer of `bao read -format=json sys/internal/ui/mounts/<mount>`
+/// says that the mount is.
+pub fn mount_in(answer: &[u8]) -> Option<Mount> {
+    #[derive(Deserialize)]
+    struct Of {
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(default)]
+        options: Option<BTreeMap<String, String>>,
+    }
+    let of: Of = serde_json::from_str(data_of(answer).ok()?.get()).ok()?;
+    if of.kind != "kv" {
+        let known = KINDS.iter().find(|kind| **kind == of.kind);
+        return Some(known.map_or(Mount::NotKnown, |kind| Mount::Other(kind)));
+    }
+    let version = of
+        .options
+        .as_ref()
+        .and_then(|options| options.get("version"));
+    match version.map(String::as_str) {
+        Some("2") => Some(Mount::KvVersion2),
+        _ => Some(Mount::KvVersion1),
+    }
+}
+
 /// What an answer of `bao token lookup -format=json` says.
 pub fn looked_up(answer: &[u8]) -> Option<Looked> {
     serde_json::from_str(data_of(answer).ok()?.get()).ok()
@@ -285,6 +346,11 @@ mod tests {
         }
         assert_eq!(read(fields, "z"), Err(NoValue::ZeroByte));
         assert_eq!(read("null", "token"), Err(NoValue::Deleted));
+        let destroyed = version_2("null").replace("\"destroyed\": false", "\"destroyed\": true");
+        assert_eq!(
+            value_in(destroyed.as_bytes(), "token").err(),
+            Some(NoValue::Destroyed)
+        );
 
         // KV version 1, its fields straight under `data`: whatever they are
         // named, and whatever they hold.
@@ -298,7 +364,7 @@ mod tests {
         ] {
             assert_eq!(
                 value_in(version_1.as_bytes(), "token").err(),
-                Some(NoValue::KvVersion1),
+                Some(NoValue::NotVersion2),
                 "{version_1}"
             );
         }
@@ -437,6 +503,36 @@ mod tests {
         assert_eq!(of(b"  1234567  "), (b"1234567".to_vec(), true));
         assert_eq!(of(b" \n"), (b"".to_vec(), true));
         assert_eq!(of(b""), (b"".to_vec(), true));
+    }
+
+    /// What a mount is, as 2.7.4 says it of each kind; and nothing where the
+    /// answer is another. A word that is not known here is not passed on.
+    #[test]
+    fn a_mount_says_what_it_is() {
+        let of = |data: &str| mount_in(format!("{{\"data\": {data}}}").as_bytes());
+        for (data, mount) in [
+            (
+                r#"{"type": "kv", "options": {"version": "2"}, "path": "secret/"}"#,
+                Mount::KvVersion2,
+            ),
+            (
+                r#"{"type": "kv", "options": {"version": "1"}}"#,
+                Mount::KvVersion1,
+            ),
+            (r#"{"type": "kv", "options": null}"#, Mount::KvVersion1),
+            (
+                r#"{"type": "transit", "options": null}"#,
+                Mount::Other("transit"),
+            ),
+            (r#"{"type": "cubbyhole"}"#, Mount::Other("cubbyhole")),
+            (r#"{"type": "invented-value-0001"}"#, Mount::NotKnown),
+            (r#"{"type": ""}"#, Mount::NotKnown),
+        ] {
+            assert_eq!(of(data), Some(mount), "{data}");
+        }
+        for not_one in ["null", "{}", r#"{"type": 5}"#] {
+            assert_eq!(of(not_one), None, "{not_one}");
+        }
     }
 
     /// What a lookup says is read, and the token in it is not (rule 2).

@@ -45,6 +45,8 @@ pub enum Refusal {
     NoSuchVault { vault: VaultName, config: PathBuf },
     /// The configuration's settings of the vault cannot be used.
     BadSettings { vault: VaultName, why: NotASetting },
+    /// The file of `ca_cert` is longer than `bao` can be given.
+    CaCertTooLong { vault: VaultName, file: PathBuf },
     /// The file of `ca_cert` could not be read.
     CaCertNotRead { vault: VaultName, file: PathBuf },
     /// `bao` is not on the PATH, and the configuration does not name it.
@@ -63,8 +65,16 @@ pub enum Refusal {
     },
     /// The login's two files are not as `secret login` wrote them (rule 2).
     LoginNotAsWritten(VaultName),
-    /// One of the login's two files is a link, or no file (rule 2).
+    /// One of the login's two files is a link (rule 2).
     ALink { vault: VaultName, file: PathBuf },
+    /// One of them is a folder, or something else that is no file.
+    NotAFile { vault: VaultName, file: PathBuf },
+    /// One of them cannot be read by this user.
+    NotReadable { vault: VaultName, file: PathBuf },
+    /// The folder of the logins is not this user's alone (rule 2).
+    FolderNotOurs { folder: PathBuf, why: NotOurs },
+    /// Another command logs in to the vault, or out of it, now.
+    Busy(VaultName),
     /// This device has a login to the vault that has not ended: `secret
     /// login` makes no other beside it.
     LoggedInAlready(VaultName),
@@ -78,14 +88,24 @@ pub enum Refusal {
     LoginNotMade(VaultName),
     /// The vault did not answer.
     OutOfReach { vault: VaultName, address: String },
-    /// The vault's certificate is not one that this device trusts.
+    /// The vault's certificate is of a CA that this device does not trust.
     Certificate(VaultName),
+    /// The vault's certificate has ended, or has not begun.
+    CertificateEnded(VaultName),
+    /// The vault's certificate is for another name than its address.
+    CertificateOfAnother { vault: VaultName, address: String },
+    /// The vault has no such namespace, or has it no more.
+    NoSuchNamespace { vault: VaultName, namespace: String },
     /// The vault answered with another address to go to.
     SentElsewhere { vault: VaultName, address: String },
     /// The vault is sealed.
     Sealed(VaultName),
-    /// The mount is KV version 1.
-    KvVersion1(Reference),
+    /// The mount is not KV version 2: what it is, where the vault said, and
+    /// where that is a kind that is known here.
+    NotKvVersion2 {
+        at: Reference,
+        kind: Option<&'static str>,
+    },
     /// The vault no longer takes the login.
     EndedAtTheVault(VaultName),
     /// The vault refused the path, or has no such mount.
@@ -100,14 +120,14 @@ pub enum Refusal {
     NoSuchField(Reference),
     /// The value at the path was deleted at the vault.
     Deleted(Reference),
+    /// The value at the path was destroyed at the vault, for good.
+    Destroyed(Reference),
     /// The field is no text.
     NotText(Reference),
     /// The value has a zero byte.
     ZeroByte(Reference),
     /// The value, or the answer that it is in, is too long.
     TooLong(Reference),
-    /// The folder that is the program's home has something in it (rule 3).
-    HomeNotEmpty(PathBuf),
     /// The folder of the logins could not be made or read.
     NoFolder(PathBuf),
     /// A file of a login could not be taken away.
@@ -117,10 +137,20 @@ pub enum Refusal {
     /// `bao` failed in a way that has no words here.
     Failed {
         vault: VaultName,
-        address: String,
-        bao: PathBuf,
+        /// The command that asks the vault how it is.
+        status: String,
         code: Option<i32>,
     },
+}
+
+/// Why the folder of the logins is not this user's alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotOurs {
+    ALink,
+    NotAFolder,
+    AnotherUsers,
+    /// Its mode lets others in.
+    OpenToOthers,
 }
 
 impl std::error::Error for Refusal {}
@@ -130,8 +160,8 @@ impl fmt::Display for Refusal {
         match self {
             Self::Off(config) => write!(
                 f,
-                "Secrets are off on this device. They are a trial. To turn them on, put these \
-                 lines in {}:\n  [secrets]\n  enabled = true\nThen restart the node:\n{}",
+                "Secrets are off on this device. They are a trial. To turn them on, put enabled \
+                 = true under [secrets] in {}. Then restart the node:\n{}",
                 config.display(),
                 cordelia_api::commands::restart_says(std::env::consts::OS)
             ),
@@ -199,6 +229,14 @@ impl fmt::Display for Refusal {
                 "Cordelia cannot use [secrets.vaults.{vault}] in the configuration. {why} Then \
                  run cordelia secret login {vault}."
             ),
+            Self::CaCertTooLong { vault, file } => write!(
+                f,
+                "The file {} is too long to be the ca_cert of the vault {vault}. It is for the \
+                 certificate of the vault's own CA, in {SECRET_VALUE_MAX_BYTES} bytes at most. \
+                 The system's own list is trusted without it. Then run cordelia secret login \
+                 {vault}.",
+                file.display()
+            ),
             Self::CaCertNotRead { vault, file } => write!(
                 f,
                 "Cordelia could not read the file {}. It is the ca_cert of the vault {vault}. \
@@ -242,10 +280,57 @@ impl fmt::Display for Refusal {
             ),
             Self::ALink { vault, file } => write!(
                 f,
-                "The path {} is a link, or is not a file. Cordelia did not make it so, and sent \
-                 nothing. A person can take it away and log in again:\n{}",
+                "The path {} is a link. Cordelia did not make it, and sent nothing. A person can \
+                 take it away and log in again:\n{}",
                 file.display(),
                 Again(vault)
+            ),
+            Self::NotAFile { vault, file } => write!(
+                f,
+                "There is something at {} that is not a file. Cordelia needs that path for the \
+                 login to the vault {vault}, and did not make it. Move it away. Then run the \
+                 same command again.",
+                file.display()
+            ),
+            Self::NotReadable { vault, file } => write!(
+                f,
+                "Cordelia may not read the file {}, so it cannot use the login to the vault \
+                 {vault}. If the file is yours, run this command, and then the same command \
+                 again:\n  chmod 600 '{}'",
+                file.display(),
+                file.display()
+            ),
+            Self::FolderNotOurs { folder, why } => {
+                let folder = folder.display();
+                match why {
+                    NotOurs::ALink => write!(f, "The folder {folder} is a link. ")?,
+                    NotOurs::NotAFolder => write!(f, "The path {folder} is not a folder. ")?,
+                    NotOurs::AnotherUsers => write!(f, "The folder {folder} is another user's. ")?,
+                    NotOurs::OpenToOthers => write!(f, "Other users can open {folder}. ")?,
+                }
+                write!(
+                    f,
+                    "Cordelia uses a login only from a folder that is yours alone, so it did \
+                     nothing. "
+                )?;
+                match why {
+                    NotOurs::OpenToOthers => write!(
+                        f,
+                        "If it came with a project or from somebody else, do not use it. A login \
+                         in it can be theirs. If it is your own, run this command, and then the \
+                         same command again:\n  chmod 700 '{folder}'"
+                    ),
+                    _ => write!(
+                        f,
+                        "Move it away, or use another data directory. Then run the same command \
+                         again."
+                    ),
+                }
+            }
+            Self::Busy(vault) => write!(
+                f,
+                "Another command logs in to the vault {vault}, or out of it. Let that one end \
+                 first. Then run the same command again."
             ),
             Self::LoggedInAlready(vault) => write!(
                 f,
@@ -288,6 +373,25 @@ impl fmt::Display for Refusal {
                  log in again:\n{}",
                 Again(vault)
             ),
+            Self::CertificateEnded(vault) => write!(
+                f,
+                "The certificate of the vault {vault} has ended, or has not begun. Check the \
+                 clock of this device. If it is right, whoever runs the vault must renew the \
+                 certificate. Then run the same command again."
+            ),
+            Self::CertificateOfAnother { vault, address } => write!(
+                f,
+                "The certificate of the vault {vault} is not for {address}. Set the address to a \
+                 name that the certificate has. Then log in again:\n{}",
+                Again(vault)
+            ),
+            Self::NoSuchNamespace { vault, namespace } => write!(
+                f,
+                "The vault {vault} has no namespace {namespace}, or has it no more. A login in \
+                 it is gone with it. Set the namespace to one that is there. Then log in \
+                 again:\n{}",
+                Again(vault)
+            ),
             Self::SentElsewhere { vault, address } => write!(
                 f,
                 "The vault {vault} did not answer at {address} itself. It may have named another \
@@ -300,15 +404,31 @@ impl fmt::Display for Refusal {
                 "The vault {vault} is sealed, so nobody can read it. Whoever runs it can open it \
                  with bao operator unseal. Then run the same command again."
             ),
-            Self::KvVersion1(at) => write!(
-                f,
-                "The mount {} of the vault {} is KV version 1, and Cordelia reads version 2. \
-                 Whoever runs the vault can change it:\n  bao kv enable-versioning {}\nThen run \
-                 the same command again.",
-                at.mount(),
-                at.vault(),
-                at.mount()
-            ),
+            Self::NotKvVersion2 { at, kind } => {
+                let (mount, vault) = (at.mount(), at.vault());
+                match *kind {
+                    Some("kv") => write!(
+                        f,
+                        "The mount {mount} of the vault {vault} is KV version 1, and Cordelia \
+                         reads only version 2. "
+                    )?,
+                    Some(kind) => write!(
+                        f,
+                        "The mount {mount} of the vault {vault} is of the type {kind}, and \
+                         Cordelia reads only KV version 2. "
+                    )?,
+                    None => write!(
+                        f,
+                        "The mount {mount} of the vault {vault} is not KV version 2, and \
+                         Cordelia reads only that. "
+                    )?,
+                }
+                write!(
+                    f,
+                    "Put the value in a mount of that version. Then give the secret its mount \
+                     with cordelia secret add and --mount."
+                )
+            }
             Self::EndedAtTheVault(vault) => write!(
                 f,
                 "The vault {vault} no longer takes this device's login. It ended, or somebody \
@@ -373,6 +493,18 @@ impl fmt::Display for Refusal {
                 at.mount(),
                 at.path()
             ),
+            Self::Destroyed(at) => write!(
+                f,
+                "Somebody destroyed the value at {}/{} in the vault {}. It cannot be brought \
+                 back. Put a new one there, which this command reads from its input:\n  bao kv \
+                 put -mount={} {} {}=-",
+                at.mount(),
+                at.path(),
+                at.vault(),
+                at.mount(),
+                at.path(),
+                at.field()
+            ),
             Self::NotText(at) => write!(
                 f,
                 "The field {} at {}/{} is not text, and Cordelia takes only text. This command \
@@ -401,17 +533,10 @@ impl fmt::Display for Refusal {
                 at.mount(),
                 at.path()
             ),
-            Self::HomeNotEmpty(home) => write!(
-                f,
-                "The folder {} must be an empty folder, and it is not. A file there could send \
-                 your login to another server. Look at what is there, and remove it. Then run \
-                 the same command again.",
-                home.display()
-            ),
             Self::NoFolder(folder) => write!(
                 f,
-                "Cordelia could not make or read the folder {}. It must be yours, on a disk that \
-                 you can write to. Then run the same command again.",
+                "Cordelia could not make or read {}. It must be yours, on a disk that you can \
+                 write to. Then run the same command again.",
                 folder.display()
             ),
             Self::NotTakenAway(file) => write!(
@@ -429,8 +554,7 @@ impl fmt::Display for Refusal {
             ),
             Self::Failed {
                 vault,
-                address,
-                bao,
+                status,
                 code,
             } => {
                 match code {
@@ -440,8 +564,7 @@ impl fmt::Display for Refusal {
                 write!(
                     f,
                     "It was asked for the vault {vault}, and Cordelia does not know why it \
-                     failed. Check that it answers:\n  BAO_ADDR={address} {} status",
-                    bao.display()
+                     failed. Check that it answers:\n  {status}"
                 )
             }
         }

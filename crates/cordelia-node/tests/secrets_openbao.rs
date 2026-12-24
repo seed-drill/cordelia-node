@@ -68,7 +68,14 @@ impl Vault {
         for folder in ["home", "tls"] {
             std::fs::create_dir(dir.path().join(folder)).unwrap();
         }
-        let port = free_port();
+        // It listens on the next port too, for the servers of a cluster, so
+        // both are this one's.
+        let port = loop {
+            let port = free_port();
+            if free_port() == port + 1 {
+                break port;
+            }
+        };
         let mut command = Command::new(&bao);
         command
             .args(["server", "-dev", "-dev-no-store-token"])
@@ -100,12 +107,13 @@ impl Vault {
         };
         for _ in 0..300 {
             if vault.asks(&["status"]).status.success() {
-                let policy = ["github", "one/two", "odd", "gone", "empty"]
+                let policy = ["github", "one/two", "odd", "gone", "empty", "burnt"]
                     .map(|path| {
                         format!("path \"secret/data/{path}\" {{ capabilities = [\"read\"] }}")
                     })
                     .join("\n")
-                    + "\npath \"kv1/*\" { capabilities = [\"read\"] }\n";
+                    + "\npath \"kv1/*\" { capabilities = [\"read\"] }\npath \"transit/*\" { capabilities \
+                       = [\"read\"] }\n";
                 vault.does_with(&["policy", "write", "reader", "-"], policy.as_bytes());
                 return vault;
             }
@@ -250,15 +258,10 @@ fn login_files(device: &Node) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(secrets)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name != "home")
+        .filter(|name| name != "work.lock")
         .collect();
     names.sort();
     names
-}
-
-fn home_is_empty(device: &Node) -> bool {
-    let home = device.data_dir().join("secrets/home");
-    std::fs::read_dir(home).unwrap().next().is_none()
 }
 
 /// **The whole way, with OpenBao itself:** a person logs in, adds a name,
@@ -279,7 +282,6 @@ fn a_secret_goes_from_openbao_to_a_program_and_to_nobody_else() {
     assert!(said.contains("Policies:  default, reader"), "{said}");
     assert!(!said.contains(&token), "{said}");
     assert_eq!(login_files(&device), ["work.login", "work.token"]);
-    assert!(home_is_empty(&device));
     let kept = std::fs::read_to_string(device.data_dir().join("secrets/work.token")).unwrap();
     assert_eq!(kept, token);
     for file in ["work.token", "work.login"] {
@@ -310,7 +312,6 @@ fn a_secret_goes_from_openbao_to_a_program_and_to_nobody_else() {
     );
     assert_eq!(out.matches(mark).count(), 2, "{out}");
     assert_eq!(code, Some(3));
-    assert!(home_is_empty(&device));
     std::fs::remove_file(expected).unwrap();
     device.stop();
     assert!(files_containing(device.dir.path(), "inv/ented").is_empty());
@@ -341,6 +342,10 @@ fn each_refusal_of_openbao_is_said_as_what_it_is() {
     );
     vault.has("gone", json!({ "token": VALUE }));
     vault.does(&["kv", "delete", "-mount=secret", "gone"]);
+    vault.has("burnt", json!({ "token": VALUE }));
+    vault.does(&["kv", "destroy", "-mount=secret", "-versions=1", "burnt"]);
+    vault.does(&["secrets", "enable", "transit"]);
+    vault.does(&["write", "-f", "transit/keys/k"]);
     vault.does(&["secrets", "enable", "-path=kv1", "-version=1", "kv"]);
     vault.does_with(&["kv", "put", "-mount=kv1", "old", "token=-"], b"invented");
     let (token, accessor) = vault.a_login();
@@ -377,7 +382,15 @@ fn each_refusal_of_openbao_is_said_as_what_it_is() {
         ("secret", "odd", "n", "is not text"),
         ("secret", "odd", "z", "has a zero byte"),
         ("secret", "odd", "long", "is too long"),
-        ("kv1", "old", "token", "is KV version 1"),
+        ("kv1", "old", "token", "is KV version 1, and"),
+        ("kv1", "nothing", "token", "is KV version 1, and"),
+        ("transit", "keys/k", "type", "is of the type transit, and"),
+        (
+            "secret",
+            "burnt",
+            "token",
+            "Somebody destroyed the value at secret/burnt",
+        ),
     ] {
         let said = add_refused(&device, mount, path, field);
         assert!(said.contains(says), "{mount} {path} {field}: {said}");
@@ -390,8 +403,13 @@ fn each_refusal_of_openbao_is_said_as_what_it_is() {
     assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
     assert!(err.contains("The vault work refused (403)"), "{err}");
     assert!(err.contains("cordelia secret logout work"), "{err}");
+    // It has ended, and nothing that this device can ask says so for sure.
     let said = device.cli(&["secret", "logout", "work"]);
-    assert!(said.contains("it had ended"), "{said}");
+    assert!(
+        said.contains("It may have ended before, or it may still work."),
+        "{said}"
+    );
+    assert!(said.contains(&accessor), "{said}");
 
     let (token, _) = vault.a_login();
     logs_in(&device, &token);
@@ -407,6 +425,35 @@ fn each_refusal_of_openbao_is_said_as_what_it_is() {
     );
     let said = device.cli(&["secret", "logout", "work"]);
     assert!(said.contains("bao token revoke -accessor"), "{said}");
+}
+
+/// **A token that may look itself up and not end itself is alive after a
+/// logout, and the logout says so** (rule 2): the vault answers its revoke
+/// with the 403 that it gives to one that has ended. What the logout says to
+/// run ends it.
+#[test]
+fn a_logout_does_not_say_ended_of_a_token_that_still_works() {
+    let Some(bao) = bao() else { return };
+    let vault = Vault::started(bao, false);
+    let device = a_device(&vault, &vault.address, "");
+    let looks = "path \"auth/token/lookup-self\" { capabilities = [\"read\"] }\n";
+    vault.does_with(&["policy", "write", "looks", "-"], looks.as_bytes());
+    let (token, accessor) = vault.token(
+        "auth/token/create-orphan",
+        &["policies=looks", "ttl=1h", "no_default_policy=true"],
+    );
+    logs_in(&device, &token);
+    let said = device.cli(&["secret", "logout", "work"]);
+    assert!(said.contains("The vault refused to end it."), "{said}");
+    assert!(!said.contains("The vault ended it"), "{said}");
+    assert!(login_files(&device).is_empty());
+
+    let looks_up = ["token", "lookup", "-accessor", &accessor];
+    assert!(vault.asks(&looks_up).status.success(), "it still works");
+    let ends = ["token", "revoke", "-accessor", &accessor];
+    assert!(said.contains(&format!("bao {}", ends.join(" "))), "{said}");
+    vault.does(&ends);
+    assert!(!vault.asks(&looks_up).status.success());
 }
 
 /// Of the tokens that OpenBao makes, a root token and a batch token are not
@@ -455,7 +502,6 @@ fn openbaos_root_and_batch_tokens_are_refused_at_login() {
         at.refused();
         assert!(login_files(&device).is_empty());
     }
-    assert!(home_is_empty(&device));
 }
 
 /// **A login goes where the certificate is the one that the configuration

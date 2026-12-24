@@ -1,30 +1,35 @@
 //! A login to a vault, and what binds it to the vault that it was made for
 //! (decision 2026-12-22 (secrets), rule 2).
 //!
-//! A login is two files of the data directory. `bao` writes the token, to
-//! the vault's own token file. Cordelia writes beside it what the login was
-//! made with: the address, the namespace, a hash of the CA file, the
-//! program, the accessor and when it ends, with an HMAC over all of them
-//! that is keyed by the token.
+//! A login is two files of the data directory, which Cordelia writes: the
+//! token, and beside it what the login was made with: the address, the
+//! namespace, a hash of the CA file, the program, the accessor and when it
+//! ends, with an HMAC over all of them that is keyed by the token.
 //!
-//! **So a login goes to the address that a person said yes to at a
-//! terminal, and to no other** ([`bound`]). A command line, an environment
-//! or a folder that an agent was handed can name another vault, and another
-//! data directory. It cannot make the two files agree with that, without
-//! the token.
+//! **So the login that is in this user's data directory goes to the address
+//! that a person said yes to at a terminal, and to no other** ([`bound`]). A
+//! command line, an environment or a folder that an agent was handed can name
+//! another vault, and another data directory. It cannot make the two files
+//! agree with that, without the token.
+//!
+//! What it can do is name a data directory with a login of its own, whose
+//! program then runs as this user, or gives a run a false value (T31). What
+//! stands against that is the check of the folder ([`Places::checked`]), which
+//! one that keeps its modes passes, as one out of an archive can.
+//!
+//! **What was checked is what is used:** the token file is read once, and the
+//! bytes that the HMAC was checked by are the ones that `bao` is given.
 
-use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use cordelia_core::config::VaultSettings;
-use cordelia_core::protocol::{SECRET_ACCESSOR_MAX_BYTES, SECRET_VALUE_MAX_BYTES};
+use cordelia_core::protocol::SECRET_ACCESSOR_MAX_BYTES;
 use cordelia_core::secrets::VaultName;
-use ring::{digest, hmac};
-use zeroize::Zeroizing;
+use ring::hmac;
 
 use super::answer::Looked;
-use super::bao::{Places, Vault};
+use super::bao::{Ca, LoggedIn, Token, Vault};
+use super::places::{NotRead, Places, read};
 use super::refusal::Refusal;
 
 /// The first line of a login's file: what it is, and its form.
@@ -42,61 +47,6 @@ pub struct Login {
     pub accessor: String,
     /// When the login ends, in seconds, by this device's clock.
     pub ends: i64,
-}
-
-/// Why a file of a login was not read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NotRead {
-    NotThere,
-    /// A link, a folder, or anything else that is no file.
-    NotAFile,
-    /// It cannot be opened or read, or is longer than either file is.
-    Damaged,
-}
-
-/// Read a file of a login. **A link is never read through** (rule 2): `bao`
-/// would, and a link to the real token beside a login's file that names
-/// another address would take the token there.
-fn read(path: &Path) -> Result<Zeroizing<Vec<u8>>, NotRead> {
-    let found = match std::fs::symlink_metadata(path) {
-        Ok(found) => found,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(NotRead::NotThere),
-        Err(_) => return Err(NotRead::Damaged),
-    };
-    if !found.is_file() {
-        return Err(NotRead::NotAFile);
-    }
-    // And again as it is opened: what was put there since is not followed,
-    // and a pipe there is not waited for.
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|_| NotRead::NotAFile)?;
-    let is_a_file = file.metadata().is_ok_and(|found| found.is_file());
-    if !is_a_file {
-        return Err(NotRead::NotAFile);
-    }
-    all_of(file, SECRET_VALUE_MAX_BYTES).ok_or(NotRead::Damaged)
-}
-
-/// All that `file` holds, up to `most` bytes, in memory that is taken once.
-fn all_of(mut file: std::fs::File, most: usize) -> Option<Zeroizing<Vec<u8>>> {
-    let mut text = Zeroizing::new(vec![0u8; most + 1]);
-    let mut long = 0;
-    while long < text.len() {
-        match file.read(&mut text[long..]) {
-            Ok(0) => break,
-            Ok(n) => long += n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return None,
-        }
-    }
-    if long > most {
-        return None;
-    }
-    text.truncate(long);
-    Some(text)
 }
 
 impl Login {
@@ -159,12 +109,7 @@ impl Login {
 
     /// What `bao` said of the token, as what binds it to `vault`, or why
     /// this login is not one to keep (rule 2). `asked` is when it was asked.
-    pub fn of(
-        vault: &Vault,
-        ca_cert: Option<[u8; 32]>,
-        looked: &Looked,
-        asked: i64,
-    ) -> Result<Self, Refusal> {
+    pub fn of(vault: &Vault, looked: &Looked, asked: i64) -> Result<Self, Refusal> {
         if looked.policies.iter().any(|policy| policy == "root") {
             return Err(Refusal::RootToken(vault.name.clone()));
         }
@@ -180,32 +125,24 @@ impl Login {
         Ok(Self {
             address: vault.address.clone(),
             namespace: vault.namespace.clone(),
-            ca_cert,
+            ca_cert: vault.ca_cert.as_ref().map(Ca::hash),
             bao: vault.bao.clone(),
             accessor: looked.accessor.clone(),
             ends: asked.saturating_add(i64::try_from(looked.ttl).unwrap_or(i64::MAX)),
         })
     }
 
-    /// Keep the login: write its file beside the token that `bao` wrote,
-    /// mode 0600. The file is a new one, so nothing is written through a
-    /// link.
-    pub fn keep(&self, places: &Places, vault: &VaultName) -> Result<(), Refusal> {
-        let not = || Refusal::LoginNotMade(vault.clone());
-        let token = read(&places.token(vault)).map_err(|_| not())?;
-        if token.is_empty() {
-            return Err(not());
-        }
-        let path = places.login(vault);
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|_| Refusal::NoFolder(path.clone()))?;
-        file.write_all(self.written(&token).as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(|_| Refusal::NoFolder(path))
+    /// Keep the login: write the token, and then the file that is bound to
+    /// it. Where this ends between the two, they do not agree, and are no
+    /// login.
+    pub fn keep(&self, places: &Places, vault: &VaultName, token: &Token) -> Result<(), Refusal> {
+        let file = self.written(token.bytes());
+        places
+            .puts(&places.token(vault), token.bytes())
+            .and_then(|()| places.puts(&places.login(vault), file.as_bytes()))
+            .inspect_err(|_| {
+                let _ = places.forgets(vault);
+            })
     }
 }
 
@@ -221,77 +158,54 @@ fn is_an_accessor(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
 }
 
-/// The SHA-256 of the CA file of a vault, where it has one.
-pub fn hash_of_ca(vault: &VaultName, ca_cert: Option<&Path>) -> Result<Option<[u8; 32]>, Refusal> {
-    let Some(path) = ca_cert else {
-        return Ok(None);
-    };
-    let not = || Refusal::CaCertNotRead {
-        vault: vault.clone(),
-        file: path.into(),
-    };
-    // A file that is no file is not waited for. A link is followed here: a
-    // system's roots are often one, and the hash is of what it leads to.
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|_| not())?;
-    if !file.metadata().is_ok_and(|found| found.is_file()) {
-        return Err(not());
-    }
-    let mut hash = digest::Context::new(&digest::SHA256);
-    let mut file = io::BufReader::new(file);
-    loop {
-        let read = io::BufRead::fill_buf(&mut file).map_err(|_| not())?;
-        if read.is_empty() {
-            break;
-        }
-        hash.update(read);
-        let long = read.len();
-        io::BufRead::consume(&mut file, long);
-    }
-    Ok(hash.finish().as_ref().try_into().ok())
-}
-
 /// How the login that this device has to a vault stands, by its two files
 /// alone.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum Has {
     /// Neither file is there.
     None,
-    /// One of them is a link, or no file. Nothing was read through it.
-    ALink(PathBuf),
+    /// One of them is a link, a folder, or one that this user may not read.
+    /// Nothing was read of it.
+    Odd(Refusal),
     /// The two do not agree, or one is missing or damaged. The login's
     /// file, where it could be read: it is not known to be true.
     NotAgreeing(Option<Login>),
     /// The login's file is the token's.
-    Login(Login),
+    Login(Login, Token),
 }
 
-/// How the login to `vault` stands.
-pub fn has(places: &Places, vault: &VaultName) -> Has {
+/// How the login to `vault` stands. The folder is checked before anything in
+/// it is read.
+pub fn has(places: &Places, vault: &VaultName) -> Result<Has, Refusal> {
+    places.checked()?;
     let (token_at, login_at) = (places.token(vault), places.login(vault));
     let (token, login) = (read(&token_at), read(&login_at));
-    for (read, path) in [(&token, token_at), (&login, login_at)] {
-        if read.as_ref().err() == Some(&NotRead::NotAFile) {
-            return Has::ALink(path);
-        }
+    for (read, file) in [(&token, token_at), (&login, login_at)] {
+        let vault = vault.clone();
+        return Ok(Has::Odd(match read.as_ref().err() {
+            Some(NotRead::ALink) => Refusal::ALink { vault, file },
+            Some(NotRead::NotAFile) => Refusal::NotAFile { vault, file },
+            Some(NotRead::NotAllowed | NotRead::Failed) => Refusal::NotReadable { vault, file },
+            Some(NotRead::NotThere | NotRead::TooLong) | None => continue,
+        }));
     }
     let gone = |read: &Result<_, NotRead>| read.as_ref().err() == Some(&NotRead::NotThere);
     if gone(&token) && gone(&login) {
-        return Has::None;
+        return Ok(Has::None);
     }
-    let token = token.unwrap_or_default();
-    match login.ok().and_then(|login| Login::read(&login, &token)) {
-        Some((login, true)) => Has::Login(login),
-        not => Has::NotAgreeing(not.map(|(login, _)| login)),
-    }
+    let token = token.ok().and_then(Token::of);
+    let bytes = token.as_ref().map(Token::bytes).unwrap_or_default();
+    let login = login.ok().and_then(|login| Login::read(&login, bytes));
+    Ok(match (login, token) {
+        (Some((login, true)), Some(token)) => Has::Login(login, token),
+        (login, _) => Has::NotAgreeing(login.map(|(login, _)| login)),
+    })
 }
 
-/// The vault that this device's login goes to, where the login is bound to
-/// the vault that the configuration names now (rule 2): the same address,
-/// namespace, CA file and program. Nothing is sent before this has said so.
+/// The vault that this device's login goes to, with its token, where the
+/// login is bound to the vault that the configuration names now (rule 2): the
+/// same address, namespace, CA file and program. Nothing is sent before this
+/// has said so.
 ///
 /// The program is the login's. A configuration that names none leaves that
 /// as it is, and one that names another refuses.
@@ -300,17 +214,12 @@ pub fn bound(
     name: &VaultName,
     settings: &VaultSettings,
     now: i64,
-) -> Result<Vault, Refusal> {
-    let login = match has(places, name) {
+) -> Result<LoggedIn, Refusal> {
+    let (login, token) = match has(places, name)? {
         Has::None => return Err(Refusal::NotLoggedIn(name.clone())),
-        Has::ALink(file) => {
-            return Err(Refusal::ALink {
-                vault: name.clone(),
-                file,
-            });
-        }
+        Has::Odd(why) => return Err(why),
         Has::NotAgreeing(_) => return Err(Refusal::LoginNotAsWritten(name.clone())),
-        Has::Login(login) => login,
+        Has::Login(login, token) => (login, token),
     };
     let changed = |what| Refusal::Changed {
         vault: name.clone(),
@@ -322,7 +231,8 @@ pub fn bound(
     if settings.namespace != login.namespace {
         return Err(changed("namespace"));
     }
-    if hash_of_ca(name, settings.ca_cert.as_deref())? != login.ca_cert {
+    let ca_cert = ca_of(name, settings.ca_cert.as_deref())?;
+    if ca_cert.as_ref().map(Ca::hash) != login.ca_cert {
         return Err(changed("CA file"));
     }
     if settings.bao.as_ref().is_some_and(|bao| *bao != login.bao) {
@@ -331,13 +241,19 @@ pub fn bound(
     if login.ends <= now {
         return Err(Refusal::LoginEnded(name.clone()));
     }
-    Ok(Vault {
+    let vault = Vault {
         name: name.clone(),
         address: login.address,
         namespace: login.namespace,
-        ca_cert: settings.ca_cert.clone(),
+        ca_cert,
         bao: login.bao,
-    })
+    };
+    Ok(LoggedIn { vault, token })
+}
+
+/// The CA of a vault's own, where it has one.
+pub fn ca_of(vault: &VaultName, ca_cert: Option<&Path>) -> Result<Option<Ca>, Refusal> {
+    ca_cert.map(|file| Ca::read(vault, file)).transpose()
 }
 
 /// The vault that `login` is to be ended at (rule 2, `logout`): the one that
@@ -350,8 +266,9 @@ pub fn to_end_at(
     login: &Login,
     settings: Option<&VaultSettings>,
 ) -> Option<Vault> {
-    let ca_cert = settings.and_then(|settings| settings.ca_cert.clone());
-    if hash_of_ca(name, ca_cert.as_deref()) != Ok(login.ca_cert) {
+    let ca_cert = settings.and_then(|settings| settings.ca_cert.as_deref());
+    let ca_cert = ca_of(name, ca_cert).ok()?;
+    if ca_cert.as_ref().map(Ca::hash) != login.ca_cert {
         return None;
     }
     let bao = settings.and_then(|settings| settings.bao.as_ref());
@@ -365,20 +282,6 @@ pub fn to_end_at(
         ca_cert,
         bao: login.bao.clone(),
     })
-}
-
-/// Take away both files of the login to `vault`, whatever is at their paths:
-/// a link goes, and what it leads to stays. The first path that something is
-/// still at, where one is.
-pub fn forget(places: &Places, vault: &VaultName) -> Result<(), PathBuf> {
-    // The token first: without it the other file is worth nothing.
-    for path in [places.token(vault), places.login(vault)] {
-        let _ = std::fs::remove_file(&path);
-        if std::fs::symlink_metadata(&path).is_ok() {
-            return Err(path);
-        }
-    }
-    Ok(())
 }
 
 /// The full path of `bao` on the PATH: the first file of that name that may
@@ -403,7 +306,8 @@ pub fn is_a_program(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::bao::tests::StandIn;
+    use super::super::bao::tests::{StandIn, token};
+    use super::super::refusal::NotOurs;
     use super::*;
 
     const TOKEN: &[u8] = b"s.InventedTokenInvented01";
@@ -432,10 +336,8 @@ mod tests {
         };
         for login in [login(), bare] {
             let file = login.written(TOKEN);
-            assert_eq!(
-                Login::read(file.as_bytes(), TOKEN),
-                Some((login.clone(), true))
-            );
+            let read = Login::read(file.as_bytes(), TOKEN);
+            assert_eq!(read, Some((login.clone(), true)));
             assert!(!file.contains("Invented"), "{file}");
             for other in [&b"s.InventedTokenInvented02"[..], b"", b"s."] {
                 let read = Login::read(file.as_bytes(), other);
@@ -456,8 +358,6 @@ mod tests {
                     assert!(!is_the_tokens(&longer), "{at} {byte}");
                 }
                 changed.remove(at);
-                // One of two like bytes that stand together, taken out, is
-                // the other's: the file is shorter all the same.
                 assert!(!is_the_tokens(&changed), "{at}");
             }
         }
@@ -470,32 +370,44 @@ mod tests {
         }
     }
 
-    /// A stand-in's places, with a login of `login` to its vault there.
+    /// A stand-in's places, with `login` kept there as a login is.
     fn logged_in(stand_in: &StandIn, login: &Login) -> (Places, VaultName) {
-        let places = stand_in.places();
-        places.with_an_empty_home().unwrap();
-        let name = VaultName::of("work").unwrap();
-        std::fs::write(places.token(&name), TOKEN).unwrap();
-        std::fs::write(places.login(&name), login.written(TOKEN)).unwrap();
+        let (places, name) = (stand_in.places(), VaultName::of("work").unwrap());
+        drop(places.locked(&name).unwrap());
+        login.keep(&places, &name, &token(TOKEN)).unwrap();
         (places, name)
+    }
+
+    /// The login that is there, where there is one that agrees.
+    fn there(places: &Places, name: &VaultName) -> Option<Login> {
+        match has(places, name) {
+            Ok(Has::Login(login, token)) => {
+                assert_eq!(token.bytes(), TOKEN);
+                Some(login)
+            }
+            _ => None,
+        }
     }
 
     /// **A run goes on only where the vault is the one that the login was
     /// made with** (rule 2): another address, namespace, CA file or program
     /// in the configuration refuses, and each is named. So does a login that
-    /// has ended.
+    /// has ended. Where it goes on, `bao` gets the token and the CA that were
+    /// checked, and not what their files have by then.
     #[test]
     fn a_login_is_used_only_with_the_settings_it_was_made_with() {
         let stand_in = StandIn::answering("", "", 0);
         let ca = stand_in.dir.path().join("ca.pem");
         std::fs::write(&ca, "a certificate").unwrap();
         let name = VaultName::of("work").unwrap();
-        let ca_cert = hash_of_ca(&name, Some(&ca)).unwrap();
-        assert_eq!(
-            hex::encode(ca_cert.unwrap()),
-            hex::encode(digest::digest(&digest::SHA256, b"a certificate"))
-        );
-        let login = Login { ca_cert, ..login() };
+        let its_ca = Ca::read(&name, &ca).unwrap();
+        let hash = its_ca.hash();
+        let theirs = ring::digest::digest(&ring::digest::SHA256, b"a certificate");
+        assert_eq!(hash.as_slice(), theirs.as_ref());
+        let login = Login {
+            ca_cert: Some(hash),
+            ..login()
+        };
         let (places, name) = logged_in(&stand_in, &login);
         let settings = VaultSettings {
             address: login.address.clone(),
@@ -507,10 +419,15 @@ mod tests {
             name: name.clone(),
             address: login.address.clone(),
             namespace: login.namespace.clone(),
-            ca_cert: Some(ca.clone()),
+            ca_cert: Some(its_ca.clone()),
             bao: login.bao.clone(),
         };
-        let of = |settings: &VaultSettings, now| bound(&places, &name, settings, now);
+        let of = |settings: &VaultSettings, now| {
+            bound(&places, &name, settings, now).map(|logged_in| {
+                assert_eq!(logged_in.token.bytes(), TOKEN);
+                logged_in.vault
+            })
+        };
         assert_eq!(of(&settings, NOW), Ok(vault.clone()));
         // A configuration that names no program leaves the login's.
         let unnamed = VaultSettings {
@@ -550,25 +467,58 @@ mod tests {
                 ..
             })
         ));
-        std::fs::remove_file(&ca).unwrap();
-        assert!(matches!(
-            of(&settings, NOW),
-            Err(Refusal::CaCertNotRead { .. })
-        ));
+        // What was read before is not another by that.
+        assert_eq!(its_ca.hash(), hash);
         std::fs::write(&ca, "a certificate").unwrap();
         assert!(of(&settings, login.ends - 1).is_ok());
-        assert_eq!(
-            of(&settings, login.ends),
-            Err(Refusal::LoginEnded(name.clone()))
-        );
+        let ended = Err(Refusal::LoginEnded(name.clone()));
+        assert_eq!(of(&settings, login.ends), ended);
+    }
+
+    /// A CA file is a file, of 64 KiB at most: a folder, a pipe that would be
+    /// waited for, and what is not there are refused, and so is a longer one,
+    /// which has words of its own.
+    #[test]
+    fn a_ca_file_is_a_file_of_64_kib_at_most() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = VaultName::of("work").unwrap();
+        let at = |file: &str| dir.path().join(file);
+        let of = |file: &str| Ca::read(&name, &at(file)).map(|ca| ca.file);
+        let not_read = |file: &str| {
+            Err(Refusal::CaCertNotRead {
+                vault: name.clone(),
+                file: at(file),
+            })
+        };
+        std::fs::write(at("ca.pem"), vec![b'a'; 65_536]).unwrap();
+        assert_eq!(of("ca.pem"), Ok(at("ca.pem")));
+        std::os::unix::fs::symlink(at("ca.pem"), at("link")).unwrap();
+        assert_eq!(of("link"), Ok(at("link")), "a system's own is often a link");
+        let pipe = std::process::Command::new("mkfifo")
+            .arg(at("pipe"))
+            .status();
+        assert!(pipe.unwrap().success());
+        std::fs::create_dir(at("folder")).unwrap();
+        std::fs::write(at("zero"), b"a\0b").unwrap();
+        for none in ["pipe", "folder", "none", "zero"] {
+            assert_eq!(of(none), not_read(none), "{none}");
+        }
+        std::fs::write(at("ca.pem"), vec![b'a'; 65_537]).unwrap();
+        let too_long = Refusal::CaCertTooLong {
+            vault: name.clone(),
+            file: at("ca.pem"),
+        };
+        assert_eq!(of("ca.pem"), Err(too_long));
     }
 
     /// **A link in the place of either file is refused, and is not read
     /// through** (rule 2): beside a login's file that names another address,
-    /// a link to the real token would take the token there. So is anything
-    /// else that is no file. And files that do not agree are no login.
+    /// a link to the real token would take the token there. A folder there,
+    /// and a file that this user may not read, are each said for what they
+    /// are. And files that do not agree are no login.
     #[test]
     fn a_link_in_the_place_of_a_logins_file_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
         let stand_in = StandIn::answering("", "", 0);
         let (places, name) = logged_in(&stand_in, &login());
         let settings = VaultSettings {
@@ -578,57 +528,78 @@ mod tests {
             bao: None,
         };
         let refused = || bound(&places, &name, &settings, NOW).unwrap_err();
-        assert_eq!(has(&places, &name), Has::Login(login()));
+        assert_eq!(there(&places, &name), Some(login()));
+        let not_agreeing = || matches!(has(&places, &name), Ok(Has::NotAgreeing(_)));
         for path in [places.token(&name), places.login(&name)] {
+            let odd = |why: Refusal| {
+                assert!(matches!(has(&places, &name), Ok(Has::Odd(odd)) if odd == why));
+                assert_eq!(refused(), why);
+            };
+            let (vault, file) = (name.clone(), path.clone());
             let real = stand_in.dir.path().join("real");
             std::fs::rename(&path, &real).unwrap();
             // To the very file that was there, and to nothing.
             for leads_to in [real.clone(), stand_in.dir.path().join("nothing")] {
                 std::os::unix::fs::symlink(leads_to, &path).unwrap();
-                assert_eq!(has(&places, &name), Has::ALink(path.clone()));
-                let a_link = Refusal::ALink {
-                    vault: name.clone(),
-                    file: path.clone(),
-                };
-                assert_eq!(refused(), a_link);
+                odd(Refusal::ALink {
+                    vault: vault.clone(),
+                    file: file.clone(),
+                });
                 std::fs::remove_file(&path).unwrap();
             }
             std::fs::create_dir(&path).unwrap();
-            assert_eq!(has(&places, &name), Has::ALink(path.clone()));
-            assert_eq!(forget(&places, &name), Err(path.clone()));
+            odd(Refusal::NotAFile {
+                vault: vault.clone(),
+                file: file.clone(),
+            });
             std::fs::remove_dir(&path).unwrap();
-            // One of the two alone is no login. (`forget` took the token
-            // away on its way to the other.)
-            if path == places.login(&name) {
-                std::fs::write(places.token(&name), TOKEN).unwrap();
-            }
-            assert!(matches!(has(&places, &name), Has::NotAgreeing(_)));
+            // One of the two alone is no login.
+            assert!(not_agreeing());
             assert_eq!(refused(), Refusal::LoginNotAsWritten(name.clone()));
             std::fs::rename(&real, &path).unwrap();
+            if !rustix::process::geteuid().is_root() {
+                let mode = |mode| std::fs::Permissions::from_mode(mode);
+                std::fs::set_permissions(&path, mode(0o000)).unwrap();
+                odd(Refusal::NotReadable { vault, file });
+                std::fs::set_permissions(&path, mode(0o600)).unwrap();
+            }
         }
-        assert_eq!(has(&places, &name), Has::Login(login()));
-        for (token, says) in [
-            (&b"s.InventedTokenInvented02"[..], Some(login())),
-            (b"", Some(login())),
+        assert_eq!(there(&places, &name), Some(login()));
+        // Another token, none, one that no vault makes, and one that is
+        // longer than any.
+        for other in [
+            &b"s.InventedTokenInvented02"[..],
+            b"",
+            b"s.Invented Token",
+            b"s.InventedTokenInvented01\n",
+            &[b'a'; 65_537],
         ] {
-            std::fs::write(places.token(&name), token).unwrap();
-            assert_eq!(has(&places, &name), Has::NotAgreeing(says));
+            std::fs::write(places.token(&name), other).unwrap();
+            let kept = has(&places, &name);
+            assert!(matches!(kept, Ok(Has::NotAgreeing(Some(kept))) if kept == login()));
             assert_eq!(refused(), Refusal::LoginNotAsWritten(name.clone()));
         }
-        // Longer than either file is: not read whole, and no login.
-        std::fs::write(places.token(&name), vec![b'a'; 65_537]).unwrap();
-        assert!(matches!(has(&places, &name), Has::NotAgreeing(_)));
 
         // A link is taken away, and what it leads to stays.
         std::fs::remove_file(places.token(&name)).unwrap();
         let real = stand_in.dir.path().join("real");
         std::fs::write(&real, TOKEN).unwrap();
         std::os::unix::fs::symlink(&real, places.token(&name)).unwrap();
-        assert_eq!(forget(&places, &name), Ok(()));
+        assert_eq!(places.forgets(&name), Ok(()));
         assert_eq!(std::fs::read(&real).unwrap(), TOKEN);
-        assert_eq!(has(&places, &name), Has::None);
+        assert!(matches!(has(&places, &name), Ok(Has::None)));
         assert_eq!(refused(), Refusal::NotLoggedIn(name.clone()));
-        assert_eq!(forget(&places, &name), Ok(()));
+        assert_eq!(places.forgets(&name), Ok(()));
+
+        // Nothing in a folder that others can open is read.
+        login().keep(&places, &name, &token(TOKEN)).unwrap();
+        let open = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(places.folder(), open).unwrap();
+        let not_ours = Refusal::FolderNotOurs {
+            folder: places.folder().into(),
+            why: NotOurs::OpenToOthers,
+        };
+        assert_eq!(refused(), not_ours);
     }
 
     /// A login is ended at the vault that it was made for, whatever address
@@ -670,15 +641,14 @@ mod tests {
             ..elsewhere.clone()
         };
         assert_eq!(to_end_at(&name, &bare, Some(&with_ca)), None);
+        let its_ca = Ca::read(&name, &ca).unwrap();
         let of_ca = Login {
-            ca_cert: hash_of_ca(&name, Some(&ca)).unwrap(),
+            ca_cert: Some(its_ca.hash()),
             ..login()
         };
         let there = to_end_at(&name, &of_ca, Some(&with_ca)).unwrap();
-        assert_eq!(
-            (there.address, there.ca_cert),
-            (of_ca.address.clone(), Some(ca.clone()))
-        );
+        assert_eq!(there.address, of_ca.address);
+        assert_eq!(there.ca_cert, Some(its_ca));
         assert_eq!(to_end_at(&name, &of_ca, Some(&elsewhere)), None);
         assert_eq!(to_end_at(&name, &of_ca, None), None);
         std::fs::write(&ca, "another").unwrap();
@@ -690,7 +660,7 @@ mod tests {
     /// when it ends.
     #[test]
     fn a_root_token_and_a_batch_token_are_not_kept() {
-        let vault = StandIn::answering("", "", 0).vault();
+        let vault = StandIn::answering("", "", 0).logged_in().vault;
         let looked = Looked {
             kind: "service".into(),
             policies: vec!["default".into(), "reader".into()],
@@ -703,10 +673,11 @@ mod tests {
         let of = |change: &dyn Fn(&mut Looked)| {
             let mut looked = looked.clone();
             change(&mut looked);
-            Login::of(&vault, None, &looked, NOW)
+            Login::of(&vault, &looked, NOW)
         };
         let kept = of(&|_| {}).unwrap();
         assert_eq!((kept.ends, &kept.accessor), (NOW + 3600, &login().accessor));
+        assert_eq!(kept.ca_cert, vault.ca_cert.as_ref().map(Ca::hash));
         let name = vault.name.clone();
         let root = Err(Refusal::RootToken(name.clone()));
         assert_eq!(of(&|l| l.policies = vec!["root".into()]), root);
@@ -721,7 +692,8 @@ mod tests {
         assert_eq!(of(&|l| l.kind = "batch".into()), batch);
         assert_eq!(of(&|l| l.kind = "Service".into()), batch);
         for accessor in ["", "-a", "a b", "a;b", "a\nb", "$(id)", &"a".repeat(65)] {
-            assert_eq!(of(&|l| l.accessor = accessor.into()), batch, "{accessor:?}");
+            let is_batch = of(&|l| l.accessor = accessor.into());
+            assert_eq!(is_batch, batch, "{accessor:?}");
         }
         assert!(of(&|l| l.accessor = "a".repeat(64)).is_ok());
         assert!(of(&|l| l.accessor = "f6d3c1ea-1b1c-4d5c.a".into()).is_ok());
@@ -730,7 +702,8 @@ mod tests {
     }
 
     /// The program is looked for in the folders of the PATH that are named
-    /// in full, in their order: not where the command happens to run.
+    /// in full, in their order: **not in one that is named from where the
+    /// command happens to run,** though the program is there.
     #[test]
     fn bao_is_found_only_in_a_folder_that_is_named_in_full() {
         let stand_in = StandIn::answering("", "", 0);
@@ -739,7 +712,13 @@ mod tests {
         let empty = empty.path().display().to_string();
         let found = |path: &str| found_on_the_path(Some(path.into()));
         assert_eq!(found(&format!("{empty}:{dir}")), Some(stand_in.bao()));
-        assert_eq!(found(&format!(".::bin:../x:{dir}")), Some(stand_in.bao()));
+        // The same folder, by a way that begins where this test runs.
+        let here = std::env::current_dir().unwrap();
+        let up = "../".repeat(here.components().count() - 1);
+        let from_here = format!("{up}{}", dir.trim_start_matches('/'));
+        assert!(Path::new(&from_here).join("bao").exists(), "{from_here}");
+        assert_eq!(found(&from_here), None);
+        assert_eq!(found(&format!("{from_here}:{dir}")), Some(stand_in.bao()));
         for none in ["", ".", ":", &empty, "bin"] {
             assert_eq!(found(none), None, "{none:?}");
         }

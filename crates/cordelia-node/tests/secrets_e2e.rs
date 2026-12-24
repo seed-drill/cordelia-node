@@ -49,20 +49,27 @@ else ulimit -Hc > "$at/core"
 fi
 if [ -e "$at/waits.$call" ]; then echo $$ > "$at/pid"; exec /bin/sleep 600; fi
 case "$call" in
-login--no-print)
-  /bin/stty -echo
+login--token-only)
+  # As `bao` does it: the prompt first, the echo off a moment later, and the
+  # terminal put back as it was found.
+  was=$(/bin/stty -g)
   printf 'Token (will be hidden): ' >&2
+  /bin/sleep 0.3
+  /bin/stty -echo
   read -r token
-  /bin/stty echo
+  /bin/stty "$was"
   echo >&2
   if [ "$token" = wrong ]; then echo 'Error authenticating: permission denied' >&2; exit 2; fi
-  umask 077
-  printf %s "$token" > "$BAO_TOKEN_PATH.new"
-  /bin/mv "$BAO_TOKEN_PATH.new" "$BAO_TOKEN_PATH"
+  /bin/rm -f "$at/revoked"
+  printf '%s\n' "$token"
   exit 0 ;;
 kv-get)
   mount=${{4#-mount=}}
   call="kv-get/$mount/$6" ;;
+token-revoke)
+  : > "$at/revoked" ;;
+token-lookup)
+  if [ -e "$at/revoked" ] && [ -e "$at/ends" ]; then call=token-lookup-after; fi ;;
 esac
 /bin/cat "$at/answers/$call.err" >&2
 /bin/cat "$at/answers/$call.out"
@@ -86,7 +93,23 @@ exit "$(/bin/cat "$at/answers/$call.code")"
         let it = Self { dir };
         it.says_of_the_token(&["default", "reader"], &[]);
         it.answers("token-revoke", "Success! Revoked token\n", "", 0);
+        it.ends_what_it_revokes(true);
         it
+    }
+
+    /// Whether a token that was revoked is refused by the lookup after it, as
+    /// by a vault, or is found all the same.
+    fn ends_what_it_revokes(&self, ends: bool) {
+        let gone = format!(
+            "Error looking up token: Error making API request.\n\nURL: GET \
+             {ADDRESS}/v1/auth/token/lookup-self\nCode: 403. Errors:\n\n* permission denied\n"
+        );
+        self.answers("token-lookup-after", "", &gone, 2);
+        let mark = self.dir.path().join("ends");
+        match ends {
+            true => std::fs::write(mark, "").unwrap(),
+            false => drop(std::fs::remove_file(mark)),
+        }
     }
 
     fn bao(&self) -> PathBuf {
@@ -113,6 +136,7 @@ exit "$(/bin/cat "$at/answers/$call.code")"
         }
         let answer = serde_json::json!({ "data": data, "warnings": null });
         self.answers("token-lookup", &answer.to_string(), "", 0);
+        let _ = std::fs::remove_file(self.dir.path().join("revoked"));
     }
 
     /// Each call that was made, by its arguments, and none of them any
@@ -220,7 +244,7 @@ fn login_files(device: &Node) -> Vec<String> {
     };
     let mut names: Vec<String> = all
         .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name != "home")
+        .filter(|name| name != "work.lock")
         .collect();
     names.sort();
     names
@@ -245,10 +269,10 @@ fn mode(path: &Path) -> u32 {
 
 /// **A login goes where the person said yes to** (decision 2026-12-22
 /// (secrets), rule 2): `secret login` shows the address, the namespace, the
-/// CA file and the program, and runs `bao` in the closed environment, with
-/// the terminal its own. It shows what the vault says of the token, keeps
-/// it at a second yes, and prints none of it. The two files are this user's
-/// alone, and the program's home stays empty.
+/// CA file, the program and the folder it is kept in, and runs `bao` in the
+/// closed environment, with the terminal its own. It shows what the vault
+/// says of the token, and writes nothing before the second yes. The two files
+/// are this user's alone, and the token is printed nowhere.
 #[test]
 fn a_login_is_kept_after_two_yeses_and_its_token_is_shown_nowhere() {
     let (device, vault) = a_device();
@@ -268,28 +292,36 @@ fn a_login_is_kept_after_two_yeses_and_its_token_is_shown_nowhere() {
         &["secret", "login", "work"],
     );
     let bao = vault.bao().display().to_string();
+    let secrets = device.data_dir().join("secrets");
     for shown in [ADDRESS, "team/one", ca.to_str().unwrap(), &bao] {
         at.says(shown);
     }
+    at.says(&format!("Kept in:    {}", secrets.display()));
     at.says("Type yes to go on");
     assert_eq!(vault.calls(), [""; 0], "nothing runs before the yes");
     at.types("yes");
     at.says("Token (will be hidden):").types(TOKEN);
-    at.says("default, reader").says("Type yes");
-    assert_eq!(login_files(&device), ["work.token"]);
+    at.says("default, reader").says(ACCESSOR).says("Type yes");
+    assert_eq!(
+        login_files(&device),
+        [""; 0],
+        "nothing is written before it"
+    );
+    assert!(files_containing(device.dir.path(), TOKEN).is_empty());
     at.types("yes");
     at.says("logged in to the vault work, until ");
     at.says("cordelia secret add <name> --vault work");
+    at.says("add this command to the hooks of SessionStart");
     at.says("cordelia secret names --session");
     let said = at.done();
     assert!(!said.contains("Invented"), "{said}");
     assert!(!said.contains("! This token"), "nothing to warn of: {said}");
+    // No key of a hooks file: a second `SessionStart` would take the first's
+    // place.
+    assert!(!said.contains("\"SessionStart\""), "{said}");
 
     assert_eq!(login_files(&device), BOTH);
-    let secrets = device.data_dir().join("secrets");
     assert_eq!(mode(&secrets), 0o700);
-    assert_eq!(mode(&secrets.join("home")), 0o700);
-    assert_eq!(std::fs::read_dir(secrets.join("home")).unwrap().count(), 0);
     for end in ["token", "login"] {
         assert_eq!(mode(&of_the_login(&device, end)), 0o600, "{end}");
     }
@@ -304,36 +336,79 @@ fn a_login_is_kept_after_two_yeses_and_its_token_is_shown_nowhere() {
         "{login}"
     );
 
-    let secrets = secrets.canonicalize().unwrap();
-    let closed = {
-        let secrets = secrets.display();
-        let mut closed = vec![
-            format!("BAO_ADDR={ADDRESS}"),
-            format!("BAO_CACERT={}", ca.display()),
-            "BAO_CONFIG_PATH=/dev/null".into(),
-            "BAO_DISABLE_REDIRECTS=true".into(),
-            "BAO_NAMESPACE=team/one".into(),
-            format!("BAO_TOKEN_PATH={secrets}/work.token"),
-            format!("HOME={secrets}/home"),
-        ];
-        closed.sort();
-        closed
-    };
-    let of = |call: &str| -> Vec<String> {
-        let as_given = device.data_dir().join("secrets").display().to_string();
-        let real = secrets.display().to_string();
-        vault
-            .environment(call)
-            .iter()
-            .map(|var| var.replace(&as_given, &real))
-            .collect()
-    };
-    assert_eq!(of("login--no-print"), closed);
-    assert_eq!(of("token-lookup"), closed);
+    let closed = [
+        format!("BAO_ADDR={ADDRESS}"),
+        "BAO_CACERT_BYTES=a certificate".into(),
+        "BAO_CONFIG_PATH=/dev/null".into(),
+        "BAO_DISABLE_REDIRECTS=true".into(),
+        "BAO_NAMESPACE=team/one".into(),
+        "HOME=/dev/null".into(),
+    ];
+    assert_eq!(vault.environment("login--token-only"), closed);
+    let mut with_the_token = closed.to_vec();
+    with_the_token.push(format!("BAO_TOKEN={TOKEN}"));
+    with_the_token.sort();
+    assert_eq!(vault.environment("token-lookup"), with_the_token);
     assert_eq!(
         vault.calls(),
-        ["login -no-print", "token lookup -format=json"]
+        ["login -token-only", "token lookup -format=json"]
     );
+}
+
+/// **A token is never on the screen, however early it is typed or pasted**
+/// (rule 2): `bao` prints its prompt before it turns the echo off, so the
+/// terminal shows nothing from before `bao` starts. It is put back as it was
+/// after, and by each signal that ends the command while `bao` asks.
+#[test]
+fn a_token_that_is_pasted_early_is_not_shown() {
+    let (device, vault) = a_device();
+    let begun = || {
+        let mut at = device.at_terminal(&["secret", "login", "work"]);
+        at.says("Type yes to go on");
+        assert_eq!(at.is_as_it_was(), (true, true));
+        at.types("yes");
+        at
+    };
+    // Before `bao` has asked, as fast as it can be, once the yes is read.
+    let mut at = begun();
+    wait_for("no echo", &[&device], 30, || {
+        (!at.is_as_it_was().0).then_some(())
+    });
+    at.sends(format!("{TOKEN}\n").as_bytes());
+    at.says("says this of the token").says("Type yes");
+    assert_eq!(
+        at.is_as_it_was(),
+        (true, true),
+        "it is put back once it is read"
+    );
+    at.types("yes");
+    let said = at.done();
+    assert!(!said.contains("Invented"), "{said}");
+    device.cli(&["secret", "logout", "work"]);
+    vault.says_of_the_token(&["reader"], &[]);
+
+    // At the very moment of the prompt, before the program turns it off.
+    let mut at = begun();
+    at.says("Token (will be hidden):");
+    at.sends(format!("{TOKEN}\n").as_bytes());
+    at.says("says this of the token")
+        .says("Type yes")
+        .types("no");
+    let said = at.refused();
+    assert!(!said.contains("Invented"), "{said}");
+
+    for signal in ["INT", "QUIT", "TERM", "HUP", "USR1", "USR2", "ALRM"] {
+        let mut at = begun();
+        at.says("Token (will be hidden):");
+        assert!(!at.is_as_it_was().0, "{signal}: the echo is off");
+        kill(signal, at.pid());
+        wait_for("the echo back", &[&device], 30, || {
+            at.is_as_it_was().0.then_some(())
+        });
+        let (status, said) = at.ends_with_status_within(Duration::from_secs(30));
+        assert!(status.is_some_and(|code| code != 0), "{signal}: {said}");
+        assert_eq!(login_files(&device), [""; 0], "{signal}");
+    }
 }
 
 /// A token that never ends if it is renewed, one with no cap of its own,
@@ -456,25 +531,22 @@ fn a_login_that_is_not_kept_leaves_no_file() {
     assert!(at.refused().contains("did not answer at"));
     nothing_is_left("a vault that does not answer");
 
-    // Ctrl-C, or another signal, at the second question, and while `bao`
-    // asks for the token.
+    // A signal, or a kill that no program can catch, at the second question.
     vault.says_of_the_token(&["reader"], &[]);
-    for signal in ["INT", "TERM", "HUP"] {
+    for (signal, number) in [
+        ("INT", libc::SIGINT),
+        ("TERM", libc::SIGTERM),
+        ("HUP", libc::SIGHUP),
+        ("QUIT", libc::SIGQUIT),
+        ("KILL", libc::SIGKILL),
+    ] {
         let mut at = begun();
         at.types(TOKEN);
         at.says("says this of the token").says("Type yes");
-        assert_eq!(login_files(&device), ["work.token"]);
         kill(signal, at.pid());
         let (status, said) = at.ends_with_status_within(Duration::from_secs(30));
-        let number = [("INT", 2), ("TERM", 15), ("HUP", 1)];
-        let number = number.iter().find(|(name, _)| *name == signal).unwrap().1;
-        assert_eq!(status, Some(128 + number), "{signal}: {said}");
-        nothing_is_left(signal);
-
-        let at = begun();
-        kill(signal, at.pid());
-        let (status, said) = at.ends_with_status_within(Duration::from_secs(30));
-        assert!(status.is_some_and(|code| code != 0), "{signal}: {said}");
+        let caught = (signal != "KILL").then_some(128 + number);
+        assert_eq!(status, caught, "{signal}: {said}");
         nothing_is_left(signal);
     }
 }
@@ -521,10 +593,16 @@ fn a_second_login_is_made_only_where_the_first_is_no_login() {
     ];
     for disagrees in disagree {
         disagrees();
-        // A no leaves them as they are.
+        // It is named first, by its accessor where a file says it. A no
+        // leaves the files as they are.
+        let names_it = match login.exists() {
+            true => format!("Its accessor is {ACCESSOR}."),
+            false => "Cordelia does not know its accessor.".into(),
+        };
         let before = login_files(&device);
         let mut at = device.at_terminal(&["secret", "login", "work"]);
-        at.says("Type yes").types("no");
+        at.says("The earlier login can still work at the vault.");
+        at.says(&names_it).says("Type yes").types("no");
         at.refused();
         assert_eq!(login_files(&device), before);
         logs_in(&device);
@@ -532,13 +610,19 @@ fn a_second_login_is_made_only_where_the_first_is_no_login() {
         assert_eq!(std::fs::read_to_string(&token).unwrap(), TOKEN);
     }
 
-    // One that ended: a life of one second.
+    // One that ended, a life of one second: it can have been renewed at the
+    // vault, so it is named too.
     device.cli(&["secret", "logout", "work"]);
     vault.says_of_the_token(&["reader"], &[("ttl", serde_json::json!(1))]);
-    logs_in(&device);
+    let first = logs_in(&device);
+    assert!(!first.contains("earlier login"), "{first}");
     std::thread::sleep(Duration::from_secs(2));
     vault.says_of_the_token(&["reader"], &[]);
-    logs_in(&device);
+    let again = logs_in(&device);
+    assert!(
+        again.contains(&format!("Its accessor is {ACCESSOR}.")),
+        "{again}"
+    );
     assert_eq!(login_files(&device), BOTH);
 
     // A link, in the place of either file.
@@ -549,13 +633,132 @@ fn a_second_login_is_made_only_where_the_first_is_no_login() {
         vault.calls();
         let at = device.at_terminal(&["secret", "login", "work"]);
         let said = at.refused_within(Duration::from_secs(30));
-        assert!(said.contains("is a link, or is not a file"), "{said}");
-        assert!(said.contains(path.to_str().unwrap()), "{said}");
+        assert!(
+            said.contains(&format!("The path {} is a link.", path.display())),
+            "{said}"
+        );
         assert_eq!(vault.calls(), [""; 0]);
         assert!(path.is_symlink());
         std::fs::remove_file(path).unwrap();
         std::fs::rename(&real, path).unwrap();
     }
+}
+
+/// **One `login` or `logout` of a vault runs at a time, and looks again after
+/// each yes** (rule 2): another is refused while one waits at a question, and
+/// its files are not touched. A login that was made meanwhile by other means
+/// is not written over.
+#[test]
+fn one_login_at_a_time_and_none_over_one_that_was_made_meanwhile() {
+    let (device, vault) = a_device();
+    let login = ["secret", "login", "work"];
+    let mut first = device.at_terminal(&login);
+    first.says("Type yes to go on");
+    for other in [&login, &["secret", "logout", "work"]] {
+        let said = device
+            .at_terminal(other)
+            .refused_within(Duration::from_secs(30));
+        let busy = "Another command logs in to the vault work, or out of it.";
+        // There is nothing to log out of yet.
+        let nothing = "is not logged in to the vault work";
+        assert!(
+            said.contains(if other[1] == "login" { busy } else { nothing }),
+            "{said}"
+        );
+    }
+    first.types("yes");
+    first.says("Token").types(TOKEN);
+    first
+        .says("says this of the token")
+        .says("Type yes")
+        .types("yes");
+    first.done();
+
+    // The files of a login that works, put there as another program would,
+    // while a login waits at its first question, and at its second.
+    let kept: Vec<Vec<u8>> = ["token", "login"]
+        .map(|end| std::fs::read(of_the_login(&device, end)).unwrap())
+        .into();
+    let puts_back = || {
+        for (end, bytes) in ["token", "login"].iter().zip(&kept) {
+            std::fs::write(of_the_login(&device, end), bytes).unwrap();
+        }
+    };
+    for at_the_second in [false, true] {
+        for end in ["token", "login"] {
+            std::fs::remove_file(of_the_login(&device, end)).unwrap();
+        }
+        vault.calls();
+        let mut at = device.at_terminal(&login);
+        at.says("Type yes to go on");
+        if at_the_second {
+            at.types("yes");
+            at.says("Token").types("s.InventedTokenInvented02");
+            at.says("says this of the token").says("Type yes");
+        }
+        puts_back();
+        at.types("yes");
+        let said = at.refused_within(Duration::from_secs(30));
+        assert!(
+            said.contains("logged in to the vault work already"),
+            "{said}"
+        );
+        for (end, bytes) in ["token", "login"].iter().zip(&kept) {
+            assert_eq!(&std::fs::read(of_the_login(&device, end)).unwrap(), bytes);
+        }
+        assert_eq!(vault.calls().is_empty(), !at_the_second);
+    }
+    // A logout waits for no lock either.
+    let mut at = device.at_terminal(&["secret", "login", "home"]);
+    at.says("has no vault home");
+    drop(at);
+}
+
+/// **A login is used only from a folder that is this user's alone** (rule 2):
+/// where others can open it, or it is a link, `login`, `logout`, `add` and
+/// `run` refuse, and run no program: not even the one that a login in it
+/// names. `list` and `rm` never open it, and work.
+#[test]
+fn a_folder_that_others_can_open_is_not_used() {
+    let (device, vault) = a_device_with_a_secret();
+    let secrets = device.data_dir().join("secrets");
+    let run = run_of("echo started");
+    let add = [
+        "secret", "add", "more", "--vault", "work", "--path", "github", "--field", "token",
+    ];
+    let commands: [&[&str]; 4] = [
+        &["secret", "login", "work"],
+        &["secret", "logout", "work"],
+        &add,
+        &run,
+    ];
+    let refused = |says: &str| {
+        for command in commands {
+            let said = device
+                .at_terminal(command)
+                .refused_within(Duration::from_secs(60));
+            assert!(said.contains(says), "{command:?}: {said}");
+            assert!(
+                said.contains("only from a folder that is yours alone"),
+                "{said}"
+            );
+            assert!(!said.contains("started\n"), "{said}");
+        }
+        assert_eq!(vault.calls(), [""; 0]);
+        device.cli(&["secret", "list"]);
+        assert!(!device.cli(&["secret", "names", "--session"]).is_empty());
+    };
+    // As git makes a folder that it checks out.
+    std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o755)).unwrap();
+    refused(&format!("Other users can open {}.", secrets.display()));
+    std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let elsewhere = device.dir.path().join("elsewhere");
+    std::fs::rename(&secrets, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &secrets).unwrap();
+    refused(&format!("The folder {} is a link.", secrets.display()));
+    std::fs::remove_file(&secrets).unwrap();
+    std::fs::rename(&elsewhere, &secrets).unwrap();
+    assert!(device.command(&run).status.success());
 }
 
 /// `secret logout` ends the login at the vault and takes both files away
@@ -581,7 +784,11 @@ fn a_logout_ends_the_login_where_it_was_made_whatever_the_configuration_says() {
             said.contains("The vault ended it"),
             "{configuration}: {said}"
         );
-        assert_eq!(vault.calls(), ["token revoke -self"], "{configuration}");
+        assert_eq!(
+            vault.calls(),
+            ["token revoke -self", "token lookup -format=json"],
+            "{configuration}"
+        );
         let environment = vault.environment("token-revoke");
         assert!(
             environment.contains(&format!("BAO_ADDR={ADDRESS}")),
@@ -600,10 +807,12 @@ fn a_logout_ends_the_login_where_it_was_made_whatever_the_configuration_says() {
     );
 }
 
-/// Where the vault does not end the login, `secret logout` takes the files
-/// away all the same, and says that the login lives there until it ends,
-/// with its accessor (rule 2). Where anything does not agree with what the
-/// login was made with, it asks nothing of any vault.
+/// **`secret logout` says that a login has ended only where it saw that**
+/// (rule 2): a revoke that went through, and then a lookup that the vault
+/// refuses. In every other case the login may still work: it says so, and
+/// names the accessor and how to end it. The files go in each case. Where
+/// anything does not agree with what the login was made with, it asks nothing
+/// of any vault.
 #[test]
 fn a_logout_that_the_vault_does_not_hear_names_the_accessor() {
     let (device, vault) = a_device();
@@ -615,29 +824,54 @@ fn a_logout_that_the_vault_does_not_hear_names_the_accessor() {
         (said, vault.calls())
     };
     let revoke = format!("bao token revoke -accessor {ACCESSOR}");
+    let may_still_work = |says: &str| {
+        logs_in(&device);
+        let (said, calls) = logs_out();
+        assert!(said.contains(says), "{said}");
+        assert!(said.contains("may still work"), "{said}");
+        assert!(said.contains(&revoke), "{said}");
+        assert!(!said.contains("ended it"), "{said}");
+        calls
+    };
+    let refused = |route: &str, code: u16| {
+        format!(
+            "Error: Error making API request.\n\nURL: PUT \
+             {ADDRESS}/v1/auth/token/{route}\nCode: {code}. Errors:\n\n* permission denied\n"
+        )
+    };
 
+    // The vault ended it, and then does not know it.
     logs_in(&device);
-    vault.answers(
-        "token-revoke",
-        "",
-        "Get \"https://vault.example.org\": EOF",
-        2,
-    );
     let (said, calls) = logs_out();
     assert!(
-        said.contains(&format!("did not answer at {ADDRESS}")),
+        said.contains("The vault ended it, so nobody can use it again."),
         "{said}"
     );
-    assert!(said.contains(&revoke), "{said}");
-    assert_eq!(calls, ["token revoke -self"]);
+    assert_eq!(calls, ["token revoke -self", "token lookup -format=json"]);
 
-    logs_in(&device);
-    let ended = "Error revoking token: Error making API request.\n\nURL: PUT \
-                 https://vault.example.org:8200/v1/auth/token/revoke-self\nCode: 403. \
-                 Errors:\n\n* permission denied\n";
-    vault.answers("token-revoke", "", ended, 2);
-    let (said, _) = logs_out();
-    assert!(said.contains("it had ended"), "{said}");
+    // `bao` ends with 0 for a standby's redirect or a sign-in page too: the
+    // token is found after it all the same, or nothing says that it is not.
+    vault.ends_what_it_revokes(false);
+    may_still_work("Cordelia did not see it end");
+    vault.ends_what_it_revokes(true);
+    for (out, err, code) in [
+        ("<html>Sign in</html>", "", 0),
+        ("", "nil response from pre-flight request", 2),
+        ("", &refused("lookup-self", 502), 2),
+    ] {
+        vault.answers("token-lookup-after", out, err, code);
+        may_still_work("Cordelia did not see it end");
+    }
+    vault.ends_what_it_revokes(true);
+
+    // The revoke is refused: by a vault to a token that ended, to one that
+    // may not end itself, and by a proxy, all in the same words.
+    vault.answers("token-revoke", "", &refused("revoke-self", 403), 2);
+    let calls = may_still_work("The vault refused to end it.");
+    assert_eq!(calls, ["token revoke -self"]);
+    let out_of_reach = "Get \"https://vault.example.org\": EOF";
+    vault.answers("token-revoke", "", out_of_reach, 2);
+    may_still_work(&format!("did not answer at {ADDRESS}"));
     vault.answers("token-revoke", "", "", 0);
 
     // Another CA file, another program, and files that do not agree.
@@ -706,7 +940,7 @@ fn a_login_is_refused_with_the_next_step() {
         let said = refused(&off);
         assert!(said.contains("Secrets are off on this device."), "{said}");
         assert!(
-            said.contains("[secrets]") && said.contains("enabled = true"),
+            said.contains("put enabled = true under [secrets] in"),
             "{said}"
         );
     }
@@ -743,13 +977,6 @@ fn a_login_is_refused_with_the_next_step() {
     configured(&device, &on);
     let said = device.refused(&login);
     assert!(said.contains("asks at a terminal"), "{said}");
-    std::fs::create_dir_all(device.data_dir().join("secrets/home")).unwrap();
-    std::fs::write(device.data_dir().join("secrets/home/.bao"), "x").unwrap();
-    let said = device
-        .at_terminal(&login)
-        .refused_within(Duration::from_secs(30));
-    assert!(said.contains("must be an empty folder"), "{said}");
-    assert_eq!(vault.calls(), [""; 0]);
 }
 
 /// **`secret add` reads the value once, says how long it is, and keeps
@@ -837,7 +1064,8 @@ fn a_name_is_added_shown_and_removed_and_its_value_is_kept_nowhere() {
 
     let said = device.cli(&["secret", "rm", "pin"]);
     assert!(
-        said.contains("Removed the name pin from this device."),
+        said.contains("Removed the name pin from this device.")
+            && said.contains("vault work, mount kv, path pin, field code"),
         "{said}"
     );
     let said = device.refused(&["secret", "rm", "pin"]);
@@ -930,7 +1158,37 @@ fn an_add_that_reads_no_value_adds_nothing_and_says_why() {
         "",
         0,
     );
-    assert!(refused("a", "a").contains("is KV version 1"));
+    // What the mount is, where the vault says it, and never a command that
+    // changes the mount for all who read it.
+    for (mount, says) in [
+        (
+            r#"{"type": "kv", "options": {"version": "1"}}"#,
+            "is KV version 1, and",
+        ),
+        (
+            r#"{"type": "transit", "options": null}"#,
+            "is of the type transit, and",
+        ),
+        ("null", "is not KV version 2, and"),
+    ] {
+        vault.answers(
+            "read--format=json",
+            &format!("{{\"data\": {mount}}}"),
+            "",
+            0,
+        );
+        let said = refused("a", "a");
+        assert!(said.contains(says), "{said}");
+        assert!(!said.contains("enable-versioning"), "{said}");
+    }
+    let destroyed = r#"{"data": {"data": null, "metadata": {"version": 1, "destroyed": true}}}"#;
+    vault.answers("kv-get/secret/a", destroyed, "", 0);
+    let said = refused("a", "a");
+    assert!(
+        said.contains("Somebody destroyed the value at secret/a"),
+        "{said}"
+    );
+    assert!(!said.contains("undelete"), "{said}");
     vault.has("secret/a", serde_json::json!({ "token": VALUE }));
     vault.calls();
     assert!(refused("A", "a").contains("is not a secret's name"));
@@ -1026,11 +1284,11 @@ fn with_secrets_off_a_person_can_still_put_away_what_is_left() {
 
 /// The line of a session (rule 6): nothing where there are no names, the
 /// names and how to use one where there are, those that ran first, and how
-/// many more past 20. Beside a node that does not run, or with secrets off,
-/// it says so on its errors alone, so no agent's context has it.
+/// many more past 20. With secrets off, or where the node does not answer at
+/// once, it is silent, and holds up no session.
 #[test]
 fn a_session_starts_with_the_names_and_how_to_use_one() {
-    let (mut device, vault) = a_device_that_runs();
+    let (device, vault) = a_device_that_runs();
     let session = ["secret", "names", "--session"];
     assert_eq!(device.cli(&session), "");
     vault.has("secret/a", serde_json::json!({ "token": VALUE }));
@@ -1065,21 +1323,24 @@ fn a_session_starts_with_the_names_and_how_to_use_one() {
     );
     assert_eq!(line.lines().count(), 1);
 
-    let nothing_printed = |device: &Node, says: &str| {
+    // It holds up no session, and says nothing where it cannot say this: as
+    // `msg summary`, which the same hook runs.
+    let silent = |why: &str| {
+        let began = std::time::Instant::now();
         let output = device.command(&session);
-        let (out, err) = out_of(&output);
-        assert_eq!(
-            (out.as_str(), output.status.success()),
-            ("", false),
-            "{err}"
-        );
-        assert!(err.contains(says), "{err}");
+        let said = (output.stdout.as_slice(), output.stderr.as_slice());
+        assert_eq!(said, (&b""[..], &b""[..]), "{why}");
+        assert!(output.status.success(), "{why}");
+        assert!(began.elapsed() < Duration::from_secs(5), "{why}");
     };
+    let node = device.child.as_ref().unwrap().id();
+    kill("STOP", node);
+    silent("a node that does not answer");
+    kill("CONT", node);
     configured(&device, &on_with(&vault, "").replace("true", "false"));
-    nothing_printed(&device, "Secrets are off on this device.");
-    configured(&device, &on_with(&vault, ""));
-    device.stop();
-    nothing_printed(&device, "cannot reach the local node");
+    silent("off");
+    std::fs::write(device.config(), "no configuration").unwrap();
+    silent("a configuration that cannot be read");
 }
 
 // ── secret run (rules 4 and 5) ─────────────────────────────────────
@@ -1140,7 +1401,8 @@ fn a_run_gives_the_program_the_value_and_the_agent_its_name() {
     assert_eq!(
         err,
         format!(
-            "cordelia: /bin/sh gets the secret github-token (vault work).\non the other: {mark}\n"
+            "cordelia: /bin/sh gets the secret github-token (vault work at {ADDRESS}).\non the \
+             other: {mark}\n"
         )
     );
     assert_eq!(output.status.code(), Some(7));
@@ -1353,8 +1615,10 @@ fn a_program_gets_its_input_its_arguments_and_the_environment() {
     );
     assert_eq!(
         err,
-        "cordelia: /bin/sh gets the secrets db.password (vault work) and github-token (vault \
-         work).\n"
+        format!(
+            "cordelia: /bin/sh gets the secrets db.password (vault work at {ADDRESS}) and \
+             github-token (vault work at {ADDRESS}).\n"
+        )
     );
     // The core-file limit is `bao`'s too.
     let core = std::fs::read_to_string(vault.dir.path().join("core")).unwrap();
@@ -1533,7 +1797,9 @@ fn a_run_refuses_a_vault_that_is_not_the_one_of_the_login() {
     // names another address, as a configuration beside it does.
     let folder = tempfile::tempdir().unwrap();
     let secrets = folder.path().join("secrets");
-    std::fs::create_dir(&secrets).unwrap();
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&secrets)
+        .unwrap();
     let socket = cordelia_node::api_socket::path_of(&device.data_dir());
     let link = std::os::unix::fs::symlink::<PathBuf, PathBuf>;
     link(socket, cordelia_node::api_socket::path_of(folder.path())).unwrap();
@@ -1550,10 +1816,7 @@ fn a_run_refuses_a_vault_that_is_not_the_one_of_the_login() {
         err
     };
     let said = runs();
-    assert!(
-        said.contains("work.token is a link, or is not a file"),
-        "{said}"
-    );
+    assert!(said.contains("work.token is a link."), "{said}");
     // A hard link is a file like any other: what refuses it is the HMAC.
     std::fs::remove_file(secrets.join("work.token")).unwrap();
     std::fs::hard_link(of_the_login(&device, "token"), secrets.join("work.token")).unwrap();
@@ -1570,7 +1833,6 @@ fn a_run_refuses_a_vault_that_is_not_the_one_of_the_login() {
 /// **What stands in the environment of a run changes nothing for `bao`**
 /// (rule 3; S5): no proxy, no roots, no token and no variable of `bao`'s or
 /// of Vault's reaches it. The program of the run has them all, as it would.
-/// And a file in the empty home makes a run refuse.
 #[test]
 fn a_runs_environment_does_not_reach_the_vaults_program() {
     let (device, vault) = a_device_with_a_secret();
@@ -1606,21 +1868,39 @@ fn a_runs_environment_does_not_reach_the_vaults_program() {
         out, "https://evil.example.org http://192.0.2.1:3128\n",
         "{err}"
     );
-    let secrets = device.data_dir().join("secrets").display().to_string();
-    let mut closed = [
+    let closed = [
         format!("BAO_ADDR={ADDRESS}"),
         "BAO_CONFIG_PATH=/dev/null".into(),
         "BAO_DISABLE_REDIRECTS=true".into(),
-        format!("BAO_TOKEN_PATH={secrets}/work.token"),
-        format!("HOME={secrets}/home"),
+        format!("BAO_TOKEN={TOKEN}"),
+        "HOME=/dev/null".into(),
     ];
-    closed.sort();
     assert_eq!(vault.environment("kv-get"), closed);
-    vault.calls();
+}
 
-    std::fs::write(device.data_dir().join("secrets/home/.bao"), "x").unwrap();
-    let said = device.refused(&run_of("echo started"));
-    assert!(said.contains("must be an empty folder"), "{said}");
+/// **A run asks a node of its own version alone** (rule 4), and starts nothing
+/// beside another: a route of the same name may mean another thing there.
+#[test]
+fn a_run_beside_a_node_of_another_version_starts_nothing() {
+    let (device, vault) = a_device_with_a_secret();
+    let another = Answers::in_the_place_of(&device, |path, answer| {
+        if path == "/api/v1/status" {
+            answer["version"] = "0.2.0-alpha.1".into();
+        }
+    });
+    let handed = [("CORDELIA_DATA_DIR", another.data_dir.to_str().unwrap())];
+    let output = device.command_given(&handed, &run_of("echo started"));
+    let (out, err) = out_of(&output);
+    assert_eq!((out.as_str(), output.status.code()), ("", Some(1)), "{err}");
+    assert!(
+        err.contains("The running node is version 0.2.0-alpha.1"),
+        "{err}"
+    );
+    let asked: Vec<String> = another.asked().into_iter().map(|(path, _)| path).collect();
+    assert!(
+        !asked.iter().any(|path| path.contains("secrets")),
+        "{asked:?}"
+    );
     assert_eq!(vault.calls(), [""; 0]);
 }
 
