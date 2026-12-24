@@ -3483,6 +3483,15 @@ fn a_node_of_alpha_23_is_refused_at_the_handshake() {
         line.contains("memory: no relay for ").then_some(())
     });
 
+    // The desktop reads why it is refused, as the relay of this build closes the
+    // connection only once the refusal is there (decision 2026-12-24 (no clean
+    // break), rule 8). A relay of alpha.23 closes it at once, so what the
+    // laptop reads of its refusal is not asserted.
+    wait_for("the desktop reads why it is refused", &all, 120, || {
+        let peers = desktop.cli(&["peers"]);
+        peers.contains("incompatible version range").then_some(())
+    });
+
     // The laptop is red until its person renews, and names the desktop.
     let holds = |n: &Node| -> Vec<(String, String)> {
         status(n)["holds"]

@@ -430,7 +430,9 @@ The responder MUST reject the handshake if:
 The protocol version is `2` (`PROTOCOL_VERSION`), and a node offers exactly it, as `version_min` and `version_max` both: every seal to a device is hybrid since version 2, so a node of version `1` (alpha.23 and before) is refused, both ways, and is never handed a seal it cannot open (decision 2026-12-16 (post-quantum seals), rules 10 and 11). The range allows a later version to accept more than one:
 
 - If `version_min <= peer_version_max` AND `version_max >= peer_version_min`: negotiate the highest common version
-- Otherwise: reject with `version: 0` and `reject_reason: "incompatible version range"`. The initiator reads that refusal, and an accept of any version but its own, as an incompatible version.
+- Otherwise: reject with `version: 0` and `reject_reason: "incompatible version range"`. The initiator reads that refusal, and an accept of any version but its own, as an incompatible version, and says so to its person (decision 2026-12-24 (no clean break), rule 8).
+
+A node that refuses a handshake, for this or any other reason, finishes the stream and closes the connection once the peer has the refusal, or has closed. It waits at most for what is left of the handshake's 10 seconds, and the connection counts in every limit until then. A node before `v0.2.0-alpha.30` closed at once, and its peer read a connection lost.
 
 #### 4.1.5 Timestamp Validation
 
