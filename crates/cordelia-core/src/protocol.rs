@@ -3507,6 +3507,18 @@ pub const SECRET_ROW_ROUNDS: u32 = 2000;
 /// text that needs more is refused, as one that holds a value is.
 pub const SECRET_CHECK_SLOW_MAX: usize = 1000;
 
+/// The fewest bytes of a value whose row in the leak check is kept on disk
+/// (rule 7). A shorter one can be guessed from its row by whoever gets the
+/// disk, so its row is in the node's memory alone.
+pub const SECRET_ROW_DISK_MIN_BYTES: usize = 24;
+
+/// How many days the leak check knows a value after it last ran here (rule
+/// 7).
+pub const SECRET_ROW_DAYS: u32 = 30;
+
+/// The most values of one secret that the leak check knows (rule 7).
+pub const SECRET_ROWS_PER_NAME: usize = 8;
+
 // ── Assertion tests ──────────────────────────────────────────────────
 
 #[cfg(test)]

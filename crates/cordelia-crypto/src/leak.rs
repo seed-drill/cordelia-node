@@ -62,6 +62,13 @@ impl CheckKey {
         Self(Zeroizing::new(bytes))
     }
 
+    /// What tells this key from another, and says nothing more of it: rows
+    /// that were made with another key find nothing.
+    pub fn id(&self) -> [u8; 32] {
+        let id = hmac::sign(&self.fast(), b"cordelia leak check key");
+        id.as_ref().try_into().expect("32 bytes")
+    }
+
     fn fast(&self) -> hmac::Key {
         hmac::Key::new(hmac::HMAC_SHA256, &*self.0)
     }

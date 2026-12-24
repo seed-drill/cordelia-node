@@ -4407,6 +4407,47 @@ value that ends in `@git.example.com` costs one for each link to that host.
 **If you lower it:** an ordinary text is refused with fewer rows. **If you
 raise it:** a text takes longer to check.
 
+### SECRET_ROW_DISK_MIN_BYTES = 24
+
+**Rationale:** the fewest bytes of a value whose row in the leak check is kept
+on disk. Whoever gets the disk can guess a value from its row, in two parts:
+its last 8 bytes by a fast hash, and then the rest. A shorter value has its row
+in the node's memory alone, and a restart forgets it until the next run.
+
+**Derivation:** estimated for one graphics card, with the row and the key: 16
+random digits take some 10 hours, and 16 random hex digits some 2 years. 24
+random digits take some 100,000 years. It is one number for all values, and no
+rule by the characters that they have. It also keeps most words that a person
+chose off the disk.
+
+**If you lower it:** a stolen disk gives a way to guess more values. **If you
+raise it:** more values are forgotten at a restart.
+
+### SECRET_ROW_DAYS = 30
+
+**Rationale:** how long the leak check knows a value after it last ran here.
+The time is one that another node agreed to (decision 2026-12-23 (forgetting),
+rule 1). A value that stops a memory file stays known until that file is let
+go: without its row the file could not pass.
+
+**Derivation:** as messages and local history, which a device keeps for 30
+days.
+
+**If you lower it:** a value that is used once a month is not looked for. **If
+you raise it:** more old rows are on the disk, and each text takes longer to
+check.
+
+### SECRET_ROWS_PER_NAME = 8
+
+**Rationale:** the most values of one secret that the leak check knows. A new
+one pushes out the one of the same secret that ran longest ago, and never
+another's: so a secret that changes often costs only itself.
+
+**Derivation:** chosen: a value that changes each week has 5 in 30 days.
+
+**If you lower it:** an older value that is still in a file is not found.
+**If you raise it:** each text takes longer to check.
+
 ---
 
 *Spec version: 1.8*

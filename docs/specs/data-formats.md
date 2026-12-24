@@ -9,7 +9,7 @@
 
 > **v1 status.** **The schema is one baseline and the steps after it**
 > ([decision record of 2026-11-10 (older kind)](../decisions/2026-11-10-removing-the-older-kind.md),
-> rule 5; `crates/cordelia-storage/src/schema.rs`). Its version is 41.
+> rule 5; `crates/cordelia-storage/src/schema.rs`). Its version is 42.
 >
 > - **The baseline is alpha.19's schema, exactly,** at step 33
 >   (`crates/cordelia-storage/src/baseline.sql`, made from alpha.19's own
@@ -63,6 +63,12 @@
 >   program's output. It holds no value (the
 >   [decision record of 2026-12-22](../decisions/2026-12-22-secrets.md),
 >   rule 1 and section 10).
+> - **Step 42 keeps what the leak check knows a value by** (`secret_rows`):
+>   whose value it is, its length, 16 bits of a keyed hash of its last 8
+>   bytes, a slow hash of all of it, and when it last ran here. The table
+>   refuses a row of a value under 24 bytes. `secret_refused` has each memory
+>   file that the check stops, with whose value it holds. `secret_cleared` has
+>   each file and row that a person let go (the same record, rule 7).
 > - **A new database** runs the baseline, in one transaction that reads the
 >   version again, and then every step after it. **A database at step 33**,
 >   as alpha.19 left it, or at a later one, runs the steps after its own.
