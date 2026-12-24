@@ -3499,6 +3499,14 @@ pub const SECRET_CLEAN_WRAP_HELD_MIN_BYTES: usize = 4;
 /// The most names in the line that a session starts with (rule 6).
 pub const SECRET_SESSION_NAMES_MAX: usize = 20;
 
+/// The rounds of the slow hash in a row of the leak check (rule 7):
+/// PBKDF2-HMAC-SHA256.
+pub const SECRET_ROW_ROUNDS: u32 = 2000;
+
+/// The most slow hashes that one text gets in the leak check (rule 7). A
+/// text that needs more is refused, as one that holds a value is.
+pub const SECRET_CHECK_SLOW_MAX: usize = 1000;
+
 // ── Assertion tests ──────────────────────────────────────────────────
 
 #[cfg(test)]

@@ -36,6 +36,10 @@
 //! ([`hybrid`]), and each device's ML-KEM key, derived from its seed and
 //! signed ([`identity`]).
 //!
+//! The leak check of a text that is about to be sealed, against what is kept
+//! of each value of the person's secrets, is in [`leak`] (decision
+//! 2026-12-22 (secrets)).
+//!
 //! What two implementations exchange, whole, has vectors in
 //! `docs/reference/entry-test-vectors.json`: an entry, the proof on a
 //! connection, a hand-over, a share and an offer.
@@ -54,6 +58,7 @@ pub mod hand_over;
 pub mod hybrid;
 pub mod identity;
 pub mod key_channel;
+pub mod leak;
 pub mod message;
 pub mod phrase;
 pub mod proof;

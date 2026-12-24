@@ -4374,6 +4374,37 @@ stands in the context of every session, in every folder.
 **Derivation:** chosen: at 64 bytes a name, 1,280 bytes at most. The line says
 how many more `secret list` shows.
 
+### SECRET_ROW_ROUNDS = 2000
+
+**Rationale:** the rounds of PBKDF2-HMAC-SHA256 in the row that the leak check
+keeps of a value. Whoever has a copy of the disk has the rows and the check's
+key, and can test a guess of a value with them. The rounds make each such test
+slow where the first 8 bytes of the value are known, such as `postgres`. Where
+they are not, a wrong guess costs one fast hash, and the rounds add little.
+
+**Derivation:** about 1 ms on an older desktop processor, so that a text's
+most (SECRET_CHECK_SLOW_MAX) is about a second there. Measured: 0.85 ms on one
+of 2013 with no instructions for SHA-256, and 0.29 ms on a server of 2021 that
+has them.
+
+**If you lower it:** a guess costs less. **If you raise it:** a text that
+takes many slow hashes takes longer. Rows made before are of the old number,
+and find nothing: a change needs a form for them.
+
+### SECRET_CHECK_SLOW_MAX = 1000
+
+**Rationale:** the most slow hashes that one text gets. A text that needs more
+is refused, as one that holds a value is: nobody knows that it holds none.
+
+**Derivation:** about a second on an older desktop processor. By chance a text
+takes one for each 65,536 of its bytes and each row, where what its base64 and
+hex say counts as bytes too: 19 for 60 KB of prose and 20 rows, and 84 for
+60 KB of hex. A text also takes one for each place that says the first 8 bytes
+of a value: so a value that begins with `https://` costs one for each link.
+
+**If you lower it:** an ordinary text with many links is refused, where a
+value is a link. **If you raise it:** a text takes longer to check.
+
 ---
 
 *Spec version: 1.8*
