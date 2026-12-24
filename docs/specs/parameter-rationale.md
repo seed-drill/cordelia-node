@@ -4301,7 +4301,7 @@ configuration in common use.
 
 **If you lower it:** a long configuration file cannot be a secret. **If you
 raise it:** over 128 KiB no program starts, and the cleaning's memory grows
-with it (some 200 times the value, for its forms and their tables).
+with it (up to 250 times the value, for its forms and their tables).
 
 ### SECRET_BAO_TIMEOUT_SECS = 10
 
@@ -4328,6 +4328,23 @@ name.
 
 **If you lower it:** ordinary output is hidden. **If you raise it:** more
 values are printed as they are.
+
+### SECRET_CLEAN_LINE_MIN_BYTES = 16
+
+**Rationale:** a value of several lines, such as a private key, is also
+looked for line by line, as it is. That one rule finds a key that a program
+indents, one with other line ends, and a single line of it. A shorter line is
+not looked for: it can be ordinary text, such as `metadata:` in a
+configuration that is a secret.
+
+**Derivation:** twice SECRET_CLEAN_MIN_BYTES, since a person who chose a
+one-line value of 8 bytes meant all of it, and nobody chose each line of a
+file. The lines of a key are 64 bytes. The number of lines has no bound of
+its own: together they are no longer than the value.
+
+**If you lower it:** more ordinary lines of the output are hidden. **If you
+raise it:** the last line of a key, which is often short, is printed more
+often.
 
 ### SECRET_SESSION_NAMES_MAX = 20
 

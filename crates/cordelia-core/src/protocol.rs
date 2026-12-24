@@ -3483,6 +3483,12 @@ pub const SECRET_BAO_TIMEOUT_SECS: u64 = 10;
 /// (rule 5): a shorter one would hide ordinary output.
 pub const SECRET_CLEAN_MIN_BYTES: usize = 8;
 
+/// The fewest bytes of one line of a value of several lines that a run
+/// looks for by itself (rule 5): a key that is indented, or one line of it,
+/// is found so. An ordinary line of as many bytes that also stands in the
+/// value is hidden with it.
+pub const SECRET_CLEAN_LINE_MIN_BYTES: usize = 16;
+
 /// The most names in the line that a session starts with (rule 6).
 pub const SECRET_SESSION_NAMES_MAX: usize = 20;
 
@@ -5381,6 +5387,7 @@ mod tests {
         assert_eq!(SECRET_VALUE_MAX_BYTES, 64 * 1024);
         assert_eq!(SECRET_BAO_TIMEOUT_SECS, 10);
         assert_eq!(SECRET_CLEAN_MIN_BYTES, 8);
+        assert_eq!(SECRET_CLEAN_LINE_MIN_BYTES, 16);
         assert_eq!(SECRET_SESSION_NAMES_MAX, 20);
         // The parts of the usual reference fit with room to spare: a vault's
         // name, a mount and a field of one segment, and four segments of

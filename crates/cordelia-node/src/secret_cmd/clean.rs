@@ -4,9 +4,14 @@
 //!
 //! **The forms** ([`Forms::of`]) are the value itself, its base64 (standard
 //! and URL-safe, with and without padding, and inside a longer text in each
-//! of the three alignments), its hex, and its URL encoding, each less one
-//! line end at the value's end. A value that was changed in any other way is
-//! not found: cut, reversed, or in another encoding.
+//! of the three alignments), its hex, its URL encoding, and what a JSON
+//! string writes for it, each less one line end at the value's end. And a
+//! value of several lines is looked for line by line too, as it is: so a
+//! private key is found that a program indents, or prints one line of.
+//!
+//! A value that was changed in any other way is not found: cut, reversed, or
+//! in another encoding. Nor is a line of it that is cut in two, or that is
+//! in base64 or hex by itself, or that is shorter than 16 bytes.
 //!
 //! **The search** ([`Cleaner`]) goes through the output a byte at a time, and
 //! knows for each form how much of it the output now ends in (the Knuth,
@@ -20,6 +25,7 @@
 
 use std::sync::Arc;
 
+use cordelia_core::protocol::SECRET_CLEAN_LINE_MIN_BYTES;
 use cordelia_core::secrets::SecretName;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -108,8 +114,8 @@ impl Forms {
 fn forms_of(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
     let mut forms = vec![
         Zeroizing::new(value.to_vec()),
-        hex(value, b"0123456789abcdef"),
-        hex(value, b"0123456789ABCDEF"),
+        hex(value, LOWER),
+        hex(value, UPPER),
     ];
     for alphabet in [STANDARD, URL_SAFE] {
         let whole = base64(value, alphabet);
@@ -123,13 +129,93 @@ fn forms_of(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
         }
     }
     for plain in PLAIN_IN_A_URL {
-        for digits in [b"0123456789ABCDEF", b"0123456789abcdef"] {
+        for digits in [UPPER, LOWER] {
             for space in [&b"%20"[..], b"+"] {
                 forms.push(url_encoded(value, plain, digits, space));
             }
         }
     }
+    // Text alone is in a JSON string, and a value is text.
+    if let Ok(text) = std::str::from_utf8(value) {
+        for escapes in 0..8 {
+            for digits in [UPPER, LOWER] {
+                let escapes = InJson {
+                    slash: escapes & 1 != 0,
+                    html: escapes & 2 != 0,
+                    past_ascii: escapes & 4 != 0,
+                    digits,
+                };
+                forms.push(escapes.of(text));
+            }
+        }
+    }
+    forms.extend(lines_of(value));
     forms
+}
+
+/// Each line of a value of several lines, less the space around it: at least
+/// [`SECRET_CLEAN_LINE_MIN_BYTES`] long, since a shorter one can be ordinary
+/// text. All of them together are no longer than the value.
+fn lines_of(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
+    if !value.contains(&b'\n') {
+        return Vec::new();
+    }
+    value
+        .split(|byte| *byte == b'\n')
+        .map(<[u8]>::trim_ascii)
+        .filter(|line| line.len() >= SECRET_CLEAN_LINE_MIN_BYTES)
+        .map(|line| Zeroizing::new(line.to_vec()))
+        .collect()
+}
+
+/// What a program that writes JSON escapes in a string, beside what each has
+/// to: `"`, `\` and the control characters.
+struct InJson {
+    /// `/` as `\/`: PHP.
+    slash: bool,
+    /// `<`, `>`, `&` and two line separators, for a page: Go.
+    html: bool,
+    /// All that is not ASCII: Python.
+    past_ascii: bool,
+    /// Java and .NET write an escape's digits in capitals.
+    digits: &'static [u8; 16],
+}
+
+impl InJson {
+    /// What a JSON string has between its quotes for `text`.
+    fn of(&self, text: &str) -> Zeroizing<Vec<u8>> {
+        // The longest escape is of a character of one byte.
+        let mut json = Zeroizing::new(Vec::with_capacity(text.len() * 6));
+        for c in text.chars() {
+            let short = match c {
+                '"' => Some(b'"'),
+                '\\' => Some(b'\\'),
+                '/' if self.slash => Some(b'/'),
+                '\n' => Some(b'n'),
+                '\r' => Some(b'r'),
+                '\t' => Some(b't'),
+                '\u{8}' => Some(b'b'),
+                '\u{c}' => Some(b'f'),
+                _ => None,
+            };
+            let by_number = c < ' '
+                || self.html && matches!(c, '<' | '>' | '&' | '\u{2028}' | '\u{2029}')
+                || self.past_ascii && !c.is_ascii();
+            if let Some(short) = short {
+                json.extend_from_slice(&[b'\\', short]);
+            } else if by_number {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    json.extend_from_slice(b"\\u");
+                    for shift in [12, 8, 4, 0] {
+                        json.push(self.digits[usize::from(*unit >> shift & 15)]);
+                    }
+                }
+            } else {
+                json.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+            }
+        }
+        json
+    }
 }
 
 fn hex(value: &[u8], digits: &[u8; 16]) -> Zeroizing<Vec<u8>> {
@@ -140,6 +226,9 @@ fn hex(value: &[u8], digits: &[u8; 16]) -> Zeroizing<Vec<u8>> {
     }
     hex
 }
+
+const LOWER: &[u8; 16] = b"0123456789abcdef";
+const UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
 const STANDARD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const URL_SAFE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -222,9 +311,10 @@ struct Found {
 /// One output of a program, as it is cleaned.
 pub struct Cleaner {
     forms: Arc<Forms>,
-    /// How much of each form the output ends in now, for those that it ends
-    /// in some of.
-    begun: Vec<(usize, usize)>,
+    /// The forms that the output ends in some of now.
+    begun: Vec<usize>,
+    /// How much of each form it ends in, for every form.
+    long: Vec<usize>,
     /// What has been read and not yet written: the memory is taken once, so
     /// that it leaves no copy where it was as it grows.
     waits: Zeroizing<Vec<u8>>,
@@ -244,9 +334,11 @@ pub const READ: usize = 64 * 1024;
 impl Cleaner {
     pub fn of(forms: Arc<Forms>) -> Self {
         let most = forms.longest + READ;
+        let long = vec![0; forms.forms.len()];
         Self {
             forms,
             begun: Vec::new(),
+            long,
             waits: Zeroizing::new(Vec::with_capacity(most)),
             at: 0,
             found: Vec::new(),
@@ -265,58 +357,53 @@ impl Cleaner {
                 place += 1;
                 self.takes_one(*byte, place);
             }
-            let begun = self.begun.iter().map(|(_, long)| *long).max();
+            let begun = self.begun.iter().map(|form| self.long[*form]).max();
             self.writes(self.waits.len() - begun.unwrap_or(0), out);
         }
     }
 
     /// The output has ended: put what was held back at the end of `out`.
     pub fn ends(&mut self, out: &mut Vec<u8>) {
-        self.begun.clear();
+        for form in self.begun.drain(..) {
+            self.long[form] = 0;
+        }
         self.writes(self.waits.len(), out);
     }
 
     /// One byte more, the last before `place`.
     fn takes_one(&mut self, byte: u8, place: u64) {
         let forms = &self.forms;
-        // Those that begin here, of which nothing had begun.
-        let begin = &forms.begin[usize::from(byte)];
+        // First those that had begun, and then those that begin here.
         let had = self.begun.len();
-        for form in begin {
-            if !self.begun[..had].iter().any(|(begun, _)| begun == form) {
-                self.begun.push((*form, 1));
+        for form in &forms.begin[usize::from(byte)] {
+            if self.long[*form] == 0 {
+                self.begun.push(*form);
             }
         }
-        let mut at = 0;
-        let mut seen = 0;
-        while at < self.begun.len() {
-            let (which, long) = self.begun[at];
+        let mut go_on = 0;
+        for at in 0..self.begun.len() {
+            let which = self.begun[at];
             let form = &forms.forms[which];
-            let long = match seen < had {
-                true => form.after(long, byte),
-                false => long,
+            let mut long = match at < had {
+                true => form.after(self.long[which], byte),
+                false => 1,
             };
-            seen += 1;
             if long == form.bytes.len() {
                 self.found.push(Found {
                     from: place - long as u64,
                     to: place,
                     of: form.of,
                 });
+                // What it ends in could begin the form again.
+                long = form.back[long - 1] as usize;
             }
-            // What the output ends in of a form that was found whole is what
-            // could begin it again.
-            let long = match long == form.bytes.len() {
-                true => form.back[long - 1] as usize,
-                false => long,
-            };
-            if long == 0 {
-                self.begun.remove(at);
-            } else {
-                self.begun[at].1 = long;
-                at += 1;
+            self.long[which] = long;
+            if long > 0 {
+                self.begun[go_on] = which;
+                go_on += 1;
             }
         }
+        self.begun.truncate(go_on);
     }
 
     /// Write the first `settled` bytes of what waits, less what was found in
@@ -556,6 +643,102 @@ mod tests {
         }
     }
 
+    /// A value is found as a JSON string writes it, by each of the programs
+    /// that write one differently: with `\/`, with what a page must not have
+    /// escaped, with all that is not ASCII escaped, and with the digits of an
+    /// escape in either case (rule 5).
+    #[test]
+    fn a_value_is_found_as_a_json_string_writes_it() {
+        let value =
+            "line one of it\nof <it> & \"more\"\t/\\ \u{1}\u{1b} caf\u{e9} \u{1f600}\u{2028}";
+        let forms = forms(&[("key", value.as_bytes())]);
+        let mark = "[secret key]";
+        let serde = serde_json::to_string(value).unwrap();
+        let theirs = [
+            serde.as_str(),
+            // Go: `json.Marshal`.
+            r#""line one of it\nof \u003cit\u003e \u0026 \"more\"\t/\\ \u0001\u001b café 😀\u2028""#,
+            // Python: `json.dumps`.
+            r#""line one of it\nof <it> & \"more\"\t/\\ \u0001\u001b caf\u00e9 \ud83d\ude00\u2028""#,
+            // PHP: `json_encode`.
+            r#""line one of it\nof <it> & \"more\"\t\/\\ \u0001\u001b caf\u00e9 \ud83d\ude00\u2028""#,
+            // Java's Jackson, told to write ASCII alone.
+            r#""line one of it\nof <it> & \"more\"\t/\\ \u0001\u001B caf\u00E9 \uD83D\uDE00\u2028""#,
+        ];
+        for json in theirs {
+            let read: String = serde_json::from_str(json).unwrap();
+            assert_eq!(read, value, "{json}");
+            assert_eq!(
+                once(&forms, json.as_bytes()),
+                format!("\"{mark}\""),
+                "{json}"
+            );
+            let within = format!("{{\"key\":{json},\"n\":1}}");
+            assert_eq!(
+                once(&forms, within.as_bytes()),
+                format!("{{\"key\":\"{mark}\",\"n\":1}}")
+            );
+        }
+        // Every control character, and a value with none of any of it: its
+        // JSON is itself.
+        for byte in 0u8..0x20 {
+            let value = format!("a value{}and more", char::from(byte));
+            let json = serde_json::to_string(&value).unwrap();
+            let forms = self::forms(&[("key", value.as_bytes())]);
+            assert_eq!(
+                once(&forms, json.as_bytes()),
+                format!("\"{mark}\""),
+                "{byte}"
+            );
+        }
+        assert_eq!(
+            super::forms_of(b"abcdefgh12").len(),
+            super::forms_of(b"abcdefgh34").len()
+        );
+    }
+
+    /// **A value of several lines is looked for line by line,** each line of
+    /// 16 bytes or more: a key that is indented, that has other line ends,
+    /// or one line of it is found (rule 5). What is stated as not found is
+    /// not: a line cut in two, one in base64 by itself, and a shorter one.
+    #[test]
+    fn a_value_of_several_lines_is_found_line_by_line() {
+        let key = "-----BEGIN INVENTED KEY-----\nSW52ZW50ZWQgbGluZSBvbmUgb2YgaXQ\n  \
+                   indented: line two of it\nfifteen-bytes-x\nsixteen-bytes-xx\n-----END \
+                   INVENTED KEY-----\n";
+        let forms = forms(&[("deploy", key.as_bytes())]);
+        let mark = "[secret deploy]";
+        assert_eq!(once(&forms, key.as_bytes()), format!("{mark}\n"));
+        let each = format!("{mark}\n{mark}\n  {mark}\nfifteen-bytes-x\n{mark}\n{mark}\n");
+        // One line at a time, indented, and with other line ends.
+        let indent = |text: &str, by: &str| -> String {
+            text.lines().map(|line| format!("{by}{line}\n")).collect()
+        };
+        assert_eq!(
+            once(&forms, indent(key, "\t| ").as_bytes()),
+            indent(&each, "\t| ")
+        );
+        let crlf = key.replace('\n', "\r\n");
+        assert_eq!(once(&forms, crlf.as_bytes()), each.replace('\n', "\r\n"));
+        assert_eq!(
+            once(&forms, b"found SW52ZW50ZWQgbGluZSBvbmUgb2YgaXQ in it"),
+            format!("found {mark} in it")
+        );
+        // Less the space before it, in a text that indents it otherwise.
+        assert_eq!(once(&forms, b"indented: line two of it"), mark);
+        let base64 = engines::STANDARD.encode("SW52ZW50ZWQgbGluZSBvbmUgb2YgaXQ");
+        for not_found in [
+            "SW52ZW50ZWQgbGluZSBv\nbmUgb2YgaXQ",
+            "fifteen-bytes-x",
+            &base64,
+        ] {
+            assert_eq!(once(&forms, not_found.as_bytes()), not_found);
+        }
+        // A value of one line has no line but itself.
+        assert!(lines_of(b"one line that is long enough").is_empty());
+        assert_eq!(SECRET_CLEAN_LINE_MIN_BYTES, 16);
+    }
+
     /// **A value inside a longer text is found in the base64 of all of it,**
     /// in each of the three alignments (S2): `user:token` in a header is the
     /// commonest. What is left on either side of the mark is what stood
@@ -640,7 +823,7 @@ mod tests {
     /// more** (rule 5).
     #[test]
     fn whatever_is_read_the_cleaning_is_what_the_long_way_works_out() {
-        let sets: [&[(&str, &[u8])]; 5] = [
+        let sets: [&[(&str, &[u8])]; 6] = [
             &[("github", VALUE)],
             // Ones that overlap themselves and each other.
             &[
@@ -655,6 +838,10 @@ mod tests {
                 ("hex", b"0a0a0a0a0a"),
                 ("pct", b"%25%2525%"),
             ],
+            &[(
+                "lines",
+                b"aaaaaaaaaaaaaaaaab\n aaaaaaaaaaaaaaaaaa\r\nab/\"aaaaaaaaaaaaaa\n",
+            )],
         ];
         let mut numbers = Numbers(0x2026_1224);
         for set in sets {
@@ -755,7 +942,7 @@ mod tests {
         let forms = forms(&[("kube", &value)]);
         let bytes: usize = forms.forms.iter().map(|form| form.bytes.len()).sum();
         // What `parameter-rationale.md` says of the memory it takes.
-        assert!(bytes * 5 < 250 * value.len());
+        assert!(bytes * 5 < 250 * value.len(), "{}", bytes * 5 / value.len());
         for form in [value.clone(), engines::STANDARD.encode(&value).into_bytes()] {
             let text = [b"a", &form[..], b"b"].concat();
             let mut cleaner = Cleaner::of(Arc::clone(&forms));
@@ -769,5 +956,28 @@ mod tests {
             assert!(out.starts_with(b"a[secret kube]b..."));
             assert_eq!(out.len(), "a[secret kube]b".len() + READ * 2 + 1);
         }
+    }
+
+    /// The longest value with the most lines that are looked for, all of
+    /// which begin alike, is cleaned as any other: the lines take no more
+    /// memory together than the value, so their number has no bound of its
+    /// own. An output that has none of it passes in reasonable time.
+    #[test]
+    fn a_value_of_many_lines_is_looked_for_whole() {
+        let value: String = (0..3_855).map(|n| format!("export A{n:07}=\n")).collect();
+        assert!(value.len() <= 65_536, "{}", value.len());
+        let lines = lines_of(value.trim_end().as_bytes());
+        assert_eq!(lines.len(), 3_855);
+        assert!(lines.iter().map(|line| line.len()).sum::<usize>() < value.len());
+        let forms = forms(&[("env", value.as_bytes())]);
+        let mark = "[secret env]";
+        assert_eq!(once(&forms, value.as_bytes()), format!("{mark}\n"));
+        assert_eq!(once(&forms, b"> export A0003854=\n"), format!("> {mark}\n"));
+        let ordinary = "every even line here ends in e\n".repeat(3_000);
+        let began = std::time::Instant::now();
+        assert_eq!(once(&forms, ordinary.as_bytes()), ordinary);
+        let took = began.elapsed();
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+        eprintln!("{} bytes took {took:?}", ordinary.len());
     }
 }
