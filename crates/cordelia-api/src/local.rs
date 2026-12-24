@@ -758,4 +758,28 @@ mod tests {
             assert!(text.contains(line), "{line} not in {text}");
         }
     }
+
+    /// Each answer to a status is counted, with its time; and the route
+    /// says the processor time of the process, which goes up as it works.
+    #[actix_rt::test]
+    async fn the_route_of_the_counters_says_the_answers_to_a_status_and_the_processor_time() {
+        let state = node();
+        let value = |text: &str, name: &str| -> f64 {
+            text.lines()
+                .find_map(|line| line.strip_prefix(name)?.trim().parse().ok())
+                .unwrap_or_else(|| panic!("no {name} in {text}"))
+        };
+        let (_, before) = load_of(state.clone()).await;
+        assert_eq!(value(&before, "cordelia_status_answers_total "), 0.0);
+        for _ in 0..3 {
+            let asked = actix_web::test::TestRequest::get().to_http_request();
+            let answer = crate::handlers::status_with(state.clone(), asked, false).await;
+            assert_eq!(answer.unwrap().status().as_u16(), 200);
+        }
+        let (_, after) = load_of(state.clone()).await;
+        assert_eq!(value(&after, "cordelia_status_answers_total "), 3.0);
+        assert!(value(&after, "cordelia_status_answer_microseconds_total ") > 0.0);
+        let cpu = "cordelia_process_cpu_seconds_total ";
+        assert!(value(&after, cpu) > value(&before, cpu), "{after}");
+    }
 }

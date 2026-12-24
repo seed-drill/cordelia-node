@@ -41,6 +41,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use cordelia_core::CordeliaError;
 
+use crate::db::Prepared;
 use crate::relay::Mark;
 
 fn storage(e: rusqlite::Error) -> CordeliaError {
@@ -75,7 +76,7 @@ pub fn kept(
     channel: &[u8; 32],
 ) -> Result<KeptThere, CordeliaError> {
     let row: Option<(Option<Mark>, i64, i64, i64)> = conn
-        .query_row(
+        .one_row(
             "SELECT mark, place, sent_to, carried_to FROM at_relays
              WHERE relay = ?1 AND channel = ?2",
             params![relay.as_slice(), channel.as_slice()],
@@ -109,6 +110,11 @@ fn row(conn: &Connection, relay: &[u8; 32], channel: &[u8; 32]) -> Result<(), Co
 /// The device's place in the holding that `relay` has of `channel` is
 /// `place`, in the holding marked `mark`. The mark of no holding is no
 /// mark, and is refused.
+///
+/// A place that has not moved writes nothing: each fetch hands the end of
+/// each channel again. The one time in the row, of the last read from the
+/// start, is written by [`from_the_start`] and [`began_from_the_start`]
+/// alone.
 pub fn keep_place(
     conn: &Connection,
     relay: &[u8; 32],
@@ -118,7 +124,8 @@ pub fn keep_place(
 ) -> Result<(), CordeliaError> {
     row(conn, relay, channel)?;
     conn.execute(
-        "UPDATE at_relays SET mark = ?3, place = ?4 WHERE relay = ?1 AND channel = ?2",
+        "UPDATE at_relays SET mark = ?3, place = ?4
+         WHERE relay = ?1 AND channel = ?2 AND (mark IS NOT ?3 OR place != ?4)",
         params![
             relay.as_slice(),
             channel.as_slice(),
@@ -198,7 +205,7 @@ pub fn due_from_the_start(
     within: i64,
 ) -> Result<Vec<[u8; 32]>, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT channel FROM at_relays
              WHERE relay = ?1 AND mark IS NOT NULL
                AND (from_start_at <= ?2 - ?3 OR from_start_at > ?2)
@@ -289,7 +296,7 @@ pub fn forget_channel(conn: &Connection, channel: &[u8; 32]) -> Result<usize, Co
 /// was kept for, and is kept no more.
 pub fn forget_relays_but(conn: &Connection, set_up: &[[u8; 32]]) -> Result<usize, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT relay FROM at_relays
              UNION SELECT relay FROM at_relays_refused",
         )
@@ -325,7 +332,7 @@ pub fn sent_everywhere(
     channel: &[u8; 32],
     up_to: i64,
 ) -> Result<bool, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT NOT EXISTS(SELECT 1 FROM at_relays WHERE channel = ?1 AND sent_to < ?2)
             AND NOT EXISTS(SELECT 1 FROM at_relays_refused AS refused
                            JOIN entries ON entries.channel_id = refused.channel
@@ -370,7 +377,7 @@ pub fn places_sent_to_no_relay(
 ) -> Result<Vec<i64>, CordeliaError> {
     let carried_up_to = carried_up_to(conn)?;
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT held.seq FROM entries AS held
          WHERE held.channel_id = ?1 AND held.author = ?3
            AND NOT EXISTS (
@@ -414,7 +421,7 @@ pub fn some_relay_was_sent(
     of_a_name: bool,
 ) -> Result<bool, CordeliaError> {
     let carried = of_a_name && seq <= carried_up_to(conn)?;
-    conn.query_row(
+    conn.one_row(
         "SELECT EXISTS(
              SELECT 1 FROM at_relays AS there
              WHERE there.channel = ?1
@@ -446,7 +453,7 @@ pub fn keeps_any(
     relay: &[u8; 32],
     channel: &[u8; 32],
 ) -> Result<bool, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT EXISTS(SELECT 1 FROM at_relays WHERE relay = ?1 AND channel = ?2)",
         params![relay.as_slice(), channel.as_slice()],
         |row| row.get(0),
@@ -456,7 +463,7 @@ pub fn keeps_any(
 
 /// Whether the device keeps anything of any relay for `channel`.
 pub fn keeps_any_anywhere(conn: &Connection, channel: &[u8; 32]) -> Result<bool, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT EXISTS(SELECT 1 FROM at_relays WHERE channel = ?1)",
         params![channel.as_slice()],
         |row| row.get(0),
@@ -505,7 +512,7 @@ pub fn wait_again(
     )
     .map_err(storage)?;
     let mut keep = conn
-        .prepare(
+        .prepare_cached(
             "INSERT INTO at_relays_refused (relay, channel, seq) VALUES (?1, ?2, ?3)
              ON CONFLICT(relay, channel, seq) DO NOTHING",
         )
@@ -545,7 +552,7 @@ pub fn waiting_refused(
     channel: &[u8; 32],
 ) -> Result<Vec<i64>, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT refused.seq FROM at_relays_refused AS refused
              JOIN entries ON entries.channel_id = refused.channel
                          AND entries.seq = refused.seq
@@ -567,7 +574,7 @@ pub fn waiting_refused(
 /// order as it stood when the device last applied a statement, and 0
 /// where it has applied none.
 pub fn carried_up_to(conn: &Connection) -> Result<i64, CordeliaError> {
-    conn.query_row("SELECT up_to FROM person_carried", [], |row| row.get(0))
+    conn.one_row("SELECT up_to FROM person_carried", [], |row| row.get(0))
         .optional()
         .map(|up_to| up_to.unwrap_or(0))
         .map_err(storage)
@@ -593,7 +600,7 @@ pub fn carried_to_here(conn: &Connection) -> Result<(), CordeliaError> {
 /// The place, in the store's own order, of the entry of `channel` that it
 /// took last. 0 where it holds none.
 pub fn last_taken(conn: &Connection, channel: &[u8; 32]) -> Result<i64, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT COALESCE(MAX(seq), 0) FROM entries WHERE channel_id = ?1",
         params![channel.as_slice()],
         |row| row.get(0),
@@ -607,7 +614,7 @@ pub fn holds_by(
     channel: &[u8; 32],
     author: &[u8; 32],
 ) -> Result<bool, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT EXISTS(SELECT 1 FROM entries WHERE channel_id = ?1 AND author = ?2)",
         params![channel.as_slice(), author.as_slice()],
         |row| row.get(0),
@@ -622,7 +629,9 @@ pub fn channels_written_by(
     author: &[u8; 32],
 ) -> Result<Vec<[u8; 32]>, CordeliaError> {
     let mut stmt = conn
-        .prepare("SELECT DISTINCT channel_id FROM entries WHERE author = ?1 ORDER BY channel_id")
+        .prepare_cached(
+            "SELECT DISTINCT channel_id FROM entries WHERE author = ?1 ORDER BY channel_id",
+        )
         .map_err(storage)?;
     let rows = stmt
         .query_map(params![author.as_slice()], |row| row.get(0))
@@ -701,6 +710,17 @@ mod tests {
             kept(&conn, &OTHER_RELAY, &channel(1)).unwrap().place,
             Some((OTHER_MARK, 2))
         );
+        // A place that has not moved writes nothing: another place, or
+        // another mark, does.
+        let writes = |mark: &Mark, place: u64| {
+            let before = conn.total_changes();
+            keep_place(&conn, &RELAY, &channel(1), mark, place).unwrap();
+            conn.total_changes() - before
+        };
+        assert_eq!(writes(&OTHER_MARK, 3), 0);
+        assert_eq!(writes(&OTHER_MARK, 4), 1);
+        assert_eq!(writes(&MARK, 4), 1);
+        assert_eq!(writes(&MARK, 4), 0);
         // The furthest place there is, is kept as the furthest the
         // database holds.
         keep_place(&conn, &RELAY, &channel(1), &MARK, u64::MAX).unwrap();

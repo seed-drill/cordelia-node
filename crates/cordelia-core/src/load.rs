@@ -789,19 +789,59 @@ impl DeviceCounts {
     }
 }
 
+// ── The answers to a status ──────────────────────────────────────────
+
+/// The answers that a node gave to `GET /api/v1/status`: how many, and the
+/// time that each took from being asked to being ready, all together. The
+/// waits for the node's lock are in it. A menu and a status line ask every
+/// few seconds, so what one answer costs is what a node at rest costs.
+#[derive(Debug, Default)]
+pub struct AnswerCounts {
+    answers: AtomicU64,
+    nanos: AtomicU64,
+}
+
+impl AnswerCounts {
+    /// One answer was ready `took` after it was asked for.
+    pub fn answered(&self, took: Duration) {
+        self.answers.fetch_add(1, Ordering::Relaxed);
+        let nanos = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
+        self.nanos.fetch_add(nanos, Ordering::Relaxed);
+    }
+
+    /// The answers so far, and the time that they took together.
+    pub fn read(&self) -> (u64, Duration) {
+        let nanos = self.nanos.load(Ordering::Relaxed);
+        (
+            self.answers.load(Ordering::Relaxed),
+            Duration::from_nanos(nanos),
+        )
+    }
+}
+
 // ── A node's counters, and the route's text ──────────────────────────
 
 /// Every counter of a node but the lock's own (decision 2026-10-22
 /// §7.3). Each part is shared with what counts in it: the streams with a
 /// relay's entries, the connections with the connection manager and the
 /// loop that accepts, the governor with the governor, and a device's with
-/// its leave.
+/// its leave. The answers to a status are counted by the route.
 #[derive(Debug, Default)]
 pub struct Load {
     pub streams: Arc<StreamCounts>,
     pub connections: Arc<ConnectionCounts>,
     pub governor: Arc<GovernorCounts>,
     pub device: Arc<DeviceCounts>,
+    pub status: AnswerCounts,
+}
+
+/// For how long a node has run, and the processor time that its process has
+/// had, user and system together: `None` where the system does not say.
+/// Whoever renders the counters reads both then.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Ran {
+    pub uptime_secs: f64,
+    pub processor_secs: Option<f64>,
 }
 
 /// One histogram, in the text form of `/api/v1/metrics`: its buckets
@@ -844,17 +884,17 @@ fn relay_label(key: Option<&[u8; 32]>) -> String {
 
 /// Every counter of a node, `load` and the times of its lock `lock`, in
 /// the text form that `/api/v1/metrics` uses (decision 2026-10-22 §1.1,
-/// rule 3), and how long it has run. It reads atomics and nothing else.
-pub fn render(load: &Load, lock: &LockTimes, uptime_secs: f64) -> String {
-    render_with(load, lock, uptime_secs, Keys::Labelled)
+/// rule 3), and how long it `ran`. It reads atomics and nothing else.
+pub fn render(load: &Load, lock: &LockTimes, ran: Ran) -> String {
+    render_with(load, lock, ran, Keys::Labelled)
 }
 
 /// [`render`], less every family whose series a relay's key labels: what
 /// the metrics listener serves, which needs no token (#105). No series
 /// it keeps names a channel, a key or an address. Each label it keeps is
 /// from a small fixed set, such as a kind, a reason or a state.
-pub fn render_unkeyed(load: &Load, lock: &LockTimes, uptime_secs: f64) -> String {
-    render_with(load, lock, uptime_secs, Keys::Left)
+pub fn render_unkeyed(load: &Load, lock: &LockTimes, ran: Ran) -> String {
+    render_with(load, lock, ran, Keys::Left)
 }
 
 /// Whether the families that a relay's key labels are rendered.
@@ -864,10 +904,34 @@ enum Keys {
     Left,
 }
 
-fn render_with(load: &Load, lock: &LockTimes, uptime_secs: f64, keys: Keys) -> String {
+fn render_with(load: &Load, lock: &LockTimes, ran: Ran, keys: Keys) -> String {
     let mut out = String::new();
     family(&mut out, "cordelia_uptime_seconds", "gauge", "Node uptime");
-    let _ = writeln!(out, "cordelia_uptime_seconds {uptime_secs:.1}");
+    let _ = writeln!(out, "cordelia_uptime_seconds {:.1}", ran.uptime_secs);
+    if let Some(secs) = ran.processor_secs {
+        let name = "cordelia_process_cpu_seconds_total";
+        family(
+            &mut out,
+            name,
+            "counter",
+            "Processor time the node's process has had, user and system",
+        );
+        let _ = writeln!(out, "{name} {secs:.6}");
+    }
+
+    // The answers to a status.
+    let (answers, took) = load.status.read();
+    let name = "cordelia_status_answers_total";
+    family(&mut out, name, "counter", "Answers to GET /api/v1/status");
+    let _ = writeln!(out, "{name} {answers}");
+    let name = "cordelia_status_answer_microseconds_total";
+    family(
+        &mut out,
+        name,
+        "counter",
+        "Time from asked to ready of the answers to GET /api/v1/status, all together",
+    );
+    let _ = writeln!(out, "{name} {}", took.as_micros());
 
     // The lock, by kind of take, and the two mutexes taken under it.
     for (name, help, of) in [
@@ -1120,7 +1184,7 @@ mod tests {
     }
 
     fn said(load: &Load) -> BTreeMap<String, String> {
-        values(&render(load, &LockTimes::default(), 0.0))
+        values(&render(load, &LockTimes::default(), Ran::default()))
     }
 
     /// Each kind of request is the kind of take of the same name, and
@@ -1325,6 +1389,34 @@ mod tests {
         }
     }
 
+    /// The answers to a status are counted, and their time summed; the
+    /// processor time is what the renderer was given, and is left out
+    /// where the system does not say.
+    #[test]
+    fn the_answers_to_a_status_and_the_processor_time_are_said() {
+        let load = Load::default();
+        let before = said(&load);
+        load.status.answered(Duration::from_micros(1_500));
+        load.status.answered(Duration::from_nanos(500_900));
+        let after = said(&load);
+        assert_eq!(
+            moved(&before, &after),
+            [
+                "cordelia_status_answer_microseconds_total",
+                "cordelia_status_answers_total"
+            ]
+        );
+        assert_eq!(after["cordelia_status_answers_total"], "2");
+        assert_eq!(after["cordelia_status_answer_microseconds_total"], "2000");
+        assert!(!after.contains_key("cordelia_process_cpu_seconds_total"));
+        let ran = Ran {
+            uptime_secs: 60.0,
+            processor_secs: Some(0.0421),
+        };
+        let after = values(&render(&load, &LockTimes::default(), ran));
+        assert_eq!(after["cordelia_process_cpu_seconds_total"], "0.042100");
+    }
+
     /// Each count of the governor moves for what it counts and for
     /// nothing else; its peers are said apart from the connections.
     #[test]
@@ -1522,8 +1614,12 @@ mod tests {
         load.streams.refused(Stream::Push, Refusal::Room);
         load.connections.set_open(2);
         let lock = LockTimes::default();
-        let keyed = render(&load, &lock, 5.0);
-        let unkeyed = render_unkeyed(&load, &lock, 5.0);
+        let ran = Ran {
+            uptime_secs: 5.0,
+            processor_secs: Some(0.25),
+        };
+        let keyed = render(&load, &lock, ran);
+        let unkeyed = render_unkeyed(&load, &lock, ran);
         for key in [relay, other] {
             assert!(keyed.contains(&hex::encode(key)), "{keyed}");
             assert!(!unkeyed.contains(&hex::encode(key)), "{unkeyed}");

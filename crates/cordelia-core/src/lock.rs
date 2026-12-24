@@ -598,7 +598,11 @@ mod tests {
             let _pull = taking(Kind::Pull);
             drop(lock.lock().unwrap());
         }
-        let said = crate::load::render(&crate::load::Load::default(), lock.times(), 0.0);
+        let said = crate::load::render(
+            &crate::load::Load::default(),
+            lock.times(),
+            crate::load::Ran::default(),
+        );
         let value = |key: &str| {
             said.lines()
                 .find_map(|line| line.strip_prefix(key)?.strip_prefix(' '))

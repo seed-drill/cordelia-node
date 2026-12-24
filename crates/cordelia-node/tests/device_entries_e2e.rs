@@ -268,9 +268,31 @@ impl Device {
     }
 
     /// The pass that sends, as the node makes it on the timer of what
-    /// waits to be sent, and when something is published.
+    /// waits to be sent: the one that asks first whether anything can
+    /// wait. So each test of what a pass sends is a test that the question
+    /// hides none of it.
     async fn sends(&self) {
+        self.engine.pass(&self.relays, Pass::Timer).await;
+    }
+
+    /// The pass that sends, as the node makes it when something is
+    /// published. It asks nothing first.
+    async fn sends_as_asked(&self) {
         self.engine.pass(&self.relays, Pass::Send).await;
+    }
+
+    /// How many takes of the database's lock `pass` makes.
+    async fn takes(&self, pass: impl Future<Output = ()>) -> u64 {
+        let takes = || {
+            self.state
+                .db
+                .times()
+                .hold(cordelia_core::load::Kind::Pass)
+                .count
+        };
+        let before = takes();
+        pass.await;
+        takes() - before
     }
 
     fn counts(&self, name: &str) -> Counts {
@@ -1623,6 +1645,176 @@ async fn only_an_answer_that_says_no_later_change_is_held_gives_leave() {
     device.passes().await;
     assert_eq!(device.has_leave("relay"), Ok(()));
     assert_eq!(relay.seen()[0], Seen::Short);
+}
+
+/// **A pass by the node's timer ends before its turns where nothing was
+/// written since a pass that found nothing to send:** it asks the store a
+/// few things, and no channel's. Something written with no word to the
+/// passes, as the sync cycle writes it, leaves at the next such pass; and a
+/// new connection to a relay has it run its turns. A pass that a writer
+/// asks for always runs them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_by_the_timer_ends_before_its_turns_where_nothing_was_written() {
+    let relay = relay_started("relay", None);
+    let mut device = Device::new("laptop");
+    device.makes_the_phrase(&phrase());
+    for name in ["notes", "lab", "work"] {
+        device.holds(name);
+    }
+    device.connects("relay", &relay).await;
+    device.passes().await;
+    device.passes().await;
+    let notes = device.channel("notes");
+
+    // The first may still find the last pass's own writes.
+    device.sends().await;
+    let full = device.takes(device.sends_as_asked()).await;
+    for _ in 0..3 {
+        let idle = device.takes(device.sends()).await;
+        assert!(idle * 3 < full, "{idle} takes, and {full} with its turns");
+    }
+
+    // Written, and nobody told: the next pass by the timer sends it.
+    for n in 0..3 {
+        let file = device.writes("notes", &format!("{n}.md"), "what the file holds");
+        device.sends().await;
+        assert!(holds_at(&relay, &notes, &file.id()), "{n}");
+        device.sends().await;
+        let idle = device.takes(device.sends()).await;
+        assert!(idle * 3 < full, "{n}: {idle} takes");
+    }
+
+    // On a new connection it runs its turns, once.
+    device.connects("relay", &relay).await;
+    let takes = device.takes(device.sends()).await;
+    assert!(takes * 2 > full, "{takes} takes, and {full} with its turns");
+    device.sends().await;
+    let idle = device.takes(device.sends()).await;
+    assert!(idle * 3 < full, "{idle} takes, and {full} with its turns");
+}
+
+/// **What a relay refused for room is offered again by the clock alone,**
+/// at a pass by the timer, with nothing written since: a pass that left
+/// something waiting is not one that found nothing to send. So the timer's
+/// passes run their turns until it is taken, and end before them after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_by_the_timer_offers_again_what_a_relay_refused_for_room() {
+    let relay = StandIn::started().await;
+    let mut device = Device::new("laptop");
+    device.makes_the_phrase(&phrase());
+    device.holds("notes");
+    let notes = device.channel("notes");
+    relay.holds_what_is_proved(true);
+    let full = Arc::new(AtomicBool::new(true));
+    let is_full = full.clone();
+    relay.pushes(
+        move |entry| match entry.channel == notes && is_full.load(Ordering::SeqCst) {
+            true => PushAnswer::Refused(EntryRefused::NoRoom),
+            false => PushAnswer::Stored,
+        },
+    );
+    let offered = || {
+        let pushed = |request: &WireMessage| match request {
+            WireMessage::EntryPush(push) => push.entries.clone(),
+            _ => Vec::new(),
+        };
+        let entries = relay.requests().iter().flat_map(pushed).collect::<Vec<_>>();
+        let of_notes = |entry: &serde_bytes::ByteBuf| {
+            Entry::from_wire(entry).is_ok_and(|entry| entry.channel == notes)
+        };
+        entries.iter().filter(|entry| of_notes(entry)).count()
+    };
+    device.connects_to("relay", relay.port, relay.key).await;
+    device.passes().await;
+    device.writes("notes", "a.md", "what the file holds");
+    device.sends().await;
+    assert_eq!(offered(), 1);
+    // While the wait lasts it is not offered; once it has gone by it is,
+    // each time, with nothing written in between.
+    for n in 0..3 {
+        device.sends().await;
+        assert_eq!(offered(), 0, "{n}");
+        device
+            .clock
+            .run_ahead(Duration::from_secs(OUTBOX_REFUSED_RETRY_MAX_SECS));
+        device.sends().await;
+        assert_eq!(offered(), 1, "{n}");
+    }
+    full.store(false, Ordering::SeqCst);
+    device
+        .clock
+        .run_ahead(Duration::from_secs(OUTBOX_REFUSED_RETRY_MAX_SECS));
+    device.sends().await;
+    assert_eq!(offered(), 1);
+    device.sends().await;
+    let asked = device.takes(device.sends_as_asked()).await;
+    let idle = device.takes(device.sends()).await;
+    assert!(idle * 2 < asked, "{idle} takes, and {asked} with its turns");
+    assert_eq!(offered(), 0);
+}
+
+/// **A channel that a whole pass could not prove is not one with nothing to
+/// send.** The pass pushes nothing of it, and so does each whole pass after
+/// it; but a pass by the timer needs no proof, and sends what waits there.
+/// Were such a pass taken to have found nothing to send, the timer's passes
+/// would end before their turns, and nothing would ever send it.
+///
+/// So it is of a name for whose proof the connection has no place left,
+/// where the pass goes on to its end, and of one whose proof gets no answer
+/// to a proof, where the turn stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_by_the_timer_sends_what_a_whole_pass_could_not_prove() {
+    for (places, answered) in [(2, true), (MAX_CHANNELS_PROVED_ON_A_CONNECTION, false)] {
+        let of = format!("{places} places, answered: {answered}");
+        let relay = StandIn::started().await;
+        relay.holds_what_is_proved(true);
+        let mut device = Device::proving_at_most("laptop", places);
+        device.makes_the_phrase(&phrase());
+        device.holds("lab");
+        device.holds("notes");
+        let notes = device.channel("notes");
+        let file = device.writes("notes", "a.md", "what the file holds");
+        let proofs = Arc::new(AtomicU64::new(0));
+        let asked = proofs.clone();
+        relay.hook(move |request| match request {
+            WireMessage::ChannelProve(prove) if prove.channel == notes => {
+                asked.fetch_add(1, Ordering::SeqCst);
+                (!answered).then_some(Say::Answer(ShowAnswer::Held))
+            }
+            _ => None,
+        });
+        let pushed = || {
+            let of = |request: &WireMessage| match request {
+                WireMessage::EntryPush(push) => push.entries.clone(),
+                _ => Vec::new(),
+            };
+            let entries = relay.requests().iter().flat_map(of).collect::<Vec<_>>();
+            let ids = entries
+                .iter()
+                .map(|entry| Entry::from_wire(entry).unwrap().id());
+            ids.collect::<Vec<_>>()
+        };
+        device.connects_to("relay", relay.port, relay.key).await;
+        // Whole passes alone, until one writes nothing more: none sends the
+        // file.
+        for n in 0..4 {
+            device.passes().await;
+            assert!(!pushed().contains(&file.id()), "{of}: {n}");
+        }
+        let rows = device.db().total_changes();
+        device.passes().await;
+        assert_eq!(
+            device.db().total_changes(),
+            rows,
+            "{of}: it wrote something"
+        );
+        assert!(!pushed().contains(&file.id()), "{of}");
+        let proofs = proofs.load(Ordering::SeqCst);
+        assert_eq!(proofs > 0, !answered, "{of}: {proofs} proofs");
+        // The timer's pass sends it.
+        device.sends().await;
+        assert_eq!(pushed(), [file.id()], "{of}");
+    }
 }
 
 /// A show that gets no leave is made again after a wait that doubles, as
@@ -9190,6 +9382,9 @@ async fn one_round_of_a_read_runs_at_a_time_on_the_node() {
     relay.hook(move |request| {
         if let WireMessage::EntryPull(pull) = request {
             seen.lock().unwrap().push(pull.channel);
+            // A page that takes no time has the first read ask all that a
+            // device asks a relay in a minute, and leaves the second none.
+            std::thread::sleep(Duration::from_millis(2));
         }
         None
     });

@@ -147,8 +147,12 @@ beside the others (profile `ci-out-of-reach`). The
 scale test's ignored tests (`scale.rs`, decision 2026-10-22) are among
 them and return at once there: its run of a stage does nothing unless
 `CORDELIA_SCALE_STAGE` is set, and its small runs (§6, tests 4 and 5)
-nothing unless `CORDELIA_SCALE_SMALL` is set (below). To run the ignored
-tests here:
+nothing unless `CORDELIA_SCALE_SMALL` is set (below). So does the
+measurement of what a personal node costs at rest
+(`tests/shared_e2e/cost.rs`), which runs on Linux and only where
+`CORDELIA_COST` is set, to the seconds of each window. It takes about twenty
+minutes in a release build, prints the processor time, the lock by kind and
+one answer's cost, and judges nothing. To run the ignored tests here:
 
 ```bash
 cargo test -p cordelia-node --tests --no-fail-fast -- --ignored

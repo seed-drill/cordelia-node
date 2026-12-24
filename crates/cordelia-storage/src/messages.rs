@@ -60,6 +60,7 @@ use cordelia_core::protocol::{
 use cordelia_crypto::message::{Message, To, read_mark};
 
 use crate::StorageError;
+use crate::db::Prepared;
 
 /// An hour, and a day, in seconds.
 const HOUR_SECS: i64 = 60 * 60;
@@ -88,7 +89,7 @@ pub fn generation(
          ON CONFLICT(channel) DO NOTHING",
         params![&channel[..], to_sql(statement), now],
     )?;
-    Ok(conn.query_row(
+    Ok(conn.one_row(
         "SELECT id FROM message_generations WHERE channel = ?1",
         [&channel[..]],
         |row| row.get(0),
@@ -99,7 +100,7 @@ pub fn generation(
 /// the device has held it.
 pub fn generation_of(conn: &Connection, channel: &[u8; 32]) -> Result<Option<i64>, StorageError> {
     Ok(conn
-        .query_row(
+        .one_row(
             "SELECT id FROM message_generations WHERE channel = ?1",
             [&channel[..]],
             |row| row.get(0),
@@ -132,7 +133,7 @@ pub fn signer(
     generation: i64,
 ) -> Result<Option<Signer>, StorageError> {
     Ok(conn
-        .query_row(
+        .one_row(
             "SELECT highest, overwritten, not_messages, counted_from FROM message_signers
              WHERE signer = ?1 AND generation = ?2",
             params![&signer[..], generation],
@@ -260,7 +261,7 @@ fn left_unshown(
     lowest: i64,
     highest: i64,
 ) -> Result<i64, StorageError> {
-    let shown_or_gone: i64 = conn.query_row(
+    let shown_or_gone: i64 = conn.one_row(
         "SELECT COUNT(*) FROM message_first_held f
          LEFT JOIN message_index i ON i.id = f.id AND i.generation = f.generation
          WHERE f.signer = ?1 AND f.generation = ?2 AND f.number BETWEEN ?3 AND ?4
@@ -282,7 +283,7 @@ fn leave_up_to(
     now: i64,
 ) -> Result<(), StorageError> {
     let ids: Vec<Vec<u8>> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT DISTINCT id FROM message_numbers
              WHERE signer = ?1 AND generation = ?2 AND number <= ?3",
         )?
@@ -297,7 +298,7 @@ fn leave_up_to(
         params![&of[..], generation, highest],
     )?;
     for id in ids {
-        let held: i64 = conn.query_row(
+        let held: i64 = conn.one_row(
             "SELECT COUNT(*) FROM message_numbers WHERE id = ?1",
             [&id],
             |row| row.get(0),
@@ -365,7 +366,7 @@ pub fn index(conn: &Connection, opened: &Opened) -> Result<Indexed, StorageError
     } = *opened;
     let number = to_sql(number);
     let held_before: Option<i64> = conn
-        .query_row(
+        .one_row(
             "SELECT 1 FROM message_first_held
              WHERE signer = ?1 AND generation = ?2 AND number = ?3",
             params![&signer[..], generation, number],
@@ -375,7 +376,7 @@ pub fn index(conn: &Connection, opened: &Opened) -> Result<Indexed, StorageError
     if held_before.is_some() {
         return Ok(Indexed::NotAgain);
     }
-    let first_held_before: i64 = conn.query_row(
+    let first_held_before: i64 = conn.one_row(
         "SELECT COUNT(*) FROM message_first_held WHERE signer = ?1 AND generation = ?2 AND id = ?3",
         params![&signer[..], generation, &id[..]],
         |row| row.get(0),
@@ -399,7 +400,7 @@ pub fn index(conn: &Connection, opened: &Opened) -> Result<Indexed, StorageError
     // device held before is that generation's message, which is not
     // shown again and takes nothing of this generation's.
     let held_in: Option<i64> = conn
-        .query_row(
+        .one_row(
             "SELECT generation FROM message_index WHERE id = ?1",
             [&id[..]],
             |row| row.get(0),
@@ -475,7 +476,7 @@ pub fn clear(
         params![&of[..], generation, to_sql(number), now],
     )?;
     let id: Option<Vec<u8>> = conn
-        .query_row(
+        .one_row(
             "SELECT id FROM message_numbers WHERE signer = ?1 AND generation = ?2 AND number = ?3",
             params![&of[..], generation, to_sql(number)],
             |row| row.get(0),
@@ -542,7 +543,7 @@ pub fn give_places(conn: &Connection, own: &[u8; 32], now: i64) -> Result<usize,
         params![now - HOUR_SECS, now],
     )?;
     let waiting: Vec<(Vec<u8>, Vec<u8>, i64)> = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT i.id, i.signer, i.generation FROM message_index i
              JOIN message_numbers n ON n.id = i.id
              WHERE i.placed_at IS NULL AND ?1 < {expires} AND {live}
@@ -561,7 +562,7 @@ pub fn give_places(conn: &Connection, own: &[u8; 32], now: i64) -> Result<usize,
             let left = match &room {
                 Some((of, at, left)) if *of == signer && *at == generation => *left,
                 _ => {
-                    let placed: i64 = conn.query_row(
+                    let placed: i64 = conn.one_row(
                         "SELECT COUNT(*) FROM message_places
                          WHERE signer = ?1 AND generation = ?2",
                         params![&signer, generation],
@@ -619,7 +620,7 @@ pub struct Shown {
 /// no place: a show gives places first ([`give_places`]).
 pub fn shown(conn: &Connection, now: i64) -> Result<Vec<Shown>, StorageError> {
     let shown = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT i.id, i.signer, i.label, i.generation, i.to_name, i.from_name, i.sent,
                     i.first_held, MIN(i.sent, i.first_held) AS shown_at, i.subject, i.thread,
                     i.answers, i.asks, i.link, i.body, i.placed_at
@@ -661,7 +662,7 @@ pub fn held_back(
     generation: i64,
     now: i64,
 ) -> Result<u64, StorageError> {
-    let held: i64 = conn.query_row(
+    let held: i64 = conn.one_row(
         &format!(
             "SELECT COUNT(*) FROM message_index i
              WHERE i.signer = ?1 AND i.generation = ?2 AND i.placed_at IS NULL
@@ -679,7 +680,7 @@ pub fn held_back(
 /// `now`, of every signer and generation: what the status counts as held
 /// back by the reader's hour (decision 2026-10-09 §6, §8).
 pub fn held_back_in_all(conn: &Connection, now: i64) -> Result<u64, StorageError> {
-    let held: i64 = conn.query_row(
+    let held: i64 = conn.one_row(
         &format!(
             "SELECT COUNT(*) FROM message_index i
              WHERE i.placed_at IS NULL AND ?1 < {expires} AND {live}",
@@ -696,7 +697,7 @@ pub fn held_back_in_all(conn: &Connection, now: i64) -> Result<u64, StorageError
 /// left the live numbers before their message had a place (decision
 /// 2026-10-09 §2.5, §8): the counts of [`Signer::overwritten`], together.
 pub fn overwritten_in_all(conn: &Connection) -> Result<u64, StorageError> {
-    let overwritten: i64 = conn.query_row(
+    let overwritten: i64 = conn.one_row(
         "SELECT COALESCE(SUM(overwritten), 0) FROM message_signers",
         [],
         |row| row.get(0),
@@ -711,7 +712,7 @@ pub fn overwritten_in_all(conn: &Connection) -> Result<u64, StorageError> {
 /// left, or past its 30 days, is sent nowhere again, and goes when the
 /// device next sends or runs its hourly task.
 pub fn kept_count(conn: &Connection, generation: i64, now: i64) -> Result<u64, StorageError> {
-    let kept: i64 = conn.query_row(
+    let kept: i64 = conn.one_row(
         "SELECT COUNT(*) FROM message_kept WHERE generation = ?1 AND ?2 - sent < ?3",
         params![
             generation,
@@ -744,7 +745,7 @@ pub struct HeldBack {
 /// first, as [`shown`] orders what has a place.
 pub fn waiting_for_places(conn: &Connection, now: i64) -> Result<Vec<HeldBack>, StorageError> {
     let held = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT i.id, i.signer, i.label, i.generation, i.to_name, i.from_name,
                     MIN(i.sent, i.first_held) AS shown_at, i.thread
              FROM message_index i
@@ -774,7 +775,7 @@ pub fn waiting_for_places(conn: &Connection, now: i64) -> Result<Vec<HeldBack>, 
 /// `log` counts of each.
 pub fn signers(conn: &Connection) -> Result<Vec<([u8; 32], i64, Signer)>, StorageError> {
     let rows: Vec<(Vec<u8>, i64, Signer)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT signer, generation, highest, overwritten, not_messages, counted_from
              FROM message_signers ORDER BY signer, generation",
         )?
@@ -798,7 +799,7 @@ pub fn signers(conn: &Connection) -> Result<Vec<([u8; 32], i64, Signer)>, Storag
 /// index holds one: how a device that no longer counts is named.
 pub fn label_held(conn: &Connection, signer: &[u8; 32]) -> Result<Option<String>, StorageError> {
     Ok(conn
-        .query_row(
+        .one_row(
             "SELECT label FROM message_index WHERE signer = ?1 AND label != ''
              ORDER BY first_held DESC LIMIT 1",
             [&signer[..]],
@@ -813,7 +814,7 @@ pub fn label_held(conn: &Connection, signer: &[u8; 32]) -> Result<Option<String>
 /// of ID.
 pub fn not_every_relay(conn: &Connection, own: &[u8; 32]) -> Result<Vec<Id>, StorageError> {
     let ids: Vec<Vec<u8>> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT id FROM message_index WHERE signer = ?1 AND not_every_relay = 1 ORDER BY id",
         )?
         .query_map([&own[..]], |row| row.get(0))?
@@ -837,7 +838,7 @@ pub fn refused_for_room(
     now: i64,
 ) -> Result<Vec<Id>, StorageError> {
     let ids: Vec<Vec<u8>> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT DISTINCT n.id FROM at_relays_refused r
              JOIN entries e ON e.channel_id = r.channel AND e.seq = r.seq
              JOIN message_generations g ON g.channel = r.channel
@@ -896,6 +897,7 @@ pub struct Gone {
 /// In the caller's write.
 pub fn drop_gone(conn: &Connection, now: i64, applied: &Applied) -> Result<Gone, StorageError> {
     let ids = |condition: String| -> Result<Vec<Vec<u8>>, StorageError> {
+        // Not kept prepared: a time is written in the statement's text.
         Ok(conn
             .prepare(&format!(
                 "SELECT i.id FROM message_index i WHERE {condition}"
@@ -942,7 +944,7 @@ pub fn drop_gone(conn: &Connection, now: i64, applied: &Applied) -> Result<Gone,
         }
     };
     let left: Vec<i64> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT g.id FROM message_generations g
              WHERE g.channel IS NOT ?1
                AND (?1 IS NOT NULL OR g.id < (SELECT MAX(id) FROM message_generations))
@@ -1002,7 +1004,9 @@ pub struct SentLately {
 /// back does not free the hour (decision 2026-10-09 §6, C10).
 pub fn sent_lately(conn: &Connection, folder: &str, now: i64) -> Result<SentLately, StorageError> {
     let rows: Vec<(i64, Option<String>)> = conn
-        .prepare("SELECT sent_at, name FROM message_sends WHERE sent_at > ?1 ORDER BY sent_at")?
+        .prepare_cached(
+            "SELECT sent_at, name FROM message_sends WHERE sent_at > ?1 ORDER BY sent_at",
+        )?
         .query_map([now - HOUR_SECS], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
     let mut lately = SentLately::default();
@@ -1030,7 +1034,7 @@ pub fn newest_own_sent(
     now: i64,
 ) -> Result<Option<i64>, StorageError> {
     let ahead = i64::try_from(AGENT_MESSAGE_AHEAD_MAX_SECS).unwrap_or(i64::MAX);
-    Ok(conn.query_row(
+    Ok(conn.one_row(
         "SELECT MAX(sent) FROM message_index WHERE signer = ?1 AND sent <= ?2",
         params![&own[..], now.saturating_add(ahead)],
         |row| row.get(0),
@@ -1085,7 +1089,7 @@ pub fn pair_counts(
     counting: &[[u8; 32]],
 ) -> Result<std::collections::BTreeMap<Pair, u64>, StorageError> {
     let mut counts = std::collections::BTreeMap::new();
-    let mut statement = conn.prepare(&format!(
+    let mut statement = conn.prepare_cached(&format!(
         "SELECT i.from_name, i.to_name FROM message_index i WHERE {counted}",
         counted = counted_sql(counting),
     ))?;
@@ -1114,7 +1118,7 @@ pub fn pairs_with(
     counting: &[[u8; 32]],
 ) -> Result<Vec<(Other, u64)>, StorageError> {
     let rows: Vec<(String, Option<String>)> = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT i.from_name, i.to_name FROM message_index i
              WHERE {counted} AND (i.from_name = ?2 OR i.to_name = ?2)",
             counted = counted_sql(counting),
@@ -1165,11 +1169,11 @@ pub fn keep(conn: &Connection, kept: &Kept, now: i64) -> Result<Option<Id>, Stor
     for number in &kept.numbers {
         kept_under(conn, &kept.id, *number)?;
     }
-    let held: i64 = conn.query_row("SELECT COUNT(*) FROM message_kept", [], |row| row.get(0))?;
+    let held: i64 = conn.one_row("SELECT COUNT(*) FROM message_kept", [], |row| row.get(0))?;
     if held <= RING {
         return Ok(None);
     }
-    let oldest: Vec<u8> = conn.query_row(
+    let oldest: Vec<u8> = conn.one_row(
         "SELECT id FROM message_kept ORDER BY kept_at, rowid LIMIT 1",
         [],
         |row| row.get(0),
@@ -1195,7 +1199,7 @@ pub fn kept_at(
     number: u64,
 ) -> Result<Option<Id>, StorageError> {
     let id: Option<Vec<u8>> = conn
-        .query_row(
+        .one_row(
             "SELECT k.id FROM message_kept k JOIN message_kept_numbers n ON n.id = k.id
              WHERE k.generation = ?1 AND n.number = ?2",
             params![generation, to_sql(number)],
@@ -1224,7 +1228,7 @@ pub fn send_again(conn: &Connection, id: &Id) -> Result<(), StorageError> {
 /// Every message the device keeps, oldest first.
 pub fn kept(conn: &Connection) -> Result<Vec<Kept>, StorageError> {
     let mut all: Vec<Kept> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT id, generation, value, sent, again FROM message_kept ORDER BY kept_at, rowid",
         )?
         .query_map([], |row| {
@@ -1240,7 +1244,9 @@ pub fn kept(conn: &Connection) -> Result<Vec<Kept>, StorageError> {
         .collect::<Result<_, _>>()?;
     for kept in &mut all {
         let numbers: Vec<i64> = conn
-            .prepare("SELECT number FROM message_kept_numbers WHERE id = ?1 ORDER BY number")?
+            .prepare_cached(
+                "SELECT number FROM message_kept_numbers WHERE id = ?1 ORDER BY number",
+            )?
             .query_map([&kept.id[..]], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         kept.numbers = numbers.into_iter().map(from_sql).collect();
@@ -1251,7 +1257,7 @@ pub fn kept(conn: &Connection) -> Result<Vec<Kept>, StorageError> {
 /// The relays that have taken the kept message `id`.
 pub fn taken_at(conn: &Connection, id: &Id) -> Result<Vec<[u8; 32]>, StorageError> {
     let relays: Vec<Vec<u8>> = conn
-        .prepare("SELECT relay FROM message_kept_taken WHERE id = ?1 ORDER BY relay")?
+        .prepare_cached("SELECT relay FROM message_kept_taken WHERE id = ?1 ORDER BY relay")?
         .query_map([&id[..]], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     Ok(relays
@@ -1328,7 +1334,7 @@ pub type Mark = [u8; AGENT_MESSAGE_READ_MARK_BYTES];
 /// ([`drop_row`]). Returns whether the table lacked the mark.
 pub fn mark_read(conn: &Connection, id: &Id, name: &str, now: i64) -> Result<bool, StorageError> {
     let mark = read_mark(id, name);
-    let held: i64 = conn.query_row(
+    let held: i64 = conn.one_row(
         "SELECT COUNT(*) FROM message_read_here WHERE mark = ?1",
         [&mark[..]],
         |row| row.get(0),
@@ -1364,7 +1370,7 @@ fn subtracted(a: i64, b: i64) -> Result<i64, StorageError> {
 /// The highest `seq` of the table, where it holds a mark.
 fn highest_seq(conn: &Connection) -> Result<Option<i64>, StorageError> {
     Ok(
-        conn.query_row("SELECT MAX(seq) FROM message_read_here", [], |row| {
+        conn.one_row("SELECT MAX(seq) FROM message_read_here", [], |row| {
             row.get(0)
         })?,
     )
@@ -1377,7 +1383,7 @@ fn highest_seq(conn: &Connection) -> Result<Option<i64>, StorageError> {
 /// [`LISTED_AHEAD_MAX`] is of a damaged store, and counts as not kept.
 fn listed_seq(conn: &Connection) -> Result<Option<i64>, StorageError> {
     let value: Option<String> = conn
-        .query_row(
+        .one_row(
             "SELECT value FROM node_meta WHERE key = ?1",
             [crate::meta::MESSAGES_LISTED_SEQ],
             |row| row.get(0),
@@ -1426,7 +1432,7 @@ pub fn wrote_list(conn: &Connection) -> Result<(), StorageError> {
 /// leaves out no mark for what this device no longer shows.
 pub fn marks_to_list(conn: &Connection) -> Result<Vec<Mark>, StorageError> {
     let marks: Vec<Vec<u8>> = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT r.mark FROM message_read_here r
              ORDER BY r.seq DESC
              LIMIT {AGENT_MESSAGE_READ_MARKS_MAX}"
@@ -1444,7 +1450,7 @@ fn marks_held(
     names: &[String],
 ) -> Result<std::collections::HashMap<Mark, (Id, String)>, StorageError> {
     let rows: Vec<(Vec<u8>, Option<String>)> = conn
-        .prepare("SELECT id, to_name FROM message_index")?
+        .prepare_cached("SELECT id, to_name FROM message_index")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
     let mut held = std::collections::HashMap::new();
@@ -1481,7 +1487,7 @@ pub fn merge_own_list(
     let held = marks_held(conn, names)?;
     let mut lacked: Vec<&Mark> = Vec::new();
     for mark in marks {
-        let here: i64 = conn.query_row(
+        let here: i64 = conn.one_row(
             "SELECT COUNT(*) FROM message_read_here WHERE mark = ?1",
             [&mark[..]],
             |row| row.get(0),
@@ -1509,7 +1515,7 @@ pub fn merge_own_list(
             }
             added(listed, count)?
         }
-        None => match conn.query_row("SELECT MIN(seq) FROM message_read_here", [], |row| {
+        None => match conn.one_row("SELECT MIN(seq) FROM message_read_here", [], |row| {
             row.get::<_, Option<i64>>(0)
         })? {
             Some(lowest) => subtracted(lowest, 1)?,
@@ -1572,7 +1578,7 @@ pub fn keep_bare_marks(
 ) -> Result<usize, StorageError> {
     let held = marks_held(conn, names)?;
     let bare: Vec<Vec<u8>> = conn
-        .prepare("SELECT mark FROM message_read_here WHERE id IS NULL")?
+        .prepare_cached("SELECT mark FROM message_read_here WHERE id IS NULL")?
         .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     for mark in bare {
@@ -1607,7 +1613,7 @@ pub fn keep_list(conn: &Connection, key: &[u8; 32], marks: &[Mark]) -> Result<()
 /// count (decision 2026-10-09 §7.2). Returns how many lists went.
 pub fn drop_lists_but(conn: &Connection, counting: &[[u8; 32]]) -> Result<usize, StorageError> {
     let keys: Vec<Vec<u8>> = conn
-        .prepare("SELECT DISTINCT key FROM message_lists")?
+        .prepare_cached("SELECT DISTINCT key FROM message_lists")?
         .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     let mut dropped = 0;
@@ -1637,13 +1643,13 @@ pub struct ReadBy {
 /// Which of those keys count is the caller's to say.
 pub fn read_by(conn: &Connection, id: &Id, name: &str) -> Result<ReadBy, StorageError> {
     let mark = read_mark(id, name);
-    let here: i64 = conn.query_row(
+    let here: i64 = conn.one_row(
         "SELECT COUNT(*) FROM message_read_here WHERE mark = ?1",
         [&mark[..]],
         |row| row.get(0),
     )?;
     let lists: Vec<Vec<u8>> = conn
-        .prepare("SELECT key FROM message_lists WHERE mark = ?1 ORDER BY key")?
+        .prepare_cached("SELECT key FROM message_lists WHERE mark = ?1 ORDER BY key")?
         .query_map([&mark[..]], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     Ok(ReadBy {
@@ -1671,11 +1677,11 @@ pub struct MarksRead {
 /// message. Which keys count is the caller's to say.
 pub fn read_marks(conn: &Connection) -> Result<MarksRead, StorageError> {
     let here: Vec<Vec<u8>> = conn
-        .prepare("SELECT mark FROM message_read_here")?
+        .prepare_cached("SELECT mark FROM message_read_here")?
         .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     let lists: Vec<(Vec<u8>, Vec<u8>)> = conn
-        .prepare("SELECT key, mark FROM message_lists")?
+        .prepare_cached("SELECT key, mark FROM message_lists")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
     Ok(MarksRead {
@@ -1704,7 +1710,7 @@ pub fn announce(conn: &Connection, id: &Id, name: &str) -> Result<(), StorageErr
 /// Whether `summary` has printed the line of message `id` to the agent of
 /// `name` on this device.
 pub fn is_announced(conn: &Connection, id: &Id, name: &str) -> Result<bool, StorageError> {
-    let held: i64 = conn.query_row(
+    let held: i64 = conn.one_row(
         "SELECT COUNT(*) FROM message_announced WHERE id = ?1 AND name = ?2",
         params![&id[..], name],
         |row| row.get(0),
@@ -1728,7 +1734,7 @@ pub fn mark_read_by_a_person(conn: &Connection, id: &Id) -> Result<bool, Storage
 /// Whether a person has read message `id` on this device (decision
 /// 2026-10-09 §7.2): only `log` at a terminal, with yes, marks it.
 pub fn is_read_by_a_person(conn: &Connection, id: &Id) -> Result<bool, StorageError> {
-    let held: i64 = conn.query_row(
+    let held: i64 = conn.one_row(
         "SELECT COUNT(*) FROM message_read_by_a_person WHERE id = ?1",
         [&id[..]],
         |row| row.get(0),
@@ -1743,7 +1749,7 @@ pub fn is_read_by_a_person(conn: &Connection, id: &Id) -> Result<bool, StorageEr
 /// reads here, newest first.
 pub fn person_ids_to_list(conn: &Connection) -> Result<Vec<Id>, StorageError> {
     let ids: Vec<Vec<u8>> = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT id FROM message_read_by_a_person ORDER BY rowid DESC
              LIMIT {AGENT_MESSAGE_READ_MARKS_MAX}"
         ))?
@@ -1833,11 +1839,11 @@ pub struct PersonReadsHeld {
 /// to say.
 pub fn person_reads(conn: &Connection) -> Result<PersonReadsHeld, StorageError> {
     let here: Vec<Vec<u8>> = conn
-        .prepare("SELECT id FROM message_read_by_a_person")?
+        .prepare_cached("SELECT id FROM message_read_by_a_person")?
         .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     let lists: Vec<(Vec<u8>, Vec<u8>)> = conn
-        .prepare("SELECT key, id FROM message_person_marks")?
+        .prepare_cached("SELECT key, id FROM message_person_marks")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
     Ok(PersonReadsHeld {
@@ -1851,7 +1857,7 @@ pub fn person_reads(conn: &Connection) -> Result<PersonReadsHeld, StorageError> 
 
 /// Whether the device holds message `id` in its index.
 pub fn holds_message(conn: &Connection, id: &Id) -> Result<bool, StorageError> {
-    let held: i64 = conn.query_row(
+    let held: i64 = conn.one_row(
         "SELECT COUNT(*) FROM message_index WHERE id = ?1",
         [&id[..]],
         |row| row.get(0),
@@ -1934,7 +1940,7 @@ fn bound_from(row: &rusqlite::Row) -> rusqlite::Result<BoundRow> {
 /// Every bound the device holds, of every key, in order of key and pair.
 pub fn bounds(conn: &Connection) -> Result<Vec<BoundRow>, StorageError> {
     let rows = conn
-        .prepare(
+        .prepare_cached(
             "SELECT key, a, b_kind, b, bound, set_order, at_clock, for_secs, first_held, start
              FROM message_bounds ORDER BY key, a, b_kind, b",
         )?
@@ -2006,7 +2012,7 @@ pub fn entries_by_author(
     channel: &[u8; 32],
 ) -> Result<Vec<([u8; 32], u64)>, StorageError> {
     let rows: Vec<(Vec<u8>, i64)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT author, COUNT(*) AS held FROM entries WHERE channel_id = ?1
              GROUP BY author ORDER BY held DESC, author",
         )?

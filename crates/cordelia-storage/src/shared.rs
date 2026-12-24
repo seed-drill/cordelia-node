@@ -32,6 +32,8 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::db::Prepared;
+
 use cordelia_core::CordeliaError;
 use cordelia_core::protocol::{
     AGENT_MESSAGE_ID_BYTES, AGENT_MESSAGE_KEPT_DAYS, AGENT_MESSAGE_RING,
@@ -188,7 +190,8 @@ fn channel_from_row(row: &rusqlite::Row) -> rusqlite::Result<Channel> {
 
 /// The device holds the channel `channel` of `card`, filed under `name`,
 /// as `came`, at `now`: a row made, or one it had made held again, with
-/// the name and card of the filing. When it first held it stays.
+/// the name and card of the filing. When it first held it stays. One held so
+/// already is not written: each whole fetch follows the lists again.
 pub fn hold(
     conn: &Connection,
     channel: &[u8; 32],
@@ -203,7 +206,9 @@ pub fn hold(
          VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)
          ON CONFLICT(channel) DO UPDATE SET
              card = excluded.card, name = excluded.name, came = excluded.came,
-             came_from = excluded.came_from, state = 1, left_at = NULL",
+             came_from = excluded.came_from, state = 1, left_at = NULL
+         WHERE card != excluded.card OR name != excluded.name OR came != excluded.came
+            OR came_from IS NOT excluded.came_from OR state != 1 OR left_at IS NOT NULL",
         params![
             &channel[..],
             card,
@@ -214,7 +219,7 @@ pub fn hold(
         ],
     )
     .map_err(storage)?;
-    conn.query_row(
+    conn.one_row(
         "SELECT id FROM shared_channels WHERE channel = ?1",
         [&channel[..]],
         |row| row.get(0),
@@ -238,7 +243,7 @@ pub fn set_state(conn: &Connection, id: i64, state: State, now: i64) -> Result<(
 
 /// The row of the channel `channel`, where the table has one.
 pub fn channel(conn: &Connection, channel: &[u8; 32]) -> Result<Option<Channel>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         &format!("SELECT {CHANNEL_COLUMNS} FROM shared_channels WHERE channel = ?1"),
         [&channel[..]],
         channel_from_row,
@@ -249,7 +254,7 @@ pub fn channel(conn: &Connection, channel: &[u8; 32]) -> Result<Option<Channel>,
 
 /// The row `id` of the table, where it has one.
 pub fn channel_of_row(conn: &Connection, id: i64) -> Result<Option<Channel>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         &format!("SELECT {CHANNEL_COLUMNS} FROM shared_channels WHERE id = ?1"),
         [id],
         channel_from_row,
@@ -261,7 +266,7 @@ pub fn channel_of_row(conn: &Connection, id: i64) -> Result<Option<Channel>, Cor
 /// Every row of the table, in the order they were made.
 pub fn channels(conn: &Connection) -> Result<Vec<Channel>, CordeliaError> {
     let rows = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT {CHANNEL_COLUMNS} FROM shared_channels ORDER BY id"
         ))
         .map_err(storage)?
@@ -306,7 +311,7 @@ pub fn read_again_due(
     again_secs: i64,
 ) -> Result<Vec<Channel>, CordeliaError> {
     let rows = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT {CHANNEL_COLUMNS} FROM shared_channels
              WHERE state = 1 AND read_asked IS NOT NULL
                AND (read_begun IS NULL OR ?1 - read_begun >= ?2)
@@ -328,7 +333,7 @@ pub fn read_long_ago(
     now: i64,
     secs: i64,
 ) -> Result<Vec<Channel>, CordeliaError> {
-    conn.prepare(&format!(
+    conn.prepare_cached(&format!(
         "SELECT {CHANNEL_COLUMNS} FROM shared_channels
          WHERE state = 1 AND (COALESCE(read_begun, first_held) <= ?1 - ?2
                               OR COALESCE(read_begun, first_held) > ?1)
@@ -494,7 +499,7 @@ fn key_from_row(row: &rusqlite::Row) -> rusqlite::Result<Key> {
 
 /// The row of `key` in the channel of row `id`, where it has one.
 pub fn key(conn: &Connection, id: i64, key: &[u8; 32]) -> Result<Option<Key>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         &format!("SELECT {KEY_COLUMNS} FROM shared_keys WHERE channel = ?1 AND key = ?2"),
         params![id, &key[..]],
         key_from_row,
@@ -508,7 +513,7 @@ pub fn key(conn: &Connection, id: i64, key: &[u8; 32]) -> Result<Option<Key>, Co
 /// their refusals.
 pub fn keys(conn: &Connection, id: i64) -> Result<Vec<Key>, CordeliaError> {
     let rows = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT {KEY_COLUMNS} FROM shared_keys WHERE channel = ?1
              ORDER BY held_order IS NULL, held_order, last_seq"
         ))
@@ -528,7 +533,7 @@ pub fn keys_held_in_order(
     limit: usize,
 ) -> Result<Vec<[u8; 32]>, CordeliaError> {
     let rows = conn
-        .prepare(
+        .prepare_cached(
             "SELECT key FROM shared_keys
              WHERE channel = ?1 AND held_order IS NOT NULL AND bytes_stored > 0
                AND key NOT IN (SELECT key FROM shared_take_out_keys WHERE channel = ?1)
@@ -545,17 +550,19 @@ pub fn keys_held_in_order(
 /// The keys that the person knows of which the store holds an entry in the
 /// channel of row `id`: those with a name, and the person's own devices.
 pub fn known_held(conn: &Connection, id: i64) -> Result<Vec<[u8; 32]>, CordeliaError> {
-    conn.prepare("SELECT key FROM shared_keys WHERE channel = ?1 AND known AND bytes_stored > 0")
-        .map_err(storage)?
-        .query_map([id], |row| row.get(0))
-        .map_err(storage)?
-        .collect::<Result<_, _>>()
-        .map_err(storage)
+    conn.prepare_cached(
+        "SELECT key FROM shared_keys WHERE channel = ?1 AND known AND bytes_stored > 0",
+    )
+    .map_err(storage)?
+    .query_map([id], |row| row.get(0))
+    .map_err(storage)?
+    .collect::<Result<_, _>>()
+    .map_err(storage)
 }
 
 /// The next place in the order of last writes and refusals.
 fn next_seq(conn: &Connection, id: i64) -> Result<i64, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT COALESCE(MAX(last_seq), 0) + 1 FROM shared_keys WHERE channel = ?1",
         [id],
         |row| row.get(0),
@@ -567,7 +574,7 @@ fn next_seq(conn: &Connection, id: i64) -> Result<i64, CordeliaError> {
 /// person does not know, as a relay counts them (decision 2026-10-10
 /// §6.3).
 pub fn room(conn: &Connection, id: i64) -> Result<u64, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT room FROM shared_channels WHERE id = ?1",
         [id],
         |row| row.get::<_, i64>(0),
@@ -601,7 +608,7 @@ pub fn stored(
 ) -> Result<(), CordeliaError> {
     let seq = next_seq(conn, id)?;
     let order: i64 = conn
-        .query_row(
+        .one_row(
             "SELECT COALESCE(MAX(held_order), 0) + 1 FROM shared_keys WHERE channel = ?1",
             [id],
             |row| row.get(0),
@@ -626,7 +633,7 @@ pub fn stored(
 }
 
 fn key_known(conn: &Connection, id: i64, key: &[u8; 32]) -> Result<bool, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT known FROM shared_keys WHERE channel = ?1 AND key = ?2",
         params![id, &key[..]],
         |row| row.get(0),
@@ -717,7 +724,7 @@ pub fn take_out(
         return Ok(0);
     };
     let highest = |anew: bool| -> Result<Option<i64>, CordeliaError> {
-        conn.query_row(
+        conn.one_row(
             &format!(
                 "SELECT MAX(rev) FROM entries WHERE channel_id = ?1 AND author = ?2
                  AND slot {} ?3",
@@ -771,7 +778,7 @@ pub fn take_out(
 
 /// Whether any key of the channel of row `id` has bytes refused for room.
 pub fn any_refused(conn: &Connection, id: i64) -> Result<bool, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT EXISTS (SELECT 1 FROM shared_keys WHERE channel = ?1 AND bytes_refused > 0)",
         [id],
         |row| row.get(0),
@@ -807,7 +814,7 @@ pub fn take_out_channel_step(
     most: usize,
 ) -> Result<ChannelStep, CordeliaError> {
     let author: Option<[u8; 32]> = conn
-        .query_row(
+        .one_row(
             "SELECT author FROM entries WHERE channel_id = ?1 LIMIT 1",
             [&channel[..]],
             |row| row.get(0),
@@ -835,7 +842,7 @@ pub fn take_out_channel_step(
     }
     if index_too {
         let signer: Option<[u8; 32]> = conn
-            .query_row(
+            .one_row(
                 "SELECT signer FROM shared_index WHERE channel = ?1 LIMIT 1",
                 [id],
                 |row| row.get(0),
@@ -871,7 +878,7 @@ pub fn take_out_whole_step(
     most: usize,
 ) -> Result<ChannelStep, CordeliaError> {
     let author: Option<[u8; 32]> = conn
-        .query_row(
+        .one_row(
             "SELECT author FROM entries WHERE channel_id = ?1 LIMIT 1",
             [&channel[..]],
             |row| row.get(0),
@@ -882,7 +889,7 @@ pub fn take_out_whole_step(
         Some(author) => Some(author),
         None if !index_too => None,
         None => conn
-            .query_row(
+            .one_row(
                 "SELECT signer FROM shared_index WHERE channel = ?1 LIMIT 1",
                 [id],
                 |row| row.get(0),
@@ -903,7 +910,7 @@ pub fn take_out_whole_step(
     )
     .map_err(storage)?;
     let left: bool = conn
-        .query_row(
+        .one_row(
             "SELECT EXISTS (SELECT 1 FROM entries WHERE channel_id = ?1 AND author = ?2)",
             params![&channel[..], &key[..]],
             |row| row.get(0),
@@ -998,7 +1005,7 @@ pub fn unopened(
 /// opened, and they wait no longer: the caller opens them.
 pub fn to_open(conn: &Connection, id: i64, key: &[u8; 32]) -> Result<Vec<[u8; 32]>, CordeliaError> {
     let slots = conn
-        .prepare("SELECT slot FROM shared_unopened WHERE channel = ?1 AND key = ?2")
+        .prepare_cached("SELECT slot FROM shared_unopened WHERE channel = ?1 AND key = ?2")
         .map_err(storage)?
         .query_map(params![id, &key[..]], |row| row.get(0))
         .map_err(storage)?
@@ -1017,7 +1024,7 @@ pub fn to_open(conn: &Connection, id: i64, key: &[u8; 32]) -> Result<Vec<[u8; 32
 /// 64 this device shows.
 pub fn waiting_to_open(conn: &Connection, id: i64) -> Result<Vec<([u8; 32], u64)>, CordeliaError> {
     let rows: Vec<([u8; 32], i64)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT key, COUNT(*) FROM shared_unopened WHERE channel = ?1 GROUP BY key ORDER BY key",
         )
         .map_err(storage)?
@@ -1036,7 +1043,7 @@ pub fn waiting_to_open(conn: &Connection, id: i64) -> Result<Vec<([u8; 32], u64)
 /// The keys labelled when the device last kept its channels.
 pub fn labelled(conn: &Connection) -> Result<Vec<[u8; 32]>, CordeliaError> {
     let keys = conn
-        .prepare("SELECT key FROM shared_labelled ORDER BY key")
+        .prepare_cached("SELECT key FROM shared_labelled ORDER BY key")
         .map_err(storage)?
         .query_map([], |row| row.get(0))
         .map_err(storage)?
@@ -1089,7 +1096,7 @@ pub fn signer(
     id: i64,
     signer: &[u8; 32],
 ) -> Result<Option<Signer>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT highest, overwritten, not_messages, counted_from FROM shared_signers
          WHERE channel = ?1 AND signer = ?2",
         params![id, &signer[..]],
@@ -1192,7 +1199,7 @@ fn left_unshown(
     highest: i64,
 ) -> Result<i64, CordeliaError> {
     let shown_or_gone: i64 = conn
-        .query_row(
+        .one_row(
             "SELECT COUNT(*) FROM shared_first_held f
              LEFT JOIN shared_index i ON i.channel = f.channel AND i.id = f.id
              WHERE f.channel = ?1 AND f.signer = ?2 AND f.number BETWEEN ?3 AND ?4
@@ -1213,7 +1220,7 @@ fn leave_up_to(
     highest: i64,
 ) -> Result<(), CordeliaError> {
     let ids: Vec<Vec<u8>> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT DISTINCT id FROM shared_numbers
              WHERE channel = ?1 AND signer = ?2 AND number <= ?3",
         )
@@ -1231,7 +1238,7 @@ fn leave_up_to(
     }
     for message in ids {
         let held: i64 = conn
-            .query_row(
+            .one_row(
                 "SELECT COUNT(*) FROM shared_numbers WHERE channel = ?1 AND id = ?2",
                 params![id, &message],
                 |row| row.get(0),
@@ -1295,7 +1302,7 @@ pub fn index(conn: &Connection, opened: &Opened) -> Result<Indexed, CordeliaErro
     } = *opened;
     let number = to_sql(number);
     let held_before: Option<(Option<Vec<u8>>, bool)> = conn
-        .query_row(
+        .one_row(
             "SELECT id, taken_out FROM shared_first_held
              WHERE channel = ?1 AND signer = ?2 AND number = ?3",
             params![channel, &signer[..], number],
@@ -1304,7 +1311,7 @@ pub fn index(conn: &Connection, opened: &Opened) -> Result<Indexed, CordeliaErro
         .optional()
         .map_err(storage)?;
     let in_index: bool = conn
-        .query_row(
+        .one_row(
             "SELECT COUNT(*) > 0 FROM shared_index WHERE channel = ?1 AND id = ?2",
             params![channel, &id[..]],
             |row| row.get(0),
@@ -1321,7 +1328,7 @@ pub fn index(conn: &Connection, opened: &Opened) -> Result<Indexed, CordeliaErro
         Some(_) => return Ok(Indexed::NotAgain),
         None => {
             let first_held_before: i64 = conn
-                .query_row(
+                .one_row(
                     "SELECT COUNT(*) FROM shared_first_held
                      WHERE channel = ?1 AND signer = ?2 AND id = ?3",
                     params![channel, &signer[..], &id[..]],
@@ -1354,7 +1361,7 @@ pub fn index(conn: &Connection, opened: &Opened) -> Result<Indexed, CordeliaErro
                 (false, 0) => (opened.first_held, opened.placed_at, Indexed::New),
                 (false, _) => {
                     let out: bool = conn
-                        .query_row(
+                        .one_row(
                             "SELECT COUNT(*) > 0 FROM shared_first_held
                              WHERE channel = ?1 AND id = ?2 AND taken_out = 1",
                             params![channel, &id[..]],
@@ -1417,7 +1424,7 @@ fn taken_out_at(
     channel: i64,
     id: &Id,
 ) -> Result<(i64, Option<i64>), CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT first_held, placed_at FROM shared_first_held
          WHERE channel = ?1 AND id = ?2 AND taken_out = 1
          ORDER BY first_held LIMIT 1",
@@ -1449,7 +1456,9 @@ fn take_out_index(conn: &Connection, id: i64, key: &[u8; 32]) -> Result<(), Cord
 /// The signers of the index rows of the channel of row `id`, in order.
 pub fn index_signers(conn: &Connection, id: i64) -> Result<Vec<[u8; 32]>, CordeliaError> {
     let signers = conn
-        .prepare("SELECT DISTINCT signer FROM shared_index WHERE channel = ?1 ORDER BY signer")
+        .prepare_cached(
+            "SELECT DISTINCT signer FROM shared_index WHERE channel = ?1 ORDER BY signer",
+        )
         .map_err(storage)?
         .query_map([id], |row| row.get(0))
         .map_err(storage)?
@@ -1461,7 +1470,7 @@ pub fn index_signers(conn: &Connection, id: i64) -> Result<Vec<[u8; 32]>, Cordel
 /// The ID of each index row of the channel of row `id`, with when this
 /// device first held it, whether or not it is shown.
 pub fn index_first_held(conn: &Connection, id: i64) -> Result<Vec<(Vec<u8>, i64)>, CordeliaError> {
-    conn.prepare("SELECT id, first_held FROM shared_index WHERE channel = ?1 ORDER BY id")
+    conn.prepare_cached("SELECT id, first_held FROM shared_index WHERE channel = ?1 ORDER BY id")
         .map_err(storage)?
         .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))
         .map_err(storage)?
@@ -1477,7 +1486,7 @@ fn index_ids(
     signer: Option<&[u8; 32]>,
 ) -> Result<Vec<Vec<u8>>, CordeliaError> {
     let ids = conn
-        .prepare(
+        .prepare_cached(
             "SELECT id FROM shared_index WHERE channel = ?1 AND (?2 IS NULL OR signer = ?2)
              ORDER BY id",
         )
@@ -1507,7 +1516,7 @@ pub fn clear(
     )
     .map_err(storage)?;
     let message: Option<Vec<u8>> = conn
-        .query_row(
+        .one_row(
             "SELECT id FROM shared_numbers WHERE channel = ?1 AND signer = ?2 AND number = ?3",
             params![id, &of[..], to_sql(number)],
             |row| row.get(0),
@@ -1571,7 +1580,7 @@ pub fn give_places(
     )
     .map_err(storage)?;
     let placed = |signer: Option<&[u8; 32]>| -> Result<i64, CordeliaError> {
-        conn.query_row(
+        conn.one_row(
             "SELECT COUNT(*) FROM shared_places WHERE channel = ?1
              AND ((?2 IS NULL AND unlabelled = 1) OR signer = ?2)",
             params![id, signer.map(|key| &key[..])],
@@ -1584,7 +1593,7 @@ pub fn give_places(
     let mut candidates: Vec<(Vec<u8>, ShownKey, i64)> = Vec::new();
     for key in shown {
         let waiting: Vec<(Vec<u8>, i64)> = conn
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT i.id, MIN(i.sent, i.first_held) FROM shared_index i
                  JOIN shared_numbers n ON n.channel = i.channel AND n.id = i.id
                  WHERE i.channel = ?1 AND i.signer = ?2 AND i.placed_at IS NULL
@@ -1675,7 +1684,7 @@ pub fn shown(
     now: i64,
 ) -> Result<Vec<Shown>, CordeliaError> {
     let rows: Vec<Shown> = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT i.id, i.signer, i.sent, i.first_held, MIN(i.sent, i.first_held) AS shown_at,
                     i.subject, i.thread, i.answers, i.asks, i.link, i.body, i.placed_at
              FROM shared_index i
@@ -1719,7 +1728,7 @@ pub fn held_back(
     now: i64,
 ) -> Result<u64, CordeliaError> {
     let held: i64 = conn
-        .query_row(
+        .one_row(
             &format!(
                 "SELECT COUNT(*) FROM shared_index i
                  WHERE i.channel = ?1 AND i.signer = ?2 AND i.placed_at IS NULL
@@ -1749,7 +1758,7 @@ pub fn received_and_gone(
 ) -> Result<u64, CordeliaError> {
     let kept = i64::from(AGENT_MESSAGE_KEPT_DAYS) * DAY_SECS;
     let gone: i64 = conn
-        .query_row(
+        .one_row(
             &format!(
                 "SELECT COUNT(DISTINCT f.id) FROM shared_first_held f
                  WHERE f.channel = ?1 AND f.signer = ?2 AND f.taken_out = 0
@@ -1775,6 +1784,7 @@ pub fn received_and_gone(
 /// (§3.4). Returns how many rows went.
 pub fn drop_gone(conn: &Connection, now: i64) -> Result<usize, CordeliaError> {
     let ids = |condition: String| -> Result<Vec<(i64, Vec<u8>)>, CordeliaError> {
+        // Not kept prepared: a time is written in the statement's text.
         conn.prepare(&format!(
             "SELECT i.channel, i.id FROM shared_index i WHERE {condition}"
         ))
@@ -1880,5 +1890,30 @@ mod tests {
         assert!(printed.contains("design"), "{printed}");
         assert!(!printed.contains("156, 156, 156"), "{printed}");
         assert!(!printed.contains("9c9c9c"), "{printed}");
+    }
+
+    /// A channel held already as it is filed is not written: each whole fetch
+    /// follows the lists again. Another name, card or way it came is, and so
+    /// is one that was dropped.
+    #[test]
+    fn a_channel_held_as_it_is_filed_is_not_written_again() {
+        let conn = crate::db::open_in_memory().unwrap();
+        let writes = |card: u8, name: &str, came: Came, now: i64| {
+            let before = conn.total_changes();
+            let id = hold(&conn, &[7; 32], &[card; 65], name, came, now).unwrap();
+            (id, conn.total_changes() - before)
+        };
+        let from = Came::Moved([6; 32]);
+        assert_eq!(writes(1, "design", Came::Made, 100), (1, 1));
+        assert_eq!(writes(1, "design", Came::Made, 200), (1, 0));
+        assert_eq!(writes(1, "review", Came::Made, 300), (1, 1));
+        assert_eq!(writes(2, "review", Came::Made, 400), (1, 1));
+        assert_eq!(writes(2, "review", from, 500), (1, 1));
+        assert_eq!(writes(2, "review", from, 600), (1, 0));
+        set_state(&conn, 1, State::Dropped, 700).unwrap();
+        assert_eq!(writes(2, "review", from, 800), (1, 1));
+        let held = &channels(&conn).unwrap()[0];
+        assert_eq!((held.state, held.left_at), (State::Held, None));
+        assert_eq!((held.name.as_str(), held.first_held), ("review", 100));
     }
 }

@@ -1777,6 +1777,16 @@ pub fn shares_to_push(
         if !at_relay {
             continue;
         }
+        // One that the relay answered at the highest revision written in its
+        // channel waits no more, and is told by that alone: its secret takes
+        // a key agreement, and an old share is asked of at every pass.
+        let answered = rows::share_answer(conn, &row.key, &row.channel, relay)?;
+        if let Some(answered) = answered {
+            let written = entries::author_entries(conn, &row.pair, &own)?;
+            if written.iter().all(|held| held.entry.rev <= answered) {
+                continue;
+            }
+        }
         let Some((pair, secret)) = share_pair(identity, &row.key) else {
             continue;
         };
@@ -1787,7 +1797,6 @@ pub fn shares_to_push(
         let Some(held) = entries::author_entry(conn, &pair, &slot, &own)? else {
             continue;
         };
-        let answered = rows::share_answer(conn, &row.key, &row.channel, relay)?;
         if answered.is_some_and(|rev| rev >= held.entry.rev) {
             continue;
         }

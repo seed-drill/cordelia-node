@@ -839,6 +839,26 @@ Gone, with the older kind's channel states (decision 2026-11-10 (older kind)).
 
 Gone, with the older kind's fetch (decision 2026-11-10 (older kind)).
 
+**A pass by this timer first asks whether anything can wait.** Where the last
+pass that ran its turns found nothing to send at any relay, and nothing in
+its way, and since that pass began SQLite has changed no row on the node's
+connection and the connections to relays are the same, the pass ends before
+its turns (`device_entries.rs`, `Settled`). The question is one integer
+(`total_changes`), read under one take of the lock. It can only hold back a
+sending pass, and never cause one, and a miss costs one whole pass's wait
+(`realtime_sync_interval`, 10 s): that pass asks nothing first. A pass that a
+writer asks for asks nothing either. The count needs no word from a writer:
+the sync cycle gives none for what it publishes.
+
+What comes to be due by the clock alone, with nothing written:
+
+- The wait after a refusal for room, the minute's bytes and requests, a relay
+  that does not answer, and a channel that a whole pass could not prove. Each
+  was in the way at that pass, so the next pass by the timer runs its turns.
+- A list of the messages channel that a bound or a mark leaves by its age,
+  and what is written again once the wait for a first fetch is over. The
+  whole pass finds these, within its interval.
+
 ### push_bytes_per_peer_per_minute = 2MB, outbox_bytes_per_minute = 1.5MB
 
 **Rationale:** The count of pushes a minute bounds little by itself, since
@@ -4201,9 +4221,100 @@ beside a try (microseconds).
 **If you lower it:** the loop takes more of a core while handles are out.
 **If you raise it:** a scrape waits longer once handles are free again.
 
+## 16. The Checks That Passed, Remembered
+
+A device at rest reads the same entries, lists and statements again at each
+pass, each cycle and each answer, and each carries signatures by the same
+keys. Whether a signature holds follows from the key, the message and the
+signature alone, a key's X25519 form from the key alone, and a channel's ID
+from its secret alone. So a check that passed is remembered while the program
+runs
+(`cordelia-crypto/src/remembered.rs`), below every caller:
+
+- A signature that held, by a SHA-256 of the key, the length of the message,
+  the message and the signature. One byte changed is another asking, and is
+  checked.
+- A usable public key, with its X25519 form, by a SHA-256 of the key.
+- A channel's ID, by a SHA-256 of the channel's secret. A secret is 32 bytes
+  that nobody can guess, so its hash gives nothing of it.
+
+Each kind is hashed under a label of its own (`cordelia remembered
+signature`, `cordelia remembered key`, `cordelia remembered channel`), so
+that no two kinds are ever one hash.
+
+**What it never hides.** It says only what the same bytes would say again.
+Whether a signer is removed, counts or holds a channel is asked by each
+caller anew, of the database, as before. A check that fails is never kept.
+
+**What it holds:** hashes and public keys, in memory alone. No secret, and
+no message. Nothing of it is logged or shown.
+
+**Its cost:** a hash of the message for each check, about a hundredth of a
+check, and the memory below. Whoever can hand a node a signed entry could
+tell, by the time of an answer, whether the node had checked those same
+bytes before. That says no more than whether it was handed them.
+
+### SIGNATURES_REMEMBERED = 14,336, KEYS_REMEMBERED = 3,584, CHANNEL_IDS_REMEMBERED = 896
+
+**Rationale:** each is a bound of memory, and none changes an answer.
+Where there is no room for one more, all are dropped, and what is asked
+again is checked again: the simplest rule, whose cost is one check of each
+that is still in use.
+
+**Derivation:** seven eighths of 2^14, of 2^12 and of 2^10, which is as full
+as the standard library lets a table of so many places become: about 540 KB
+(33 bytes a place), 270 KB and 70 KB (65 each). So all of it adds 0.9 MB at
+the most. Every key of every shared channel a device
+can hold is 16 × 48 = 768, so the keys of all of them fit more than four
+times, beside the device's own channels, whose IDs are keys too. An entry
+has two signatures, so 7,168 entries fit.
+
+**If you lower it:** a device whose store is read again each minute checks
+some of it again each time: its processor time rises towards what it was.
+**If you raise it:** each step doubles the memory, for a device that holds
+more than that.
+
+### STATEMENTS_KEPT_PREPARED = 128
+
+**Rationale:** SQLite works a statement's text out into a program before it
+runs it, and for a read of one row that is most of its time. After the checks
+above were remembered, it was 60 % of an answer to a status. So each read of
+the store keeps its statement on the connection, by its text
+(`cordelia-storage/src/db.rs`, `Prepared`). Values are parameters, and are
+cleared before the statement is kept. A read with a time in its text keeps no
+statement, since that text does not come again. Two texts hold the public
+keys of the person's devices that count, and change only when those do.
+SQLite works a kept statement out again by itself where the schema changes.
+
+**Derivation:** chosen: more than a device's passes, its cycle and its answers
+use together, so that none of them pushes another's out.
+
+**If you lower it:** the statement used longest ago goes, and is worked out
+again at its next use. **If you raise it:** some kilobytes for each statement
+that is in use, and nothing for the rest.
+
+### SYNC_REPORT_WRITE_SECS = 60
+
+**Rationale:** the sync cycle runs every five seconds, and its report was
+written to the database each time, with only its times changed. So a device
+at rest wrote to its disk twelve times a minute, and each write had every
+sending pass look at every channel again. Now a report that says something
+else is written at once, and one that says the same once a minute. While the
+node runs, a status is answered from memory, with the last cycle's times. So
+nothing that is shown changes, and whether the cycle has stalled is judged by
+the node's own clock, as before.
+
+**Derivation:** chosen: after a restart, and until the first cycle ends, the
+last cycle's time comes from the database. It is then at most this much older
+than it was. A minute is as long as a status waits before it says that the
+sync has stalled.
+
+**If you lower it:** the disk is written more often. **If you raise it:** the
+time shown just after a restart is older.
+
 ---
 
-*Spec version: 1.7*
+*Spec version: 1.8*
 *Created: 2026-03-16*
-*Updated: 2026-10-24*
+*Updated: 2026-12-24*
 *Cross-refs: network-protocol.md §4.9, §9, §12; network-behaviour.md §2.2, §5; data-formats.md §9, §12; decisions/2026-10-04-a-persons-devices.md; decisions/2026-10-09-messages-between-your-own-agents.md; decisions/2026-10-10-a-shared-channel-for-messages.md*

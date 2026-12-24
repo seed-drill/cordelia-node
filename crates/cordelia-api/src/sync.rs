@@ -14,6 +14,7 @@
 
 use actix_web::{HttpRequest, HttpResponse, web};
 
+use cordelia_core::protocol::SYNC_REPORT_WRITE_SECS;
 use cordelia_storage::{meta, sync_state};
 
 use crate::error::ApiError;
@@ -56,6 +57,77 @@ fn store_exclusions(db: &rusqlite::Connection, list: &[String]) -> Result<(), Ap
     Ok(meta::set(db, meta::SYNC_CLAUDE_EXCLUDE, &json)?)
 }
 
+/// Keep `report`, of a cycle that ended at `now`, as the last one, under
+/// the hold of the database's lock `db`.
+///
+/// **It is written to the database only where it says something else than
+/// the one there, its times aside, or where that one is a minute old**
+/// (SYNC_REPORT_WRITE_SECS). A cycle runs every few seconds, and at rest
+/// each says the same: a write for each kept a laptop's disk awake. While
+/// the node runs, whoever asks is answered from memory, with the last
+/// cycle's times ([`last_report`]). After a restart, and until the first
+/// cycle ends, a time is at most that minute older than it would be.
+///
+/// **It is kept in memory first,** whatever the database then does: where
+/// the disk is full, a cycle's errors say so, and the report that holds them
+/// cannot be written.
+pub fn store_report(
+    state: &AppState,
+    db: &rusqlite::Connection,
+    mut report: serde_json::Value,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(), ApiError> {
+    report["at"] = now.to_rfc3339().into();
+    let json = report.to_string();
+    state.sync_control.keep_report(json.clone());
+    let stored: Option<serde_json::Value> =
+        meta::get(db, meta::SYNC_CLAUDE_REPORT)?.and_then(|r| serde_json::from_str(&r).ok());
+    let stands = stored.is_some_and(|stored| {
+        let written = stored["at"].as_str();
+        let written = written.and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+        // One from after now is written over: the clock was set back.
+        let lately = written.is_some_and(|at| {
+            let age = (now - at.with_timezone(&chrono::Utc)).num_seconds();
+            (0..SYNC_REPORT_WRITE_SECS).contains(&age)
+        });
+        lately && without_its_times(stored) == without_its_times(report)
+    });
+    if !stands {
+        meta::set(db, meta::SYNC_CLAUDE_REPORT, &json)?;
+    }
+    Ok(())
+}
+
+/// `report` less when its cycle ended, and when it read the personal
+/// channel.
+fn without_its_times(mut report: serde_json::Value) -> serde_json::Value {
+    report["at"] = serde_json::Value::Null;
+    if let Some(read) = report.get_mut("personal_channel") {
+        read["at"] = serde_json::Value::Null;
+    }
+    report
+}
+
+/// The report of the last cycle, where there is one that stands: the one in
+/// memory ([`store_report`]), or, until the first cycle of this run ends,
+/// what a run before it stored.
+///
+/// A change of the settings that ends a report takes the database's away,
+/// and is counted under the same hold of the lock. So where the database
+/// holds none, the one in memory stands only where it was made under the
+/// settings as they are: it could not be written, and is said all the same.
+pub(crate) fn last_report(
+    state: &AppState,
+    db: &rusqlite::Connection,
+) -> Result<Option<serde_json::Value>, ApiError> {
+    let read = |json: String| serde_json::from_str::<serde_json::Value>(&json).ok();
+    let stored = meta::get(db, meta::SYNC_CLAUDE_REPORT)?;
+    let now = state.sync_control.generation_under(db);
+    let last = state.sync_control.last_report().and_then(read);
+    let last = last.filter(|last| stored.is_some() || last["generation"].as_u64() == Some(now));
+    Ok(last.or_else(|| stored.and_then(read)))
+}
+
 fn status(state: &AppState) -> Result<SyncStatusResponse, ApiError> {
     use cordelia_storage::person::State;
     let db = state
@@ -63,8 +135,7 @@ fn status(state: &AppState) -> Result<SyncStatusResponse, ApiError> {
         .lock()
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let dir = meta::get(&db, meta::SYNC_CLAUDE_DIR)?;
-    let report =
-        meta::get(&db, meta::SYNC_CLAUDE_REPORT)?.and_then(|r| serde_json::from_str(&r).ok());
+    let report = last_report(state, &db)?;
     let home = meta::get(&db, meta::SYNC_CLAUDE_HOME)?.is_none_or(|v| v != "off");
     let last_change_at = meta::get(&db, meta::SYNC_CLAUDE_LAST_CHANGE)?;
     let stands = match crate::at_relays::stands(&db) {

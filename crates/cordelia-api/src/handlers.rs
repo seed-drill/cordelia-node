@@ -71,16 +71,17 @@ pub(crate) async fn identity_with(
 /// The counters of the scale test (decision 2026-10-22 §1.1, rule 3;
 /// §7.3), in the text form of `/api/v1/metrics`: what a relay is asked,
 /// the waits and holds of the lock by kind, the connections, the governor,
-/// and what a device asked of each relay.
+/// what a device asked of each relay, the answers to a status, and the
+/// processor time of the process.
 ///
 /// **It takes no lock.** It does not ask whether the node is held up,
 /// which is read under one: a GET is answered in either case. It reads
-/// atomics alone. So a read neither
+/// atomics, and asks the system for the processor time. So a read neither
 /// waits for the node's work nor holds it up, and reading it once a minute
 /// changes nothing it measures; `/api/v1/metrics` takes the store's lock
 /// to count channels and items, and is not used for this.
 pub async fn metrics_load(state: web::Data<AppState>) -> Result<HttpResponse, ApiError> {
-    let body = cordelia_core::load::render(&state.load, state.db.times(), state.uptime_secs());
+    let body = cordelia_core::load::render(&state.load, state.db.times(), state.ran());
     Ok(HttpResponse::Ok()
         .content_type("text/plain; version=0.0.4")
         .body(body))
@@ -93,7 +94,7 @@ pub async fn metrics_load(state: web::Data<AppState>) -> Result<HttpResponse, Ap
 /// `started` gives it), and what `/api/v1/metrics/load` serves, less each
 /// series that a relay's key labels ([`cordelia_core::load::render_unkeyed`]).
 ///
-/// **No lock.** It reads atomics alone, as that route does.
+/// **No lock.** It reads what that route does.
 /// So a scrape neither waits for the node's work nor holds it up, however
 /// often it comes. Whoever can reach the listener reads the counts. The
 /// counts that need the database, such as channels held, are on
@@ -108,7 +109,7 @@ pub fn scrape_text(state: &AppState, started: u64) -> String {
          # TYPE cordelia_start_time_seconds gauge\n\
          cordelia_start_time_seconds {started}\n\
          {}",
-        cordelia_core::load::render_unkeyed(&state.load, state.db.times(), state.uptime_secs())
+        cordelia_core::load::render_unkeyed(&state.load, state.db.times(), state.ran())
     )
 }
 
@@ -278,6 +279,7 @@ pub(crate) async fn status_with(
     relay: bool,
 ) -> Result<HttpResponse, crate::error::ApiError> {
     crate::held::refuse_while_held(&req, &state)?;
+    let asked = std::time::Instant::now();
 
     let uptime = state.uptime_secs();
     let peers_hot = state.peers_hot.load(std::sync::atomic::Ordering::Relaxed);
@@ -373,5 +375,7 @@ pub(crate) async fn status_with(
     if let Some(shared) = shared {
         status["shared"] = shared;
     }
-    Ok(HttpResponse::Ok().json(status))
+    let answer = HttpResponse::Ok().json(status);
+    state.load.status.answered(asked.elapsed());
+    Ok(answer)
 }

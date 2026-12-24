@@ -247,6 +247,9 @@ fn the_metrics_listener_serves_the_counts_with_no_token_and_nothing_else() {
     );
     for name in [
         "cordelia_uptime_seconds",
+        "cordelia_process_cpu_seconds_total",
+        "cordelia_status_answers_total",
+        "cordelia_status_answer_microseconds_total",
         "cordelia_connections_closed_total",
         "cordelia_governor_peers{state=\"hot\"}",
         "cordelia_governor_peers{state=\"banned\"}",

@@ -119,7 +119,7 @@ tempfile = "3"
 
 # The arithmetic of the curve, and the hashing under it, are optimised in
 # every build. An entry carries two signatures (decision 2026-10-04 §2.3),
-# and a device checks both each time it reads one. Unoptimised, one check
+# and a device checks both the first time it reads one. Unoptimised, one check
 # takes milliseconds: a test build would then hold the store for most of
 # a second at a time, and a command that asks its node would not be
 # answered within its second.

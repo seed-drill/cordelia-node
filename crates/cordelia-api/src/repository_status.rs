@@ -936,7 +936,8 @@ fn view_of(
                 .filter(|(of, _)| *of == row.channel)
                 .map(|(_, agent)| agent.as_str())
                 .collect();
-            crate::shared_status::unread_in(conn, identity, row, &subscribed, now)?
+            let mut unread_by = crate::shared_status::UnreadBy::new();
+            crate::shared_status::unread_in(conn, identity, row, &subscribed, &mut unread_by, now)?
         }
         (None, _) => (0, 0),
     };

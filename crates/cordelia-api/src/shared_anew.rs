@@ -452,11 +452,16 @@ pub fn judged(
     row: &Channel,
     worked_out: Option<i64>,
 ) -> Result<Vec<Judged>, PersonError> {
+    // Most channels have none, and what they are judged by is the person's
+    // lists, worked out: a status asks this of each channel.
+    let offers = st(rows::offers_in(conn, &row.channel))?;
+    if offers.is_empty() {
+        return Ok(Vec::new());
+    }
     let Some(judging) = Judging::of(conn, &identity.public_key(), worked_out)? else {
         return Ok(Vec::new());
     };
     let shown = crate::shared::shown_keys(conn, &row.channel)?;
-    let offers = st(rows::offers_in(conn, &row.channel))?;
     Ok(offers
         .iter()
         .map(|offer| judge(identity, &judging, row, offer, &shown))
