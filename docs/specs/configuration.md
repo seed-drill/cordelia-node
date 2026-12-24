@@ -294,7 +294,7 @@ Secrets that an agent uses by name (decision 2026-12-22 (secrets)): a trial. **O
 
 | Parameter | Type | Default | Valid Values | Phase | Description | Source |
 |-----------|------|---------|--------------|-------|-------------|--------|
-| `enabled` | boolean | `false` | `true` or `false` | 1 | Turns secrets on for this device. The node reads it when it starts, and each command reads it each time. Off, `cordelia secret list`, `rm` and `logout` work, and every other `secret` command refuses. | rule 10 |
+| `enabled` | boolean | `false` | `true` or `false` | 1 | Turns secrets on for this device. The node reads it when it starts, and each command reads it each time. Off, `cordelia secret list`, `rm`, `clear` and `logout` work, and every other `secret` command refuses. The check of memory files and messages goes on by what it knows. | rule 10 |
 
 Each vault is a table of its own, `[secrets.vaults.<vault>]`. Its name has 1 to 32 characters: small letters, digits and `-`, with a letter first. The commands read it, and the node does not. A setting that cannot be used is refused by the command that needs it, and stops no node.
 

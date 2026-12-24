@@ -665,6 +665,15 @@ its place. `cordelia secret run --help` says what is not found. `cordelia
 secret login` shows the hook that tells your agents the names. In this trial
 the names stay on one device: add them on each.
 
+**A value that was used on a device does not go out from it in a memory file
+or a message.** Cordelia checks each before it leaves, for 30 days after the
+value was last used there. A memory file with a value in it stays as it is on
+that device, and your other devices keep its last version. The status shows
+red, and `cordelia sync status` names the file and the secret. Write the
+secret's name in the place of the value, and the file syncs again. If the text
+only looks like the secret, `cordelia secret clear <file>` lets the file go.
+`cordelia secret clear --help` says what the check does not find.
+
 If you lose a device, end its login at the vault first: `bao token revoke
 -accessor <accessor>`, with a login that may. `cordelia secret login` shows
 the accessor, so note it. `cordelia secret logout` ends the login from the

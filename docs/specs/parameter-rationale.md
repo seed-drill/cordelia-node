@@ -4400,7 +4400,8 @@ is refused, as one that holds a value is: nobody knows that it holds none.
 **Derivation:** about a second on an older desktop processor. By chance a text
 takes one for each 65,536 of its bytes and each row, where what its base64 and
 hex say counts as bytes too: 19 for 60 KB of prose and 20 rows, and 94 for
-60 KB of hex. So some 200 rows meet it for 60 KB of hex, and 1,000 for prose. A
+60 KB of hex. So some 200 rows meet it for 60 KB of hex, 100 where that is in a
+JSON string, and 1,000 for prose. A
 text also takes one for each place that says the last 8 bytes of a value: a
 value that ends in `@git.example.com` costs one for each link to that host.
 

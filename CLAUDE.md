@@ -22,7 +22,7 @@ handshake (decision 2026-12-16 (post-quantum seals)).
 ## Where things are
 
 - `crates/cordelia-core`: shared types, config, errors; `protocol.rs` holds every protocol constant; `secret_forms.rs` the forms that a secret's value is written in.
-- `crates/cordelia-crypto`: keys and what derives from a secret, the phrase, statements, entries sealed and on the wire, shared channels' cards and shares.
+- `crates/cordelia-crypto`: keys and what derives from a secret, the phrase, statements, entries sealed and on the wire, shared channels' cards and shares; the leak check of a text for secrets (`leak.rs`).
 - `crates/cordelia-storage`: SQLite; `schema.rs` has the schema: alpha.19's, as one baseline (`baseline.sql`, never edited), and the numbered steps after it.
 - `crates/cordelia-network`: QUIC transport, the codec (framing), the governor, rate limits, the mini-protocols.
 - `crates/cordelia-api`: the local REST API (actix-web) and the logic behind each device command.
@@ -61,7 +61,7 @@ Comments cite a record by its date and section or rule: `decision 2026-10-04 §4
 - `2026-12-16-post-quantum-seals.md` (post-quantum seals): hybrid seals to each device, X25519 and ML-KEM-768.
 - `2026-12-19-one-model-plain-words.md` (one model): one model of what holds, notes for what another person must do, and the words in ASD-STE100.
 - `2026-12-19-one-reset-per-person.md` (one reset): after a removal, one reset of a shared channel on any device of the person's is clean on the others.
-- `2026-12-22-secrets.md` (secrets): how an agent uses a secret by name, through a vault (OpenBao first), and does not see its value by accident. Slice 1 is built, off by default: section 10 has what the build settled.
+- `2026-12-22-secrets.md` (secrets): how an agent uses a secret by name, through a vault (OpenBao first), and does not see its value by accident. Slices 1 and 2 are built, off by default: sections 10 and 11 have what the build settled. **Text that goes into a new kind of entry is checked for secrets first** (rule 7): a test lists each file that calls `Entry::seal(`.
 - `2026-12-22-what-a-relay-keeps.md` (what a relay keeps): what a relay keeps and for how long, R1's retention period, and the warning at the cap.
 - `2026-12-23-the-local-api-on-a-socket.md` (socket): the local API is a Unix socket in the data directory, for the node's own user alone; no port, no address and no token.
 - `2026-12-23-what-a-device-forgets.md` (forgetting): what a device deletes, when, and by whose time.

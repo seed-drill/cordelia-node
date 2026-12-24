@@ -836,15 +836,25 @@ The routes of `cordelia secret` ([decision record of
 2026-12-22](../decisions/2026-12-22-secrets.md)), each a `POST` on a personal
 node. **None takes a value or has one to give:** a request with a field that
 the route does not name is refused. With secrets off (`[secrets] enabled`),
-`list` and `remove` answer, and the rest refuse with 409.
+`list`, `remove`, `stopped` and `clear` answer, and the rest refuse with 409.
+
+`rows` is what the leak check is to know values by (rule 7): `key`, which says
+what key they were made with and not the key, and `rows`, each with `whose` (a
+secret's name, or `login/` and a vault's), `length`, `last` (16 bits of a keyed
+hash of the value's last 8 bytes) and `hash` (a slow hash of all of it). A
+route that takes them refuses with 400 where a value that is not `short` has
+none, and with 409 where the node has another key.
 
 | Route | Takes | Answers |
 |---|---|---|
 | `/api/v1/secrets/list` | `{}` | `secrets`: each with `name`, `set_at`, `ran_at`, `short`, and `at` (`vault`, `mount`, `path`, `field`), `newer` or `damaged`; `passed_over`; and `on` |
 | `/api/v1/secrets/references` | `names` | `secrets`: what `list` says of each, in the order asked, and `null` for one that is not there |
-| `/api/v1/secrets/add` | `name`, `to` (as `at`), `over` (what the person was shown there, where there was one), `short` | `{}`; 409 where the device has 128, where `over` is not what is there now, or where the name is of a newer form |
+| `/api/v1/secrets/add` | `name`, `to` (as `at`), `over` (what the person was shown there, where there was one), `short`, `rows` | `{}`; 409 where the device has 128, where `over` is not what is there now, or where the name is of a newer form |
 | `/api/v1/secrets/remove` | `name` | `at`: where it pointed, as `list` says it, or `null` for a damaged one; 404 where there is none; 409 for a newer form |
-| `/api/v1/secrets/ran` | `names`: each with `name` and `short` | `{}`, for all of them or none; 404 where one is not there |
+| `/api/v1/secrets/ran` | `names`: each with `name` and `short`; `rows` | `{}`, for all of them or none; 404 where one is not there |
+| `/api/v1/secrets/known` | `rows`, as `key` and `rows` | `{}`: the check knows a new login |
+| `/api/v1/secrets/stopped` | `{}` | `files`: each memory file that a value stops, with its path (`file`), `whose`, `took_too_long` and `forgotten` |
+| `/api/v1/secrets/clear` | `file` and `whose`, as `stopped` gave them | `{}`; 409 where that value does not stop that file now |
 | `/api/v1/secrets/names` | `{}` | `names`, 20 at most, those that ran last first; and `more` |
 
 ---

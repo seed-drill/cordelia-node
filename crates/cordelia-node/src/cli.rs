@@ -738,7 +738,7 @@ pub(crate) enum SecretCommand {
     /// Cordelia finds the value also in base64, in hex, URL encoded, in JSON,
     /// and with other spaces at the start of its lines. It does not find a
     /// value that was cut or changed, one line of a value of several lines,
-    /// or an encoding inside another one. It does not find a value that did
+    /// or most encodings inside another one. It does not find a value that did
     /// not run on this device. A file with a very long check does not sync
     /// either: split it into smaller files.
     ///
