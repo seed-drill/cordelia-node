@@ -391,19 +391,31 @@ struct Until<'a> {
 
 impl Read for Until<'_> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        self.stream.set_read_timeout(left(self.until)?)?;
+        or_closed(self.stream.set_read_timeout(left(self.until)?))?;
         self.stream.read(into).map_err(timed_out)
     }
 }
 
 impl Write for Until<'_> {
     fn write(&mut self, from: &[u8]) -> io::Result<usize> {
-        self.stream.set_write_timeout(left(self.until)?)?;
+        or_closed(self.stream.set_write_timeout(left(self.until)?))?;
         self.stream.write(from).map_err(timed_out)
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// What came of setting a time limit, but for a socket that the other end
+/// has closed: macOS takes no limit on one, and says EINVAL. Nothing waits
+/// on such a socket. A read gives what is left there, and then the end, and
+/// a write fails at once. So the read or the write is made all the same,
+/// and an answer that came before the close is not lost.
+fn or_closed(limit: io::Result<()>) -> io::Result<()> {
+    match limit {
+        Err(why) if cfg!(target_os = "macos") && why.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+        limit => limit,
     }
 }
 

@@ -98,6 +98,13 @@ jobs:
         if: matrix.native
         run: target/${{ matrix.target }}/release/cordelia --version
 
+      # CI runs on Linux. A local socket is not the same on macOS (a read
+      # after the other end has closed, whose process is there), so its
+      # tests run here, on a Mac, and nothing is published where they fail.
+      - name: Test the local socket on macOS
+        if: runner.os == 'macOS' && matrix.native
+        run: cargo test --locked -p cordelia-node --lib api_socket
+
       - name: Package binary
         run: |
           cp target/${{ matrix.target }}/release/cordelia ${{ matrix.binary }}
