@@ -95,8 +95,8 @@ jobs:
   # There ml-kem, ring, sha2 and curve25519-dalek compile other code: the
   # vectors of FIPS 203, and the check of one ML-KEM against another, say
   # nothing of it unless they run there. Linux only: GitHub has few macOS
-  # machines to give, and a pull request would wait for one. So no job runs
-  # what is compiled for a Mac.
+  # machines to give, and a pull request would wait for one. So what is
+  # compiled for a Mac runs in macos.yml, each night and by hand.
   crypto-on-arm:
     name: cryptography on ARM
     runs-on: ubuntu-24.04-arm

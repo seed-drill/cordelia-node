@@ -1,0 +1,127 @@
+name: macOS
+
+# The tests on a Mac, each night on main and by hand (issue #433): the unit
+# tests of every crate, and the real-process tests of the local socket and of
+# a node's start. ci.yml runs every test, on Linux alone. No pull request
+# starts this and none waits for it: GitHub often has no Mac free. Before a
+# release, run it by hand on the release's branch:
+#
+#   gh workflow run macos.yml --ref <branch>
+#
+# How to read a run:
+#
+#   - Green: every test passed on a Mac.
+#   - Red: a test failed on a Mac, or the tests did not end. The log of the job
+#     "tests on a Mac" names each test that failed, at its end.
+#   - Grey, "cancelled": GitHub had no Mac free, and NOTHING WAS TESTED. The
+#     job "a Mac in time" says so, and cancelled the run. Nothing is known to
+#     be wrong. Run it again by hand, or wait for the next night.
+#
+# Why a job cancels the run: GitHub gives up on a machine after 15 minutes. It
+# then ends the job as cancelled with no step run, and the run as red, though
+# no test failed. `continue-on-error` does not change that (tried on 24
+# December 2026). A run that is cancelled before then is not red.
+on:
+  schedule:
+    - cron: '30 4 * * *'
+  workflow_dispatch:
+
+# What every job may do: read the repository.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The version before, as ci.yml has it, built for a Mac. The hash is of
+  # that release's cordelia-darwin-arm64, worked out from the binary.
+  VERSION_BEFORE: v0.2.0-alpha.23
+  VERSION_BEFORE_SHA256: 13e62cfcf8dc594dc2f83f4d0dd070e37ea14288de3bc6a189ecb6dda8804f0f
+  NEXTEST_VERSION: 0.9.151
+
+jobs:
+  tests:
+    name: tests on a Mac
+    runs-on: macos-latest
+    # The tests alone took 7 minutes on a Mac with more cores (24
+    # December 2026). On 3 cores, with the build, about an hour at most is
+    # expected. One test that hangs is stopped after 45 minutes (the profile
+    # ci-macos in .config/nextest.toml), and the rest goes on.
+    timeout-minutes: 180
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain (pinned in rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo nextest
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: nextest@${{ env.NEXTEST_VERSION }}
+
+      - name: Download the version before
+        run: |
+          dir="$RUNNER_TEMP/before"
+          mkdir -p "$dir"
+          base="https://github.com/${{ github.repository }}/releases/download/$VERSION_BEFORE"
+          curl -fsSL -o "$dir/cordelia" "$base/cordelia-darwin-arm64"
+          echo "$VERSION_BEFORE_SHA256  $dir/cordelia" | shasum -a 256 -c -
+          chmod +x "$dir/cordelia"
+          echo "CORDELIA_TEST_BINARY_BEFORE=$dir/cordelia" >> "$GITHUB_ENV"
+
+      # The unit tests of every crate (its library's and its programs'), and
+      # two files of real-process tests. Each test runs, whatever fails.
+      - name: Tests
+        run: >-
+          cargo nextest run --locked --profile ci-macos --workspace --lib --bins
+          --test api_socket_e2e --test first_start_e2e
+
+  mac-in-time:
+    name: a Mac in time
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # To read whether the job above has a machine, and to cancel this run. No
+    # code of the repository runs in this job.
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel the run where no Mac comes in 13 minutes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          began=$(gh api "$RUN/attempts/$ATTEMPT" --jq .run_started_at)
+          last=$(( $(date -d "$began" +%s) + 13 * 60 ))
+          while :; do
+            # Empty where GitHub did not answer: it is asked again.
+            status=$(gh api "$RUN/attempts/$ATTEMPT/jobs" \
+              --jq '.jobs[] | select(.name == "tests on a Mac") | .status') || status=
+            echo "$(date -u +%T) tests on a Mac: ${status:-not known}"
+            case "$status" in
+              in_progress | completed)
+                echo "GitHub gave the tests a Mac."
+                exit 0 ;;
+            esac
+            [ "$(date +%s)" -lt "$last" ] || break
+            sleep 20
+          done
+          # Only a job that is known to wait is given up.
+          if [ "$status" != queued ]; then
+            echo "Whether the tests have a Mac is not known. The run goes on."
+            exit 0
+          fi
+          says="NOTHING WAS TESTED: GitHub had no Mac free, so this run is cancelled. No test failed. Run it again by hand, or wait for the next night."
+          echo "::warning::$says"
+          echo "$says" >> "$GITHUB_STEP_SUMMARY"
+          gh api -X POST "$RUN/cancel"
+          # The cancel ends this job too.
+          sleep 300

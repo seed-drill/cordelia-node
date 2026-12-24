@@ -61,8 +61,8 @@ A pull request's gate (`.github/workflows/ci.yml`) is:
   archive (`cargo nextest archive`) and run by `cargo nextest run` in
   eight shards at once;
 - the tests of cordelia-crypto again, on Linux on ARM, where its libraries
-  compile other code than on x86-64 (macOS on ARM is not run: its machines
-  are scarce);
+  compile other code than on x86-64 (a Mac is no part of the gate: its
+  machines are scarce, and `macos.yml`, below, runs on one);
 - the job `test`, which passes only when all of the above passed, and
   the shards' JUnit reports, added up, count every test that the job
   "count the tests" listed from the archive (`.github/count-runs.py`);
@@ -85,6 +85,14 @@ not bring does not hold its merge.** Where the check fails on `main` for
 the same advisory, the pull request did not bring it: merge, and mend the
 match in a change of its own. The script's own tests are `sh
 scripts/test-check-advisories.sh`, which the workflow runs first.
+
+The workflow `macos.yml` runs on a Mac each night on `main`: the unit tests
+of every crate, `api_socket_e2e` and `first_start_e2e`. No pull request
+starts it or waits for it. Before a release, run it by hand on the release's
+branch: `gh workflow run macos.yml --ref <branch>`. A red run is a test
+that failed, or that did not end. A run that is cancelled tested nothing:
+GitHub often has no Mac free, and the run cancels itself then. A test that
+expects Linux has its condition and the reason beside it.
 
 A merge into main waits for `test` and `out of reach`. A run that is
 cancelled leaves both cancelled, not passed. The archive is kept three

@@ -48,6 +48,17 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 [profile.ci.junit]
 path = "junit.xml"
 
+# The tests that macos.yml runs on one of GitHub's Macs. It has 3 or 4
+# cores, and one job runs what CI's shards share. On a Mac with more cores
+# the longest of these tests took six and a half minutes (24 December 2026).
+# A test is stopped after 45 here, about seven times as long: a test that is
+# only slow must not make a night red, and one that hangs costs only time.
+[profile.ci-macos]
+fail-fast = false
+retries = 0
+failure-output = "immediate-final"
+slow-timeout = { period = "60s", terminate-after = 45 }
+
 # The ignored tests of cordelia-node, which CI's "out of reach" shards run
 # on every pull request: some wait out a relay's five minutes out of
 # reach, and the longest takes about 14 minutes in CI. One that has run

@@ -9,6 +9,7 @@
 //!   each output of the status says the same of it.
 //! - The socket after a crash, in a data directory with a long path, and
 //!   with the settings of the port still in the configuration.
+//! - An answer that is longer than macOS hands over at once.
 
 mod common;
 
@@ -590,4 +591,53 @@ fn a_data_directory_with_a_long_path_works() {
     let devices = n.command_given(&given, &["devices"]);
     assert!(devices.status.success(), "{devices:?}");
     n.stop();
+}
+
+/// An answer longer than 8,192 bytes is read whole, each time. macOS hands
+/// over a socket's bytes in pieces of at most that many, and v0.2.0-alpha.28
+/// lost the rest there where the node had closed meanwhile (issue #433). A
+/// device with sixteen shared channels and forty folders is asked its
+/// status, and that of its sync, a hundred times each.
+#[test]
+fn an_answer_longer_than_8192_bytes_is_read_whole_each_time() {
+    const PIECE: usize = 8192;
+    const CHANNELS: usize = cordelia_core::protocol::SHARED_MAX_CHANNELS;
+    const FOLDERS: usize = 40;
+    let relay = relay_started();
+    let laptop = device_started_with_its_relays_key("laptop", &relay);
+    makes_a_phrase(&laptop, "laptop");
+    let claude = laptop.home().join(".claude");
+    laptop.cli(&["sync", "claude", "--dir", claude.to_str().unwrap()]);
+    for n in 0..FOLDERS {
+        let folder = laptop.home().join(format!("a-folder-of-{n}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let name = format!("the-memory-of-{n}");
+        laptop.cli(&["sync", "map", folder.to_str().unwrap(), &name]);
+    }
+    for n in 0..CHANNELS {
+        let mut at = laptop.at_terminal(&["shared", "new", &format!("a-channel-of-{n}")]);
+        at.says("Type yes to go on").types("yes");
+        assert!(at.done().contains("Made \"a-channel-of-"));
+    }
+
+    let ask = |method: &str, path: &str, body: Option<&serde_json::Value>| {
+        let long = Some(Duration::from_secs(30));
+        let answer =
+            cordelia_node::api_socket::ask(&laptop.data_dir(), method, path, body, long).unwrap();
+        assert_eq!(answer.status, 200, "{path}");
+        assert!(answer.body.len() > PIECE, "{path}: {}", answer.body.len());
+        answer.json().expect("the whole of an answer")
+    };
+    let count = |list: &serde_json::Value| list.as_array().map_or(0, Vec::len);
+    let nothing = serde_json::json!({});
+    for time in 0..100 {
+        let status = ask("GET", "/api/v1/status", None);
+        assert_eq!(status["version"], env!("CARGO_PKG_VERSION"), "{time}");
+        assert_eq!(count(&status["shared"]["channels"]), CHANNELS, "{time}");
+        let sync = ask("POST", "/api/v1/sync/status", Some(&nothing));
+        assert_eq!(count(&sync["mappings"]), FOLDERS, "{time}");
+    }
+    // As a person sees it.
+    let status = laptop.cli(&["status"]);
+    assert!(status.contains("Running:   yes"), "{status}");
 }
