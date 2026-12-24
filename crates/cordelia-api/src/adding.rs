@@ -66,8 +66,8 @@
 use rusqlite::Connection;
 
 use cordelia_core::protocol::{
-    HAND_OVER_KEPT_SECS, HAND_OVER_NAME, HAND_OVER_PARTS, MAX_COUNTED_DEVICES, MAX_TYPED_KEYS,
-    PAIR_KEY_TYPED_SECS, TYPED_KEY_KEPT_SECS,
+    HAND_OVER_KEPT_SECS, HAND_OVER_NAME, HAND_OVER_PARTS, MAX_COUNTED_DEVICES, PAIR_KEY_TYPED_SECS,
+    TYPED_KEY_KEPT_SECS,
 };
 use cordelia_core::revision::next_under;
 use cordelia_crypto::addition::{Addition, SignedAddition};
@@ -75,7 +75,7 @@ use cordelia_crypto::change_entry::{self, ChangeEntryError};
 use cordelia_crypto::derive::{self, DeriveError};
 use cordelia_crypto::entry::{CheckedEntry, Entry, Inside, Value};
 use cordelia_crypto::hand_over::{HandOver, HandOverError, is_a_part};
-use cordelia_crypto::identity::NodeIdentity;
+use cordelia_crypto::identity::{Holder, NodeIdentity};
 use cordelia_crypto::slots::slot_id;
 use cordelia_crypto::statement::{Device, Judgement, Statement, StatementError, judge};
 use cordelia_storage::acts::{self, TypedKey};
@@ -187,6 +187,7 @@ pub fn add_device(
             return Err(PersonError::MayNotAdd);
         }
         twin_of_a_device(&standing.counting, new)?;
+        another_persons(conn, &standing.counting, new)?;
         // The hand-over is sealed to the new device's ML-KEM key, and to
         // nothing less (decision 2026-12-16 (post-quantum seals), rule 9).
         let kem = crate::kem::key_of(conn, identity, new)?
@@ -267,6 +268,7 @@ pub fn would_add(
         return Err(PersonError::MayNotAdd);
     }
     twin_of_a_device(&standing.counting, new)?;
+    another_persons(conn, &standing.counting, new)?;
     if let Some(listed) = statement.devices.iter().find(|device| device.key == *new) {
         return Ok(WouldAdd::HandsAgain {
             label: listed.label.clone(),
@@ -295,6 +297,30 @@ fn twin_of_a_device(counting: &Counting, new: &[u8; 32]) -> Result<(), PersonErr
     match counting.devices_held().holds(new) && !counting.counts(new) {
         true => Err(PersonError::TwinOfADevice),
         false => Ok(()),
+    }
+}
+
+/// A key that a label in force names is another person's, and is not added
+/// as a device until the label is taken off (decision 2026-10-24
+/// (removal), rule 6): a removal passes over such a key, so it is never
+/// both. One that counts already is the person's own, whoever labelled it.
+fn another_persons(
+    conn: &Connection,
+    counting: &Counting,
+    new: &[u8; 32],
+) -> Result<(), PersonError> {
+    if counting.counts(new) {
+        return Ok(());
+    }
+    let labels = crate::lists::holds(conn)?.labels.into_iter();
+    match labels
+        .filter(|(act, _)| Holder::of(&act.item.key) == Holder::of(new))
+        .find_map(|(act, _)| act.item.label)
+    {
+        Some(label) => Err(PersonError::AnotherPersons(crate::messages::cleaned(
+            &label,
+        ))),
+        None => Ok(()),
     }
 }
 
@@ -403,7 +429,16 @@ fn hand_over_written(
     let slot = slot_id(&derive::slot_key(pair)?, HAND_OVER_NAME);
     let channel = derive::channel_id(pair)?;
     let in_store = entries::author_entry(conn, &channel, &slot, &identity.public_key())?;
-    let before = before.max(in_store.map(|held| held.entry.rev));
+    // Above what a sweep took of this device's own there (decision
+    // 2026-10-04 §2.3, "What a sweep keeps").
+    let before = before
+        .max(in_store.map(|held| held.entry.rev))
+        .max(entries::swept_rev(
+            conn,
+            &channel,
+            &slot,
+            &identity.public_key(),
+        )?);
     let made_at = at(now);
     let rev = match before {
         Some(before) if before >= made_at => before + 1,
@@ -616,7 +651,9 @@ impl Row {
 /// A person typed `key` at `cordelia accept`, at `now`, and said yes to
 /// what the command showed for the row `stood` (decision 2026-10-04
 /// §5.1, §16). The key is kept with that row and its time, and reads its
-/// pair channel for an hour. `sync_on` is whether sync is on here.
+/// pair channel for an hour. It takes the place of a key typed before it
+/// that was not spent: that one reads nothing from now on. `sync_on` is
+/// whether sync is on here.
 ///
 /// Refused, with nothing kept:
 ///
@@ -626,11 +663,10 @@ impl Row {
 ///   2026-10-24 (removal), rule 10);
 /// - on a device that is alone under a phrase with sync on;
 /// - where the device stands in another row now than the yes was for:
-///   the command asks again ([`PersonError::ChangedSincePrompt`]);
-/// - a ninth key, where eight are within their hour. A key that is
-///   within its hour is typed again in its place. One whose hour has
-///   gone holds no place: it is kept for a day only to say what became
-///   of it, and what was typed more than a day ago is forgotten first.
+///   the command asks again ([`PersonError::ChangedSincePrompt`]).
+///
+/// A key is kept for a day after it was typed, only to say what became of
+/// it: what was typed before that is forgotten first.
 pub fn type_key(
     conn: &Connection,
     identity: &NodeIdentity,
@@ -653,16 +689,6 @@ pub fn type_key(
         }
         // What became of a key typed long ago is kept no longer.
         acts::forget_typed_keys(conn, now - TYPED_KEY_KEPT_SECS)?;
-        // The bound is on the keys that still read their pair channel:
-        // those within their hour.
-        let kept = acts::typed_keys(conn)?;
-        let within: Vec<&acts::TypedKey> = kept
-            .iter()
-            .filter(|typed| now - typed.typed_at < PAIR_KEY_TYPED_SECS)
-            .collect();
-        if within.len() >= MAX_TYPED_KEYS && !within.iter().any(|typed| typed.key == *key) {
-            return Err(PersonError::TooManyTypedKeys);
-        }
         acts::type_key(conn, key, stood.name(), now)?;
         Ok(())
     })
@@ -835,7 +861,7 @@ pub fn accept(
                 if sync_on {
                     return Ok(Accepted::Refused(NotAccepted::SyncIsOn));
                 }
-                leave(conn, &held)?;
+                leave(conn, &held, Some(typed))?;
                 // What it handed a key under the phrase it leaves is
                 // written over at each relay that was sent it, and it
                 // keeps nothing more of any hand-over it made (§6).
@@ -922,14 +948,14 @@ pub fn within_its_hour(typed_at: i64, now: i64) -> bool {
         .is_some_and(|ago| (0..PAIR_KEY_TYPED_SECS).contains(&ago))
 }
 
-/// The keys that a person typed at `cordelia accept` and that still read
-/// their pair channels at `now`: each was typed within the last hour, and
-/// no hand-over was taken with it since (decision 2026-10-04 §2.2, §5.1).
-pub fn keys_that_read(conn: &Connection, now: i64) -> Result<Vec<TypedKey>, PersonError> {
+/// The key that a person typed at `cordelia accept` and that still reads its
+/// pair channel at `now`, where there is one: it was typed within the last
+/// hour, and no hand-over was taken with it since (decision 2026-10-04 §2.2,
+/// §5.1). **It is the last one typed** (§16), also where two are kept.
+pub fn key_that_reads(conn: &Connection, now: i64) -> Result<Option<TypedKey>, PersonError> {
     Ok(acts::typed_keys(conn)?
         .into_iter()
-        .filter(|typed| typed.taken_at.is_none() && within_its_hour(typed.typed_at, now))
-        .collect())
+        .rfind(|typed| typed.taken_at.is_none() && within_its_hour(typed.typed_at, now)))
 }
 
 /// Give [`accept`] what came from the pair channel of the key `typed`, as
@@ -1033,9 +1059,7 @@ impl Accepted {
     /// What became of the hand-over, in words for a person.
     pub fn says(&self) -> String {
         match self {
-            Self::Joined(_) => "this device joined. It is under the recovery phrase of the \
-                                device whose device ID you typed. It is up to date"
-                .into(),
+            Self::Joined(_) => "this device joined. It is up to date".into(),
             Self::Moved(_) => "this device left the recovery phrase that it was alone under, \
                                and joined. It is up to date"
                 .into(),
@@ -1476,12 +1500,23 @@ pub(crate) fn is_alone(
 /// taken for a delete. And it keeps no note of the names that a personal
 /// channel it left had listed: they were another phrase's.
 ///
+/// **It keeps nothing it shared, typed or followed** (decision 2026-12-23
+/// (forgetting), rule 4): the shared channels it held, its list of them,
+/// the shares it wrote, the keys typed, and the repositories it follows.
+/// This is the one place, for each way out of a phrase. `moves_by` is the
+/// key a person typed that it moves by, where it moves to another person's
+/// devices: that key stays, for whoever took the hand-over to spend.
+///
 /// Whoever calls this then writes a delete over each hand-over that
 /// went ([`write_over_dropped`]) and empties the table of hand-overs
 /// (decision 2026-10-04 §6): a device that has left keeps nothing of the
 /// keys it added under the phrase it left. What it hands one of them
 /// next is above the delete, where one was written.
-pub(crate) fn leave(conn: &Connection, held: &Held) -> Result<(), PersonError> {
+pub(crate) fn leave(
+    conn: &Connection,
+    held: &Held,
+    moves_by: Option<&[u8; 32]>,
+) -> Result<(), PersonError> {
     // What is held holds together: the secret applied is the statement's.
     applied_secret(conn, &held.statement.statement)?;
     drop_hand_overs(conn, |_| false)?;
@@ -1519,12 +1554,15 @@ pub(crate) fn leave(conn: &Connection, held: &Held) -> Result<(), PersonError> {
     meta::remove(conn, meta::PERSON_REMOVED_LABELS)?;
     meta::remove(conn, meta::PERSON_NOT_SHOWN)?;
     meta::remove(conn, meta::PERSON_REMOVAL_KEYS)?;
+    meta::remove(conn, meta::SHARED_TAKEN_OUT_OF)?;
     meta::remove(conn, meta::PERSON_WORDS_TAKEN)?;
     meta::remove(conn, meta::PERSON_LOOK_PENDING)?;
+    meta::remove(conn, meta::PERSON_RECOVERED)?;
     meta::remove(conn, meta::PERSON_MOVED_FROM)?;
     // What it knew of which relay holds which change was of entries of
     // the phrase it leaves (decision 2026-10-19 §1).
     crate::at_relays::known::forget(conn)?;
+    crate::forgetting::what_it_shared(conn, moves_by)?;
     // Nor does it keep in memory what it read of the personal channel.
     crate::names::forget_kept();
     Ok(())
@@ -2221,16 +2259,16 @@ mod tests {
         let added = s.hand(0, 1);
         let now = s.tick();
         let (on, adder) = (&s[1], s.key(0));
-        assert!(keys_that_read(&on.conn, now).unwrap().is_empty());
+        assert_eq!(key_that_reads(&on.conn, now).unwrap(), None);
         acts::type_key(&on.conn, &adder, "no_phrase", now).unwrap();
         let typed = acts::typed_key(&on.conn, &adder).unwrap().unwrap();
         assert_eq!(
-            keys_that_read(&on.conn, now).unwrap(),
-            std::slice::from_ref(&typed)
+            key_that_reads(&on.conn, now).unwrap().as_ref(),
+            Some(&typed)
         );
-        assert_eq!(keys_that_read(&on.conn, now + HOUR - 1).unwrap().len(), 1);
-        assert!(keys_that_read(&on.conn, now + HOUR).unwrap().is_empty());
-        assert!(keys_that_read(&on.conn, now - 1).unwrap().is_empty());
+        assert!(key_that_reads(&on.conn, now + HOUR - 1).unwrap().is_some());
+        assert_eq!(key_that_reads(&on.conn, now + HOUR).unwrap(), None);
+        assert_eq!(key_that_reads(&on.conn, now - 1).unwrap(), None);
 
         let accepted = accept_typed(
             &on.conn,
@@ -2249,12 +2287,12 @@ mod tests {
         assert_eq!(spent.taken_at, Some(now));
         assert_eq!(spent.said, Some(accepted.says()));
         assert!(accepted.says().starts_with("this device joined"));
-        assert!(keys_that_read(&on.conn, now + 1).unwrap().is_empty());
+        assert_eq!(key_that_reads(&on.conn, now + 1).unwrap(), None);
 
         // The device then leaves, by a person's act of its own. The same
         // hand-over, given again with the key as it was typed then, is
         // given to nobody: the device is not moved back.
-        leave(&on.conn, &on.held()).unwrap();
+        leave(&on.conn, &on.held(), None).unwrap();
         held_rows::forget_person(&on.conn).unwrap();
         let before = on.everything();
         let again = accept_typed(
@@ -2479,15 +2517,18 @@ mod tests {
     /// forgets everything a person typed there with the rest.)
     #[test]
     fn test_making_a_phrase_and_following_one_forget_the_keys_that_were_typed() {
-        // Following one: two keys were typed, and one hands over.
+        // Following one: two keys are kept, one spent, and the other hands
+        // over.
         let mut s = Several::new(3);
         s.make_phrase(0);
         let added = s.hand(0, 2);
         let now = s.tick();
         let on = &s[2];
-        for key in [s.key(1), s.key(0)] {
-            type_key(&on.conn, &on.identity, &key, Row::NoPhrase, false, now).unwrap();
-        }
+        let (other, adder) = (s.key(1), s.key(0));
+        type_key(&on.conn, &on.identity, &other, Row::NoPhrase, false, now).unwrap();
+        acts::spend_typed_key(&on.conn, &other, now, now, "taken").unwrap();
+        type_key(&on.conn, &on.identity, &adder, Row::NoPhrase, false, now).unwrap();
+        assert_eq!(acts::typed_keys(&on.conn).unwrap().len(), 2);
         let typed = acts::typed_key(&on.conn, &s.key(0)).unwrap().unwrap();
         let given = accept_typed(
             &on.conn,
@@ -2551,78 +2592,67 @@ mod tests {
         assert!(acts::typed_keys(&on.conn).unwrap().is_empty());
     }
 
-    /// A device keeps at most eight typed keys that are within their
-    /// hour, and a ninth is refused (decision 2026-10-04 §16). A key that
-    /// is within its hour is typed again in its place. One whose hour
-    /// has gone holds no place, though it is kept for a day to say what
-    /// became of it; and one that was typed more than a day ago is
-    /// forgotten.
+    /// The last key that a person typed is the only one that reads
+    /// (decision 2026-10-04 §16). A person types the key of a device that
+    /// hands this one its changes, and then another key: what the first
+    /// device sent moves nothing, though its hour is not over. A key that
+    /// is spent stays, to say what became of it.
     #[test]
-    fn test_a_device_keeps_eight_typed_keys_and_refuses_a_ninth() {
-        use cordelia_core::protocol::{PAIR_KEY_TYPED_SECS, TYPED_KEY_KEPT_SECS};
-        let s = Several::new(1);
-        let (on, now) = (&s[0], s.now);
-        let key = |n: u16| crate::several::identity_of(100 + n).public_key();
-        let types =
-            |n: u16, at: i64| type_key(&on.conn, &on.identity, &key(n), Row::NoPhrase, false, at);
-        let kept = || acts::typed_keys(&on.conn).unwrap().len();
-        for n in 0..8 {
-            types(n, now + i64::from(n)).unwrap();
-        }
-        let refused = types(8, now + 8).unwrap_err();
-        assert!(matches!(refused, PersonError::TooManyTypedKeys));
-        assert!(
-            refused
-                .to_string()
-                .contains("Each device ID keeps its place for one hour after you type it"),
-            "{refused}"
-        );
-        assert_eq!(kept(), 8);
-        assert_eq!(acts::typed_key(&on.conn, &key(8)).unwrap(), None);
-        // One of the eight, typed again.
-        types(3, now + 9).unwrap();
-        let again = acts::typed_key(&on.conn, &key(3)).unwrap().unwrap();
-        assert_eq!(again.typed_at, now + 9);
-        assert_eq!(kept(), 8);
+    fn test_the_last_key_typed_takes_the_place_of_the_one_before() {
+        let mut s = Several::new(3);
+        s.make_phrase(0);
+        let added = s.hand(0, 2);
+        let now = s.tick();
+        let (on, wrong, right) = (&s[2], s.key(0), s.key(1));
+        let types = |key: &[u8; 32], row, at| type_key(&on.conn, &on.identity, key, row, false, at);
+        let handed = |typed: &TypedKey, at: i64| {
+            let read = added.handed();
+            accept_typed(&on.conn, &on.identity, typed, false, &read, &[], at).unwrap()
+        };
+        types(&wrong, Row::NoPhrase, now).unwrap();
+        // The node had begun to read with the first key.
+        let reads = |at: i64| key_that_reads(&on.conn, at).unwrap();
+        let begun = reads(now).unwrap();
+        types(&right, Row::NoPhrase, now + 1).unwrap();
+        assert_eq!(reads(now + 1).unwrap().key, right);
+        assert_eq!(handed(&begun, now + 2), None);
+        assert!(!on.follows_a_phrase());
+        // Where both are kept, the last typed reads alone, and the other is
+        // not shown as one that the device waits for.
+        on.conn
+            .execute(
+                "INSERT INTO person_typed_keys (key, typed_at, stood)
+                 VALUES (?1, ?2, 'no_phrase')",
+                rusqlite::params![&wrong[..], now],
+            )
+            .unwrap();
+        assert_eq!(acts::typed_keys(&on.conn).unwrap().len(), 2);
+        assert_eq!(reads(now + 2).unwrap().key, right);
+        let look = crate::look::look(&on.conn, &on.identity, &Default::default(), now + 2).unwrap();
+        let shown: Vec<(String, bool)> = look
+            .accepting
+            .into_iter()
+            .map(|typed| (typed.key, typed.asking))
+            .collect();
+        let written = cordelia_crypto::bech32::encode_public_key(&right).unwrap();
+        assert_eq!(shown, [(written, true)]);
 
-        // Until the hour of the first has gone there is no room: at its
-        // last second a ninth is refused still.
-        let an_hour_on = now + PAIR_KEY_TYPED_SECS;
-        assert!(matches!(
-            types(8, an_hour_on - 1),
-            Err(PersonError::TooManyTypedKeys)
-        ));
-        // The hour of the first has gone: it holds no place, and a ninth
-        // key is taken. The first is kept all the same, to say what
-        // became of it.
-        types(8, an_hour_on).unwrap();
-        assert_eq!(kept(), 9);
-        assert!(acts::typed_key(&on.conn, &key(0)).unwrap().is_some());
-        // Eight are within their hour again (1, 2, and 4 to 8, and 3):
-        // another is refused, and so is the first, typed again, which
-        // would be a ninth.
-        for n in [9, 0] {
-            assert!(
-                matches!(types(n, an_hour_on), Err(PersonError::TooManyTypedKeys)),
-                "{n}"
-            );
-        }
-        // Five seconds on, the hours of five more have gone (1, 2, 4 and
-        // 5; 3 was typed again later): there is room for four.
-        for n in [9, 10, 11, 0] {
-            types(n, an_hour_on + 5).unwrap();
-        }
-        assert!(matches!(
-            types(12, an_hour_on + 5),
-            Err(PersonError::TooManyTypedKeys)
-        ));
-        assert_eq!(kept(), 12);
-
-        // A day after it was typed a key is kept no longer.
-        let a_day_on = now + TYPED_KEY_KEPT_SECS + 2;
-        types(12, a_day_on).unwrap();
-        assert_eq!(acts::typed_key(&on.conn, &key(1)).unwrap(), None);
-        assert!(acts::typed_key(&on.conn, &key(2)).unwrap().is_some());
+        // Typed again, the first reads again, and its hand-over is taken:
+        // it is spent. The next key typed leaves it there.
+        types(&wrong, Row::NoPhrase, now + 3).unwrap();
+        let typed = acts::typed_key(&on.conn, &wrong).unwrap().unwrap();
+        let given = handed(&typed, now + 4);
+        assert!(matches!(given, Some(Accepted::Joined(_))), "{given:?}");
+        types(&right, Row::Several, now + 5).unwrap();
+        let kept: Vec<([u8; 32], bool)> = acts::typed_keys(&on.conn)
+            .unwrap()
+            .iter()
+            .map(|typed| (typed.key, typed.taken_at.is_some()))
+            .collect();
+        assert_eq!(kept, [(wrong, true), (right, false)]);
+        // A day after it was typed it is kept no longer.
+        types(&right, Row::Several, now + 4 + TYPED_KEY_KEPT_SECS).unwrap();
+        assert_eq!(acts::typed_key(&on.conn, &wrong).unwrap(), None);
     }
 
     /// A hand-over that is refused spends no key: what became of it is
@@ -2658,7 +2688,7 @@ mod tests {
         let kept = acts::typed_key(&on.conn, &adder).unwrap().unwrap();
         assert_eq!(kept.taken_at, None);
         assert_eq!(kept.said, Some(refused.says()));
-        assert_eq!(keys_that_read(&on.conn, now).unwrap().len(), 1);
+        assert!(key_that_reads(&on.conn, now).unwrap().is_some());
 
         // The hour has gone: nothing is given to accept.
         let late = accept_typed(
@@ -3445,7 +3475,7 @@ mod tests {
         let pair = derive::pair_secret(&on.identity, &s.key(1)).unwrap();
         assert_eq!(on.stored_in(&pair), old.handed());
         let old = old.hand_over;
-        leave(&on.conn, &on.held()).unwrap();
+        leave(&on.conn, &on.held(), None).unwrap();
         assert!(on.stored_in(&pair).is_empty());
         let last = held_rows::handed_over(&on.conn, &s.key(1)).unwrap();
         let last = last.unwrap();

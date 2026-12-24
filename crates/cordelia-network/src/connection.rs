@@ -7,6 +7,7 @@
 
 use crate::handshake::{self, HANDSHAKE_TIMEOUT_SECS, HandshakeResult};
 use crate::keepalive::KeepAliveState;
+use crate::rate_limit::counted_under;
 use crate::transport::{TransportError, extract_peer_node_id};
 use cordelia_core::NodeId;
 use cordelia_core::load::ConnectionCounts;
@@ -30,6 +31,10 @@ const CLOSED_AS_REPLACED: &[u8] = b"replaced";
 /// relay's (decision 2026-10-22, memory across connections, rule 12).
 pub const CLOSED_AS_NOT_THE_RELAY: &[u8] = b"not the relay";
 
+/// Why an accepted connection is closed once its peer is at another
+/// address than the one it was made from.
+const CLOSED_AS_MOVED: &[u8] = b"moved";
+
 /// Whether the peer closed a connection because it keeps another one with
 /// this node. Two nodes that list each other both dial at start, and one of
 /// the two connections is dropped: nothing is wrong.
@@ -47,6 +52,47 @@ fn closed_for_another(e: &quinn::ConnectionError) -> bool {
             close.error_code == quinn::TransportErrorCode::APPLICATION_ERROR
         }
         _ => false,
+    }
+}
+
+/// The reasons that a node of any version gives as it closes a connection,
+/// as [`Connection::close`] is handed them.
+const CLOSE_REASONS: [&str; 12] = [
+    "duplicate",
+    "replaced",
+    "not the relay",
+    "limit",
+    "outbound-only",
+    "refused for a time",
+    "over the rate limit",
+    "governor disconnect",
+    "a show failed",
+    "empty streams",
+    "moved",
+    "shutdown",
+];
+
+/// What ended a connection, to log or to show. A peer that closes one may
+/// say why in its own words, whoever it is, before it has said its
+/// handshake too: those are never repeated (decision 2026-10-22, memory
+/// across connections, rule 15). A reason that a node gives is said; of
+/// any other, the code alone.
+pub fn what_ended(error: &quinn::ConnectionError) -> String {
+    match error {
+        quinn::ConnectionError::ApplicationClosed(close) => {
+            let known = CLOSE_REASONS
+                .into_iter()
+                .find(|reason| reason.as_bytes() == close.reason.as_ref());
+            match known {
+                Some(reason) => format!("closed by peer: {reason} (code {})", close.error_code),
+                None => format!("closed by peer: code {}", close.error_code),
+            }
+        }
+        quinn::ConnectionError::ConnectionClosed(close) => {
+            format!("aborted by peer: {}", close.error_code)
+        }
+        // Said by this end: a timeout, a reset, or what it found wrong.
+        ours => ours.to_string(),
     }
 }
 
@@ -72,6 +118,11 @@ pub enum ConnectionError {
          your configuration."
     )]
     NotTheRelay(NodeId),
+}
+
+/// A connection that ended before it was made, by [`what_ended`] it.
+fn ended(error: quinn::ConnectionError) -> ConnectionError {
+    ConnectionError::Quinn(what_ended(&error))
 }
 
 impl ConnectionError {
@@ -106,10 +157,10 @@ pub struct PeerConnection {
     /// Who opened the connection.
     pub direction: Direction,
     /// The peer's address when the connection was made: where it was
-    /// accepted from, or where it was dialled. A connection can move to
-    /// another address while it lasts. Whatever is counted by address is
-    /// counted under this one, read once, so that a peer does not come by
-    /// another address's allowance by moving.
+    /// accepted from, or where it was dialled. Whatever is counted by
+    /// address is counted under this one, read once, so that a peer does
+    /// not come by another address's allowance by moving. One that moves
+    /// is closed ([`ConnectionManager::close_moved`]).
     pub addr: SocketAddr,
     /// Whether this end made the connection with the transport settings
     /// of a relay listed by key (decision 2026-10-22, memory across
@@ -364,7 +415,7 @@ impl ConnectionManager {
             .connect(addr, "cordelia")
             .map_err(|e| ConnectionError::Quinn(e.to_string()))?
             .await
-            .map_err(|e| ConnectionError::Quinn(e.to_string()))?;
+            .map_err(ended)?;
 
         // Extract peer's node_id from TLS certificate
         let peer_node_id = extract_node_id_from_conn(&conn)?;
@@ -376,10 +427,7 @@ impl ConnectionManager {
         }
 
         // Perform handshake on a bidirectional stream
-        let (mut send, mut recv) = conn
-            .open_bi()
-            .await
-            .map_err(|e| ConnectionError::Quinn(e.to_string()))?;
+        let (mut send, mut recv) = conn.open_bi().await.map_err(ended)?;
 
         let mut stream = tokio::io::join(&mut recv, &mut send);
 
@@ -442,16 +490,40 @@ impl ConnectionManager {
             .is_some_and(|peer| peer.listed_settings)
     }
 
-    /// The address that the connection of `node_id` was made from, or
-    /// to: what the peer is counted under for as long as the connection
-    /// lasts, wherever it has moved to since.
+    /// The address that the peer `node_id` is counted under for as long as
+    /// its connection lasts: the one it was made from, or to
+    /// ([`counted_under`]).
     pub fn address_of(&self, node_id: &NodeId) -> Option<std::net::IpAddr> {
-        self.connections.get(node_id).map(|peer| peer.addr.ip())
+        self.connections
+            .get(node_id)
+            .map(|peer| counted_under(peer.addr.ip()))
     }
 
-    /// The addresses that the live inbound connections were made from,
-    /// leaving out `except` (a peer that is reconnecting replaces its own
-    /// connection).
+    /// Close each inbound connection whose peer is at another address now
+    /// than the one it was made from, and say whose they were (decision
+    /// 2026-10-22, memory across connections, rule 16). QUIC lets a
+    /// connection move, and it is counted where it was made: so it is made
+    /// again from where its peer is, and counted there. Another port is no
+    /// move, as a NAT may give one at any time, nor is another address that
+    /// is counted as the same ([`counted_under`]).
+    pub fn close_moved(&mut self) -> Vec<NodeId> {
+        let mut moved = Vec::new();
+        for (id, peer) in &self.connections {
+            let now = counted_under(peer.conn.remote_address().ip());
+            if peer.direction == Direction::Inbound
+                && peer.conn.close_reason().is_none()
+                && now != counted_under(peer.addr.ip())
+            {
+                peer.conn.close(0u32.into(), CLOSED_AS_MOVED);
+                moved.push(id.clone());
+            }
+        }
+        moved
+    }
+
+    /// The addresses that the live inbound connections are counted under
+    /// ([`counted_under`]), leaving out `except` (a peer that is
+    /// reconnecting replaces its own connection).
     pub fn inbound_ips(&self, except: &NodeId) -> Vec<std::net::IpAddr> {
         self.connections
             .iter()
@@ -460,7 +532,7 @@ impl ConnectionManager {
                     && peer.direction == Direction::Inbound
                     && peer.conn.close_reason().is_none()
             })
-            .map(|(_, peer)| peer.addr.ip())
+            .map(|(_, peer)| counted_under(peer.addr.ip()))
             .collect()
     }
 
@@ -563,11 +635,12 @@ pub async fn outbound_connect(
 /// windows and 64 streams, where any other peer gets a small message's.
 ///
 /// **`keys`: the keys configured at `addr`,** where every relay configured
-/// there has one. Once TLS gives the peer's key, a key that is not among
-/// them closes the connection and ends the dial as [`ConnectionError::NotTheRelay`],
-/// which is no timeout (decision 2026-10-24 (removal), section 8): a host
-/// at a relay's address with another key that then stalls Cordelia's
-/// handshake does not end a wake's wait. Which configured relay a key that
+/// there has one. A peer that proves a key that is not among them is
+/// refused inside the TLS handshake, before this node's certificate is
+/// sent, so it does not learn who dialled (decision 2026-10-17 §1). The
+/// dial ends as [`ConnectionError::NotTheRelay`], which is no timeout
+/// (decision 2026-10-24 (removal), section 8): a host at a relay's address
+/// with another key does not end a wake's wait. Which configured relay a key that
 /// is among them answers for is the caller's question, as for any dial of
 /// a configured relay. `None` asks nothing of the key here.
 pub async fn outbound_connect_to_listed(
@@ -575,14 +648,25 @@ pub async fn outbound_connect_to_listed(
     addr: SocketAddr,
     keys: Option<&[[u8; 32]]>,
 ) -> Result<ConnectOutcome, ConnectionError> {
-    let connecting = match &ctx.listed {
-        Some(listed) => ctx
-            .endpoint
-            .connect_with(listed.client.clone(), addr, "cordelia"),
-        None => ctx.endpoint.connect(addr, "cordelia"),
+    let quinn = |e: quinn::ConnectError| ConnectionError::Quinn(e.to_string());
+    let Some(listed) = &ctx.listed else {
+        let connecting = ctx.endpoint.connect(addr, "cordelia").map_err(quinn)?;
+        return outbound_on(ctx, connecting, addr, false, keys).await;
+    };
+    let (config, refused) = listed.client_for(keys)?;
+    let connecting = ctx
+        .endpoint
+        .connect_with(config, addr, "cordelia")
+        .map_err(quinn)?;
+    let ended = outbound_on(ctx, connecting, addr, true, keys).await;
+    match refused.get() {
+        Some(answered) => {
+            let answered = NodeId(*answered);
+            tracing::warn!(peer = %answered, %addr, "refused another key at the address of a configured relay");
+            Err(ConnectionError::NotTheRelay(answered))
+        }
+        None => ended,
     }
-    .map_err(|e| ConnectionError::Quinn(e.to_string()))?;
-    outbound_on(ctx, connecting, addr, ctx.listed.is_some(), keys).await
 }
 
 async fn outbound_on(
@@ -598,11 +682,13 @@ async fn outbound_on(
     )
     .await
     .map_err(|_| ConnectionError::Quinn("timed out".into()))?
-    .map_err(|e| ConnectionError::Quinn(e.to_string()))?;
+    .map_err(ended)?;
 
     let peer_node_id = extract_node_id_from_conn(&conn)?;
     let node_id = NodeId(peer_node_id);
 
+    // TLS has refused another key already, but on an endpoint whose configs
+    // for listed relays could not be made.
     if let Some(keys) = keys
         && !keys.contains(&peer_node_id)
     {
@@ -616,10 +702,7 @@ async fn outbound_on(
     // the dial, and its address, for ever.
     let handshake_result =
         tokio::time::timeout(Duration::from_secs(HANDSHAKE_TIMEOUT_SECS), async {
-            let (mut send, mut recv) = conn
-                .open_bi()
-                .await
-                .map_err(|e| ConnectionError::Quinn(e.to_string()))?;
+            let (mut send, mut recv) = conn.open_bi().await.map_err(ended)?;
             let mut stream = tokio::io::join(&mut recv, &mut send);
             handshake::initiate_handshake(
                 &mut stream,
@@ -650,8 +733,33 @@ async fn outbound_on(
     })
 }
 
+/// `incoming`, where the address it comes from has answered; `None` where
+/// it has not, and is asked to (decision 2026-10-22, memory across
+/// connections, rule 13).
+///
+/// Anyone can send a first packet that says it comes from any address, so
+/// a node keeps nothing for one, and counts it nowhere: it answers with a
+/// QUIC Retry (RFC 9000 §8.1), whose token holds all it needs. Whoever is
+/// at the address sends its first packet again with the token, and that one
+/// is handed back here. It costs each new connection one round trip.
+pub fn whose_address_answered(incoming: quinn::Incoming) -> Option<quinn::Incoming> {
+    if incoming.remote_address_validated() {
+        return Some(incoming);
+    }
+    // It fails only for a packet that carries a Retry's token, which is
+    // one whose address has answered.
+    let _ = incoming.retry();
+    None
+}
+
 /// Perform inbound accept: QUIC accept + app handshake on an incoming connection.
 /// Safe to call from a spawned task.
+///
+/// It ends within STREAM_TIMEOUT_SECS for QUIC's handshake and
+/// HANDSHAKE_TIMEOUT_SECS for Cordelia's after it, whatever the peer does
+/// or leaves undone: until it ends, the connection holds a place that
+/// nothing else frees (decision 2026-10-22, memory across connections,
+/// rule 14).
 pub async fn inbound_accept(
     ctx: &ConnectContext,
     incoming: quinn::Incoming,
@@ -677,37 +785,41 @@ pub async fn inbound_accept_from_listed(
 ) -> Result<ConnectOutcome, ConnectionError> {
     let remote = incoming.remote_address();
     let connecting = match &ctx.listed {
-        Some(listed) => incoming
-            .accept_with(listed.server.clone())
-            .map_err(|e| ConnectionError::Quinn(e.to_string()))?,
-        None => incoming
-            .accept()
-            .map_err(|e| ConnectionError::Quinn(e.to_string()))?,
+        Some(listed) => incoming.accept_with(listed.server.clone()).map_err(ended)?,
+        None => incoming.accept().map_err(ended)?,
     };
     inbound_on(ctx, remote, connecting, Some(keys)).await
 }
 
+/// How QUIC's handshake ended is said at debug: whoever answers from an
+/// address may end as many as it likes, and what a relay logs at info is
+/// for its operator to act on (decision 2026-10-22, memory across
+/// connections, rule 15).
 async fn inbound_on(
     ctx: &ConnectContext,
     remote: SocketAddr,
     connecting: impl std::future::Future<Output = Result<Connection, quinn::ConnectionError>>,
     keys: Option<&[[u8; 32]]>,
 ) -> Result<ConnectOutcome, ConnectionError> {
-    // QUIC handshake with 10s timeout
-    let conn = tokio::time::timeout(Duration::from_secs(10), connecting)
-        .await
-        .map_err(|_| {
-            tracing::warn!(remote = %remote, "QUIC incoming handshake timed out (10s)");
-            ConnectionError::Quinn("incoming handshake timeout".into())
-        })?
-        .map_err(|e| {
-            if closed_for_another(&e) {
-                debug!(remote = %remote, "incoming connection dropped by the peer, which keeps another one with this node");
-            } else {
-                tracing::warn!(remote = %remote, error = %e, "QUIC incoming handshake failed");
-            }
-            ConnectionError::Quinn(e.to_string())
-        })?;
+    let conn = tokio::time::timeout(
+        Duration::from_secs(cordelia_core::protocol::STREAM_TIMEOUT_SECS),
+        connecting,
+    )
+    .await
+    .map_err(|_| {
+        debug!(remote = %remote, "QUIC incoming handshake timed out");
+        ConnectionError::Quinn("incoming handshake timeout".into())
+    })?
+    .map_err(|e| {
+        let for_another = closed_for_another(&e);
+        let error = ended(e);
+        if for_another {
+            debug!(remote = %remote, "incoming connection dropped by the peer, which keeps another one with this node");
+        } else {
+            debug!(remote = %remote, %error, "QUIC incoming handshake failed");
+        }
+        error
+    })?;
 
     let peer_node_id = extract_node_id_from_conn(&conn)?;
     let node_id = NodeId(peer_node_id);
@@ -722,29 +834,30 @@ async fn inbound_on(
 
     debug!(
         peer = %node_id,
+        key = %node_id.whole(),
         remote = %remote,
         "QUIC connection established, starting app handshake"
     );
 
-    let (mut send, mut recv) = conn
-        .accept_bi()
+    // The first stream is waited for within the handshake's time, as a
+    // dial opens it within that (decision 2026-10-22, memory across
+    // connections, rule 14).
+    let handshake_result =
+        tokio::time::timeout(Duration::from_secs(HANDSHAKE_TIMEOUT_SECS), async {
+            let (mut send, mut recv) = conn.accept_bi().await.map_err(ended)?;
+            let mut stream = tokio::io::join(&mut recv, &mut send);
+            handshake::accept_handshake(
+                &mut stream,
+                &ctx.public_key,
+                &ctx.roles,
+                &peer_node_id,
+                ctx.p2p_port,
+            )
+            .await
+            .map_err(ConnectionError::from)
+        })
         .await
-        .map_err(|e| ConnectionError::Quinn(e.to_string()))?;
-
-    let mut stream = tokio::io::join(&mut recv, &mut send);
-
-    let handshake_result = tokio::time::timeout(
-        Duration::from_secs(HANDSHAKE_TIMEOUT_SECS),
-        handshake::accept_handshake(
-            &mut stream,
-            &ctx.public_key,
-            &ctx.roles,
-            &peer_node_id,
-            ctx.p2p_port,
-        ),
-    )
-    .await
-    .map_err(|_| ConnectionError::Handshake(handshake::HandshakeError::Timeout))??;
+        .map_err(|_| ConnectionError::Handshake(handshake::HandshakeError::Timeout))??;
 
     info!(
         peer = %node_id,
@@ -783,7 +896,7 @@ mod tests {
         for not in [
             ConnectionError::Quinn("the cryptographic handshake failed: error 42".into()),
             ConnectionError::Quinn("connection refused".into()),
-            ConnectionError::Handshake(HandshakeError::Rejected("no".into())),
+            ConnectionError::Handshake(HandshakeError::Rejected("clock skew")),
             ConnectionError::Handshake(HandshakeError::IdentityMismatch),
             ConnectionError::Transport(TransportError::Tls("bad certificate".into())),
             ConnectionError::NotTheRelay(NodeId([1; 32])),
@@ -857,6 +970,129 @@ mod tests {
         assert!(!closed_for_another(&quinn::ConnectionError::Reset));
     }
 
+    /// What a peer wrote as it closed a connection is not repeated
+    /// (decision 2026-10-22, memory across connections, rule 15): a reason
+    /// that a node gives is said, and of any other the code alone. A
+    /// timeout is this end's own, and is said as before.
+    #[test]
+    fn a_peers_own_words_as_it_closes_are_not_repeated() {
+        let words: &'static [u8] = b"a peer's words\nERROR";
+        let closed = |reason: &'static [u8]| {
+            what_ended(&quinn::ConnectionError::ApplicationClosed(
+                quinn::ApplicationClose {
+                    error_code: 7u32.into(),
+                    reason: reason.into(),
+                },
+            ))
+        };
+        assert_eq!(closed(b"limit"), "closed by peer: limit (code 7)");
+        assert_eq!(closed(words), "closed by peer: code 7");
+        assert_eq!(closed(b""), "closed by peer: code 7");
+        for reason in CLOSE_REASONS {
+            assert!(closed(reason.as_bytes()).contains(reason));
+        }
+        let aborted = what_ended(&quinn::ConnectionError::ConnectionClosed(
+            quinn::ConnectionClose {
+                error_code: quinn::TransportErrorCode::CONNECTION_REFUSED,
+                frame_type: None,
+                reason: words.into(),
+            },
+        ));
+        assert_eq!(
+            aborted,
+            "aborted by peer: the server refused to accept a new connection"
+        );
+        assert!(ended(quinn::ConnectionError::TimedOut).timed_out());
+    }
+
+    /// Refuses the certificate of whoever it dials, in words of its own,
+    /// which TLS hands on as the reason of the close.
+    #[derive(Debug)]
+    struct RefusesSaying(&'static str);
+
+    impl rustls::client::danger::ServerCertVerifier for RefusesSaying {
+        fn verify_server_cert(
+            &self,
+            _end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _server_name: &rustls::pki_types::ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: rustls::pki_types::UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            Err(rustls::Error::General(self.0.into()))
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _message: &[u8],
+            _cert: &CertificateDer<'_>,
+            _dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Err(rustls::Error::General(self.0.into()))
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            _message: &[u8],
+            _cert: &CertificateDer<'_>,
+            _dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Err(rustls::Error::General(self.0.into()))
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            vec![rustls::SignatureScheme::ED25519]
+        }
+    }
+
+    /// Nor are they where it ends the connection before Cordelia's
+    /// handshake (rule 15): inside QUIC's own, by the reason that its TLS
+    /// gives, or after it and before any stream, by the reason of its
+    /// close. An accept says how each ended, and none of the words.
+    #[tokio::test]
+    async fn a_peers_own_words_before_its_handshake_are_not_repeated() {
+        const WORDS: &str = "words-of-a-peer";
+        let (id_a, id_b) = (make_test_identity(), make_test_identity());
+        let mgr_b = ConnectionManager::new(id_b.clone(), make_endpoint(&id_b), vec![], 0);
+        let b_addr = mgr_b.local_addr().unwrap();
+        let (ep_b, ctx_b) = (mgr_b.endpoint(), mgr_b.connect_context());
+        let ep_a = make_endpoint(&id_a);
+
+        let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(RefusesSaying(WORDS)))
+        .with_no_client_auth();
+        tls.alpn_protocols = vec![b"cordelia/1".to_vec()];
+        let refuses = quinn::ClientConfig::new(Arc::new(
+            quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap(),
+        ));
+
+        for (inside_quic, how) in [(true, "aborted by peer"), (false, "closed by peer")] {
+            let (ep_a, refuses) = (ep_a.clone(), refuses.clone());
+            let dials = tokio::spawn(async move {
+                if inside_quic {
+                    let dialled = ep_a.connect_with(refuses, b_addr, "cordelia").unwrap();
+                    assert!(dialled.await.is_err());
+                } else {
+                    let conn = ep_a.connect(b_addr, "cordelia").unwrap().await.unwrap();
+                    conn.close(3u32.into(), WORDS.as_bytes());
+                }
+                // The close is on its way.
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            });
+            let incoming = ep_b.accept().await.unwrap();
+            let ended = inbound_accept(&ctx_b, incoming).await;
+            let error = ended.err().expect("a connection was made").to_string();
+            assert!(error.contains(how), "{error}");
+            assert!(!error.contains(WORDS), "{error}");
+            dials.await.unwrap();
+        }
+    }
+
     /// A host that finishes QUIC and gives no streams, while it
     /// acknowledges keepalives, ends a dial within HANDSHAKE_TIMEOUT_SECS,
     /// as a timeout (the review of the removal build into main, its low
@@ -895,6 +1131,87 @@ mod tests {
         }
         assert!(began.elapsed() < Duration::from_secs(HANDSHAKE_TIMEOUT_SECS + 5));
         held.abort();
+    }
+
+    /// A peer that finishes QUIC's handshake and opens no stream, while it
+    /// acknowledges keepalives, ends an accept within
+    /// HANDSHAKE_TIMEOUT_SECS, as a timeout, and its connection is closed
+    /// (decision 2026-10-22, memory across connections, rule 14): the
+    /// other way round of the dial above.
+    #[tokio::test]
+    async fn an_accept_of_a_peer_that_opens_no_stream_times_out() {
+        let (id_a, id_b) = (make_test_identity(), make_test_identity());
+        let mgr_b = ConnectionManager::new(id_b.clone(), make_endpoint(&id_b), vec![], 0);
+        let b_addr = mgr_b.local_addr().unwrap();
+        let (ep_b, ctx_b) = (mgr_b.endpoint(), mgr_b.connect_context());
+        let ep_a = make_endpoint(&id_a);
+        let connects = tokio::spawn(async move {
+            let conn = ep_a.connect(b_addr, "cordelia").unwrap().await.unwrap();
+            // It opens nothing, and says nothing else either.
+            tokio::time::timeout(Duration::from_secs(120), conn.closed())
+                .await
+                .is_ok()
+        });
+        let incoming = ep_b.accept().await.unwrap();
+        let began = Instant::now();
+        let accepted = tokio::time::timeout(
+            Duration::from_secs(HANDSHAKE_TIMEOUT_SECS + 10),
+            inbound_accept(&ctx_b, incoming),
+        )
+        .await
+        .expect("the accept of a peer that opens no stream did not end");
+        match accepted {
+            Err(e) => assert!(e.timed_out(), "{e}"),
+            Ok(outcome) => panic!("accepted {}", outcome.node_id),
+        }
+        assert!(began.elapsed() < Duration::from_secs(HANDSHAKE_TIMEOUT_SECS + 5));
+        let closed = tokio::time::timeout(Duration::from_secs(5), connects).await;
+        assert!(
+            closed.expect("the connection was left open").unwrap(),
+            "the connection was left open"
+        );
+    }
+
+    /// Every connection's address is asked to answer, one that connected
+    /// before as one that did not (decision 2026-10-22, memory across
+    /// connections, rule 13): a node hands out no token for a later
+    /// connection, which would pass for an address that answered from
+    /// someone who is no longer there. Three connections of one client,
+    /// one after another, are each asked once, and each then connects.
+    #[tokio::test]
+    async fn the_address_of_every_connection_is_asked_to_answer() {
+        let (id_a, id_b) = (make_test_identity(), make_test_identity());
+        let mgr_b = ConnectionManager::new(id_b.clone(), make_endpoint(&id_b), vec![], 0);
+        let b_addr = mgr_b.local_addr().unwrap();
+        let (ep_b, ctx_b) = (mgr_b.endpoint(), mgr_b.connect_context());
+        let accepts = tokio::spawn(async move {
+            let (mut asked, mut accepted) = (0, Vec::new());
+            while accepted.len() < 3 {
+                let Some(incoming) = whose_address_answered(ep_b.accept().await.unwrap()) else {
+                    asked += 1;
+                    continue;
+                };
+                accepted.push(inbound_accept(&ctx_b, incoming).await.unwrap());
+            }
+            (asked, accepted)
+        });
+        let mgr_a = ConnectionManager::new(id_a.clone(), make_endpoint(&id_a), vec![], 0);
+        let mut dialled = Vec::new();
+        for _ in 0..3 {
+            dialled.push(
+                outbound_connect(&mgr_a.connect_context(), b_addr)
+                    .await
+                    .unwrap(),
+            );
+            // Time for whatever the node sends once a connection is made.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let (asked, accepted) = accepts.await.unwrap();
+        assert_eq!(accepted.len(), dialled.len());
+        // A client's first flight is two packets, and one that arrives
+        // apart from the other may be asked too: so at least three, and
+        // at most two where a later connection was let by.
+        assert!(asked >= 3, "asked {asked} times for three connections");
     }
 
     #[tokio::test]
@@ -1080,12 +1397,18 @@ mod tests {
         mgr_b.shutdown();
     }
 
-    /// A connection is counted under the address it was made from. A peer
-    /// that moves to another address while its connection lasts is still
-    /// counted under the first: the connection says the new address, and
-    /// what the manager says of it does not change.
+    /// A connection is counted under the address it was made from, and
+    /// closed once its peer is at another (decision 2026-10-22, memory
+    /// across connections, rule 16). A peer that moves to another port, as
+    /// a NAT may move it, keeps its connection. One that moves to another
+    /// address is still counted under the first until its connection is
+    /// closed, and then under neither.
+    ///
+    /// Not on a Mac: its loopback has 127.0.0.1 alone, and this moves to
+    /// 127.0.0.2. Nothing of the rule goes by the system.
     #[tokio::test]
-    async fn a_connection_that_moves_is_counted_under_the_address_it_was_made_from() {
+    #[cfg_attr(target_os = "macos", ignore = "its loopback has one address")]
+    async fn a_connection_whose_peer_moves_to_another_address_is_closed() {
         let id_a = make_test_identity();
         let id_b = make_test_identity();
         // The accepting end listens on every address of this machine.
@@ -1113,10 +1436,9 @@ mod tests {
         assert_eq!(mgr_b.address_of(&a_id), Some(first));
         assert_eq!(mgr_b.inbound_ips(&NodeId([0; 32])), [first]);
 
-        // The dialling end moves to another address of this machine, and
-        // goes on using the connection: a stream each way.
-        let moved = std::net::UdpSocket::bind("127.0.0.2:0").unwrap();
-        ep_a_moves.rebind(moved).unwrap();
+        // The dialling end moves to another port, and then to another
+        // address of this machine, and goes on using the connection: a
+        // stream each way.
         let at_a = mgr_a.get_connection(&b_id).unwrap().clone();
         let serve = at_b.clone();
         tokio::spawn(async move {
@@ -1128,27 +1450,44 @@ mod tests {
                 }
             }
         });
-        let mut seen = first;
-        for _ in 0..100 {
-            let (mut send, mut recv) = at_a.open_bi().await.unwrap();
-            send.write_all(&[7]).await.unwrap();
-            send.finish().unwrap();
-            let mut byte = [0u8; 1];
-            recv.read_exact(&mut byte).await.unwrap();
-            seen = at_b.remote_address().ip();
-            if seen == second {
-                break;
+        for to in [first, second] {
+            let moved = std::net::UdpSocket::bind((to, 0)).unwrap();
+            let now = moved.local_addr().unwrap();
+            ep_a_moves.rebind(moved).unwrap();
+            let mut seen = at_b.remote_address();
+            for _ in 0..100 {
+                let (mut send, mut recv) = at_a.open_bi().await.unwrap();
+                send.write_all(&[7]).await.unwrap();
+                send.finish().unwrap();
+                let mut byte = [0u8; 1];
+                recv.read_exact(&mut byte).await.unwrap();
+                seen = at_b.remote_address();
+                if seen == now {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            // The connection says where the peer is now.
+            assert_eq!(seen, now, "the connection did not move");
+            // What it is counted under is where it was made from.
+            assert_eq!(mgr_b.address_of(&a_id), Some(first));
+            assert_eq!(mgr_b.inbound_ips(&NodeId([0; 32])), [first]);
+            if to == first {
+                assert!(mgr_b.close_moved().is_empty(), "closed for its port");
+            }
         }
-        // The connection says where the peer is now.
-        assert_eq!(seen, second, "the connection did not move");
-        // What it is counted under is where it was made from.
-        assert_eq!(mgr_b.address_of(&a_id), Some(first));
-        assert_eq!(mgr_b.inbound_ips(&NodeId([0; 32])), [first]);
         assert_eq!(mgr_b.address_of(&NodeId([9; 32])), None);
         // The dialling end counts its peer under the address it dialled.
         assert_eq!(mgr_a.address_of(&b_id), Some(first));
+        assert!(mgr_a.close_moved().is_empty());
+
+        assert_eq!(mgr_b.close_moved(), std::slice::from_ref(&a_id));
+        assert!(mgr_b.inbound_ips(&NodeId([0; 32])).is_empty());
+        assert!(mgr_b.close_moved().is_empty(), "closed twice");
+        assert_eq!(mgr_b.reap_closed(), [a_id]);
+        let closed = tokio::time::timeout(Duration::from_secs(5), at_a.closed()).await;
+        let why = what_ended(&closed.expect("the peer was not told"));
+        assert_eq!(why, "closed by peer: moved (code 0)");
 
         mgr_a.shutdown();
         mgr_b.shutdown();

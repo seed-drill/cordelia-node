@@ -403,10 +403,11 @@ pub struct Hourly {
 }
 
 /// The hourly task of a personal node (decision 2026-10-09 §7.1,
-/// `AGENT_MESSAGE_CLEAR_INTERVAL_SECS`), at `now` by the node's clock,
-/// whatever the device's state: first the index rows of messages that
-/// have expired or are held at no live number are overwritten and
-/// dropped, in one write, with the kept values of the device's own of
+/// `AGENT_MESSAGE_CLEAR_INTERVAL_SECS`), at `now`, the time that what goes
+/// by age goes by (decision 2026-12-23 (forgetting), rule 1), whatever the
+/// device's state: first the index rows of messages that have expired or
+/// are held at no live number are overwritten and dropped, in one write,
+/// with the kept values of the device's own of
 /// every generation other than the one it stands applied under, and then
 /// what is kept of each such generation once none of its rows is left;
 /// then, in a write of its own, the marks' part ([`crate::marks`]): the
@@ -414,9 +415,10 @@ pub struct Hourly {
 /// days old; then, where the device stands applied, has sync on and has
 /// fetched the messages channel since it started (`fetched`), it clears
 /// its own expired messages at the relays
-/// ([`crate::sender::clear_expired`]); and last the truncating checkpoint
-/// runs, so that what was overwritten stands in the log no longer than an
-/// hour.
+/// ([`crate::sender::clear_expired`]); then the secrets it left 90 days ago
+/// go ([`crate::forgetting::left_by_age`]); and last the truncating
+/// checkpoint runs, so that what was overwritten stands in the log no
+/// longer than an hour.
 ///
 /// Which channel the device stands applied under is read before the
 /// write: where it cannot be read, no generation goes, and what has
@@ -453,6 +455,17 @@ pub fn hourly(
     // its own: an error there takes back nothing of the rest.
     if let Err(e) = crate::shared::hourly(conn, &identity.public_key(), now) {
         tracing::warn!(error = %e, "could not keep this device's shared channels");
+    }
+    // The secrets of the changes it left, whose 90 days are up (decision
+    // 2026-12-23 (forgetting), rule 2): before the checkpoint, so that none
+    // stands in the log after it.
+    match in_one(conn, || crate::forgetting::left_by_age(conn, now)) {
+        Ok(0) => {}
+        Ok(forgotten) => tracing::info!(
+            forgotten,
+            "forgot the secrets that this device left 90 days ago"
+        ),
+        Err(e) => tracing::warn!(error = %e, "could not forget the secrets this device left"),
     }
     // The checkpoint runs whether or not the drop, the marks' part or the
     // clearing could (§7.1).

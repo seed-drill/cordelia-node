@@ -1,12 +1,17 @@
 //! What a device keeps of channels made anew (decision 2026-10-10 §3.5,
-//! §7; decision 2026-10-24, rules 23 to 26): the tables of schema step 32.
+//! §7; decision 2026-10-24, rules 23 to 26): the tables of schema step 32,
+//! and of step 40.
 //!
-//! - **The offers read** (`shared_anew_offers`): for each channel and each
-//!   key that wrote an offer there that this device read, what the offer
-//!   says, kept apart from the store, so that a key let go keeps its offer
-//!   (§6.3, "a quiet key is let go"), and a channel moved from keeps the
-//!   keys its offer sealed to ("not moved yet"). The seal for this
-//!   device's own key is kept with it, where the offer seals to it.
+//! - **The offers read** (`shared_anew_offers`): for each channel, each key
+//!   that wrote an offer there that this device read, and each new channel
+//!   that it offered, what the offer says. It is kept apart from the store,
+//!   so that an offer outlives its entry (§6.3), and a channel moved from
+//!   keeps the keys its offer sealed to ("not moved yet"). **A row is
+//!   written once, and nothing that a key writes later changes it or takes
+//!   it away** ([`keep_offer`]): it is the fact that this device read a
+//!   reset, which pauses the channel (rule 26). The seal for this device's
+//!   own key is kept with it, where the offer seals to it, until the device
+//!   has moved ([`forget_seals_in`]).
 //! - **The channels this device made anew** (`shared_anew_made`): the old
 //!   channel, the new one, the offer's revision, and whether the old
 //!   channel's entries wait for the offer to be at each relay of its card.
@@ -26,7 +31,6 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use cordelia_core::CordeliaError;
-use cordelia_core::protocol::OLD_SEALED_SECRET_BYTES;
 
 fn storage(e: rusqlite::Error) -> CordeliaError {
     CordeliaError::Storage(e.to_string())
@@ -41,100 +45,83 @@ pub struct OfferRow {
     pub channel: [u8; 32],
     /// The key that wrote it, in whose slot it is.
     pub maker: [u8; 32],
-    /// The revision of the record this device read.
-    pub rev: u64,
     /// The time it says it was made, by its maker's clock.
     pub made: u64,
     /// The new channel's ID.
     pub new_channel: [u8; 32],
     /// The new card's relays, as a card holds them.
     pub relays: Vec<u8>,
-    /// Each key it seals to, in its order.
+    /// Each key it seals to, in the order of their bytes, whatever the
+    /// offer's is (decision 2026-10-10 §7).
     pub sealed_to: Vec<[u8; 32]>,
     /// The seal for this device's key, where it seals to it.
     pub own_seal: Option<Vec<u8>>,
-    /// When this device first held this revision of it.
+    /// When this device first read it.
     pub first_held: i64,
     /// Whether a person said, at a terminal, to stay in the old channel
     /// after this device read it (decision 2026-10-24, rule 26).
     pub stayed: bool,
 }
 
+/// `keys` in the order of their bytes.
+fn in_order(keys: &[[u8; 32]]) -> Vec<[u8; 32]> {
+    let mut keys = keys.to_vec();
+    keys.sort_unstable();
+    keys
+}
+
 fn offer_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<OfferRow> {
-    let sealed: Vec<u8> = row.get(6)?;
+    let sealed: Vec<u8> = row.get(5)?;
     Ok(OfferRow {
         channel: row.get(0)?,
         maker: row.get(1)?,
-        rev: row.get::<_, i64>(2)? as u64,
-        made: row.get::<_, i64>(3)? as u64,
-        new_channel: row.get(4)?,
-        relays: row.get(5)?,
-        sealed_to: sealed.as_chunks::<32>().0.to_vec(),
-        own_seal: row.get(7)?,
-        first_held: row.get(8)?,
-        stayed: row.get::<_, i64>(9)? == 1,
+        made: row.get::<_, i64>(2)? as u64,
+        new_channel: row.get(3)?,
+        relays: row.get(4)?,
+        sealed_to: in_order(sealed.as_chunks::<32>().0),
+        own_seal: row.get(6)?,
+        first_held: row.get(7)?,
+        stayed: row.get::<_, i64>(8)? == 1,
     })
 }
 
-/// The columns of an offer read, as [`offer_of`] reads them: its seal for
-/// this device is the hybrid seal where it holds one, and else the old
-/// seal of a row kept before (decision 2026-12-16 (post-quantum seals),
-/// schema step 35).
-const OFFER_COLUMNS: &str = "channel, maker, rev, made, new_channel, relays, sealed_to, \
-                             coalesce(hybrid_seal, own_seal), first_held, stayed";
+/// The columns of an offer read, as [`offer_of`] reads them.
+const OFFER_COLUMNS: &str =
+    "channel, maker, made, new_channel, relays, sealed_to, own_seal, first_held, stayed";
 
-/// Keep `offer`, read at its revision: it takes the place of what was kept
-/// of that key's record in that channel. A revision this device read before,
-/// and a later revision that says the same (the record written again above
-/// a relay's other entry), keep its first holding and whether a person
-/// stayed after it: a stay is undone only by an offer that says something
-/// else.
-pub fn keep_offer(conn: &Connection, offer: &OfferRow) -> Result<(), CordeliaError> {
-    let kept = offer_from(conn, &offer.channel, &offer.maker)?;
-    let (first_held, stayed) = match kept {
-        Some(kept)
-            if kept.rev == offer.rev
-                || (kept.made == offer.made
-                    && kept.new_channel == offer.new_channel
-                    && kept.relays == offer.relays
-                    && kept.sealed_to == offer.sealed_to
-                    && kept.own_seal == offer.own_seal) =>
-        {
-            (kept.first_held, kept.stayed)
-        }
-        _ => (offer.first_held, offer.stayed),
-    };
-    let sealed: Vec<u8> = offer.sealed_to.iter().flatten().copied().collect();
-    // A seal of the old length goes where a row kept before holds one; any
-    // other, the hybrid seal, in its own column, whose check holds it to
-    // its length.
-    let (own_seal, hybrid_seal) = match offer.own_seal.as_deref() {
-        Some(seal) if seal.len() == OLD_SEALED_SECRET_BYTES => (Some(seal), None),
-        seal => (None, seal),
-    };
-    conn.execute(
-        "INSERT OR REPLACE INTO shared_anew_offers (channel, maker, rev, made, new_channel,
-                 relays, sealed_to, own_seal, hybrid_seal, first_held, stayed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        params![
-            &offer.channel[..],
-            &offer.maker[..],
-            offer.rev as i64,
-            offer.made as i64,
-            &offer.new_channel[..],
-            offer.relays,
-            sealed,
-            own_seal,
-            hybrid_seal,
-            first_held,
-            stayed as i64,
-        ],
-    )
-    .map_err(storage)?;
-    Ok(())
+/// Keep `offer`, where none of its maker into its new channel is kept in
+/// that channel. One that is stays as it was read first, with whether a
+/// person stayed after it: so a record written again changes nothing, and
+/// neither does one that says less. Returns whether it is new.
+pub fn keep_offer(conn: &Connection, offer: &OfferRow) -> Result<bool, CordeliaError> {
+    let sealed: Vec<u8> = in_order(&offer.sealed_to)
+        .iter()
+        .flatten()
+        .copied()
+        .collect();
+    let kept = conn
+        .execute(
+            "INSERT INTO shared_anew_offers (channel, maker, made, new_channel, relays, sealed_to,
+                     own_seal, first_held, stayed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT (channel, maker, new_channel) DO NOTHING",
+            params![
+                &offer.channel[..],
+                &offer.maker[..],
+                offer.made as i64,
+                &offer.new_channel[..],
+                offer.relays,
+                sealed,
+                offer.own_seal,
+                offer.first_held,
+                offer.stayed as i64,
+            ],
+        )
+        .map_err(storage)?;
+    Ok(kept == 1)
 }
 
-/// What was kept of the offer of `maker` in `channel`.
+/// The offer of `maker` in `channel` that this device read last.
 pub fn offer_from(
     conn: &Connection,
     channel: &[u8; 32],
@@ -142,7 +129,8 @@ pub fn offer_from(
 ) -> Result<Option<OfferRow>, CordeliaError> {
     conn.query_row(
         &format!(
-            "SELECT {OFFER_COLUMNS} FROM shared_anew_offers WHERE channel = ?1 AND maker = ?2"
+            "SELECT {OFFER_COLUMNS} FROM shared_anew_offers WHERE channel = ?1 AND maker = ?2
+                 ORDER BY first_held DESC, rowid DESC LIMIT 1"
         ),
         params![&channel[..], &maker[..]],
         offer_of,
@@ -151,16 +139,12 @@ pub fn offer_from(
     .map_err(storage)
 }
 
-/// The key `maker` wrote an empty record over its offer in `channel`, at a
-/// higher revision: it offers nothing there now.
-pub fn forget_offer(
-    conn: &Connection,
-    channel: &[u8; 32],
-    maker: &[u8; 32],
-) -> Result<(), CordeliaError> {
+/// The row of `offer` goes, for the bound on what is kept of a channel. An
+/// offer never goes for what its maker writes later.
+pub fn forget_offer(conn: &Connection, offer: &OfferRow) -> Result<(), CordeliaError> {
     conn.execute(
-        "DELETE FROM shared_anew_offers WHERE channel = ?1 AND maker = ?2",
-        params![&channel[..], &maker[..]],
+        "DELETE FROM shared_anew_offers WHERE channel = ?1 AND maker = ?2 AND new_channel = ?3",
+        params![&offer.channel[..], &offer.maker[..], &offer.new_channel[..]],
     )
     .map_err(storage)?;
     Ok(())
@@ -170,7 +154,7 @@ pub fn forget_offer(
 pub fn offers_in(conn: &Connection, channel: &[u8; 32]) -> Result<Vec<OfferRow>, CordeliaError> {
     conn.prepare(&format!(
         "SELECT {OFFER_COLUMNS} FROM shared_anew_offers WHERE channel = ?1
-             ORDER BY first_held, maker"
+             ORDER BY first_held, maker, new_channel"
     ))
     .map_err(storage)?
     .query_map([&channel[..]], offer_of)
@@ -186,7 +170,7 @@ pub fn offers_into(
 ) -> Result<Vec<OfferRow>, CordeliaError> {
     conn.prepare(&format!(
         "SELECT {OFFER_COLUMNS} FROM shared_anew_offers WHERE new_channel = ?1
-             ORDER BY first_held, maker"
+             ORDER BY first_held, maker, new_channel"
     ))
     .map_err(storage)?
     .query_map([&new_channel[..]], offer_of)
@@ -210,6 +194,21 @@ pub fn stay(conn: &Connection, channel: &[u8; 32]) -> Result<usize, CordeliaErro
 pub fn forget_offers_in(conn: &Connection, channel: &[u8; 32]) -> Result<(), CordeliaError> {
     conn.execute(
         "DELETE FROM shared_anew_offers WHERE channel = ?1",
+        [&channel[..]],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
+/// The seal for this device goes from every offer read in `channel`: the
+/// device has moved from it (decision 2026-12-23 (forgetting), rule 3). A
+/// seal opens to the new channel's seed with the device's own key, which is
+/// on the same disk. Everything else an offer says stays: who made it, and
+/// the keys it sealed to, which say who has not moved yet (decision
+/// 2026-10-10 §7).
+pub fn forget_seals_in(conn: &Connection, channel: &[u8; 32]) -> Result<(), CordeliaError> {
+    conn.execute(
+        "UPDATE shared_anew_offers SET own_seal = NULL WHERE channel = ?1 AND own_seal IS NOT NULL",
         [&channel[..]],
     )
     .map_err(storage)?;
@@ -511,50 +510,54 @@ mod tests {
         conn
     }
 
-    fn offer(maker: u8, rev: u64) -> OfferRow {
+    /// An offer of `maker` into the channel `new`, read at `at`.
+    fn offer(maker: u8, new: u8, at: i64) -> OfferRow {
         OfferRow {
             channel: [1; 32],
             maker: [maker; 32],
-            rev,
             made: 9,
-            new_channel: [2; 32],
+            new_channel: [new; 32],
             relays: vec![1; 33],
-            sealed_to: vec![[3; 32], [4; 32]],
+            sealed_to: vec![[4; 32], [3; 32]],
             own_seal: None,
-            first_held: 10 + rev as i64,
+            first_held: at,
             stayed: false,
         }
     }
 
-    /// An offer read again at its revision keeps its first holding and a
-    /// stay; so does the same offer at a later revision (the record written
-    /// again above a relay's other entry: the review of slice 8, low 7); an
-    /// offer that says something else is new; an empty record over it ends
-    /// it.
+    /// An offer is kept as it was read first, whatever its maker writes
+    /// later into the same channel, with its first reading and a stay. One
+    /// into another channel is another offer, and stands beside it. The keys
+    /// are kept in the order of their bytes, whatever order the maker wrote
+    /// (decision 2026-10-10 §7).
     #[test]
-    fn an_offer_is_kept_by_its_revision() {
+    fn an_offer_is_kept_as_it_was_read_first() {
         let conn = conn();
-        keep_offer(&conn, &offer(5, 1)).unwrap();
+        assert!(keep_offer(&conn, &offer(5, 2, 11)).unwrap());
         assert_eq!(stay(&conn, &[1; 32]).unwrap(), 1);
-        keep_offer(&conn, &offer(5, 1)).unwrap();
-        let kept = offer_from(&conn, &[1; 32], &[5; 32]).unwrap().unwrap();
-        assert_eq!((kept.first_held, kept.stayed), (11, true));
-        assert_eq!(kept.sealed_to, vec![[3; 32], [4; 32]]);
-        keep_offer(&conn, &offer(5, 2)).unwrap();
-        let kept = offer_from(&conn, &[1; 32], &[5; 32]).unwrap().unwrap();
-        assert_eq!((kept.rev, kept.first_held, kept.stayed), (2, 11, true));
-        let other = OfferRow {
-            new_channel: [6; 32],
-            ..offer(5, 3)
+        let says_less = OfferRow {
+            sealed_to: vec![[9; 32]],
+            own_seal: None,
+            ..offer(5, 2, 12)
         };
-        keep_offer(&conn, &other).unwrap();
-        let kept = offer_from(&conn, &[1; 32], &[5; 32]).unwrap().unwrap();
-        assert_eq!((kept.rev, kept.first_held, kept.stayed), (3, 13, false));
-        assert_eq!(offers_into(&conn, &[6; 32]).unwrap().len(), 1);
-        keep_offer(&conn, &offer(5, 4)).unwrap();
-        assert_eq!(offers_into(&conn, &[2; 32]).unwrap().len(), 1);
-        forget_offer(&conn, &[1; 32], &[5; 32]).unwrap();
-        assert!(offers_in(&conn, &[1; 32]).unwrap().is_empty());
+        for again in [offer(5, 2, 12), says_less] {
+            assert!(!keep_offer(&conn, &again).unwrap());
+            let kept = offer_from(&conn, &[1; 32], &[5; 32]).unwrap().unwrap();
+            assert_eq!((kept.first_held, kept.stayed), (11, true));
+            assert_eq!(kept.sealed_to, [[3; 32], [4; 32]]);
+        }
+        assert!(keep_offer(&conn, &offer(5, 6, 13)).unwrap());
+        assert!(keep_offer(&conn, &offer(7, 6, 14)).unwrap());
+        let last = offer_from(&conn, &[1; 32], &[5; 32]).unwrap().unwrap();
+        assert_eq!((last.new_channel, last.stayed), ([6; 32], false));
+        assert_eq!(offers_into(&conn, &[6; 32]).unwrap().len(), 2);
+        forget_offer(&conn, &last).unwrap();
+        let left: Vec<([u8; 32], bool)> = offers_in(&conn, &[1; 32])
+            .unwrap()
+            .into_iter()
+            .map(|offer| (offer.maker, offer.stayed))
+            .collect();
+        assert_eq!(left, [([5; 32], true), ([7; 32], false)]);
     }
 
     /// A mark of not clean takes the later time, as a later removal counts

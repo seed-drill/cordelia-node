@@ -756,7 +756,9 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                 );
                 // What the mapping carried for the name, from what the
                 // relays hold of the generations that this device left.
-                for line in carry_cmd::carried_lines(&settings["carried"]) {
+                let carried = &settings["carried"];
+                let lines = carry_cmd::carried_lines(carried).into_iter();
+                for line in lines.chain(carry_cmd::the_rest_says(carried)) {
                     println!("{line}");
                 }
                 // Say so when the folder synced may not be the one Claude Code
@@ -1352,6 +1354,9 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
 
     let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
     let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
+    // A file's name, or a line or a path that may hold one: another device
+    // may have chosen it (decision 2026-10-04 §16).
+    let named = |v: &serde_json::Value| history_cmd::printable(&text(v));
 
     println!(
         "Cordelia syncs Claude Code memory in {}",
@@ -1379,7 +1384,7 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
             Some(cwd) => short_path(cwd),
             None => short_path(&text(&f["folder"])),
         };
-        rows.push(vec![
+        rows.push(printable_row(vec![
             place,
             sync_label(&text(&f["project"])),
             match stays_here {
@@ -1387,7 +1392,7 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
                 None => folder_state(f),
             },
             folder_activity(f),
-        ]);
+        ]));
     }
     print_columns(&rows);
     // Each folder's subscriptions to shared channels (decision 2026-10-10
@@ -1413,19 +1418,19 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
         for s in list(&f["skipped"]) {
             println!(
                 "  not synced (not a plain text file that Cordelia can sync): {}/memory/{}",
-                short_path(&text(&f["folder"])),
-                text(&s)
+                short_path(&named(&f["folder"])),
+                named(&s)
             );
         }
         for s in list(&f["too_large"]) {
             println!(
                 "  not synced (its name and its text are larger than 60 KB): {}/memory/{}",
-                short_path(&text(&f["folder"])),
-                text(&s)
+                short_path(&named(&f["folder"])),
+                named(&s)
             );
         }
         for c in list(&f["conflict_files"]) {
-            println!("  conflict to merge: {}", short_path(&text(&c)));
+            println!("  conflict to merge: {}", short_path(&named(&c)));
         }
     }
 
@@ -1477,7 +1482,7 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
         println!("Only mapped folders sync. Run cordelia sync map <folder> to sync one.");
     }
     for e in list(&report["errors"]) {
-        println!("error: {}", text(&e));
+        println!("error: {}", named(&e));
     }
     Ok(())
 }

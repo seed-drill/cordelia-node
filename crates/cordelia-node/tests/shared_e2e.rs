@@ -112,7 +112,7 @@ fn accepting(n: &Node, key: &str, name: &str) -> AtTerminal {
         .says("Type yes to go on")
         .types("yes");
     at.says_one_of(&[
-        "This device asks your relays for the channel that",
+        "This device asks your relays for the channel until ",
         "Asking your relays for what",
     ]);
     at
@@ -1910,7 +1910,9 @@ impl Shared3 {
 /// laptop and phone, Bob's desktop and Carol's tablet hold the channel; the
 /// list shows Bob's and Carol's keys and Alice's phone as staying, and asks
 /// of Bob and Carol alone; an empty line and `yes` are asked again; the
-/// offer seals to exactly the key answered `keep` and Alice's own devices.
+/// offer seals to exactly the key answered `keep` and Alice's own devices,
+/// and has them in the order of their bytes at the relay, which says
+/// nothing of whose they are (§2.4, §7).
 #[test]
 fn shared_anew_asks_of_each_key_and_suggests_nothing() {
     let three = Shared3::new();
@@ -1955,8 +1957,7 @@ fn shared_anew_asks_of_each_key_and_suggests_nothing() {
     // phone.
     let card = card_of_node(&three.alice, &old);
     let offer = offer_at(&three.relay, &card, &key_of(&three.alice));
-    let mut sealed: Vec<[u8; 32]> = offer.seals.iter().map(|seal| seal.key).collect();
-    sealed.sort();
+    let sealed: Vec<[u8; 32]> = offer.seals.iter().map(|seal| seal.key).collect();
     let mut expected: Vec<[u8; 32]> = [&three.alice, &three.bob, &phone]
         .iter()
         .map(|n| cordelia_crypto::bech32::decode_public_key(&key_of(n)).unwrap())
@@ -2105,7 +2106,7 @@ fn a_key_left_out_reads_nothing_of_the_new_channel() {
         (status == 409 && message.contains("without you")).then_some(message)
     });
     assert!(
-        refused.contains("No device that this device shows reset"),
+        refused.contains("This device read no reset of"),
         "{refused}"
     );
     assert_eq!(held_at(&three.carol, &new), 0);
@@ -2204,6 +2205,175 @@ fn send_refused(n: &Node, dir: &Path, name: &str, body: &str) -> Option<String> 
     (!said.status.success()).then(|| err_of(&said))
 }
 
+/// Whether `n` keeps an offer of `maker` in the channel `channel`.
+fn offer_kept(n: &Node, channel: &[u8; 32], maker: &str) -> bool {
+    let maker = cordelia_crypto::bech32::decode_public_key(maker).unwrap();
+    let db = store_of(n);
+    cordelia_storage::shared_anew::offer_from(&db, channel, &maker)
+        .unwrap()
+        .is_some()
+}
+
+/// The database of `n`, opened beside it, or while it is stopped.
+fn store_of(n: &Node) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(n.data_dir().join("cordelia.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    db
+}
+
+/// `n`, stopped, is as after 31 days in which nobody wrote in its shared
+/// channels: each time that it held an entry of a key there is that much
+/// earlier.
+fn a_month_goes_by(n: &Node) {
+    let set = store_of(n)
+        .execute(
+            "UPDATE shared_keys SET first_held = first_held - ?1, last_held = last_held - ?1",
+            [31 * 24 * 60 * 60],
+        )
+        .unwrap();
+    assert!(set > 0, "{}: no key held", n.name);
+}
+
+/// Wait until `n` has let each of `quiet` go in the channel `channel`: its
+/// own hourly work does, once a relay agrees what time it is.
+fn has_let_go_of(all: &[&Node], n: &Node, channel: &[u8; 32], quiet: &[&Node]) {
+    wait_for("the quiet keys are let go", all, 180, || {
+        let db = store_of(n);
+        let row = cordelia_storage::shared::channel(&db, channel).unwrap()?;
+        quiet
+            .iter()
+            .all(|quiet| {
+                let key = cordelia_crypto::bech32::decode_public_key(&key_of(quiet)).unwrap();
+                cordelia_storage::shared::key(&db, row.id, &key)
+                    .unwrap()
+                    .is_some_and(|key| key.bytes_stored == 0)
+            })
+            .then_some(())
+    });
+}
+
+/// A send into `name` on `n` in `dir` is refused, as an offer pauses the
+/// channel: what it says.
+fn is_paused(n: &Node, dir: &Path, name: &str) -> String {
+    let said = send_refused(n, dir, name, "into the old channel")
+        .expect("a send into a paused channel is refused");
+    assert!(
+        said.contains("Your devices send nothing more there."),
+        "{said}"
+    );
+    said
+}
+
+/// A pause lasts until the person moves or stays (decision 2026-10-24
+/// (removal), rule 26, amended 23 December; T16): Alice, Bob and Carol hold a
+/// channel. Bob's device has let the two others go, as quiet for 30 days.
+/// Alice resets the channel without Carol, whom Bob's device shows no more:
+/// it pauses all the same, and says that it shows nobody who is left out. It
+/// lets Alice go again, who writes nothing more there. The pause stands: a
+/// send is refused, and nothing of Bob's reaches the old channel at the
+/// relay. He moves then, and writes in the new one.
+#[test]
+fn a_pause_lasts_once_the_device_that_made_the_reset_is_quiet() {
+    let mut three = Shared3::new();
+    let old = id_filed(&three.bob, "review").unwrap();
+    three.bob.stop();
+    a_month_goes_by(&three.bob);
+    three.bob.start();
+    let all = three.all();
+    has_let_go_of(&all, &three.bob, &old, &[&three.alice, &three.carol]);
+    makes_anew(
+        &three.alice,
+        "design-review",
+        &[(key_of(&three.bob), "keep"), (key_of(&three.carol), "out")],
+        &[],
+    );
+    let new = id_filed(&three.alice, "design-review").unwrap();
+    let asks = offer_read(&all, &three.bob, "review", None);
+    assert!(
+        asks.contains("This device shows no device that is left out."),
+        "{asks}"
+    );
+    let before = at_the_relay_by(&three.relay, &old, &key_of(&three.bob));
+    let said = is_paused(&three.bob, &three.bob_dir, "review");
+    assert!(!said.contains("0 devices"), "{said}");
+
+    three.bob.stop();
+    a_month_goes_by(&three.bob);
+    three.bob.start();
+    let all = three.all();
+    has_let_go_of(&all, &three.bob, &old, &[&three.alice]);
+    is_paused(&three.bob, &three.bob_dir, "review");
+    let after = at_the_relay_by(&three.relay, &old, &key_of(&three.bob));
+    assert_eq!(after, before, "nothing of Bob's reached the old channel");
+    moves(&all, &three.bob, "review", None);
+    assert_eq!(id_filed(&three.bob, "review"), Some(new));
+    let (bob, dir) = (&three.bob, &three.bob_dir);
+    sends_into(&all, bob, dir, "review", &[], "in the new channel");
+}
+
+/// A person whom a reset left out, and who then accepts the new channel, is
+/// told to drop the old one, and writes nothing more there (decision
+/// 2026-10-24 (removal), rule 26, amended 23 December; T16): Alice resets the
+/// channel and leaves Bob and Carol out. Bob's agent writes nothing more in
+/// the old one, where Carol reads, and is told to ask for the new one. Alice
+/// shares it with him, and he accepts it under another name, as his has the
+/// first. His agent's next send into the old one is refused, and nothing of
+/// it reaches the relay. The refusal and `cordelia status` say which channel
+/// is the new one, and how to leave the old one. He drops it, and writes in
+/// the new one.
+#[test]
+fn a_person_who_accepts_the_new_channel_is_told_to_drop_the_old_one() {
+    let three = Shared3::new();
+    let all = three.all();
+    let (bob, dir) = (&three.bob, &three.bob_dir);
+    let old = id_filed(bob, "review").unwrap();
+    makes_anew(
+        &three.alice,
+        "design-review",
+        &[(key_of(bob), "out"), (key_of(&three.carol), "out")],
+        &[],
+    );
+    wait_for("Bob reads the offer without him", &all, 300, || {
+        offer_kept(bob, &old, &key_of(&three.alice)).then_some(())
+    });
+    let before = at_the_relay_by(&three.relay, &old, &key_of(bob));
+    let said = is_paused(bob, dir, "review");
+    for says in [
+        "The reset was without you. This can happen when the device that made it has no name for \
+         yours. Ask its person, or another member, to share the new channel with you.",
+        "To go on in the old channel, run cordelia shared stay review, in a terminal. A device \
+         that the reset removed can then read what you write there.",
+    ] {
+        assert!(said.contains(says), "{said}");
+    }
+
+    shares(&three.alice, "design-review", &key_of(bob));
+    accepting(bob, &key_of(&three.alice), "review-2").ends();
+    holds_in_the_end(&all, bob, "review-2");
+    let new = id_filed(bob, "review-2").unwrap();
+    assert_eq!(id_filed(&three.alice, "design-review"), Some(new));
+    let said = is_paused(bob, dir, "review");
+    let says = "You have the new channel, as \"review-2\". To leave the old one, run cordelia \
+                shared drop review. Then subscribe your agent to the new one. Or stay with \
+                cordelia shared stay review, in a terminal.";
+    assert!(said.contains(says), "{said}");
+    let status = bob.cli(&["status"]);
+    let line = status.lines().find(|line| line.contains(says));
+    let line = line.unwrap_or_else(|| panic!("{status}"));
+    assert!(line.starts_with("  Shared:    ("), "{line}");
+    assert!(line.contains(" reset \"review\" on "), "{line}");
+    let after = at_the_relay_by(&three.relay, &old, &key_of(bob));
+    assert_eq!(after, before, "nothing more of Bob's in the old channel");
+
+    let mut at = bob.at_terminal(&["shared", "drop", "review"]);
+    at.says("Type yes to go on").types("yes");
+    at.done();
+    assert_eq!(id_filed(bob, "review"), None);
+    assert!(!bob.cli(&["status"]).contains(" reset \"review\" on "));
+    subscribes(bob, dir, "review-2");
+    sends_into(&all, bob, dir, "review-2", &[], "in the new channel");
+}
+
 /// `cordelia remove-device <key>` on `device`, a device that the change
 /// before does not list, at a terminal: it lists this machine, asks nothing
 /// else, and is given its yes and the phrase `words`. The command, still
@@ -2288,23 +2458,37 @@ fn a_removal_makes_each_shared_channel_anew_and_the_removed_device_reads_nothing
     let before_yes = at.said.clone();
     assert!(
         before_yes.contains(
-            "This change resets these shared channels without the removed device: \"review\". \
-             Each other member moves with a yes of their own."
+            "This also resets your shared channels. The removed device can then read nothing new \
+             from you there."
         ),
         "{before_yes}"
     );
-    // Who stays, before the yes (rule 24).
-    assert!(
-        before_yes.contains(
-            "In each channel, your own devices stay. A channel of a repository that this device \
-             is subscribed to keeps the devices that its list names. Any other channel keeps a \
-             device only if this device saw it there."
-        ),
-        "{before_yes}"
+    // Who stays, before the yes (rule 24). It is an ordinary removal, and
+    // says nothing of a theft.
+    let bobs = format!(
+        "({}) \"bob\": {}",
+        six_words_of(&key_of(&bob)),
+        key_of(&bob)
     );
-    at.says("The wait has ended.")
-        .says("\"review\" is reset without the device that you removed. It is channel ")
-        .says(PUT_THE_LINE)
+    for said in [
+        "These devices of other people stay:",
+        &bobs,
+        "Anyone else is left out.",
+    ] {
+        assert!(before_yes.contains(said), "{said}: {before_yes}");
+    }
+    assert!(!before_yes.contains("reads your memory"), "{before_yes}");
+    for not_said in ["does not belong", "stop. ", "can be false"] {
+        assert!(!before_yes.contains(not_said), "{not_said}: {before_yes}");
+    }
+    at.says("If the removed device is lost or stolen, take its access away in each repository")
+        .says("The wait has ended.")
+        .says("\"review\" is reset. It is channel ")
+        .says("The people who stay move when they say yes, on a device of theirs.")
+        .says(
+            "If the list of a repository names \"review\", put this in place of its channel line, \
+             in a pull request:",
+        )
         .says(&format!(" without 1 {}", key_of(&tablet)));
     drop(at);
     let new = id_filed(&desktop, "review").unwrap();
@@ -2371,7 +2555,7 @@ fn a_removal_makes_each_shared_channel_anew_and_the_removed_device_reads_nothing
         .types("yes");
     let said = at.done();
     assert!(
-        said.contains("Your devices write in \"review\" again"),
+        said.contains("This device writes in \"review\" again"),
         "{said}"
     );
     sends_into(
@@ -2418,6 +2602,170 @@ fn a_removal_makes_each_shared_channel_anew_and_the_removed_device_reads_nothing
     assert_eq!(held, 0);
 }
 
+/// The relay holds, in `channel`, as many bytes as it takes for one, or, with
+/// `full` false, as many as its entries make: at the most, a device whose
+/// record it holds there still writes over it, and it takes none from a device
+/// that never wrote there.
+fn full_at(relay: &Node, channel: &[u8; 32], full: bool) {
+    let most = cordelia_core::protocol::MAX_ENTRY_CHANNEL_BYTES_AT_RELAY as i64;
+    let db = store_of(relay);
+    let set = match full {
+        true => db.execute(
+            "UPDATE relay_channels SET bytes = ?2 WHERE channel_id = ?1",
+            rusqlite::params![&channel[..], most],
+        ),
+        false => db.execute(
+            "UPDATE relay_channels SET bytes = bytes - ?2 + 1048576 WHERE channel_id = ?1",
+            rusqlite::params![&channel[..], most],
+        ),
+    };
+    assert_eq!(set.unwrap(), 1, "the relay holds the channel");
+}
+
+/// Add `device` to the devices of `from` once the channel `name`, which it
+/// then holds, is full at `relay`: the relay refuses its first record there.
+fn added_when_full(all: &[&Node], relay: &Node, from: &Node, device: &Node, name: &str) {
+    let channel = id_filed(from, name).unwrap();
+    full_at(relay, &channel, true);
+    adds(from, device, "desktop");
+    has_applied(device, 1, all);
+    sync_on(device);
+    holds_in_the_end(all, device, name);
+    wait_for("its record is refused", all, 300, || {
+        let status = status_json(device);
+        let channels = status["shared"]["channels"].as_array()?.clone();
+        let of = channels.iter().find(|of| of["name"] == name)?;
+        (of["refused_at_a_relay"].as_u64()? > 0).then_some(())
+    });
+    assert_eq!(at_the_relay_by(relay, &channel, &key_of(device)), 0);
+}
+
+/// What `cordelia status` says of a reset of `name` that no relay stored, on a
+/// device whose one relay is `relay`: the line, where it says it.
+fn says_not_read(n: &Node, name: &str) -> Option<String> {
+    let status = n.cli(&["status"]);
+    let said = status
+        .lines()
+        .find(|line| line.starts_with(&format!("  Shared:    \"{name}\": ")))
+        .filter(|line| line.contains(&not_read("removed")) || line.contains(&not_read("left out")))
+        .map(str::to_string);
+    let held = holds_of(&status_json(n)).contains(&"shared_reset_not_read".to_string());
+    assert_eq!(held, said.is_some(), "{status}");
+    said
+}
+
+/// What is said where a full relay stored no offer of a reset, by a removal
+/// (`removed`) or by hand (`left out`).
+fn not_read(took_out: &str) -> String {
+    format!(
+        "The other people in the channel did not read it. They still write in the old one, where \
+         each device that you {took_out} can read. Ask one of them to reset it too, with cordelia \
+         shared reset, without those devices. Ask them to share the new channel with you. While \
+         it is on, this device goes on trying for 30 days."
+    )
+}
+
+/// A removal whose reset no relay stores does not say that all is well
+/// (decision 2026-10-24 (removal), rule 23, amended 23 December; T16): Alice
+/// and Bob hold a channel that is full at its relay, and Alice adds her
+/// desktop, which writes nothing there. It removes her laptop. The end of the
+/// removal, and `cordelia status`, say that the relay did not store the reset,
+/// what Bob still does, and what to do; and the status is amber. Once the relay
+/// has room the device's next try is stored: nothing is said of it any more,
+/// and Bob's device stops in the old channel.
+#[test]
+fn a_reset_that_a_full_relay_refuses_is_not_said_to_be_read() {
+    let relay = relay_started();
+    let laptop = device_started_with_its_relays_key("laptop", &relay);
+    let words = makes_a_phrase(&laptop, "laptop");
+    sync_on(&laptop);
+    let bob = person("bob", &relay);
+    let desktop = device_started_with_its_relays_key("desktop", &relay);
+    let all = [&relay, &laptop, &bob, &desktop];
+    makes(&laptop, "review", &[]);
+    shares(&laptop, "review", &key_of(&bob));
+    accepting(&bob, &key_of(&laptop), "review").ends();
+    holds_in_the_end(&all, &bob, "review");
+    wait_for("the laptop holds Bob's key", &all, 300, || {
+        (channel_of(&laptop, "review")?["keys"] == 1).then_some(())
+    });
+    let old = id_filed(&laptop, "review").unwrap();
+    added_when_full(&all, &relay, &laptop, &desktop, "review");
+    wait_for("the desktop holds each key", &all, 300, || {
+        (channel_of(&desktop, "review")?["keys"] == 2).then_some(())
+    });
+    labels_key(&desktop, &key_of(&bob), "bob");
+
+    let mut at = removes_from_an_added(&desktop, &key_of(&laptop), &words);
+    at.says("The wait has ended.")
+        .says("\"review\" is reset on your own devices. It is channel ")
+        .says(" has no room for the reset, and did not store it. ")
+        .says(&not_read("removed"));
+    let said = at.done();
+    assert!(!said.contains("The people who stay move"), "{said}");
+    let line = says_not_read(&desktop, "review").expect("the status says it");
+    assert!(line.contains(" has no room for the reset, "), "{line}");
+    let level = status_json(&desktop)["level"].clone();
+    assert_eq!(level, "amber");
+    assert_eq!(at_the_relay_by(&relay, &old, &key_of(&desktop)), 0);
+    assert!(!offer_kept(&bob, &old, &key_of(&desktop)));
+
+    full_at(&relay, &old, false);
+    let after = [&relay, &bob, &desktop];
+    wait_for("the relay has the offer", &after, 300, || {
+        (at_the_relay_by(&relay, &old, &key_of(&desktop)) == 1).then_some(())
+    });
+    wait_for("nothing is said of it", &after, 60, || {
+        says_not_read(&desktop, "review").is_none().then_some(())
+    });
+    wait_for("Bob's device reads it", &after, 300, || {
+        offer_kept(&bob, &old, &key_of(&desktop)).then_some(())
+    });
+}
+
+/// `cordelia shared reset` says so too, and a member who resets the channel
+/// ends it (the same rule; T16): Alice, Bob and Carol hold a channel that is
+/// full at its relay, and Alice adds her desktop. She resets the channel there
+/// without Carol, and the relay stores no offer of hers. Bob, whose device
+/// wrote there before, resets it without Carol. The desktop, which holds the
+/// old channel no more, reads his offer all the same: it then says no more that
+/// nobody read hers.
+#[test]
+fn a_member_who_resets_the_channel_ends_what_a_refused_reset_says() {
+    let three = Shared3::new();
+    let desktop = device_started_with_its_relays_key("alices-desktop", &three.relay);
+    let (relay, bob, carol) = (&three.relay, &three.bob, &three.carol);
+    let all = [relay, &three.alice, bob, carol, &desktop];
+    added_when_full(&all, relay, &three.alice, &desktop, "design-review");
+    wait_for("the desktop holds each key", &all, 300, || {
+        (channel_of(&desktop, "design-review")?["keys"] == 3).then_some(())
+    });
+    let said = makes_anew(
+        &desktop,
+        "design-review",
+        &[(key_of(bob), "keep"), (key_of(carol), "out")],
+        &[],
+    );
+    assert!(said.contains(&not_read("left out")), "{said}");
+    let not_said = "The offer to move is in the old channel";
+    assert!(!said.contains(not_said), "{said}");
+    assert!(says_not_read(&desktop, "design-review").is_some());
+
+    let said = makes_anew(
+        bob,
+        "review",
+        &[(key_of(&three.alice), "keep"), (key_of(carol), "out")],
+        &[],
+    );
+    assert!(said.contains(not_said), "Bob's is stored: {said}");
+    assert!(!said.contains(" did not read it."), "{said}");
+    wait_for("the desktop reads Bob's reset", &all, 300, || {
+        says_not_read(&desktop, "design-review")
+            .is_none()
+            .then_some(())
+    });
+}
+
 /// A device of Alice's that knows both relays by their keys, started and
 /// connected: `one` her personal relay, `two` the shared channel's.
 fn with_both_relays(name: &'static str, one: &Node, two: &Node) -> Node {
@@ -2445,7 +2793,9 @@ fn with_both_relays(name: &'static str, one: &Node, two: &Node) -> Node {
 /// the laptop and the tablet. On the laptop, which holds the channel not
 /// clean, `shared move` is refused `not_clean`, with Bob's offer above it
 /// as a fault sealed to a device Alice removed; `shared anew` there makes
-/// it anew without the tablet.
+/// it anew without the tablet. The tablet had given Bob's device a name long
+/// before. The reset by hand shows it nowhere: it says that the device has no
+/// name from Alice, gives its device ID, and says to compare it.
 #[test]
 fn no_move_goes_into_a_channel_a_removed_key_reads() {
     let one = relay_started();
@@ -2476,6 +2826,11 @@ fn no_move_goes_into_a_channel_a_removed_key_reads() {
         300,
         || (channel_of(&bob, "review")?["keys"] == 2).then_some(()),
     );
+    labels_key(&tablet, &key_of(&bob), "alice-work");
+    wait_for("the laptop reads the tablet's name", &all, 300, || {
+        (channel_of(&laptop, "review")?["labelled"] == 1).then_some(())
+    });
+    acts_taken_long_ago(&[&laptop]);
     let old = id_filed(&laptop, "review").unwrap();
     let old_card = card_of_node(&laptop, &old);
     let unreached = "This device cannot reach these shared channels, so this change does not \
@@ -2487,7 +2842,7 @@ fn no_move_goes_into_a_channel_a_removed_key_reads() {
     at.says("The change is made (change 2)");
     assert!(at.said.contains(unreached), "{}", at.said);
     assert!(
-        !at.said.contains("This change resets these shared channels"),
+        !at.said.contains("This also resets your shared channels"),
         "{}",
         at.said
     );
@@ -2550,7 +2905,18 @@ fn no_move_goes_into_a_channel_a_removed_key_reads() {
     assert_eq!(id_filed(&laptop, "review"), Some(old));
 
     // Made anew on the laptop, without the tablet.
-    makes_anew(&laptop, "review", &[(key_of(&bob), "keep")], &[]);
+    let said = makes_anew(&laptop, "review", &[(key_of(&bob), "keep")], &[]);
+    let bobs = format!("({}) with no name from you", six_words_of(&key_of(&bob)));
+    assert!(
+        said.contains(&format!("Keep {bobs} in \"review\"?")),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!(", device ID {}", key_of(&bob))),
+        "{said}"
+    );
+    assert!(said.contains("Compare the device ID"), "{said}");
+    assert!(!said.contains("alice-work"), "{said}");
     let offer = offer_at(&two, &old_card, &key_of(&laptop));
     let sealed: Vec<String> = offer
         .seals
@@ -2617,13 +2983,16 @@ fn removed_device_holds_review(n: &Node, removed: &str) {
 
 /// A removal lists what the removed key did, with the command that undoes
 /// each (decision 2026-10-10 §3.5, property 9, T23): Bob's laptop accepts a
-/// channel from Alice's key, labels that key `alice` and subscribes an
-/// agent to the channel; Bob removes the laptop from his desktop:
-/// `remove-device` names each of the three with its undoing before its
-/// yes and at its end; `cordelia devices` on the desktop names them; a
-/// tablet added afterwards, which takes them after the laptop's cut time,
-/// names none; after `cordelia label <key> --none` that line is gone. The
-/// desktop took the acts long before the removal (`acts_taken_long_ago`).
+/// channel from Alice's key, labels that key `alice`, subscribes an agent to
+/// the channel, and resets it; Bob removes the laptop from his desktop.
+/// `remove-device` names at its end each act that still counts then, with
+/// what undoes it then: the label, and the subscription, which its reset
+/// took along; and that Alice is still in the channel that the laptop moved
+/// Bob out of, with what each of the two runs. Before its yes it says none
+/// of it. `cordelia devices` on the desktop names them; a tablet added
+/// afterwards, which takes them after the laptop's cut time, names none;
+/// after `cordelia label <key> --none` that line is gone. The desktop took
+/// the acts long before the removal (`acts_taken_long_ago`).
 #[test]
 fn a_removal_lists_what_the_removed_key_did_with_the_command_that_undoes_each() {
     let relay = relay_started();
@@ -2648,40 +3017,105 @@ fn a_removal_lists_what_the_removed_key_did_with_the_command_that_undoes_each() 
         let listed = listed(&desktop);
         (listed["subscriptions"].as_array()?.len() == 1).then_some(())
     });
+    // A removal names only a device that this one saw in the channel.
+    wait_for("the desktop saw Alice there", &all, 300, || {
+        (channel_of(&desktop, "review")?["keys"] == 2).then_some(())
+    });
+    // The laptop, in someone else's hands, resets the channel, and keeps
+    // Alice in the one it makes.
+    let first = id_filed(&laptop, "review").unwrap();
+    makes_anew(&laptop, "review", &[(alice_key.clone(), "keep")], &[]);
+    let thiefs = id_filed(&laptop, "review").unwrap();
+    wait_for("the desktop follows the reset", &all, 300, || {
+        (id_filed(&desktop, "review")? == thiefs
+            && !listed(&desktop)["subscriptions"].as_array()?.is_empty())
+        .then_some(())
+    });
     acts_taken_long_ago(&[&desktop]);
-    let lines = [
-        "\"review\" filed (channel ".to_string(),
-        format!(
-            "{AGENT} subscribed to \"review\": undo it with cordelia unsubscribe review --agent {AGENT}"
-        ),
-        format!(
-            "({}) named \"alice\": undo it with cordelia label {alice_key} --none, or cordelia \
-             label {alice_key} <name>",
-            six_words_of(&alice_key)
-        ),
-    ];
+    let six = six_words_of(&alice_key);
     let mut at = removes_from_an_added(&desktop, &key_of(&laptop), &words);
     at.says("The change is made (change 2)");
+    // Before the yes, that it looks like a theft, and nothing of what the
+    // laptop did: none of it bears on the yes, and no undo is right then.
     let before_yes = at.said.clone();
-    assert!(
-        before_yes.contains(
-            "What the removed device did in your shared channels that is still \
-                             in force"
-        ),
-        "{before_yes}"
-    );
-    for line in &lines {
-        assert!(before_yes.contains(line.as_str()), "{line}: {before_yes}");
+    for line in ["  \"review\": nobody", "Anyone else is left out."] {
+        assert!(before_yes.contains(line), "{line}: {before_yes}");
     }
-    // The removal made the channel anew: the filing and the subscription
-    // in force are now the desktop's, of the new channel, and the label
-    // is the one act of the laptop's still in force.
-    at.says("The wait has ended.").says(&lines[2]);
-    drop(at);
-    let lines = [lines[2].clone()];
+    for not_said in ["undo it", "subscribed to", "shared drop"] {
+        assert!(!before_yes.contains(not_said), "{not_said}: {before_yes}");
+    }
+    // What waiting costs is said first, before any word to stop.
+    let waiting = "Until you make this change, that device reads your memory.";
+    let said_at = |line: &str| before_yes.find(line).expect(&before_yes);
+    assert!(said_at(waiting) < said_at("To keep one now, stop."));
+    assert_eq!(before_yes.matches(waiting).count(), 1, "{before_yes}");
+    at.says("Take the access of the removed device away in each repository that it could push to.");
+    // At the end, each act that still counts, with what undoes it now. The
+    // reset made the channel this device's own act, and took the
+    // subscription along.
+    let words_of = |channel: &[u8; 32]| cordelia_crypto::fingerprint::shown(channel);
+    // The desktop says that the laptop made the reset where it read its
+    // offer before it followed the laptop's list, and else that it does not
+    // know who did. Which comes first is not this test's to say.
+    let (did, who_did) = match offer_kept(&desktop, &first, &key_of(&laptop)) {
+        true => ("moved your devices out of", ""),
+        false => (
+            "moved your devices on from",
+            "This device does not know who reset it. If a member did, do nothing: each device \
+             that stays moves by that reset. If the removed device did, do this. ",
+        ),
+    };
+    let left = format!(
+        "which you removed, {did} \"review\" (channel {}). It can still read what these devices \
+         of other people write there: ({six}) with no name from you, {alice_key}. \
+         {who_did}Share the new channel with each that belongs in it. Run cordelia share review \
+         <device ID>. They then run cordelia accept, as that command says. They must not run \
+         cordelia shared move: it leads to the channel that the removed device made.",
+        words_of(&first)
+    );
+    let lines = [
+        left,
+        format!(
+            "({six}) named \"alice\". If it was not you, undo it with cordelia label {alice_key} \
+             --none, or cordelia label {alice_key} <name>"
+        ),
+        format!(
+            "{AGENT} subscribed to \"review\". If it was not you, undo it with cordelia \
+             unsubscribe review --agent {AGENT}"
+        ),
+    ];
+    at.says("The wait has ended.")
+        .says("No device of another person stays in it.");
+    for line in &lines {
+        at.says(line);
+    }
+    let (well, said) = at.ends();
+    assert!(well, "{said}");
+    assert_eq!(
+        said.matches("subscribed to \"review\"").count(),
+        1,
+        "{said}"
+    );
+    assert!(!said.contains("shared drop"), "{said}");
+
+    // That line is right: `shared move` leads Alice to the laptop's channel,
+    // which it reads, and `share` and `accept` to the new one.
+    let new = id_filed(&desktop, "review").unwrap();
+    assert!(new != first && new != thiefs);
+    offer_read(&all, &alice, "design-review", None);
+    assert_eq!(seeds_held(&laptop, &thiefs), 1);
+    assert_eq!(seeds_held(&laptop, &new), 0);
+    shares(&desktop, "review", &alice_key);
+    accepting(&alice, &key_of(&desktop), "review").ends();
+    wait_for("Alice holds the new channel", &all, 300, || {
+        (id_filed(&alice, "review")? == new).then_some(())
+    });
+    let lines = [lines[1].clone(), lines[2].clone()];
     let named = |n: &Node| n.cli(&["devices"]);
     let shown = named(&desktop);
-    assert!(shown.contains(lines[0].as_str()), "{shown}");
+    for line in &lines {
+        assert!(shown.contains(line.as_str()), "{line}: {shown}");
+    }
     // A tablet added afterwards takes the laptop's act after the
     // laptop's removal, past its cut time: it counts for nothing there,
     // and is named nowhere on it (decision 2026-10-24 (removal), rule 6;
@@ -2723,13 +3157,20 @@ fn recovers(new: &Node, words: &str, answers: &[&str]) -> AtTerminal {
 /// 2026-10-10 §3.5, property 20): Alice's laptop files a channel shared
 /// with Bob, subscribes an agent and labels Bob's key; her desktop
 /// subscribes another. She recovers on a new machine, the laptop answered
-/// as in someone else's hands and the desktop as still had: the look
-/// prints, before its yes, each channel, subscription and label it brings
-/// back with the device that made it, the laptop's acts with what undoes
-/// each, and the desktop's as passed over until it is added again; the end
-/// of the look prints them again; the new machine then holds the channel,
-/// and makes it anew once it has read it, sealed to itself alone (decision
-/// 2026-10-24, rule 24).
+/// as in someone else's hands and the desktop as still had: before its yes
+/// the command says each channel, subscription and name that it brings back,
+/// and the desktop's act as passed over until it is added again; after the
+/// copy, the laptop's acts with what undoes each.
+///
+/// **No channel is reset while sync is off, which it is on a new machine,
+/// and the command says so** (§3.5, amended 23 December). `cordelia sync
+/// claude` is what the reset needs: the machine then reads the channel and
+/// makes it anew, sealed to itself alone (decision 2026-10-24, rule 24). The
+/// status names the channel until then, and never a command that is refused.
+/// Then `cordelia recover`, run again, asks for no phrase, changes nothing,
+/// and says that Bob was left out, with the command that shares the new
+/// channel with him, also once the node has started again. What he writes
+/// there the laptop cannot read.
 #[test]
 fn a_recovery_brings_the_shared_channels_back_and_names_each() {
     let relay = relay_started();
@@ -2759,34 +3200,56 @@ fn a_recovery_brings_the_shared_channels_back_and_names_each() {
     });
     let old = id_filed(&laptop, "review").unwrap();
 
-    let new = device_started_with_its_relays_key("phone", &relay);
+    let mut new = device_started_with_its_relays_key("phone", &relay);
     let mut at = recovers(&new, &words, &["hands", "have"]);
     let before_yes = at.said.clone();
-    let brought = [
-        "Of your shared channels, this recovery brings back:".to_string(),
-        "\"review\" filed (channel ".to_string(),
-        format!("{AGENT} subscribed to \"review\", by \"laptop\" ("),
-        format!(
-            "({}) named \"bob\", by \"laptop\" (",
-            six_words_of(&key_of(&bob))
-        ),
-        format!("undo it with cordelia unsubscribe review --agent {AGENT}"),
+    let bobs = six_words_of(&key_of(&bob));
+    for line in [
+        "This recovery brings back:".to_string(),
+        "  1 shared channel: \"review\"".to_string(),
+        format!("  {AGENT} subscribed to \"review\""),
+        format!("  ({bobs}) named \"bob\": {}", key_of(&bob)),
         "The devices that you still have did these things in your shared channels.".to_string(),
-        format!("{NOTES} subscribed to \"review\", by \"desktop\" ("),
-    ];
-    for line in &brought {
+        format!("{NOTES} subscribed to \"review\", by ("),
+    ] {
         assert!(before_yes.contains(line.as_str()), "{line}: {before_yes}");
     }
+    assert!(!before_yes.contains("undo it with"), "{before_yes}");
     at.says("Type yes to go on").types("yes");
-    at.says("The copy is done.");
-    for line in &brought[..5] {
-        at.says(line);
-    }
+    // What a device chose the length of stands first, and then what the copy
+    // did and what is left to do.
+    at.says("The change is made")
+        .says("A device that someone else possibly has did these things in your shared channels.")
+        .says(&format!(
+            "undo it with cordelia unsubscribe review --agent {AGENT}"
+        ))
+        .says("The copy is done.")
+        .says("What to do now:")
+        .says("- Turn sync on here. Run cordelia sync claude.")
+        .says("A removed device can still read what people write in \"review\".")
+        .says("- The reset leaves out every other person, until you share the new channel with")
+        .says("When cordelia status no longer has the line Shared, run cordelia recover again.");
     drop(at);
-    sync_on(&new);
+
+    // With sync off nothing is reset, and the status says what comes first.
     let after = [&relay, &new, &bob];
-    holds_in_the_end(&after, &new, "review");
+    wait_for("the new machine holds the channel", &after, 300, || {
+        (id_filed(&new, "review")? == old).then_some(())
+    });
+    std::thread::sleep(Duration::from_secs(20));
+    assert_eq!(id_filed(&new, "review"), Some(old));
+    let status = new.cli(&["status"]);
+    assert!(
+        status.contains("  Shared:    \"review\": ")
+            && status.contains("Run cordelia sync claude first."),
+        "{status}"
+    );
+    let mut refused = new.at_terminal(&["shared", "reset", "review"]);
+    refused.says("Turn sync on with cordelia sync claude.");
+    assert!(!refused.ends().0);
+
     // It made the channel anew once it had read it, without the laptop.
+    sync_on(&new);
     let made = wait_for(
         "the new machine makes the channel anew",
         &after,
@@ -2809,6 +3272,82 @@ fn a_recovery_brings_the_shared_channels_back_and_names_each() {
     // machine counts no label made before it until the device that made it
     // is added again. The person shares the new channel with him again.
     assert_eq!(sealed, [key_of(&new)], "{sealed:?}");
+    wait_for("the status has the line no more", &after, 60, || {
+        (!new.cli(&["status"]).contains("  Shared:")).then_some(())
+    });
+
+    // The command again: whom the reset left out, in the words of a
+    // removal's end. It asks for nothing, and changes nothing.
+    let stands = |n: &Node| {
+        let seen = person_of(n);
+        (seen["change"].clone(), seen["latest"].clone(), listed(n))
+    };
+    let before = stands(&new);
+    let again = new.at_terminal(&["recover"]).done();
+    for line in [
+        "This machine has already recovered (change 2). Nothing more is made.".to_string(),
+        "\"review\" is reset. It is channel ".to_string(),
+        "These devices of other people are left out of \"review\".".to_string(),
+        format!(
+            "({bobs}) with no name from you: cordelia share review {}",
+            key_of(&bob)
+        ),
+        "Before you share it with one, compare its device ID with the one that its person reads \
+         to you."
+            .to_string(),
+        "This list is shown only here.".to_string(),
+    ] {
+        assert!(again.contains(line.as_str()), "{line}: {again}");
+    }
+    assert!(!again.contains("Type "), "{again}");
+    assert!(!again.contains("Turn sync on here"), "{again}");
+    assert!(!again.contains("When cordelia status no longer"), "{again}");
+    assert_eq!(stands(&new), before);
+    assert_eq!(id_filed(&new, "review"), Some(made));
+    // The desktop, which Alice still has, is no other person's.
+    let shares_with = |n: &Node| format!("cordelia share review {}", key_of(n));
+    assert!(!again.contains(&shares_with(&desktop)), "{again}");
+
+    // The node started again, and knows no more what the copy did. Whom the
+    // reset left out is said all the same, and what is left to do.
+    new.stop();
+    new.start();
+    let after = [&relay, &new, &bob];
+    wait_for("the new machine is up again", &after, 30, || healthy(&new));
+    assert!(new.post("/api/v1/recover/progress", json!({}))["look"].is_null());
+    let again = new.at_terminal(&["recover"]).done();
+    for line in [
+        "These devices of other people are left out of \"review\".",
+        &shares_with(&bob),
+        "This list is shown only here.",
+        "What to do now:",
+        "- Add each device that you still have again.",
+    ] {
+        assert!(again.contains(line), "{line}: {again}");
+    }
+    assert!(!again.contains(&shares_with(&desktop)), "{again}");
+    assert!(!again.contains("Type "), "{again}");
+    assert_eq!(stands(&new), before);
+
+    // Bob is shared the new channel, and what he writes there the laptop
+    // cannot read: it holds no seed of it.
+    shares(&new, "review", &key_of(&bob));
+    let mut at = bob.at_terminal(&["shared", "drop", "review"]);
+    at.says("Type yes to go on").types("yes");
+    at.done();
+    accepting(&bob, &key_of(&new), "review").ends();
+    wait_for("Bob holds the new channel", &after, 300, || {
+        (id_filed(&bob, "review")? == made).then_some(())
+    });
+    has_read_from(&after, &new, "review", &[key_of(&bob)]);
+    let bob_dir = maps_folder(&bob, "repo", AGENT);
+    subscribes(&bob, &bob_dir, "review");
+    sends_into(&after, &bob, &bob_dir, "review", &[], "after the recovery");
+    // The agent's subscription came back with the recovery, and moved with
+    // the reset.
+    let new_dir = maps_folder(&new, "repo", AGENT);
+    assert!(reads_next(&after, &new, &new_dir).contains("after the recovery"));
+    assert_eq!(seeds_held(&laptop, &made), 0);
 }
 
 /// An honest node writes nothing in a shared channel but messages,
@@ -3183,7 +3722,7 @@ fn after_a_removal_one_reset_makes_a_shared_channel_clean_on_each_device() {
     at.says(ASKS_THE_PHRASE).types(&words);
     at.says("The change is made (change 2)");
     at.says("The wait has ended.")
-        .says("\"review\" is reset without the device that you removed. It is channel ");
+        .says("\"review\" is reset. It is channel ");
     drop(at);
     let after = [&relay, &laptop, &desktop, &phone, &bob];
     let first = id_filed(&desktop, "review").unwrap();
@@ -3290,6 +3829,139 @@ fn a_channel_made_after_a_removal_is_clean_on_each_device_of_its_change() {
         "{status}"
     );
     assert_eq!(seeds_held(&tablet, &notes), 0);
+}
+
+/// A removal resets a channel that the removed device filed last, and says
+/// which one it dropped (decision 2026-10-24 (removal), rule 23, amended 23
+/// December): Alice's laptop, desktop and tablet, and Bob, hold "review" and
+/// "ops". The tablet names Bob, whom the desktop named, renames "review" to
+/// "design" and drops "ops". `remove-device` says before its yes that Bob is
+/// left out for that name, and how to keep him: Alice stops, names him
+/// again, and removes the tablet. The desktop resets "design" in the same
+/// act, its laptop holds the new channel clean, and Bob's device pauses in
+/// the old one; the tablet holds no seed of the new one. Of "ops" the end of
+/// the removal names Bob, who can still write there, where the tablet reads,
+/// and says what ends it.
+#[test]
+fn a_removal_resets_a_channel_that_the_removed_device_filed_last() {
+    let relay = relay_started();
+    let laptop = device_started_with_its_relays_key("laptop", &relay);
+    let words = makes_a_phrase(&laptop, "laptop");
+    sync_on(&laptop);
+    let desktop = device_started_with_its_relays_key("desktop", &relay);
+    let tablet = device_started_with_its_relays_key("tablet", &relay);
+    let bob = person("bob", &relay);
+    let all = [&relay, &laptop, &desktop, &tablet, &bob];
+    for (device, label) in [(&desktop, "desktop"), (&tablet, "tablet")] {
+        adds(&laptop, device, label);
+        has_applied(device, 1, &all);
+        sync_on(device);
+    }
+    for name in ["review", "ops"] {
+        makes(&laptop, name, &[]);
+        shares(&laptop, name, &key_of(&bob));
+        accepting(&bob, &key_of(&laptop), name).ends();
+        holds_in_the_end(&all, &bob, name);
+        for device in [&desktop, &tablet] {
+            holds_in_the_end(&all, device, name);
+        }
+        wait_for("the desktop holds every key", &all, 300, || {
+            (channel_of(&desktop, name)?["keys"] == 3).then_some(())
+        });
+    }
+    labels_key(&desktop, &key_of(&bob), "bob");
+    let old = id_filed(&laptop, "review").unwrap();
+    let ops = id_filed(&laptop, "ops").unwrap();
+    let old_card = card_of_node(&laptop, &old);
+
+    // The tablet has read the desktop's name for Bob, so its own is newer.
+    wait_for("the tablet holds the desktop's name", &all, 300, || {
+        (channel_of(&tablet, "review")?["labelled"] == 1).then_some(())
+    });
+    labels_key(&tablet, &key_of(&bob), "bob");
+    tablet.cli(&["shared", "rename", "review", "design"]);
+    let mut at = tablet.at_terminal(&["shared", "drop", "ops"]);
+    at.says("Type yes to go on").types("yes");
+    at.done();
+    for device in [&laptop, &desktop] {
+        wait_for("the tablet's acts are read", &all, 300, || {
+            (id_filed(device, "design") == Some(old) && id_filed(device, "ops").is_none())
+                .then_some(())
+        });
+    }
+
+    // Bob is left out, and the person stops, and names him again.
+    let bobs = format!(
+        "({}) \"bob\": {}",
+        six_words_of(&key_of(&bob)),
+        key_of(&bob)
+    );
+    let mut at = desktop.at_terminal(&["remove-device", &key_of(&tablet)]);
+    at.says("Type list to list this machine").types("list");
+    at.says(
+        "These devices of other people are left out. The removed device, or one that it added, \
+         was the last to name them:",
+    )
+    .says(&bobs)
+    .says("Compare the device ID with the one that its person reads to you.")
+    .says("Then run cordelia label <device ID> <name>, and run this again.")
+    .says("Type yes to go on")
+    .types("no");
+    let (_, said) = at.ends();
+    assert!(said.contains("  \"design\": nobody"), "{said}");
+    labels_key(&desktop, &key_of(&bob), "bob");
+
+    let mut at = removes_from_an_added(&desktop, &key_of(&tablet), &words);
+    at.says("The change is made (change 2)");
+    let before_yes = at.said.clone();
+    for said in [
+        "This also resets your shared channels.",
+        "These devices of other people stay:",
+        bobs.as_str(),
+    ] {
+        assert!(before_yes.contains(said), "{before_yes}");
+    }
+    assert!(
+        !before_yes.contains("was the last to name them"),
+        "{before_yes}"
+    );
+    at.says("The wait has ended.")
+        .says("\"design\" is reset. It is channel ")
+        .says("The people who stay move when they say yes, on a device of theirs.");
+    // The channel dropped is named at the end alone: nothing of it bears on
+    // the yes.
+    let ops_words = cordelia_crypto::fingerprint::shown(&ops);
+    assert!(!before_yes.contains("\"ops\""), "{before_yes}");
+    at.says(&format!(
+        "which you removed, dropped \"ops\" (channel {ops_words}). It can still read what these \
+         devices of other people write there: ({}) \"bob\", {}. Ask one of them to reset it \
+         without that device, and to share the new channel with you",
+        six_words_of(&key_of(&bob)),
+        key_of(&bob)
+    ));
+    drop(at);
+    let new = id_filed(&desktop, "design").unwrap();
+    assert_ne!(new, old);
+    let after = [&relay, &laptop, &desktop, &bob];
+    has_applied(&laptop, 2, &after);
+    for device in [&desktop, &laptop] {
+        wait_for("each holds the new channel, clean", &after, 300, || {
+            let holds = &status_json(device)["shared"]["removed_device_holds"];
+            (id_filed(device, "design")? == new && *holds == json!([])).then_some(())
+        });
+    }
+    let offer = offer_at(&relay, &old_card, &key_of(&desktop));
+    assert_eq!(offer.new_channel, new);
+    wait_for("Bob's device is paused", &after, 300, || {
+        let look = json!({ "name": "review", "look": true });
+        let (status, answer) = bob.post_told("/api/v1/shared/stay", &look);
+        (status == 200
+            && answer["asks"].as_str().is_some_and(|asks| {
+                asks.contains("Your devices send nothing more in the old channel")
+            }))
+        .then_some(())
+    });
+    assert_eq!(seeds_held(&tablet, &new), 0);
 }
 
 /// A channel made by a device that had not read the removal is not clean

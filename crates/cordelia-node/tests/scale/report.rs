@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::fleet::{Change, Is, KINDS, Sample, What};
-use crate::kept::Kept;
+use crate::kept::{Kept, log_name};
 use crate::population::{OFFICE_DEVICES, Profile};
 use crate::run::{Outcome, Plan, Run};
 
@@ -2402,15 +2402,11 @@ fn bar_10(read: &Read, edits: &Edits) -> Line {
 /// From each device's log, the times a connection to a relay was closed
 /// in the window, and how long until it was made again.
 fn reconnects(read: &Read) -> Vec<f64> {
-    let relay_hex: HashMap<String, usize> = (0..read.run.plan.relays)
-        .map(|r| {
-            (
-                read.run.fleet.made[read.run.fleet.relays[r]]
-                    .key_hex
-                    .clone(),
-                r,
-            )
-        })
+    // By what a log calls it now, and by its whole key in hex, as the log of
+    // a run from before says it.
+    let relay_names: HashSet<String> = (0..read.run.plan.relays)
+        .map(|r| &read.run.fleet.made[read.run.fleet.relays[r]])
+        .flat_map(|relay| [log_name(&relay.key).to_string(), relay.key_hex.clone()])
         .collect();
     let outage = read.run.outage.clone();
     let in_outage = |t: f64| {
@@ -2432,7 +2428,7 @@ fn reconnects(read: &Read) -> Vec<f64> {
             else {
                 continue;
             };
-            if !relay_hex.contains_key(peer) {
+            if !relay_names.contains(peer) {
                 continue;
             }
             if text.contains("peer connection closed")

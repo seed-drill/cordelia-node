@@ -29,9 +29,9 @@ use rusqlite::Connection;
 
 use cordelia_core::CordeliaError;
 use cordelia_core::protocol::{
-    HAND_OVER_KEPT_SECS, MAX_TYPED_KEYS, PAIR_KEY_TYPED_SECS, SHARED_KEY_WORDS_SHOWN,
-    SHARED_LABEL_MAX_BYTES, SHARED_MAX_CHANNELS, SHARED_MAX_KEYS, SHARED_MAX_LABELS,
-    SHARED_MAX_RELAYS, TYPED_KEY_KEPT_SECS,
+    ENTRY_CHANNEL_UNUSED_DAYS, HAND_OVER_KEPT_SECS, MAX_TYPED_KEYS, PAIR_KEY_TYPED_SECS,
+    SHARED_KEY_WORDS_SHOWN, SHARED_LABEL_MAX_BYTES, SHARED_MAX_CHANNELS, SHARED_MAX_KEYS,
+    SHARED_MAX_LABELS, SHARED_MAX_RELAYS, TYPED_KEY_KEPT_SECS,
 };
 use cordelia_crypto::acts::{Came, Filing, Label};
 use cordelia_crypto::bech32::{decode_public_key, encode_public_key};
@@ -94,6 +94,17 @@ pub fn own_relays(state: &crate::state::AppState) -> Vec<OwnRelay> {
         }
     }
     own
+}
+
+/// The keys of the relays that the node is connected to now, of those it is
+/// set up with by their keys, as the dial loop last said.
+pub(crate) fn connected_relays(state: &crate::state::AppState) -> Vec<[u8; 32]> {
+    let known = state.relays.read().unwrap_or_else(|e| e.into_inner());
+    known
+        .iter()
+        .filter(|relay| relay.state == "connected")
+        .filter_map(|relay| decode_public_key(relay.key.as_deref()?).ok())
+        .collect()
 }
 
 /// A relay of a card, as a person reads it (§5.2): `<host>:<port> (<four
@@ -343,14 +354,58 @@ fn label_part(conn: &Connection, key: &[u8; 32]) -> Result<String, PersonError> 
     })
 }
 
+/// [`label_part`], where a device that still counts gave the name
+/// ([`lists::anothers`]): where a command or a line asks whom to let into a
+/// channel, a name that a removed device gave says nothing of whose the key
+/// is (decision 2026-10-24 (removal), rule 24).
+pub(crate) fn name_that_counts(conn: &Connection, key: &[u8; 32]) -> Result<String, PersonError> {
+    let named = name_given(conn, key)?;
+    Ok(named.map_or("with no name from you".into(), |label| quoted(&label)))
+}
+
+/// The name that a device of the person's that still counts gave the other
+/// person's device `key`, where one did.
+pub(crate) fn name_given(conn: &Connection, key: &[u8; 32]) -> Result<Option<String>, PersonError> {
+    let named = lists::anothers(conn)?.into_iter();
+    Ok(named
+        .filter(|one| one.key == *key)
+        .map(|one| one.label)
+        .next())
+}
+
 /// The one fixed form of a sender (§5.3): another person's device, by its
 /// six words and the label the person gave it or none; a device of this
-/// person's that counts, as its own; or this device.
+/// person's that counts, as its own; or this device. It is for what is read:
+/// where a person decides something by who a device is, [`form_to_decide`].
 pub fn sender_form(
     conn: &Connection,
     held: &Held,
     own: &[u8; 32],
     key: &[u8; 32],
+) -> Result<String, PersonError> {
+    form_of(conn, held, own, key, label_part)
+}
+
+/// [`sender_form`], where a person decides something by who a device is: whom
+/// a reset keeps, whose reset they follow, who came to a channel. Only a name
+/// counts there that a device which still counts gave
+/// ([`name_that_counts`]): a removed device can have given its own key a
+/// person's name.
+pub(crate) fn form_to_decide(
+    conn: &Connection,
+    held: &Held,
+    own: &[u8; 32],
+    key: &[u8; 32],
+) -> Result<String, PersonError> {
+    form_of(conn, held, own, key, name_that_counts)
+}
+
+fn form_of(
+    conn: &Connection,
+    held: &Held,
+    own: &[u8; 32],
+    key: &[u8; 32],
+    name: fn(&Connection, &[u8; 32]) -> Result<String, PersonError>,
 ) -> Result<String, PersonError> {
     if key == own {
         return Ok("this device".into());
@@ -368,14 +423,16 @@ pub fn sender_form(
             quoted(&label)
         ));
     }
-    Ok(format!("({}) {}", six_words(key), label_part(conn, key)?))
+    Ok(format!("({}) {}", six_words(key), name(conn, key)?))
 }
 
 /// The key is another person's device: not this device or one of the
 /// person's, and not one this device knows to be removed, on any branch
 /// (§5.5; decision 2026-10-24, rules 2 and 6), each asked as a holder: the
 /// twin of any of them is that key ([`Holder`]), and never another
-/// person's. `what` is the command, for its line.
+/// person's. `what` is the command, for its line. `label` takes one more:
+/// a device that another of the person's added since the last change
+/// ([`added_elsewhere`]).
 fn another_persons(
     conn: &Connection,
     held: &Held,
@@ -396,7 +453,8 @@ fn another_persons(
     }
     let counting =
         crate::person::counting(conn, statement, &cordelia_storage::person::additions(conn)?)?;
-    if Holder::of(key) == Holder::of(own) || counting.devices_held().holds(key) {
+    let may_name = what == "label" && added_elsewhere(conn, held, own, key)?.is_some();
+    if Holder::of(key) == Holder::of(own) || (counting.devices_held().holds(key) && !may_name) {
         let form = sender_form(conn, held, own, key)?;
         let line = match what {
             "share" => format!(
@@ -414,6 +472,43 @@ fn another_persons(
         return refused("own_device", line);
     }
     Ok(())
+}
+
+/// The device of the person's that added `key`, and the name it gave the
+/// key, where the key counts by a record alone and this device signed none: the last change does not list
+/// it, so no phrase made it a device, and nobody added it here. `cordelia
+/// label` may say of such a key that it is another person's, before a
+/// removal of the device that added it takes it along (decision 2026-10-24
+/// (removal), rule 6). `None` for any other key.
+fn added_elsewhere(
+    conn: &Connection,
+    held: &Held,
+    own: &[u8; 32],
+    key: &[u8; 32],
+) -> Result<Option<([u8; 32], String)>, PersonError> {
+    let is_it = |one: &[u8; 32]| Holder::of(one) == Holder::of(key);
+    if held
+        .statement
+        .statement
+        .devices
+        .iter()
+        .any(|one| is_it(&one.key))
+    {
+        return Ok(None);
+    }
+    let kept = cordelia_storage::person::additions(conn)?;
+    let of_the_key = kept.iter().filter(|one| is_it(&one.key));
+    let mut counts = None;
+    for record in of_the_key {
+        if record.adder == *own {
+            return Ok(None);
+        }
+        if record.counted {
+            let read = cordelia_crypto::addition::SignedAddition::from_bytes(&record.record)?;
+            counts = Some((record.adder, read.addition.device.label));
+        }
+    }
+    Ok(counts)
 }
 
 // ── Names ────────────────────────────────────────────────────────────
@@ -454,7 +549,9 @@ pub fn channel_words(channel: &[u8; 32]) -> String {
 /// `words` names them (§3.4, "two filings in force under one name").
 /// With `past`, this device's key and the time, a filing that a bound
 /// leaves out is found too: a rename and a drop act on it (§3.4), and
-/// `share` does not, since its channel is not held.
+/// `share` does not, since its channel is not held. So is a channel that
+/// waits here for a reset and that no list files any more
+/// ([`crate::shared_anew::filed_by_no_list`]).
 pub(crate) fn find(
     conn: &Connection,
     name: &str,
@@ -463,7 +560,10 @@ pub(crate) fn find(
 ) -> Out<Filing> {
     let mut all = filed(conn)?;
     if let Some((own, now)) = past {
-        for filing in filed_past_a_bound(conn, own, now)? {
+        // And one that this device holds and no list files any more.
+        let past = filed_past_a_bound(conn, own, now)?;
+        let held = crate::shared_anew::filed_by_no_list(conn, own, now)?;
+        for filing in past.into_iter().chain(held) {
             if !all.iter().any(|one| one.channel == filing.channel) {
                 all.push(filing);
             }
@@ -524,7 +624,23 @@ fn name_free(conn: &Connection, name: &str) -> Out<()> {
     let own = crate::names::listed(conn)?
         .iter()
         .any(|listed| listed.name == name);
-    if own || filed(conn)?.iter().any(|filing| filing.name == name) {
+    let of_a_channel = filed(conn)?.into_iter().find(|filing| filing.name == name);
+    // One that waits for a reset after a removal can be in the way of the
+    // channel that a member made in its place, and shared.
+    if let Some(filing) = &of_a_channel
+        && crate::shared_anew::is_not_clean(conn, &filing.channel)?
+    {
+        return refused(
+            "name_taken",
+            format!(
+                "\"{name}\" is a shared channel of yours that waits for a reset. If a member \
+                 shared a new channel with you in its place, drop this one first. Run cordelia \
+                 shared drop {}. Or give the shared channel another name.",
+                crate::shared_routes::shell_word(name)
+            ),
+        );
+    }
+    if own || of_a_channel.is_some() {
         return refused(
             "name_taken",
             format!("\"{name}\" is already a name of yours. Give the shared channel another name."),
@@ -546,6 +662,20 @@ fn act_refused(conn: &Connection, held: &Held, own: &[u8; 32], why: Refused) -> 
         }
         Ok(named.join(", "))
     };
+    // Nothing that was undone is counted where no device still needs it.
+    let included = |what: &str, of: &[[u8; 32]]| -> Result<String, PersonError> {
+        Ok(match of.is_empty() {
+            true => String::new(),
+            false => format!(
+                " This count includes {what} that {} still need.",
+                devices(of)?
+            ),
+        })
+    };
+    let or_start = |of: &[[u8; 32]]| match of.is_empty() {
+        true => "",
+        false => " Or start those devices, so that they write their lists.",
+    };
     match why {
         Refused::Full {
             part: Part::Channel,
@@ -557,10 +687,10 @@ fn act_refused(conn: &Connection, held: &Held, own: &[u8; 32], why: Refused) -> 
         } => refused(
             "too_many_labels",
             format!(
-                "Your devices have {SHARED_MAX_LABELS} names for devices, which is the most. This \
-                 count includes removed names that {} still need. Remove a name with cordelia \
-                 label <device ID> --none. Or start those devices, so that they write their lists.",
-                devices(&of)?
+                "Your devices have {SHARED_MAX_LABELS} names for devices, which is the most.{} \
+                 Remove a name with cordelia label <device ID> --none.{}",
+                included("removed names", &of)?,
+                or_start(&of)
             ),
         ),
         Refused::Full {
@@ -569,10 +699,9 @@ fn act_refused(conn: &Connection, held: &Held, own: &[u8; 32], why: Refused) -> 
         } => refused(
             "too_many_subscriptions",
             format!(
-                "Your agents have 32 subscriptions, which is the most. This count includes \
-                 ended subscriptions that {} still need. Unsubscribe one agent. Or start those \
-                 devices, so that they write their lists.",
-                devices(&of)?
+                "Your agents have 32 subscriptions, which is the most.{} Unsubscribe one agent.{}",
+                included("ended subscriptions", &of)?,
+                or_start(&of)
             ),
         ),
         Refused::HeldAtBound(device) => refused(
@@ -678,14 +807,14 @@ pub fn who_wrote(
             if let Some(first) = key.first_held.filter(|first| *first > since) {
                 changes.push(format!(
                     "  new: {}, first on this device on {}",
-                    sender_form(conn, held, own, &key.key)?,
+                    form_to_decide(conn, held, own, &key.key)?,
                     date_of(first)
                 ));
             }
             if let Some(first) = key.first_refused.filter(|first| *first > since) {
                 changes.push(format!(
                     "  no room on this device for {}, since {}, device ID {}",
-                    sender_form(conn, held, own, &key.key)?,
+                    form_to_decide(conn, held, own, &key.key)?,
                     date_of(first),
                     encode_public_key(&key.key)?
                 ));
@@ -913,18 +1042,75 @@ pub fn share_plan(
     // issue #338): what it hands, to whom, and who reads it then, with the
     // channel's words said once, here, as a name that proves nothing
     // (§3.2); and the check of the six words, which the person must make.
-    let asks = format!(
+    let mut asks = format!(
         "This shares \"{name}\" (channel {}, a name that proves nothing) with the device \
          ({six}) {}. From now on, whoever has that device reads and writes there. They can share \
          it on. Only a reset that leaves that device out stops this.\n{}",
         channel_words(&filing.channel),
-        label_part(conn, &key)?,
+        name_that_counts(conn, &key)?,
         check_line(&six)
     );
+    let own = identity.public_key();
+    let ways = crate::shared_anew::ways_to(conn, &filing.channel)?;
+    if crate::shared_anew::a_reset_left_out(conn, &own, &ways, &key)? {
+        asks.push('\n');
+        asks.push_str(crate::shared_anew::LEFT_OUT_THIS_DEVICE);
+    }
     Ok(Plan {
         asks,
         what: ShareTo { filing, key },
     })
+}
+
+/// The refusal of `share` where this device found no ML-KEM key of the
+/// device of `to` at the relays of the channel, the only ones it asks
+/// (decision 2026-12-16 (post-quantum seals), rules 7 and 9): that device is
+/// not updated, or never started, or does not use those relays. Nothing is
+/// sealed to it.
+pub(crate) fn not_found_there(own_relays: &[OwnRelay], to: &ShareTo) -> Refusal {
+    let relays = to.filing.card.relays().keys();
+    let at: Vec<String> = relays
+        .iter()
+        .map(|key| relay_shown(own_relays, key))
+        .collect();
+    let those = match relays.len() {
+        1 => "that relay",
+        _ => "those relays",
+    };
+    Refusal {
+        word: NO_NEW_KEY,
+        line: format!(
+            "This device did not find the device ({}) at {}. \"{}\" lives only there. Nothing was \
+             done. Update that device. Make sure that its configuration has {those}, and start it. \
+             Then try again.",
+            six_words(&to.key),
+            and(&at),
+            crate::messages::cleaned(&to.filing.name)
+        ),
+    }
+}
+
+/// [`not_found_there`], where this device is connected to none of those
+/// relays: it could ask nothing there, and says nothing of the other device.
+pub(crate) fn not_connected_there(own_relays: &[OwnRelay], to: &ShareTo) -> Refusal {
+    let at: Vec<String> = to
+        .filing
+        .card
+        .relays()
+        .keys()
+        .iter()
+        .map(|key| relay_shown(own_relays, key))
+        .collect();
+    Refusal {
+        word: "not_connected",
+        line: format!(
+            "\"{}\" lives only at {}. This device is not connected there now, so it cannot look \
+             for the device ({}). Nothing was done. Try again later.",
+            crate::messages::cleaned(&to.filing.name),
+            and(&at),
+            six_words(&to.key)
+        ),
+    }
 }
 
 /// The second line of the yes of `share` and of `accept --channel` (§3.2,
@@ -934,8 +1120,8 @@ fn check_line(six: &str) -> String {
     format!(
         "Check first. Ask its person to read you the fingerprint words that cordelia id --words \
          prints on that device. Use another way than the one the device ID came by, such as a \
-         call. The words must be: {six}. If they are not, someone put their own device ID in its \
-         place. Stop here."
+         call. The words must be: {six}. If they are not, stop here. Someone put their own device \
+         ID in its place."
     )
 }
 
@@ -998,19 +1184,17 @@ fn not_written_there(
     if writes_there_now(conn, identity, channel)? {
         return Ok(None);
     }
-    let row = kept::channel(conn, channel).map_err(PersonError::Storage)?;
-    if let Some(row) = row
-        && !crate::shared_anew::is_not_clean(conn, channel)?
-        && crate::shared_anew::pause_of(conn, identity, &row)?.is_some()
+    if !crate::shared_anew::is_not_clean(conn, channel)?
+        && let Some(row) = kept::channel(conn, channel).map_err(PersonError::Storage)?
+        && let Some(pause) = crate::shared_anew::pause_of(conn, identity, &row)?
+        && let Some(held) = held(conn)?
     {
-        let word = crate::shared_routes::shell_word(name);
+        let own = identity.public_key();
         return Ok(Some(Refusal {
             word: "paused",
             line: format!(
-                "\"{}\" was reset without some devices. Your devices send nothing more there, \
-                 and share it with no one. Move with cordelia shared move {word}. Or stay in the \
-                 old channel with cordelia shared stay {word}, in a terminal.",
-                crate::messages::cleaned(name)
+                "{} Nothing was shared.",
+                crate::shared_anew::paused_line(conn, &held, &own, &pause, name)?
             ),
         }));
     }
@@ -1096,10 +1280,7 @@ pub fn make_share(
     // The card is sealed to the taker's ML-KEM key, and to nothing less
     // (decision 2026-12-16 (post-quantum seals), rule 9).
     let Some(kem) = crate::kem::key_of(conn, identity, &to.key)? else {
-        return refused(
-            NO_NEW_KEY,
-            crate::kem::no_new_key(&format!("The device ({})", six_words(&to.key))),
-        );
+        return Err(Failed::Refused(not_found_there(own_relays, to)));
     };
     let refusal = in_one(conn, || {
         // Checked again where it is written: a removal or an offer may
@@ -1195,13 +1376,39 @@ pub fn make_share(
     Ok(lines)
 }
 
+/// Whether the share of `row`, written over, goes from the relays of its
+/// card with nothing more from this device: one of them answered a push of
+/// the delete, or it was made `apart` seconds from now, so long that a relay
+/// drops a channel which nobody used since. A device that slept since it
+/// shared writes the delete when it wakes, and has still to send it.
+fn goes_from_the_relays(
+    conn: &Connection,
+    row: &ShareRow,
+    apart: i64,
+) -> Result<bool, PersonError> {
+    if apart >= i64::from(ENTRY_CHANNEL_UNUSED_DAYS) * 24 * 60 * 60 {
+        return Ok(true);
+    }
+    let Ok(relays) = Relays::from_bytes(&row.relays) else {
+        return Ok(true);
+    };
+    for relay in relays.keys() {
+        let answered = rows::share_answer(conn, &row.key, &row.channel, relay)?;
+        if answered.is_some_and(|rev| rev >= row.rev) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Each share this device made that is not within two hours of `now`, by
 /// the time it says, or of a channel it does not write in now (not held,
 /// not yet clean, or paused: a share made before a removal or an offer),
 /// is written over with a delete (§3.1, as `adding::drop_old_hand_overs`
 /// keeps a hand-over; the review of #282, low 2); and what is kept of a
-/// share written over more than a day ago goes. Returns how many were
-/// written over.
+/// share made more than a day ago goes once it is written over and a relay
+/// has the delete, or the share there is too old to be kept
+/// ([`goes_from_the_relays`]). Returns how many were written over.
 pub fn drop_old_shares(
     conn: &Connection,
     identity: &NodeIdentity,
@@ -1217,7 +1424,10 @@ pub fn drop_old_shares(
             {
                 write_over(conn, identity, &row, now)?;
                 written += 1;
-            } else if row.gone && apart >= TYPED_KEY_KEPT_SECS {
+            } else if row.gone
+                && apart >= TYPED_KEY_KEPT_SECS
+                && goes_from_the_relays(conn, &row, apart)?
+            {
                 // The delete goes from the store with what is kept of it.
                 if let Some((_, secret)) = share_pair(identity, &row.key) {
                     let slot = slot_id(&derive::slot_key(&secret)?, &share_name(&row.channel));
@@ -1272,21 +1482,33 @@ pub fn accept_plan(
         );
     }
     let six = six_words(&key);
-    // Two lines (made terser on 11 November 2026, issue #338): what it
-    // takes, from whom and where, and that the words it prints for the
-    // channel prove nothing (§3.2), said here, where the person decides;
-    // and the check of the six words. That no agent is shown it until a
-    // folder subscribes is said once it is taken.
-    let asks = format!(
-        "Within the hour, this device receives the shared channel that the device ({six}) {} \
-         shares with it. It files the channel as \"{name}\" on each of your devices. It asks \
-         for the channel at your relays with a key: {}. It receives the channel only if it lives \
-         at those relays. The words that it prints for the channel are a name that proves \
-         nothing.\n{}",
-        label_part(conn, &key)?,
+    // Three lines (made terser on 11 November 2026, issue #338, and plainer
+    // on 23 December): what it takes and from whom, where from, and the
+    // check of the six words. That the channel's own words prove nothing is
+    // said to the one who shares it, who can act on it. That no agent is
+    // shown it until a folder subscribes is said once it is taken.
+    let (whose, named) = match name_given(conn, &key)? {
+        Some(label) => (format!(" {}", quoted(&label)), ""),
+        None => (String::new(), "You gave that device no name. "),
+    };
+    let mut asks = format!(
+        "This device receives the shared channel that the device ({six}){whose} shares with \
+         it. {named}The channel is called \"{name}\" on each of your devices.\nThis device asks \
+         for it within the hour, at your relays with a key: {}. It receives the channel only if it \
+         lives there.\n{}",
         relays_said(own_relays, own_relays),
         check_line(&six)
     );
+    // Whichever channel it was left out of: it can offer one of its own to a
+    // person who was told to ask for the new one.
+    let mut held_here = Vec::new();
+    for row in kept::channels(conn).map_err(PersonError::Storage)? {
+        held_here.push(row.channel);
+    }
+    if crate::shared_anew::a_reset_left_out(conn, &own, &held_here, &key)? {
+        asks.push('\n');
+        asks.push_str(crate::shared_anew::LEFT_OUT_THIS_DEVICE);
+    }
     Ok(Plan {
         asks,
         what: TypeFor {
@@ -1461,7 +1683,7 @@ pub(crate) fn take_one(
                 "{} has {n} shares that wait for this device. Nothing was received. Ask them to \
                  share the one channel again. That takes back the others. Then run cordelia \
                  accept again.",
-                sender_form(conn, &held, &own, &taker.key)?
+                form_to_decide(conn, &held, &own, &taker.key)?
             );
             return keep("more_than_one_share", line);
         }
@@ -1678,8 +1900,22 @@ pub fn label_plan(
     if cleaned.is_empty() || cleaned.len() > SHARED_LABEL_MAX_BYTES {
         return refused("bad_label", BAD_LABEL.into());
     }
+    let added_by = match added_elsewhere(conn, &held, &own, &key)? {
+        Some((adder, name)) => {
+            let label = crate::reader::label_of(conn, &held.statement.statement, &adder)?;
+            format!(
+                "Your device ({}) {} added this device ID as one of yours, and gave it the name \
+                 {}. That name can be false. Compare the device ID with the one that the person \
+                 reads to you. If you name it here, you say that it is another person's device.\n",
+                six_words(&adder),
+                quoted(&label),
+                quoted(&name)
+            )
+        }
+        None => String::new(),
+    };
     let asks = format!(
-        "Your devices will show the device ({six}) as {} in each shared channel. They will show \
+        "{added_by}Your devices will show the device ({six}) as {} in each shared channel. They will show \
          its messages before those of devices that you did not name, and keep room for them.\n\
          Name a device only after its person reads you these fingerprint words. They must use \
          another way than the one the device ID came by.",
@@ -1801,6 +2037,12 @@ pub fn make_drop(
     now: i64,
 ) -> Out<String> {
     let held = standing(conn)?;
+    if let Some(row) = kept::channel(conn, channel).map_err(PersonError::Storage)?
+        && let Some(again) =
+            crate::shared_anew::filed_again(conn, &identity.public_key(), &row, now)?
+    {
+        act(conn, identity, &held, again, now)?;
+    }
     act(conn, identity, &held, Do::Drop(*channel), now)?;
     Ok(format!(
         "Dropped \"{name}\" (channel {}). Your devices no longer have it.",
@@ -1935,7 +2177,7 @@ pub fn list(
             .collect();
         let came = match filing.came {
             Came::Made => json!({ "made": true }),
-            Came::Taken(key) => json!({ "taken_from": sender_form(conn, &held, &own, &key)? }),
+            Came::Taken(key) => json!({ "taken_from": form_to_decide(conn, &held, &own, &key)? }),
             Came::Moved(from) => json!({ "moved_from": channel_words(&from) }),
         };
         let mut channel = json!({
@@ -1959,7 +2201,7 @@ pub fn list(
                 }
                 shown.push(json!({
                     "key": encode_public_key(&key.key)?,
-                    "form": sender_form(conn, &held, &own, &key.key)?,
+                    "form": form_to_decide(conn, &held, &own, &key.key)?,
                     "first_held": key.first_held.map(date_of),
                     "first_refused": key.first_refused.map(date_of),
                     "bytes_refused": key.bytes_refused,
@@ -1975,7 +2217,7 @@ pub fn list(
         let reading = row.taken.is_none() && crate::adding::within_its_hour(row.typed_at, now);
         typed.push(json!({
             "key": encode_public_key(&row.key)?,
-            "form": sender_form(conn, &held, &own, &row.key)?,
+            "form": form_to_decide(conn, &held, &own, &row.key)?,
             "name": row.name,
             "typed_at": row.typed_at,
             "until": row.typed_at + PAIR_KEY_TYPED_SECS,
@@ -1999,7 +2241,7 @@ pub fn list(
         };
         shares.push(json!({
             "key": encode_public_key(&row.key)?,
-            "form": sender_form(conn, &held, &own, &row.key)?,
+            "form": form_to_decide(conn, &held, &own, &row.key)?,
             "channel": filing.map(|filing| filing.name.clone()),
             "words": channel_words(&row.channel),
             "made": row.made,

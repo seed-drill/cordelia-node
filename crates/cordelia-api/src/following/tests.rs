@@ -35,8 +35,8 @@ const WHO_READS: &str = "Who reads it: each device of each person on the list. A
                          can share it on. A device that only reads does not show anywhere.";
 
 /// What the yes says subscribing does, as `subscribe <name>` says it.
-const READ_AND_WRITE: &str = "project is subscribed, on each of your devices where it is \
-                              mapped, to read and write in it.";
+const READ_AND_WRITE: &str = "Your agent project can then read and write in it, on each of your \
+                              devices where it is mapped.";
 
 fn own_relays() -> Vec<OwnRelay> {
     vec![OwnRelay {
@@ -125,7 +125,7 @@ fn planned(s: &Several, list: Option<&str>, commit: &str, new: bool) -> Out<Plan
 /// characters (rule 2.2).
 fn follows_from(commit: &str) -> String {
     format!(
-        "{REPOSITORY} from your clone at {FOLDER} (origin, commit {})",
+        "{REPOSITORY}, from your clone at {FOLDER} (origin, commit {})",
         &commit[..12]
     )
 }
@@ -152,11 +152,10 @@ fn says(template: &str, values: &[&str]) -> String {
 /// channel of `words`, as rule 2.2 writes it, of the list at `commit`.
 fn waits_for(commit: &str, words: &str) -> String {
     says(
-        "This subscribes this device to <identity> from your clone at <clone> (<remote>, commit \
-         <commit>), whose list names channel <four words>, which you do not have, and this device \
-         as <label>. When a member's device reads the list, it shares the channel with you. Then \
-         <agent> is subscribed, on each of your devices where it is mapped, to read and write in \
-         it.",
+        "This subscribes this device to <identity>, from your clone at <clone> (<remote>, commit \
+         <commit>).\nIts list names channel <four words>, which you do not have, and this device \
+         as <label>. A member's device shares it with you when it reads the list.\nYour agent \
+         <agent> can then read and write in it, on each of your devices where it is mapped.",
         &[
             REPOSITORY,
             FOLDER,
@@ -197,7 +196,8 @@ fn yes(s: &Several, planned: &Plan<Following>, now: i64) -> Vec<String> {
 
 /// A list that names no channel, and this device, is followed, and the
 /// device waits (rule 2.3): its yes shows the repository, the commit, that
-/// the list names no channel yet (rule 6), and the key's label; on the
+/// the list names no channel yet (rule 6), the key's label, and that
+/// another yes names the channel once the list does (rule 2.8); on the
 /// yes, the follow's row holds the clone, the commit read from it, and
 /// the list. The plan alone writes nothing.
 #[test]
@@ -208,25 +208,18 @@ fn a_list_that_names_this_device_and_no_channel_is_followed_and_waits() {
     let planned = planned(&s, Some(&list), FIRST, false).unwrap();
     assert_eq!(
         planned.asks,
-        [
-            &format!(
-                "This subscribes this device to {}, whose list names no channel yet, and this \
-                 device as bob-laptop. When the list names a channel, a member's device shares it \
-                 with you. Then {READ_AND_WRITE}",
-                follows_from(FIRST)
-            ),
-            WHO_READS,
-        ]
-        .join("\n")
+        format!(
+            "This subscribes this device to {}.\nIts list names no channel yet, and this device \
+             as bob-laptop. When the list names a channel, run cordelia subscribe here again. \
+             Your yes then names that channel, and a member's device can share it with you.",
+            follows_from(FIRST)
+        )
     );
     assert!(follow_row(&s).is_none(), "a plan writes nothing");
     let said = yes(&s, &planned, now);
     assert_eq!(
         said,
-        [format!(
-            "Subscribed this device to {REPOSITORY}, from its list at commit {FIRST}. Run \
-             cordelia status to see how it goes."
-        )]
+        ["Subscribed. Run cordelia status to see how it goes."]
     );
     let row = follow_row(&s).unwrap();
     assert_eq!(
@@ -271,6 +264,55 @@ fn a_device_on_the_list_of_a_channel_it_does_not_hold_waits_to_be_handed_it() {
     yes(&s, &planned, now);
     assert_eq!(follow_row(&s).unwrap().last.unwrap().commit, FIRST);
     assert!(!subscribed(&s, &channel));
+}
+
+/// The channel that a yes names is the follow's own from then on (rule
+/// 2.8), whether the person holds it or waits for it; and the one that
+/// `--new` makes. A yes to a list that names none names none, and leaves
+/// the own channel as it was. A plan alone changes nothing.
+#[test]
+fn a_yes_names_the_follows_own_channel() {
+    let s = devices(1);
+    let now = s.now + 10;
+    let own = |s: &Several| follow_row(s).unwrap().channel;
+    let of = |channel: Option<&Shared>| {
+        let line = channel.map(|channel| channel_line(channel, &[]));
+        format!(
+            "{}\n{} bob-laptop\n",
+            line.unwrap_or_default(),
+            id(&s.key(0))
+        )
+    };
+    let held = holds(&s, 0, 7, "review", now);
+    let waited_for = Shared::of(9);
+    let plan = |list: &str, new: bool| planned(&s, Some(list), FIRST, new).unwrap();
+    yes(&s, &plan(&of(None), false), now);
+    assert_eq!(own(&s), None);
+    let names_held = plan(&of(Some(&held)), false);
+    assert_eq!(own(&s), None, "a plan names nothing");
+    yes(&s, &names_held, now + 1);
+    assert_eq!(own(&s), Some(held.id));
+    yes(&s, &plan(&of(Some(&waited_for)), false), now + 2);
+    assert_eq!(own(&s), Some(waited_for.id));
+    yes(&s, &plan(&of(None), false), now + 3);
+    assert_eq!(own(&s), Some(waited_for.id), "a yes that names none");
+    // A yes to the channel that its own was made anew as leaves its own as
+    // it was: the move takes the follow with it.
+    yes(&s, &plan(&of(Some(&held)), false), now + 3);
+    let alice = member(1);
+    crate::members_read::tests::write_in(&s, &held, &[&alice], now + 3);
+    let sealed = [alice.public_key(), s.key(0)];
+    let offer = crate::members_read::tests::offer_by(&alice, &held, 21, &sealed, now + 3);
+    stores(&s, 0, &offer, now + 3);
+    yes(&s, &plan(&of(Some(&Shared::of(21))), false), now + 3);
+    assert_eq!(own(&s), Some(held.id));
+    yes(&s, &plan(&of(None), true), now + 4);
+    let made = sharing::filed(&s[0].conn)
+        .unwrap()
+        .into_iter()
+        .find(|filing| filing.name == "team/project")
+        .unwrap();
+    assert_eq!(own(&s), Some(made.channel));
 }
 
 /// A device that the list does not name is refused with rule 2.3's line,
@@ -333,6 +375,51 @@ fn a_twin_of_this_devices_key_on_the_list_is_refused_plainly() {
     );
 }
 
+/// The line of a yes that says which channel `name` is (rule 2.8), where
+/// nobody new gets it.
+fn is_channel(name: &str, channel: &Shared) -> String {
+    format!("\"{name}\" is channel {}.", channel_words(&channel.id))
+}
+
+/// A yes that ties a channel the person holds to a list says which channel
+/// it is, by its words, and who gets it from this device by that yes (rule
+/// 2.8): the devices of the list that are not in it, not after `without`,
+/// and not the person's own, the first six and how many more. A yes to the
+/// same list again, whose own channel it is then, says neither.
+#[test]
+fn a_yes_that_ties_a_channel_you_hold_says_who_gets_it() {
+    let s = devices(2);
+    let now = s.now + 10;
+    let channel = holds(&s, 0, 7, "review", now);
+    let (alice, left_out) = (member(1), member(2).public_key());
+    stores(&s, 0, &message(&alice, &channel, 1, "hello", now), now);
+    let list = |others: std::ops::RangeInclusive<u32>| {
+        let mut list = format!("{}\n", channel_line(&channel, &[left_out]));
+        for (key, label) in [(s.key(0), "bob-laptop"), (s.key(1), "bob-desktop")] {
+            list.push_str(&format!("{} {label}\n", id(&key)));
+        }
+        list.push_str(&format!("{} alice\n", id(&alice.public_key())));
+        for n in others {
+            list.push_str(&format!("{} m{n}\n", id(&member(n).public_key())));
+        }
+        list
+    };
+    let plan = |list: &str| planned(&s, Some(list), FIRST, false).unwrap();
+    let gets = |names: &str| {
+        let is = is_channel("review", &channel);
+        format!("\n{is} With this yes, this device also shares it with: {names}.\n")
+    };
+    let two = plan(&list(3..=4));
+    assert!(two.asks.contains(&gets("m3 and m4")), "{}", two.asks);
+    let many = plan(&list(3..=10));
+    let named = "m3, m4, m5, m6, m7, m8 and 2 more";
+    assert!(many.asks.contains(&gets(named)), "{}", many.asks);
+    yes(&s, &two, now + 1);
+    let again = plan(&list(3..=10));
+    assert!(!again.asks.contains("is channel"), "{}", again.asks);
+    assert!(!again.asks.contains("With this yes"), "{}", again.asks);
+}
+
 /// A person who holds the channel the list names follows the repository,
 /// and the folder's agent is subscribed to it, with the channel shown by
 /// the person's name for it (rules 2.2 and 2.3). Where the agent
@@ -353,19 +440,18 @@ fn a_holder_follows_and_its_agent_is_subscribed() {
         first.asks,
         [
             says(
-                "This subscribes <agent>, on each of your devices where it is mapped, to read and \
-                 write in \"<name>\", which you have. It also subscribes this device to \
-                 <identity> from your clone at <clone> (<remote>, commit <commit>), whose list \
-                 names it, and this device as <label>.",
-                &[
-                    "project",
-                    "review",
-                    REPOSITORY,
-                    FOLDER,
-                    "origin",
-                    &FIRST[..12],
-                    "bob-laptop"
-                ]
+                "This subscribes this device to <identity>, from your clone at <clone> (<remote>, \
+                 commit <commit>).",
+                &[REPOSITORY, FOLDER, "origin", &FIRST[..12]]
+            ),
+            says(
+                "Its list names \"<name>\", which you have, and this device as <label>.",
+                &["review", "bob-laptop"]
+            ),
+            READ_AND_WRITE.into(),
+            format!(
+                "{} With this yes, this device shares it with each device of that list.",
+                is_channel("review", &channel)
             ),
             WHO_READS.into()
         ]
@@ -387,11 +473,8 @@ fn a_holder_follows_and_its_agent_is_subscribed() {
     assert_eq!(
         again.asks,
         [
-            format!(
-                "This subscribes this device to {}, whose list names \"review\", which you \
-                 have, and this device as bob-laptop. project subscribes to \"review\" already.",
-                follows_from(SECOND)
-            ),
+            format!("This subscribes this device to {}.", follows_from(SECOND)),
+            "Its list names \"review\", which you have, and this device as bob-laptop.".into(),
             format!(
                 "This device is subscribed to {REPOSITORY} already, from {FOLDER} at {}.",
                 &FIRST[..12]
@@ -416,6 +499,22 @@ fn a_holder_follows_and_its_agent_is_subscribed() {
         (Some(read), now + 1, Some(list.as_bytes()))
     );
 
+    // From this clone, at the commit last read: it says that, and nothing
+    // of what the list names, which is not new.
+    let same = planned(&s, Some(&list), SECOND, false).unwrap();
+    assert_eq!(
+        same.asks,
+        [
+            says(
+                "This device is subscribed to <identity> already, from your clone at <clone> \
+                 (<remote>, commit <commit>).",
+                &[REPOSITORY, FOLDER, "origin", &SECOND[..12]]
+            ),
+            WHO_READS.into(),
+        ]
+        .join("\n")
+    );
+
     // A holder that the list does not name follows too, and says so.
     let others = format!(
         "{}\n{} alice-laptop\n",
@@ -426,10 +525,51 @@ fn a_holder_follows_and_its_agent_is_subscribed() {
     assert!(
         unlisted
             .asks
-            .contains(", whose list names \"review\", which you have, but not this device."),
+            .contains("Its list names \"review\", which you have, and not this device."),
         "{}",
         unlisted.asks
     );
+}
+
+/// A device that follows from this very clone, at this very commit, and
+/// whose person said no yes to the channel that the list names, as after an
+/// upgrade, is asked for one by its status (rule 2.8). The yes says what the
+/// list names, and what it is for, and not only that this device is
+/// subscribed already.
+#[test]
+fn a_yes_that_ties_the_channel_says_what_it_is_for() {
+    let s = devices(1);
+    let now = s.now + 10;
+    let conn = &s[0].conn;
+    let channel = holds(&s, 0, 8, "review", now);
+    let list = format!(
+        "{}\n{} bob-laptop\n",
+        channel_line(&channel, &[]),
+        id(&s.key(0))
+    );
+    follows::follow(conn, REPOSITORY, "origin", FOLDER, now).unwrap();
+    let read = LastRead {
+        commit: FIRST.into(),
+        at: now,
+        from_clone: true,
+    };
+    follows::read_done(conn, REPOSITORY, &read, list.as_bytes(), None).unwrap();
+    let untied = planned(&s, Some(&list), FIRST, false).unwrap();
+    for line in [
+        format!("This device is subscribed to {REPOSITORY} already, from your clone at {FOLDER}"),
+        "Its list names \"review\", which you have, and this device as bob-laptop.".into(),
+        format!(
+            "\"review\" is channel {}. With this yes, this device shares it with each device of \
+             that list.",
+            channel_words(&channel.id)
+        ),
+    ] {
+        assert!(untied.asks.contains(&line), "{line}: {}", untied.asks);
+    }
+    // Once a yes tied it, nothing of it is new.
+    yes(&s, &untied, now + 1);
+    let tied = planned(&s, Some(&list), FIRST, false).unwrap();
+    assert!(!tied.asks.contains("review"), "{}", tied.asks);
 }
 
 /// A channel the person dropped, or moved from, is not taken again, as
@@ -476,8 +616,8 @@ fn a_dropped_channel_is_refused() {
     assert!(follow_row(&s).is_none());
 }
 
-/// A list that names a channel another follow's list names replaces that
-/// follow: a channel follows one repository (rule 2.5), and a repository
+/// A list that names another follow's own channel replaces that follow: a
+/// channel follows one repository (rule 2.5), and a repository
 /// renamed, or a fork left for upstream, is followed anew this way. The
 /// yes says which follow stops, naming the channel by the person's name
 /// where they hold it, and else by its words; the plan stops nothing, and
@@ -512,10 +652,14 @@ fn a_channel_another_follow_names_replaces_that_follow() {
             from_clone: true,
         };
         follows::read_done(conn, other, &read, line_of(channel).as_bytes(), None).unwrap();
+        // A list that only names it, with no yes, is no reason to stop.
+        let plan = planned(&s, Some(&line_of(channel)), FIRST, false).unwrap();
+        assert_eq!(plan.what.replaces, None);
+        follows::set_channel(conn, other, &channel.id).unwrap();
         let planned = planned(&s, Some(&line_of(channel)), FIRST, false).unwrap();
         let stops = format!(
-            "This ends the subscription of this device to {other}, whose list also names {name}. \
-             A channel belongs to one repository only."
+            "This ends the subscription of this device to {other}, which has {name} now. A \
+             channel belongs to one repository only."
         );
         assert!(planned.asks.contains(&stops), "{}", planned.asks);
         assert!(
@@ -573,12 +717,10 @@ fn a_key_left_out_and_still_listed_holds_the_list_back() {
     assert_eq!(
         held_back.asks,
         [
-            format!(
-                "This subscribes project, on each of your devices where it is mapped, to read and \
-                 write in \"review\", which you have. It also subscribes this device to {}, whose \
-                 list names it, and this device as bob-laptop.",
-                follows_from(FIRST)
-            ),
+            format!("This subscribes this device to {}.", follows_from(FIRST)),
+            "Its list names \"review\", which you have, and this device as bob-laptop.".into(),
+            READ_AND_WRITE.into(),
+            is_channel("review", &channel),
             gate_line("alice-laptop", "review"),
             WHO_READS.into(),
         ]
@@ -630,12 +772,14 @@ fn the_cases_of_rule_2_3_are_taken_on_the_line_whatever_the_gate_says() {
     assert_eq!(
         planned.asks,
         [
+            format!("This subscribes this device to {}.", follows_from(FIRST)),
             format!(
-                "This subscribes this device to {}, whose list names channel {words}, which you \
-                 do not have, and this device as bob-laptop. When this device receives it, \
-                 {READ_AND_WRITE}",
-                follows_from(FIRST)
+                "Its list names channel {words}, which you do not have, and this device as \
+                 bob-laptop."
             ),
+            "When this device receives it, your agent project can read and write in it, on each \
+             of your devices where it is mapped."
+                .into(),
             gate_line("alice-laptop", &format!("channel {words}")),
             WHO_READS.into(),
         ]
@@ -644,7 +788,7 @@ fn the_cases_of_rule_2_3_are_taken_on_the_line_whatever_the_gate_says() {
 }
 
 /// An offer read in `old` by device 0, of `maker`, making it anew as `new`,
-/// sealed to `sealed_to`.
+/// sealed to `sealed_to`, none of which this device opens.
 fn offer_read(
     s: &Several,
     maker: &NodeIdentity,
@@ -656,7 +800,6 @@ fn offer_read(
     let offer = cordelia_storage::shared_anew::OfferRow {
         channel: old.id,
         maker: maker.public_key(),
-        rev: 1,
         made: 0,
         new_channel: new.id,
         relays: cordelia_crypto::share::Relays::new(&[relay()])
@@ -670,17 +813,238 @@ fn offer_read(
     cordelia_storage::shared_anew::keep_offer(&s[0].conn, &offer).unwrap();
 }
 
-/// A person who holds the channel that the list's channel was made anew
-/// from, by an offer that counts (rule 4.1: here, one sealed to another of
-/// the person's devices), is told to move to it (rule 6), and follows;
-/// nothing promises a hand-over.
+/// Device 0 holds `review`, Alice's offer for it is read there, which made
+/// it anew as the channel returned second, and `list` names that one.
+fn reset_by_alice(s: &Several, now: i64) -> (Shared, Shared, String) {
+    use crate::members_read::tests::{offer_by, write_in};
+    let old = holds(s, 0, 7, "review", now);
+    let alice = member(1);
+    // Alice writes in the old channel, so its offer is judged there.
+    write_in(s, &old, &[&alice], now);
+    let new = Shared::of(12);
+    let sealed = [alice.public_key(), s.key(0)];
+    stores(s, 0, &offer_by(&alice, &old, 12, &sealed, now), now);
+    let list = format!(
+        "{}\n{} bob-laptop\n{} mallory\n",
+        channel_line(&new, &[]),
+        id(&s.key(0)),
+        id(&member(5).public_key())
+    );
+    (old, new, list)
+}
+
+/// The yes to a list that names what the follow's own channel was made anew
+/// as, by an offer that this device opened, says to move to it (rules 2.8
+/// and 6); nothing promises a hand-over, and the follow's own channel stays
+/// so until the move.
 #[test]
 fn a_holder_of_the_channel_it_was_made_anew_from_is_told_to_move() {
+    let s = devices(1);
+    let now = s.now + 10;
+    let (old, new, list) = reset_by_alice(&s, now);
+    follows::follow(&s[0].conn, REPOSITORY, "origin", FOLDER, now).unwrap();
+    follows::set_channel(&s[0].conn, REPOSITORY, &old.id).unwrap();
+    let planned = planned(&s, Some(&list), FIRST, false).unwrap();
+    assert_eq!(
+        planned.asks,
+        [
+            format!("This subscribes this device to {}.", follows_from(FIRST)),
+            format!(
+                "Its list names channel {}, which you do not have, and this device as bob-laptop.",
+                channel_words(&new.id)
+            ),
+            format!("This device is subscribed to {REPOSITORY} already, from {FOLDER}."),
+            "The list names the channel after its reset. Run cordelia shared move review."
+                .to_string(),
+        ]
+        .join("\n")
+    );
+    assert!(matches!(planned.what.then, Then::Nothing));
+    yes(&s, &planned, now + 1);
+    assert_eq!(follow_row(&s).unwrap().channel, Some(old.id));
+}
+
+/// The yes to a list that names what another channel of the person's was
+/// made anew as ties nothing to that list, and says so (rule 2.8): whoever
+/// can merge to it can name that channel. It says whose channel it is, and
+/// who gets it by a later yes. After the move nobody on the list is handed
+/// it: a channel that another list has goes on with that one, and one shared
+/// by hand is no list's. The list then asks for a yes, which names who gets
+/// it.
+#[test]
+fn a_yes_to_the_reset_of_another_channel_ties_nothing_and_says_who_would_get_it() {
+    use crate::members_read::tests::{OTHER, commit, done, own_relays, read_of};
+    for with_a_list in [false, true] {
+        let s = devices(1);
+        let now = s.now + 10;
+        let (conn, identity) = (&s[0].conn, &s[0].identity);
+        let (old, new, list) = reset_by_alice(&s, now);
+        if with_a_list {
+            follows::follow(conn, OTHER, "origin", "/home/bob/Work/other", now).unwrap();
+            follows::set_channel(conn, OTHER, &old.id).unwrap();
+        }
+        let first = planned(&s, Some(&list), FIRST, false).unwrap();
+        let whose = match with_a_list {
+            true => format!("\"review\" is the channel of {OTHER}, and not of this list."),
+            false => "No yes of yours ties \"review\" to this list.".to_string(),
+        };
+        assert_eq!(
+            first.asks,
+            [
+                format!("This subscribes this device to {}.", follows_from(FIRST)),
+                format!(
+                    "Its list names channel {}, which you do not have, and this device as \
+                     bob-laptop.",
+                    channel_words(&new.id)
+                ),
+                format!(
+                    "Channel {} is \"review\" after its reset. {whose} This yes shares it with no \
+                     one. If you move to it and then run cordelia subscribe here again, that yes \
+                     shares it with: mallory.",
+                    channel_words(&new.id)
+                ),
+            ]
+            .join("\n")
+        );
+        yes(&s, &first, now + 1);
+        assert_eq!(follow_row(&s).unwrap().channel, None);
+
+        let relays = own_relays();
+        let plan =
+            crate::shared_anew::move_plan(conn, identity, &relays, "review", None, None, now + 2);
+        crate::shared_anew::make_move(conn, identity, &plan.unwrap().what, now + 2).unwrap();
+        let read = done(&s, &read_of(&s, &list, &commit('b'), true), now + 3);
+        let word = match with_a_list {
+            true => "followed_elsewhere",
+            false => "yes_needed",
+        };
+        assert!(
+            matches!(&read, crate::members_read::Done::NotRead(not) if not.word == word),
+            "{read:?}"
+        );
+        assert!(follows::shares_by_node(conn).unwrap().is_empty());
+        let other = follows::follow_of(conn, OTHER).unwrap();
+        assert_eq!(
+            other.and_then(|follow| follow.channel),
+            with_a_list.then_some(new.id)
+        );
+        let again = planned(&s, Some(&list), FIRST, false).unwrap();
+        let gets = "With this yes, this device also shares it with: mallory.";
+        assert!(again.asks.contains(gets), "{}", again.asks);
+    }
+}
+
+/// A yes given again, to the channel that devices of the person's moved them
+/// to since their last yes there, says which channel it is, who gets it,
+/// which devices those are, and whom the list keeps there from then on (rule
+/// 2.8): Alice, who is in the channel already, too. After it, the next yes
+/// says nothing of that.
+#[test]
+fn a_yes_given_again_says_which_devices_moved_you_and_who_stays() {
+    let s = devices(2);
+    let now = s.now + 10;
+    let channel = holds(&s, 0, 7, "review", now);
+    let (alice, mallory) = (member(1), member(5).public_key());
+    crate::members_read::tests::write_in(&s, &channel, &[&alice], now);
+    let list = format!(
+        "{}\n{} bob-laptop\n{} alice\n{} mallory\n",
+        channel_line(&channel, &[]),
+        id(&s.key(0)),
+        id(&alice.public_key()),
+        id(&mallory)
+    );
+    let conn = &s[0].conn;
+    follows::follow(conn, REPOSITORY, "origin", FOLDER, now).unwrap();
+    follows::set_channel(conn, REPOSITORY, &[9; 32]).unwrap();
+    let by = [s.key(1), s.key(0)];
+    follows::moved(conn, Some(&[9; 32]), &channel.id, &by).unwrap();
+    let held = sharing::standing(conn).unwrap();
+    let desktop = sharing::sender_form(conn, &held, &s.key(0), &s.key(1)).unwrap();
+    assert!(desktop.starts_with("your own device ("), "{desktop}");
+
+    let again = planned(&s, Some(&list), FIRST, false).unwrap();
+    let words = channel_words(&channel.id);
+    let line = format!(
+        "Since your last yes here, these devices of yours moved you to \"review\" (channel \
+         {words}): {desktop} and this device. With this yes, this device also shares that channel \
+         with mallory. When you remove one of them, this list decides who stays there: alice and \
+         mallory."
+    );
+    assert!(
+        again.asks.lines().any(|said| said == line),
+        "{}",
+        again.asks
+    );
+    yes(&s, &again, now + 1);
+    assert!(follow_row(&s).unwrap().moved_by.is_empty());
+    let next = planned(&s, Some(&list), FIRST, false).unwrap();
+    assert!(!next.asks.contains("Since your last yes"), "{}", next.asks);
+    assert!(!next.asks.contains("also shares"), "{}", next.asks);
+    // One device that moved them, and nobody on the list but who gets it.
+    follows::set_channel(conn, REPOSITORY, &[9; 32]).unwrap();
+    follows::moved(conn, Some(&[9; 32]), &channel.id, &[s.key(1)]).unwrap();
+    let list = format!(
+        "{}\n{} bob-laptop\n{} mallory\n",
+        channel_line(&channel, &[]),
+        id(&s.key(0)),
+        id(&mallory)
+    );
+    let one = planned(&s, Some(&list), FIRST, false).unwrap();
+    let line = format!(
+        "Since your last yes here, {desktop} moved you to \"review\" (channel {words}). With \
+         this yes, this device also shares that channel with mallory. They also stay in it when \
+         you remove that device."
+    );
+    assert!(one.asks.lines().any(|said| said == line), "{}", one.asks);
+}
+
+/// A yes that takes the list from one channel to another says both (rule
+/// 2.8), whether or not the person holds the new one.
+#[test]
+fn a_yes_that_changes_the_lists_channel_says_so() {
+    let s = devices(1);
+    let now = s.now + 10;
+    let own = holds(&s, 0, 7, "review", now);
+    let list = |channel: &Shared| {
+        format!(
+            "{}\n{} bob-laptop\n",
+            channel_line(channel, &[]),
+            id(&s.key(0))
+        )
+    };
+    let asks = |channel: &Shared| {
+        planned(&s, Some(&list(channel)), FIRST, false)
+            .unwrap()
+            .asks
+    };
+    follows::follow(&s[0].conn, REPOSITORY, "origin", FOLDER, now).unwrap();
+    follows::set_channel(&s[0].conn, REPOSITORY, &own.id).unwrap();
+    let says = |new: &str| {
+        format!(
+            "\nUntil now this list is for \"review\". With this yes it is for {new}, and not for \
+             \"review\".\n"
+        )
+    };
+    let other = Shared::of(9);
+    let words = format!("channel {}", channel_words(&other.id));
+    let asked = asks(&other);
+    assert!(asked.contains(&says(&words)), "{asked}");
+    let design = holds(&s, 0, 8, "design", now);
+    let asked = asks(&design);
+    assert!(asked.contains(&says("\"design\"")), "{asked}");
+    assert!(!asks(&own).contains("Until now"));
+}
+
+/// An offer that says it is for another device of the person's says
+/// nothing here (rule 2.8): this device cannot open it, so it is its
+/// maker's word alone, and any member can name any channel in one. The
+/// device waits to be handed the channel, as if it had read none.
+#[test]
+fn an_offer_for_your_other_device_does_not_say_to_move() {
     let s = devices(2);
     let now = s.now + 10;
     let old = holds(&s, 0, 7, "review", now);
     let alice = member(1);
-    // Alice writes in the old channel, so its offer is judged there.
     stores(&s, 0, &message(&alice, &old, 1, "hello", now), now);
     let new = Shared::of(12);
     offer_read(&s, &alice, &old, &new, vec![s.key(1)], now);
@@ -690,21 +1054,13 @@ fn a_holder_of_the_channel_it_was_made_anew_from_is_told_to_move() {
         id(&s.key(0))
     );
     let planned = planned(&s, Some(&list), FIRST, false).unwrap();
-    assert_eq!(
-        planned.asks,
-        [
-            format!(
-                "This subscribes this device to {}, whose list names channel {}, which you do not \
-                 have, and this device as bob-laptop.",
-                follows_from(FIRST),
-                channel_words(&new.id)
-            ),
-            "The list names the channel after its reset. Run cordelia shared move review."
-                .to_string(),
-        ]
-        .join("\n")
+    assert!(
+        planned
+            .asks
+            .starts_with(&waits_for(FIRST, &channel_words(&new.id))),
+        "{}",
+        planned.asks
     );
-    assert!(matches!(planned.what.then, Then::Nothing));
 }
 
 /// An offer "without you" leaves nothing to move to (rule 6): a holder of
@@ -747,14 +1103,14 @@ fn following_again_says_where_it_read_last_and_whether_the_clone_goes_back() {
     let asks: Vec<&str> = back.asks.lines().collect();
     assert!(
         asks[0].starts_with(&format!(
-            "This subscribes this device to {},",
+            "This subscribes this device to {}.",
             follows_from(FIRST)
         )),
         "{}",
         back.asks
     );
     assert_eq!(
-        asks[1..],
+        asks[2..],
         [
             says(
                 "This device is subscribed to <identity> already, from <clone> at <commit>.",
@@ -766,7 +1122,6 @@ fn following_again_says_where_it_read_last_and_whether_the_clone_goes_back() {
                  this device reads an older list, or another list.",
                 &[&FIRST[..12]]
             ),
-            WHO_READS,
         ]
     );
     let on = planned(&s, Some(&list), FIRST, false).unwrap();
@@ -895,10 +1250,10 @@ fn new_makes_the_channel_follows_and_says_the_lines_to_add() {
         [
             says(
                 "This makes the shared channel \"<owner/name>\" at <relay>. It carries messages \
-                 between your agents and the agents of other people. It never carries memory. It \
-                 subscribes <agent>, on each of your devices where it is mapped, to read and write \
-                 in it. It also subscribes this device to <identity> from your clone at <clone> \
-                 (<remote>, commit <commit>), whose list names no channel yet, and this device as \
+                 between your agents and the agents of other people. It never carries memory.\n\
+                 Your agent <agent> can read and write in it, on each of your devices where it is \
+                 mapped.\nIt also subscribes this device to <identity>, from your clone at <clone> \
+                 (<remote>, commit <commit>). Its list names no channel yet, and this device as \
                  <label>.",
                 &[
                     "team/project",
@@ -911,7 +1266,7 @@ fn new_makes_the_channel_follows_and_says_the_lines_to_add() {
                     "<label>",
                 ],
             )
-            .replace(", and this device as <label>.", ", but not this device."),
+            .replace(", and this device as <label>.", ", and not this device."),
             says(
                 "Who reads it: your devices now. When your pull request is merged, each device of \
                  each person on the list reads it too. Anyone in it can share it on. A device that \
@@ -936,25 +1291,29 @@ fn new_makes_the_channel_follows_and_says_the_lines_to_add() {
     assert_eq!(
         said[0],
         format!(
-            "Made \"team/project\". It is channel {}. Subscribed project to it.",
+            "Made \"team/project\". It is channel {}.",
             channel_words(&channel.id)
         )
     );
-    assert!(said[1].starts_with("Subscribed this device to example.org/team/project"));
     assert_eq!(
-        said[2],
+        said[1],
         "Add these lines to .cordelia/members in a pull request:"
     );
-    assert_eq!(said[3], channel_line(&channel, &[]));
-    assert!(said[3].ends_with(" without 0"), "{}", said[3]);
-    // One line for this device, the one the list does not name.
+    assert_eq!(said[2], channel_line(&channel, &[]));
+    assert!(said[2].ends_with(" without 0"), "{}", said[2]);
+    assert_eq!(
+        said[4],
+        "Subscribed. Run cordelia status to see how it goes."
+    );
+    // One line for this device, the one the list does not name: before the
+    // last.
     assert_eq!(said.len(), 5, "{said:?}");
     let own_label =
         crate::reader::label_of(&s[0].conn, &s[0].held().statement.statement, &s.key(0)).unwrap();
     let label = list_labels(&[own_label], &["bob-desktop".into(), "alice-laptop".into()]);
-    assert_eq!(said[4], format!("{}   {}", id(&s.key(0)), label[0]));
+    assert_eq!(said[3], format!("{}   {}", id(&s.key(0)), label[0]));
     // Added to the list, the lines read as the list of the new channel.
-    let added = format!("{list}{}\n{}\n", said[3], said[4]);
+    let added = format!("{list}{}\n{}\n", said[2], said[3]);
     let read = members::read(added.as_bytes()).unwrap();
     assert_eq!(read.channel.as_ref().unwrap().channel, channel.id);
     assert_eq!(read.devices.len(), 3);
@@ -1286,9 +1645,7 @@ impl OnDisk {
 
 /// What the route answered: its status, and its body.
 async fn asked(state: &actix_web::web::Data<crate::state::AppState>, body: Value) -> (u16, Value) {
-    let req = actix_web::test::TestRequest::default()
-        .insert_header(("authorization", "Bearer t"))
-        .to_http_request();
+    let req = actix_web::test::TestRequest::default().to_http_request();
     let body: crate::shared_routes::FollowRequest = serde_json::from_value(body).unwrap();
     let answered = crate::shared_routes::follow(req, state.clone(), actix_web::web::Json(body))
         .await
@@ -1354,8 +1711,8 @@ async fn a_clone_on_the_disk_is_followed_through_the_route() {
     let asks = looked["asks"].as_str().unwrap().to_string();
     assert!(
         asks.starts_with(&format!(
-            "This subscribes this device to {REPOSITORY} from your clone at {top} (origin, commit \
-             {}), whose list names no channel yet, and this device as bob-laptop.",
+            "This subscribes this device to {REPOSITORY}, from your clone at {top} (origin, commit \
+             {}).\nIts list names no channel yet, and this device as bob-laptop.",
             &first[..12]
         )),
         "{asks}"
@@ -1437,11 +1794,12 @@ async fn a_clone_on_the_disk_is_followed_through_the_route() {
         let conn = state.db.lock().unwrap();
         follows::unfollow(&conn, REPOSITORY).unwrap();
     }
+    clone.fetched(&format!("{}\n{me}", channel_line(&Shared::of(9), &[])));
     let (_, looked) = asked(&state, json!({ "folder": docs, "look": true })).await;
     let asks = looked["asks"].as_str().unwrap().to_string();
     // The agent the yes names is the one mapped at the top, which a take
     // subscribes, and not that of the folder given (rule 4.4).
-    assert!(asks.contains(&format!(" Then {READ_AND_WRITE}")), "{asks}");
+    assert!(asks.contains(&format!("\n{READ_AND_WRITE}")), "{asks}");
     let yes = json!({ "folder": docs, "said_yes_to": asks, "commit": looked["commit"] });
     let (status, done) = asked(&state, yes).await;
     assert_eq!(status, 200, "{done}");

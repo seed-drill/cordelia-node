@@ -55,7 +55,8 @@ use cordelia_storage::shared::{self as kept, State};
 use cordelia_storage::shared_anew as anew_rows;
 
 use crate::following::{
-    MOVED_FROM, back_along_moves, keys_in_channel, made_anew_as, name_of, no_channel_line,
+    MOVED_FROM, back_along_moves, keys_in, keys_in_channel, made_anew_as, name_of,
+    names_with_no_yes, no_channel_line,
 };
 use crate::git_list::{Identity, short};
 use crate::let_go::ago;
@@ -142,12 +143,10 @@ pub struct Made {
 pub type Unread = [([u8; 32], (usize, usize))];
 
 /// What every follow's view is worked out from, once, under the lock: the
-/// person's filings, with the channels back along each one's moves; the
-/// channels offers made a filed channel anew as, worked out where a view
-/// first needs them; and the makings anew here.
+/// person's filings; the channels offers made a filed channel anew as,
+/// worked out where a view first needs them; and the makings anew here.
 pub struct Known {
     filings: Vec<Filing>,
-    chains: Vec<Vec<[u8; 32]>>,
     made_anew: std::cell::OnceCell<Vec<([u8; 32], usize)>>,
     made: Vec<Made>,
 }
@@ -156,10 +155,6 @@ impl Known {
     /// What this device holds now.
     pub fn of(conn: &Connection) -> Result<Self, PersonError> {
         let filings = sharing::filed(conn)?;
-        let mut chains = Vec::with_capacity(filings.len());
-        for filing in &filings {
-            chains.push(back_along_moves(conn, &filing.channel)?);
-        }
         let rows = anew_rows::made_all(conn)?;
         let made = follows::made_lines(conn)?
             .into_iter()
@@ -172,7 +167,6 @@ impl Known {
             .collect();
         Ok(Self {
             filings,
-            chains,
             made_anew: std::cell::OnceCell::new(),
             made,
         })
@@ -185,18 +179,8 @@ impl Known {
             .find(|filing| filing.channel == *channel)
     }
 
-    /// The filing of the channel the person moved to from `channel`, back
-    /// along the moves this device keeps.
-    fn moved_to(&self, channel: &[u8; 32]) -> Option<&Filing> {
-        self.filings
-            .iter()
-            .zip(&self.chains)
-            .find(|(_, chain)| chain[1..].contains(channel))
-            .map(|(filing, _)| filing)
-    }
-
     /// The filing of the channel that `channel` was made anew from, by an
-    /// offer that counts ([`crate::following::made_anew_from`]).
+    /// offer that this device opened ([`crate::following::made_anew_from`]).
     fn made_anew_from(
         &self,
         conn: &Connection,
@@ -227,11 +211,13 @@ fn kept_list(follow: &Follow) -> Option<Members> {
     members::read(follow.list.as_deref()?).ok()
 }
 
-/// The name a follow's channel is said by, and the person's filing of the
-/// channel its list names, where they hold it: that filing's name; or the
-/// name of the channel they hold that the named one was made anew from;
-/// or of the channel they moved to from the named one; or else the
+/// The name a follow's channel is said by: the person's name for the
+/// follow's own channel (rule 2.8), where they hold it; or for the channel
+/// they hold that it was made anew from, before they move; or else the
 /// repository's `owner/name`, which a channel taken for it is filed under.
+/// With it, the person's filing of its own channel, where its list names
+/// that one now. Another channel that the list names gives the follow
+/// neither its name nor who is in it.
 fn shown_name<'a>(
     conn: &Connection,
     identity: &NodeIdentity,
@@ -242,17 +228,17 @@ fn shown_name<'a>(
     let default = Identity::from_text(&follow.identity)
         .map(|of| name_of(&of))
         .unwrap_or_else(|| follow.identity.clone());
-    let Some(line) = list.and_then(|list| list.channel.as_ref()) else {
+    let Some(own) = &follow.channel else {
         return Ok((default, None));
     };
-    if let Some(filing) = known.filed(&line.channel) {
-        return Ok((filing.name.clone(), Some(filing)));
+    if let Some(filing) = known.filed(own) {
+        let named = list
+            .and_then(|list| list.channel.as_ref())
+            .is_some_and(|line| line.channel == *own);
+        return Ok((filing.name.clone(), named.then_some(filing)));
     }
-    if let Some(from) = known.made_anew_from(conn, identity, &line.channel)? {
+    if let Some(from) = known.made_anew_from(conn, identity, own)? {
         return Ok((from.name.clone(), None));
-    }
-    if let Some(to) = known.moved_to(&line.channel) {
-        return Ok((to.name.clone(), None));
     }
     Ok((default, None))
 }
@@ -301,6 +287,7 @@ pub fn not_read_line(identity: &str, not: &NotRead) -> String {
     match not.word.as_str() {
         // Already rule 6's line, whole.
         "followed_elsewhere" => not.why.clone(),
+        word if names_with_no_yes(word) => not.why.clone(),
         "behind" => format!(
             "Your clone of {identity} is behind. {why} The last list read stands. Run git pull \
              there. If its history was rewritten, run cordelia subscribe there again."
@@ -347,12 +334,20 @@ fn not_handing_line(why: &NotHanding, name: &str, list: &Members, identity: &str
             crate::look::named_few(devices, devices.len().max(1), "a device", "devices"),
             shell_word(name)
         ),
-        NotHanding::MadeAnew { maker } => format!(
-            "{} reset {name}. This device shares it with no one new until the list names the new \
-             channel.",
-            list.label_of(maker)
-                .unwrap_or("A device that is not on the list")
-        ),
+        NotHanding::MadeAnew { maker } => match list.label_of(maker) {
+            Some(label) => format!(
+                "{label} reset {name}. This device shares it with no one new until the list names \
+                 the new channel. To go on, put its new channel line in the list. Or reset it \
+                 again, and put that line in."
+            ),
+            // Any device that holds the channel can write a reset, one that
+            // was taken off the list among them.
+            None => format!(
+                "A device that is not on the list reset {name}. This device shares it with no one \
+                 new until the list names a new channel. Do not use a channel line from that \
+                 device. Reset it yourself, and put the line that it prints in the list."
+            ),
+        },
         NotHanding::NotReached => format!("This device cannot reach {name} at its relays. {until}"),
         NotHanding::Full => format!("{name} is full. {until}"),
     }
@@ -378,19 +373,29 @@ pub fn handing_line(name: &str, label: &str) -> String {
 /// then how many more. The status shows [`MEMBERS_LABELS_SHOWN`], and
 /// `shared list` every label.
 pub fn joined_line(name: &str, commit: &str, labels: &[&str], shown: usize) -> String {
+    format!(
+        "New on the list of {name} at {}: {}",
+        short(commit),
+        few(labels, shown)
+    )
+}
+
+/// Labels as a line names them: the first `shown` of `labels`, and then
+/// how many more.
+pub(crate) fn few(labels: &[&str], shown: usize) -> String {
     let named = &labels[..labels.len().min(shown)];
     let more = labels.len() - named.len();
-    let named = match (named.split_last(), more) {
+    match (named.split_last(), more) {
         (None, _) => String::new(),
         (Some((last, [])), 0) => last.to_string(),
         (Some((last, rest)), 0) => format!("{} and {last}", rest.join(", ")),
         (Some(_), more) => format!("{} and {more} more", named.join(", ")),
-    };
-    format!("New on the list of {name} at {}: {named}", short(commit))
+    }
 }
 
-/// Rule 4.6's line, amber, until the key leaves the channel, as when the
-/// list names the channel made anew without it, or is listed again.
+/// Rule 4.6's line, amber, until the key is not in the follow's own
+/// channel, as once the person moved to one reset without it, or the list
+/// names it again.
 pub fn dropped_line(label: &str, name: &str) -> String {
     format!(
         "{label} is no longer on the list of {name}, but can still read new messages there. To \
@@ -431,6 +436,31 @@ pub fn not_said_line(label: &str, name: &str) -> String {
         "{label} was left out of {name}, but its channel line does not say so. Add it after \
          without. Or delete its line"
     )
+}
+
+/// The notices of `follow` that still stand: each kept, but that of a key
+/// that is not in the follow's own channel now, as once the person moved to
+/// one reset without it (rule 4.6). The next read clears it.
+fn standing_notices(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    follow: &Follow,
+) -> Result<Vec<Notice>, PersonError> {
+    let mut notices = follows::notices(conn, &follow.identity)?;
+    if notices
+        .iter()
+        .any(|notice| matches!(notice.of, NoticeOf::Dropped { .. }))
+    {
+        let is_in = match &follow.channel {
+            Some(own) => keys_in(conn, &identity.public_key(), own)?,
+            None => Vec::new(),
+        };
+        notices.retain(|notice| match &notice.of {
+            NoticeOf::Dropped { key, .. } => is_in.iter().any(|one| same_key(one, key)),
+            _ => true,
+        });
+    }
+    Ok(notices)
 }
 
 /// The lines of the notices of the follow of `repository`, whose channel
@@ -518,7 +548,11 @@ fn lines_of(
     // First, a read that counted for nothing: the node handed nothing over
     // and took nothing at it, whatever the list read before says.
     if let Some(not) = &follow.not_read {
-        said.push(Said::plain(&not.word, not_read_line(repository, not)));
+        let says = not_read_line(repository, not);
+        said.push(match names_with_no_yes(&not.word) {
+            true => Said::amber(&not.word, says),
+            false => Said::plain(&not.word, says),
+        });
     } else {
         let takes = takes_in_with(
             conn,
@@ -556,9 +590,10 @@ fn lines_of(
                 said.push(Said::plain(refusal.word, refusal.line));
             }
             Err(refusal) if refusal.word == "moved" => {}
-            // Rule 6's one amber of a joiner: no device of the person's
-            // holds the channel or can move to it.
-            Err(refusal) if refusal.word == "left_out_of_it" => {
+            // Rule 6's ambers here: no device of the person's holds the
+            // channel or can move to it; and no yes of theirs ties the
+            // channel to this list (rule 2.8).
+            Err(refusal) if refusal.word == "left_out_of_it" || names_with_no_yes(refusal.word) => {
                 said.push(Said::amber(refusal.word, refusal.line));
             }
             Err(refusal) => said.push(Said::plain(refusal.word, refusal.line)),
@@ -567,7 +602,7 @@ fn lines_of(
     said.extend(notices_said(
         repository,
         name,
-        &follows::notices(conn, repository)?,
+        &standing_notices(conn, identity, follow)?,
     )?);
     said.extend(of_made);
     Ok(said)
@@ -603,7 +638,12 @@ fn handing(
         }
         Err(why) => {
             let says = not_handing_line(&why, name, list, &follow.identity);
-            return Ok(vec![Said::plain(why.word(), says)]);
+            // A reset lasts until the list names another channel, which a
+            // person sees to.
+            return Ok(vec![match why {
+                NotHanding::MadeAnew { .. } => Said::amber(why.word(), says),
+                _ => Said::plain(why.word(), says),
+            }]);
         }
     };
     let mut said = Vec::new();
@@ -733,7 +773,8 @@ fn made_lines(
         let mut says = put_the_line(name, one.at_removal);
         if one.line.cut > 0 {
             says.push_str(&format!(
-                ". The line is cut. It does not name {} that the reset leaves out",
+                ". The line is cut. It does not name {} that the reset leaves out. If the list \
+                 names one of them, delete its line",
                 sharing::counted(one.line.cut, "device")
             ));
         }
@@ -955,8 +996,8 @@ pub fn still_shown_line(label: &str, name: &str) -> String {
 
 /// What `cordelia shared seen <name>` says where a key no longer on the
 /// list is still shown.
-pub const DROPPED_STAYS: &str = "A device no longer on the list stays shown until the list \
-                                 names the new channel, reset without it.";
+pub const DROPPED_STAYS: &str = "A device no longer on the list stays shown until you have a \
+                                 new channel, reset without it.";
 
 /// `cordelia shared seen <name>`, and with `label`, `cordelia shared seen
 /// <name> <label>` (rules 4.5, 5 and 6), in one write, for each repository
@@ -1015,7 +1056,7 @@ pub fn seen(
                     }
                 }
                 None => {
-                    let notices = follows::notices(conn, &follow.identity)?;
+                    let notices = standing_notices(conn, identity, &follow)?;
                     for one in notices_said(&follow.identity, &of, &notices)? {
                         match one.word.as_str() {
                             "no_longer_listed" => {

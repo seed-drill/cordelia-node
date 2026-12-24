@@ -937,9 +937,9 @@ fn taken(
     // (post-quantum seals), rule 8): an entry of the key marks it, and
     // what others wrote there goes before room is counted; another's is
     // never taken there.
-    if room.is_key_channel_of(channel, author) {
-        kept_for_its_key(conn, channel, author)?;
-    } else if marked_as_a_key_channel(conn, room, channel)? {
+    let marked = marked_as_a_key_channel(conn, room, channel)?;
+    let its_own = room.is_key_channel_of(channel, author);
+    if marked && !its_own {
         return Ok(Taken::Refused(Refused::NotTheKeys));
     }
     let kept = kept_of(conn, channel, slot, author)?;
@@ -952,6 +952,15 @@ fn taken(
         Decision::Older => return Ok(Taken::OlderThanHeld),
         Decision::Store { replaced } => replaced,
     };
+    // Only for an entry that is to be stored, and only until the channel is
+    // marked: it goes through every entry of the channel. Where it is
+    // marked, no other author has one there: the key's first entry took
+    // the others' with it, in this same step, and none is taken after. It
+    // is so after an upgrade too, since no version that knew key channels
+    // stored a key's first entry without this.
+    if its_own && !marked {
+        kept_for_its_key(conn, channel, author)?;
+    }
     let replaced_cost: u64 = replaced.iter().map(|&at| kept[at].cost).sum();
     let heads_before = kept.iter().filter(|kept| kept.lineage.is_some()).count();
     let heads_after = heads_before
@@ -1758,6 +1767,14 @@ pub fn prove(conn: &Connection, proof: &CheckedProof) -> Result<Proof, CordeliaE
 /// kept a place from an earlier holding would be handed nothing until the
 /// new count passed it.)
 ///
+/// **And within what was given out of it.** A place above the highest that
+/// the relay has given out in this holding is no place either, and the
+/// channel is handed from the start. An honest asker has one where this
+/// relay's store was restored from a backup, and counts again from an
+/// earlier place under the mark it had, or where another answered in this
+/// relay's place for a while. It would otherwise be handed nothing until
+/// the count passed its place, and never what came before that.
+///
 /// `proved` is whether the channel's key was proved on the connection
 /// that asks: a proof that held there ([`Proof::holds`]), also one from
 /// before the relay held the channel. Where it was not, nothing is said
@@ -1807,8 +1824,11 @@ pub fn pull(
         page.next = 0;
         return Ok(page);
     };
-    // A place from another holding is no place in this one.
-    let after = if holding.mark == *mark { after } else { 0 };
+    // A place from another holding is no place in this one, and nor is one
+    // that this holding has not come to.
+    let given_out = entries::highest_place(conn, channel)?.max(0) as u64;
+    let is_a_place = holding.mark == *mark && after <= given_out;
+    let after = if is_a_place { after } else { 0 };
     page.mark = holding.mark;
     page.next = after;
     let most = limit.min(ENTRY_PAGE_MAX_ENTRIES) as usize;
@@ -3045,9 +3065,9 @@ mod tests {
     /// 9,831 words, 12,583,680 bytes, is the first count past the line
     /// that a store can hold. It then takes 32 `applied/` words, 32
     /// `left/` words, 288 records of 512 bytes (with the 32 devices that
-    /// count of decision 2026-12-16 (post-quantum seals), rule 15), 2,048
-    /// words (a recovery's names and a joining device's), and then 818
-    /// words more; and refuses the 819th.
+    /// count of decision 2026-12-16 (post-quantum seals), rule 15), 1,024
+    /// words (a recovery's names and a joining device's), and then 1,842
+    /// words more; and refuses the next.
     #[test]
     fn the_headroom_holds_what_can_arrive() {
         use cordelia_core::protocol::{
@@ -3093,8 +3113,8 @@ mod tests {
         for _ in 0..2 * RECOVERY_MAX_NAMES {
             assert_eq!(word(&mut takes), Taken::Stored);
         }
-        // And 818 words for names added meanwhile.
-        for _ in 0..818 {
+        // And 1,842 words for names added meanwhile.
+        for _ in 0..1_842 {
             assert_eq!(word(&mut takes), Taken::Stored);
         }
         // 768 bytes are left, less than a word: the headroom, from the
@@ -5062,7 +5082,8 @@ mod tests {
         };
         assert_eq!(page(5, 2), nothing(5));
         assert_eq!(page(0, 0), nothing(0));
-        assert_eq!(page(u64::MAX, 100), nothing(u64::MAX));
+        // A place that the holding has not come to is none: from the start.
+        assert_eq!(page(u64::MAX, 100), page(0, 100));
         assert_eq!(page(0, 100).entries, of(1..=5));
 
         // What is handed is what was stored, and passes the check.
@@ -5204,6 +5225,70 @@ mod tests {
         take(&quiet, &mut quiet_room, &own[0], &from(1), NOW).unwrap();
         assert_eq!(paged(&quiet, 1, true, 0, 100).next, 1);
         assert_ne!(mark_of(&quiet, 1), before);
+    }
+
+    /// **A place above the highest that a relay has given out in a holding
+    /// is no place** (decision 2026-10-04 §2.4, item 3): whoever asks from
+    /// one is handed the channel from its start. So it is for a relay whose
+    /// store was restored from a backup, which counts again from an earlier
+    /// place under the mark it had; and for whoever was told of a place by
+    /// another that answered as this relay. The highest place itself is
+    /// one, and so it stays once a sweep took the entry that had it.
+    #[test]
+    fn test_a_place_that_a_holding_has_not_come_to_is_handed_the_channel_from_the_start() {
+        let (conn, mut room) = relay();
+        let entries: Vec<CheckedEntry> = (1..=3u8)
+            .map(|d| made(1, d, 5, &format!("{d}.md"), "a small text"))
+            .collect();
+        for entry in &entries {
+            take(&conn, &mut room, entry, &from(1), NOW).unwrap();
+        }
+        let mark = mark_of(&conn, 1);
+        let asks = |after: u64| {
+            let most = ENTRY_PAGE_MAX_BYTES;
+            pull(&conn, &channel(1), true, &mark, after, 100, most).unwrap()
+        };
+        for after in [4, 5, 1_000, i64::MAX as u64, u64::MAX] {
+            let page = asks(after);
+            assert_eq!((page.entries.len(), page.next), (3, 3), "{after}");
+            assert_eq!(page.mark, mark, "{after}");
+        }
+        let page = asks(3);
+        assert_eq!((page.entries.len(), page.next), (0, 3));
+
+        // The entry at the highest place is a delete, and is swept: that
+        // place is given out still.
+        let delete = Entry::seal(
+            &secret(1),
+            &device(4),
+            7,
+            &Inside {
+                name: "gone.md".into(),
+                value: Value::Delete,
+                chain: Some(Vec::new()),
+            },
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        take(&conn, &mut room, &delete, &from(1), NOW).unwrap();
+        assert_eq!(asks(3).next, 4);
+        let swept = sweep_deletes(&conn, NOW + DELETE_HELD_SECS).unwrap();
+        assert_eq!(swept.entries, 1);
+        let page = asks(4);
+        assert_eq!((page.entries.len(), page.next), (0, 4));
+        assert_eq!(asks(5).entries.len(), 3);
+        // Unproved, nothing is said of either.
+        let unproved = pull(
+            &conn,
+            &channel(1),
+            false,
+            &mark,
+            5,
+            100,
+            ENTRY_PAGE_MAX_BYTES,
+        );
+        assert_eq!(unproved.unwrap().next, 5);
     }
 
     /// A place is within one holding of a channel. A relay drops a channel
@@ -5362,8 +5447,8 @@ mod tests {
             (caught_up.entries.len(), caught_up.next, caught_up.mark),
             (0, 2, second)
         );
-        // A place beyond the count, in this holding, is that place still:
-        // nothing is handed, and nothing is said of the start.
+        // A place beyond the count, in this holding, is no place in it:
+        // from the start, as from another holding's.
         let beyond = pull(
             &conn,
             &channel(1),
@@ -5374,7 +5459,7 @@ mod tests {
             ENTRY_PAGE_MAX_BYTES,
         )
         .unwrap();
-        assert_eq!((beyond.entries.len(), beyond.next), (0, 9));
+        assert_eq!((beyond.entries.len(), beyond.next), (2, 2));
 
         // A holding keeps its mark for as long as it lasts: through an
         // entry more, a newer revision, a proof, and an entry shown.
@@ -6484,6 +6569,10 @@ mod tests {
         use cordelia_core::protocol::OLD_CHANGE_ENTRY_BYTES;
         let conn = Connection::open_in_memory().unwrap();
         crate::schema::init_db_as_alpha_19(&conn).unwrap();
+        // The store of this version reads the table of what a sweep took
+        // (step 38): it is there while the entries are pushed, and the
+        // steps make it again.
+        conn.execute_batch(crate::schema::STEP_38).unwrap();
         let mut room = Room::new(u64::MAX);
         let [_, _, laptop, _, _] = the_fault(1);
         assert_eq!(pushed(&conn, &mut room, &laptop), Taken::Stored);
@@ -6500,6 +6589,7 @@ mod tests {
             held_channel(conn, &channel(c)).unwrap().unwrap().bytes
         };
         let (change_before, small_before) = (bytes(&conn, 1), bytes(&conn, 9));
+        conn.execute_batch("DROP TABLE swept_revisions").unwrap();
         crate::schema::init_db(&conn).unwrap();
         assert_eq!(bytes(&conn, 1), change_before + less);
         assert_eq!(bytes(&conn, 9), small_before);
@@ -6586,6 +6676,43 @@ mod tests {
         let mut content = vec![0u8; CHANGE_ENTRY_BYTES - lineage.len()];
         content.extend(lineage);
         in_key_channel(k, d, [0x33; 32], 1, content)
+    }
+
+    /// A key channel is gone through for other authors' entries once, as its
+    /// key's first entry is stored (decision 2026-12-16 (post-quantum seals),
+    /// rule 8). An entry of another author's put in the database by hand after
+    /// that shows it: it stays.
+    #[test]
+    fn a_key_channel_is_gone_through_once() {
+        let owner = device(40).public_key();
+        let channel = key_channel::id(&owner).unwrap();
+        let own = |rev: u64| in_key_channel(40, 40, [40; 32], rev, vec![40; 256]);
+        let (conn, mut room) = relay();
+        let stored = |conn: &Connection, room: &mut Room, rev: u64| {
+            take(conn, room, &own(rev), &from(1), NOW).unwrap()
+        };
+        let others = |conn: &Connection| -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM entries WHERE channel_id = ?1 AND author != ?2",
+                params![channel.as_slice(), owner.as_slice()],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        // A stranger's, before the key's first: gone with it.
+        let stranger = in_key_channel(40, 41, [41; 32], 1, vec![41; 256]);
+        assert_eq!(
+            take(&conn, &mut room, &stranger, &from(1), NOW).unwrap(),
+            Taken::Stored
+        );
+        assert_eq!(stored(&conn, &mut room, 1), Taken::Stored);
+        assert_eq!(others(&conn), 0);
+        // One put there by hand.
+        entries::store(&conn, &stranger, NOW).unwrap();
+        assert_eq!(others(&conn), 1);
+        assert_eq!(stored(&conn, &mut room, 1), Taken::AlreadyHeld);
+        assert_eq!(stored(&conn, &mut room, 2), Taken::Stored);
+        assert_eq!(others(&conn), 1, "the channel was gone through again");
     }
 
     /// Decision 2026-12-16 (post-quantum seals), rule 8: a relay keeps in a

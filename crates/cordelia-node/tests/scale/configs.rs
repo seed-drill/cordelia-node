@@ -39,7 +39,6 @@ impl Role {
 pub struct Settings {
     pub name: String,
     pub role: Role,
-    pub http: u16,
     pub p2p: u16,
     /// The address it binds: 127.0.0.1 for a relay; the person's, or the
     /// office's, for a device.
@@ -115,14 +114,12 @@ impl Settings {
         };
         format!(
             "[identity]\nentity_id = \"{name}\"\n\n\
-             [node]\nhttp_port = {http}\np2p_port = {p2p}\ndata_dir = \"{data}\"\n\n\
+             [node]\np2p_port = {p2p}\ndata_dir = \"{data}\"\n\n\
              [network]\nlisten_addr = \"{listen}:{p2p}\"\nrole = \"{role}\"\n\
              allow_private_addresses = true\ndns_discovery = \"\"\n\n\
              {relays}{governor}\
-             [api]\nbind_address = \"127.0.0.1\"\n\n\
              [logging]\nlevel = \"info\"\n",
             name = self.name,
-            http = self.http,
             p2p = self.p2p,
             data = self.data_dir.display(),
             listen = self.listen,
@@ -147,8 +144,7 @@ impl Settings {
             "allow_private_addresses = true (without it a node dials no address on loopback)"
                 .to_string(),
             "the log level, info (the default, written out)".to_string(),
-            "its data directory, its HTTP port and its P2P port".to_string(),
-            "the local API on 127.0.0.1 (the default, written out)".to_string(),
+            "its data directory and its P2P port".to_string(),
         ];
         if self.role == Role::Relay {
             let g: Vec<String> = RELAY_GOVERNOR
@@ -198,12 +194,9 @@ pub fn check_written(path: &std::path::Path) -> Result<(), String> {
             ));
         }
     }
-    if config.network.dns_discovery.is_empty() && config.api.bind_address == "127.0.0.1" {
+    if config.network.dns_discovery.is_empty() {
         Ok(())
     } else {
-        Err(format!(
-            "{}: it looks up relays by name, or its API is not on 127.0.0.1",
-            path.display()
-        ))
+        Err(format!("{}: it looks up relays by name", path.display()))
     }
 }

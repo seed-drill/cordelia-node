@@ -44,7 +44,7 @@ pub enum CodecError {
     #[error("CBOR decode error: {0}")]
     CborDecode(String),
 
-    #[error("message too large: {size} bytes (max {MAX_MESSAGE_BYTES})")]
+    #[error("message too large: {size} bytes")]
     MessageTooLarge { size: u32 },
 
     #[error("unknown protocol byte: 0x{0:02x}")]
@@ -99,11 +99,14 @@ pub fn decode_message(protocol: Protocol, data: &[u8]) -> Result<WireMessage, Co
 }
 
 /// Decode one message of the stream whose protocol byte is `P`, and refuse
-/// a frame that holds anything after it.
+/// a frame that holds anything after it. The error says where the frame is
+/// wrong and not what is there: a decoder's own words quote the text it
+/// met, which is the peer's, and an error is logged and shown (decision
+/// 2026-10-22 (memory), rule 15).
 fn decode_on<const P: u8>(data: &[u8]) -> Result<WireMessage, CodecError> {
     let mut rest = data;
     let On(message) = ciborium::from_reader::<On<P>, _>(&mut rest)
-        .map_err(|e| CodecError::CborDecode(e.to_string()))?;
+        .map_err(|e| CodecError::CborDecode(where_it_is_wrong(&e)))?;
     if !rest.is_empty() {
         return Err(CodecError::CborDecode(format!(
             "{} bytes after the message",
@@ -111,6 +114,18 @@ fn decode_on<const P: u8>(data: &[u8]) -> Result<WireMessage, CodecError> {
         )));
     }
     Ok(message)
+}
+
+/// What a decoder's error says of where a frame is wrong.
+fn where_it_is_wrong(error: &ciborium::de::Error<std::io::Error>) -> String {
+    use ciborium::de::Error;
+    match error {
+        Error::Io(_) => "the frame ends before its message does".into(),
+        Error::Syntax(at) => format!("no CBOR at byte {at}"),
+        Error::Semantic(Some(at), _) => format!("no message of its stream, at byte {at}"),
+        Error::Semantic(None, _) => "no message of its stream".into(),
+        Error::RecursionLimitExceeded => "nested too deep".into(),
+    }
 }
 
 // ── Timeout-guarded I/O helpers ──────────────────────────────────
@@ -283,8 +298,26 @@ pub async fn read_small_frame<R: AsyncRead + Unpin>(
     reader: &mut R,
     protocol: Protocol,
 ) -> Result<WireMessage, CodecError> {
+    read_frame_within(reader, protocol, protocol::SMALL_MESSAGE_BYTES).await
+}
+
+/// Read a frame of a handshake, of at most MAX_HANDSHAKE_BYTES (decision
+/// 2026-10-22 (memory), rule 15): a longer one is refused at its length,
+/// before the payload is read or allocated.
+pub async fn read_handshake_frame<R: AsyncRead + Unpin>(
+    reader: &mut R,
+) -> Result<WireMessage, CodecError> {
+    read_frame_within(reader, Protocol::Handshake, protocol::MAX_HANDSHAKE_BYTES).await
+}
+
+/// Read a frame of at most `most` bytes on a stream of `protocol`.
+async fn read_frame_within<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    protocol: Protocol,
+    most: u32,
+) -> Result<WireMessage, CodecError> {
     let len = read_frame_len(reader).await?;
-    if len > protocol::SMALL_MESSAGE_BYTES {
+    if len > most {
         return Err(CodecError::MessageTooLarge { size: len });
     }
     let payload = read_frame_body(reader, len).await?;
@@ -682,6 +715,37 @@ mod tests {
         let mut cursor = std::io::Cursor::new(buf);
         let result = read_frame(&mut cursor, Protocol::KeepAlive).await;
         assert!(matches!(result, Err(CodecError::CborDecode(_))));
+    }
+
+    /// The error of a frame that is no message says where it is wrong, and
+    /// quotes nothing of it (decision 2026-10-22 (memory), rule 15): it is
+    /// logged, and a device shows it of a relay. Here a text is an answer
+    /// that there is none of, a message's name, and where a number should
+    /// be.
+    #[test]
+    fn an_error_of_a_frame_does_not_quote_it() {
+        use ciborium::cbor;
+        let words = "a peer's words\nERROR";
+        for (protocol, frame) in [
+            (
+                Protocol::EntryPush,
+                cbor!({"msg_type" => "EntryPushed", "answers" => [words]}),
+            ),
+            (
+                Protocol::KeepAlive,
+                cbor!({"msg_type" => words, "seq" => 1}),
+            ),
+            (
+                Protocol::KeepAlive,
+                cbor!({"msg_type" => "Ping", "seq" => words, "sent_at_ns" => 0}),
+            ),
+        ] {
+            let mut bytes = Vec::new();
+            ciborium::into_writer(&frame.unwrap(), &mut bytes).unwrap();
+            let error = decode_message(protocol, &bytes).unwrap_err();
+            assert!(matches!(error, CodecError::CborDecode(_)), "{error}");
+            assert!(!error.to_string().contains("words"), "{error}");
+        }
     }
 
     #[tokio::test]

@@ -1248,10 +1248,8 @@ impl Leave {
     ) -> Result<PairRead, Refused> {
         let (db, identity) = (&state.db, &state.identity);
         let reads = |conn: &Connection, now: i64| {
-            adding::keys_that_read(conn, now).is_ok_and(|keys| {
-                keys.iter()
-                    .any(|kept| kept.key == typed.key && kept.typed_at == typed.typed_at)
-            })
+            let kept = adding::key_that_reads(conn, now).unwrap_or_default();
+            kept.is_some_and(|kept| kept.key == typed.key && kept.typed_at == typed.typed_at)
         };
         let unix = || self.clock.unix_from(state.sync_control.now());
         if !reads(&lock(db), unix()) {
@@ -1683,6 +1681,9 @@ impl Leave {
                 state
                     .own_channels
                     .say_refused_at(channel, &relay, refused as u64);
+                let offer = shared_pass::offer_refused(identity, &usable, &batch, &answers)
+                    .map_err(store)?;
+                state.own_channels.say_offer_refused(channel, &relay, offer);
                 Ok(SharedDone::Pushed {
                     sent: batch.len(),
                     refused,

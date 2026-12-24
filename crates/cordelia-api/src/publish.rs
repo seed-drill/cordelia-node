@@ -48,7 +48,7 @@ use rusqlite::Connection;
 use cordelia_core::protocol::{
     ENTRY_LINK_HASH_BYTES, MAX_ENTRY_LINKS, MAX_ENTRY_NAME_AND_VALUE_BYTES,
 };
-use cordelia_core::revision::band;
+use cordelia_core::revision::{band, next_under};
 use cordelia_crypto::chain;
 use cordelia_crypto::derive;
 use cordelia_crypto::entry::{CheckedEntry, Entry, Inside, Link, Value};
@@ -484,6 +484,11 @@ impl Standing {
 
     /// The slot of `file` in the channel whose secret is `channel`, as
     /// the device's store has it.
+    ///
+    /// **Its next revision is above what a sweep took from it** (decision
+    /// 2026-10-04 §2.3, "What a sweep keeps"): a file made again starts
+    /// above the delete that went, and above every older text of it that
+    /// a device which was off may still hold.
     pub(crate) fn slot(
         &self,
         conn: &Connection,
@@ -493,9 +498,15 @@ impl Standing {
         let id = derive::channel_id(channel)?;
         let slot = slot_id(&derive::slot_key(channel)?, file);
         let held = entries::slot_entries(conn, &id, &slot)?;
-        Ok(version::current(&held, channel, self.number(), |key| {
+        let mut read = version::current(&held, channel, self.number(), |key| {
             self.counting.counts(key)
-        })?)
+        })?;
+        let swept = entries::swept_up_to(conn, &id, &slot)?;
+        if swept > read.highest {
+            read.highest = swept;
+            read.next = next_under(swept, self.number());
+        }
+        Ok(read)
     }
 }
 

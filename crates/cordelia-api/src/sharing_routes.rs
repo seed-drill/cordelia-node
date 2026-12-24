@@ -4,8 +4,8 @@
 //! [`crate::sharing`].
 //!
 //! - **Each is a POST with a JSON body that refuses a field it does not
-//!   know** (`deny_unknown_fields`), behind the node's token
-//!   (`auth::check_bearer`, which refuses while the node is held up).
+//!   know** (`deny_unknown_fields`), refused while the node is held up
+//!   (`held::refuse_while_held`).
 //! - **A route that a command asks a yes for is asked twice.** With `look`,
 //!   it says what the yes is for (`asks`), and does nothing. Without it, it
 //!   takes `said_yes_to`, the text the person said yes to, works out what it
@@ -46,32 +46,31 @@ pub(crate) fn answer_of(failed: Failed) -> Result<HttpResponse, ApiError> {
     }
 }
 
-/// Where a plan that `look` asks for would hand something to, or take
-/// something from, the device whose key is `key` (`None` where the plan is
-/// refused, which [`asked_then`] answers), wait for that device's ML-KEM
-/// key (decision 2026-12-16 (post-quantum seals), rule 9): the node reads
-/// its key channel at the relays, a minute at most. The refusal to answer
-/// where it has none by then, with nothing done.
+/// Wait for the ML-KEM key of the device that `share` would hand a channel
+/// to (decision 2026-12-16 (post-quantum seals), rules 7 and 9): the node
+/// reads its key channel at the relays of that channel, and at no other, a
+/// minute at most. The refusal to answer where it has none by then, with
+/// nothing done: it says so where this device is itself connected to none
+/// of those relays.
 async fn waited_for_its_key(
     state: &AppState,
-    look: bool,
-    key: Option<[u8; 32]>,
+    own_relays: &[OwnRelay],
+    to: &sharing::ShareTo,
 ) -> Result<Option<HttpResponse>, ApiError> {
-    let Some(key) = key.filter(|_| look) else {
-        return Ok(None);
-    };
-    if crate::kem::waited_for(state, &key)
+    let relays = to.filing.card.relays().keys();
+    let at = crate::kem::AskAt::These(relays.to_vec());
+    if crate::kem::waited_for(state, &to.key, at)
         .await
         .map_err(crate::commands::refused)?
     {
         return Ok(None);
     }
-    let line = crate::kem::no_new_key(&format!("The device ({})", sharing::six_words(&key)));
-    answer_of(Failed::Refused(sharing::Refusal {
-        word: sharing::NO_NEW_KEY,
-        line,
-    }))
-    .map(Some)
+    let connected = sharing::connected_relays(state);
+    let refusal = match relays.iter().any(|relay| connected.contains(relay)) {
+        true => sharing::not_found_there(own_relays, to),
+        false => sharing::not_connected_there(own_relays, to),
+    };
+    answer_of(Failed::Refused(refusal)).map(Some)
 }
 
 /// What a command says where what it asked a yes for is now another thing.
@@ -200,7 +199,7 @@ pub async fn share(
 ) -> Result<HttpResponse, ApiError> {
     crate::commands::asked(&req, &state)?;
     let identity = &state.identity;
-    let key = {
+    if body.look {
         let own = sharing::own_relays(&state);
         let plan = sharing::share_plan(
             &db(&state),
@@ -211,10 +210,12 @@ pub async fn share(
             body.words.as_deref(),
             state.sync_control.now(),
         );
-        plan.ok().map(|plan| plan.what.key)
-    };
-    if let Some(refused) = waited_for_its_key(&state, body.look, key).await? {
-        return Ok(refused);
+        // A plan that is refused is answered below.
+        if let Ok(plan) = plan
+            && let Some(refused) = waited_for_its_key(&state, &own, &plan.what).await?
+        {
+            return Ok(refused);
+        }
     }
     asked_then(
         &state,
@@ -254,6 +255,11 @@ pub struct AcceptRequest {
 /// `cordelia accept <key> --channel <name>` (§3.2, §5.2): the key is kept
 /// with its name for an hour, and the node asks its relays for the share at
 /// its whole passes. It shares nothing with `/api/v1/devices/accept`.
+///
+/// **It waits for no ML-KEM key** (decision 2026-12-16 (post-quantum
+/// seals), rule 9): whoever takes a share seals nothing. Which relays the
+/// channel lives at is not known yet, so a read of the key's key channel
+/// would name the key to every relay of the device's.
 pub async fn accept(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -261,21 +267,6 @@ pub async fn accept(
 ) -> Result<HttpResponse, ApiError> {
     crate::commands::asked(&req, &state)?;
     let identity = &state.identity;
-    let key = {
-        let own = sharing::own_relays(&state);
-        let plan = sharing::accept_plan(
-            &db(&state),
-            identity,
-            &own,
-            &body.key,
-            &body.name,
-            state.sync_control.now(),
-        );
-        plan.ok().map(|plan| plan.what.key)
-    };
-    if let Some(refused) = waited_for_its_key(&state, body.look, key).await? {
-        return Ok(refused);
-    }
     let answered = asked_then(
         &state,
         body.look,
@@ -284,8 +275,9 @@ pub async fn accept(
         |conn, _, typed, now| {
             // The name the person gave the key, empty where none, for a
             // line that names it (decision 2026-11-11 (plain words), rule
-            // 2): read first, so that no error follows a key kept.
-            let label = sharing::label_given(conn, &typed.key)?.unwrap_or_default();
+            // 2), as the question had it: read first, so that no error
+            // follows a key kept.
+            let label = sharing::name_given(conn, &typed.key)?.unwrap_or_default();
             let until = sharing::type_for_a_channel(conn, typed, now)?;
             Ok(json!({
                 "key": encode_public_key(&typed.key)?,
@@ -566,7 +558,7 @@ pub async fn anew(
             .map_err(crate::commands::refused)?
             .ok_or_else(|| crate::commands::refused(crate::person::PersonError::FollowsNoPhrase))?;
         let form = |key: &[u8; 32]| {
-            sharing::sender_form(&conn, &held, &identity.public_key(), key)
+            sharing::form_to_decide(&conn, &held, &identity.public_key(), key)
                 .map_err(crate::commands::refused)
         };
         for key in &listing.asked {
@@ -574,6 +566,7 @@ pub async fn anew(
                 "key": encode_public_key(key).map_err(|e| ApiError::Internal(e.to_string()))?,
                 "form": form(key)?,
                 "updated": !lacking.contains(key),
+                "left_out_before": listing.left_out_before.contains(key),
             }));
         }
         let mut own_not_updated = Vec::new();
@@ -592,7 +585,8 @@ pub async fn anew(
             "this_device": this_device(&state)?,
         })));
     }
-    asked_then(
+    let made = std::cell::RefCell::new(None);
+    let answer = asked_then(
         &state,
         body.look,
         body.said_yes_to.as_deref(),
@@ -605,9 +599,24 @@ pub async fn anew(
         },
         |conn, own, of, now| {
             let said = crate::shared_anew::make_anew(conn, identity, own, of, now)?;
-            Ok(json!({ "said": said }))
+            made.replace(Some((of.filing.channel, said)));
+            Ok(json!({}))
         },
-    )
+    )?;
+    let Some((channel, mut said)) = made.into_inner() else {
+        return Ok(answer);
+    };
+    // Whether a relay stored the offer is said with it: until one does, the
+    // other people go on in the old channel (decision 2026-10-24 (removal),
+    // rule 23).
+    let not_read = crate::shared_anew::not_read_once_answered(&state, &channel)
+        .await
+        .map_err(crate::commands::refused)?;
+    if let Some(first) = said.first_mut() {
+        first.push(' ');
+        first.push_str(&crate::shared_anew::offer_made_line(not_read.as_ref()));
+    }
+    Ok(HttpResponse::Ok().json(json!({ "said": said })))
 }
 
 // ── POST /api/v1/shared/move ─────────────────────────────────────────
@@ -618,7 +627,8 @@ pub struct MoveRequest {
     pub name: String,
     #[serde(default)]
     pub words: Option<String>,
-    /// The new channel's four words, where the channel was made anew twice.
+    /// The new channel's four words, or its ID in hex, where the channel was
+    /// made anew twice.
     #[serde(default)]
     pub to: Option<String>,
     #[serde(default)]

@@ -42,19 +42,14 @@ pub(crate) enum Commands {
         name: Option<String>,
 
         /// For a script that starts the node itself, such as the install
-        /// script. Print nothing when it works, unless asked for the token
-        /// with --show-secrets
+        /// script. Print nothing when it works
         #[arg(long)]
         non_interactive: bool,
 
-        /// Make a new node token and write the configuration file again.
+        /// Write the configuration file again.
         /// Keeps this device's key and its database
         #[arg(long)]
         force: bool,
-
-        /// Print the node token
-        #[arg(long)]
-        show_secrets: bool,
 
         /// Give this device a new key
         ///
@@ -63,7 +58,7 @@ pub(crate) enum Commands {
         /// then add it as a new device.
         ///
         /// Run it in a terminal: it asks you to type yes.
-        #[arg(long, conflicts_with_all = ["name", "force", "show_secrets"])]
+        #[arg(long, conflicts_with_all = ["name", "force"])]
         new_key: bool,
     },
     /// Show this device and the state of its memory sync
@@ -730,8 +725,9 @@ pub(crate) enum SharedCommand {
     /// Run it in a terminal, on a device the new channel is sealed to.
     Move {
         name: String,
-        /// The new channel's four words, where it was made anew twice
-        #[arg(long, value_name = "CHANNEL WORDS")]
+        /// The new channel's four words, or its full ID, where it was made
+        /// anew twice
+        #[arg(long, value_name = "CHANNEL")]
         to: Option<String>,
         /// The channel's four words, where two shared channels of yours
         /// have one name
@@ -872,6 +868,9 @@ pub(crate) enum SyncCommand {
         /// With no device after it, it lists the removed keys that wrote
         /// there and brings in nothing. With a device, it asks for the
         /// recovery phrase.
+        ///
+        /// With no name, it lists the names that a removed device had, and
+        /// brings in nothing.
         #[arg(
             long,
             num_args = 0..=1,

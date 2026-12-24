@@ -89,6 +89,13 @@ pub const PERSON_NAMES_BROUGHT_IN: &str = "person.names_brought_in";
 /// and the next recovery says so.
 pub const PERSON_LOOK_PENDING: &str = "person.look_pending";
 
+/// The number of the change that a recovery made on this machine (decision
+/// 2026-10-17 (recovery), rule 14.5): set where the recovery's statement is
+/// applied, so that `cordelia recover`, run again here, says that this
+/// machine has recovered already. It goes when the device leaves its
+/// phrase. A machine that recovered on an earlier version has none.
+pub const PERSON_RECOVERED: &str = "person.recovered";
+
 /// JSON object of what this device knows of which relay holds which change
 /// (decision 2026-10-19 §1, rule 2): for each relay, by its name and its
 /// key, the latest answer that said whether it holds the change entry
@@ -158,6 +165,14 @@ pub const PERSON_MOVED_FROM: &str = "person.moved_from";
 /// it is no longer one made. It goes when the device leaves its person.
 pub const SHARED_FIRST_HELD: &str = "shared.first_held";
 
+/// JSON array of the shared channels that a removed device took the
+/// person's devices out of, by a drop or a move, where another person's
+/// device wrote (decision 2026-10-24 (removal), rule 23, amended 23
+/// December): each with its name, the removed device, and which of the two
+/// it was, for `cordelia devices` to name. The latest 64 are kept. It goes
+/// when the device leaves its person.
+pub const SHARED_TAKEN_OUT_OF: &str = "shared.taken_out_of";
+
 /// Set once the steps of a version after alpha.24 have run, once, at the
 /// first whole pass at which the device stood applied under a clear change
 /// (decision 2026-12-19 (one reset), rules 3 and 4): the late entry `made/`
@@ -210,6 +225,11 @@ pub const MESSAGES_SREAD_AGAIN: &str = "messages.sread_again";
 /// once, with the time (`cordelia_api::reader::read_held_shared_lists`,
 /// decision 2026-10-10 §14, "lists stored before the upgrade").
 pub const MESSAGES_SREAD_LISTS_READ: &str = "messages.sread_lists_read";
+
+/// Present once what the database's free pages held was written over
+/// (`crate::db::free_pages_written_over`, decision 2026-12-23 (forgetting),
+/// rule 5).
+pub const FREE_PAGES_WRITTEN_OVER: &str = "store.free_pages_written_over";
 
 /// Delete a metadata value.
 pub fn remove(conn: &Connection, key: &str) -> Result<(), CordeliaError> {

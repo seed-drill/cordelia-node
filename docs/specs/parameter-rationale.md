@@ -49,11 +49,34 @@ interval) could close the connection. Not recommended on lossy networks.
 connections. BV-23 showed that without this timeout, a stalled handshake
 blocks the entire select loop. 10s is generous for a LAN handshake (~1ms)
 and sufficient for high-latency WAN (~500ms RTT × multiple round trips).
+It is `STREAM_TIMEOUT_SECS`. Cordelia's own handshake has
+`HANDSHAKE_TIMEOUT_SECS` after it, the wait for its first stream included
+(decision 2026-10-22 (memory), rule 14), so a connection holds a place for
+at most 20 s before its peer has said its handshake.
 
 **If you increase to 30s:** Stalled handshakes block accept for longer.
 Other operations (push, sync, peer-sharing) are delayed. Not recommended.
 
 **If you decrease to 3s:** May reject legitimate connections on slow networks.
+
+### address_validation = always, by Retry; tokens for later connections = 0
+
+**Rationale:** A first packet can say that it comes from any address. So a
+node answers each with a QUIC Retry, and keeps a place for a connection only
+once its address has answered (decision 2026-10-22 (memory), rule 13).
+A node hands no token for a later connection (quinn's
+default is two, good for two weeks): each connection's own Retry is what
+says that its address answers.
+
+**What it costs:** one round trip on each new connection.
+
+**If you validate only past a threshold:** the round trip is saved in quiet
+times, for a second way in that only an attack uses, and a count of
+unanswered packets for each address.
+
+**If you hand tokens:** a connection made again from the same address saves
+the round trip, and whoever was at an address once can take its places for
+as long as a token is good, from anywhere.
 
 ### PROTOCOL_VERSION = 2
 
@@ -113,11 +136,13 @@ over a gigabyte of a node's memory. It was then 64, until change F.
 
 **A connection whose streams hold nothing** is closed after 8 in a row
 (`MAX_EMPTY_STREAMS_IN_A_ROW`, derived: `QUIC_MAX_BIDI_STREAMS`), each
-counted before its first byte is read (rule 9). Such a stream is no
-request, so the limits of §4 do not count it. A peer that gives up every
+counted before its first byte is read (rule 9). A peer that gives up every
 stream it has open leaves 7 at most, because the handshake holds one. So a
 lower number would close honest peers of a node that was slow for a while,
-and a higher one buys nothing.
+and a higher one buys nothing. A relay listed by key may have 64 open, and
+is closed after 64 (`MAX_EMPTY_STREAMS_IN_A_ROW_LISTED`, derived:
+`QUIC_LISTED_MAX_BIDI_STREAMS`). A stream that names no protocol the node
+knows counts as a request on the streams of entries (§4).
 
 **If you raise it:** each stream a peer opens and the node does not read
 can hold 268 KiB of reassembly beyond its data. **If you lower it below
@@ -427,6 +452,7 @@ each: of those, the first are kept and the rest passed over.
 
 | List | Bound | Why |
 |------|-------|-----|
+| A handshake, whole | `MAX_HANDSHAKE_BYTES` = 1,024 bytes | The frame, refused at its length (decision 2026-10-22 (memory), rule 15). A node says under 300 bytes, a refusal with its reason included, so a later version may say three times as much. It is read before anything is known of the peer but its key, so it has a bound of its own and not a small message's 144 KiB |
 | A handshake's roles | `MAX_HANDSHAKE_ROLES` = 8 | A node says one, the role it is configured with; a relay of decision 2026-10-24 (removal) says two, with `RELAY_ROLE_HEADS` (§12.7) |
 | Peers shared | `DEFAULT_MAX_PEERS_SHARE` = 20 | The most a node asks for |
 | Addresses of one peer shared | `MAX_SHARED_PEER_ADDRS` = 8 | A node tells one, where the peer listens |
@@ -914,6 +940,11 @@ spend. So all the connections from one address share
 max_connections_per_ip times what one connection may send, counted for the
 address whatever keys it uses.
 
+**What an address is:** an IPv4 address, or the /64 of an IPv6 one
+(`counted_under`; decision 2026-10-22 (memory), rule 16), for every limit.
+A connection is counted under the address it was made from, and closed once
+its peer is at another.
+
 A peer that goes over three times in ten minutes is cut off, and its
 address is refused for 15 minutes (ban_transient). Two relays that list
 each other are not limited: they are one operator's, and each passes on
@@ -1005,6 +1036,10 @@ at its bound of 200.
   its bound of 200 it is about what it was at 5, since an address's
   allowance is that of its connections together.
 
+**Who is counted:** a connection whose address has answered (§1,
+address_validation). A relay listed by key, at its address, is not held to
+the bounds (decision 2026-10-22 (memory), rule 13).
+
 **Not met:** an office of more than five people with three devices each,
 an enterprise, or many homes behind a carrier's NAT. Devices beyond 16 are
 turned away before the handshake, and try again. Such a site runs a relay
@@ -1018,7 +1053,7 @@ A /24 subnet has 254 usable IPs. Limiting to 20 connections per /24
 allows diversity while preventing subnet-level attacks. It stays above
 max_connections_per_ip (16), so an office at its limit leaves room in its
 /24 for others, and it stays a tenth of max_inbound_connections. A home on
-IPv6 gives each device an address of its own, and is bounded by its /48.
+IPv6 is counted as one address, by its /64, and a /48 as a subnet.
 
 ---
 
@@ -1741,14 +1776,15 @@ machines one after the other; no measurement behind it yet.
 
 #### MAX_TYPED_KEYS = 8
 
-**Rationale:** The most keys typed at `accept` that are within their hour on
-a device at one time. A ninth is refused. Each is a pair channel that the
-device asks its relays for, for its hour, and a key with which a hand-over
-could be taken. A key whose hour has gone holds no place: it is kept only to
-say what became of it (`TYPED_KEY_KEPT_SECS`).
+**Rationale:** The most keys typed at `accept --channel` that are within
+their hour on a device at one time. A ninth is refused. Each is a share pair
+channel that the device asks its relays for, for its hour. A key whose hour
+has gone holds no place: it is kept only to say what became of it
+(`TYPED_KEY_KEPT_SECS`). `accept` without a channel keeps one key at a time
+(decision 2026-10-04 §16).
 
-**Why 8:** chosen as room to spare over the one key that adding a device
-takes; no measurement behind it yet.
+**Why 8:** chosen as room to spare over the one key that taking a channel
+needs; no measurement behind it yet.
 
 #### TYPED_KEY_KEPT_SECS = 86,400
 
@@ -1875,7 +1911,9 @@ record of an addition that it signed then counts for nothing (rule 6).
 A handshake allows `MAX_CLOCK_SKEW_SECS` of skew at each end, so two nodes
 that one relay accepts are within twice that of each other: a device whose
 clock is behind the maker's by up to that still cuts what came after the
-removal.
+removal. The same margin says when a device shows both the time in the
+record of an addition and when it first saw that record (decision 2026-10-04
+§6): closer than this, the two clocks can account for it.
 
 **What it costs:** honest writing of the removed device in the ten minutes
 before its removal is set aside, to local history alone. Across two
@@ -1954,10 +1992,12 @@ the floor that its statement gives.
 
 #### LEFT_SECRET_KEPT_DAYS = 90
 
-**Rationale:** How long a device keeps the secret of a generation it left,
-by its own clock: the secret, and nothing else of that generation. It is
-for a carry that a person asks for (`cordelia sync carry`, decision §7.3),
-which fetches from the relays.
+**Rationale:** How long a device keeps the secret of a generation it left:
+the secret, and nothing else of that generation. It is for a carry that a
+person asks for (`cordelia sync carry`, decision §7.3), which fetches from
+the relays. The hourly work forgets it, by a time that another node agreed
+to at a handshake (`MAX_CLOCK_SKEW_SECS`; decision 2026-12-23 (forgetting),
+rules 1 and 2), as it does everything that goes by age.
 
 **Why 90:** it is as long as a relay keeps a channel that nobody uses
 (`ENTRY_CHANNEL_UNUSED_DAYS`). Chosen with that; no measurement behind it
@@ -2178,6 +2218,8 @@ uses: one whose key no connection has proved, and of which nobody has shown
 an entry that the relay holds, for that long is dropped. It is also the
 term of a recovery: the phrase brings back what the relays hold for 90 days
 after the last device of the person's was on, and no longer (decision §9).
+The relay counts the days by a time that another node agreed to (decision
+2026-12-23 (forgetting), rule 1): one whose clock is wrong drops nothing.
 
 It is R1's retention period (decision 2026-12-22 (what a relay keeps),
 rule 1): a relay drops nothing in a used channel for its age, except old
@@ -2375,7 +2417,9 @@ deleted file back with a stale edit, and 90 days covers a laptop left in a
 drawer for a season. It is also how long a delete is held among the entries
 of a channel from its secret, at a relay and in a device's own store
 (decision §2.3, §7.3), counted from when the node stored the entry. A delete
-that is carried at a statement is a new entry, and starts again.
+that is carried at a statement is a new entry, and starts again. A device
+keeps a delete of its own for longer where no relay was sent it: no other
+device can have heard of it.
 
 **The timer:** a relay and a device each look once in
 `TOMBSTONE_GC_INTERVAL_SECS`, an hour, which is plenty against 90 days. It
@@ -2389,6 +2433,20 @@ works with as often as it passed on items of the older kind
 (older kind), rule 2). It asks each of them which channels it holds, and
 pulls what it lacks, as often as a node fetched items of the older kind
 from its hot peers (`REALTIME_SYNC_INTERVAL_SECS`).
+
+#### RELAY_OFFER_MAX_BYTES = 2 MiB
+
+**Derivation:** What one connection may push in a minute
+(`PUSH_BYTES_PER_PEER_PER_MINUTE`).
+
+**Rationale:** The most bytes of entries that wait at a relay for its next
+offer to the relays it works with, and so the most that one offer holds
+(decision 2026-10-22, memory across connections, rule 17). A relay takes
+from many addresses at once, and an offer is made every 5 seconds, so what
+waits has a bound of its own.
+
+**What it costs:** what a relay takes beyond it is not passed on. The other
+relays pull it, within some 10 seconds.
 
 #### RELAY_ENTRY_PULL_PAGES = 10, RELAY_CHANNEL_PAGES_PER_PASS = 10
 
@@ -2504,6 +2562,36 @@ or another key is had in one round trip by anyone on the path.
 
 **Why 30:** chosen with that cost; no measurement behind it yet.
 
+#### SHARES_ASK_MAX_SECS = 30
+
+**Derivation:** The wait of a device that wakes, `WAKE_WAIT_SECS`, which is
+how long a relay that answers at all has had to answer.
+
+**Rationale:** How long a device reads one relay in one asking for the
+shares that wait for it, over every key that it asks for: a person's keys
+(`MAX_TYPED_KEYS`, 8), or those a list names (`MEMBERS_ASKED_PER_PASS`, 32).
+The relays are read one after another. Without a bound, one that answers
+slowly holds back a share that another has.
+
+**An honest relay that is far away is well within it.** A key that finds
+nothing, as most of a list's do, is one question and its answer. A relay
+that holds the two devices' share pair channel is asked for its page too,
+and for the empty one after it: three.
+
+| Round trip | 32 keys that find nothing | 32 keys, each with a channel there |
+|---|---|---|
+| 100 ms | 3.2 s | 9.6 s |
+| 300 ms | 9.6 s | 28.8 s |
+| 600 ms (a satellite) | 19.2 s | 57.6 s: some 16 keys are asked for |
+
+So one bound for the relay is enough, and none is set for each key: a bound
+for each would let 32 slow answers add up again.
+
+**What it costs:** a share that only a very slow relay holds is taken at a
+later asking, once that relay answers sooner. While it is always that slow,
+it is never taken. A key that a list names, and that another relay was read
+for, is asked for again after the next read of the list.
+
 #### LEAVING_SEND_WAIT_SECS = 30, FIRST_FETCH_WAIT_SECS = 30
 
 **Derivation:** Both are the wait of a device that wakes, `WAKE_WAIT_SECS`,
@@ -2517,7 +2605,9 @@ first cycle in a channel waits, once one relay has handed the whole of the
 name's channel, for each other relay to hand it too. A folder with no
 record in a channel yet waits for a relay, and never for a device: so a
 file that another device has already sent meets the folder's as on any
-first sync, and is not published a second time (decision §6).
+first sync, and is not published a second time (decision §6). A carry by
+command gives each other relay as long, once one has handed the new channel
+it is judged against (decision 2026-10-17 (recovery), rule 14.4).
 
 #### CHANNEL_PROOF_AGAIN_SECS = 86,400
 
@@ -2574,11 +2664,34 @@ most (decision §7.3): the fetch of the new channel, and then the name's
 channel in each generation that the device left. What was not read to its
 end by then is said, and the command can be run again.
 
+It is each relay's own time: the relays are read beside one another, and
+what one does takes nothing from another (decision 2026-10-17 (recovery),
+rule 14.1). A relay that stalls costs a command this long, and no entry.
+
 A recovery reads the channels of all the names of its look in the
 generations before within one such time, before its change is shown to any
 relay (decision 2026-10-24 (removal), the third read of slice 8, its third
 finding), and `cordelia recover` waits for it and 60 seconds more, the wait
 it had for the apply alone. The change is shown no later for it than that.
+
+#### CARRY_TURN_BYTES = 64 KB
+
+**Derivation:** `SMALL_PAGE_BYTES` / 2: half of what a page for a device
+holds.
+
+**Rationale:** How much a relay hands of one channel in one turn of a
+carry's read (decision 2026-10-17 (recovery), rule 14.2). The turn ends
+with the page that reaches it, and the next channel has its turn: so what a
+device fills one channel with takes a page of each round, and not the time
+of every other. A page that is not a channel's last holds about this or
+more, since it had no room for the next entry, of 65,773 bytes at most
+(`MAX_ENTRY_WIRE_BYTES`). A channel of one shorter page is read to its end
+in one turn, with the page of nothing that ends it. What a page comes to is
+counted as the minute's allowance counts it, each entry's content and 1 KB:
+so a channel of many short entries takes no more of the minute in a turn
+than its page does. A page holds 128 KB and 100 entries at most, which count
+as 228 KB: at 2 MB a minute a relay hands at least 17 turns in the time of a
+look, and some 60 of the shortest.
 
 #### CARRY_FIRST_MAX_SECS = 180
 
@@ -2626,6 +2739,34 @@ is counted in readings and not in seconds since the first round, so that what a 
 (a page in flight at its end, the handing of what it read to the command)
 never costs the fifth reading, which a channel at its cap needs: four
 readings of a relay that hands what it may come to about 15.5 MiB.
+
+#### RECOVERY_READ_ON_MIN_BYTES = 1 MB
+
+**Derivation:** A quarter of `PUSH_BYTES_PER_PEER_PER_MINUTE` in each minute
+of `CARRY_READ_MAX_SECS`: 2 MB × 2 / 4.
+
+**Rationale:** How much of the personal channel a relay has to hand in one
+reading for a recovery to read on there (decision 2026-10-17 (recovery), rule
+14.6). A relay that hands what it may hands about 4 MB. One that hands less than
+a quarter of that would not reach the end of a channel at its cap in its five
+readings, by far: it stalls. An entry handed twice counts once, so the same few
+entries do not make it up. What it costs: on a line slower than about 70 kbit/s
+a channel larger than 1 MB is read in part, and the command says so before its
+yes.
+
+**Why a quarter:** no measurement behind it yet.
+
+#### RECOVERY_PHRASE_READ_SECS = 30
+
+**Derivation:** `WAKE_WAIT_SECS`: how long a relay that answers at all has
+had to answer.
+
+**Rationale:** How long a recovery reads the phrase's own channel at the
+relays, at most (decision 2026-10-17 (recovery), rule 14.6). It holds the
+change entries of `MAX_CHANGE_HEADS` heads at most, a page each, and mostly
+one. A relay that did not hand it in that time is said, as one that may hold
+a later change, before the yes. `protocol.rs` asserts that it is no longer
+than a carry may read.
 
 #### CARRY_FROM_WORDS = 6
 
@@ -2675,14 +2816,22 @@ the local API carries, so it is handed a part at a time. An entry over the
 bound is handed alone, and `protocol.rs` asserts that a part holds an entry
 of any size that a channel carries.
 
-#### RECOVERY_MAX_NAMES = 1,024
+#### RECOVERY_MAX_NAMES = 512
 
-**Rationale:** The most names a recovery carries (decision §9). A device
-that is gone listed names too, and can have listed any number of its own.
-The names that a recovery leaves are named.
+**Derivation:** half of `MAX_CHANNELS_PROVED_ON_A_CONNECTION`.
 
-**Why 1,024:** neither the code nor the record gives a reason for the
-number; no measurement behind it yet.
+**Rationale:** The most names a recovery carries (decision §9; decision
+2026-10-17 (recovery), rule 14.15). A device that is gone listed names too,
+and can have listed any number of its own. The names that a recovery leaves
+are named, and the devices take turns, so that none takes the places of
+another. A name that only earlier changes
+list is held only where the copy brought something into it (decision 2026-10-17
+(recovery), rule 14.14), so what a removed device listed takes no place.
+
+**Why half:** the new machine proves the channel of each name that it holds
+on each connection, where a relay remembers 1,024. The other half is for its
+personal and messages channels, for the pair channel of a device that it adds,
+for shared channels, and for what it reads of the changes before.
 
 #### RECOVERY_MAX_DEVICES_SHOWN = 256
 
@@ -2700,7 +2849,9 @@ records that it may keep as not counted beside them.
 **Rationale:** The most secrets of generations before its own that a machine
 which recovers is handed, and keeps as a device keeps a secret it left
 (decision §3, §9): the one of the generation it recovered from, and as many
-before it as a change entry gives the phrase.
+before it as a change entry gives the phrase. Where the recovery settles a
+change made apart, that one's secret is among them (decision 2026-10-17
+(recovery), rule 14.10), and the oldest is left where they are more.
 
 #### FILE_NAME_SHOWN_CHARS = 120
 
@@ -2721,6 +2872,51 @@ Each sweep that takes a delete has that channel read again from its start at
 every relay, so a folder with steady deletes is read again once a day at most.
 A day is fine-grained enough for a bound of 90 days.
 
+#### CHANNEL_READ_AGAIN_SECS = 604,800
+
+**Rationale:** A device reads each channel it holds again from its start, at
+each relay, once a week: its own (decision 2026-10-04 §16) and the shared ones
+(decision 2026-10-10 §6.3). It goes on from the place that a relay gives it, and
+does not send again what a relay said it stored. A relay that was in other hands
+for a while, or whose store was restored from a backup, can be wrong in both. At
+the end of the read the device sends again what of its own the relay did not
+hand, but for what another device wrote over.
+
+**Why a week:** chosen by its load on `demand-model.md`'s own numbers. A
+person's memory grows by 36 to 72 MB in a year (§2.3), and a device moves 1.5
+to 2 KB a second (§2.4). Read again at two relays, a year's memory is 0.12 to
+0.24 KB a second by the week: up to an eighth more. By the day it is 0.8 to 1.7
+KB a second, as much again as everything else a device does. What the wait
+costs: what a relay lost, or had a device pass over, is put right up to a week
+after the relay is itself again. The gross case waits for nothing: a place past
+the relay's last is no place at the next pull (§2.4 of the record). A second
+relay hides both.
+
+**Not all at once.** Schema step 39 gives each channel at each relay a moment
+of its own in the week before the update, at random. Were every one due at the
+update, 190 devices with a year's memory would take 7 to 14 GB from each relay
+at once, and again in step each week after.
+
+**One channel at a time at a relay,** for up to `RELAY_READS_SHORT_SECS`, and
+none begun while the relay has handed more than half of
+`PUSH_BYTES_PER_PEER_PER_MINUTE` in the minute. A channel of
+up to 1.25 MB (`RELAY_ENTRY_PULL_PAGES` pages of `SMALL_PAGE_BYTES`) is read
+within one pass. `protocol.rs` checks that it is seldomer than what else has a
+channel read again: `DEVICE_DELETE_SWEEP_INTERVAL_SECS` and
+`SHARED_READ_AGAIN_SECS`.
+
+#### MAX_ENTRIES_OF_A_CHANNEL_AT_RELAY = 13,107
+
+**Derivation:** `MAX_ENTRY_CHANNEL_BYTES_AT_RELAY` /
+`entry_cost(MIN_ENTRY_CONTENT_BYTES)`: 16 MiB of entries of 1,280 bytes each,
+as counted.
+
+**Rationale:** The most entries that a relay holds of one channel. A device
+that reads a channel from its start notes in memory which entries the relay
+hands, some 100 bytes each, to say at the end what it lacks (decision
+2026-10-04 §16). A relay that hands more than this hands without end: the
+device notes no more, and says nothing of what it lacks.
+
 #### LEFT_PROOFS_MARGIN_SHARE = 64
 
 **Rationale:** A relay remembers the proofs of 1,024 channels for one
@@ -2738,6 +2934,21 @@ connection is made again and the read goes on from where it was.
 
 **Why one in sixty-four:** chosen with the bound it divides; no measurement
 behind it yet.
+
+#### PLACES_LET_GO_SHARE = 8
+
+**Rationale:** A relay remembers each proof for as long as a connection lives,
+so a channel that a device read once holds a place there. Where a channel that
+is none of the device's own finds no place, the connection is made again once
+such channels hold one place in eight, 128 of 1,024 (decision 2026-10-17 §4).
+A device reads two key channels a pass at a relay (`KEM_KEYS_READ_PER_PASS`),
+so that is at most once in 64 whole passes, whatever a repository's list
+names.
+
+**If you raise it (one in 64):** a device with nearly as many channels as
+places is served too, and has its connection made again every eighth pass while
+a list names keys that nobody answers for. **If you lower it (one in two):** a
+device with 512 channels of its own is not served.
 
 #### CARRY_PROOFS_MADE_AGAIN = 2
 
@@ -2860,6 +3071,22 @@ relays, or given them up, well within it), and more than
 `BOOTNODE_RESOLVE_RETRY_SECS` and `BACKOFF_BASE_SECS` (a relay that lacks
 the change has an attempt in its five minutes).
 
+#### RELAY_READS_SHORT_SECS = 900
+
+**Rationale:** How long no whole pass has read every channel of the device's
+own to its end at a relay that is reached, nor brought anything new from it,
+before the status says so (decision 2026-10-19 §4, rule 15). It is also how
+long a read of a channel from its start keeps the weekly read of another from
+being begun at that relay (decision 2026-10-04 §16).
+
+**Why fifteen minutes:** above the time that a full channel takes to read from
+its start. That is about eleven minutes: `MAX_ENTRY_CHANNEL_BYTES_AT_RELAY` at
+`PUSH_BYTES_PER_PEER_PER_MINUTE`, less `SHOW_ANSWER_ROOM_BYTES` and less
+`SHARED_BYTES_PER_MINUTE`, which the shared pass may take beside it. So the
+weekly read again (`CHANNEL_READ_AGAIN_SECS`), one channel at a time, says
+nothing of a relay that is well. `protocol.rs` asserts it. A device's first
+read of a large memory takes longer, and brings something new as it goes.
+
 #### PERSONAL_CHANNEL_WARN_BYTES = 12 MiB
 
 **Derivation:** `MAX_ENTRY_CHANNEL_BYTES_AT_RELAY` −
@@ -2871,8 +3098,8 @@ device's store holds it, passes this (decision 2026-10-19). A relay holds
 but a removal frees room in under 90 days, so the 4 MiB below the cap
 (`PERSONAL_CHANNEL_HEADROOM_BYTES`) is the budget left after the warning:
 the entries that are written whatever the total (640 KiB), a recovery's
-1,024 names and a device that joins with as many folders mapped (1.25 MiB
-each), and 716 words for names added meanwhile. Nothing is refused at the
+512 names and a device that joins with as many folders mapped (640 KiB
+each), and 1,740 words for names added meanwhile. Nothing is refused at the
 line. What it costs: a sum in the read of the personal channel that each
 sync cycle makes, about 1 ms at the cap's size.
 
@@ -2882,7 +3109,7 @@ sync cycle makes, about 1 ms at the cap's size.
 warning shows (decision 2026-10-19 §2): the budget above. `protocol.rs`
 asserts that it is no less than 2 × `MAX_COUNTED_DEVICES` words, and
 `MAX_COUNTED_DEVICES` + `MAX_NOT_COUNTED_RECORDS` records of an addition,
-and 2 × `RECOVERY_MAX_NAMES` words (3,276,800 bytes); and that the longest
+and 2 × `RECOVERY_MAX_NAMES` words (1,966,080 bytes); and that the longest
 word, a text or a delete, is an entry of `MIN_ENTRY_CONTENT_BYTES`, so that
 every word is counted at 1,280 bytes.
 
@@ -3295,7 +3522,10 @@ stay when it is made anew (record §2.4, §6.3, §7): what fits in a channel's
 with room for 15 more, and 64 would be over (decision 2026-12-16
 (post-quantum seals), rule 15: an anew record is 64 KB now). It was 64, as
 many as a person's devices that count; that tie is broken, at 48 and 32.
-`Offer::make` refuses above 48.
+`Offer::make` refuses above 48. A device keeps as many offers of a channel,
+whoever wrote them (decision 2026-10-24 (removal), rule 26): each takes 2.9 KB
+at most, so 48 take some 140 KB. To judge them all, as `shared move` and the
+status do, opens 48 seals, in 7 ms on a machine of 2026.
 
 #### SHARED_KEYS_KEPT = 1,024
 
@@ -3347,7 +3577,8 @@ and split what must go together.
 when the person labels a key, when a key with bytes refused comes to count,
 and when the hourly task has made room where a key has bytes refused
 (record §6.3); at most once a day for each channel, and one asked for
-within the day begins when the day is up. A member that lets one key go
+within the day begins when the day is up. One that a person asks for, with
+`cordelia shared stay`, begins at the next pass. A member that lets one key go
 quiet each hour then costs one read a day, within the share.
 
 #### SHARED_OFFER_DELIVERED_SECS = 2,592,000
@@ -3364,6 +3595,20 @@ not one of the device's own, or is gone, never answers: the entries go at
 the end of this time, the time after which a quiet key is let go, by which
 every message the old channel showed has expired. The bound is the store's
 of 42.13 MiB of one channel, held no longer than that (record §6.3).
+
+#### SHARED_OFFER_ANSWER_WAIT_SECS = 75
+
+**Rationale:** A relay that has no room for a reset's offer refuses it, and
+the other people then go on in the old channel. So `cordelia shared reset`
+and the end of a removal wait for the answer of each relay of the channel
+before they say that it is reset, or until one has stored the offer
+(decision 2026-10-24 (removal), rule 23). A pass runs
+every ten seconds, and at once where something is written, so the answer
+most often comes within a second or two. But a device whose record a full
+relay refuses pushes it again at each pass, five to a minute, which is the
+shared pass's share (`SHARED_PUSH_BYTES_PER_MINUTE`): the offer then waits
+until the minute is over. So it is that minute, a pass of ten seconds, and
+five for the answer. They wait only for a relay that is connected.
 
 #### SHARED_REQUESTS_PER_MINUTE = 600
 
@@ -3497,6 +3742,8 @@ reason there:
 
 **`MEMBERS_FILE_MAX_BYTES` = 16,384.** The most bytes of `.cordelia/members` a device reads. A channel line with two relays and a `without` of 48 keys is 3,633 bytes, and 48 devices' lines with labels of 32 characters are 4,992 bytes: 8.4 KiB together. 16 KiB holds both, with room for comments; it held 64 of each (11.1 KiB) before a list was bounded at 48 devices (`SHARED_MAX_KEYS`, decision 2026-12-16 (post-quantum seals), rule 15). A larger file is not read, and the last list read stands.
 
+**`MEMBERS_LINE_MAX_BYTES` = 8,192 (derived: half of `MEMBERS_FILE_MAX_BYTES`).** The longest channel line that a reset prints for a list (decision 2026-11-06 (joining), rule 5). A key after `without` takes 71 bytes, so a line up to the whole 16 KiB would leave no room for the lines of the devices, and no device could read the list it is put in. Half holds some 110 keys after `without`, and leaves 8 KiB: the 4,992 bytes of 48 devices' lines, and 3 KiB for comments. Past it the line names no more of the keys: those removed now come first, then the other devices the person removed, the newest first, then those left out now. The reset says how many it does not name, and to delete the line of any that the list names. So somebody left out now can fall off the line once more than about a hundred devices have been removed.
+
 **`MEMBERS_LABEL_MAX_CHARS` = 32.** A label is for people reading the file: short enough to stay on one line beside a key, long enough for `alice-laptop-2026` and the like. The characters are `a-z`, `0-9`, `.`, `_` and `-`, so a label needs no escaping anywhere it is shown.
 
 **`MEMBERS_GIT_TERM_SECS` = 2.** How long git is given after TERM, where a read of a clone has not ended within `STREAM_TIMEOUT_SECS`, before its process group is killed (rule 3). A read of a clone is a few local commands of git, each of which ends in milliseconds; one that has not ended in ten seconds is stuck, on a disk or a lock. Git ends on TERM in milliseconds, removing whatever it was writing for itself; two seconds is room for a loaded machine, and KILL ends the rest. The node's reads of a clone write nothing in it.
@@ -3547,9 +3794,9 @@ Every seal to a device is hybrid from this version on, and the limits grow or co
 
 **`KEM_ENTRY_NAME` = `kem`, `PERSONAL_KEM_PREFIX` = `kem/`, `SIGNED_KEM_KEY_BYTES` = 1,249, `KEM_ENTRY_CONTENT_BYTES` = 2,048.** A device's signed ML-KEM key, its value and its signature, as one entry in its key channel at each relay, and as `kem/` and its key in the personal channel: 2 KB each, one entry a device at a relay.
 
-**`KEM_KEY_WAIT_SECS` = 60.** How long `add-device`, `share` and `accept --channel` wait for the typed key's ML-KEM key to be read at the relays before they refuse (rule 9). The listing of `shared reset` waits so once, for every key it keeps or asks about that it lacks, before its first question (decision 2026-12-19 (one model), rule 3). A device that runs this version pushes its key at its first pass, every ten seconds; a minute is six passes, room for a device that has just started, and no longer than a person waits at a prompt.
+**`KEM_KEY_WAIT_SECS` = 60.** How long `add-device` and `share` wait for the typed key's ML-KEM key to be read at the relays before they refuse (rule 9). The listing of `shared reset` waits so once, for every key it keeps or asks about that it lacks, before its first question (decision 2026-12-19 (one model), rule 3). A device that runs this version pushes its key at its first pass, every ten seconds; a minute is six passes, room for a device that has just started, and no longer than a person waits at a prompt.
 
-**`KEM_KEYS_READ_PER_PASS` = 2.** The key channels a device reads at a relay in a pass, each a proof and a pull, counted against the shared pass's own count of requests: 24 requests a minute, beside the 592 of 600 that `MEMBERS_ASKED_PER_PASS` reasons; past the count a read waits for a later pass, so nothing is ever sent over it. A key a command waits for goes first.
+**`KEM_KEYS_READ_PER_PASS` = 2.** The key channels a device reads at a relay in a pass, of the keys it may ask that relay for (decision 2026-12-16 (post-quantum seals), rule 7), each a proof and a pull, counted against the shared pass's own count of requests: 24 requests a minute, beside the 592 of 600 that `MEMBERS_ASKED_PER_PASS` reasons; past the count a read waits for a later pass, so nothing is ever sent over it. A key a command waits for goes first.
 
 **`KEM_KEY_WANTED_SECS` = 3,600 (derived: `PAIR_KEY_TYPED_SECS`).** How long a key whose ML-KEM key the device does not hold stays wanted after anything last asked for it. A command's ask lasts this hour; the node asks again for each key it still wants at each whole pass (a minute) or at each read of a list (ten minutes), well within it. So a key that has gone from every list and every shared channel is wanted no more and its row goes, and the rows a device keeps of keys it wants are bounded by what it was asked for in the last hour. Among the keys that are wanted, those a command waits for are read first, then the node's in the order they were last read, a key never read first: a key that is read and holds nothing goes behind every other, so many keys whose channels hold nothing cannot keep one from its read.
 
@@ -3882,11 +4129,12 @@ it first.
 9474 dials a port where nothing listens. It changes only with a release
 that every device takes.
 
-### HTTP_PORT = 9473 (TCP, loopback)
+### The local API: no port
 
-**Rationale:** the local API, beside the P2P port. It binds `127.0.0.1` or
-`::1` only (configuration.md §2.9), and every route but health needs the
-node's token. A monitoring host reads the metrics listener, not this.
+**Rationale:** the local API is a Unix socket, `api.sock`, in the data
+directory, and answers the node's own user alone (decision 2026-12-23
+(socket)). Up to 0.2.0-alpha.27 it had TCP port 9473 on loopback. Nothing
+uses that number now. A monitoring host reads the metrics listener.
 
 ### The metrics listener: no fixed port
 

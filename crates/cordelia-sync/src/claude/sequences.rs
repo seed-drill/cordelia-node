@@ -542,7 +542,6 @@ impl World {
                     load: Default::default(),
                     db: cordelia_core::lock::TimedLock::new(db),
                     identity: identity_of(i),
-                    bearer_token: "t".into(),
                     home_dir: home,
                     started_at: std::time::Instant::now(),
                     sync_errors: std::sync::atomic::AtomicU64::new(0),

@@ -5,6 +5,7 @@
 pub mod claude_code;
 pub mod config;
 pub mod error;
+pub mod flush;
 pub mod load;
 pub mod lock;
 pub mod protocol;

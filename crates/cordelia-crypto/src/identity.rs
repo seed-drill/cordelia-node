@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256, Sha512};
 use std::path::Path;
 use zeroize::{Zeroize, Zeroizing};
 
+use cordelia_core::flush;
 use cordelia_core::protocol::{
     KEM_FORM_ML_KEM_768, KEM_KEY_VALUE_BYTES, LABEL_KEM_KEY, LABEL_KEM_SEED, ML_KEM_SEED_BYTES,
     SIGNED_KEM_KEY_BYTES,
@@ -84,38 +85,32 @@ impl NodeIdentity {
         Ok(identity)
     }
 
-    /// Load identity from file (raw 32-byte seed).
+    /// Load identity from file (raw 32-byte seed). A file of another size
+    /// is no key, and the error says what a person can do.
     pub fn from_file(path: &Path) -> Result<Self, CryptoError> {
-        let bytes = std::fs::read(path)?;
-        if bytes.len() != 32 {
-            return Err(CryptoError::IdentityError(format!(
-                "identity file must be exactly 32 bytes, got {}",
-                bytes.len()
-            )));
+        let bytes = Zeroizing::new(std::fs::read(path)?);
+        if bytes.len() != KEY_FILE_BYTES {
+            return Err(CryptoError::KeyFile(not_whole_says(path, bytes.len())));
         }
-        let mut seed = [0u8; 32];
+        let mut seed = Zeroizing::new([0u8; KEY_FILE_BYTES]);
         seed.copy_from_slice(&bytes);
-        Self::from_seed(seed)
+        Self::from_wiped_seed(&seed)
     }
 
-    /// Load identity from file, or generate and save if file doesn't exist.
+    /// Load identity from file, or generate and save if file doesn't exist
+    /// ([`make_key_file`]). What is returned is what the file holds.
     pub fn load_or_create(path: &Path) -> Result<Self, CryptoError> {
-        if path.exists() {
-            Self::from_file(path)
-        } else {
+        if !path.exists() {
             let identity = Self::generate()?;
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(path, identity.seed)?;
-            // Set file permissions to 0600 on unix
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-            }
-            Ok(identity)
+            make_key_file(path, &identity.seed, &|from, to| {
+                std::fs::hard_link(from, to)
+            })
+            .map_err(|e| CryptoError::KeyFile(not_made_says(path, &e)))?;
         }
+        Self::from_file(path)
     }
 
     /// Raw 32-byte Ed25519 seed.
@@ -177,6 +172,121 @@ impl NodeIdentity {
         value.extend_from_slice(&self.kem_public_key()?.to_bytes());
         let signature = self.sign(&kem_key_signed(&self.public_key(), &value));
         Ok(SignedKemKey { value, signature })
+    }
+}
+
+/// What the key file holds: the device's seed, and nothing else.
+const KEY_FILE_BYTES: usize = 32;
+
+/// What gives a file its second name: [`std::fs::hard_link`], but in a
+/// test.
+type HardLink<'a> = dyn Fn(&Path, &Path) -> std::io::Result<()> + 'a;
+
+/// Make the key file at `path`, which holds `seed` (decision 2026-10-04
+/// §16): written whole and flushed under another name beside it
+/// ([`write_key_beside`]), and then given its own name by a hard link. So
+/// a power cut leaves the whole key there or nothing. And a link refuses
+/// what is at `path` already, as a rename would not: a file or a link that
+/// is there is left as it is.
+///
+/// **Where the volume has no hard links,** or the link fails for any other
+/// reason but that something is there, the file is written in its place
+/// ([`write_key_file`]), which refuses the same. There a power cut can
+/// leave a file that is not whole, and [`not_whole_says`] is what a person
+/// is then told.
+fn make_key_file(
+    path: &Path,
+    seed: &[u8; KEY_FILE_BYTES],
+    link: &HardLink<'_>,
+) -> std::io::Result<()> {
+    let beside = write_key_beside(path, seed)?;
+    let linked = link(&beside, path);
+    let _ = std::fs::remove_file(&beside);
+    match linked {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => write_key_file(path, seed)?,
+        done => done?,
+    }
+    // The name too, as far as the volume can.
+    if let Some(folder) = path.parent() {
+        let _ = flush::flush_names(folder);
+    }
+    Ok(())
+}
+
+/// Write `seed` to a file beside the key file at `path`, named as it is
+/// with `.new` after, and return where (decision 2026-10-04 §16). It is
+/// made new each time: never written through whatever was left under that
+/// name.
+pub fn write_key_beside(
+    path: &Path,
+    seed: &[u8; KEY_FILE_BYTES],
+) -> std::io::Result<std::path::PathBuf> {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".new");
+    let beside = std::path::PathBuf::from(beside);
+    let _ = std::fs::remove_file(&beside);
+    write_key_file(&beside, seed)?;
+    Ok(beside)
+}
+
+/// Write `seed` to a new file at `path`, and flush it. **The file is its
+/// owner's alone from the moment it is made** (mode 0600), before the key
+/// is in it, and what is at `path` already is refused and left as it is.
+/// Where the write or the flush fails, the file is removed.
+fn write_key_file(path: &Path, seed: &[u8; KEY_FILE_BYTES]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = new_file_of_its_owner(path)?;
+    let written = file.write_all(seed).and_then(|()| flush::flush(&file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    written
+}
+
+/// A new, empty file at `path` that its owner alone may read or write.
+fn new_file_of_its_owner(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    #[cfg(all(test, unix))]
+    tests::FILES_MADE.with(|made| {
+        let empty = file.metadata().unwrap();
+        made.borrow_mut().push((path.to_path_buf(), empty));
+    });
+    Ok(file)
+}
+
+/// What a person is told of a key file that is not whole. A version before
+/// wrote the file under its own name, and a power cut then left it empty
+/// or short; so can one on a volume with no hard links ([`make_key_file`]).
+/// Where the device stood under a recovery phrase, its database still says
+/// so of the ID that is gone, and another device's `add-device` brings it
+/// nothing new: `cordelia init --new-key` has it forget that first.
+fn not_whole_says(path: &Path, bytes: usize) -> String {
+    format!(
+        "this device's ID is not whole in the file {}. The file has {bytes} bytes, and a whole \
+         one has {KEY_FILE_BYTES}. The power possibly went while the file was written. If you \
+         have a copy of the file, put it back. If you have none, remove the file, and run \
+         `cordelia init`. That makes a new device ID. If this was one of your devices, start \
+         the node, run `cordelia init --new-key`, and then add it again.",
+        path.display()
+    )
+}
+
+/// What a person is told where the key file could not be made.
+fn not_made_says(path: &Path, why: &std::io::Error) -> String {
+    let path = path.display();
+    match why.kind() {
+        std::io::ErrorKind::AlreadyExists => format!(
+            "could not make this device's ID, because a file or a link is already at {path}. It \
+             was left as it is. If it is a link, the file that it leads to is not there."
+        ),
+        _ => format!("could not write this device's ID to {path}: {why}"),
     }
 }
 
@@ -716,14 +826,106 @@ mod tests {
         }
     }
 
-    // T3-4 (MEDIUM): Identity file wrong size
+    /// The order of the base point, L: 2^252 and this, in little-endian
+    /// bytes (RFC 8032 §5.1).
+    const ORDER: [u8; 32] = [
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
+        0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+    ];
+
+    /// A signature has one spelling. Its second half, S, is a number below
+    /// the order of the base point. S raised by that order stands for the
+    /// same number, so whoever sees a signature could write 15 more of it:
+    /// each is refused. A word of the phrase's is taken once by its
+    /// signature (decision 2026-10-04 §16), and rests on this.
     #[test]
-    fn test_identity_from_file_wrong_size() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("bad_identity.key");
-        std::fs::write(&path, [0u8; 16]).unwrap(); // 16 bytes, not 32
-        let result = NodeIdentity::from_file(&path);
-        assert!(result.is_err());
+    fn a_signature_with_s_raised_by_the_order_is_refused() {
+        use curve25519_dalek::scalar::Scalar;
+
+        for n in 0..8u8 {
+            let id = NodeIdentity::from_seed([n; 32]).unwrap();
+            let message = [n; 40];
+            let signature = id.sign(&message);
+            assert!(verify_signature(&id.public_key(), &message, &signature));
+            let s = |of: &[u8; 64]| <[u8; 32]>::try_from(&of[32..]).unwrap();
+            let own = Scalar::from_canonical_bytes(s(&signature)).unwrap();
+            let mut raised = signature;
+            for times in 1..=15 {
+                let mut carry = 0u16;
+                for (byte, add) in raised[32..].iter_mut().zip(ORDER) {
+                    carry += u16::from(*byte) + u16::from(add);
+                    *byte = carry as u8;
+                    carry >>= 8;
+                }
+                // S below the order leaves room for 15 orders in 32 bytes.
+                assert_eq!(carry, 0);
+                assert_eq!(Scalar::from_bytes_mod_order(s(&raised)), own);
+                assert!(
+                    !verify_signature(&id.public_key(), &message, &raised),
+                    "S raised {times} times"
+                );
+            }
+        }
+    }
+
+    /// A signature is checked by the equation without the cofactor: the
+    /// point that S, the key and the message give is its first half, byte
+    /// for byte. The holder of a key can make one that holds only once both
+    /// sides are multiplied by eight, which RFC 8032 §5.1.7 lets another
+    /// library accept. It is refused here, so that every node agrees on
+    /// what is an entry.
+    #[test]
+    fn a_signature_that_holds_only_with_the_cofactor_is_refused() {
+        use curve25519_dalek::constants::EIGHT_TORSION;
+        use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
+        use curve25519_dalek::scalar::Scalar;
+
+        let id = NodeIdentity::from_seed([3; 32]).unwrap();
+        let public = id.public_key();
+        let key = CompressedEdwardsY(public).decompress().unwrap();
+        let secret = Scalar::from_bytes_mod_order(id.x25519_private_key());
+        let message = b"an entry";
+        let once = Scalar::from_bytes_mod_order([0x5a; 32]);
+        for torsion in &EIGHT_TORSION {
+            let first = EdwardsPoint::mul_base(&once) + torsion;
+            let r = first.compress().to_bytes();
+            let hash = crate::sha512(&[&r[..], &public, message].concat());
+            let k = Scalar::from_bytes_mod_order_wide(&hash);
+            let s = once + k * secret;
+            let mut signature = [0u8; 64];
+            signature[..32].copy_from_slice(&r);
+            signature[32..].copy_from_slice(s.as_bytes());
+            // It holds with the cofactor, whatever was added to its first
+            // half.
+            let left = EdwardsPoint::mul_base(&s);
+            assert_eq!(left.mul_by_cofactor(), (first + k * key).mul_by_cofactor());
+            let holds = left == first + k * key;
+            assert_eq!(holds, *torsion == EIGHT_TORSION[0]);
+            assert_eq!(verify_signature(&public, message, &signature), holds);
+        }
+    }
+
+    /// A key has one spelling. The number in it is below 2^255 - 19, and
+    /// each of the 19 numbers from there to 2^255 stands for one that is
+    /// written lower. With either top bit none is a usable key: those that
+    /// are points at all are of small or of mixed order.
+    #[test]
+    fn a_key_in_another_spelling_is_no_key() {
+        use curve25519_dalek::edwards::CompressedEdwardsY;
+
+        let mut points = 0;
+        for low in 0xedu8..=0xff {
+            for top in [0x7f, 0xff] {
+                let mut key = [0xff; 32];
+                key[0] = low;
+                key[31] = top;
+                points += usize::from(CompressedEdwardsY(key).decompress().is_some());
+                assert_eq!(x25519_pub_from_ed25519_pub(&key), None, "{key:02x?}");
+                assert!(!is_usable_public_key(&key));
+            }
+        }
+        // Some are points, so it is their order that refuses them.
+        assert!(points > 0);
     }
 
     // T8-4 (LOW): File permissions on Unix
@@ -736,6 +938,153 @@ mod tests {
         NodeIdentity::load_or_create(&path).unwrap();
         let perms = std::fs::metadata(&path).unwrap().permissions();
         assert_eq!(perms.mode() & 0o777, 0o600);
+    }
+
+    thread_local! {
+        /// Each file that [`new_file_of_its_owner`] made on this thread, as
+        /// it was then: where, and what the system said of it.
+        #[cfg(unix)]
+        pub(super) static FILES_MADE: std::cell::RefCell<
+            Vec<(std::path::PathBuf, std::fs::Metadata)>,
+        > = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The names in `dir`.
+    fn names_in(dir: &Path) -> Vec<String> {
+        let each = std::fs::read_dir(dir).unwrap();
+        each.map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    /// A new device's key file is made as one file, under another name,
+    /// which is its owner's alone before anything is in it: no one can open
+    /// it first and read the key once it is written. That very file is then
+    /// the key file, and nothing is left beside it.
+    #[cfg(unix)]
+    #[test]
+    fn the_key_file_is_its_owners_alone_before_the_key_is_in_it() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identity.key");
+        FILES_MADE.take();
+        let identity = NodeIdentity::load_or_create(&path).unwrap();
+        let made = FILES_MADE.take();
+        let [(at, empty)] = &made[..] else {
+            panic!("{made:?}");
+        };
+        assert_eq!(*at, dir.path().join("identity.key.new"));
+        assert_eq!(empty.len(), 0);
+        assert_eq!(empty.permissions().mode() & 0o777, 0o600);
+        let key_file = std::fs::metadata(&path).unwrap();
+        assert_eq!((key_file.dev(), key_file.ino()), (empty.dev(), empty.ino()));
+        assert_eq!(key_file.permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), identity.seed());
+        assert_eq!(names_in(dir.path()), ["identity.key"]);
+    }
+
+    /// The key file is whole from the moment it has its name: until then
+    /// there is none, and the key is whole beside it. What a run that was
+    /// stopped left beside it is not written through, and goes.
+    #[test]
+    fn the_key_file_has_its_name_only_once_it_is_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identity.key");
+        let beside = dir.path().join("identity.key.new");
+        std::fs::write(&beside, b"left by a run that was stopped").unwrap();
+        make_key_file(&path, &[7; 32], &|from, to| {
+            assert_eq!((from, to), (beside.as_path(), path.as_path()));
+            assert_eq!(std::fs::read(from).unwrap(), [7; 32]);
+            assert!(!to.exists());
+            std::fs::hard_link(from, to)
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), [7; 32]);
+        assert_eq!(names_in(dir.path()), ["identity.key"]);
+    }
+
+    /// On a volume that has no hard links the key file is written in its
+    /// place: whole, its owner's alone, and with nothing left beside it.
+    #[test]
+    fn a_volume_with_no_hard_links_has_its_key_file_too() {
+        // As Linux answers on FAT, and as a volume that has no such call.
+        for kind in [
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::Unsupported,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("identity.key");
+            make_key_file(&path, &[7; 32], &|_, _| Err(kind.into())).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), [7; 32]);
+            assert_eq!(names_in(dir.path()), ["identity.key"]);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
+        }
+    }
+
+    /// A key is never written through a link that is where the key file
+    /// goes, or over a file that came there meanwhile, with hard links or
+    /// without: what is there is left as it is, nothing is left beside it,
+    /// and a person is told why.
+    #[cfg(unix)]
+    #[test]
+    fn a_key_is_not_written_through_what_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identity.key");
+        let elsewhere = dir.path().join("elsewhere");
+        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+        let refused = NodeIdentity::load_or_create(&path).err().unwrap();
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "could not make this device's ID, because a file or a link is already at {}. It \
+                 was left as it is. If it is a link, the file that it leads to is not there.",
+                path.display()
+            )
+        );
+        let links: [&HardLink<'_>; 2] = [&|from, to| std::fs::hard_link(from, to), &|_, _| {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }];
+        for link in links {
+            assert!(make_key_file(&path, &[7; 32], link).is_err());
+            assert!(!elsewhere.exists(), "written through the link");
+            assert_eq!(std::fs::read_link(&path).unwrap(), elsewhere);
+            assert_eq!(names_in(dir.path()), ["identity.key"]);
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, [1; 32]).unwrap();
+        for link in links {
+            let refused = make_key_file(&path, &[7; 32], link).unwrap_err();
+            assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(&path).unwrap(), [1; 32]);
+            assert_eq!(names_in(dir.path()), ["identity.key"]);
+        }
+    }
+
+    /// A key file that is empty, short or long is no key. It is left as it
+    /// is, and a person is told what happened and what to do.
+    #[test]
+    fn a_key_file_that_is_not_whole_says_what_to_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identity.key");
+        for bytes in [0, 16, 31, 33] {
+            std::fs::write(&path, vec![7; bytes]).unwrap();
+            let says = format!(
+                "this device's ID is not whole in the file {}. The file has {bytes} bytes, and \
+                 a whole one has 32. The power possibly went while the file was written. If you \
+                 have a copy of the file, put it back. If you have none, remove the file, and \
+                 run `cordelia init`. That makes a new device ID. If this was one of your \
+                 devices, start the node, run `cordelia init --new-key`, and then add it again.",
+                path.display()
+            );
+            for read in [NodeIdentity::from_file, NodeIdentity::load_or_create] {
+                assert_eq!(read(&path).err().unwrap().to_string(), says);
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), vec![7; bytes]);
+        }
     }
 
     /// A key's twin, its top bit flipped, is a usable key with the key's

@@ -5,7 +5,7 @@
 //! person:
 //!
 //! - **Where it stands at a relay in a channel** (`at_relays`, one row for
-//!   each relay and channel). Three things:
+//!   each relay and channel). Four things:
 //!   - its place in the relay's holding of the channel, with the mark of
 //!     that holding: where its next pull goes on from. A relay that drops
 //!     a channel and takes it again counts its places from the start,
@@ -16,19 +16,22 @@
 //!     ([`crate::entries::StoredEntry::seq`]): everything up to there was
 //!     sent, or is known to be held there, or is not to be sent there;
 //!   - the same for what the device carried into the channel when it
-//!     applied a statement, which is sent by a rule of its own (§7.3).
+//!     applied a statement, which is sent by a rule of its own (§7.3);
+//!   - when it last began to read the channel there from its start (schema
+//!     step 39): a week later it does so again (§16).
 //! - **How far what the store holds is what the device carried**
 //!   (`person_carried`, one row): the store's order as it stood when the
 //!   device last applied a statement. An entry of the device's own, in the
 //!   channel of a name, that the store took no later than that, is one it
 //!   carried.
 //!
-//! - **What a relay refused for room** (`at_relays_refused`, one row for
-//!   each relay, channel and entry): an entry that the relay had no room
+//! - **What waits to be sent a relay again** (`at_relays_refused`, one row
+//!   for each relay, channel and entry): an entry that the relay had no room
 //!   for, by its place in the store's own order. How far the relay was
 //!   sent the channel goes on past it, so that what follows is still
 //!   offered, and the entry is kept here to be sent again after a wait
-//!   (§16).
+//!   (§16). So is one that the relay said it stored, and did not hand when
+//!   the device read the channel there from its start (§16).
 //!
 //! A relay is known here by its node key. Nothing here decides anything:
 //! what is sent, what is taken and when a channel is read again are
@@ -148,6 +151,64 @@ pub fn forget_places_of(conn: &Connection, channel: &[u8; 32]) -> Result<usize, 
         params![channel.as_slice()],
     )
     .map_err(storage)
+}
+
+/// `channel` is read again at `relay` from its start, from `now`: the
+/// device's place there is the first, in the holding it was in (decision
+/// 2026-10-04 §16). The mark stays, so that a relay that holds the channel
+/// anew is known by it. What was sent is kept as it is.
+pub fn from_the_start(
+    conn: &Connection,
+    relay: &[u8; 32],
+    channel: &[u8; 32],
+    now: i64,
+) -> Result<(), CordeliaError> {
+    conn.execute(
+        "UPDATE at_relays SET place = 0, from_start_at = ?3 WHERE relay = ?1 AND channel = ?2",
+        params![relay.as_slice(), channel.as_slice(), now],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
+/// A read of `channel` at `relay` from its start began at `now`, with a page
+/// that gave the device a place where it had none.
+pub fn began_from_the_start(
+    conn: &Connection,
+    relay: &[u8; 32],
+    channel: &[u8; 32],
+    now: i64,
+) -> Result<(), CordeliaError> {
+    conn.execute(
+        "UPDATE at_relays SET from_start_at = ?3 WHERE relay = ?1 AND channel = ?2",
+        params![relay.as_slice(), channel.as_slice(), now],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
+/// The channels in which the device keeps a place at `relay`, and of which
+/// it has begun no read there from the start in the `within` seconds before
+/// `now`, the one begun longest ago first. One said to have begun after
+/// `now` is among them: the clock was set back.
+pub fn due_from_the_start(
+    conn: &Connection,
+    relay: &[u8; 32],
+    now: i64,
+    within: i64,
+) -> Result<Vec<[u8; 32]>, CordeliaError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT channel FROM at_relays
+             WHERE relay = ?1 AND mark IS NOT NULL
+               AND (from_start_at <= ?2 - ?3 OR from_start_at > ?2)
+             ORDER BY from_start_at, channel",
+        )
+        .map_err(storage)?;
+    let rows = stmt
+        .query_map(params![relay.as_slice(), now, within], |row| row.get(0))
+        .map_err(storage)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(storage)
 }
 
 /// Everything that the store took of `channel` up to `up_to`, in its own
@@ -333,6 +394,41 @@ pub fn places_sent_to_no_relay(
     rows.collect::<Result<Vec<_>, _>>().map_err(storage)
 }
 
+/// Whether some relay was sent this device's own entry of `channel` at the
+/// place `seq` in the store's order, and did not refuse it for room, as far
+/// as the device keeps: by the notes that [`places_sent_to_no_relay`] reads,
+/// of one entry. `of_a_name` says that it is the channel of a name, in which
+/// what the device carried is sent apart from what came since. Nothing is
+/// written.
+///
+/// **What it says is of the relays that the device is set up with, as each
+/// stands now.** Where one is known to hold the channel no more, or to hold
+/// it anew, nothing is kept of what it was sent ([`start_again`]). Where one
+/// was found to lack the entry, it waits to be sent again
+/// ([`wait_again`]). And what was kept of a relay that the device is set up
+/// with no more goes ([`forget_relays_but`]).
+pub fn some_relay_was_sent(
+    conn: &Connection,
+    channel: &[u8; 32],
+    seq: i64,
+    of_a_name: bool,
+) -> Result<bool, CordeliaError> {
+    let carried = of_a_name && seq <= carried_up_to(conn)?;
+    conn.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM at_relays AS there
+             WHERE there.channel = ?1
+               AND ?2 <= CASE WHEN ?3 THEN there.carried_to ELSE there.sent_to END
+               AND NOT EXISTS (
+                   SELECT 1 FROM at_relays_refused AS refused
+                   WHERE refused.relay = there.relay AND refused.channel = ?1
+                     AND refused.seq = ?2))",
+        params![channel.as_slice(), seq, carried],
+        |row| row.get(0),
+    )
+    .map_err(storage)
+}
+
 /// The device is about to send `relay` something of `channel`: it keeps
 /// that it did, whatever comes back, and whether or not anything does.
 pub fn sending(
@@ -384,6 +480,23 @@ pub fn refused(
     channel: &[u8; 32],
     seq: i64,
 ) -> Result<(), CordeliaError> {
+    wait_again(conn, relay, channel, &[seq]).map(|_| ())
+}
+
+/// The entries of `channel` at the places `seqs` in the store's own order
+/// are to be sent `relay` again: as [`refused`] keeps one. The rows of what
+/// the store holds no more go once, before any is written, and not once for
+/// each: that reads the whole channel, and a relay that lost a channel
+/// lacks many. Returns how many were not waiting already.
+pub fn wait_again(
+    conn: &Connection,
+    relay: &[u8; 32],
+    channel: &[u8; 32],
+    seqs: &[i64],
+) -> Result<usize, CordeliaError> {
+    if seqs.is_empty() {
+        return Ok(0);
+    }
     conn.execute(
         "DELETE FROM at_relays_refused
          WHERE relay = ?1 AND channel = ?2
@@ -391,13 +504,19 @@ pub fn refused(
         params![relay.as_slice(), channel.as_slice()],
     )
     .map_err(storage)?;
-    conn.execute(
-        "INSERT INTO at_relays_refused (relay, channel, seq) VALUES (?1, ?2, ?3)
-         ON CONFLICT(relay, channel, seq) DO NOTHING",
-        params![relay.as_slice(), channel.as_slice(), seq],
-    )
-    .map_err(storage)?;
-    Ok(())
+    let mut keep = conn
+        .prepare(
+            "INSERT INTO at_relays_refused (relay, channel, seq) VALUES (?1, ?2, ?3)
+             ON CONFLICT(relay, channel, seq) DO NOTHING",
+        )
+        .map_err(storage)?;
+    let mut kept = 0;
+    for seq in seqs {
+        kept += keep
+            .execute(params![relay.as_slice(), channel.as_slice(), seq])
+            .map_err(storage)?;
+    }
+    Ok(kept)
 }
 
 /// The entry of `channel` at the place `seq` waits for `relay` no more:

@@ -191,7 +191,7 @@ fn sleep_for(fleet: &Fleet, secs: f64) {
 }
 
 /// Wait up to `secs` for `check`, each call of which is bounded (every
-/// request the harness makes in a wait goes through [`fleet::agent`]):
+/// request the harness makes in a wait is within a bound of its own):
 /// `Err` with what was waited for, where the time runs out.
 fn wait_within<T>(
     what: &str,
@@ -212,12 +212,7 @@ fn wait_within<T>(
 
 /// A node's status, read within a bound.
 fn status_of(made: &Made) -> Option<serde_json::Value> {
-    let text = fleet::get_text(
-        &fleet::agent(),
-        made.node.http,
-        &made.token,
-        "/api/v1/status",
-    )?;
+    let text = fleet::get_text(&made.node.data_dir(), "/api/v1/status")?;
     serde_json::from_str(&text).ok()
 }
 
@@ -323,14 +318,10 @@ fn make_the_nodes(plan: &Plan, out: &Path, fleet: &mut Fleet, masked: bool) -> R
     let nodes = out.join("nodes");
     let mut relay_settings = Vec::new();
     for r in 0..plan.relays {
-        let (http, mut p2p) = (common::free_port(), common::free_port());
-        while p2p == http {
-            p2p = common::free_port();
-        }
+        let p2p = common::free_port();
         relay_settings.push(Settings {
             name: format!("relay{}", r + 1),
             role: Role::Relay,
-            http,
             p2p,
             listen: IpAddr::V4(RELAY_ADDRESS),
             relays: Vec::new(),
@@ -346,7 +337,7 @@ fn make_the_nodes(plan: &Plan, out: &Path, fleet: &mut Fleet, masked: bool) -> R
         .iter()
         .map(|s| SocketAddr::new(IpAddr::V4(RELAY_ADDRESS), s.p2p))
         .collect();
-    for (r, (node, key, key_hex, token)) in relays.into_iter().enumerate() {
+    for (r, (node, key, key_hex)) in relays.into_iter().enumerate() {
         let mut settings = relay_settings[r].clone();
         settings.data_dir = node.data_dir();
         fleet.add(Made {
@@ -355,7 +346,6 @@ fn make_the_nodes(plan: &Plan, out: &Path, fleet: &mut Fleet, masked: bool) -> R
             label: settings.name.clone(),
             key,
             key_hex,
-            token,
             settings: Mutex::new(settings),
             mask: None,
         });
@@ -383,14 +373,10 @@ fn make_the_nodes(plan: &Plan, out: &Path, fleet: &mut Fleet, masked: bool) -> R
     let mut n = 0u64;
     for person in &plan.population.people {
         for d in 0..person.devices {
-            let (http, mut p2p) = (common::free_port(), common::free_port());
-            while p2p == http {
-                p2p = common::free_port();
-            }
+            let p2p = common::free_port();
             let settings = Settings {
                 name: device_label(person.index, d),
                 role: Role::Device,
-                http,
                 p2p,
                 listen: IpAddr::V4(person.address),
                 relays: person
@@ -401,7 +387,7 @@ fn make_the_nodes(plan: &Plan, out: &Path, fleet: &mut Fleet, masked: bool) -> R
                 churn_secs: None,
                 data_dir: PathBuf::new(),
             };
-            let (node, key, key_hex, token) = fleet::make(&nodes, &settings)?;
+            let (node, key, key_hex) = fleet::make(&nodes, &settings)?;
             let mut settings = settings;
             settings.data_dir = node.data_dir();
             // A mask of four cores, spread over the machine's.
@@ -422,7 +408,6 @@ fn make_the_nodes(plan: &Plan, out: &Path, fleet: &mut Fleet, masked: bool) -> R
                 label: settings.name.clone(),
                 key,
                 key_hex,
-                token,
                 settings: Mutex::new(settings),
                 mask,
             });
@@ -460,17 +445,12 @@ impl Run {
     /// The relay's every counter, read now.
     fn relay_metrics(&self, r: usize) -> Option<HashMap<String, f64>> {
         let made = &self.fleet.made[self.fleet.relays[r]];
-        let text = fleet::get_text(
-            &fleet::agent(),
-            made.node.http,
-            &made.token,
-            "/api/v1/metrics/load",
-        )?;
+        let text = fleet::get_text(&made.node.data_dir(), "/api/v1/metrics/load")?;
         Some(fleet::parse_metrics(&text))
     }
 
     fn sample_now(&self, i: usize) {
-        if let Some(s) = fleet::sample(&self.fleet, &fleet::agent(), i, false, &self.relay_keys) {
+        if let Some(s) = fleet::sample(&self.fleet, i, false, &self.relay_keys) {
             self.samples.lock().unwrap().add(&self.fleet, s);
         }
     }
@@ -602,8 +582,7 @@ impl Run {
         let new = &self.fleet.made[self.fleet.device(k, d)];
         let seen = |m: &Made| {
             fleet::post_json(
-                m.node.http,
-                &m.token,
+                &m.node.data_dir(),
                 "/api/v1/devices/list",
                 &serde_json::json!({}),
             )
@@ -697,12 +676,7 @@ impl Run {
     /// The connections relay `r` holds from the office's address.
     fn office_connections(&self, r: usize) -> Option<usize> {
         let made = &self.fleet.made[self.fleet.relays[r]];
-        let text = fleet::get_text(
-            &fleet::agent(),
-            made.node.http,
-            &made.token,
-            "/api/v1/peers",
-        )?;
+        let text = fleet::get_text(&made.node.data_dir(), "/api/v1/peers")?;
         let v: serde_json::Value = serde_json::from_str(&text).ok()?;
         Some(
             v["peers"]
@@ -721,12 +695,7 @@ impl Run {
     /// The keys a relay holds connections from.
     fn peers_of(&self, r: usize) -> Option<Vec<String>> {
         let made = &self.fleet.made[self.fleet.relays[r]];
-        let text = fleet::get_text(
-            &fleet::agent(),
-            made.node.http,
-            &made.token,
-            "/api/v1/peers",
-        )?;
+        let text = fleet::get_text(&made.node.data_dir(), "/api/v1/peers")?;
         let v: serde_json::Value = serde_json::from_str(&text).ok()?;
         Some(
             v["peers"]
@@ -890,7 +859,6 @@ impl Run {
     /// The thread that samples every process once in each `sample_every`,
     /// spread over it (§1.2; step 6), and looks for faults (§4.3, rule 5).
     fn sampler(self: &Arc<Self>, done: Arc<AtomicBool>) {
-        let agent = fleet::agent();
         let every = self.plan.timing.sample_every;
         let mut next_room = 0.0;
         while !done.load(Ordering::SeqCst) {
@@ -908,7 +876,7 @@ impl Run {
                     self.fleet.fault(why);
                 }
                 let mut answered = false;
-                if let Some(s) = fleet::sample(&self.fleet, &agent, i, room, &self.relay_keys) {
+                if let Some(s) = fleet::sample(&self.fleet, i, room, &self.relay_keys) {
                     answered = s.metrics.is_some() || s.device.is_some();
                     self.samples.lock().unwrap().add(&self.fleet, s);
                 }
@@ -1030,16 +998,14 @@ impl Run {
             loop {
                 // Of each other device added since the last change: it
                 // stays. Of the remover, where it was added since (it is
-                // not, being the first device): it is listed, in the words
-                // of either version of the prompt.
+                // not, being the first device): it is listed.
                 let which = at.says_one_of(&[
-                    "Type `stays` or `removed`",
-                    "Type `list` to list this machine",
-                    "Type `stays` to list this device",
+                    "Type stays or removed",
+                    "Type list to list this machine",
                     "Make this change?",
                 ]);
                 match which {
-                    0 | 2 => at.types("stays"),
+                    0 => at.types("stays"),
                     1 => at.types("list"),
                     _ => break,
                 };
@@ -1192,8 +1158,7 @@ impl Run {
         for n in 0..self.plan.population.people[k].profile.names() {
             let name = population::name_of(n);
             let answer = fleet::post_json(
-                made.node.http,
-                &made.token,
+                &made.node.data_dir(),
                 "/api/v1/channels/entries",
                 &serde_json::json!({ "channel": name }),
             )?;
@@ -1208,8 +1173,7 @@ impl Run {
     fn person_seen_by(&self, k: usize, d: usize) -> Option<serde_json::Value> {
         let made = &self.fleet.made[self.fleet.device(k, d)];
         let seen = fleet::post_json(
-            made.node.http,
-            &made.token,
+            &made.node.data_dir(),
             "/api/v1/devices/list",
             &serde_json::json!({}),
         )?;
@@ -1374,7 +1338,6 @@ impl Run {
                     What::Relay(_) => Role::Relay,
                     What::Device { .. } => Role::Device,
                 },
-                http: 0,
                 p2p: 0,
                 listen: IpAddr::V4(RELAY_ADDRESS),
                 relays: Vec::new(),
@@ -1394,7 +1357,6 @@ impl Run {
                 label: name,
                 key: cordelia_crypto::bech32::encode_public_key(&key_bytes).unwrap(),
                 key_hex: hex::encode(key_bytes),
-                token: String::new(),
                 settings: Mutex::new(settings),
                 mask: None,
             });
@@ -1671,7 +1633,7 @@ pub fn run(plan: Plan, out: &Path) -> Outcome {
     }
     // A last sample of every node, and the relays' room.
     for i in 0..fleet.made.len() {
-        if let Some(s) = fleet::sample(&fleet, &fleet::agent(), i, true, &run.relay_keys) {
+        if let Some(s) = fleet::sample(&fleet, i, true, &run.relay_keys) {
             run.samples.lock().unwrap().add(&fleet, s);
         }
     }

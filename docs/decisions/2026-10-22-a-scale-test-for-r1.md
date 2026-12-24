@@ -1,7 +1,7 @@
 # Decision: a scale test for R1
 
 **Date**: 2026-10-22
-**Status**: Accepted by the person's decision (sections 0 and 13): gate 10 for R1 is stages 100 and 190, with changes C and D in. The counters, the harness and changes C, D and E are built, E in alpha.16; change A is built (issue #68), and the harness bars bar 11 with it; change B and stages 250 and 500 are after R1. [The record of memory across connections](2026-10-22-memory-across-connections.md) amends W with change F (section 2.5).
+**Status**: Accepted by the person's decision (sections 0 and 13): gate 10 for R1 is stages 100 and 190, with changes C and D in. The counters, the harness and changes C, D and E are built, E in alpha.16; change A is built (issue #68), and the harness bars bar 11 with it; change B and stages 250 and 500 are after R1. [The record of memory across connections](2026-10-22-memory-across-connections.md) amends W with change F (section 2.5). Where it says that a program "holds the node's token", or that a route is behind it, read "runs as the same user" (decision 2026-12-23 (socket)): there is no token.
 **Cited as**: "decision 2026-10-22 §3, rule 4". The numbers do not change. A number that is not used stays unused.
 
 Words used throughout:

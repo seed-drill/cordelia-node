@@ -12,6 +12,8 @@
 //!
 //! Spec: seed-drill/specs/identity.md §10
 
+use bech32::primitives::decode::CheckedHrpstring;
+
 use crate::CryptoError;
 
 /// Known HRP prefixes.
@@ -43,10 +45,14 @@ const VALID_HRPS: &[&str] = &[
 
 /// Decode Bech32 (BIP-173) string, returning (hrp, data).
 /// Rejects unknown HRPs per spec §3.6.
+///
+/// Bech32m (BIP-350) is refused, as the spec's §3.5 says: `bech32::decode`
+/// takes either checksum, and a key would have two spellings. No version
+/// has written a key in it.
 pub fn bech32_decode(encoded: &str) -> Result<(String, Vec<u8>), CryptoError> {
-    let (hrp, data) =
-        bech32::decode(encoded).map_err(|e| CryptoError::Bech32Error(e.to_string()))?;
-    let hrp_str = hrp.to_string();
+    let read = CheckedHrpstring::new::<bech32::Bech32>(encoded)
+        .map_err(|e| CryptoError::Bech32Error(e.to_string()))?;
+    let (hrp_str, data) = (read.hrp().to_string(), read.byte_iter().collect());
     if !VALID_HRPS.contains(&hrp_str.as_str()) {
         return Err(CryptoError::Bech32Error(format!("unknown HRP: {hrp_str}")));
     }
@@ -101,6 +107,25 @@ pub fn encode_psk(psk: &[u8; 32]) -> Result<String, CryptoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a log calls a peer is the start of its key as `cordelia peers`
+    /// and `cordelia id` show it.
+    #[test]
+    fn a_peers_name_in_a_log_is_the_start_of_its_key_as_shown() {
+        for key in [
+            [0x42u8; 32],
+            std::array::from_fn(|n| 0xf1 ^ (n as u8).wrapping_mul(37)),
+            std::array::from_fn(|n| n as u8),
+        ] {
+            let shown = encode_public_key(&key).unwrap();
+            let name = cordelia_core::NodeId(key).to_string();
+            assert_eq!(name.len(), 8);
+            assert!(
+                shown.starts_with(&format!("{HRP_PUBLIC_KEY}1{name}")),
+                "{name} {shown}"
+            );
+        }
+    }
 
     #[test]
     fn test_public_key_round_trip() {
@@ -275,6 +300,29 @@ mod tests {
         let result =
             bech32_decode("cordelia_pk16adfsqvzky9t042tlmfujeq88g8wzuhnm2nzxfd0qgdx3ac82ydqlx0asq");
         assert!(result.is_err());
+    }
+
+    /// A key is written in Bech32 (BIP-173), and read in nothing else: the
+    /// same bytes under the same prefix with Bech32m's checksum (BIP-350)
+    /// are no key and no channel's ID.
+    #[test]
+    fn a_key_in_bech32m_is_no_key() {
+        let bytes = [0x42u8; 32];
+        for prefix in VALID_HRPS {
+            let hrp = bech32::Hrp::parse(prefix).unwrap();
+            let own = bech32::encode::<bech32::Bech32>(hrp, &bytes).unwrap();
+            assert_eq!(
+                bech32_decode(&own).unwrap(),
+                (prefix.to_string(), bytes.to_vec())
+            );
+            let other = bech32::encode::<bech32::Bech32m>(hrp, &bytes).unwrap();
+            // The two differ in the six characters of the checksum alone.
+            let checksum = own.len() - 6;
+            assert_eq!(own[..checksum], other[..checksum]);
+            assert!(bech32_decode(&other).is_err(), "{other}");
+            assert!(decode_public_key(&other).is_err(), "{other}");
+            assert!(decode_channel_id(&other).is_err(), "{other}");
+        }
     }
 
     /// TV-B7: Unknown HRP must be rejected.

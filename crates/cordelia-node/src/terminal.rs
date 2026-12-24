@@ -39,10 +39,11 @@
 //! typed ahead of a prompt is dropped before the prompt is shown: an
 //! Enter pressed twice does not answer what is asked next.
 //!
-//! **A process that is to hold a recovery phrase cannot be dumped or
-//! traced** (decision 2026-10-04 §16): a command that makes or reads one
-//! asks for its terminal through [`Terminal::for_a_phrase`], which sees
-//! to that first, before anything is read ([`cannot_be_dumped`]). And a
+//! **A process that is to hold a recovery phrase is guarded** (decision
+//! 2026-10-04 §16): a command that makes or reads one asks for its
+//! terminal through [`Terminal::for_a_phrase`], which sees to that first,
+//! before anything is read. What the guard holds on each system is said
+//! at [`cannot_be_dumped`]: on macOS it is less than on Linux. And a
 //! phrase that is shown is written straight to the terminal, never
 //! through the buffer that the program's standard output has, which
 //! nothing overwrites.
@@ -54,7 +55,7 @@
 //! keeps what was shown, and nothing is shown there
 //! ([`Terminal::keeps_what_is_shown`]).
 
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 use std::time::{Duration, Instant};
 
 use cordelia_core::protocol::{
@@ -62,6 +63,8 @@ use cordelia_core::protocol::{
 };
 use cordelia_crypto::phrase::{PhraseError, place_in_list};
 use zeroize::{Zeroize, Zeroizing};
+
+use crate::out;
 
 /// What a command that asks says where its input is no terminal.
 pub const NOT_A_TERMINAL: &str = "this command asks before it does anything, and it asks at a \
@@ -229,8 +232,8 @@ impl OtherScreen {
         // Held from before the first write: where one of the two fails,
         // the screen is cleared and put away all the same.
         let screen = Self(());
-        say("\x1b[?1049h")?;
-        say(CLEAR_SCREEN)?;
+        act("\x1b[?1049h")?;
+        act(CLEAR_SCREEN)?;
         Ok(screen)
     }
 }
@@ -240,17 +243,20 @@ impl Drop for OtherScreen {
         // Cleared before the other screen is left, and so before anything
         // more is asked: on a terminal that has no other screen this is
         // what takes the words away.
-        let _ = say(CLEAR_SCREEN);
-        let _ = say("\x1b[?1049l");
+        let _ = act(CLEAR_SCREEN);
+        let _ = act("\x1b[?1049l");
     }
 }
 
-/// Say `asks`, with no line's end, and have it shown at once.
+/// Say `asks`, with no line's end, and have it shown at once. It may hold
+/// a name, which acts on nothing.
 fn say(asks: &str) -> anyhow::Result<()> {
-    let mut out = std::io::stdout();
-    write!(out, "{asks}")?;
-    out.flush()?;
-    Ok(())
+    Ok(out::say(asks)?)
+}
+
+/// Have the terminal act on `sequence`, which is written in this file.
+fn act(sequence: &'static str) -> anyhow::Result<()> {
+    Ok(out::as_it_is(sequence)?)
 }
 
 /// Write `shown` straight to where the command writes, and through no
@@ -259,7 +265,7 @@ fn say(asks: &str) -> anyhow::Result<()> {
 #[cfg(unix)]
 fn say_unbuffered(shown: &str) -> anyhow::Result<()> {
     // What was said before it comes first.
-    std::io::stdout().flush()?;
+    out::flush()?;
     let mut left = shown.as_bytes();
     while !left.is_empty() {
         match rustix::io::write(rustix::stdio::stdout(), left) {
@@ -276,24 +282,28 @@ fn say_unbuffered(_shown: &str) -> anyhow::Result<()> {
     anyhow::bail!("this command asks at the terminal of a Unix system");
 }
 
-/// Make this process one that cannot be dumped or traced (decision
-/// 2026-10-04 §16), for as long as it runs this program: it is to hold a
-/// recovery phrase, and what comes from one.
+/// Guard this process against dumps and traces (decision 2026-10-04 §16),
+/// for as long as it runs this program: it is to hold a recovery phrase,
+/// and what comes from one.
 ///
 /// - On Linux its dumpable flag is cleared: it leaves no core file, and
 ///   no other process of the same user can attach to it or read its
 ///   memory.
-/// - On macOS it denies that it be attached to.
+/// - On macOS it denies that it be attached to by `ptrace`. **That does
+///   not close its task port,** the system's other way to its memory: root,
+///   or a debugger that macOS allows, can still read it.
 /// - On both, the size of a core file it may leave is set to nothing.
 ///
-/// A process that could not be made so reads no phrase: this fails, and
+/// The tests read the guard back on Linux alone.
+///
+/// A process that could not be guarded reads no phrase: this fails, and
 /// the command ends before anything is read.
 #[cfg(unix)]
 pub fn cannot_be_dumped() -> anyhow::Result<()> {
     let not = |what: &str, e: std::io::Error| {
         anyhow::anyhow!(
-            "could not {what} ({e}). Cordelia reads a recovery phrase only in a process that \
-             cannot be dumped or traced. Nothing was read."
+            "could not {what} ({e}). Cordelia reads a recovery phrase only in a guarded \
+             process. Nothing was read."
         )
     };
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -586,17 +596,16 @@ impl Terminal {
     }
 
     /// The terminal of a command that makes or reads a recovery phrase
-    /// (decision 2026-10-04 §16): [`Terminal::at`], in a process that
-    /// cannot be dumped or traced from here on ([`cannot_be_dumped`]).
-    /// It is asked for before anything is read, the node's answers
-    /// included.
+    /// (decision 2026-10-04 §16): [`Terminal::at`], in a process that is
+    /// guarded from here on ([`cannot_be_dumped`]). It is asked for before
+    /// anything is read, the node's answers included.
     ///
     /// Refused too where what the command writes to is not a terminal:
     /// a phrase that is shown would go wherever that leads (a file, or
     /// another program), and stay there.
     pub fn for_a_phrase() -> anyhow::Result<Self> {
         let at = Self::at()?;
-        if !std::io::stdout().is_terminal() {
+        if !out::is_a_terminal() {
             anyhow::bail!(NOT_TO_A_TERMINAL);
         }
         cannot_be_dumped()?;

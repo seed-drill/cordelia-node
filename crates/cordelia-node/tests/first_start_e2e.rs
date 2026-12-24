@@ -1,4 +1,4 @@
-//! A node's start, with real processes: the port of its local API, the
+//! A node's start, with real processes: the socket of its local API, the
 //! lock and the mode of its data directory, and the refusal of a
 //! database from a later version or from before alpha.19 (decision
 //! 2026-10-04 §10.1; decision 2026-11-10 (older kind), rule 6).
@@ -69,41 +69,39 @@ fn ends_by_itself(node: &mut Node) -> std::process::ExitStatus {
     }
 }
 
-/// A node that cannot bind the port of its local API, because another
-/// holds it, changes nothing (decision 2026-10-04 §10.1): the database is
-/// as alpha.19 left it, byte for byte, at its schema step; step 34 is not
-/// taken.
+/// A node that cannot make the socket of its local API, because something
+/// that is no socket is in its place, removes nothing and changes nothing
+/// of its data (decision 2026-12-23 (socket), rule 4): the database is as
+/// alpha.19 left it, byte for byte, at its schema step; step 34 is not
+/// taken. It says what is in the way.
 #[test]
-fn a_node_that_cannot_bind_its_port_changes_nothing() {
+fn a_node_that_cannot_make_its_socket_changes_nothing() {
     let mut device = node("laptop", "personal", None);
     as_alpha_19_left_it(&device);
     let database = std::fs::read(device.data_dir().join("cordelia.db")).unwrap();
-    // Its data directory is open to others, as an earlier version made it.
-    #[cfg(unix)]
-    set_mode(&device.data_dir(), 0o775);
-    // Another holds the port.
-    let held = std::net::TcpListener::bind(("127.0.0.1", device.http)).unwrap();
-
-    device.start();
-    let ended = ends_by_itself(&mut device);
-    assert!(!ended.success());
-    let log = std::fs::read_to_string(device.log()).unwrap();
-    assert!(log.contains("the node's API cannot listen at"), "{log}");
-    // It says what the likely reason is, and the way on.
-    let restart = cordelia_api::commands::restart_command(std::env::consts::OS);
-    assert!(
-        log.contains(&format!(
-            "A node probably runs already, as the service. Run cordelia status to see. To \
-             restart it:\n  {restart}"
-        )),
-        "{log}"
-    );
-    drop(held);
-    // Not the mode of its data directory either.
-    #[cfg(unix)]
-    {
-        assert_eq!(mode_of(&device.data_dir()), 0o775);
-        assert!(!log.contains(MADE_PRIVATE), "{log}");
+    // A file of somebody's is in the socket's place; and then a link that
+    // leads to it.
+    let socket = cordelia_node::api_socket::path_of(&device.data_dir());
+    let file = device.dir.path().join("a-file");
+    std::fs::write(&file, "kept").unwrap();
+    for with_a_link in [false, true] {
+        match with_a_link {
+            false => std::fs::write(&socket, "kept").unwrap(),
+            true => std::os::unix::fs::symlink(&file, &socket).unwrap(),
+        }
+        device.start();
+        let ended = ends_by_itself(&mut device);
+        assert!(!ended.success());
+        let log = std::fs::read_to_string(device.log()).unwrap();
+        assert!(
+            log.contains(&format!(
+                "needs the path {} for its socket",
+                socket.display()
+            )) && log.contains("Move it away, then start the node again."),
+            "{log}"
+        );
+        assert_eq!(std::fs::read_to_string(&socket).unwrap(), "kept");
+        std::fs::remove_file(&socket).unwrap();
     }
 
     assert_eq!(
@@ -141,7 +139,7 @@ const MADE_PRIVATE: &str = "could be read, written or entered by others than its
 /// earlier version made it, sets it to mode 0700 and says so once in its
 /// log: at its next start there is nothing to set, and nothing is said.
 /// One shared with its group, and with nobody else, is left as it is.
-/// The key, the token and the database are 0600 as they were, and the
+/// The key and the database are 0600 as they were, and the
 /// configuration file, which the harness keeps beside the data directory
 /// and not in it, is left as it is.
 #[cfg(unix)]
@@ -157,7 +155,7 @@ fn a_node_that_starts_makes_its_data_directory_its_owners_alone() {
     wait_for("the device is up", &[&device], 30, || healthy(&device));
     assert_eq!(mode_of(&data), 0o700);
     assert_eq!(mode_of(&device.config()), 0o664);
-    for file in ["identity.key", "node-token", "cordelia.db"] {
+    for file in ["identity.key", "cordelia.db"] {
         assert_eq!(mode_of(&data.join(file)), 0o600, "{file}");
     }
     let log = std::fs::read_to_string(device.log()).unwrap();
@@ -233,8 +231,6 @@ fn a_second_node_on_the_same_data_directory_says_so_and_changes_nothing() {
     let mut device = node("laptop", "personal", None);
     device.start();
     wait_for("device healthy", &[&device], 30, || healthy(&device));
-    let token = device.token();
-
     let (ended, said) = device.second_on_its_data_dir();
     assert_eq!(ended, Some(false), "{said}");
     assert!(
@@ -242,7 +238,15 @@ fn a_second_node_on_the_same_data_directory_says_so_and_changes_nothing() {
         "{said}"
     );
     assert!(said.contains("Nothing was changed."), "{said}");
-    assert_eq!(device.token(), token);
+    // It says what the likely reason is, and the way on.
+    let restart = cordelia_api::commands::restart_command(std::env::consts::OS);
+    assert!(
+        said.contains(&format!(
+            "That node is probably the service. Run cordelia status to see. To restart it:\n  \
+             {restart}\n"
+        )),
+        "{said}"
+    );
     wait_for("the first goes on", &[&device], 30, || healthy(&device));
 
     // With the first stopped, the directory is free again.
@@ -324,13 +328,11 @@ fn a_database_from_a_later_version_is_refused_by_the_node_and_by_each_command() 
             database
         );
     };
-    let token = device.token();
 
     // Each command that opens the database itself.
     named(&device.refused(&["channels"]));
     named(&device.refused(&["stats"]));
     named(&device.refused(&["init", "--force"]));
-    assert_eq!(device.token(), token);
     // `cordelia status` says so where it would have read the database,
     // and goes on.
     let said = device.cli(&["status"]);
@@ -440,13 +442,11 @@ fn a_database_from_before_alpha_19_is_refused_by_the_node_and_by_each_command() 
             database
         );
     };
-    let token = device.token();
 
     // Each command that opens the database itself.
     named(&device.refused(&["channels"]), &data);
     named(&device.refused(&["stats"]), &data);
     named(&device.refused(&["init", "--force"]), &data);
-    assert_eq!(device.token(), token);
     // `cordelia status` says so where it would have read the database,
     // and goes on.
     let said = device.cli(&["status"]);

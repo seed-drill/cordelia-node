@@ -1,7 +1,6 @@
 //! The local API of messages between the person's own agents (decision
 //! 2026-10-09 §4.2): the routes behind `cordelia msg summary`, `msg read`,
-//! `msg send` and `msg log`, each a POST with a JSON body, each behind the
-//! node's token.
+//! `msg send` and `msg log`, each a POST with a JSON body.
 //!
 //! The node does every check of §4.3 that is not the command's alone, in
 //! the record's order, and answers a refusal by its word; the command
@@ -117,7 +116,13 @@ pub fn taken_out(c: char) -> bool {
             | Category::Surrogate
             | Category::LineSeparator
             | Category::ParagraphSeparator
-    ) || DEFAULT_IGNORABLE
+    ) || shows_nothing(c)
+}
+
+/// Whether `c` renders as nothing ([`DEFAULT_IGNORABLE`]), or as a blank
+/// that is none (U+2800).
+pub fn shows_nothing(c: char) -> bool {
+    DEFAULT_IGNORABLE
         .iter()
         .any(|(first, last)| (*first..=*last).contains(&c))
         || c == BRAILLE_BLANK
@@ -504,10 +509,8 @@ pub async fn summary(
     body: web::Json<SummaryRequest>,
 ) -> Result<HttpResponse, ApiError> {
     let deadline = Instant::now() + summary_wait(body.within_ms);
-    match asked(&req, &state) {
-        Ok(()) => {}
-        Err(ApiError::Unauthorized) => return Err(ApiError::Unauthorized),
-        Err(_) => return Ok(nothing()),
+    if asked(&req, &state).is_err() {
+        return Ok(nothing());
     }
     if body.version != env!("CARGO_PKG_VERSION") {
         return Ok(nothing());
@@ -558,10 +561,8 @@ pub async fn announced(
     body: web::Json<AnnouncedRequest>,
 ) -> Result<HttpResponse, ApiError> {
     let deadline = Instant::now() + summary_wait(AGENT_MESSAGE_SUMMARY_WAIT_MS);
-    match asked(&req, &state) {
-        Ok(()) => {}
-        Err(ApiError::Unauthorized) => return Err(ApiError::Unauthorized),
-        Err(_) => return Ok(nothing()),
+    if asked(&req, &state).is_err() {
+        return Ok(nothing());
     }
     if body.version != env!("CARGO_PKG_VERSION") || body.ids.len() > AGENT_MESSAGE_SUMMARY_LINES {
         return Ok(nothing());
@@ -2030,7 +2031,7 @@ impl AllowSaid {
 /// 1 to 64 or any, and a `for_secs` of 60 to 604,800); then
 /// [`crate::bounds::allow`] makes the node's checks in their order, and
 /// answers the look, or sets the bound after a yes. Nothing tells a person
-/// from a program here: whoever holds the token is answered (rule 5).
+/// from a program here: whatever runs as the user is answered (rule 5).
 pub fn allow_of(
     conn: &Connection,
     identity: &NodeIdentity,
@@ -3859,15 +3860,7 @@ mod tests {
 
     // ── The routes ───────────────────────────────────────────────────
 
-    const TOKEN: &str = "t";
-
     fn asked() -> HttpRequest {
-        TestRequest::post()
-            .insert_header(("Authorization", format!("Bearer {TOKEN}")))
-            .to_http_request()
-    }
-
-    fn not_asked() -> HttpRequest {
         TestRequest::post().to_http_request()
     }
 
@@ -4002,9 +3995,6 @@ mod tests {
             answer(summary(asked(), state.clone(), summary_asked("work", 100)).await).await;
         assert_eq!((status, lines(&said)), (200, 0), "{said}");
         assert_eq!(said["waiting"]["ids"], json!([whole]));
-        let (status, _) =
-            answer(announced(not_asked(), state.clone(), told_asked("work", &[])).await).await;
-        assert_eq!(status, 401);
     }
 
     /// While a summary waits for the store's lock, the worker it runs on
@@ -4148,9 +4138,7 @@ mod tests {
         let status_of = |relay: bool| {
             let state = state.clone();
             async move {
-                let get = TestRequest::get()
-                    .insert_header(("Authorization", format!("Bearer {TOKEN}")))
-                    .to_http_request();
+                let get = TestRequest::get().to_http_request();
                 answer(crate::handlers::status_with(state, get, relay).await).await
             }
         };
@@ -4229,10 +4217,10 @@ mod tests {
         assert_eq!(status, 200);
     }
 
-    /// Each route of messages needs the node's token, and is served by a
-    /// personal node and by no other (decision 2026-10-09 §4.2).
+    /// Each route of messages is served by a personal node and by no other
+    /// (decision 2026-10-09 §4.2).
     #[actix_web::test]
-    async fn the_routes_of_messages_are_a_personal_nodes_and_each_needs_the_token() {
+    async fn the_routes_of_messages_are_a_personal_nodes() {
         use actix_web::{App, test};
         let (state, id) = a_node_with_a_message();
         let bodies = [
@@ -4267,15 +4255,8 @@ mod tests {
         )
         .await;
         for (path, body) in &bodies {
-            let without = test::TestRequest::post()
-                .uri(path)
-                .set_json(body)
-                .to_request();
-            let status = test::call_service(&personal, without).await.status();
-            assert_eq!(status.as_u16(), 401, "{path}");
             let with = test::TestRequest::post()
                 .uri(path)
-                .insert_header(("Authorization", format!("Bearer {TOKEN}")))
                 .set_json(body)
                 .to_request();
             let status = test::call_service(&personal, with).await.status();
@@ -4293,16 +4274,11 @@ mod tests {
         for (path, body) in &bodies {
             let with = test::TestRequest::post()
                 .uri(path)
-                .insert_header(("Authorization", format!("Bearer {TOKEN}")))
                 .set_json(body)
                 .to_request();
             let status = test::call_service(&relay, with).await.status();
             assert_eq!(status.as_u16(), 404, "{path}");
         }
-        // And without the token the handlers refuse before anything.
-        let (status, _) =
-            answer(summary(not_asked(), state.clone(), summary_asked("work", 100)).await).await;
-        assert_eq!(status, 401);
     }
 
     /// The first send after a start waits until the messages channel was
@@ -4443,8 +4419,6 @@ mod tests {
             (status, &said["error"]["code"]),
             (409, &json!("not_mapped"))
         );
-        let (status, _) = answer(log(not_asked(), state.clone(), log_asked(None, &[])).await).await;
-        assert_eq!(status, 401);
     }
 
     /// A `mark` of as many IDs as a body of 2 MiB holds, each whole and
@@ -5453,8 +5427,8 @@ mod tests {
     }
 
     /// The known limit (decision 2026-10-25, rule 5, T22): the route of
-    /// `log` marks what it is given read by a person for whoever holds the
-    /// token, with no terminal at all, and so ends a hold and hides those
+    /// `log` marks what it is given read by a person for whatever runs as
+    /// the user, with no terminal at all, and so ends a hold and hides those
     /// messages from `log`. This test fails where that is no longer so, so
     /// that the record is changed with the code.
     #[actix_web::test]
@@ -6215,7 +6189,7 @@ mod tests {
     }
 
     /// The known limit (decision 2026-10-25, rule 5, T22): the route of
-    /// `allow` sets any bound for whoever holds the token, with no terminal
+    /// `allow` sets any bound for whatever runs as the user, with no terminal
     /// at all. This test fails where that is no longer so, so that the
     /// record is changed with the code.
     #[actix_web::test]
@@ -6230,10 +6204,6 @@ mod tests {
         let rows = held::bounds(&state.db.lock().unwrap()).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].bound, None);
-        // Without the token, nothing.
-        let body = web::Json(allow_asked("notes", Some("work"), Some(3), 3600, true));
-        let (status, _) = answer(allow(not_asked(), state.clone(), body).await).await;
-        assert_eq!(status, 401);
     }
 
     /// The status object carries each bound in force that is not the usual

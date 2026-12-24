@@ -138,9 +138,12 @@ pub(crate) trait Output {
     fn point_at(&mut self, new: &File, errors_too: bool) -> io::Result<()>;
 }
 
-/// The node's own standard output and error.
+/// The node's own standard output and error. What is written here is the
+/// log's lines, whose fields are escaped where they are made
+/// (`main.rs`, `FieldsShown`).
 pub(crate) struct Stdio;
 
+#[allow(clippy::disallowed_methods)]
 impl Output for Stdio {
     fn out(&self) -> BorrowedFd<'_> {
         rustix::stdio::stdout()

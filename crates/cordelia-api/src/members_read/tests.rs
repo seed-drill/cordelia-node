@@ -109,7 +109,8 @@ pub(crate) fn list_with(
 }
 
 /// Device 0 follows the repository from `at`, with its list `list` at
-/// `commit` read then: as `subscribe` in a clone leaves it.
+/// `commit` read then: as `subscribe` in a clone leaves it, the channel the
+/// list names being the follow's own (rule 2.8).
 pub(crate) fn follows_at(s: &Several, list: &str, commit: &str, at: i64) {
     follows_as(s, REPOSITORY, list, commit, at);
 }
@@ -124,6 +125,15 @@ pub(crate) fn follows_as(s: &Several, repository: &str, list: &str, commit: &str
         from_clone: true,
     };
     follows::read_done(conn, repository, &read, list.as_bytes(), None).unwrap();
+    if let Some(channel) = named_in(list) {
+        follows::set_channel(conn, repository, &channel).unwrap();
+    }
+}
+
+/// The channel that `list` names, as a yes to it names it.
+fn named_in(list: &str) -> Option<[u8; 32]> {
+    let members = members::read(list.as_bytes()).ok()?;
+    Some(members.channel?.channel)
 }
 
 /// The follow on device 0.
@@ -524,8 +534,9 @@ fn two_repositories_that_list_one_key_take_turns_with_it() {
 }
 
 /// A share of the node's goes as soon as it is not of the channel the
-/// list names: a line that names another channel takes the old channel's
-/// shares at that read (the review of slice 5a, L3).
+/// list names: a line that names another channel, once a yes named that
+/// one, takes the old channel's shares at that read (the review of slice
+/// 5a, L3).
 #[test]
 fn a_nodes_share_of_a_channel_the_list_no_longer_names_goes_at_once() {
     let s = bob(1);
@@ -537,6 +548,7 @@ fn a_nodes_share_of_a_channel_the_list_no_longer_names_goes_at_once() {
     follows_at(&s, &first, &commit('a'), now);
     assert_eq!(handed(reads(&s, &first, &commit('a'), now + READ)), [alice]);
     let moved_on = list_of(Some((&design.id, &[])), &[(alice, "alice")]);
+    subscribes(&s, &moved_on, &commit('b'), now + READ + 1);
     assert!(handed(reads(&s, &moved_on, &commit('b'), now + 2 * READ)).is_empty());
     assert!(node_shares_in(&s).is_empty(), "{:?}", node_shares_in(&s));
     assert_eq!(
@@ -566,14 +578,12 @@ fn the_turn_passes_over_a_key_after_without_behind_the_gate() {
     );
     let held = sharing::standing(conn).unwrap();
     let filing = sharing::filed(conn).unwrap().remove(0);
-    let line = list.channel.as_ref().unwrap();
     let follow = row(&s).unwrap();
     let turn = Turn {
         held: &held,
         own_relays: &own_relays(),
         follow: &follow,
         list: &list,
-        line,
         filing: &filing,
         waiting: &[],
     };
@@ -594,6 +604,7 @@ fn nothing_is_handed_over_where_the_list_names_no_channel_or_one_not_held() {
     let devices = listed(1..=2);
     let list = list_with(None, &devices);
     follows_at(&s, &list, &commit('a'), now);
+    follows::set_channel(&s[0].conn, REPOSITORY, &channel.id).unwrap();
     assert_eq!(
         not_handing(reads(&s, &list, &commit('a'), now + 1)),
         NotHanding::NoChannel
@@ -606,10 +617,12 @@ fn nothing_is_handed_over_where_the_list_names_no_channel_or_one_not_held() {
     );
     let elsewhere = Shared::of(9);
     let other = list_with(Some((&elsewhere.id, &[])), &devices);
+    follows::set_channel(&s[0].conn, REPOSITORY, &elsewhere.id).unwrap();
     assert_eq!(
         not_handing(reads(&s, &other, &commit('a'), now + 3)),
         NotHanding::NotHeld
     );
+    follows::set_channel(&s[0].conn, REPOSITORY, &channel.id).unwrap();
     let named = list_with(Some((&channel.id, &[])), &devices);
     let read = read_of(&s, &named, &commit('a'), true);
     let unreached = after_read(&s[0].conn, &s[0].identity, &[], &read, now + 4).unwrap();
@@ -700,31 +713,44 @@ fn nothing_is_handed_over_in_a_channel_made_anew_for_the_person_paused_stayed_or
 /// Nothing is handed over either in a channel in which this device read an
 /// offer "without you", which leaves the person out (rule 4.1, as the
 /// person ruled on 8 November): a device left out hands a newcomer nothing
-/// that the channel's members are leaving. Only an offer that is a fault
-/// does not count, as one into a channel the person holds.
+/// that the channel's members are leaving. It stays so 200 days later, by
+/// one offer, though its maker writes nothing more there and is let go. Nor
+/// in one that an offer pauses, though it is a fault: here one into a
+/// channel that the person holds (decision 2026-10-24, rule 26).
 #[test]
-fn nothing_is_handed_over_in_a_channel_made_anew_without_the_person_and_a_fault_does_not_count() {
-    let s = bob(1);
-    let now = s.now + 10;
-    let channel = holds(&s, 0, 7, "review", now);
-    holds(&s, 0, 8, "design", now);
-    let (alice, carol, dave) = (member(1), member(2), member(3));
-    write_in(&s, &channel, &[&alice, &carol, &dave], now);
-    let list = list_with(Some((&channel.id, &[])), &listed(4..=5));
-    follows_at(&s, &list, &commit('a'), now);
-    // A fault: an offer into "design", which the person holds.
-    let sealed = [carol.public_key(), dave.public_key()];
-    stores(&s, 0, &offer_by(&dave, &channel, 8, &sealed, now), now);
-    let turn = handed(reads(&s, &list, &commit('a'), now + 1));
-    assert_eq!(turn.len(), 2, "an offer that is a fault does not count");
-    // Without you: sealed to Carol and Dave, and not to Bob.
-    stores(&s, 0, &offer_by(&carol, &channel, 20, &sealed, now), now);
-    assert_eq!(
-        not_handing(reads(&s, &list, &commit('a'), now + 2)),
-        NotHanding::MadeAnew {
-            maker: carol.public_key()
+fn nothing_is_handed_over_in_a_channel_made_anew_without_the_person_or_into_one_they_hold() {
+    for into_one_they_hold in [false, true] {
+        let s = bob(1);
+        let now = s.now + 10;
+        let channel = holds(&s, 0, 7, "review", now);
+        holds(&s, 0, 8, "design", now);
+        let (alice, carol, dave) = (member(1), member(2), member(3));
+        write_in(&s, &channel, &[&alice, &carol, &dave], now);
+        let list = list_with(Some((&channel.id, &[])), &listed(4..=5));
+        follows_at(&s, &list, &commit('a'), now);
+        let turn = handed(reads(&s, &list, &commit('a'), now + 1));
+        assert_eq!(turn.len(), 2);
+        // Sealed to Carol and Dave, and not to Bob.
+        let sealed = [carol.public_key(), dave.public_key()];
+        let seed = if into_one_they_hold { 8 } else { 20 };
+        stores(&s, 0, &offer_by(&carol, &channel, seed, &sealed, now), now);
+        let paused = !crate::shared_anew::writes_there(
+            &s[0].conn,
+            &s[0].identity,
+            &kept::channel(&s[0].conn, &channel.id).unwrap().unwrap(),
+        )
+        .unwrap();
+        assert!(paused, "each pauses it");
+        for at in [now + 2, now + 200 * 86_400] {
+            crate::shared::tests::hourly(&s[0].conn, &s.key(0), at).unwrap();
+            assert_eq!(
+                not_handing(reads(&s, &list, &commit('a'), at)),
+                NotHanding::MadeAnew {
+                    maker: carol.public_key()
+                }
+            );
         }
-    );
+    }
 }
 
 // ── The notices (rules 4.5, 4.6 and 6) ───────────────────────────────
@@ -770,6 +796,7 @@ fn subscribes_as(
         list: list.as_bytes().to_vec(),
         fetched_at: None,
         replaces: replaces.map(str::to_string),
+        names: named_in(list),
         agent: "project".into(),
         then: crate::following::Then::Nothing,
     };
@@ -1023,6 +1050,7 @@ fn a_list_that_does_not_parse_at_the_yes_names_nothing_until_one_does() {
     let channel = Shared::of(7);
     subscribes(&s, "not a key and a label\n", &commit('a'), now);
     assert!(notices(&s).is_empty(), "{:?}", notices(&s));
+    follows::set_channel(&s[0].conn, REPOSITORY, &channel.id).unwrap();
     let list = list_with(Some((&channel.id, &[])), &listed(1..=2));
     reads(&s, &list, &commit('b'), now + 1);
     assert_eq!(
@@ -1055,8 +1083,8 @@ fn a_read_of_a_channel_followed_elsewhere_names_nothing() {
 }
 
 /// A list with no channel line names nothing; the first read whose list
-/// has one names every key on it but the person's own, those listed
-/// before included.
+/// has one, after the yes that names its channel (rule 2.8), names every
+/// key on it but the person's own, those listed before included.
 #[test]
 fn the_first_list_with_a_channel_line_names_every_key() {
     let s = bob(1);
@@ -1086,7 +1114,11 @@ fn the_first_list_with_a_channel_line_names_every_key() {
             (carol.public_key(), "carol"),
         ],
     );
-    reads(&s, &named, &commit('c'), now + 2);
+    let read = reads(&s, &named, &commit('c'), now + 2);
+    assert_eq!(counted_for_nothing(read), "yes_needed");
+    assert!(named_new(&s).is_empty());
+    subscribes(&s, &named, &commit('c'), now + 3);
+    reads(&s, &named, &commit('c'), now + 4);
     assert_eq!(
         named_new(&s),
         [
@@ -1100,13 +1132,13 @@ fn the_first_list_with_a_channel_line_names_every_key() {
 /// shows as dropped (rule 4.6), whatever the commit; it goes once the list
 /// names it again, and comes back with the next drop. A key dropped that
 /// is not in the channel shows nothing. A list whose line names another
-/// channel shows that (rule 6), and the dropped key, not in that channel,
-/// goes; a line changed only in its `without` names the same channel, a
-/// list with no line leaves the channel the one named before, and a line
-/// after a list with none is no change, as after `subscribe --new`. A
-/// dropped key's notice stays through `shared seen`. Beside these, rule
-/// 4.5 names each key listed again, and every key of the first list with a
-/// line after one with none.
+/// channel, which the person's yes named too, shows that (rule 6), and the
+/// dropped key, not in that channel, goes; a line changed only in its
+/// `without` names the same channel, a list with no line leaves the channel
+/// the one named before, and a line after a list with none is no change, as
+/// after `subscribe --new`. A dropped key's notice stays through `shared
+/// seen`. Beside these, rule 4.5 names each key listed again, and every key
+/// of the first list with a line after one with none.
 #[test]
 fn a_key_dropped_from_the_list_and_a_changed_line_are_noticed() {
     let s = bob(1);
@@ -1161,19 +1193,78 @@ fn a_key_dropped_from_the_list_and_a_changed_line_are_noticed() {
     reads(&s, &alice_only, &commit('f'), now + 6);
     assert_eq!(others(&s), [format!("dropped carol at {}", commit('c'))]);
     assert_eq!(named_new(&s), [joined_at("alice", &commit('f'))]);
-    // Another channel: Carol is not in it, so her notice goes.
+    // Another channel, once a yes named it: Carol is not in it, so her
+    // notice goes.
+    follows::set_channel(&s[0].conn, REPOSITORY, &other.id).unwrap();
     let moved_on = list_of(Some((&other.id, &[][..])), &devices[..1]);
     reads(&s, &moved_on, &commit('g'), now + 7);
     assert_eq!(others(&s), [format!("line changed at {}", commit('g'))]);
 }
 
+/// A line that names a channel which has nothing to do with the follow's
+/// own clears no key dropped (rule 4.6): Carol, dropped from the list,
+/// still reads in the channel Bob holds, whatever the line says. Her notice
+/// stands while the line names another channel and once it names the
+/// channel again; and a key dropped by the commit that changes the line is
+/// noticed then.
+#[test]
+fn a_line_that_names_another_channel_clears_no_key_dropped() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let channel = holds(&s, 0, 7, "team/project", now);
+    let (alice, carol, dave) = (member(1), member(2), member(3));
+    write_in(&s, &channel, &[&alice, &carol, &dave], now);
+    let devices = listed(1..=3);
+    let of = |id: &[u8; 32], devices: &[([u8; 32], String)]| list_with(Some((id, &[])), devices);
+    let dropped = |s: &Several| -> Vec<String> {
+        notices(s)
+            .into_iter()
+            .filter(|notice| notice.starts_with("dropped "))
+            .collect()
+    };
+    let another = Shared::of(9).id;
+    subscribes(&s, &of(&channel.id, &devices), &commit('a'), now);
+    let m3 = format!("dropped m3 at {}", commit('b'));
+    reads(
+        &s,
+        &of(&channel.id, &devices[..2]),
+        &commit('b'),
+        now + READ,
+    );
+    assert_eq!(dropped(&s), std::slice::from_ref(&m3));
+    // Another channel, and Carol's line gone with the same commit: that
+    // list counts for nothing.
+    for n in 2..=3 {
+        reads(
+            &s,
+            &of(&another, &devices[..1]),
+            &commit('c'),
+            now + n * READ,
+        );
+        assert_eq!(dropped(&s), std::slice::from_ref(&m3));
+    }
+    reads(
+        &s,
+        &of(&channel.id, &devices[..1]),
+        &commit('d'),
+        now + 4 * READ,
+    );
+    let m2 = format!("dropped m2 at {}", commit('d'));
+    assert_eq!(dropped(&s), [m3, m2.clone()]);
+    // Listed again, as before: the notice goes.
+    let back = [devices[0].clone(), devices[2].clone()];
+    reads(&s, &of(&channel.id, &back), &commit('e'), now + 5 * READ);
+    assert_eq!(dropped(&s), [m2]);
+}
+
 // ── The follow stopped (rule 2.5) ────────────────────────────────────
 
-/// A follow whose list names a channel the person dropped is stopped at
-/// the next read, before anything else: a drop on this device, and one
-/// carried from another device of the person's through their lists;
-/// where the list kept names it, though the read failed, and where the
-/// list read names it, though the list kept named another.
+/// A follow whose own channel the person dropped is stopped at the next
+/// read, before anything else (rules 2.5 and 2.8): a drop on this device,
+/// and one carried from another device of the person's through their lists,
+/// though the read failed. A follow with no channel of its own is stopped by
+/// no drop: where its list names a channel the person dropped, it stays, and
+/// says so.
 #[test]
 fn a_drop_on_this_device_or_another_stops_the_follow() {
     let mut s = bob(2);
@@ -1198,17 +1289,58 @@ fn a_drop_on_this_device_or_another_stops_the_follow() {
     assert!(row(&s).is_none());
 
     // And on this device.
-    let other = holds(&s, 0, 8, "design", s.now + 2);
-    let gone = holds(&s, 0, 9, "old", s.now + 2);
-    acts(&s, 0, Do::Drop(gone.id), s.now + 3);
-    let list = list_with(Some((&other.id, &[])), &listed(1..=2));
-    follows_at(&s, &list, &commit('a'), s.now + 3);
-    let names_gone = list_with(Some((&gone.id, &[])), &listed(1..=2));
+    let own = holds(&s, 0, 8, "design", s.now + 2);
+    let names_own = list_with(Some((&own.id, &[])), &listed(1..=2));
+    follows_at(&s, &names_own, &commit('a'), s.now + 3);
+    acts(&s, 0, Do::Drop(own.id), s.now + 4);
+    let read = reads(&s, &names_own, &commit('b'), s.now + 5);
+    assert_eq!(read, Done::Stopped);
+    // No yes named a channel, and the list names the one dropped.
+    let no_line = list_with(None, &listed(1..=2));
+    follows_at(&s, &no_line, &commit('a'), s.now + 6);
+    let read = reads(&s, &names_own, &commit('b'), s.now + 7);
+    assert_eq!(counted_for_nothing(read), "names_dropped");
+    assert!(row(&s).is_some());
+}
+
+/// A list that names a channel the person dropped, and not the follow's
+/// own, stops nothing (rules 2.5 and 2.8): the read counts for nothing and
+/// says so, and the follow stays, with its own channel and the notice of a
+/// key dropped from the list. The next list that names its own counts.
+#[test]
+fn a_line_that_names_another_channel_you_dropped_stops_no_follow() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let own = holds(&s, 0, 7, "team/project", now);
+    let gone = holds(&s, 0, 9, "old", now);
+    let carol = member(2);
+    write_in(&s, &own, &[&carol], now);
+    let first = list_with(Some((&own.id, &[])), &listed(1..=2));
+    follows_at(&s, &first, &commit('a'), now);
+    let without_carol = |id: &[u8; 32]| list_with(Some((id, &[])), &listed(1..=1));
+    reads(&s, &without_carol(&own.id), &commit('b'), now + READ);
+    let dropped = [format!("dropped m2 at {}", commit('b'))];
+    assert_eq!(notices(&s), dropped);
+
+    acts(&s, 0, Do::Drop(gone.id), now + READ + 1);
+    let read = reads(&s, &without_carol(&gone.id), &commit('c'), now + 2 * READ);
+    let words = channel_words(&gone.id);
     assert_eq!(
-        reads(&s, &names_gone, &commit('b'), s.now + 4),
-        Done::Stopped
+        read,
+        Done::NotRead(NotRead {
+            word: "names_dropped".into(),
+            why: format!(
+                "The list of {REPOSITORY} names channel {words}, which you dropped. This device \
+                 does not receive a dropped channel again. To stop reading that list, run \
+                 cordelia unsubscribe in your clone at {FOLDER}."
+            ),
+        })
     );
-    assert!(row(&s).is_none());
+    assert_eq!(row(&s).unwrap().channel, Some(own.id));
+    assert_eq!(notices(&s), dropped);
+    let read = reads(&s, &without_carol(&own.id), &commit('d'), now + 3 * READ);
+    assert!(matches!(read, Done::Read { .. }), "{read:?}");
+    assert_eq!(notices(&s), dropped);
 }
 
 /// A channel moved from twice, as after two makings anew before a list
@@ -1291,6 +1423,698 @@ fn a_list_that_names_a_channel_another_follow_names_counts_for_nothing() {
     assert_eq!(
         handed(reads_as(&s, REPOSITORY, &a, &commit('a'), now + READ + 1)),
         [alice]
+    );
+}
+
+// ── A follow's own channel (rule 2.8) ────────────────────────────────
+
+/// Why a read counted for nothing, as its word.
+fn counted_for_nothing(done: Done) -> String {
+    match done {
+        Done::NotRead(not) => not.word,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A list of `channel`, or of none: Bob's laptop, and members 1 and 2,
+/// Alice and Carol.
+fn team(s: &Several, channel: Option<&Shared>) -> String {
+    let mut devices = listed(1..=2);
+    devices.push((s.key(0), "bob-laptop".into()));
+    list_with(channel.map(|channel| (&channel.id, &[][..])), &devices)
+}
+
+/// A list hands over only the channel that the person's yes there named
+/// (rule 2.8). Bob holds `review`, shared by hand, and follows a list that
+/// named no channel at his yes. A later commit names `review`: the read
+/// counts for nothing, so the last list stands, nobody is handed it, and no
+/// key shows as new on its list. Then `subscribe` in the clone gives a yes
+/// that names it, and the next read hands it over.
+#[test]
+fn a_list_hands_over_no_channel_that_no_yes_there_named() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let review = holds(&s, 0, 7, "review", now);
+    let first = team(&s, None);
+    subscribes(&s, &first, &commit('a'), now);
+    let names_review = team(&s, Some(&review));
+    for n in 1..=3 {
+        let read = reads(&s, &names_review, &commit('b'), now + n * READ);
+        assert_eq!(counted_for_nothing(read), "yes_needed");
+    }
+    assert!(node_shares_in(&s).is_empty(), "{:?}", node_shares_in(&s));
+    assert!(notices(&s).is_empty(), "{:?}", notices(&s));
+    let kept = row(&s).unwrap();
+    assert_eq!(kept.list.as_deref(), Some(first.as_bytes()));
+    assert_eq!(kept.last.unwrap().commit, commit('a'));
+
+    let now = now + 4 * READ;
+    subscribes(&s, &names_review, &commit('b'), now);
+    let both = [member(1).public_key(), member(2).public_key()];
+    assert_eq!(
+        handed(reads(&s, &names_review, &commit('b'), now + 1)),
+        both
+    );
+}
+
+/// A line switched from the follow's own channel to another that the
+/// person holds hands that one to nobody (rule 2.8), and the shares of its
+/// own channel wait as they did. Once the line names its own again, the
+/// list counts again, with no new yes.
+#[test]
+fn a_line_switched_to_another_channel_you_hold_hands_it_to_nobody() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let own = holds(&s, 0, 7, "team/project", now);
+    let theirs = holds(&s, 0, 8, "acme/project", now);
+    let (own_list, switched) = (team(&s, Some(&own)), team(&s, Some(&theirs)));
+    subscribes(&s, &own_list, &commit('a'), now);
+    assert_eq!(
+        handed(reads(&s, &own_list, &commit('a'), now + READ)).len(),
+        2
+    );
+    let read = reads(&s, &switched, &commit('b'), now + 2 * READ);
+    assert_eq!(counted_for_nothing(read), "yes_needed");
+    assert!(node_shares_in(&s).iter().all(|(_, of)| *of == own.id));
+    assert!(!notices(&s).iter().any(|said| said.starts_with("line")));
+    let again = reads(&s, &own_list, &commit('c'), now + 3 * READ);
+    assert!(matches!(again, Done::Read { .. }), "{again:?}");
+}
+
+/// A list that named a channel before the person held it hands over
+/// nothing of it once they do (rule 2.8): no yes there named it. Bob's
+/// other device received it, for the list of another repository, and this
+/// device does not follow that one: the rule asks nothing of the person's
+/// other devices. A list kept from before, that names it, says so at once.
+#[test]
+fn a_channel_that_your_other_device_received_is_handed_to_nobody() {
+    let mut s = bob(2);
+    let now = s.now + 10;
+    subscribes(&s, &team(&s, None), &commit('a'), now);
+    let theirs = Shared::of(8);
+    let names_it = team(&s, Some(&theirs));
+    let read = reads(&s, &names_it, &commit('b'), now + READ);
+    assert_eq!(counted_for_nothing(read), "yes_needed");
+    let mut taken = filing(8, "acme/project");
+    taken.came = Came::Taken(member(1).public_key());
+    acts(&s, 1, Do::File(taken), now + READ + 1);
+    s.pass(1, 0);
+    crate::lists::follow(&s[0].conn, &s[0].identity, now + READ + 1).unwrap();
+    assert_eq!(filings_of(&s, 0).len(), 1);
+    let read = reads(&s, &names_it, &commit('b'), now + 2 * READ);
+    assert_eq!(counted_for_nothing(read), "yes_needed");
+    assert!(node_shares_in(&s).is_empty(), "{:?}", node_shares_in(&s));
+    let conn = &s[0].conn;
+    let last = row(&s).unwrap().last.unwrap();
+    follows::read_done(conn, REPOSITORY, &last, names_it.as_bytes(), None).unwrap();
+    assert_eq!(not_taking(&s).0, "yes_needed");
+}
+
+/// What the node shared for a list with no yes that named the channel goes at
+/// the next read that counts for nothing (rule 2.8). A share that the person
+/// made by hand stays, and so do the node's of a channel that is another
+/// follow's own, whatever this list names or named.
+#[test]
+fn what_the_node_shared_with_no_yes_goes_and_another_follows_shares_stay() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let conn = &s[0].conn;
+    let review = holds(&s, 0, 7, "review", now);
+    let theirs = holds(&s, 0, 8, "team/other", now);
+    let (alice, carol, dave) = (1, 2, member(3).public_key());
+    let of = |channel: &Shared, n: u32| list_with(Some((&channel.id, &[])), &listed(n..=n));
+    follows_at(&s, &of(&review, alice), &commit('a'), now);
+    follows_as(&s, OTHER, &of(&theirs, carol), &commit('a'), now);
+    let first = now + READ;
+    reads(&s, &of(&review, alice), &commit('a'), first);
+    reads_as(&s, OTHER, &of(&theirs, carol), &commit('a'), first);
+    share_by_hand(&s, "review", &dave, first).unwrap();
+    let kept = (member(carol).public_key(), theirs.id);
+    assert_eq!(node_shares_in(&s).len(), 2);
+
+    // No yes on the row.
+    conn.execute(
+        "UPDATE shared_follows SET channel = NULL WHERE identity = ?1",
+        [REPOSITORY],
+    )
+    .unwrap();
+    let read = reads(&s, &of(&review, alice), &commit('b'), first + 1);
+    assert_eq!(counted_for_nothing(read), "yes_needed");
+    assert_eq!(node_shares_in(&s), [kept]);
+    let read = reads(&s, &of(&theirs, alice), &commit('c'), first + 2);
+    assert_eq!(counted_for_nothing(read), "followed_elsewhere");
+    let last = row(&s).unwrap().last.unwrap();
+    let named = of(&theirs, alice);
+    follows::read_done(conn, REPOSITORY, &last, named.as_bytes(), None).unwrap();
+    let read = reads(
+        &s,
+        &list_with(None, &listed(1..=1)),
+        &commit('d'),
+        first + 3,
+    );
+    assert!(matches!(read, Done::Read { .. }), "{read:?}");
+    assert_eq!(node_shares_in(&s), [kept], "another follow's");
+    assert_eq!(hand_keys(&s), [dave]);
+}
+
+/// A channel made anew from the follow's own is its own with no new yes
+/// (rule 2.8): Bob moves by Alice's offer, and the list that names the new
+/// channel hands it over. Then two resets come before a list names either:
+/// the list that names the last hands that over. A yes once is enough, for
+/// as long as the resets go on.
+#[test]
+fn a_channel_made_anew_from_the_follows_own_needs_no_new_yes() {
+    use crate::shared_anew::tests::{anew_keeping, filed_as, holds_at_line_at, written_by};
+    let s = bob(1);
+    let now = s.now + 10;
+    let (alice, carol) = (member(1), member(2).public_key());
+    let named = |id: &[u8; 32]| list_with(Some((id, &[])), &listed(1..=2));
+    let first = holds_at_line_at(&s, 0, 7, "team/project", now);
+    written_by(&s, 0, &first, &[&alice], now);
+    subscribes(&s, &named(&first.id), &commit('a'), now);
+
+    offered(&s, &alice, &first, 21, now);
+    moves(&s, "team/project", now + 1);
+    let second = filed_as(&s, 0, "team/project");
+    assert_eq!(row(&s).unwrap().channel, Some(second.id), "with the move");
+    written_by(&s, 0, &second, &[&alice], now + 1);
+    let list = named(&second.id);
+    assert_eq!(
+        handed(reads(&s, &list, &commit('b'), now + READ)),
+        [carol],
+        "the new channel, with no new yes"
+    );
+
+    // Two more, by this device, with no list between them.
+    for n in 1..=2 {
+        anew_keeping(&s, 0, "team/project", &[alice.public_key()], now + READ + n);
+        let new = filed_as(&s, 0, "team/project");
+        written_by(&s, 0, &new, &[&alice], now + READ + n);
+    }
+    let last = filed_as(&s, 0, "team/project");
+    assert_eq!(row(&s).unwrap().channel, Some(last.id));
+    let list = named(&last.id);
+    // Carol was left out of it: once `without` names her no more, the list
+    // hands her the last channel (rule 5).
+    let turns = [2, 3, 4].map(|n| {
+        let done = reads(&s, &list, &commit('c'), now + n * READ);
+        handed(done).len()
+    });
+    assert_eq!(turns.iter().sum::<usize>(), 1, "{turns:?}");
+    assert!(
+        node_shares_in(&s)
+            .iter()
+            .any(|(key, of)| (*key, *of) == (carol, last.id))
+    );
+}
+
+/// What `maker` can write in `old` of any channel, `new`, with nothing of
+/// that channel but its ID: an offer that says `old` was made anew as it,
+/// for each key of `keys`. No seal in it opens, and only the device of a
+/// key can tell that of its own.
+fn claimed(
+    maker: &NodeIdentity,
+    old: &Shared,
+    new: &[u8; 32],
+    keys: &[[u8; 32]],
+    made: i64,
+) -> CheckedEntry {
+    let seal = |key: &[u8; 32]| cordelia_crypto::shared::Seal {
+        key: *key,
+        sealed: [7; cordelia_core::protocol::SEALED_SECRET_BYTES],
+    };
+    let offer = Offer {
+        made: made as u64,
+        new_channel: *new,
+        relays: filing(8, "x").card.relays().clone(),
+        seals: keys.iter().map(seal).collect(),
+    };
+    anew_of(maker, old, 2, Anew::Offer(offer).to_value().unwrap())
+}
+
+/// A member's word that a channel was made anew as another is no link
+/// between the two (rule 2.8). Mallory is in the follow's own channel, and
+/// in one that Bob shares by hand, and claims in both that it was made anew
+/// as a channel that Bob holds: for his other device, for this one, or for
+/// Alice alone; before he holds that channel, or after. The list then names
+/// it. It is handed to nobody, the follow keeps its own channel, and no
+/// list says who stays in the other.
+#[test]
+fn a_link_that_a_member_claims_hands_nothing_over() {
+    let (alice, mallory) = (member(1), member(2));
+    for held_first in [false, true] {
+        for claims_for in 0..3 {
+            let s = bob(2);
+            let now = s.now + 10;
+            let own = holds(&s, 0, 7, "team/project", now);
+            let by_hand = holds(&s, 0, 9, "chat", now);
+            let theirs = Shared::of(8);
+            let hold_theirs = || {
+                holds(&s, 0, 8, "acme/project", now);
+            };
+            subscribes(&s, &team(&s, Some(&own)), &commit('a'), now);
+            if held_first {
+                hold_theirs();
+            }
+            let keys = [s.key(1), s.key(0), alice.public_key()];
+            for channel in [&own, &by_hand] {
+                write_in(&s, channel, &[&alice, &mallory], now);
+                let claim = claimed(&mallory, channel, &theirs.id, &keys[claims_for..][..1], now);
+                stores(&s, 0, &claim, now);
+            }
+            let names_theirs = team(&s, Some(&theirs));
+            if !held_first {
+                let read = reads(&s, &names_theirs, &commit('b'), now + READ);
+                assert_eq!(counted_for_nothing(read), "yes_needed");
+                hold_theirs();
+            }
+            for n in 2..=3 {
+                let read = reads(&s, &names_theirs, &commit('b'), now + n * READ);
+                assert_eq!(counted_for_nothing(read), "yes_needed");
+            }
+            assert!(node_shares_in(&s).is_empty(), "{:?}", node_shares_in(&s));
+            assert_eq!(row(&s).unwrap().channel, Some(own.id));
+            let list = crate::following::list_of(&s[0].conn, &theirs.id).unwrap();
+            assert_eq!(list, None);
+        }
+    }
+}
+
+/// Nor does such a word stop a take, or say to move (rules 4.4 and 6): Bob
+/// waits for the channel that his yes named, and Mallory claims, in a
+/// channel that he shares by hand, that it was made anew as that one, for
+/// his other device. His device looks for the channel still, and takes it.
+#[test]
+fn a_link_that_a_member_claims_stops_no_take() {
+    let s = bob(2);
+    let now = s.now + 10;
+    maps_the_clone(&s);
+    let (alice, mallory) = (member(1), member(2));
+    let by_hand = holds(&s, 0, 9, "chat", now);
+    write_in(&s, &by_hand, &[&mallory], now);
+    let (channel, list) = joins(&s, 7, now);
+    let claim = claimed(&mallory, &by_hand, &channel.id, &[s.key(1)], now);
+    stores(&s, 0, &claim, now);
+    let read = now + READ;
+    reads(&s, &list, &commit('a'), read);
+    let typing = typing_of(&s, &alice, read + 1);
+    let share = share_of(&s, &alice, 7, read);
+    assert_eq!(
+        handed_to(&s, &typing, &[share], read + 1),
+        Became::Taken(channel.id)
+    );
+}
+
+/// Nor does it clear a key dropped (rule 4.6): Mallory claims that the
+/// follow's own channel was made anew as another, without Carol, and the
+/// line names that one. Carol still reads where Bob writes, and shows.
+#[test]
+fn a_link_that_a_member_claims_clears_no_key_dropped() {
+    let s = bob(2);
+    let now = s.now + 10;
+    let own = holds(&s, 0, 7, "team/project", now);
+    let (mallory, carol) = (member(1), member(2));
+    write_in(&s, &own, &[&mallory, &carol], now);
+    subscribes(&s, &team(&s, Some(&own)), &commit('a'), now);
+    let claim = claimed(&mallory, &own, &Shared::of(8).id, &[s.key(1)], now);
+    stores(&s, 0, &claim, now);
+    let line = |channel: &Shared| list_with(Some((&channel.id, &[])), &listed(1..=1));
+    let dropped = format!("dropped m2 at {}", commit('b'));
+    reads(&s, &line(&own), &commit('b'), now + READ);
+    assert!(notices(&s).contains(&dropped), "{:?}", notices(&s));
+    reads(&s, &line(&Shared::of(8)), &commit('c'), now + 2 * READ);
+    assert!(notices(&s).contains(&dropped), "{:?}", notices(&s));
+}
+
+/// Honest use of an offer that this device cannot open (rule 2.8): Alice's
+/// reset kept Bob's other device and not this one. The list that names the
+/// new channel counts for nothing here, as with any that no yes named.
+/// `shared move` says to run it on the other device. Once Bob has, this
+/// device holds the new channel by his lists, and hands it over with no new
+/// yes.
+#[test]
+fn a_reset_that_kept_only_your_other_device_is_followed_once_it_moves() {
+    use crate::shared_anew::{make_move, move_plan};
+    let mut s = bob(2);
+    let now = s.now + 10;
+    let (alice, relays) = (member(1), own_relays());
+    let old = holds(&s, 0, 7, "team/project", now);
+    s.pass(0, 1);
+    crate::lists::follow(&s[1].conn, &s[1].identity, now).unwrap();
+    subscribes(&s, &team(&s, Some(&old)), &commit('a'), now);
+    let offer = offer_by(&alice, &old, 21, &[alice.public_key(), s.key(1)], now);
+    for n in 0..2 {
+        stores(&s, n, &anew(&alice, &old, 1), now);
+        stores(&s, n, &offer, now);
+    }
+    let new = Shared::of(21);
+    let names_new = team(&s, Some(&new));
+    let read = reads(&s, &names_new, &commit('b'), now + READ);
+    assert_eq!(counted_for_nothing(read), "yes_needed");
+    let plan_on = |s: &Several, n: usize| {
+        let (conn, identity) = (&s[n].conn, &s[n].identity);
+        move_plan(conn, identity, &relays, "team/project", None, None, now)
+    };
+    let refused = plan_on(&s, 0);
+    assert!(
+        matches!(&refused, Err(Failed::Refused(refusal)) if refusal.word == "sealed_elsewhere"),
+        "{refused:?}"
+    );
+
+    let plan = plan_on(&s, 1).unwrap();
+    make_move(&s[1].conn, &s[1].identity, &plan.what, now + READ).unwrap();
+    s.pass(1, 0);
+    crate::lists::follow(&s[0].conn, &s[0].identity, now + READ + 1).unwrap();
+    write_in(&s, &new, &[&alice], now + READ + 2);
+    let read = reads(&s, &names_new, &commit('b'), now + 2 * READ);
+    assert_eq!(handed(read), [member(2).public_key()]);
+}
+
+/// The offer of `alice` that makes `old` anew as the card of `seed` at the
+/// tests' line relay, for device 0 and her, in device 0's store at `now`.
+fn offered(s: &Several, alice: &NodeIdentity, old: &Shared, seed: u8, now: i64) {
+    let sealed = [alice.public_key(), s.key(0)];
+    let card = crate::shared_anew::tests::card_at_line_at(seed);
+    let kem = crate::several::kem_for(&sealed);
+    let offer = Offer::make(now as u64, &old.id, &card, &sealed, &kem).unwrap();
+    let value = Anew::Offer(offer).to_value().unwrap();
+    stores(s, 0, &anew_of(alice, old, 2, value), now);
+}
+
+/// Bob moves on device 0 from the channel filed as `name` to the one that
+/// its offer made, at `now`.
+fn moves(s: &Several, name: &str, now: i64) {
+    let (conn, identity) = (&s[0].conn, &s[0].identity);
+    let relays = own_relays();
+    let plan = crate::shared_anew::move_plan(conn, identity, &relays, name, None, None, now);
+    crate::shared_anew::make_move(conn, identity, &plan.unwrap().what, now).unwrap();
+}
+
+/// A move takes the channel to the list whose own the old one was, and to
+/// no other (rule 2.8), though a yes named the new one there first: Bob
+/// gave that yes before his device read the offer, when nothing could say
+/// what the channel was. So the list that said it first, as any that can be
+/// merged to can, is handed nothing, and asks again by the channel's name.
+/// Its own goes on. The same holds of a channel shared by hand, which no
+/// list had.
+#[test]
+fn a_move_goes_on_with_the_old_channels_list_though_another_yes_came_first() {
+    use crate::shared_anew::tests::{at_line_at, holds_at_line_at, written_by};
+    for by_hand in [false, true] {
+        let s = bob(1);
+        let now = s.now + 10;
+        let alice = member(1);
+        let old = holds_at_line_at(&s, 0, 7, "team/project", now);
+        written_by(&s, 0, &old, &[&alice], now);
+        if !by_hand {
+            subscribes(&s, &team(&s, Some(&old)), &commit('a'), now);
+        }
+        let new = at_line_at(21);
+        let mut on_theirs = listed(5..=5);
+        on_theirs.push((s.key(0), "bob-laptop".into()));
+        let theirs = list_with(Some((&new.id, &[])), &on_theirs);
+        subscribes_as(&s, OTHER, None, &theirs, &commit('b'), now + 1);
+        assert_eq!(row_of(&s, OTHER).unwrap().channel, Some(new.id));
+
+        offered(&s, &alice, &old, 21, now + 2);
+        if !by_hand {
+            // The right list says to move, whatever the other yes named.
+            let read = reads(&s, &team(&s, Some(&new)), &commit('b'), now + 2);
+            assert!(matches!(read, Done::Read { .. }), "{read:?}");
+            assert_eq!(not_taking(&s).0, "made_anew");
+        }
+        moves(&s, "team/project", now + 3);
+        assert_eq!(row_of(&s, OTHER).unwrap().channel, None);
+        let read = reads_as(&s, OTHER, &theirs, &commit('b'), now + READ);
+        assert_eq!(
+            counted_for_nothing(read),
+            if by_hand {
+                "yes_needed"
+            } else {
+                "followed_elsewhere"
+            }
+        );
+        assert!(node_shares_in(&s).is_empty(), "{:?}", node_shares_in(&s));
+        if !by_hand {
+            assert_eq!(row(&s).unwrap().channel, Some(new.id));
+            written_by(&s, 0, &new, &[&alice], now + 4);
+            let read = reads(&s, &team(&s, Some(&new)), &commit('c'), now + READ);
+            assert_eq!(handed(read), [member(2).public_key()]);
+        }
+    }
+}
+
+/// A filing that says it is moved to from the follow's own channel is no
+/// move while that one is filed still (rule 2.8): the follow keeps its own
+/// channel, and its list hands over no other.
+#[test]
+fn a_filing_said_to_be_moved_to_is_no_move_while_the_old_channel_is_filed() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let own = holds(&s, 0, 7, "team/project", now);
+    subscribes(&s, &team(&s, Some(&own)), &commit('a'), now);
+    let mut to = filing(8, "review");
+    to.came = Came::Moved(own.id);
+    acts(&s, 0, Do::File(to), now + 1);
+    assert_eq!(filings_of(&s, 0).len(), 2);
+    assert_eq!(row(&s).unwrap().channel, Some(own.id));
+    let read = reads(
+        &s,
+        &team(&s, Some(&Shared::of(8))),
+        &commit('b'),
+        now + READ,
+    );
+    assert_eq!(counted_for_nothing(read), "yes_needed");
+    assert!(node_shares_in(&s).is_empty(), "{:?}", node_shares_in(&s));
+}
+
+/// Where two channels are filed as moved to from the follow's own, and this
+/// device hears of both at once, neither is its list's (rule 2.8): which was
+/// the person's move is not known here. The list hands over neither with no
+/// new yes.
+#[test]
+fn two_channels_said_to_be_the_one_moved_to_are_no_lists() {
+    use crate::shared_anew::tests::{at_line_at, card_at_line_at, holds_at_line_at};
+    let mut s = bob(2);
+    let now = s.now + 10;
+    let own = holds_at_line_at(&s, 0, 7, "team/project", now);
+    s.pass(0, 1);
+    crate::lists::follow(&s[1].conn, &s[1].identity, now).unwrap();
+    subscribes(&s, &team(&s, Some(&own)), &commit('a'), now);
+    let to = |seed: u8, name: &str| Filing {
+        channel: at_line_at(seed).id,
+        card: card_at_line_at(seed),
+        name: name.into(),
+        came: Came::Moved(own.id),
+    };
+    let moves = Do::Move {
+        from: own.id,
+        to: to(8, "team/project"),
+    };
+    acts(&s, 1, moves, now + 1);
+    acts(&s, 1, Do::File(to(9, "review")), now + 2);
+    s.pass(1, 0);
+    crate::lists::follow(&s[0].conn, &s[0].identity, now + 3).unwrap();
+    assert_eq!(filings_of(&s, 0).len(), 2);
+    assert_eq!(row(&s).unwrap().channel, Some(own.id));
+    for (n, seed) in [(1, 8), (2, 9)] {
+        let list = team(&s, Some(&at_line_at(seed)));
+        let read = reads(&s, &list, &commit('b'), now + n * READ);
+        assert_eq!(counted_for_nothing(read), "yes_needed");
+    }
+    assert!(node_shares_in(&s).is_empty(), "{:?}", node_shares_in(&s));
+}
+
+/// The devices whose moves took a follow on are kept with it, each once,
+/// from the yes on (rule 2.8): the desktop's reset, and then the laptop's.
+/// A rename since, which files the channel again by the device that renamed
+/// it, does not hide who moved it from a device that hears of both at once.
+/// A yes starts over.
+#[test]
+fn a_follow_keeps_each_device_that_moved_it_on() {
+    use crate::shared_anew::tests::{anew_keeping, filed_as, holds_at_line_at};
+    for renamed in [false, true] {
+        let mut s = bob(3);
+        let now = s.now + 10;
+        let first = holds_at_line_at(&s, 0, 7, "team/project", now);
+        let hears = |s: &mut Several, from: usize, to: usize, at: i64| {
+            s.pass(from, to);
+            crate::lists::follow(&s[to].conn, &s[to].identity, at).unwrap();
+        };
+        hears(&mut s, 0, 1, now);
+        hears(&mut s, 0, 2, now);
+        subscribes(&s, &team(&s, Some(&first)), &commit('a'), now);
+        let moved_by = |s: &Several| row(s).unwrap().moved_by;
+        assert!(moved_by(&s).is_empty());
+
+        anew_keeping(&s, 1, "team/project", &[], now + 1);
+        let mut name = "team/project";
+        let mut by = vec![s.key(1)];
+        if renamed {
+            hears(&mut s, 1, 2, now + 2);
+            name = "project";
+            let (conn, identity) = (&s[2].conn, &s[2].identity);
+            sharing::rename(conn, identity, "team/project", name, None, now + 3).unwrap();
+            hears(&mut s, 2, 0, now + 4);
+            by.push(s.key(2));
+        } else {
+            hears(&mut s, 1, 0, now + 4);
+        }
+        let sorted = |s: &Several| sorted(&moved_by(s));
+        by.sort();
+        assert_eq!(sorted(&s), by, "{renamed}");
+        anew_keeping(&s, 0, name, &[], now + 5);
+        by.push(s.key(0));
+        by.sort();
+        assert_eq!(sorted(&s), by);
+        let last = filed_as(&s, 0, name);
+        assert_eq!(row(&s).unwrap().channel, Some(last.id));
+
+        subscribes(&s, &team(&s, Some(&last)), &commit('b'), now + 6);
+        assert!(moved_by(&s).is_empty());
+    }
+}
+
+/// A move that the person makes on another device of theirs is a move here
+/// too, once this device has their lists (rule 2.8): its follow goes on
+/// with no new yes.
+#[test]
+fn a_move_on_your_other_device_needs_no_new_yes_here() {
+    use crate::shared_anew::tests::{anew_keeping, filed_as, holds_at_line_at, written_by};
+    let mut s = bob(2);
+    let now = s.now + 10;
+    let alice = member(1);
+    let first = holds_at_line_at(&s, 0, 7, "team/project", now);
+    s.pass(0, 1);
+    crate::lists::follow(&s[1].conn, &s[1].identity, now).unwrap();
+    written_by(&s, 1, &first, &[&alice], now);
+    subscribes(&s, &team(&s, Some(&first)), &commit('a'), now);
+    anew_keeping(&s, 1, "team/project", &[alice.public_key()], now + 1);
+    s.pass(1, 0);
+    crate::lists::follow(&s[0].conn, &s[0].identity, now + 2).unwrap();
+    let new = filed_as(&s, 0, "team/project");
+    assert_ne!(new.id, first.id);
+    let read = reads(&s, &team(&s, Some(&new)), &commit('b'), now + READ);
+    assert!(matches!(read, Done::Read { .. }), "{read:?}");
+    assert_eq!(row(&s).unwrap().channel, Some(new.id));
+}
+
+/// A list takes only the channel that the person's yes there named (rule 2.8):
+/// a member hands a channel to each key on their own list, and a share does
+/// not say which list that is. Bob subscribed before his list named a channel.
+/// Once it names one, his device looks for no share of it, and takes none,
+/// though Alice's key is typed: the read counts for nothing, and says that it
+/// needs his yes, by the channel's words. After the yes it takes the channel,
+/// and hands it on with no other.
+#[test]
+fn a_list_takes_no_channel_that_no_yes_there_named() {
+    let s = bob(1);
+    let now = s.now + 10;
+    maps_the_clone(&s);
+    let conn = &s[0].conn;
+    let (alice, channel) = (member(1), Shared::of(7));
+    let names_it = team(&s, Some(&channel));
+    subscribes(&s, &team(&s, None), &commit('a'), now);
+    // Kept from before: the list names the channel, and the key is typed.
+    let last = row(&s).unwrap().last.unwrap();
+    follows::read_done(conn, REPOSITORY, &last, names_it.as_bytes(), None).unwrap();
+    follows::type_key(conn, REPOSITORY, &alice.public_key(), now).unwrap();
+    let typing = typing_of(&s, &alice, now + 1);
+    let share = share_of(&s, &alice, 7, now);
+    let took = handed_to(&s, &typing, std::slice::from_ref(&share), now + 1);
+    assert_eq!(took, Became::Refused("yes_needed"));
+
+    let read = reads(&s, &names_it, &commit('b'), now + READ);
+    let words = channel_words(&channel.id);
+    assert_eq!(
+        read,
+        Done::NotRead(NotRead {
+            word: "yes_needed".into(),
+            why: format!(
+                "The list of {REPOSITORY} names channel {words}, which you do not have. No yes of \
+                 yours ties that channel to this list. So this device does not receive that \
+                 channel. If the list is correct, run cordelia subscribe in your clone at \
+                 {FOLDER}. If it is not, ask who changed it, or run cordelia unsubscribe there."
+            ),
+        })
+    );
+    assert!(asked_for(&s, now + READ + 1).is_empty());
+    assert!(filings_of(&s, 0).is_empty());
+
+    subscribes(&s, &names_it, &commit('b'), now + READ + 2);
+    let at = now + 2 * READ;
+    reads(&s, &names_it, &commit('b'), at);
+    let typing = typing_of(&s, &alice, at + 1);
+    let share = share_of(&s, &alice, 7, at);
+    let took = handed_to(&s, &typing, &[share], at + 1);
+    assert_eq!(took, Became::Taken(channel.id));
+    write_in(&s, &channel, &[&alice], at + 2);
+    assert_eq!(
+        handed(reads(&s, &names_it, &commit('b'), at + READ)),
+        [member(2).public_key()]
+    );
+}
+
+/// A list that named a channel first, with no yes to it, keeps no other
+/// list from it (rule 2.8): the list whose yes named the channel hands it
+/// over, and the other hands over nothing.
+#[test]
+fn a_list_whose_yes_named_the_channel_is_not_kept_from_it_by_another() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let channel = Shared::of(7);
+    let names_it = team(&s, Some(&channel));
+    subscribes(&s, &names_it, &commit('a'), now);
+    subscribes_as(&s, OTHER, None, &team(&s, None), &commit('a'), now);
+    // The other list was read first.
+    let conn = &s[0].conn;
+    let read = follows::follow_of(conn, OTHER)
+        .unwrap()
+        .unwrap()
+        .last
+        .unwrap();
+    follows::read_done(conn, OTHER, &read, names_it.as_bytes(), None).unwrap();
+    holds(&s, 0, 7, "team/project", now + 1);
+    let both = [member(1).public_key(), member(2).public_key()];
+    assert_eq!(handed(reads(&s, &names_it, &commit('a'), now + READ)), both);
+    let other = reads_as(&s, OTHER, &names_it, &commit('b'), now + READ + 1);
+    assert_eq!(counted_for_nothing(other), "followed_elsewhere");
+}
+
+/// Nor from the channel its own was made anew as, before the person moves
+/// (rule 2.8): Alice resets the channel that Bob holds, and another list
+/// names the new one first. The list whose own channel it was reads as
+/// before, and says to move. Once he has, it hands the new channel over,
+/// and the other hands over nothing.
+#[test]
+fn a_reset_that_another_list_names_first_is_still_the_lists_whose_yes_named_it() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let (conn, identity) = (&s[0].conn, &s[0].identity);
+    let alice = member(1);
+    let old = holds(&s, 0, 7, "review", now);
+    write_in(&s, &old, &[&alice], now);
+    subscribes(&s, &team(&s, Some(&old)), &commit('a'), now);
+    subscribes_as(&s, OTHER, None, &team(&s, None), &commit('a'), now);
+    let sealed = [alice.public_key(), s.key(0)];
+    stores(&s, 0, &offer_by(&alice, &old, 21, &sealed, now), now);
+    let new = Shared::of(21);
+    let names_new = team(&s, Some(&new));
+    let other = reads_as(&s, OTHER, &names_new, &commit('b'), now + READ);
+    assert_eq!(counted_for_nothing(other), "yes_needed");
+    let read = reads(&s, &names_new, &commit('b'), now + READ + 1);
+    assert_eq!(not_handing(read), NotHanding::NotHeld);
+    assert_eq!(not_taking(&s).0, "made_anew");
+
+    let relays = own_relays();
+    let plan = crate::shared_anew::move_plan(conn, identity, &relays, "review", None, None, now);
+    crate::shared_anew::make_move(conn, identity, &plan.unwrap().what, now).unwrap();
+    write_in(&s, &new, &[&alice], now + READ + 2);
+    let other = reads_as(&s, OTHER, &names_new, &commit('b'), now + 2 * READ);
+    assert_eq!(counted_for_nothing(other), "followed_elsewhere");
+    assert_eq!(
+        handed(reads(&s, &names_new, &commit('b'), now + 2 * READ + 1)),
+        [member(2).public_key()]
     );
 }
 
@@ -1509,6 +2333,12 @@ fn asked_for(s: &Several, now: i64) -> Vec<[u8; 32]> {
     sorted(&keys)
 }
 
+/// [`super::to_ask`], on a device that is connected to the relay that the
+/// lists of these tests name.
+fn to_ask(conn: &Connection, now: i64) -> Result<Vec<Typing>, PersonError> {
+    super::to_ask(conn, &[line_relay()], now)
+}
+
 /// The node's typing of `from`'s key on device 0 that it asks its relays
 /// for at `now`.
 pub(crate) fn typing_of(s: &Several, from: &NodeIdentity, now: i64) -> Typing {
@@ -1670,6 +2500,7 @@ fn a_share_from_an_unlisted_key_is_not_taken() {
         of: REPOSITORY.into(),
         key: dave.public_key(),
         typed_at: read,
+        relays: vec![line_relay()],
     };
     let from_dave = share_of(&s, &dave, 7, read);
     assert_eq!(
@@ -1845,6 +2676,7 @@ fn nothing_is_taken_where_this_device_is_left_out_or_its_key_is_not_listed() {
     let (bob_key, carol) = (s.key(0), member(2).public_key());
     let none = list_with(None, &listed(1..=2));
     follows_at(&s, &none, &commit('a'), now);
+    follows::set_channel(&s[0].conn, REPOSITORY, &channel.id).unwrap();
     let mut read = now;
     let mut not_typed = |list: &str, at: char| {
         read += 1;
@@ -1970,6 +2802,9 @@ fn a_pass_asks_for_at_most_32_typings_across_every_follow() {
     reads_as(&s, OTHER, &second, &commit('a'), read);
     let typed = |of: &str| follows::typed(&s[0].conn, of).unwrap().len();
     assert_eq!((typed(REPOSITORY), typed(OTHER)), (20, 20));
+    // On a device connected to another relay alone, none is asked for.
+    let elsewhere = super::to_ask(&s[0].conn, &[AT], read + 1).unwrap();
+    assert!(elsewhere.is_empty(), "{elsewhere:?}");
     let asked = to_ask(&s[0].conn, read + 1).unwrap();
     assert_eq!(asked.len(), MEMBERS_ASKED_PER_PASS);
     for typing in &asked {
@@ -2056,6 +2891,7 @@ fn a_long_line_of_what_became_of_a_typing_is_cut_and_the_take_stands() {
         from_clone: true,
     };
     follows::read_done(conn, REPOSITORY, &at, list.as_bytes(), None).unwrap();
+    follows::set_channel(conn, REPOSITORY, &channel.id).unwrap();
     let read = now + READ;
     reads(&s, &list, &commit('a'), read);
     let alice = member(1);
@@ -2434,6 +3270,7 @@ fn a_clone_on_the_disk_is_read_and_never_back() {
         from_clone: true,
     };
     follows::read_done(conn, REPOSITORY, &read, first_list.as_bytes(), None).unwrap();
+    follows::set_channel(conn, REPOSITORY, &channel.id).unwrap();
     let git = Git::under(&tmp.path().join("node")).unwrap();
     let read_now = || read_clones(&git, follows::follows(conn).unwrap()).remove(0);
 

@@ -56,7 +56,9 @@
 //! How far the relay was sent the channel goes on past it, and the entry
 //! is kept apart, to be sent again after a wait: behind whatever is new,
 //! so that what makes room reaches the relay first. Nothing that a relay
-//! answered that it holds is sent it twice.
+//! answered that it holds is sent it twice, but for what of the device's
+//! own it then does not hand, where the channel is read there from its
+//! start ([`from_start`]).
 //!
 //! What a device carried into the channel of a name when it applied a
 //! statement is sent by a rule of its own ([`Which::Carried`]): after the
@@ -73,6 +75,7 @@
 //! whatever comes back. The delete goes only to a relay that was sent
 //! something of that channel: any other has nothing to write over.
 
+pub mod from_start;
 pub mod known;
 
 use rusqlite::Connection;
@@ -640,12 +643,16 @@ pub enum PageTaken {
 /// places itself. Where an entry makes a key count, or lets one add,
 /// every place kept is still forgotten: that is owed by whoever takes
 /// such an entry (decision 2026-10-04 §16).
+///
+/// `now` is the node's time, at which what the page brings is stored, and
+/// `by_age` the time that what goes by age goes by ([`start_again`]).
 pub fn take_page(
     conn: &Connection,
     identity: &NodeIdentity,
     page: &Page,
     places: Places,
     now: i64,
+    by_age: Option<i64>,
 ) -> Result<PageTaken, PersonError> {
     let channel = &page.channel.id;
     if page.entries.iter().any(|entry| entry.channel != *channel) {
@@ -670,7 +677,7 @@ pub fn take_page(
         // since.
         let no_holding = page.mark == NO_MARK && page.entries.is_empty() && kept.place.is_some();
         if another_holding || no_holding {
-            start_again(conn, page.relay, channel, now)?;
+            start_again(conn, &identity.public_key(), page.relay, channel, by_age)?;
         }
         let kept = kept_rows::kept(conn, page.relay, channel)?;
         // Whether anything waits to be sent to this relay, before the
@@ -681,6 +688,11 @@ pub fn take_page(
 
         if page.mark != NO_MARK {
             kept_rows::keep_place(conn, page.relay, channel, &page.mark, page.next)?;
+            // With no place kept, the page is the channel's first: a week
+            // from now it is read again so (§16; [`from_start`]).
+            if kept.place.is_none() {
+                kept_rows::began_from_the_start(conn, page.relay, channel, now)?;
+            }
         }
         if read_again {
             kept_rows::forget_places(conn)?;
@@ -719,22 +731,22 @@ fn through_the_door(
     Ok((each, read_again))
 }
 
-/// `relay` answered a proof of `channel` with no, at `now`: it does not
-/// hold the channel. Nothing is kept of what it was sent, nor a place in
-/// it: everything the device holds of the channel is sent there again
-/// ([`start_again`]).
+/// `relay` answered a proof of `channel`, by the device whose key is `own`,
+/// with no: it does not hold the channel. Nothing is kept of what it was
+/// sent, nor a place in it: everything the device holds of the channel is
+/// sent there again ([`start_again`]).
 pub fn not_held_at(
     conn: &Connection,
+    own: &[u8; 32],
     relay: &[u8; 32],
     channel: &[u8; 32],
-    now: i64,
+    by_age: Option<i64>,
 ) -> Result<(), PersonError> {
-    start_again(conn, relay, channel, now)
+    start_again(conn, own, relay, channel, by_age)
 }
 
-/// `relay` holds nothing that it was sent of `channel`, at `now`: the
-/// device forgets its place there, and sends it everything it holds of
-/// the channel.
+/// `relay` holds nothing that it was sent of `channel`: the device forgets
+/// its place there, and sends it everything it holds of the channel.
 ///
 /// **Its old deletes are swept first** (decision 2026-12-22 (what a relay
 /// keeps), rule 3), as its daily sweep would sweep them
@@ -742,13 +754,21 @@ pub fn not_held_at(
 /// have dropped the channel because its deletes went. Sent again, they
 /// would start their 90 days there again. A sweep that fails is undone,
 /// and the channel is sent as it is.
+///
+/// They go by `by_age`, the time that another node agreed to
+/// ([`crate::state::SyncControl::by_age`]; decision 2026-12-23
+/// (forgetting), rule 1), and never by this machine's clock alone, which
+/// can jump while the relay is connected. With none, none is swept.
 fn start_again(
     conn: &Connection,
+    own: &[u8; 32],
     relay: &[u8; 32],
     channel: &[u8; 32],
-    now: i64,
+    by_age: Option<i64>,
 ) -> Result<(), PersonError> {
-    let _ = crate::swept::sweep_deletes(conn, now);
+    if let Some(now) = by_age {
+        let _ = crate::swept::sweep_deletes(conn, own, now);
+    }
     kept_rows::start_again(conn, relay, channel)?;
     Ok(())
 }
@@ -994,6 +1014,12 @@ fn write_reached(
     value: Value,
     now: i64,
 ) -> Result<(), PersonError> {
+    // Above what a sweep took of this device's own there (decision
+    // 2026-10-04 §2.3, "What a sweep keeps"): another key's delete in the
+    // slot holds nothing back.
+    let own = identity.public_key();
+    let slot = slot_id(&derive::slot_key(&alone.personal)?, &reached_name(&own)?);
+    let held = held.max(entries::swept_rev(conn, &alone.channel, &slot, &own)?);
     let rev = next_under(held, alone.number).ok_or_else(|| {
         PersonError::Held(
             "this device's carried word is at the last revision under the statement".into(),
@@ -1847,7 +1873,7 @@ mod tests {
                 mark: holding.mark,
                 next,
             };
-            match take_page(&on.conn, &on.identity, &page, Places::Kept, now).unwrap() {
+            match take_page(&on.conn, &on.identity, &page, Places::Kept, now, Some(now)).unwrap() {
                 PageTaken::Taken { each, read_again } => {
                     all.extend(each);
                     again |= read_again;
@@ -2253,7 +2279,15 @@ mod tests {
                 mark,
                 next,
             };
-            take_page(&on.conn, &on.identity, &page, Places::Kept, 1_800_001_000).unwrap()
+            take_page(
+                &on.conn,
+                &on.identity,
+                &page,
+                Places::Kept,
+                1_800_001_000,
+                Some(1_800_001_000),
+            )
+            .unwrap()
         }
         let stored = |n: usize| PageTaken::Taken {
             each: vec![STORED; n],
@@ -2329,7 +2363,7 @@ mod tests {
 
         // A proof that the relay answers with no: it does not hold the
         // channel. Nothing is kept of it there.
-        not_held_at(&on.conn, &RELAY, &notes.id, now).unwrap();
+        not_held_at(&on.conn, &on.key(), &RELAY, &notes.id, Some(now)).unwrap();
         assert_eq!(kept(&RELAY, &notes), (NO_MARK, 0));
         assert_eq!(sends(on, &RELAY, &notes, Which::Since).entries.len(), 6);
     }
@@ -2363,7 +2397,15 @@ mod tests {
                 mark,
                 next,
             };
-            take_page(&on.conn, &on.identity, &page, Places::Kept, 1_800_001_000).unwrap()
+            take_page(
+                &on.conn,
+                &on.identity,
+                &page,
+                Places::Kept,
+                1_800_001_000,
+                Some(1_800_001_000),
+            )
+            .unwrap()
         }
         // Both relays handed it the two entries, and were then sent what
         // it wrote itself.
@@ -2457,13 +2499,38 @@ mod tests {
                 mark: NO_MARK,
                 next: 0,
             };
-            take_page(&on.conn, &on.identity, &page, Places::Kept, now).unwrap()
+            take_page(&on.conn, &on.identity, &page, Places::Kept, now, Some(now)).unwrap()
         };
         assert!(held().contains(&old.id()));
 
+        // While no other node has agreed what time it is, no delete is
+        // old, whatever this machine's clock says (decision 2026-12-23
+        // (forgetting), rule 1): the device keeps it, and sends it.
+        not_held_at(&on.conn, &on.key(), &RELAY, &notes.id, None).unwrap();
+        let page = Page {
+            relay: &OTHER_RELAY,
+            channel: &notes,
+            entries: &[],
+            mark: NO_MARK,
+            next: 0,
+        };
+        let years_on = old_at + 9_000 * DAY;
+        take_page(&on.conn, &on.identity, &page, Places::Kept, years_on, None).unwrap();
+        for relay in [&RELAY, &OTHER_RELAY] {
+            assert!(sent_again(relay).contains(&old.id()));
+        }
+        at_both();
+
         // A proof answered no, at the old delete's 90 days: it goes, and
         // is not sent.
-        not_held_at(&on.conn, &RELAY, &notes.id, old_at + 90 * DAY).unwrap();
+        not_held_at(
+            &on.conn,
+            &on.key(),
+            &RELAY,
+            &notes.id,
+            Some(old_at + 90 * DAY),
+        )
+        .unwrap();
         assert!(!held().contains(&old.id()));
         assert_eq!(sent_again(&RELAY), BTreeSet::from([stays.id(), young.id()]));
 
@@ -2508,7 +2575,7 @@ mod tests {
         on.conn
             .execute_batch("ALTER TABLE at_relays RENAME TO elsewhere")
             .unwrap();
-        assert!(take_page(&on.conn, &on.identity, &page, Places::Kept, now).is_err());
+        assert!(take_page(&on.conn, &on.identity, &page, Places::Kept, now, Some(now)).is_err());
         on.conn
             .execute_batch("ALTER TABLE elsewhere RENAME TO at_relays")
             .unwrap();
@@ -2523,12 +2590,12 @@ mod tests {
                  BEGIN SELECT RAISE(ABORT, 'no place is written'); END",
             )
             .unwrap();
-        assert!(take_page(&on.conn, &on.identity, &page, Places::Kept, now).is_err());
+        assert!(take_page(&on.conn, &on.identity, &page, Places::Kept, now, Some(now)).is_err());
         on.conn.execute_batch("DROP TRIGGER no_place").unwrap();
         assert!(on.stored_in(&on.own("notes")).is_empty());
         assert_eq!(place(&on.conn, &RELAY, &notes.id).unwrap(), (NO_MARK, 0));
         // The control.
-        assert!(take_page(&on.conn, &on.identity, &page, Places::Kept, now).is_ok());
+        assert!(take_page(&on.conn, &on.identity, &page, Places::Kept, now, Some(now)).is_ok());
         assert_eq!(on.stored_in(&on.own("notes")).len(), 2);
         assert_eq!(place(&on.conn, &RELAY, &notes.id).unwrap(), (MARK, 2));
     }
@@ -2727,7 +2794,15 @@ mod tests {
             next: 1,
         };
         assert_eq!(
-            take_page(&on_0.conn, &on_0.identity, &alone, Places::Kept, now).unwrap(),
+            take_page(
+                &on_0.conn,
+                &on_0.identity,
+                &alone,
+                Places::Kept,
+                now,
+                Some(now)
+            )
+            .unwrap(),
             PageTaken::Taken {
                 each: vec![record(already, 0, 1)],
                 read_again: true,
@@ -2794,7 +2869,15 @@ mod tests {
             mark,
             next,
         };
-        take_page(&on.conn, &on.identity, &page, places, 1_800_001_000).unwrap()
+        take_page(
+            &on.conn,
+            &on.identity,
+            &page,
+            places,
+            1_800_001_000,
+            Some(1_800_001_000),
+        )
+        .unwrap()
     }
 
     /// A page of a read with places of its own (decision 2026-10-17 §4.2
@@ -3939,6 +4022,36 @@ mod tests {
         );
     }
 
+    /// The carried word is written again above its own delete that a
+    /// sweep took (decision 2026-10-04 §2.3, "What a sweep keeps"): below
+    /// it, the store would refuse it, and so would every other device.
+    #[test]
+    fn the_carried_word_is_written_again_above_its_own_delete_that_went() {
+        const DAY: i64 = 24 * 60 * 60;
+        let s = carried_after_a_change();
+        let (conn, identity) = (&s[0].conn, &s[0].identity);
+        let own = identity.public_key();
+        let now = crate::several::START;
+        let alone = alone(conn, identity).unwrap().unwrap();
+        let held = own_reached(conn, &alone, &own)
+            .unwrap()
+            .map(|held| held.rev);
+        write_reached(conn, identity, &alone, held, Value::Text("a".into()), now).unwrap();
+        let word = own_reached(conn, &alone, &own).unwrap().unwrap();
+        write_reached(conn, identity, &alone, Some(word.rev), Value::Delete, now).unwrap();
+        let gone = own_reached(conn, &alone, &own).unwrap().unwrap();
+        assert!(gone.delete && gone.rev > word.rev);
+        let later = now + 91 * DAY;
+        let swept = s[0].sweeps(later);
+        assert!(swept.slots >= 1, "{swept:?}");
+        assert!(own_reached(conn, &alone, &own).unwrap().is_none());
+        write_reached(conn, identity, &alone, None, Value::Text("b".into()), later).unwrap();
+        let again = own_reached(conn, &alone, &own)
+            .unwrap()
+            .expect("the word is stored");
+        assert!(!again.delete && again.rev > gone.rev);
+    }
+
     /// The carried word is rewritten where a field changes, and only then,
     /// and is deleted in the transaction that writes `sent` (decision
     /// 2026-10-19 §4, rule 4).
@@ -4143,6 +4256,7 @@ mod tests {
             no_room: None,
             another_form: 0,
             refuses: None,
+            read_short_since: None,
             reach: Default::default(),
             key,
         };
@@ -4165,7 +4279,14 @@ mod tests {
     fn dropped_all(s: &Several, relay: &[u8; 32]) {
         let (conn, identity) = (&s[0].conn, &s[0].identity);
         for channel in channels(conn, identity).unwrap() {
-            not_held_at(conn, relay, &channel.id, s.now).unwrap();
+            not_held_at(
+                conn,
+                &identity.public_key(),
+                relay,
+                &channel.id,
+                Some(s.now),
+            )
+            .unwrap();
         }
         assert!(carried_waits_at(conn, identity, relay).unwrap());
     }

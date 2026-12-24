@@ -1,7 +1,7 @@
 #!/bin/sh
 # Cordelia install script
 # Usage: curl -fsSL https://github.com/seed-drill/cordelia-node/releases/latest/download/install.sh | sh
-#        Pre-release: CORDELIA_VERSION=v0.2.0-alpha.27 sh install.sh
+#        Pre-release: CORDELIA_VERSION=v0.2.0-alpha.28 sh install.sh
 #
 # Detects platform/architecture, downloads binary from GitHub Releases,
 # verifies SHA-256 checksum, installs to ~/.cordelia/bin/, sets up
@@ -20,7 +20,7 @@
 #   cordelia-install: installed=<version> running=<version|none|unknown> restart=<done|not-needed|needed|failed>
 # running: the version of the node on this machine; none where no node is
 # there; unknown where one is there and does not say (it does not answer,
-# or is from before nodes said their version).
+# or is of a version that this one's command cannot ask).
 # restart, at a first install: not-needed where the node was started and
 # answers, or was not started (CORDELIA_NO_START=1, or no service manager
 # here); failed where the service manager refused to start it; needed
@@ -103,7 +103,7 @@ resolve_version() {
             | grep '"tag_name"' | head -1 | cut -d'"' -f4) || true
         if [ -z "$VERSION" ]; then
             echo "Error: could not determine the latest release of ${REPO}."
-            echo "  If only pre-releases exist, pin one: CORDELIA_VERSION=v0.2.0-alpha.27 sh install.sh"
+            echo "  If only pre-releases exist, pin one: CORDELIA_VERSION=v0.2.0-alpha.28 sh install.sh"
             echo "  Releases: https://github.com/${REPO}/releases"
             exit 1
         fi
@@ -130,19 +130,25 @@ download_binary() {
         exit 1
     fi
 
-    # Verify checksum
-    EXPECTED=$(cat "${TMPDIR}/checksum.sha256" | awk '{print $1}')
+    # No check, no install: what is not a SHA-256 (an empty file, a page
+    # that says an error) matches nothing, and a machine that cannot work
+    # one out stops here.
+    EXPECTED=$(awk '{print $1; exit}' "${TMPDIR}/checksum.sha256")
     if command -v sha256sum >/dev/null 2>&1; then
         ACTUAL=$(sha256sum "${TMPDIR}/cordelia" | awk '{print $1}')
     elif command -v shasum >/dev/null 2>&1; then
         ACTUAL=$(shasum -a 256 "${TMPDIR}/cordelia" | awk '{print $1}')
+    elif command -v openssl >/dev/null 2>&1; then
+        ACTUAL=$(openssl dgst -sha256 "${TMPDIR}/cordelia" | awk '{print $NF}')
     else
-        echo "Warning: no sha256sum or shasum found, skipping verification"
-        ACTUAL="$EXPECTED"
+        echo "Error: the download could not be checked. Nothing was changed."
+        echo "  Install sha256sum, shasum or openssl. Then run this again."
+        exit 1
     fi
 
-    if [ "$EXPECTED" != "$ACTUAL" ]; then
-        echo "Error: checksum mismatch"
+    if ! printf '%s\n' "$EXPECTED" | grep -Eq '^[0-9a-f]{64}$' \
+        || [ "$EXPECTED" != "$ACTUAL" ]; then
+        echo "Error: checksum mismatch. Nothing was changed."
         echo "  expected: ${EXPECTED}"
         echo "  actual:   ${ACTUAL}"
         exit 1
@@ -163,8 +169,8 @@ open_to_others() {
     esac
 }
 
-# The data directory holds the device's key, the node's token and the
-# database. One that this run makes is its owner's alone (mode 700), and
+# The data directory holds the device's key, the database and the node's
+# socket. One that this run makes is its owner's alone (mode 700), and
 # so is the configuration file in it (mode 600), but one that is a
 # symbolic link: that file is kept elsewhere, and no mode is set through
 # the link. One that was there before is set so only where others than
@@ -263,7 +269,8 @@ node_answers() {
 }
 
 # The version of the node that answers on this machine. Nothing where no
-# node answers, or where the node is from before nodes said their version.
+# node answers, or where the node is of a version that this one's command
+# cannot ask, or has not made its socket yet.
 running_version() {
     node_status | sed -n 's/.*"node_version":"\([^"]*\)".*/\1/p' | tr -cd '0-9A-Za-z.+-'
 }
@@ -330,6 +337,25 @@ restart_agent() {
 wait_for_answer() {
     waited=0
     until node_answers; do
+        if [ "$waited" -ge "$ANSWER_WAIT_SECS" ]; then
+            return 1
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+}
+
+# Wait, as long, until a node that was just started says its version. For
+# a moment as it starts it holds the lock on its data directory and has no
+# socket: the command then says that it runs, and no version (decision
+# 2026-12-23 (socket), rule 7).
+wait_for_version() {
+    waited=0
+    while :; do
+        RUNNING=$(running_version)
+        if [ -n "$RUNNING" ]; then
+            return 0
+        fi
         if [ "$waited" -ge "$ANSWER_WAIT_SECS" ]; then
             return 1
         fi
@@ -728,10 +754,10 @@ start_service() {
 # Nothing is started where CORDELIA_NO_START=1, or where no service
 # manager can be used: Linux with no systemd user session, as in a
 # container or WSL2 without systemd. Nor where settle_running_node found a
-# node. It sees the service's own job, and a node that answers `cordelia
-# status` with this data directory's configuration and token. It does not
-# see a node of another user or data directory, or a relay in a container,
-# even where that node holds the API port.
+# node. It sees the service's own job, and a node on this data directory,
+# which `cordelia status` finds. It does not see a node of another user or
+# data directory, or a relay in a container. Such a node does not stop
+# this one: the API has no port to share (decision 2026-12-23 (socket)).
 #
 # A start that the service manager refuses ends restart=failed. A node
 # that does not answer within ANSWER_WAIT_SECS ends restart=needed. Both
@@ -758,8 +784,7 @@ start_first_node() {
     fi
     STARTED=yes
     THERE=yes
-    if wait_for_answer; then
-        RUNNING=$(running_version)
+    if wait_for_version; then
         echo "The node runs as a background service."
     else
         RESTART="needed"

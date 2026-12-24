@@ -1858,3 +1858,85 @@ fn closed_by_its_relay() -> Vec<Round> {
     }
     rounds
 }
+
+/// A file's name that another device chose is shown safely wherever a
+/// command prints it (decision 2026-10-04 §16): an escape sequence in it
+/// hides no line, a line end in it makes no line of its own, and JSON
+/// holds the name as it is.
+#[test]
+fn a_file_name_from_another_device_acts_on_no_terminal() {
+    const HIDES: &str = "hides\u{1b}[8m\u{9b}2K.conflict-00000000.md";
+    const FORGES: &str = "forges\nerror: a line of its own.conflict-00000001.md";
+    let relay = relay_started();
+    let a = device_started("a", &relay);
+    let b = device_started("b", &relay);
+    let all = [&relay, &a, &b];
+    let (a_notes, a_mem) = notes_of(&a);
+    let (b_notes, _) = notes_of(&b);
+    makes_a_phrase(&a, "desktop");
+    adds(&a, &b, "laptop");
+    has_applied(&b, 1, &all);
+    syncs_notes_as_lab(&a, &a_notes);
+    syncs_notes_as_lab(&b, &b_notes);
+    for name in [HIDES, FORGES] {
+        std::fs::write(a_mem.join(name), "the other version\n").unwrap();
+    }
+    wait_for("b lists both conflicts", &all, 120, || {
+        let listed = state(&b)["sync"]["conflicts"].as_array()?.len();
+        (listed == 2).then_some(())
+    });
+
+    for args in [
+        &["status"][..],
+        &["status", "-v"],
+        &["status", "--line"],
+        &["status", "--waybar"],
+        &["status", "--json"],
+        &["sync", "status"],
+        &["devices"],
+        &["history", "lab"],
+    ] {
+        // The line's own colour is not of a name.
+        let out = b.command_given(&[("NO_COLOR", "1")], args);
+        let said = String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !said.chars().any(|c| c.is_control() && c != '\n'),
+            "{args:?}: {said:?}"
+        );
+        assert!(
+            !said.lines().any(|line| line.starts_with("error: a line")),
+            "{args:?}: {said:?}"
+        );
+    }
+    // What a bar reads is JSON, and each name is one line of its tooltip.
+    let bar: Value = serde_json::from_str(&b.cli(&["status", "--waybar"])).unwrap();
+    let tooltip = bar["tooltip"].as_str().unwrap();
+    assert!(tooltip.contains(r"/hides\u{1b}[8m\u{9b}2K."), "{tooltip}");
+    assert!(tooltip.contains(r"/forges\nerror: a line"), "{tooltip}");
+    // A person still sees which file it is.
+    let said = b.cli(&["status"]);
+    assert!(said.contains(r"hides\u{1b}[8m\u{9b}2K.conflict-"), "{said}");
+    assert!(said.contains(r"forges\nerror: a line"), "{said}");
+    // Nor does a path that a command says back, an error, or the log.
+    let hostile = b.home().join("plans\u{1b}[8m");
+    std::fs::create_dir_all(&hostile).unwrap();
+    let mapped = b.cli(&["sync", "map", &path(&hostile), "plans"]);
+    let refused = b.refused(&["sync", "unmap", "none\u{1b}[8m"]);
+    for said in [mapped, refused, read(&b.log()).unwrap()] {
+        assert!(!said.contains('\u{1b}'), "{said:?}");
+        assert!(said.contains(r"\u{1b}[8m"), "{said:?}");
+    }
+    // Nor what the command line's parser says back. (It drops an escape
+    // sequence itself, and what is left is escaped.)
+    let not_a_command = b.command(&["none\u{1b}[8m\u{202e}"]);
+    assert_eq!(not_a_command.status.code(), Some(2));
+    let said = String::from_utf8(not_a_command.stderr).unwrap();
+    assert!(!said.contains(['\u{1b}', '\u{202e}']), "{said:?}");
+    assert!(said.contains(r"none\u{202e}"), "{said:?}");
+    // A program is given the name itself.
+    let listed = state(&b)["sync"]["conflicts"].to_string();
+    let as_json = |name: &str| json!(name).to_string().trim_matches('"').to_string();
+    for name in [HIDES, FORGES] {
+        assert!(listed.contains(&as_json(name)), "{listed}");
+    }
+}

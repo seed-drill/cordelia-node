@@ -81,6 +81,25 @@ case "$1" in
                 exit 0
             fi
         fi
+        # A node of a version before the socket, until it is restarted: it
+        # runs, and the command installed cannot ask it anything.
+        if [ -f "$HOME/.fake/no_socket" ] && [ ! -f "$HOME/.fake/restarted" ]; then
+            echo '{ "state": "attention", "summary": "memory: the node was not asked.",'
+            echo '  "version": "@NEW@", "running": true,'
+            echo '  "not_asked": "The running node does not listen on its socket" }'
+            exit 0
+        fi
+        # A node that has just started: it holds its data directory's lock,
+        # and has no socket the first few times it is asked.
+        if [ -f "$HOME/.fake/socket_late" ] && [ -f "$HOME/.fake/node_version" ]; then
+            left=$(cat "$HOME/.fake/socket_late")
+            if [ "$left" -gt 0 ]; then
+                echo $((left - 1)) > "$HOME/.fake/socket_late"
+                echo '{ "state": "attention", "summary": "", "version": "@NEW@", "running": true,'
+                echo '  "not_asked": "The running node does not listen on its socket" }'
+                exit 0
+            fi
+        fi
         if [ ! -f "$HOME/.fake/node_version" ]; then
             echo '{ "state": "stopped", "summary": "", "version": "@NEW@", "running": false }'
         elif [ -s "$HOME/.fake/node_version" ]; then
@@ -98,6 +117,9 @@ esac
 BINARY
 sed "s/@NEW@/$NEW/g" "$WORK/cordelia" > "$WORK/cordelia.release"
 
+{ sha256sum "$WORK/cordelia.release" 2>/dev/null || shasum -a 256 "$WORK/cordelia.release"; } \
+    | awk '{print $1}' > "$WORK/cordelia.release.sha256"
+
 # curl: the binary, or its checksum, by the URL's ending.
 cat > "$STUBS/curl" << 'STUB'
 #!/bin/sh
@@ -111,7 +133,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 case "$url" in
-    *.sha256) { sha256sum "$FAKE_RELEASE" 2>/dev/null || shasum -a 256 "$FAKE_RELEASE"; } | awk '{print $1}' > "$out" ;;
+    *.sha256) cp "${FAKE_SUM:-$FAKE_RELEASE.sha256}" "$out" ;;
     *)        cp "$FAKE_RELEASE" "$out" ;;
 esac
 STUB
@@ -486,6 +508,13 @@ To see how it is, run:
   journalctl --user -u cordelia -n 50"
 first_install_says "" unknown needed
 
+# A node that runs and does not say its version yet: the script waits for
+# it, and does not take it for one of a version before the socket.
+setup() { echo 2 > "$HOME/.fake/socket_late"; }
+run "a-first-install-whose-node-has-no-socket-at-first" CORDELIA_ANSWER_WAIT_SECS=5
+expect "installed=$NEW running=$NEW restart=not-needed" 0 0
+has "The node runs as a background service."
+
 # CORDELIA_NO_RESTART=1 asks to leave a node as it is. It does not stop a
 # first start, nor the exit 3 of a node started that does not answer.
 setup() { :; }
@@ -551,6 +580,12 @@ expect "installed=$NEW running=$NEW restart=not-needed" 0 0
 
 setup() { service; : > "$HOME/.fake/node_version"; }
 run "a-node-from-before-nodes-said-their-version"
+expect "installed=$NEW running=$NEW restart=done" 0 1
+
+# The update from a version whose API was on a port: the command installed
+# asks on a socket, which that node does not have.
+setup() { service; touch "$HOME/.fake/no_socket"; }
+run "a-node-from-before-the-socket"
 expect "installed=$NEW running=$NEW restart=done" 0 1
 
 setup() {
@@ -997,6 +1032,55 @@ setup() { touch "$HOME/.fake/init_fails"; }
 run "a-set-up-that-fails"
 check "the exit code" "$CODE" 1
 check "the last line" "$LAST" "Error: cordelia init failed. The binary is installed; the node is not set up."
+
+# A download that is not the one its checksum names, or that has none, is
+# not installed: another file's, an empty file, and a page of an error.
+setup() { :; }
+echo "0000000000000000000000000000000000000000000000000000000000000000" > "$WORK/sum-of-another"
+: > "$WORK/sum-empty"
+echo "<html>Not Found</html>" > "$WORK/sum-a-page"
+for sum in sum-of-another sum-empty sum-a-page; do
+    run "a-download-with-$sum" FAKE_SUM="$WORK/$sum"
+    check "the exit code" "$CODE" 1
+    has "Error: checksum mismatch. Nothing was changed."
+    check "what was installed" "$(ls "$HOME_DIR/.cordelia" 2>/dev/null)" ""
+done
+
+# The tools of this machine, but those that work out a checksum. openssl
+# does it alone. With none of them nothing is installed. A link that leads
+# nowhere is no tool: the shell goes on to the next of that name.
+mkdir "$WORK/tools" "$WORK/openssl"
+IFS_WAS="$IFS"; IFS=:
+for dir in $PATH; do
+    for tool in "$dir"/*; do
+        case "${tool##*/}" in
+            sha256sum | shasum | openssl | '*') ;;
+            *) [ ! -e "$tool" ] || [ -e "$WORK/tools/${tool##*/}" ] \
+                || ln -s "$tool" "$WORK/tools/${tool##*/}" ;;
+        esac
+    done
+done
+IFS="$IFS_WAS"
+if openssl=$(command -v openssl); then
+    ln -s "$openssl" "$WORK/openssl/openssl"
+    run "a-machine-with-openssl-alone" PATH="$STUBS:$WORK/openssl:$WORK/tools"
+    expect "installed=$NEW running=$NEW restart=not-needed" 0 0
+    run "openssl-alone-and-another-checksum" PATH="$STUBS:$WORK/openssl:$WORK/tools" \
+        FAKE_SUM="$WORK/sum-of-another"
+    check "the exit code" "$CODE" 1
+    has "Error: checksum mismatch. Nothing was changed."
+fi
+# A tool that fails says nothing, and an empty file says the same.
+mkdir "$WORK/fails"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/fails/sha256sum"; chmod +x "$WORK/fails/sha256sum"
+run "a-hash-tool-that-fails-and-an-empty-checksum" \
+    PATH="$STUBS:$WORK/fails:$WORK/tools" FAKE_SUM="$WORK/sum-empty"
+check "the exit code" "$CODE" 1
+check "what was installed" "$(ls "$HOME_DIR/.cordelia" 2>/dev/null)" ""
+run "a-machine-that-can-check-nothing" PATH="$STUBS:$WORK/tools"
+check "the exit code" "$CODE" 1
+has "Error: the download could not be checked. Nothing was changed."
+check "what was installed" "$(ls "$HOME_DIR/.cordelia" 2>/dev/null)" ""
 
 # On a Mac a first install bootstraps the agent from its plist, in this
 # login's GUI domain, and boots nothing out.

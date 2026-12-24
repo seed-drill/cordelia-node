@@ -1,7 +1,7 @@
 # Decision: a device's relays and its connections
 
 **Date**: 2026-10-17
-**Status**: Built. §2 is amended by [decision 2026-10-22](2026-10-22-a-scale-test-for-r1.md) §7.6 (change A, built for issue #68): a relay closes no connection by warm churn.
+**Status**: Built. §1 is added to on 23 December 2026: the relay proves its key before a node shows its own. §2 is amended by [decision 2026-10-22](2026-10-22-a-scale-test-for-r1.md) §7.6 (change A, built for issue #68): a relay closes no connection by warm churn. §4 is added to on 23 December 2026: a connection is made again for a channel that is none of the device's own too. Built.
 **Cited as**: code comments cite this record as "decision 2026-10-17".
 
 Words used throughout:
@@ -21,6 +21,12 @@ Only one key answers at an address. When a node dials there, the key that answer
 Once a relay is connected at an address, the node does not dial that address again for another relay there. A second connection to the same relay would only replace the first. The other stays as its last dial left it.
 
 The node also says in its log which relays share an address.
+
+**The relay proves its key before the node shows its own** (added 23 December 2026). In TLS the end that is dialled proves its key first. Where every relay at an address was given a key, a node checks the key that answers against them there, inside the TLS handshake (`ListedConfigs::client_for`). It refuses any other key before it sends its own certificate. So whoever answers for a relay's name, on a network they control, does not learn which device dialled. A device's key is for good, and can stand in a repository's public list of members, so it would name the person wherever the laptop goes.
+
+- **What it costs:** a TLS config is made for each dial of a relay given a key, and a dial resumes no earlier TLS session. The status is as it was: "wrong key".
+- **What it does not cover:** a relay given no key. A node cannot tell whether the key that answers there is the right one, so it sends its certificate to any. Give each relay its key. The two default relays have theirs compiled in. A relay itself knows the keys of its devices, as it must.
+- **The tests:** `a_key_that_is_not_the_relays_is_not_told_who_dialled` (`transport.rs`): a host with another key, which keeps every certificate that it is sent, is sent none. `a_dial_answered_by_another_key_ends_at_once_and_not_as_a_timeout` (`p2p.rs`): on a dial as the dial loop makes it, such a host has no connection.
 
 **One relay is counted once.** Two names are one relay only where the configuration gives both the same key; one name given twice with no key is also one. There is no other way to make two names one: a name given no key is always a relay of its own. The first in the configuration is the relay. Each other is listed as "same relay", and is left out of the relays that the device counts, paces, passes, and says hold the latest change. A relay that another key answers for at its address is listed with the wrong key, and stays among the relays the device counts, with no connection, as a relay out of reach does. So while it fails the device never takes every relay for connected: it forgets nothing of that relay, and does not say that it has sent what it carried. It is out of reach after five minutes, though it is not dialled, and the carried word may then be written ([decision 2026-10-19](2026-10-19-a-relay-out-of-reach.md)).
 
@@ -98,13 +104,19 @@ Where a channel of the device's memory has no place, the device asks nothing mor
 
 The device asks once while the node carries it out. Where the node answers that it did not (it found no such connection), the next whole pass may ask again: at most one asking a pass.
 
+*Added on 23 December 2026.* **So it is for a channel that is none of the device's own:** a shared channel, the pair channel of a share, or a key channel, whose read brings another device's ML-KEM key (decision 2026-12-16 (post-quantum seals), rule 7). Each finds a place only beside every channel of the device's own. Each key channel that is read takes a place for as long as the connection lives, and a repository's list names keys that others chose. So where such a channel finds no place, and what the device no longer proves holds one place in eight or more (`PLACES_LET_GO_SHARE`, 128 of 1,024), the connection is made again for it. The node closes the connection at once, so that pass is short, and the next one runs on the new connection.
+
+- **Why one in eight.** A device reads at most two key channels a pass at a relay. So a connection is made again for them once in 64 whole passes at most, whatever a list names.
+- **What it costs.** The channel waits for the whole pass that finds the connection full, and for the next, on the new one. A command that waits a minute for a key may say in that time that a device is not updated. It works when it is tried again.
+- **What is left.** A device that itself proves more than about 890 channels gives back too few places for it. The channel then waits for a connection that is made again for another reason, as each did before.
+
 **Why.** A connection to a relay can live for weeks. A person with many names, or a connection that lives across several statements, would find channels of the new generation never proved there, and so never synced through that relay. The device cannot drop a channel from its own record while the relay still remembers it. It would then believe it has room the relay does not give, and the relay would answer each proof beyond its bound as one that fails.
 
 **What does not change.** Where every place is held by a channel the device still proves, nothing is asked: a new connection would have no more room. A carry still keeps places back for the device's own channels, and asks for its own new connection where it has none.
 
 **The test that holds it.** `crates/cordelia-node/tests/device_entries_e2e.rs`: `a_connection_whose_places_are_held_by_a_left_generation_is_made_again`. The device proves its five channels on a connection, and a removal makes all five new. Where a relay remembers eight proofs for a connection, the device asks for the connection to be made again, by the relay's key, and proves nothing more on it. Refused, the next pass asks again; carried out, no pass asks again. On the new connection it proves every channel of the new generation. Where a relay remembers sixteen, the new five are proved on the same connection, and nothing is asked.
 
-Also: `a_place_taken_by_a_channel_held_no_more_leaves_the_messages_channel_none` (the messages channel alone asks, and the pass is not short), and in `crates/cordelia-node/src/p2p.rs`, `a_connection_to_make_again_is_found_by_its_key`.
+Also: `places_that_key_channels_took_are_given_back_to_a_shared_channel` (key channels fill a connection; one key more, or a new shared channel, each has it made again once, and the shared channel is proved on the new one; a device whose own channels hold nearly every place asks nothing), `a_place_taken_by_a_channel_held_no_more_leaves_the_messages_channel_none` (the messages channel alone asks, and the pass is not short), and in `crates/cordelia-node/src/p2p.rs`, `a_connection_to_make_again_is_found_by_its_key`.
 
 ## 5. A node's role
 

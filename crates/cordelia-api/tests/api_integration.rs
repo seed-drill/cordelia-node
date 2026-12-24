@@ -1,7 +1,7 @@
 //! Integration tests for the API handlers.
 //!
 //! Spins up an actix-web test server with in-memory DB and tests a
-//! relay's identity, token and metrics, and the sync routes. No node
+//! relay's identity and metrics, and the sync routes. No node
 //! serves the Channels API of the older kind (decision 2026-11-10 (older
 //! kind), rule 2).
 
@@ -12,8 +12,6 @@ use std::sync::atomic::AtomicU64;
 use cordelia_api::state::AppState;
 use cordelia_crypto::identity::NodeIdentity;
 
-const TEST_TOKEN: &str = "test-token-secret";
-
 fn test_state() -> web::Data<AppState> {
     let dir = tempfile::tempdir().unwrap();
     let conn = cordelia_storage::db::open_in_memory().unwrap();
@@ -23,7 +21,6 @@ fn test_state() -> web::Data<AppState> {
         load: Default::default(),
         db: cordelia_core::lock::TimedLock::new(conn),
         identity,
-        bearer_token: TEST_TOKEN.into(),
         home_dir: dir.keep(),
         started_at: std::time::Instant::now(),
         sync_errors: AtomicU64::new(0),
@@ -39,10 +36,6 @@ fn test_state() -> web::Data<AppState> {
     })
 }
 
-fn auth_header() -> (&'static str, String) {
-    ("Authorization", format!("Bearer {TEST_TOKEN}"))
-}
-
 #[actix_web::test]
 async fn test_identity_endpoint() {
     let state = test_state();
@@ -55,7 +48,6 @@ async fn test_identity_endpoint() {
 
     let req = test::TestRequest::post()
         .uri("/api/v1/channels/identity")
-        .insert_header(auth_header())
         .set_json(json!({}))
         .to_request();
 
@@ -76,25 +68,6 @@ async fn test_identity_endpoint() {
             .starts_with("cordelia_xpk1")
     );
     assert_eq!(body["channels_subscribed"], 0);
-}
-
-#[actix_web::test]
-async fn test_unauthorized_without_token() {
-    let state = test_state();
-    let app = test::init_service(
-        App::new()
-            .app_data(state.clone())
-            .configure(cordelia_api::configure_routes),
-    )
-    .await;
-
-    let req = test::TestRequest::post()
-        .uri("/api/v1/channels/identity")
-        .set_json(json!({}))
-        .to_request();
-
-    let resp = test::call_service(&app, req).await;
-    assert_eq!(resp.status(), 401);
 }
 
 // ── Metrics ───────────────────────────────────────────────────────
@@ -125,10 +98,7 @@ async fn test_metrics_endpoint() {
     .await;
 
     // GET /api/v1/metrics
-    let req = test::TestRequest::get()
-        .uri("/api/v1/metrics")
-        .insert_header(auth_header())
-        .to_request();
+    let req = test::TestRequest::get().uri("/api/v1/metrics").to_request();
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status(), 200);
 
@@ -145,32 +115,13 @@ async fn test_metrics_endpoint() {
     assert!(text.contains("cordelia_peers_warm 0"));
 
     // GET /api/v1/status
-    let req = test::TestRequest::get()
-        .uri("/api/v1/status")
-        .insert_header(auth_header())
-        .to_request();
+    let req = test::TestRequest::get().uri("/api/v1/status").to_request();
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status(), 200);
     let status: serde_json::Value = test::read_body_json(resp).await;
     assert_eq!(status["channels_subscribed"], 1, "{status}");
     assert_eq!(status["outbox_waiting"], 0, "{status}");
     assert!(status.get("outbox_refused").is_none(), "{status}");
-}
-
-#[actix_web::test]
-async fn test_metrics_requires_auth() {
-    let state = test_state();
-    let app = test::init_service(
-        App::new()
-            .app_data(state.clone())
-            .configure(cordelia_api::configure_routes),
-    )
-    .await;
-
-    // No auth header
-    let req = test::TestRequest::get().uri("/api/v1/metrics").to_request();
-    let resp = test::call_service(&app, req).await;
-    assert_eq!(resp.status(), 401);
 }
 
 // ── Sync settings (decision 2026-09-30 §4.5) ─────────────────────────
@@ -181,7 +132,6 @@ macro_rules! sync_post {
     ($app:expr, $path:expr, $body:expr) => {{
         let req = test::TestRequest::post()
             .uri($path)
-            .insert_header(auth_header())
             .set_json($body)
             .to_request();
         let resp = test::call_service($app, req).await;
@@ -623,10 +573,7 @@ async fn test_the_status_says_for_how_long_no_relay_has_been_connected() {
     )
     .await;
     let status = || async {
-        let req = test::TestRequest::get()
-            .uri("/api/v1/status")
-            .insert_header(auth_header())
-            .to_request();
+        let req = test::TestRequest::get().uri("/api/v1/status").to_request();
         let resp = test::call_service(&app, req).await;
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = test::read_body_json(resp).await;
@@ -674,7 +621,6 @@ async fn test_a_sync_status_says_for_how_long_no_report_was_stored() {
     let no_report_secs = || async {
         let req = test::TestRequest::post()
             .uri("/api/v1/sync/status")
-            .insert_header(auth_header())
             .set_json(json!({}))
             .to_request();
         let resp = test::call_service(&app, req).await;
@@ -700,12 +646,10 @@ async fn test_a_sync_status_says_for_how_long_no_report_was_stored() {
     assert_eq!(state.sync_control.no_report_for(earlier, now).as_secs(), 0);
 }
 
-/// Local history over HTTP (decision 2026-09-30 §4.5b): none of its four
-/// endpoints answers without the node's token, and a restore or a drop
-/// that is refused does nothing. With the token a kept text is listed,
-/// shown, put back, and dropped.
+/// Local history over HTTP (decision 2026-09-30 §4.5b): a kept text is
+/// listed, shown, put back, and dropped, by its four endpoints.
 #[actix_web::test]
-async fn test_history_needs_the_token_and_is_used_with_it() {
+async fn test_history_is_listed_shown_put_back_and_dropped() {
     use cordelia_storage::history::{About, Change, Replacement, Store, Whose, kept};
     let state = test_state();
     let store = Store::new(&state.home_dir, 30, 1 << 20).unwrap();
@@ -741,14 +685,6 @@ async fn test_history_needs_the_token_and_is_used_with_it() {
     ];
     let file = || std::fs::read_to_string(memory.join("notes.md")).unwrap();
 
-    for (what, body) in &asked {
-        let req = test::TestRequest::post()
-            .uri(&format!("/api/v1/history/{what}"))
-            .set_json(body)
-            .to_request();
-        let resp = test::call_service(&app, req).await;
-        assert_eq!(resp.status(), 401, "{what}");
-    }
     assert_eq!(file(), "now\n");
     assert_eq!(store.list().unwrap().records.len(), 1);
 
@@ -756,7 +692,6 @@ async fn test_history_needs_the_token_and_is_used_with_it() {
     for (what, body) in &asked {
         let req = test::TestRequest::post()
             .uri(&format!("/api/v1/history/{what}"))
-            .insert_header(auth_header())
             .set_json(body)
             .to_request();
         let resp = test::call_service(&app, req).await;

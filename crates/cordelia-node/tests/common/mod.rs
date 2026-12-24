@@ -1,6 +1,6 @@
 //! The harness the real-process tests share: nodes started as separate
-//! processes on localhost, driven only through the CLI and the local HTTP
-//! API, as a person would.
+//! processes on localhost, driven only through the CLI and the local API,
+//! as a person would.
 
 // Each test file uses a different part of this.
 #![allow(dead_code)]
@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use cordelia_crypto::entry::Entry;
 use cordelia_crypto::identity::NodeIdentity;
 use cordelia_network::messages::{Protocol, WireMessage};
+use cordelia_node::api_socket::{self, Answered};
 
 /// The usual hold written into each node's configuration: how many messages
 /// between two agents, unread by a person, stop sending. The tests take
@@ -26,6 +27,10 @@ pub struct Node {
     pub name: &'static str,
     pub child: Option<Child>,
     pub dir: tempfile::TempDir,
+    /// The port of its API where it is run by a version before the socket
+    /// ([`node_run_by`]): written in every node's configuration, as each
+    /// has it that was there before the update, and read by nothing of
+    /// this build (decision 2026-12-23 (socket), rule 6).
     pub http: u16,
     pub p2p: u16,
     /// The binary that runs the node and its commands, where it is not
@@ -78,11 +83,52 @@ impl Node {
         std::fs::write(self.config(), config).unwrap();
     }
 
-    pub fn token(&self) -> String {
-        std::fs::read_to_string(self.data_dir().join("node-token"))
-            .unwrap()
-            .trim()
-            .to_string()
+    /// Ask this node's local API as a command does, on its socket. A node
+    /// that is run by a version before the socket ([`Self::bin`]) is asked
+    /// at its port, with its token. `None` where no answer came.
+    pub fn asked(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Option<Answered> {
+        let data_dir = self.data_dir();
+        if self.bin.is_some() && !api_socket::path_of(&data_dir).exists() {
+            return self.asked_at_its_port(method, path, body);
+        }
+        api_socket::ask(&data_dir, method, path, body, Some(ANSWER_WAIT)).ok()
+    }
+
+    fn asked_at_its_port(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Option<Answered> {
+        let url = format!("http://127.0.0.1:{}{path}", self.http);
+        let token = std::fs::read_to_string(self.data_dir().join("node-token")).ok()?;
+        let auth = format!("Bearer {}", token.trim());
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .http_status_as_error(false)
+            .timeout_global(Some(ANSWER_WAIT))
+            .build()
+            .into();
+        let mut answer = match body {
+            None => agent.get(&url).header("Authorization", &auth).call(),
+            Some(body) => {
+                assert_eq!(method, "POST");
+                agent
+                    .post(&url)
+                    .header("Authorization", &auth)
+                    .send_json(body)
+            }
+        }
+        .ok()?;
+        Some(Answered {
+            status: answer.status().as_u16(),
+            body: answer.body_mut().read_to_vec().ok()?,
+        })
     }
 
     /// The binary, told to use this node's configuration, data directory
@@ -322,27 +368,16 @@ impl Node {
         (ended, out.join().unwrap(), err.join().unwrap())
     }
 
-    /// [`Self::at_terminal`], for a command that reaches this node's API
-    /// at `port` on this machine, and not at the node's own port: where
-    /// a test listens there, and passes on what it is sent. The command
-    /// is given a copy of the node's configuration that differs in that
-    /// port, and in nothing else.
-    pub fn at_terminal_through(&self, port: u16, args: &[&str]) -> AtTerminal {
-        let own = std::fs::read_to_string(self.config()).unwrap();
-        let through = own.replace(
-            &format!("http_port = {}", self.http),
-            &format!("http_port = {port}"),
-        );
-        assert_ne!(own, through);
-        let config = self.dir.path().join("config-through.toml");
-        std::fs::write(&config, through).unwrap();
-        let inherited = std::env::vars_os().map(|(name, _)| name);
-        AtTerminal::running(self.name, self.binary_at(&config, inherited), args, None)
+    /// [`Self::at_terminal`], for a command that is given the data
+    /// directory `data_dir`: that of a stand-in for this node, which is
+    /// this node's own but for the socket ([`stands_in`]).
+    pub fn at_terminal_through(&self, data_dir: &std::path::Path, args: &[&str]) -> AtTerminal {
+        self.at_terminal_given(&[("CORDELIA_DATA_DIR", data_dir.to_str().unwrap())], args)
     }
 
-    /// Start a second node on this node's data directory, with ports of
+    /// Start a second node on this node's data directory, with a port of
     /// its own: it is given a copy of the node's configuration that
-    /// differs in its two ports, and in nothing else. It is given thirty
+    /// differs in its port, and in nothing else. It is given thirty
     /// seconds to end by itself, and is stopped then: whether it ended
     /// by itself and succeeded, and what it wrote. Its relays are this
     /// node's, which are on this machine.
@@ -350,13 +385,9 @@ impl Node {
         for host in self.will_dial() {
             assert_on_this_machine(self.name, &host);
         }
-        let (http, p2p) = (free_port(), free_port());
+        let p2p = free_port();
         let own = std::fs::read_to_string(self.config()).unwrap();
         let second = own
-            .replace(
-                &format!("http_port = {}", self.http),
-                &format!("http_port = {http}"),
-            )
             .replace(
                 &format!("p2p_port = {}", self.p2p),
                 &format!("p2p_port = {p2p}"),
@@ -438,14 +469,15 @@ impl Node {
     /// at where it will dial. That look is at the file, and a variable
     /// could stand in place of what the file says. So only a variable
     /// that is known not to change where a node dials is let through: the
-    /// address of its API, the path it finds git in, its log's format and
-    /// the address of its metrics listener.
+    /// two that nothing reads any more, the path it finds git in, its log's
+    /// format and the address of its metrics listener.
     pub fn start_given(&mut self, vars: &[(&str, &str)]) {
         for (variable, _) in vars {
             assert!(
                 matches!(
                     *variable,
                     "CORDELIA_BIND_ADDRESS"
+                        | "CORDELIA_HTTP_PORT"
                         | "PATH"
                         | "CORDELIA_LOG_FORMAT"
                         | "CORDELIA_METRICS_LISTEN"
@@ -548,54 +580,33 @@ impl Node {
     }
 
     pub fn get(&self, path: &str) -> Option<serde_json::Value> {
-        let url = format!("http://127.0.0.1:{}{path}", self.http);
-        let mut resp = direct()
-            .get(&url)
-            .header("Authorization", &format!("Bearer {}", self.token()))
-            .call()
-            .ok()?;
-        resp.body_mut().read_json().ok()
+        self.asked("GET", path, None)
+            .filter(Answered::is_success)?
+            .json()
     }
 
     pub fn get_text(&self, path: &str) -> String {
-        let url = format!("http://127.0.0.1:{}{path}", self.http);
-        direct()
-            .get(&url)
-            .header("Authorization", &format!("Bearer {}", self.token()))
-            .call()
-            .unwrap_or_else(|e| panic!("{}: GET {path} failed: {e}", self.name))
-            .body_mut()
-            .read_to_string()
-            .unwrap()
+        match self.asked("GET", path, None) {
+            Some(answer) if answer.is_success() => answer.text(),
+            other => panic!("{}: GET {path} failed: {other:?}", self.name),
+        }
     }
 
     pub fn post(&self, path: &str, body: serde_json::Value) -> serde_json::Value {
-        let url = format!("http://127.0.0.1:{}{path}", self.http);
-        let mut resp = direct()
-            .post(&url)
-            .header("Authorization", &format!("Bearer {}", self.token()))
-            .send_json(&body)
-            .unwrap_or_else(|e| panic!("{}: POST {path} failed: {e}", self.name));
-        resp.body_mut().read_json().unwrap()
+        match self.post_told(path, &body) {
+            (status, answer) if (200..300).contains(&status) => answer,
+            (status, answer) => panic!("{}: POST {path}: {status}: {answer}", self.name),
+        }
     }
 
-    /// POST `body` to the node's API with its token, as any program that
-    /// holds the token can, and give back what it answered whether or
-    /// not it refused: the HTTP status, and the answer.
+    /// POST `body` to the node's API, as any program of the same user
+    /// can, and give back what it answered whether or not it refused: the
+    /// HTTP status, and the answer.
     pub fn post_told(&self, path: &str, body: &serde_json::Value) -> (u16, serde_json::Value) {
-        let url = format!("http://127.0.0.1:{}{path}", self.http);
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .proxy(None)
-            .http_status_as_error(false)
-            .build()
-            .into();
-        let mut resp = agent
-            .post(&url)
-            .header("Authorization", &format!("Bearer {}", self.token()))
-            .send_json(body)
-            .unwrap_or_else(|e| panic!("{}: POST {path} failed: {e}", self.name));
-        let status = resp.status().as_u16();
-        (status, resp.body_mut().read_json().unwrap_or_default())
+        let answer = self
+            .asked("POST", path, Some(body))
+            .unwrap_or_else(|| panic!("{}: POST {path} was not answered", self.name));
+        (answer.status, answer.json().unwrap_or_default())
     }
 
     /// Set `max_storage_bytes` for this node, before it is started: the
@@ -672,7 +683,8 @@ impl Node {
     }
 }
 
-/// A port for a test node, free for TCP (its HTTP API) and UDP (QUIC).
+/// A port for a test node, free for UDP (QUIC) and TCP (its metrics
+/// listener, and the API of a version before the socket).
 ///
 /// It is taken from below the range the system gives to outgoing
 /// connections, and one test process never gives the same one out twice.
@@ -977,6 +989,24 @@ pub async fn refuses_at_once(conn: &quinn::Connection, protocol: Protocol) -> bo
     )
 }
 
+/// A log without the colour codes a terminal would take.
+pub fn without_colour(log: &str) -> String {
+    let mut plain = String::with_capacity(log.len());
+    let mut chars = log.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            plain.push(c);
+        }
+    }
+    plain
+}
+
 /// The variable that names the binary of the version before: alpha.23,
 /// the one release this version takes over in place, and refuses at the
 /// handshake (decision 2026-12-16 (post-quantum seals), rules 10 to 12).
@@ -1112,6 +1142,39 @@ fn entry_naming(config: &str, addr: &str) -> Option<std::ops::Range<usize>> {
     Some(start..after + key_line)
 }
 
+/// **The change that the phrase signs stands directly above its yes** (decision
+/// 2026-10-04 §5), in what a command said at a terminal, each time that it
+/// showed one: between its heading and the yes there are its own lines, each
+/// set in by two spaces, and the question. So it is held at every command
+/// that signs a change, in every test that runs one.
+pub fn the_change_stands_above_its_yes(said: &str) {
+    const ASKS: [&str; 3] = [
+        "Make this change?",
+        "After a yes, Ctrl-C stops this command, but not the recovery.",
+        "Recover on this machine?",
+    ];
+    let lines: Vec<&str> = said.lines().map(str::trim_end).collect();
+    let heading = "The change that the recovery phrase will sign (change ";
+    for (at, _) in lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.starts_with(heading))
+    {
+        let rest = lines[at + 1..].iter();
+        // A command that was stopped before its question asked none.
+        let Some(asks) = rest
+            .clone()
+            .position(|line| line.starts_with("Type yes to go on"))
+        else {
+            continue;
+        };
+        for line in rest.take(asks) {
+            let is_its_own = line.is_empty() || line.starts_with("  ") || ASKS.contains(line);
+            assert!(is_its_own, "between the change and its yes: {line}\n{said}");
+        }
+    }
+}
+
 /// A command that runs at a terminal of its own: a pseudo-terminal,
 /// whose other end the test holds. What the command says is read from
 /// that end, and what a person would type is written to it.
@@ -1134,6 +1197,8 @@ pub struct AtTerminal {
     begun: Vec<u8>,
     /// How far into `said` what was waited for has been found.
     found_to: usize,
+    /// Whether the binary is the one that is tested, and no version before.
+    of_this_version: bool,
 }
 
 /// How many bytes at the end of `bytes` begin a character and do not end
@@ -1199,6 +1264,7 @@ impl AtTerminal {
                 .open(&theirs)
                 .unwrap()
         };
+        let of_this_version = command.get_program() == BIN;
         let child = command
             .args(args)
             .stdin(end())
@@ -1231,6 +1297,7 @@ impl AtTerminal {
             said: String::new(),
             begun: Vec::new(),
             found_to: 0,
+            of_this_version,
         }
     }
 
@@ -1447,6 +1514,9 @@ impl AtTerminal {
                 );
             }
         }
+        if self.of_this_version {
+            the_change_stands_above_its_yes(&self.said);
+        }
         (status, std::mem::take(&mut self.said))
     }
 
@@ -1554,15 +1624,31 @@ pub fn healthy(n: &Node) -> Option<()> {
 
 /// Whether the node answers at all.
 pub fn answers(n: &Node) -> Option<()> {
-    let url = format!("http://127.0.0.1:{}/api/v1/health", n.http);
-    direct().get(&url).call().ok().map(|_| ())
+    let answer = n.asked("GET", "/api/v1/health", None)?;
+    answer.is_success().then_some(())
 }
 
-/// An HTTP client that goes straight to the address it is given. The
-/// default one takes a proxy from the environment, and a test's requests
-/// to this machine, with a node's token in them, are not for a proxy.
-pub fn direct() -> ureq::Agent {
-    ureq::Agent::config_builder().proxy(None).build().into()
+/// How long the harness waits for a node to answer it: longer than any
+/// answer takes, and a node that never answers ends its test.
+const ANSWER_WAIT: Duration = Duration::from_secs(120);
+
+/// A data directory for a command that is to find something else in the
+/// place of `node`: every file is the node's own, by a link, but the
+/// socket, on which the listener that is given back listens. The path it
+/// gives back is the directory's.
+pub fn stands_in(node: &Node) -> (PathBuf, std::os::unix::net::UnixListener) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = node.dir.path().join(format!("through-{n}"));
+    std::fs::create_dir(&dir).unwrap();
+    for entry in std::fs::read_dir(node.data_dir()).unwrap().flatten() {
+        if entry.file_name() != api_socket::API_SOCKET {
+            std::os::unix::fs::symlink(entry.path(), dir.join(entry.file_name())).unwrap();
+        }
+    }
+    let listener = api_socket::listen(&dir, true).unwrap();
+    (dir, listener)
 }
 
 pub fn has_hot_peer(n: &Node) -> Option<()> {
@@ -2012,44 +2098,46 @@ pub fn a_phrase_of_words_that_nothing_else_says() -> String {
 }
 
 /// What crossed on each connection of a [`PassesOn`]: what was asked of
-/// the other port, and what it answered.
+/// the node, and what it answered.
 type Crossed = std::sync::Arc<std::sync::Mutex<Vec<(Vec<u8>, Vec<u8>)>>>;
 
-/// Everything that is sent to a port on this machine is passed on to
-/// another, and kept: for a test that reads what a node was sent, and
-/// what it answered.
+/// Everything that a command asks of a node is passed on to it, and kept:
+/// for a test that reads what a node was sent, and what it answered.
 pub struct PassesOn {
-    pub port: u16,
+    /// The data directory for a command that is to go through here
+    /// ([`stands_in`]).
+    pub data_dir: PathBuf,
     /// What crossed on each connection, in the order the connections were
-    /// made: what was asked of the other port, and what it answered.
+    /// made: what was asked of the node, and what it answered.
     crossed: Crossed,
 }
 
 impl PassesOn {
-    pub fn to(port: u16) -> Self {
-        Self::holding(port, Duration::ZERO)
+    pub fn to(node: &Node) -> Self {
+        Self::holding(node, Duration::ZERO)
     }
 
-    /// [`Self::to`], holding what the other port answers for `hold`
+    /// [`Self::to`], holding what the node answers for `hold`
     /// before it is passed back: a node that answers late. What it
     /// answered is kept when it answers, before the hold.
-    pub fn holding(port: u16, hold: Duration) -> Self {
-        Self::holding_answers_to(port, None, hold)
+    pub fn holding(node: &Node, hold: Duration) -> Self {
+        Self::holding_answers_to(node, None, hold)
     }
 
     /// [`Self::holding`], holding only the answers to requests POSTed to
     /// `path`, where it is given: a node that answers one route late.
-    pub fn holding_answers_to(port: u16, path: Option<&str>, hold: Duration) -> Self {
+    pub fn holding_answers_to(node: &Node, path: Option<&str>, hold: Duration) -> Self {
         use std::io::{Read, Write};
-        use std::net::{Shutdown, TcpListener, TcpStream};
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        use std::net::Shutdown;
+        use std::os::unix::net::UnixStream;
+        let (data_dir, listener) = stands_in(node);
+        let own = api_socket::path_of(&node.data_dir());
         let crossed: Crossed = Default::default();
-        let at = listener.local_addr().unwrap().port();
         let kept = crossed.clone();
         let held = path.map(|path| format!("POST {path} HTTP/1.1\r\n"));
         std::thread::spawn(move || {
             for from in listener.incoming().flatten() {
-                let Ok(to) = TcpStream::connect(("127.0.0.1", port)) else {
+                let Ok(to) = UnixStream::connect(&own) else {
                     continue;
                 };
                 let k = {
@@ -2092,7 +2180,7 @@ impl PassesOn {
                 });
             }
         });
-        Self { port: at, crossed }
+        Self { data_dir, crossed }
     }
 
     /// The body of each request that was POSTed to `path` through here,
@@ -2105,7 +2193,7 @@ impl PassesOn {
             .collect()
     }
 
-    /// [`Self::bodies`], each with the status the other port answered it
+    /// [`Self::bodies`], each with the status the node answered it
     /// with, or `None` where it has not answered it (yet).
     pub fn answered(&self, path: &str) -> Vec<(serde_json::Value, Option<u16>)> {
         let crossed = self.crossed.lock().unwrap().clone();
@@ -2202,14 +2290,16 @@ pub fn two_words_in_a_row(bytes: &[u8], phrase: &[&str]) -> Option<(String, Stri
         .map(|pair| (pair[0].clone(), pair[1].clone()))
 }
 
-// ── What answers at the node's address ───────────────────────────────
+// ── What answers in the node's place ─────────────────────────────────
 
-/// A stand-in at a port of this machine for the node at `port`: each
-/// request is passed on to the node, and the node's answer is handed back
-/// as `changed` leaves it. It is what a program that answers at the
-/// node's address could say to a command.
+/// A stand-in for a node: each request is passed on to the node, and the
+/// node's answer is handed back as `changed` leaves it. It is what a
+/// program of the same user that answers in the node's place could say to
+/// a command.
 pub struct Answers {
-    pub port: u16,
+    /// The data directory for a command that is to ask here
+    /// ([`stands_in`]).
+    pub data_dir: PathBuf,
     /// Each request that a command made here, in their order.
     asked: std::sync::Arc<std::sync::Mutex<Vec<Asked>>>,
 }
@@ -2236,16 +2326,15 @@ impl Answers {
         lost: impl Fn(&str) -> Option<bool> + Send + Sync + 'static,
     ) -> Self {
         use std::io::{BufRead, BufReader, Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let at = listener.local_addr().unwrap().port();
-        let (node_port, token) = (node.http, node.token());
+        let (data_dir, listener) = stands_in(node);
+        let own = node.data_dir();
         let changed = std::sync::Arc::new(changed);
         let lost = std::sync::Arc::new(lost);
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let kept = asked.clone();
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
-                let (changed, token) = (changed.clone(), token.clone());
+                let (changed, own) = (changed.clone(), own.clone());
                 let (lost, kept) = (lost.clone(), kept.clone());
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -2278,32 +2367,17 @@ impl Answers {
                     if loses == Some(false) {
                         return;
                     }
-                    let url = format!("http://127.0.0.1:{node_port}{path}");
-                    let agent: ureq::Agent = ureq::Agent::config_builder()
-                        .proxy(None)
-                        .http_status_as_error(false)
-                        .build()
-                        .into();
-                    let auth = format!("Bearer {token}");
-                    let answered = match method.as_str() {
-                        "GET" => agent.get(&url).header("Authorization", &auth).call(),
-                        _ => agent
-                            .post(&url)
-                            .header("Authorization", &auth)
-                            .header("Content-Type", "application/json")
-                            .send(&body[..]),
-                    };
-                    let Ok(mut answered) = answered else {
+                    let sent = serde_json::from_slice(&body).ok();
+                    let answered =
+                        api_socket::ask(&own, &method, &path, sent.as_ref(), Some(ANSWER_WAIT));
+                    let Ok(answered) = answered else {
                         return;
                     };
                     if loses == Some(true) {
                         return;
                     }
-                    let status = answered.status().as_u16();
-                    let mut answer: serde_json::Value = answered
-                        .body_mut()
-                        .read_json()
-                        .unwrap_or(serde_json::Value::Null);
+                    let status = answered.status;
+                    let mut answer = answered.json().unwrap_or_default();
                     changed(&path, &mut answer);
                     let out = answer.to_string();
                     let _ = write!(
@@ -2315,7 +2389,7 @@ impl Answers {
                 });
             }
         });
-        Self { port: at, asked }
+        Self { data_dir, asked }
     }
 
     /// Every request that a command has made here: its path, and its
@@ -2377,6 +2451,13 @@ pub struct Script {
     /// travel, in its order: a proof of one is answered yes, and a pull of
     /// one is handed what follows its place.
     pub serves: std::collections::HashMap<[u8; 32], Vec<Vec<u8>>>,
+    /// How long it keeps back each page of a channel that it serves, where
+    /// it does: the page then holds one entry, and the place always moves,
+    /// as if there were more.
+    pub stalls: Option<Duration>,
+    /// Whether it answers no show as one to go by: a device has no leave
+    /// there.
+    pub no_leave: bool,
 }
 
 /// A stand-in for a relay. It completes the handshake as a relay does,
@@ -2422,6 +2503,8 @@ pub fn stand_in_relay() -> StandIn {
             holds: BTreeSet::new(),
             no_room_in: None,
             serves: Default::default(),
+            stalls: None,
+            no_leave: false,
         })),
         connections: Arc::default(),
     };
@@ -2501,9 +2584,36 @@ impl StandIn {
                 PushAnswer::Refused(EntryRefused::NoRoom)
             })
         };
+        let kept_back = {
+            let script = script.lock().unwrap();
+            match &request {
+                Some(WireMessage::EntryPull(pull)) if script.serves.contains_key(&pull.channel) => {
+                    script.stalls
+                }
+                _ => None,
+            }
+        };
+        if let Some(long) = kept_back {
+            tokio::time::sleep(long).await;
+        }
         let answer = {
             let mut script = script.lock().unwrap();
             match &request {
+                Some(WireMessage::EntryShow(_) | WireMessage::EntryShowShort(_))
+                    if script.no_leave =>
+                {
+                    let answer = ShowAnswer::Refused(EntryRefused::NotSigned);
+                    Some(WireMessage::EntryShown(EntryShown { answer }))
+                }
+                Some(WireMessage::EntryPull(pull)) if kept_back.is_some() => {
+                    let served = &script.serves[&pull.channel];
+                    let one = served[pull.after as usize % served.len()].clone();
+                    Some(WireMessage::EntryPulled(EntryPulled {
+                        next: pull.after + 1,
+                        entries: vec![serde_bytes::ByteBuf::from(one)],
+                        mark: [1; 8],
+                    }))
+                }
                 Some(WireMessage::EntryShow(show)) => {
                     taken(&mut script, &show.entry).map(|became| {
                         let answer = match became {

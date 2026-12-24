@@ -3,6 +3,8 @@
 
 use super::*;
 
+use cordelia_node::api_socket;
+
 /// What the plain status says under `Memory:`, worked out from `facts`
 /// without the holds of shared channels and without the hold of agents
 /// held for their person; the holds said on the line `Shared:`, one for
@@ -30,6 +32,8 @@ pub(crate) fn memory_and_shared(
     without.devices.removed_holds_shared.clear();
     without.devices.reset_waits.clear();
     without.devices.reset_by_its_maker.clear();
+    without.devices.paused.clear();
+    without.devices.reset_not_read.clear();
     without.devices.repository_ambers.clear();
     without.held_pairs = 0;
     (indicator::shown(&without), shared, notes)
@@ -145,7 +149,8 @@ pub(crate) fn cmd_status(
         let summary = indicator::with_unread(&summary, unread.as_deref());
         let text = indicator::line(state, level, &summary, color);
         if !text.is_empty() {
-            println!("{text}");
+            // Its colour is its own.
+            out::as_it_is(&format!("{text}\n"))?;
         }
         return Ok(());
     }
@@ -172,10 +177,16 @@ pub(crate) fn cmd_status(
             out["device"] = device.clone().into();
             out["role"] = status.facts.role.clone().into();
         }
-        // A node that was not asked is not known to be stopped, or to be
-        // running: `running` says neither, and `not_asked` says why.
+        // A node that could not be asked runs where it holds the data
+        // directory's lock, as one of a version before the socket does:
+        // the install script restarts a node that runs and says no version
+        // (decision 2026-12-23 (socket), rule 7). Where the lock does not
+        // say, `running` says neither. `not_asked` says why.
         if let Some(why) = &status.not_asked {
-            out["running"] = serde_json::Value::Null;
+            out["running"] = match status.holds_the_lock {
+                true => true.into(),
+                false => serde_json::Value::Null,
+            };
             out["not_asked"] = why.clone().into();
         }
         if let Some(live) = &status.live {
@@ -281,7 +292,7 @@ pub(crate) fn cmd_status(
         if let Some(person) = &status.person {
             out["person"] = person.clone();
         }
-        println!("{}", serde_json::to_string_pretty(&out)?);
+        println!("{}", out::json(&out)?);
         return Ok(());
     }
 
@@ -359,7 +370,7 @@ pub(crate) fn cmd_status(
     if verbose {
         println!();
         println!("Config:");
-        println!("  HTTP port: {}", config.node.http_port);
+        println!("  Socket:    {}", api_socket::path_of(&data_dir).display());
         if config.network.accepts_inbound() {
             println!("  P2P port:  {}", config.node.p2p_port);
         } else {
@@ -399,9 +410,9 @@ pub(crate) fn cmd_status(
                 println!("{line}");
             }
         }
-        // A node whose address is refused is not asked, and is not known
-        // to be stopped.
+        // A node that could not be asked is not said to be stopped.
         None => match &status.not_asked {
+            None if status.slow => println!("{SLOW_LINE}"),
             None => println!("{}", not_running_line(std::env::consts::OS)),
             Some(why) => println!("  Running:   not asked: {why}"),
         },
@@ -418,6 +429,8 @@ pub(crate) fn cmd_status(
 /// in full: another version, no peer, a hold, memory's other holds, a
 /// shared channel's, conflicts and errors, what is said of the devices, of
 /// messages, and each repository not in step. A relay keeps its peers.
+/// Each is printed as a name is (decision 2026-10-04 §16): another device
+/// chose some of what they say, a conflict file's name among it.
 pub(crate) fn node_lines(
     status: &GatheredStatus,
     live: &serde_json::Value,
@@ -455,7 +468,7 @@ pub(crate) fn node_lines(
         ));
     }
     if role != "personal" {
-        return lines;
+        return as_printed(lines);
     }
     // The hold of a shared channel is said on a line of its own,
     // `Shared:`, and not under `Memory:` (decision 2026-10-10 §9; the
@@ -519,7 +532,15 @@ pub(crate) fn node_lines(
             }
         }
     }
+    as_printed(lines)
+}
+
+/// Each line as a name is printed: one line, whatever is in it.
+fn as_printed(lines: Vec<String>) -> Vec<String> {
     lines
+        .iter()
+        .map(|line| history_cmd::printable(line))
+        .collect()
 }
 
 /// `why` put after a colon in a line: a sentence that starts with a
@@ -544,6 +565,11 @@ pub(crate) fn not_running_line(os: &str) -> String {
         cordelia_api::commands::start_says(os)
     )
 }
+
+/// The line of `cordelia status` of a node that took the connection and did
+/// not answer in time ([`is_slow`]). It is not to be started.
+pub(crate) const SLOW_LINE: &str =
+    "  Running:   yes, but it did not answer in time. It can be busy.";
 
 /// What the folders of a sync report say, for the level: how many sync,
 /// what conflicts and what is too large in them, and how many wait.
@@ -624,9 +650,15 @@ pub(crate) struct GatheredStatus {
     pub(crate) live: Option<serde_json::Value>,
     /// `POST /api/v1/sync/status` from the running node.
     pub(crate) sync: Option<serde_json::Value>,
-    /// Why the node was not asked, where its API address is not one a
-    /// command asks ([`api_host`]).
+    /// Why the node could not be asked, where that is not merely that
+    /// none answers ([`cannot_ask_says`]).
     pub(crate) not_asked: Option<String>,
+    /// A node that could not be asked holds the data directory's lock: one
+    /// runs.
+    pub(crate) holds_the_lock: bool,
+    /// The node took the connection and did not answer in time
+    /// ([`is_slow`]). The plain status alone says so.
+    pub(crate) slow: bool,
     /// `POST /api/v1/devices/list` from the running node, where it is a
     /// personal one: what it holds of its person.
     pub(crate) person: Option<serde_json::Value>,
@@ -651,6 +683,8 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
         live: None,
         sync: None,
         not_asked: None,
+        holds_the_lock: false,
+        slow: false,
         person: None,
     };
     let Ok(mut config) = Config::load(&config::expand_tilde(config_path)) else {
@@ -664,15 +698,24 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
     out.facts.initialised = true;
     out.device = encode_public_key(&identity.public_key()).ok();
 
-    let address = &config.api.bind_address;
-    if api_host(address).is_none() {
-        out.facts.not_asked = true;
-        out.not_asked = Some(not_the_nodes_own(address));
-        return out;
-    }
     let timeout = std::time::Duration::from_secs(1);
-    let Ok(live) = local_api(&config, false, "/api/v1/status", timeout) else {
-        return out;
+    let answered = api_socket::ask(
+        &config.data_dir(),
+        "GET",
+        "/api/v1/status",
+        None,
+        Some(timeout),
+    );
+    let live = match answered.map(|answered| (answered.is_success(), answered.json())) {
+        Ok((true, Some(live))) => live,
+        Ok(_) => return out,
+        Err(why) => {
+            out.not_asked = cannot_ask_says(&config, &why);
+            out.facts.not_asked = out.not_asked.is_some();
+            out.slow = is_slow(&why);
+            out.holds_the_lock = lock_of(&config.data_dir()) == DirLock::Held;
+            return out;
+        }
     };
     indicator::running(&mut out.facts, &live);
     out.live = Some(live);
@@ -835,6 +878,11 @@ pub(crate) fn devices_facts(person: &serde_json::Value, now: i64) -> indicator::
             .filter_map(|relay| ago(&relay["reach"]["out_of_reach_since"]))
             .collect(),
         one_reached: list("relays").any(|relay| relay["reach"]["reached"] == true),
+        // A relay at which no read of everything has ended for fifteen
+        // minutes (decision 2026-10-19 §4, rule 15).
+        reads_short: list("relays")
+            .filter(|relay| relay["read_short_since"].is_i64())
+            .count(),
         no_room_secs: list("relays")
             .filter_map(|relay| ago(&relay["no_room_at"]))
             .collect(),
@@ -870,6 +918,8 @@ pub(crate) fn devices_facts(person: &serde_json::Value, now: i64) -> indicator::
         // From the status's `shared` object ([`indicator::shared`]).
         reset_waits: Vec::new(),
         reset_by_its_maker: Vec::new(),
+        paused: Vec::new(),
+        reset_not_read: Vec::new(),
     }
 }
 

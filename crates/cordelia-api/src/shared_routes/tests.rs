@@ -396,6 +396,55 @@ fn a_subscription_starts_when_this_device_first_takes_it() {
     assert!(messages.iter().all(|message| message["body"].is_null()));
 }
 
+/// `log` at a terminal counts, for each key, the messages that this device
+/// received in the last 30 days and shows no more (decision 2026-10-10
+/// §11): one that its sender cleared, and one dated almost 30 days back.
+/// One that was over as it arrived was shown to nobody, and is not
+/// counted. An honest one that is still shown is not, and nor is it once
+/// its own 30 days end.
+#[test]
+fn log_counts_the_messages_that_were_received_and_are_gone() {
+    const DAY: i64 = 24 * 60 * 60;
+    let (s, channel) = devices(1);
+    let t = s.now + 10;
+    let member = member(1);
+    let gone = |now: i64| {
+        crate::reader::hourly(&s[0].conn, &s[0].identity, now, false).unwrap();
+        let asked = LogRequest {
+            folder: None,
+            terminal: true,
+            mark: Vec::new(),
+        };
+        let relays = at(t).own_relays;
+        let log = log_of(&s[0].conn, &s[0].identity, &asked, &relays, now).unwrap();
+        let of = &log["channels"][0];
+        let shown = of["messages"].as_array().unwrap().len();
+        (shown, of["gone"].clone())
+    };
+    for (number, body, sent) in [
+        (1, "honest", t),
+        (2, "cleared", t),
+        (3, "dated back", t - 30 * DAY + 600),
+        (4, "over as it arrived", t - 30 * DAY),
+    ] {
+        given(&s, 0, &message(&member, &channel, number, body, sent), t);
+    }
+    assert_eq!(gone(t + 60), (3, json!([])));
+    let name = message_name(&member.public_key(), 2).unwrap();
+    let cleared = crate::several::entry_by(
+        &member,
+        &channel.secret,
+        cordelia_crypto::message::clearing_rev(2).unwrap(),
+        &name,
+        EntryValue::Other(cordelia_crypto::message::clearing_value()),
+        &[],
+    );
+    given(&s, 0, &cleared, t + 120);
+    let (shown, counted) = gone(t + 60 * 60);
+    assert_eq!((shown, &counted[0]["count"]), (1, &json!(2)), "{counted}");
+    assert_eq!(gone(t + 31 * DAY), (0, json!([])));
+}
+
 /// The marks of shared messages are in a list of their own, `sread/`, in
 /// the person's messages channel, and cross a statement (decision
 /// 2026-10-10 §6.1): one device's agent reads, its list is written and the
@@ -1581,15 +1630,37 @@ fn a_refusals_counts_are_said_with_their_nouns() {
             && rate.contains(", and 0 again after a relay's answer."),
         "{rate}"
     );
-    let paused = line_of(Refused::Paused {
-        maker: member(1).public_key(),
-        made: 0,
-        left_out: 1,
-    });
+    let pause = |by: std::ops::RangeInclusive<u32>, left_out: u32| {
+        Refused::Paused(crate::shared_anew::Pause {
+            by: by.map(|n| (member(n).public_key(), 0)).collect(),
+            named: true,
+            left_out: (0..left_out).map(|n| member(90 + n).public_key()).collect(),
+            way_on: crate::shared_anew::WayOn::a_move(),
+        })
+    };
+    let paused = line_of(pause(1..=1, 1));
     assert!(
-        paused.contains(" without 1 device. Your devices send nothing more there."),
+        paused.contains(" reset \"review\" on 1970-01-01, without 1 device. Your devices send nothing more there."),
         "{paused}"
     );
+    // Two devices that each say so are both named (decision 2026-10-10 §7,
+    // amended 23 December).
+    let paused = line_of(pause(1..=2, 2));
+    assert!(
+        paused.starts_with("2 devices say that they reset \"review\": (")
+            && paused.contains(" on 1970-01-01 and (")
+            && paused.contains(" on 1970-01-01, without 2 devices."),
+        "{paused}"
+    );
+    // A key left out can write offers under many keys, and an agent reads
+    // the line: a few are named, and the rest are counted.
+    let many = line_of(pause(1..=48, 2));
+    assert!(
+        many.starts_with("48 devices say that they reset \"review\": (")
+            && many.contains(" on 1970-01-01 and 45 more, without 2 devices."),
+        "{many}"
+    );
+    assert_eq!(many.matches(" on 1970-01-01").count(), 3, "{many}");
 }
 
 /// `subscribe`'s question counts only other people's keys among those

@@ -401,6 +401,39 @@ fn test_every_failure_says_why_and_has_a_word_of_its_own() {
     assert!(ListFailed::TooLarge.says().contains("16 KiB"));
 }
 
+/// A command that a line offers is one that a shell takes as it is meant,
+/// whatever the owner of a repository named its default branch: the name
+/// is one word of it, and an ordinary name is not quoted.
+#[test]
+fn a_command_to_run_names_a_branch_as_one_word() {
+    let command = |branch: &str| {
+        assert!(is_a_branch(branch), "{branch}");
+        let said = ListFailed::NotInClone {
+            remote: "origin".into(),
+            branch: branch.into(),
+        }
+        .says();
+        let (_, from) = said.split_once(" Run ").unwrap();
+        from.strip_suffix(" in it once.").unwrap().to_string()
+    };
+    assert_eq!(
+        command("release/1.0"),
+        "git show origin/release/1.0:.cordelia/members"
+    );
+    for branch in [
+        "a;echo", "a$HOME", "a`id`", "a$(id)", "a'b", "a&b|c>d", "a\"b",
+    ] {
+        let printed = std::process::Command::new("sh")
+            .args(["-c", &command(branch).replace("git show", "printf '[%s]'")])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&printed.stdout),
+            format!("[origin/{branch}:.cordelia/members]")
+        );
+    }
+}
+
 /// A branch, a remote's name and a commit, as the node puts them in a
 /// command.
 #[test]

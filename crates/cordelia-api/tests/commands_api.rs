@@ -1,7 +1,7 @@
 //! The routes behind the commands of a person's devices (decision
 //! 2026-10-04 §5 to §8), asked as a command asks them: what each wakes
 //! the node for, and what none of them does for a node that no longer
-//! runs under the device's key, or for whoever has not the node's token.
+//! runs under the device's key.
 
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
@@ -21,7 +21,6 @@ use cordelia_crypto::phrase::Phrase;
 use cordelia_crypto::statement::{Device, SignedStatement};
 use cordelia_storage::at_relays as kept_rows;
 
-const TOKEN: &str = "test-token-secret";
 const WORDS: &str = "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
 /// A node's state, with a database of its own in memory, and its
@@ -34,7 +33,6 @@ fn state_of(network: bool) -> (web::Data<AppState>, tempfile::TempDir) {
         load: Default::default(),
         db: cordelia_core::lock::TimedLock::new(cordelia_storage::db::open_in_memory().unwrap()),
         identity: NodeIdentity::generate().unwrap(),
-        bearer_token: TOKEN.into(),
         home_dir: dir.path().to_path_buf(),
         started_at: std::time::Instant::now(),
         sync_errors: AtomicU64::new(0),
@@ -56,7 +54,6 @@ macro_rules! asks {
     ($app:expr, $path:expr, $body:expr) => {{
         let request = test::TestRequest::post()
             .uri($path)
-            .insert_header(("Authorization", format!("Bearer {TOKEN}")))
             .set_json($body)
             .to_request();
         let answer = test::call_service(&$app, request).await;
@@ -251,7 +248,14 @@ async fn test_a_phrase_an_addition_and_a_change_each_wake_the_node() {
     assert_eq!(place(&state), None);
 
     // A change: the node hands what is to be signed over, the record of
-    // the device added since among it, and applies what it is handed.
+    // the device added since among it, and applies what it is handed. The
+    // record is put as first seen later than it was made.
+    state
+        .db
+        .lock()
+        .unwrap()
+        .execute("UPDATE person_additions SET seen_at = seen_at + 5000", [])
+        .unwrap();
     let (status, handed) = asks!(app, "/api/v1/change/prepare", json!({}));
     assert_eq!(status, 200, "{handed}");
     assert!(handed["could_not_fetch"].as_array().unwrap().is_empty());
@@ -263,6 +267,12 @@ async fn test_a_phrase_an_addition_and_a_change_each_wake_the_node() {
     let record =
         SignedAddition::from_bytes(&hex::decode(records[0].as_str().unwrap()).unwrap()).unwrap();
     assert_eq!(encode_public_key(&record.addition.device.key).unwrap(), new);
+    // With when this device first saw it, as its own store has it, and not
+    // the time in the record.
+    assert_eq!(
+        handed["first_seen"][new.as_str()],
+        record.addition.at + 5_000
+    );
     let held = Entry::from_wire(&hex::decode(handed["entry"].as_str().unwrap()).unwrap())
         .unwrap()
         .check()
@@ -458,7 +468,7 @@ fn routes() -> Vec<(&'static str, Value)> {
         ("/api/v1/carry/sessions", json!({})),
         (
             "/api/v1/carry/read",
-            json!({ "channel": "00", "proofs": [] }),
+            json!({ "channels": [{ "channel": "00", "proofs": [] }] }),
         ),
         ("/api/v1/carry/read/part", json!({ "read": 1, "from": 0 })),
         (
@@ -523,7 +533,6 @@ async fn test_a_request_body_is_read_up_to_its_bound_and_no_further() {
     ] {
         let request = test::TestRequest::post()
             .uri("/api/v1/carry/handed")
-            .insert_header(("Authorization", format!("Bearer {TOKEN}")))
             .insert_header(("Content-Type", "application/json"))
             .set_payload(body_of(bytes))
             .to_request();
@@ -621,7 +630,7 @@ async fn test_a_carry_by_command_holds_the_name_and_reads_each_generation_that_w
     assert!(said["nothing"].is_null(), "{said}");
     assert_eq!(
         said["generations"],
-        json!([{ "number": 1, "relays": [], "by_other_keys": 0 }])
+        json!([{ "number": 1, "relays": [], "by_other_keys": 0, "swept": 0 }])
     );
     assert!(held(&state).is_some());
     assert!(woken(&state).await.0);
@@ -648,7 +657,7 @@ async fn test_a_carry_by_command_holds_the_name_and_reads_each_generation_that_w
         let proof = json!({
             "relay": "relay", "session": session, "proof": hex::encode([0u8; 64]),
         });
-        json!({ "channel": hex::encode([7u8; 32]), "proofs": [proof] })
+        json!({ "channels": [{ "channel": hex::encode([7u8; 32]), "proofs": [proof] }] })
     };
     let (status, said) = asks!(app, "/api/v1/carry/read", read("0102".into()));
     assert_eq!(status, 400, "{said}");
@@ -659,13 +668,24 @@ async fn test_a_carry_by_command_holds_the_name_and_reads_each_generation_that_w
     );
     let (status, said) = asks!(app, "/api/v1/carry/read", read(hex::encode([1u8; 32])));
     assert_eq!(status, 200, "{said}");
-    assert_eq!((&said["relays"], &said["entries"]), (&json!([]), &json!(0)));
+    let nothing = json!([{ "relays": [], "reached": [] }]);
+    assert_eq!((&said["channels"], &said["entries"]), (&nothing, &json!(0)));
+    // One read is of no more channels than a recovery asks for in one.
+    let mut many = read(hex::encode([1u8; 32]));
+    many["channels"] = vec![many["channels"][0].clone(); 10].into();
+    let (status, said) = asks!(app, "/api/v1/carry/read", many);
+    assert_eq!(status, 400, "{said}");
+    assert!(
+        said.to_string()
+            .contains("one read is of 9 channels at most"),
+        "{said}"
+    );
     // A place to read on from at a relay (decision 2026-10-17 §3.2) is
     // handed with the mark it is under: one that says what is no mark
     // is refused. With no network, no place is reached.
     let read_from = |mark: String| {
         let mut asked = read(hex::encode([1u8; 32]));
-        asked["from"] = json!([{ "relay": "relay", "mark": mark, "place": 4 }]);
+        asked["channels"][0]["from"] = json!([{ "relay": "relay", "mark": mark, "place": 4 }]);
         asked
     };
     let (status, said) = asks!(app, "/api/v1/carry/read", read_from("0102".into()));
@@ -677,21 +697,28 @@ async fn test_a_carry_by_command_holds_the_name_and_reads_each_generation_that_w
     );
     let (status, said) = asks!(app, "/api/v1/carry/read", read_from(hex::encode([6u8; 8])));
     assert_eq!(status, 200, "{said}");
-    assert_eq!(
-        (&said["relays"], &said["reached"]),
-        (&json!([]), &json!([]))
-    );
+    assert_eq!(said["channels"], nothing);
     // One relay given two places is refused: which it is read from would
     // not be known.
     let mut twice = read_from(hex::encode([6u8; 8]));
-    let place = twice["from"][0].clone();
-    twice["from"] = json!([place.clone(), place]);
+    let place = twice["channels"][0]["from"][0].clone();
+    twice["channels"][0]["from"] = json!([place.clone(), place]);
     let (status, said) = asks!(app, "/api/v1/carry/read", twice);
     assert_eq!(status, 400, "{said}");
     assert!(
         said.to_string()
             .contains("relay is given two places to read from"),
         "{said}"
+    );
+
+    // Whether a recovery is made here now, and how far a read is (decision
+    // 2026-10-17 (recovery), rules 14.5 and 14.8): asked by a command whose
+    // answer was lost, and by one that waits.
+    let (status, said) = asks!(app, "/api/v1/recover/progress", json!({}));
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(
+        (&said["making"], &said["reading"], &said["look"]),
+        (&json!(false), &json!([]), &json!(null))
     );
 
     // The name is held by the carry, with no folder mapped to it. Before
@@ -736,7 +763,6 @@ async fn test_a_carry_by_command_holds_the_name_and_reads_each_generation_that_w
     }
     let no_body = test::TestRequest::post()
         .uri("/api/v1/devices/list")
-        .insert_header(("Authorization", format!("Bearer {TOKEN}")))
         .to_request();
     let answer = test::call_service(&app, no_body).await;
     assert_eq!(answer.status().as_u16(), 200);
@@ -968,7 +994,6 @@ async fn test_a_recovery_is_made_at_the_route_and_its_look_is_begun() {
 /// old one makes nothing for a command: every route says that the node
 /// is to be started again, and nothing is written. With the key that the
 /// node runs under in its file, or with no file, it is asked as before.
-/// And no route answers whoever has not the node's token.
 #[actix_web::test]
 async fn test_a_node_under_a_key_that_is_the_devices_no_longer_makes_nothing_for_a_command() {
     let (state, dir) = state_of(false);
@@ -979,16 +1004,6 @@ async fn test_a_node_under_a_key_that_is_the_devices_no_longer_makes_nothing_for
     )
     .await;
     let key_file = dir.path().join(cordelia_api::commands::KEY_FILE);
-
-    // Without the token: nothing, whatever the key.
-    for (path, body) in routes() {
-        let request = test::TestRequest::post()
-            .uri(path)
-            .set_json(body)
-            .to_request();
-        let answer = test::call_service(&app, request).await;
-        assert_eq!(answer.status().as_u16(), 401, "{path}");
-    }
 
     // The file holds another key than the node runs under.
     std::fs::write(&key_file, NodeIdentity::generate().unwrap().seed()).unwrap();
@@ -1059,6 +1074,7 @@ async fn test_a_look_says_what_a_status_goes_by_for_its_level() {
         no_room,
         another_form: 0,
         refuses: None,
+        read_short_since: None,
         reach: Default::default(),
         key: None,
     };
@@ -1184,10 +1200,7 @@ async fn test_a_node_with_a_database_from_a_later_version_takes_no_request_but_i
         assert_eq!(woken(&state).await, (false, false));
 
         for path in ["/api/v1/status", "/api/v1/health", "/api/v1/peers"] {
-            let get = test::TestRequest::get()
-                .uri(path)
-                .insert_header(("Authorization", format!("Bearer {TOKEN}")))
-                .to_request();
+            let get = test::TestRequest::get().uri(path).to_request();
             let answer = test::call_service(&app, get).await;
             assert_eq!(answer.status().as_u16(), 200, "{by} {path}");
             if path == "/api/v1/status" {
@@ -1205,12 +1218,7 @@ async fn test_a_node_with_a_database_from_a_later_version_takes_no_request_but_i
 #[actix_web::test]
 async fn test_a_devices_routes_count_nothing_of_the_older_kind() {
     let (state, _dir) = state_of(false);
-    let get = |path: &'static str| {
-        test::TestRequest::get()
-            .uri(path)
-            .insert_header(("Authorization", format!("Bearer {TOKEN}")))
-            .to_request()
-    };
+    let get = |path: &'static str| test::TestRequest::get().uri(path).to_request();
     for (device, counted) in [(true, 0), (false, 0)] {
         let routes = match device {
             true => cordelia_api::configure_device_routes,
@@ -1262,6 +1270,7 @@ async fn test_the_look_carries_the_word_to_come_each_class_and_how_each_relay_is
         no_room: None,
         another_form: 0,
         refuses: None,
+        read_short_since: None,
         reach: Reach {
             holds: Holds::Lacks,
             class,

@@ -59,6 +59,10 @@
 //! fill       the rest, zeros
 //! ```
 //!
+//! The maker writes the seals in the order of their keys' bytes: any other
+//! order would tell every reader something of the maker's own, such as which
+//! keys are its person's. A reader takes them in any order.
+//!
 //! A seed is sealed to each key that stays in a hybrid seal, X25519 and
 //! ML-KEM-768 (decision 2026-12-16 (post-quantum seals), rules 1 and 2),
 //! for the purpose `cordelia v2 anew seal`, the old channel's ID and the
@@ -301,7 +305,8 @@ pub struct Offer {
     pub new_channel: [u8; 32],
     /// The new card's relays.
     pub relays: Relays,
-    /// For each key that stays, in the order the maker gave them.
+    /// For each key that stays: in the order of the keys' bytes where
+    /// [`Self::make`] made it, and in any order where it was read.
     pub seals: Vec<Seal>,
 }
 
@@ -313,6 +318,11 @@ impl Offer {
     /// one key, at most 48, each once and each usable, each with its
     /// ML-KEM key (rule 9: nothing falls back to X25519 alone); and a card
     /// of another channel than the old one.
+    ///
+    /// **The seals are in the order of the keys' bytes, whatever the order
+    /// of `keys`,** and it is put so here, so that no caller can write its
+    /// own: every reader sees the order, and nothing that a member writes
+    /// says which keys are one person's (decision 2026-10-10 §2.4).
     pub fn make(
         made: u64,
         old_channel: &[u8; 32],
@@ -329,8 +339,10 @@ impl Offer {
             return Err(AnewError::SameChannel);
         }
         let purpose = Purpose::anew(old_channel, &new_channel);
+        let mut keys: Vec<&[u8; 32]> = keys.iter().collect();
+        keys.sort_unstable();
         let seals = keys
-            .iter()
+            .into_iter()
             .map(|key| {
                 let to = x25519_pub_from_ed25519_pub(key).ok_or(AnewError::KeyNotUsable)?;
                 let to_kem = kem.get(key).ok_or(AnewError::NoKemKey(*key))?;
@@ -481,8 +493,11 @@ fn check_keys<'a>(keys: impl ExactSizeIterator<Item = &'a [u8; 32]>) -> Result<(
 }
 
 /// What a new seed is sealed under (decision 2026-10-10 §7): its label, the
-/// old channel's ID and the new channel's. A seal moved to another offer,
-/// or to another channel's, does not open.
+/// old channel's ID and the new channel's. A seal moved beside another
+/// channel's ID, old or new, does not open. It names no maker: moved to
+/// another key's offer from the same channel into the same one, it opens,
+/// and to the same card. So a reader takes offers into one channel as one
+/// move, and never as more word of who made it (§7, amended 23 December).
 pub fn seal_info(old_channel: &[u8; 32], new_channel: &[u8; 32]) -> Vec<u8> {
     let mut info = Vec::with_capacity(LABEL_ANEW_SEAL.len() + 64);
     info.extend_from_slice(LABEL_ANEW_SEAL);
@@ -874,8 +889,10 @@ mod tests {
         assert_eq!(info, label);
         assert_eq!(Purpose::anew(&OLD, &new).as_bytes(), &label[..]);
         let stride = 32 + SEALED_SECRET_BYTES;
-        for (n, at) in (0..48u8).zip((expected.len()..fields).step_by(stride)) {
-            let device = device(100 + n);
+        // The seals are in the order of their keys' bytes.
+        let mut devices: Vec<NodeIdentity> = (0..48u8).map(|n| device(100 + n)).collect();
+        devices.sort_unstable_by_key(NodeIdentity::public_key);
+        for (device, at) in devices.iter().zip((expected.len()..fields).step_by(stride)) {
             assert_eq!(value[at..at + 32], device.public_key());
             let sealed = &value[at + 32..at + stride];
             let private = device.x25519_private_key();
@@ -902,7 +919,7 @@ mod tests {
             if let Ok(envelope) = crate::EciesEnvelope::from_bytes(sealed, 32) {
                 assert!(ecies_decrypt(&private, &envelope).is_err());
             }
-            assert_eq!(offer.open(&device, &OLD).unwrap(), card);
+            assert_eq!(offer.open(device, &OLD).unwrap(), card);
         }
         assert_eq!(
             Anew::from_value(&Value::Other(value)).unwrap(),
@@ -966,15 +983,17 @@ mod tests {
         // The seal of another card's seed, under this offer's IDs.
         let other = self::card(&[[3; 32]]);
         let mut forged = offer.clone();
+        let of_the_laptop = |seal: &Seal| seal.key == laptop.public_key();
+        let at = offer.seals.iter().position(of_the_laptop).unwrap();
         let to = x25519_pub_from_ed25519_pub(&laptop.public_key()).unwrap();
         let purpose = Purpose::anew(&OLD, &offer.new_channel);
-        forged.seals[0].sealed = hybrid::seal(&to, laptop_kem, &purpose, other.seed())
+        forged.seals[at].sealed = hybrid::seal(&to, laptop_kem, &purpose, other.seed())
             .unwrap()
             .try_into()
             .unwrap();
         assert_eq!(forged.open(&laptop, &OLD), Err(AnewError::AnotherChannel));
         // Bytes that are no seal.
-        forged.seals[0].sealed = [7; SEALED_SECRET_BYTES];
+        forged.seals[at].sealed = [7; SEALED_SECRET_BYTES];
         assert_eq!(forged.open(&laptop, &OLD), Err(AnewError::DidNotOpen));
         // The other relays: the seed is the same, the channel another.
         let mut moved = offer.clone();
@@ -1021,6 +1040,39 @@ mod tests {
             ),
             Err(AnewError::NoKemKey(laptop.public_key()))
         );
+    }
+
+    /// An offer seals to its keys in the order of their bytes, whatever
+    /// order its maker gives them in, so that no reader learns which keys the
+    /// maker put first (decision 2026-10-10 §2.4 and §7). A reader takes
+    /// seals in any order: an offer whose seals stand in another opens too.
+    #[test]
+    fn an_offer_says_nothing_of_the_order_its_maker_gave() {
+        let card = card(&[[3; 32]]);
+        let devices: Vec<NodeIdentity> = (1..=6u8).map(device).collect();
+        let mut keys: Vec<[u8; 32]> = devices.iter().map(NodeIdentity::public_key).collect();
+        let mut sorted = keys.clone();
+        sorted.sort_unstable();
+        for _ in 0..keys.len() {
+            keys.rotate_left(1);
+            let offer = Offer::make(9, &OLD, &card, &keys, kem()).unwrap();
+            let sealed: Vec<[u8; 32]> = offer.seals.iter().map(|seal| seal.key).collect();
+            assert_eq!(sealed, sorted);
+            // In the order given.
+            let mut before = offer.clone();
+            before
+                .seals
+                .sort_by_key(|seal| keys.iter().position(|key| *key == seal.key));
+            for offer in [offer, before] {
+                let value = Anew::Offer(offer).to_value().unwrap();
+                let Ok(Anew::Offer(read)) = Anew::from_value(&Value::Other(value)) else {
+                    panic!("no offer");
+                };
+                for device in &devices {
+                    assert_eq!(read.open(device, &OLD).unwrap(), card);
+                }
+            }
+        }
     }
 
     /// A reader refuses an anew record of another kind, length or form,

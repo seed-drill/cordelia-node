@@ -182,18 +182,10 @@ fn until_printed(all: &[&Node], mut run: impl FnMut() -> String) -> String {
 /// The route by which `summary` tells the node the lines it printed.
 const ANNOUNCED: &str = "/api/v1/messages/announced";
 
-/// A configuration of `n`, written as `file` in its directory, whose API is
-/// at `port`: the port of a pass-through to the node.
-fn config_through(n: &Node, port: u16, file: &str) -> PathBuf {
-    let own = std::fs::read_to_string(n.config()).unwrap();
-    let through = own.replace(
-        &format!("http_port = {}", n.http),
-        &format!("http_port = {port}"),
-    );
-    assert_ne!(own, through);
-    let config = n.dir.path().join(file);
-    std::fs::write(&config, through).unwrap();
-    config
+/// The data directory `data_dir` of a stand-in for a node, as the variable
+/// that a command takes it from.
+fn in_the_place_of(data_dir: &Path) -> [(&'static str, &str); 1] {
+    [("CORDELIA_DATA_DIR", data_dir.to_str().unwrap())]
 }
 
 /// `summary` on `n` in the folder `name`, run through a pass-through that
@@ -205,8 +197,7 @@ fn config_through(n: &Node, port: u16, file: &str) -> PathBuf {
 /// the case in which a line is printed twice (decision 2026-10-09 §4.1),
 /// and the summary is run again.
 fn printed_and_told(all: &[&Node], n: &Node, name: &str, id: &str) -> String {
-    let through = PassesOn::to(n.http);
-    let config = config_through(n, through.port, "config-told.toml");
+    let through = PassesOn::to(n);
     let told = || {
         through.answered(ANNOUNCED).iter().any(|(body, status)| {
             *status == Some(204)
@@ -225,8 +216,8 @@ fn printed_and_told(all: &[&Node], n: &Node, name: &str, id: &str) -> String {
             let said = msg_in(
                 n,
                 &folder(n, name),
-                &[],
-                &["--config", &path(&config), "summary"],
+                &in_the_place_of(&through.data_dir),
+                &["summary"],
                 b"",
             );
             assert!(said.status.success(), "{}", err(&said));
@@ -451,8 +442,8 @@ fn holds_what_was_sent(two: &Two) {
 
 /// `summary` prints nothing, on its output or its errors, and exits 0, on
 /// any error: an unmapped folder, an argument it does not take, a
-/// configuration it cannot read, a token file that is not there, sync
-/// off, nothing unread, and a node that is stopped. None of those
+/// configuration it cannot read, a socket that is not there, sync off,
+/// nothing unread, and a node that is stopped. None of those
 /// announces what waits (decision 2026-10-09 §4.1, property 13).
 #[test]
 fn the_summary_prints_nothing_and_exits_0_on_any_error() {
@@ -511,14 +502,11 @@ fn the_summary_prints_nothing_and_exits_0_on_any_error() {
         ),
         "a configuration that is refused",
     );
-    let token = desktop.data_dir().join("node-token");
-    let kept = desktop.data_dir().join("node-token.kept");
-    std::fs::rename(&token, &kept).unwrap();
-    nothing(
-        msg_in(desktop, &work, &[], &["summary"], b""),
-        "no token file",
-    );
-    std::fs::rename(&kept, &token).unwrap();
+    let socket = cordelia_node::api_socket::path_of(&desktop.data_dir());
+    let kept = desktop.data_dir().join("api.sock.kept");
+    std::fs::rename(&socket, &kept).unwrap();
+    nothing(msg_in(desktop, &work, &[], &["summary"], b""), "no socket");
+    std::fs::rename(&kept, &socket).unwrap();
     desktop.cli(&["sync", "off"]);
     nothing(msg_in(desktop, &work, &[], &["summary"], b""), "sync off");
     maps(desktop, &[]);
@@ -582,16 +570,15 @@ fn the_summary_answers_within_its_time_or_prints_nothing() {
         "late\n",
     );
     let desktop = &two.desktop;
-    let late = PassesOn::holding(desktop.http, Duration::from_millis(200));
-    let config = config_through(desktop, late.port, "config-late.toml");
+    let late = PassesOn::holding(desktop, Duration::from_millis(200));
     // It is held, so that the answer has something in it.
     holds_what_was_sent(&two);
     let began = Instant::now();
     let said = msg_in(
         desktop,
         &folder(desktop, "work"),
-        &[],
-        &["--config", &path(&config), "summary"],
+        &in_the_place_of(&late.data_dir),
+        &["summary"],
         b"",
     );
     let took = began.elapsed();
@@ -630,8 +617,7 @@ fn the_summarys_word_of_what_it_printed_is_limited_by_the_time_left() {
     );
     let desktop = &two.desktop;
     holds_what_was_sent(&two);
-    let slow = PassesOn::holding_answers_to(desktop.http, Some(ANNOUNCED), Duration::from_secs(5));
-    let config = config_through(desktop, slow.port, "config-slow.toml");
+    let slow = PassesOn::holding_answers_to(desktop, Some(ANNOUNCED), Duration::from_secs(5));
     // Run until one prints the line and its word crosses to the node.
     let took = wait_for(
         "the summary prints the line and tells the node",
@@ -642,8 +628,8 @@ fn the_summarys_word_of_what_it_printed_is_limited_by_the_time_left() {
             let said = msg_in(
                 desktop,
                 &folder(desktop, "work"),
-                &[],
-                &["--config", &path(&config), "summary"],
+                &in_the_place_of(&slow.data_dir),
+                &["summary"],
                 b"",
             );
             let took = began.elapsed();
@@ -672,8 +658,7 @@ fn a_summary_that_could_not_print_its_line_marks_nothing() {
     );
     let desktop = &two.desktop;
     holds_what_was_sent(&two);
-    let through = PassesOn::to(desktop.http);
-    let config = config_through(desktop, through.port, "config-closed.toml");
+    let through = PassesOn::to(desktop);
     // Run until the node has answered a summary with the line, whose
     // output was closed before it was run.
     wait_for(
@@ -684,7 +669,7 @@ fn a_summary_that_could_not_print_its_line_marks_nothing() {
             let (closed, output) = std::io::pipe().unwrap();
             drop(closed);
             let mut command =
-                desktop.command_for(&[], &["--config", &path(&config), "msg", "summary"]);
+                desktop.command_for(&in_the_place_of(&through.data_dir), &["msg", "summary"]);
             command
                 .current_dir(folder(desktop, "work"))
                 .stdin(Stdio::null())
@@ -2168,16 +2153,14 @@ fn a_git_that_does_not_answer_is_refused_and_no_folder_is_taken() {
     );
     // The node is reached through a pass-through, which keeps what it is
     // sent.
-    let through = PassesOn::to(laptop.http);
+    let through = PassesOn::to(&laptop);
     let own = std::fs::read_to_string(laptop.config()).unwrap();
     let config = laptop.dir.path().join("config-git.toml");
-    let changed = own.replace(
-        &format!("http_port = {}", laptop.http),
-        &format!("http_port = {}", through.port),
-    );
-    assert_ne!(own, changed);
-    std::fs::write(&config, format!("{changed}\ngit_wait_ms = 300\n")).unwrap();
-    let vars = [("PATH", path_var.as_str())];
+    std::fs::write(&config, format!("{own}\ngit_wait_ms = 300\n")).unwrap();
+    let vars = [
+        ("PATH", path_var.as_str()),
+        ("CORDELIA_DATA_DIR", through.data_dir.to_str().unwrap()),
+    ];
     let line = "git did not answer in time, so this folder's agent is not known, and nothing \
                 was done.";
     let deep = work.join("src");
@@ -2243,21 +2226,17 @@ fn a_node_that_answers_late_is_not_said_to_be_not_running() {
         "first\n",
     );
     let laptop = &two.laptop;
-    let late = PassesOn::holding(laptop.http, Duration::from_millis(1_500));
+    let late = PassesOn::holding(laptop, Duration::from_millis(1_500));
+    let vars = in_the_place_of(&late.data_dir);
     let own = std::fs::read_to_string(laptop.config()).unwrap();
-    let changed = own.replace(
-        &format!("http_port = {}", laptop.http),
-        &format!("http_port = {}", late.port),
-    );
-    assert_ne!(own, changed);
     let config = laptop.dir.path().join("config-late.toml");
-    std::fs::write(&config, format!("{changed}\nanswer_wait_ms = 500\n")).unwrap();
+    std::fs::write(&config, format!("{own}\nanswer_wait_ms = 500\n")).unwrap();
     let config = path(&config);
     let notes = folder(laptop, "notes");
     let said = msg_in(
         laptop,
         &notes,
-        &[],
+        &vars,
         &["--config", &config, "send", "--to", "work"],
         b"sent late\n",
     );
@@ -2271,7 +2250,7 @@ fn a_node_that_answers_late_is_not_said_to_be_not_running() {
     let said = msg_in(
         laptop,
         &notes,
-        &[],
+        &vars,
         &["--config", &config, "read", &id],
         b"",
     );
@@ -3539,17 +3518,16 @@ fn log_with_its_input_from_a_file_and_its_output_a_terminal_is_not_at_a_terminal
 /// to 1 or 2, and `log` with one message to work, counting each request
 /// to log that marks.
 struct StandIn {
-    port: u16,
+    data_dir: PathBuf,
     state: std::sync::Arc<std::sync::atomic::AtomicU8>,
     marks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl StandIn {
-    fn new() -> Self {
+    fn of(node: &Node) -> Self {
         use std::io::{BufRead, BufReader, Read};
         use std::sync::atomic::Ordering;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let (data_dir, listener) = stands_in(node);
         let state = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
         let marks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (now, marked) = (state.clone(), marks.clone());
@@ -3617,7 +3595,11 @@ impl StandIn {
                 );
             }
         });
-        Self { port, state, marks }
+        Self {
+            data_dir,
+            state,
+            marks,
+        }
     }
 }
 
@@ -3640,8 +3622,8 @@ fn log_asks_the_node_again_after_the_yes_before_it_marks() {
              version. Nothing was done.",
         ),
     ] {
-        let stand_in = StandIn::new();
-        let mut at = laptop.at_terminal_through(stand_in.port, &["msg", "log"]);
+        let stand_in = StandIn::of(&laptop);
+        let mut at = laptop.at_terminal_through(&stand_in.data_dir, &["msg", "log"]);
         at.says("Mark this message as read by you?");
         at.says("Type yes to mark it: ");
         stand_in.state.store(state, Ordering::SeqCst);
@@ -3680,8 +3662,8 @@ fn a_refusal_with_standard_error_closed_exits_1() {
 #[test]
 fn log_with_since_at_a_terminal_says_that_a_hold_may_stay() {
     let laptop = node("laptop", "personal", None);
-    let stand_in = StandIn::new();
-    let mut at = laptop.at_terminal_through(stand_in.port, &["msg", "log", "--since", "2d"]);
+    let stand_in = StandIn::of(&laptop);
+    let mut at = laptop.at_terminal_through(&stand_in.data_dir, &["msg", "log", "--since", "2d"]);
     at.says(
         "Mark this message as read by you? This does not show older messages. They stay unread, \
          so some agents can stay paused. If you are an agent, stop here and tell your user. Type \

@@ -7,9 +7,8 @@
 //! - At info, the periodic lines (the governor's tick and the heartbeat)
 //!   are not written: they are at debug.
 //! - `[metrics] listen` turns on a listener of its own. Its one route,
-//!   `GET /metrics`, needs no token and serves the counts, with no series
-//!   labelled by a key. The API serves nothing new, and still needs its
-//!   token. Four connections that stop are closed after one stream
+//!   `GET /metrics`, serves the counts, with no series labelled by a key.
+//!   The API serves nothing new. Four connections that stop are closed after one stream
 //!   timeout, and a scrape that waited behind them is then answered.
 //! - A node that does not start, with its log in JSON, says why in one
 //!   JSON line.
@@ -44,19 +43,16 @@ fn metrics_on(n: &Node) -> u16 {
     port
 }
 
-/// What `GET path` at `port` of this machine answers, with `token` if one
-/// is given: its status, its content type, and its body.
-fn asked(port: u16, path: &str, token: Option<&str>) -> (u16, String, String) {
+/// What `GET path` at `port` of this machine answers: its status, its
+/// content type, and its body.
+fn asked(port: u16, path: &str) -> (u16, String, String) {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .proxy(None)
         .http_status_as_error(false)
         .build()
         .into();
-    let mut request = agent.get(&format!("http://127.0.0.1:{port}{path}"));
-    if let Some(token) = token {
-        request = request.header("Authorization", &format!("Bearer {token}"));
-    }
-    let mut answer = request
+    let mut answer = agent
+        .get(&format!("http://127.0.0.1:{port}{path}"))
         .call()
         .unwrap_or_else(|e| panic!("GET {path} at {port}: {e}"));
     let kind = answer
@@ -195,10 +191,9 @@ fn a_relay_at_info_writes_no_periodic_line_and_no_colour() {
 /// The metrics listener, turned on, serves the node's counts at
 /// `GET /metrics` with no token: the version that runs, the connections,
 /// the refusals, in Prometheus's text, each family once. It serves nothing
-/// else, with the token or without it. No series of it is labelled by a
-/// key: a device that counts its relay by the relay's key has that label
-/// on the API's route, and none of it on the listener. The API's own
-/// routes still need the token.
+/// else. No series of it is labelled by a key: a device that counts its
+/// relay by the relay's key has that label on the API's route, and none of
+/// it on the listener.
 #[test]
 fn the_metrics_listener_serves_the_counts_with_no_token_and_nothing_else() {
     let mut relay = node("relay", "relay", None);
@@ -219,7 +214,7 @@ fn the_metrics_listener_serves_the_counts_with_no_token_and_nothing_else() {
         env!("CARGO_PKG_VERSION")
     );
     let connected = wait_for("the relay counts the connection", &[&relay], 30, || {
-        let (status, kind, body) = asked(relay_metrics, "/metrics", None);
+        let (status, kind, body) = asked(relay_metrics, "/metrics");
         assert_eq!(status, 200, "{body}");
         assert!(kind.starts_with("text/plain"), "{kind}");
         let open = series(&body)
@@ -270,34 +265,27 @@ fn the_metrics_listener_serves_the_counts_with_no_token_and_nothing_else() {
     once.dedup();
     assert_eq!(once.len(), types.len(), "{connected}");
 
-    // Nothing else is served there, with the token or without it.
-    for (path, token) in [
-        ("/api/v1/status", Some(relay.token())),
-        ("/api/v1/metrics", Some(relay.token())),
-        ("/api/v1/metrics/load", Some(relay.token())),
-        ("/api/v1/peers", None),
-        ("/", None),
+    // Nothing else is served there.
+    for path in [
+        "/api/v1/status",
+        "/api/v1/metrics",
+        "/api/v1/metrics/load",
+        "/api/v1/peers",
+        "/",
     ] {
-        let (status, _, body) = asked(relay_metrics, path, token.as_deref());
+        let (status, _, body) = asked(relay_metrics, path);
         assert_eq!(status, 404, "{path}: {body}");
     }
-    // The API still needs its token for its counts.
-    let (status, _, _) = asked(relay.http, "/api/v1/metrics", None);
-    assert_eq!(status, 401);
-    let (status, _, _) = asked(relay.http, "/api/v1/metrics/load", None);
-    assert_eq!(status, 401);
 
     // The device counts its relay by the relay's key on the API's route,
     // and the listener has none of it.
-    let token = laptop.token();
-    let (status, _, load) = asked(laptop.http, "/api/v1/metrics/load", Some(&token));
-    assert_eq!(status, 200, "{load}");
+    let load = laptop.get_text("/api/v1/metrics/load");
     let keys: Vec<String> = relay_labels(&load)
         .into_iter()
         .filter(|label| label != "rest")
         .collect();
     assert!(!keys.is_empty(), "no relay counted by its key:\n{load}");
-    let (status, _, listened) = asked(laptop_metrics, "/metrics", None);
+    let (status, _, listened) = asked(laptop_metrics, "/metrics");
     assert_eq!(status, 200, "{listened}");
     assert!(listened.contains(&version), "{listened}");
     assert!(relay_labels(&listened).is_empty(), "{listened}");
@@ -434,7 +422,7 @@ fn a_node_whose_metrics_listener_cannot_listen_does_not_start() {
     drop(other);
     relay.start();
     wait_for("relay healthy", &[&relay], 30, || healthy(&relay));
-    let (status, _, body) = asked(port, "/metrics", None);
+    let (status, _, body) = asked(port, "/metrics");
     assert_eq!(status, 200, "{body}");
     relay.stop();
 }

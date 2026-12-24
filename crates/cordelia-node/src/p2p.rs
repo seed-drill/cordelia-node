@@ -69,7 +69,9 @@ impl Rates {
     /// The streams of entries of channels from their secrets are counted
     /// together, whichever of them a request is on (decision 2026-10-04
     /// §16): a show, a proof, a pull, a push, and what is asked on the
-    /// stream between relays.
+    /// stream between relays. So is a stream of any protocol that has no
+    /// count of its own (decision 2026-10-22 (memory), rule 9): a node
+    /// serves nothing on it, and it costs a turn as a request does.
     pub fn request(
         &mut self,
         peer: &NodeId,
@@ -78,30 +80,23 @@ impl Rates {
     ) -> Result<(), OverLimit> {
         use cordelia_network::messages::Protocol;
         use cordelia_network::rate_limit::{PeerRateLimiter, RateCounter};
-        fn counter(limiter: &mut PeerRateLimiter, protocol: Protocol) -> Option<&mut RateCounter> {
+        fn counter(limiter: &mut PeerRateLimiter, protocol: Protocol) -> &mut RateCounter {
             match protocol {
-                Protocol::ItemPush => Some(&mut limiter.writes),
-                Protocol::ItemSync => Some(&mut limiter.syncs),
-                Protocol::PeerSharing => Some(&mut limiter.peer_shares),
-                Protocol::EntryShow
-                | Protocol::ChannelProve
-                | Protocol::EntryPull
-                | Protocol::EntryPush
-                | Protocol::RelayEntries => Some(&mut limiter.entry_requests),
-                _ => None,
+                Protocol::ItemPush => &mut limiter.writes,
+                Protocol::ItemSync => &mut limiter.syncs,
+                Protocol::PeerSharing => &mut limiter.peer_shares,
+                _ => &mut limiter.entry_requests,
             }
         }
         let mut limiters = self.both(peer, address);
         let over = limiters
             .iter_mut()
-            .any(|limiter| counter(limiter, protocol).is_some_and(|c| c.would_exceed()));
+            .any(|limiter| counter(limiter, protocol).would_exceed());
         if over {
             return Err(Self::over(limiters));
         }
         for limiter in &mut limiters {
-            if let Some(counter) = counter(limiter, protocol) {
-                counter.check_and_record();
-            }
+            counter(limiter, protocol).check_and_record();
         }
         Ok(())
     }
@@ -443,17 +438,6 @@ impl LargePermits {
     }
 }
 
-/// Open a bidirectional QUIC stream with a standard 10s timeout.
-async fn open_bi(
-    conn: &quinn::Connection,
-) -> Result<(quinn::SendStream, quinn::RecvStream), String> {
-    match tokio::time::timeout(cordelia_network::codec::STREAM_TIMEOUT, conn.open_bi()).await {
-        Ok(Ok(s)) => Ok(s),
-        Ok(Err(e)) => Err(format!("open_bi failed: {e}")),
-        Err(_) => Err("open_bi timed out".into()),
-    }
-}
-
 /// Whether a node answers a request for peers with the peers it knows. A
 /// personal node answers with an empty list, whatever it is connected to:
 /// a person's relays are theirs, and a device is never the way that one
@@ -481,6 +465,17 @@ pub fn post_connect(
     relay_entries: &Option<std::sync::Arc<crate::relay_entries::RelayEntries>>,
     large_permits: &std::sync::Arc<LargePermits>,
 ) {
+    // Step 0: The handshake was made, and in it each end checked the
+    // other's clock: what goes by age may go by the time it did (decision
+    // 2026-12-23 (forgetting), rule 1).
+    if let Some((at, then)) = conn_mgr
+        .get_peer(node_id)
+        .map(|peer| peer.handshake.checked_at)
+    {
+        let at = i64::try_from(at).unwrap_or(i64::MAX);
+        state.sync_control.agreed_at(at, then);
+    }
+
     // Step 1: Extract peer roles from handshake
     let (says_relay, is_bootnode) = conn_mgr
         .get_peer(node_id)
@@ -586,10 +581,11 @@ pub fn post_connect(
         let peer_id = node_id.clone();
         // The address that the peer's requests are counted under, for as
         // long as the connection lasts: the one it was made from, read
-        // once (decision 2026-10-04 §16).
-        let made_from = conn_mgr
-            .address_of(node_id)
-            .unwrap_or_else(|| conn.remote_address().ip());
+        // once (decision 2026-10-04 §16; decision 2026-10-22 (memory),
+        // rule 16).
+        let made_from = conn_mgr.address_of(node_id).unwrap_or_else(|| {
+            cordelia_network::rate_limit::counted_under(conn.remote_address().ip())
+        });
         let db_state = state.clone();
         let peers_ref = shared_peers.clone();
         let role = node_role;
@@ -599,10 +595,17 @@ pub fn post_connect(
         let gtx = gov_tx.clone();
         let entries = relay_entries.clone();
         let permits = large_permits.clone();
+        // As many streams in a row may hold nothing as this end lets the
+        // peer have open at once (decision 2026-10-22 (memory), rules 9
+        // and 12).
+        let most_empty = match conn_mgr.carries_listed_settings(node_id) {
+            true => cordelia_core::protocol::MAX_EMPTY_STREAMS_IN_A_ROW_LISTED,
+            false => cordelia_core::protocol::MAX_EMPTY_STREAMS_IN_A_ROW,
+        };
         tokio::spawn(async move {
             handle_peer_streams(
                 conn, peer_id, made_from, db_state, peers_ref, role, rates, states, relays, gtx,
-                entries, permits,
+                entries, permits, most_empty,
             )
             .await;
         });
@@ -672,7 +675,8 @@ const MAX_IN_FLIGHT: usize = 10;
 const CONNECTS_PER_CYCLE: usize = 3;
 
 /// Background task that accepts incoming QUIC connections, runs a
-/// device's and a relay's passes, and manages peer lifecycle.
+/// device's and a relay's passes, and manages peer lifecycle. It ends where
+/// it is told to, and where the QUIC endpoint has ended.
 pub async fn p2p_loop(
     mut conn_mgr: cordelia_network::connection::ConnectionManager,
     state: web::Data<cordelia_api::state::AppState>,
@@ -718,9 +722,10 @@ pub async fn p2p_loop(
     // limits. An address, since a key costs nothing to replace.
     let mut refused_addresses: std::collections::HashMap<std::net::IpAddr, std::time::Instant> =
         std::collections::HashMap::new();
-    // Inbound connections that have arrived and not finished their
-    // handshake. They count towards the limits for an address at once.
-    let arriving: std::sync::Arc<std::sync::Mutex<Vec<std::net::IpAddr>>> =
+    // Inbound connections that have arrived, from an address that answered,
+    // and not finished their handshake. They count towards the limits for
+    // an address at once.
+    let arriving: std::sync::Arc<std::sync::Mutex<Vec<std::net::SocketAddr>>> =
         std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
 
     // Shared peer state map for protocol gating (connection-lifecycle.md §2.2 Option A).
@@ -745,7 +750,7 @@ pub async fn p2p_loop(
             std::sync::Arc::new(
                 crate::relay_entries::RelayEntries::new(
                     max_storage_bytes,
-                    relay_addrs.clone(),
+                    &relays_set_up,
                     relay_ask_again,
                 )
                 .remembering_at_most(most_proved)
@@ -991,31 +996,36 @@ pub async fn p2p_loop(
             result = endpoint.accept() => {
                 match result {
                     Some(incoming) => {
+                        // Nothing is counted, kept or logged for a first
+                        // packet until its address has answered (decision
+                        // 2026-10-22 (memory), rule 13).
+                        let Some(incoming) =
+                            cordelia_network::connection::whose_address_answered(incoming)
+                        else {
+                            continue;
+                        };
                         // Counted as it arrives, before the cost of a
                         // handshake: an address that is refused for a time,
                         // or already has its share of connections (open or
                         // still arriving), is turned away here.
-                        let address = incoming.remote_address().ip();
+                        let address = incoming.remote_address();
                         let refused = refused_addresses
-                            .get(&address)
+                            .get(&cordelia_network::rate_limit::counted_under(address.ip()))
                             .is_some_and(|until| *until > std::time::Instant::now());
-                        let turned_away = match refused {
-                            true => Some(cordelia_core::load::TurnedAway::RefusedForATime),
-                            false => {
-                                let arriving = arriving.lock().unwrap_or_else(|e| e.into_inner());
-                                cordelia_network::rate_limit::ConnectionTracker::from_ips(
-                                    conn_mgr
-                                        .inbound_ips(&NodeId([0u8; 32]))
-                                        .into_iter()
-                                        .chain(arriving.iter().copied()),
-                                )
-                                .turns_away(address)
-                            }
+                        let turned_away = {
+                            let relays = relay_addrs.read().unwrap_or_else(|e| e.into_inner());
+                            let arriving = arriving.lock().unwrap_or_else(|e| e.into_inner());
+                            turns_away(
+                                (address, refused),
+                                &relays,
+                                conn_mgr.inbound_ips(&NodeId([0u8; 32])),
+                                &arriving,
+                            )
                         };
                         if let Some(why) = turned_away {
                             // Counted by why (decision 2026-10-22 §1.2).
                             state.load.connections.turned_away(why);
-                            tracing::debug!(%address, refused, "turning an inbound connection away before the handshake");
+                            tracing::debug!(address = %address.ip(), refused, "turning an inbound connection away before the handshake");
                             incoming.refuse();
                             continue;
                         }
@@ -1040,8 +1050,12 @@ pub async fn p2p_loop(
                             }
                         });
                     }
+                    // The endpoint has ended, as after an error of its
+                    // socket: it takes and makes no connection again. The
+                    // node stops, and what runs it starts it again.
                     None => {
-                        tracing::warn!("QUIC endpoint closed");
+                        tracing::error!("the QUIC endpoint ended; the P2P loop stops");
+                        break;
                     }
                 }
             }
@@ -1083,8 +1097,15 @@ pub async fn p2p_loop(
 
                         // Connection tracker check FIRST (inbound only, §3.1).
                         // The limits count the inbound connections open now.
-                        if direction == Direction::Inbound {
-                            let ip = outcome.addr.ip();
+                        // A relay listed by key, at its address and with its
+                        // key, is not held to them (decision 2026-10-22
+                        // (memory), rule 13).
+                        let listed = relay_addrs
+                            .read()
+                            .map(|relays| keys_listed_at(&relays, outcome.addr))
+                            .is_ok_and(|keys| keys.contains(&outcome.node_id.0));
+                        if direction == Direction::Inbound && !listed {
+                            let ip = cordelia_network::rate_limit::counted_under(outcome.addr.ip());
                             let open = cordelia_network::rate_limit::ConnectionTracker::from_ips(
                                 conn_mgr.inbound_ips(&outcome.node_id),
                             );
@@ -1179,12 +1200,8 @@ pub async fn p2p_loop(
 
             // ── Discovery results ────────────────────────────────────
             Some(discovered) = discovery_rx.recv() => {
-                for pa in discovered {
-                    let nid = NodeId(pa.node_id.as_slice().try_into().unwrap_or([0u8; 32]));
-                    if nid != our_node_id && !peer_share_cache.iter().any(|c| c.node_id == pa.node_id) {
-                        peer_share_cache.push(pa);
-                    }
-                }
+                let most = gov_config.cold_max as usize;
+                bootnode_turns::keep_told(&mut peer_share_cache, discovered, &our_node_id, most);
             }
 
             // ── Configured relays ─────────────────────────────────────
@@ -1336,6 +1353,16 @@ pub async fn p2p_loop(
                 device_turns::members_read(&device_locals);
             }
 
+            // Another node agreed what time it is, the first since this
+            // node started: what goes by age may go now, and not only at
+            // the next hour (decision 2026-12-23 (forgetting), rule 1). A
+            // machine that is on for minutes at a time forgets too.
+            _ = state.sync_control.wait_first_agreed() => {
+                messages_interval.reset_immediately();
+                gc_interval.reset_immediately();
+                entry_sweep_interval.reset_immediately();
+            }
+
             // ── Entries of channels from their secrets, on a relay ────
             // What nobody uses goes after 90 days (decision 2026-10-04
             // §2.5). Off the select loop: it writes under the db lock.
@@ -1371,13 +1398,16 @@ pub async fn p2p_loop(
 
             // ── Old deletes (§4.4; decision 2026-10-04 §2.3, §7.3) ────
             // One timer, and one length of time, for a relay and a
-            // device. Off the select loop: each writes under the db lock.
+            // device, each by the time that another node agreed to. Off
+            // the select loop: each writes under the db lock.
             _ = gc_interval.tick() => {
                 // Of the entries of channels from their secrets: a relay
                 // sweeps what it holds, and a device its own store.
                 if let Some(entries) = relay_entries.clone() {
                     let sweep_state = state.clone();
-                    tokio::task::spawn_blocking(move || entries.sweep_deletes(&sweep_state.db));
+                    tokio::task::spawn_blocking(move || {
+                        entries.sweep_deletes(&sweep_state.db, sweep_state.sync_control.by_age())
+                    });
                 }
                 if let Some(device) = device_entries.clone() {
                     tokio::task::spawn_blocking(move || device.sweep_deletes());
@@ -1417,6 +1447,12 @@ pub async fn p2p_loop(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .prune(&connected, &open);
+                }
+                // A connection is counted where it was made, so one whose
+                // peer has moved to another address is made again from
+                // there (decision 2026-10-22 (memory), rule 16).
+                for peer_id in conn_mgr.close_moved() {
+                    tracing::info!(peer = %peer_id, "closing a connection whose peer moved to another address");
                 }
                 // Sync with connection manager. Closed connections go first,
                 // so a peer that has gone is seen as gone and redialled.
@@ -2495,6 +2531,35 @@ fn keys_listed_at(
     keys
 }
 
+/// Why a connection that arrives `from` an address that answered is
+/// turned away before its handshake, or `None`: the address is `refused`
+/// for a time, or it, its subnet or the node has its share of
+/// connections, those `open` and those still `arriving` together.
+///
+/// **A relay listed by key is not turned away for a count** (decision
+/// 2026-10-22 (memory), rule 13): what the relays pass on, removals among
+/// it, would otherwise wait on whoever holds the places. It is known here
+/// by its address alone, so one at a time: while a connection from there
+/// is still arriving, another is counted as anyone's. Its key is asked
+/// once TLS gives it (rule 12).
+fn turns_away(
+    (from, refused): (std::net::SocketAddr, bool),
+    relays: &[cordelia_network::bootstrap::RelayAddr],
+    open: Vec<std::net::IpAddr>,
+    arriving: &[std::net::SocketAddr],
+) -> Option<cordelia_core::load::TurnedAway> {
+    use cordelia_network::rate_limit::counted_under;
+    if refused {
+        return Some(cordelia_core::load::TurnedAway::RefusedForATime);
+    }
+    if !keys_listed_at(relays, from).is_empty() && !arriving.contains(&from) {
+        return None;
+    }
+    let arriving = arriving.iter().map(|address| counted_under(address.ip()));
+    cordelia_network::rate_limit::ConnectionTracker::from_ips(open.into_iter().chain(arriving))
+        .turns_away(counted_under(from.ip()))
+}
+
 /// Accept `incoming` (decision 2026-10-22 (memory), rule 12): from the
 /// address of a relay configured by key, with the transport settings
 /// between relays listed by key, and closed after TLS where the key is
@@ -2574,7 +2639,7 @@ async fn dial_configured(
 /// Dial a configured relay (decision 2026-10-22 (memory), rule 12): one
 /// configured by key with the transport settings between relays listed by
 /// key, one configured by address alone with every peer's. A key that
-/// answers and is not among `keys` ends the dial once TLS gives it.
+/// answers and is not among `keys` ends the dial inside TLS.
 async fn dial_relay(
     ctx: &cordelia_network::connection::ConnectContext,
     relay: &cordelia_network::bootstrap::RelayAddr,
@@ -2839,8 +2904,9 @@ fn device_pass(
 ///
 /// For the older kind of channel, the requests of this node's own relays
 /// are not counted. For the streams of entries of channels from their
-/// secrets, only those of a relay that is listed by key are not: the
-/// address a connection comes from is no key.
+/// secrets, and any stream that is counted with them, only those of a
+/// relay that is listed by key are not: the address a connection comes
+/// from is no key.
 fn requests_are_counted(
     protocol: cordelia_network::messages::Protocol,
     own_relay: bool,
@@ -2848,12 +2914,8 @@ fn requests_are_counted(
 ) -> bool {
     use cordelia_network::messages::Protocol;
     match protocol {
-        Protocol::EntryShow
-        | Protocol::ChannelProve
-        | Protocol::EntryPull
-        | Protocol::EntryPush
-        | Protocol::RelayEntries => !listed_by_key,
-        _ => !own_relay,
+        Protocol::ItemPush | Protocol::ItemSync | Protocol::PeerSharing => !own_relay,
+        _ => !listed_by_key,
     }
 }
 
@@ -3200,9 +3262,14 @@ fn cut_off(
 /// Handle inbound protocol streams from a connected peer.
 /// Runs until the connection closes.
 ///
-/// `made_from` is the address that the connection was made from. Every
-/// limit by address counts the peer under it, whatever address the connection has moved to since: one that was read
-/// at each stream would hand a peer that moves a new address's allowance.
+/// `made_from` is the address that the connection was made from, as it is
+/// counted ([`cordelia_network::rate_limit::counted_under`]). Every limit by
+/// address counts the peer under it, also in the seconds before a connection
+/// that moved is closed: one that was read at each stream would hand a peer
+/// that moves a new address's allowance.
+///
+/// `most_empty` is how many streams in a row may give no first byte before
+/// the connection is closed.
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_peer_streams(
     conn: quinn::Connection,
@@ -3217,6 +3284,7 @@ pub async fn handle_peer_streams(
     gov_tx: tokio::sync::mpsc::UnboundedSender<GovEvent>,
     relay_entries: Option<std::sync::Arc<crate::relay_entries::RelayEntries>>,
     large_permits: std::sync::Arc<LargePermits>,
+    most_empty: u32,
 ) {
     let mut stream_count: u64 = 0;
     // The streams in a row that gave no first byte.
@@ -3239,7 +3307,7 @@ pub async fn handle_peer_streams(
                     quinn::ConnectionError::LocallyClosed => "local_close",
                     _ => "error",
                 };
-                tracing::info!(peer = %peer_id, reason, streams = stream_count, error = %e, "peer connection closed");
+                tracing::info!(peer = %peer_id, reason, streams = stream_count, error = %cordelia_network::connection::what_ended(&e), "peer connection closed");
                 break;
             }
         };
@@ -3249,10 +3317,9 @@ pub async fn handle_peer_streams(
         // A stream is counted before its first byte is read, and the count
         // starts again at each byte that comes: a peer whose streams hold
         // nothing, as many in a row as it may have open at once, is closed
-        // (decision 2026-10-22 (memory), rule 9). No limit on requests
-        // counts such a stream, since it holds no request. A byte that this
-        // node does not know is a byte: a later version may open streams
-        // that this one lacks.
+        // (decision 2026-10-22 (memory), rule 9). A byte that this node
+        // does not know is a byte: a later version may open streams that
+        // this one lacks.
         empty += 1;
         let first = cordelia_network::codec::read_protocol_byte(&mut recv).await;
         if matches!(
@@ -3262,10 +3329,10 @@ pub async fn handle_peer_streams(
             empty = 0;
         }
         let protocol = match first {
-            Ok(p) => p,
+            Ok(p) => Some(p),
             Err(e) => {
                 tracing::debug!(peer = %peer_id, error = %e, "failed to read protocol byte");
-                if empty >= cordelia_core::protocol::MAX_EMPTY_STREAMS_IN_A_ROW {
+                if empty >= most_empty {
                     tracing::warn!(peer = %peer_id, streams = stream_count, "closing a connection whose streams hold nothing");
                     conn.close(
                         quinn::VarInt::from_u32(cordelia_core::protocol::ERR_UNKNOWN_PROTOCOL),
@@ -3273,11 +3340,11 @@ pub async fn handle_peer_streams(
                     );
                     break;
                 }
-                continue;
+                None
             }
         };
 
-        let proto_name = match protocol {
+        let proto_name = protocol.map_or("none", |protocol| match protocol {
             cordelia_network::messages::Protocol::ItemPush => "item_push",
             cordelia_network::messages::Protocol::ItemSync => "item_sync",
             cordelia_network::messages::Protocol::PeerSharing => "peer_share",
@@ -3288,7 +3355,7 @@ pub async fn handle_peer_streams(
             cordelia_network::messages::Protocol::EntryPush => "entry_push",
             cordelia_network::messages::Protocol::RelayEntries => "relay_entries",
             _ => "other",
-        };
+        });
         tracing::debug!(peer = %peer_id, protocol = proto_name, stream = stream_count, "stream opened (inbound)");
         let stream_start = std::time::Instant::now();
 
@@ -3322,13 +3389,18 @@ pub async fn handle_peer_streams(
         let listed_by_key = relay_entries
             .as_ref()
             .is_some_and(|entries| entries.lists(&peer_id));
-        let over = if !requests_are_counted(protocol, unlimited, listed_by_key) {
+        // A stream that names no protocol this node knows is counted as a
+        // request on the streams of entries, and of the same peers
+        // (decision 2026-10-22 (memory), rule 9): it holds no request, and
+        // costs a turn of this loop as one does.
+        let counted_as = protocol.unwrap_or(cordelia_network::messages::Protocol::EntryShow);
+        let over = if !requests_are_counted(counted_as, unlimited, listed_by_key) {
             None
         } else {
             peer_rates
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .request(&peer_id, address, protocol)
+                .request(&peer_id, address, counted_as)
                 .err()
         };
         if let Some(over) = over {
@@ -3340,6 +3412,9 @@ pub async fn handle_peer_streams(
             }
             continue;
         }
+        let Some(protocol) = protocol else {
+            continue;
+        };
 
         // Protocol gating by peer state (§5.4.2, §7.2): a relay serves the
         // streams of entries to peers that are warm or hot.
@@ -4152,7 +4227,6 @@ mod tests {
                 cordelia_storage::db::open_in_memory().unwrap(),
             ),
             identity: cordelia_crypto::identity::NodeIdentity::generate().unwrap(),
-            bearer_token: "t".into(),
             home_dir: std::env::temp_dir().join("cordelia-p2p-test-no-such-directory"),
             started_at: std::time::Instant::now(),
             sync_errors: Default::default(),
@@ -4166,6 +4240,39 @@ mod tests {
             held: Default::default(),
             history: Default::default(),
         })
+    }
+
+    /// A node whose QUIC endpoint has ended takes and makes no connection
+    /// again. Its loop ends then, though nothing told it to: the node stops,
+    /// and what runs it starts it again.
+    #[tokio::test]
+    async fn the_loop_ends_where_the_quic_endpoint_has_ended() {
+        use cordelia_network::{connection, transport};
+        let key = std::sync::Arc::new(cordelia_crypto::identity::NodeIdentity::generate().unwrap());
+        let end = transport::create_endpoint(&key, "127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = end.local_addr().unwrap().port();
+        let manager = connection::ConnectionManager::new(key, end.clone(), vec![], port);
+        let (_told, mut shutdown) = tokio::sync::watch::channel(false);
+        let config = LoopConfig {
+            allow_private_addresses: true,
+            role: Role::Relay,
+            gov_config: Default::default(),
+            relays_set_up: Vec::new(),
+            relay_addrs: Default::default(),
+            max_storage_bytes: u64::MAX,
+            relay_ask_again: std::time::Duration::from_secs(600),
+            most_proved: 1,
+            reach: None,
+            members_read: std::time::Duration::from_secs(600),
+        };
+        let runs = p2p_loop(manager, a_state(), &mut shutdown, config);
+        tokio::pin!(runs);
+        let a_while = std::time::Duration::from_secs(1);
+        let still = tokio::time::timeout(a_while, &mut runs).await;
+        assert!(still.is_err(), "the loop ended while its endpoint was well");
+        end.close(0u32.into(), b"");
+        let ended = tokio::time::timeout(10 * a_while, &mut runs).await;
+        assert!(ended.is_ok(), "the loop goes on with no endpoint");
     }
 
     // ── The large permits (decision 2026-10-22 (memory), rule 2) ──────
@@ -4490,7 +4597,7 @@ mod tests {
         // A relay that serves the streams of entries, with the permits.
         let entries = crate::relay_entries::RelayEntries::new(
             u64::MAX,
-            Default::default(),
+            &[],
             std::time::Duration::from_secs(600),
         );
 
@@ -4728,7 +4835,6 @@ mod tests {
     /// budget is `budget`. A permit is read and answered within two seconds,
     /// or it is not.
     async fn large_push_answered(listed: bool, addressed: bool, budget: usize) -> bool {
-        use cordelia_network::bootstrap::RelayAddr;
         use cordelia_network::messages::{EntryPush, Protocol, WireMessage};
         use cordelia_network::{codec, connection, transport};
         use std::collections::{HashMap, HashSet};
@@ -4752,9 +4858,8 @@ mod tests {
 
         // The relay lists the client by key iff `listed`.
         let relays = if listed {
-            vec![RelayAddr {
+            vec![cordelia_network::bootstrap::Relay {
                 host: "listed.example:9474".into(),
-                addr: SocketAddr::new("127.0.0.1".parse().unwrap(), 9474),
                 key: Some(client_key.0),
             }]
         } else {
@@ -4762,7 +4867,7 @@ mod tests {
         };
         let relay_entries = Some(Arc::new(crate::relay_entries::RelayEntries::new(
             u64::MAX,
-            Arc::new(RwLock::new(relays)),
+            &relays,
             std::time::Duration::from_secs(600),
         )));
         // It is a relay configured by address alone (in peer_relays, not
@@ -4814,6 +4919,7 @@ mod tests {
             gov_tx,
             relay_entries,
             permits,
+            cordelia_core::protocol::MAX_EMPTY_STREAMS_IN_A_ROW,
         ));
 
         let (mut send, mut recv) = conn.open_bi().await.unwrap();
@@ -5000,7 +5106,7 @@ mod tests {
                 // A relay that serves the streams of entries, with the permits.
                 let entries = crate::relay_entries::RelayEntries::new(
                     u64::MAX,
-                    Default::default(),
+                    &[],
                     std::time::Duration::from_secs(600),
                 );
 
@@ -5969,9 +6075,11 @@ mod tests {
 
     /// The wiring of a dial of a configured relay (the review of the
     /// removal build into main, its M2): a host at the relay's address with
-    /// another key, that finishes QUIC and then sends nothing, ends the
-    /// dial as another key, at once, and not as a timeout; the relay's own
-    /// key that stalls Cordelia's handshake ends it as a timeout.
+    /// another key ends the dial as another key, at once, and not as a
+    /// timeout; the relay's own key that stalls Cordelia's handshake ends
+    /// it as a timeout. The host with another key has no connection: it was
+    /// refused before the node's certificate was sent (decision 2026-10-17
+    /// §1), so it was not told who dialled.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_dial_answered_by_another_key_ends_at_once_and_not_as_a_timeout() {
         within(
@@ -6003,9 +6111,11 @@ mod tests {
                     // It takes QUIC and TLS, and then holds the connection silent.
                     let host = manager(answers);
                     let host_end = host.endpoint();
+                    let (says, was_connected) = tokio::sync::oneshot::channel();
                     let held = tokio::spawn(async move {
                         let incoming = host_end.accept().await.unwrap();
-                        let conn = incoming.await.unwrap();
+                        let conn = incoming.await;
+                        says.send(conn.is_ok()).unwrap();
                         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
                         drop(conn);
                     });
@@ -6033,6 +6143,11 @@ mod tests {
                             "another key ended the dial only after {took:?}"
                         );
                     }
+                    assert_eq!(
+                        was_connected.await.unwrap(),
+                        ended == DialEnd::TimedOut,
+                        "{ended:?}: what the host was told"
+                    );
                     held.abort();
                 }
             },
@@ -7123,6 +7238,9 @@ mod tests {
             Protocol::EntryPull,
             Protocol::EntryPush,
             Protocol::RelayEntries,
+            // Counted with them.
+            Protocol::Handshake,
+            Protocol::ChannelAnnounce,
         ] {
             // Called a relay by the governor, and not listed by key.
             assert!(
@@ -7138,7 +7256,6 @@ mod tests {
             Protocol::ItemPush,
             Protocol::ItemSync,
             Protocol::PeerSharing,
-            Protocol::ChannelAnnounce,
         ] {
             assert!(!requests_are_counted(older, true, false), "{older:?}");
             assert!(!requests_are_counted(older, true, true));
@@ -7202,13 +7319,26 @@ mod tests {
                 .request(&peer(1), address, Protocol::ItemPush)
                 .is_err()
         );
-        // And a stream that is counted nowhere is not counted here.
-        for _ in 0..10 {
-            assert_eq!(
-                rates.request(&peer(1), address, Protocol::KeepAlive),
-                Ok(())
-            );
+        // A stream of a protocol that has no count of its own is counted
+        // with those of entries (decision 2026-10-22 (memory), rule 9):
+        // refused where they are used up, and using them up.
+        for none_of_its_own in [
+            Protocol::Handshake,
+            Protocol::KeepAlive,
+            Protocol::ChannelAnnounce,
+            Protocol::PskExchange,
+            Protocol::Pairing,
+        ] {
+            let refused = rates.request(&peer(1), address, none_of_its_own);
+            assert!(refused.is_err(), "{none_of_its_own:?}");
         }
+        let (other, elsewhere) = (peer(2), "192.0.2.8".parse().unwrap());
+        for _ in 0..ENTRY_REQUESTS_PER_PEER_PER_MINUTE {
+            let counted = rates.request(&other, elsewhere, Protocol::KeepAlive);
+            assert_eq!(counted, Ok(()));
+        }
+        let refused = rates.request(&other, elsewhere, Protocol::EntryShow);
+        assert!(refused.is_err());
 
         // The same address under new keys: each has its own count, until
         // the address's share is used up: MAX_CONNECTIONS_PER_IP
@@ -7386,6 +7516,63 @@ mod tests {
         assert!(from("[::ffff:192.0.2.8]:9474").is_empty());
     }
 
+    /// Decision 2026-10-22 (memory), rule 13. Whoever has its share of
+    /// connections is turned away, those still arriving counted. A relay
+    /// listed by key, at its address and port, is let in past every count,
+    /// one connection at a time: while one from there is still arriving,
+    /// another is counted as anyone's. An address refused for a time is
+    /// refused, whoever is there.
+    #[test]
+    fn a_listed_relay_is_let_in_past_the_counts_one_at_a_time() {
+        use cordelia_core::load::TurnedAway;
+        use cordelia_core::protocol::{MAX_CONNECTIONS_PER_IP, MAX_INBOUND_CONNECTIONS};
+        use cordelia_network::bootstrap::RelayAddr;
+        let at = |addr: &str| -> std::net::SocketAddr { addr.parse().unwrap() };
+        let relay = |addr: &str, key: Option<[u8; 32]>| RelayAddr {
+            host: "relay.test:9474".into(),
+            addr: at(addr),
+            key,
+        };
+        let relays = [
+            relay("192.0.2.7:9474", Some([7; 32])),
+            relay("192.0.2.8:9474", None),
+        ];
+        let (listed, keyless) = (at("192.0.2.7:9474"), at("192.0.2.8:9474"));
+        let other_port = at("192.0.2.7:9475");
+        let asks = |from, open: &[std::net::IpAddr], arriving: &[std::net::SocketAddr]| {
+            turns_away((from, false), &relays, open.to_vec(), arriving)
+        };
+
+        // Nothing open: everyone is let in.
+        for from in [listed, keyless, other_port] {
+            assert_eq!(asks(from, &[], &[]), None, "{from}");
+        }
+        // The relay's address has its share, half of it still arriving.
+        let half = MAX_CONNECTIONS_PER_IP / 2;
+        let open = vec![listed.ip(); half];
+        let arriving = vec![other_port; MAX_CONNECTIONS_PER_IP - half];
+        let away = Some(TurnedAway::Address);
+        assert_eq!(asks(other_port, &open, &arriving), away);
+        assert_eq!(asks(listed, &open, &arriving), None);
+        // One from the relay is arriving already.
+        let mut one_arriving = arriving.clone();
+        one_arriving[0] = listed;
+        assert_eq!(asks(listed, &open, &one_arriving), away);
+        // The node has its share: a relay with no key is anyone.
+        let full: Vec<std::net::IpAddr> = (0..MAX_INBOUND_CONNECTIONS)
+            .map(|n| std::net::Ipv4Addr::from(0x0a00_0001 + (n as u32) * 256).into())
+            .collect();
+        for from in [keyless, other_port] {
+            assert_eq!(asks(from, &full, &[]), Some(TurnedAway::Bound), "{from}");
+        }
+        assert_eq!(asks(listed, &full, &[]), None);
+        // Refused for a time: the relay's address too.
+        assert_eq!(
+            turns_away((listed, true), &relays, Vec::new(), &[]),
+            Some(TurnedAway::RefusedForATime)
+        );
+    }
+
     /// What the end at `writer` may send the other end of its connection,
     /// which reads nothing: the bytes one stream takes, and how many
     /// streams it may have open at once, `held` of them before this.
@@ -7466,7 +7653,7 @@ mod tests {
         relay_end.set_server_config(Some((*listed.server).clone()));
         relay_ctx
             .endpoint
-            .set_default_client_config(listed.client.clone());
+            .set_default_client_config(listed.client_for(None).unwrap().0);
         let relays: RelayAddrs = std::sync::Arc::new(std::sync::RwLock::new(vec![RelayAddr {
             host: "relay.test:9474".into(),
             addr: relay_addr,
@@ -7642,9 +7829,14 @@ mod tests {
                 a.register(accepted).unwrap();
 
                 let entries_with = |relays: &RelayAddrs| {
+                    let relays = relays.read().unwrap();
+                    let set_up = |relay: &RelayAddr| cordelia_network::bootstrap::Relay {
+                        host: relay.host.clone(),
+                        key: relay.key,
+                    };
                     crate::relay_entries::RelayEntries::new(
                         u64::MAX,
-                        relays.clone(),
+                        &relays.iter().map(set_up).collect::<Vec<_>>(),
                         std::time::Duration::from_secs(600),
                     )
                 };

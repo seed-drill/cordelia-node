@@ -11,7 +11,7 @@ pub(crate) fn from_a_later_version(db_path: &std::path::Path, found: u32, own: u
         "the database at {} is from a later version of Cordelia. It is at schema version \
          {found}. This is Cordelia {}, which knows schema version {own} and none after. Nothing \
          was changed. Install the later version again. Or, to go back to this version, put back \
-         the copy that the later version made. Its release notes say how.",
+         a copy of the data directory from before that one ran.",
         db_path.display(),
         env!("CARGO_PKG_VERSION"),
     )
@@ -120,6 +120,18 @@ pub(crate) fn open_the_nodes_database(
                     tracing::warn!(error = %e, "could not write the log back at the start");
                 }
             }
+            // A personal node writes over what an early version left in
+            // free pages, once (decision 2026-12-23 (forgetting), rule 5).
+            if secure_delete {
+                match cordelia_storage::db::free_pages_written_over(&conn) {
+                    Ok(true) => tracing::info!("wrote over what the database had freed before"),
+                    Ok(false) => {}
+                    Err(e) => tracing::warn!(
+                        error = %e,
+                        "could not write over what the database had freed: the next start will"
+                    ),
+                }
+            }
             Ok((conn, None))
         }
         Err(e) => {
@@ -164,7 +176,6 @@ pub(crate) fn keeps_secure_delete(role: &str) -> bool {
 pub(crate) struct Made {
     pub(crate) key: bool,
     pub(crate) database: bool,
-    pub(crate) token: Wrote,
     pub(crate) config: Wrote,
 }
 
@@ -210,11 +221,6 @@ pub(crate) fn init_says(made: Made, dir: &str, by_a_script: bool) -> Option<Stri
         if it {
             new.push(format!("this device's {what}"));
         }
-    }
-    match made.token {
-        Wrote::New => new.push("this device's node token".into()),
-        Wrote::Again => new.push("a new node token".into()),
-        Wrote::No => {}
     }
     match made.config {
         Wrote::New => new.push("this device's configuration file".into()),
@@ -295,7 +301,7 @@ pub(crate) fn not_private_says(dir: &std::path::Path, why: &std::io::Error) -> S
 
 /// Make the data directory at `dir`, with every directory above it that
 /// is missing, and let only its owner read, write or enter it (mode
-/// 0700): it holds the device's key, the node's token and the database.
+/// 0700): it holds the device's key, the database and the node's socket.
 /// **One that is there already is set so only where it is open to others
 /// than its owner and its group** ([`open_to_others`]), as a node that
 /// starts sets it ([`keep_private`]), and what is given back says so: a
@@ -387,7 +393,6 @@ pub(crate) fn cmd_init(
     name: Option<String>,
     non_interactive: bool,
     force: bool,
-    show_secrets: bool,
 ) -> anyhow::Result<()> {
     let config_file = config::expand_tilde(config_path);
     let mut config = Config::load(&config_file).unwrap_or_default();
@@ -398,18 +403,11 @@ pub(crate) fn cmd_init(
     if force || !config.data_dir().join("cordelia.db").exists() {
         refuse_beside_its_node(&config)?;
     }
-    init_with(
-        &config_file,
-        config,
-        name,
-        non_interactive,
-        force,
-        show_secrets,
-    )
+    init_with(&config_file, config, name, non_interactive, force)
 }
 
 /// What `cordelia init` does, given the configuration as it stands and
-/// the file that it is written to: the device's key, the node's token,
+/// the file that it is written to: the device's key,
 /// the database and the configuration, each made where it is not there
 /// (or made again with `force`).
 ///
@@ -417,21 +415,20 @@ pub(crate) fn cmd_init(
 /// 0700), and one that is there already is set so where it is open to
 /// others than its owner and its group ([`private_data_dir`]). The
 /// configuration file that this writes is its owner's alone (mode
-/// 0600),** but one that it writes through a symbolic link. The key, the token and the database
-/// are each 0600.
+/// 0600),** but one that it writes through a symbolic link. The key and
+/// the database are each 0600.
 pub(crate) fn init_with(
     config_file: &std::path::Path,
     mut config: Config,
     name: Option<String>,
     non_interactive: bool,
     force: bool,
-    show_secrets: bool,
 ) -> anyhow::Result<()> {
     let data_dir = config.data_dir();
 
     // A database that this command would open is opened before anything
     // is written: one from a later version is refused, and nothing is
-    // changed, not the node's token either (decision 2026-10-04 §10.1).
+    // changed (decision 2026-10-04 §10.1).
     let db_path = data_dir.join("cordelia.db");
     if db_path.exists() && force {
         drop(open_database(&db_path, &config)?);
@@ -463,27 +460,7 @@ pub(crate) fn init_with(
     let suffix = identity.entity_id_suffix();
     let entity_id = format!("{entity_name}_{suffix}");
 
-    // 3. Generate node token (32 bytes CSPRNG, hex-encoded)
-    let token_path = config.token_path();
-    let token_hex = if token_path.exists() && !force {
-        std::fs::read_to_string(&token_path)?.trim().to_string()
-    } else {
-        made.token = Wrote::over(token_path.exists());
-        let token_bytes = cordelia_crypto::generate_psk()?; // 32 random bytes
-        let hex_str = hex::encode(token_bytes);
-        if let Some(parent) = token_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&token_path, &hex_str)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600))?;
-        }
-        hex_str
-    };
-
-    // 4. Create database
+    // 3. Create database
     if !db_path.exists() || force {
         made.database = !db_path.exists();
         let _conn = open_database(&db_path, &config)?;
@@ -499,7 +476,7 @@ pub(crate) fn init_with(
     // phrase` on the first device, `add-device` there and `accept` here
     // on each one after (decision 2026-10-04 §5, §6).
 
-    // 5. Write config
+    // 4. Write config
     config.identity.entity_id = entity_id.clone();
     config.identity.public_key = pk_bech32.clone();
     if !config_file.exists() || force {
@@ -514,11 +491,7 @@ pub(crate) fn init_with(
         }
     }
 
-    // The key is `cordelia id`'s to print, and the token is printed only
-    // when it is asked for.
-    if show_secrets {
-        println!("Node token: {token_hex}");
-    }
+    // The key is `cordelia id`'s to print.
     let dir = short_path(&data_dir.display().to_string());
     if let Some(says) = init_says(made, &dir, non_interactive) {
         println!("{says}");

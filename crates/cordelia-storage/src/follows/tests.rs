@@ -53,6 +53,62 @@ fn a_follow_is_kept_read_and_turned() {
     assert!(!read_done(&conn, "example.org/o/other", &other, b"x", None).unwrap());
 }
 
+/// A follow's own channel is none until it is set, and stays while the
+/// repository is followed again and its list is read (rule 2.8): only a yes
+/// that names a channel changes it, and a move of the person's from it, by
+/// which of their devices is kept, each once. A move decides alone: the
+/// channel moved to is no other follow's any more, though a yes named it
+/// there before. A tie that ended keeps who moved it, until the next yes.
+/// All of it goes with the follow.
+#[test]
+fn a_follows_own_channel_stays_until_a_yes_or_a_move() {
+    let conn = db();
+    let other = "example.org/team/other";
+    let (laptop, desktop) = ([1; 32], [2; 32]);
+    assert!(!set_channel(&conn, ID, &[7; 32]).unwrap(), "not followed");
+    follow(&conn, ID, "origin", "/work/project", 7).unwrap();
+    follow(&conn, other, "origin", "/work/other", 7).unwrap();
+    let own = |of: &str| {
+        let follow = follow_of(&conn, of).unwrap().unwrap();
+        (follow.channel, follow.moved_by)
+    };
+    assert_eq!(own(ID), (None, vec![]));
+    assert!(set_channel(&conn, ID, &[7; 32]).unwrap());
+    follow(&conn, ID, "upstream", "/work/fork", 11).unwrap();
+    let read = LastRead {
+        commit: commit('a'),
+        at: 12,
+        from_clone: true,
+    };
+    read_done(&conn, ID, &read, b"list", None).unwrap();
+    assert_eq!(own(ID), (Some([7; 32]), vec![]));
+    assert!(!moved(&conn, Some(&[6; 32]), &[8; 32], &[laptop]).unwrap());
+    assert!(moved(&conn, Some(&[7; 32]), &[8; 32], &[laptop, laptop]).unwrap());
+    assert_eq!(own(ID), (Some([8; 32]), vec![laptop]));
+    assert_eq!(own(other), (None, vec![]));
+    // A yes named the next channel elsewhere, before the person had it.
+    set_channel(&conn, other, &[9; 32]).unwrap();
+    assert!(moved(&conn, Some(&[8; 32]), &[9; 32], &[desktop, laptop]).unwrap());
+    assert!(moved(&conn, Some(&[9; 32]), &[10; 32], &[laptop]).unwrap());
+    assert_eq!(own(ID), (Some([10; 32]), vec![laptop, desktop]));
+    assert_eq!(own(other), (None, vec![]));
+    // So it is where no follow goes on, also as two channels are said to be
+    // the one moved to.
+    for from in [Some(&[6; 32]), None] {
+        set_channel(&conn, other, &[11; 32]).unwrap();
+        assert!(!moved(&conn, from, &[11; 32], &[laptop]).unwrap());
+        assert_eq!(own(other), (None, vec![]));
+    }
+
+    untie(&conn, ID).unwrap();
+    assert_eq!(own(ID), (None, vec![laptop, desktop]));
+    set_channel(&conn, ID, &[10; 32]).unwrap();
+    assert_eq!(own(ID), (Some([10; 32]), vec![]));
+    unfollow(&conn, ID).unwrap();
+    follow(&conn, ID, "origin", "/work/project", 13).unwrap();
+    assert_eq!(own(ID), (None, vec![]));
+}
+
 /// A read that counted for nothing is kept with its word and why, the
 /// last list standing, until a read counts; a why longer than the row
 /// keeps is cut at a character (rules 1 and 3).
@@ -88,6 +144,10 @@ fn a_read_that_counted_for_nothing_is_kept_until_one_counts() {
     let kept = follow_of(&conn, ID).unwrap().unwrap().not_read.unwrap();
     assert_eq!(kept.why, "w".repeat(1023));
     read_done(&conn, ID, &read, b"list", None).unwrap();
+    assert_eq!(follow_of(&conn, ID).unwrap().unwrap().not_read, None);
+    // Or until the repository is followed again, as that yes may answer it.
+    not_read(&conn, ID, &long).unwrap();
+    follow(&conn, ID, "origin", "/work/project", 11).unwrap();
     assert_eq!(follow_of(&conn, ID).unwrap().unwrap().not_read, None);
 }
 

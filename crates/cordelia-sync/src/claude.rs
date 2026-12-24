@@ -639,7 +639,7 @@ impl ClaudeAdapter {
         let report = self.cycle_in_turn(state, settings);
         let report = self.carried_forward(state, report);
         // What the cycle kept may have taken local history over its size.
-        state.history.sweep_if_grown(chrono::Utc::now());
+        state.history.sweep_if_grown(state.sync_control.by_age());
         report
     }
 
@@ -1544,7 +1544,13 @@ fn sync_folder_with(
             report.stopped = true;
             return Ok(report);
         }
-        std::fs::create_dir_all(dir)
+        // Its owner's alone, as the files in it are (decision 2026-12-23
+        // (forgetting), rule 5).
+        let mut made = std::fs::DirBuilder::new();
+        made.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700);
+        made.create(dir)
             .map_err(|e| CordeliaError::Internal(format!("{}: {e}", dir.display())))?;
     }
 
@@ -2914,7 +2920,6 @@ mod tests {
                 cordelia_storage::db::open_in_memory().unwrap(),
             ),
             identity,
-            bearer_token: "t".into(),
             home_dir: dir.join("node"),
             started_at: std::time::Instant::now(),
             sync_errors: std::sync::atomic::AtomicU64::new(0),
@@ -6759,8 +6764,15 @@ mod tests {
         p.other_writes("b.md", Some("b\n"));
         let report = p.cycle_with(&|| {
             // The cycle has made it by now, for the files that are to
-            // arrive.
+            // arrive, and for its owner alone (decision 2026-12-23
+            // (forgetting), rule 5).
             assert!(p.mem.is_dir());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let made = std::fs::metadata(&p.mem).unwrap().permissions();
+                assert_eq!(made.mode() & 0o777, 0o700);
+            }
             std::fs::remove_dir(&p.mem).unwrap();
         });
         assert_eq!((report.pulled, report.failed.len()), (0, 2), "{report:?}");
@@ -7713,6 +7725,56 @@ mod tests {
             .iter()
             .map(|(file, change, text, _)| (file.as_str(), *change, text.as_deref()))
             .collect()
+    }
+
+    /// A cycle that sweeps local history as it ends, since enough was kept,
+    /// drops a record for its age only by a time that another node agreed
+    /// to (decision 2026-12-23 (forgetting), rule 1): a record of 31 days
+    /// ago stays until one has, and goes at the next such cycle after.
+    #[test]
+    fn a_cycle_drops_no_history_for_its_age_until_a_node_agrees_what_time_it_is() {
+        use history::{About, Change, Replacement, Whose, kept};
+        let tmp = tempfile::tempdir().unwrap();
+        let st = state(tmp.path());
+        with_phrase(&st, NAME);
+        // Any record is an eighth of the size it may have.
+        let text = "x".repeat(4_000);
+        let store = history::Store::new(&st.home_dir, 30, 8 * 4_000).unwrap();
+        st.history.open(Some(store.clone()));
+        let keeps = |days: i64| {
+            let about = About {
+                at: String::new(),
+                agent: NAME.into(),
+                folder: "/m".into(),
+                file: "notes.md".into(),
+                change: Change::Pulled,
+                kept: Some(kept(Whose::Here { agreed: None }, &text)),
+                replaced_by: Replacement::Nothing,
+                behind: false,
+            };
+            let at = chrono::Utc::now() - chrono::Duration::days(days);
+            let pending = store.keep(about, Some(&text), at).unwrap();
+            store.settle(pending).unwrap();
+        };
+        let held = || store.list().unwrap().records.len();
+        let mut adapter = ClaudeAdapter::new(
+            tmp.path().join("claude"),
+            tmp.path().to_path_buf(),
+            &st.identity.public_key(),
+        );
+        keeps(31);
+        keeps(1);
+        assert!(store.has_grown());
+        adapter.run_cycle(&st);
+        assert!(!store.has_grown(), "the cycle swept");
+        assert_eq!(held(), 2, "no node had agreed what time it is");
+
+        st.sync_control.agreed();
+        keeps(0);
+        keeps(0);
+        assert!(store.has_grown());
+        adapter.run_cycle(&st);
+        assert_eq!(held(), 3);
     }
 
     /// Each change that replaces or removes a file's text here keeps the

@@ -1,4 +1,4 @@
-//! REST API endpoints, bearer token auth, Prometheus metrics, health checks.
+//! REST API endpoints, Prometheus metrics, health checks.
 //!
 //! Spec: seed-drill/specs/channels-api.md
 //!
@@ -42,12 +42,14 @@
 //! A personal node serves [`configure_device_routes`]. A node of any
 //! other role serves [`configure_routes`]: its identity, status and
 //! metrics. No node serves the Channels API of the older kind (decision
-//! 2026-11-10 (older kind), rule 2).
+//! 2026-11-10 (older kind), rule 2). Every route is answered to the
+//! node's own user alone: the node serves them on a socket that settles
+//! that before a route is reached (decision 2026-12-23 (socket), rule 2;
+//! `cordelia-node/src/api_socket.rs`), so nothing here asks who asks.
 
 pub mod adding;
 pub(crate) mod arrivals;
 pub mod at_relays;
-pub mod auth;
 pub mod bounds;
 pub mod carry;
 pub mod carrying;
@@ -57,11 +59,14 @@ pub(crate) mod cut;
 pub use cut::{CutNow, may_have_dropped_links};
 pub mod error;
 pub mod following;
+pub mod forgetting;
 pub mod found;
 pub mod git_list;
 pub mod handlers;
+pub mod held;
 pub mod history;
 pub mod kem;
+mod kept_reading;
 pub mod leaving;
 pub mod let_go;
 pub mod lists;
@@ -107,7 +112,7 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
         web::scope("/api/v1/channels").route("/identity", web::post().to(handlers::identity)),
     );
 
-    // Status (GET, authenticated, operations.md §8)
+    // Status (GET, operations.md §8)
     cfg.route("/api/v1/status", web::get().to(handlers::status));
     // Prometheus metrics (GET, outside /channels scope per spec §3.15)
     cfg.route("/api/v1/metrics", web::get().to(handlers::metrics));
@@ -140,7 +145,7 @@ pub fn configure_device_routes(cfg: &mut web::ServiceConfig) {
             .route("/delete-key", web::post().to(local::delete_key))
             .route("/identity", web::post().to(local::identity)),
     );
-    // Status and metrics (GET, authenticated): of the device's own
+    // Status and metrics (GET): of the device's own
     // channels, and of nothing of the older kind.
     cfg.route("/api/v1/status", web::get().to(local::status));
     cfg.route("/api/v1/metrics", web::get().to(local::metrics));
@@ -149,8 +154,8 @@ pub fn configure_device_routes(cfg: &mut web::ServiceConfig) {
         web::get().to(handlers::metrics_load),
     );
     // Messages between the person's own agents (decision 2026-10-09
-    // §4.2, and the sixth of decision 2026-10-25, rule 2): each needs the
-    // node's token, and is a personal node's.
+    // §4.2, and the sixth of decision 2026-10-25, rule 2): a personal
+    // node's.
     cfg.service(
         web::scope("/api/v1/messages")
             .route("/summary", web::post().to(messages::summary))
@@ -161,7 +166,7 @@ pub fn configure_device_routes(cfg: &mut web::ServiceConfig) {
             .route("/allow", web::post().to(messages::allow)),
     );
     // Making, sharing and taking a shared channel (decision 2026-10-10
-    // §5.6): a personal node's, each behind the node's token.
+    // §5.6): a personal node's.
     cfg.service(
         web::scope("/api/v1/shared")
             .route("/new", web::post().to(sharing_routes::new))
@@ -266,9 +271,9 @@ fn shared_routes(cfg: &mut web::ServiceConfig) {
             .route("/drop", web::post().to(history::drop_handler)),
     );
 
-    // Health check (GET, unauthenticated, operations.md §8)
+    // Health check (GET, operations.md §8)
     cfg.route("/api/v1/health", web::get().to(handlers::health));
 
-    // Connected peers (GET, authenticated)
+    // Connected peers (GET)
     cfg.route("/api/v1/peers", web::get().to(handlers::peers));
 }

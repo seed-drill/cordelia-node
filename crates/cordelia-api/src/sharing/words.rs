@@ -125,8 +125,8 @@ fn the_shared_commands_say_what_this_record_says() {
              that leaves that device out stops this.\n\
              Check first. Ask its person to read you the fingerprint words that cordelia id \
              --words prints on that device. Use another way than the one the device ID came by, \
-             such as a call. The words must be: <six words>. If they are not, someone put their \
-             own device ID in its place. Stop here.",
+             such as a call. The words must be: <six words>. If they are not, stop here. Someone \
+             put their own device ID in its place.",
             &[&words, &alice_six, "with no name from you", &alice_six]
         )
     );
@@ -172,22 +172,17 @@ fn the_shared_commands_say_what_this_record_says() {
     assert_eq!(
         plan.asks,
         says(
-            "Within the hour, this device receives the shared channel that the device (<six \
-             words>) <\"name\", or with no name from you> shares with it. It files the channel \
-             as \"review-with-alice\" on each of your devices. It asks for the channel at your \
-             relays with a key: relay.example.org:9474 (<four words>). It receives the channel \
-             only if it lives at those relays. The words that it prints for the channel are a \
-             name that proves nothing.\n\
+            "This device receives the shared channel that the device (<six words>) shares with \
+             it. You gave that device no name. The channel is called \"review-with-alice\" on \
+             each of your devices.\n\
+             This device asks for it within the hour, at your relays with a key: \
+             relay.example.org:9474 (<four words>). It receives the channel only if it lives \
+             there.\n\
              Check first. Ask its person to read you the fingerprint words that cordelia id \
              --words prints on that device. Use another way than the one the device ID came by, \
-             such as a call. The words must be: <six words>. If they are not, someone put their \
-             own device ID in its place. Stop here.",
-            &[
-                &alice_six,
-                "with no name from you",
-                &relay_words,
-                &alice_six
-            ]
+             such as a call. The words must be: <six words>. If they are not, stop here. Someone \
+             put their own device ID in its place.",
+            &[&alice_six, &relay_words, &alice_six]
         )
     );
 
@@ -212,6 +207,17 @@ fn the_shared_commands_say_what_this_record_says() {
             "The device (<six words>) is now \"bob\" on each of your devices.",
             &[&alice_six]
         )
+    );
+    // A name that a device of the person's gave is said at the yes of
+    // `accept --channel`.
+    let named = accept_plan(conn, identity, &relays(), &alice_key, "another", now).unwrap();
+    assert!(
+        named.asks.starts_with(&format!(
+            "This device receives the shared channel that the device ({alice_six}) \"bob\" shares \
+             with it. The channel is called \"another\""
+        )),
+        "{}",
+        named.asks
     );
 
     // `subscribe review-with-alice`, in the folder of github.com/owner/repo,

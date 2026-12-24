@@ -14,7 +14,9 @@ use crate::CordeliaError;
 /// `network.push_policy`, `governor.ema_alpha`, `governor.dial_policy` or
 /// the keys of `[replication]` but `relay_ask_again_secs` loads: nothing
 /// reads them, and they are not kept (decision 2026-11-10 (older kind),
-/// rule 2).
+/// rule 2). So does one that sets what the local API had while it was on
+/// a port, whatever it sets it to: `node.http_port`, `api.bind_address`
+/// and `api.token_path` (decision 2026-12-23 (socket), rule 6).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -29,7 +31,6 @@ pub struct Config {
     /// Not written where nothing of it is set: no deployment sets it.
     #[serde(skip_serializing_if = "MembersConfig::is_unset")]
     pub members: MembersConfig,
-    pub api: ApiConfig,
     pub logging: LoggingConfig,
     /// Off where nothing of it is set, and then not written (#105).
     #[serde(skip_serializing_if = "MetricsConfig::is_unset")]
@@ -46,7 +47,6 @@ pub struct IdentityConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NodeConfig {
-    pub http_port: u16,
     pub p2p_port: u16,
     pub data_dir: String,
     pub max_storage_bytes: u64,
@@ -313,13 +313,6 @@ impl LimitsConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ApiConfig {
-    pub bind_address: String,
-    pub token_path: String,
-}
-
 /// What the node writes to its log, and how (#105). `output` is not
 /// read: the node writes its log to stdout, and whatever runs it keeps it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -425,7 +418,6 @@ use crate::protocol;
 impl Default for NodeConfig {
     fn default() -> Self {
         Self {
-            http_port: protocol::HTTP_PORT,
             p2p_port: protocol::P2P_PORT,
             data_dir: "~/.cordelia".into(),
             max_storage_bytes: protocol::MAX_STORAGE_BYTES,
@@ -516,15 +508,6 @@ impl Default for MessagesConfig {
     }
 }
 
-impl Default for ApiConfig {
-    fn default() -> Self {
-        Self {
-            bind_address: "127.0.0.1".into(),
-            token_path: "~/.cordelia/node-token".into(),
-        }
-    }
-}
-
 impl Default for LoggingConfig {
     fn default() -> Self {
         Self {
@@ -575,11 +558,6 @@ impl Config {
     /// [`Self::apply_env_overrides`], with each variable read by `var`:
     /// the environment's, except in the tests of this.
     fn apply_overrides_from(&mut self, var: impl Fn(&str) -> Option<String>) {
-        if let Some(v) = var("CORDELIA_HTTP_PORT")
-            && let Ok(port) = v.parse()
-        {
-            self.node.http_port = port;
-        }
         if let Some(v) = var("CORDELIA_P2P_PORT")
             && let Ok(port) = v.parse()
         {
@@ -598,9 +576,6 @@ impl Config {
         if let Some(v) = var("CORDELIA_LISTEN_ADDR") {
             self.network.listen_addr = v;
         }
-        if let Some(v) = var("CORDELIA_BIND_ADDRESS") {
-            self.api.bind_address = v;
-        }
         if let Some(v) = var("CORDELIA_METRICS_LISTEN").filter(|v| !v.is_empty()) {
             self.metrics.file_listens_too = self.metrics.listen.is_some();
             self.metrics.listen = Some(v);
@@ -611,18 +586,6 @@ impl Config {
     /// Resolve the data directory, expanding tilde.
     pub fn data_dir(&self) -> PathBuf {
         expand_tilde(&self.node.data_dir)
-    }
-
-    /// Resolve the token file path.
-    ///
-    /// If token_path is the default ("~/.cordelia/node-token"), resolve
-    /// relative to data_dir so that overriding data_dir moves everything.
-    pub fn token_path(&self) -> PathBuf {
-        if self.api.token_path == "~/.cordelia/node-token" {
-            self.data_dir().join("node-token")
-        } else {
-            expand_tilde(&self.api.token_path)
-        }
     }
 }
 
@@ -648,9 +611,7 @@ mod tests {
     #[test]
     fn test_default_config() {
         let config = Config::default();
-        assert_eq!(config.node.http_port, protocol::HTTP_PORT);
         assert_eq!(config.node.p2p_port, protocol::P2P_PORT);
-        assert_eq!(config.api.bind_address, "127.0.0.1");
         assert_eq!(config.logging.level, "info");
         // max_item_bytes follows the protocol constant (64 KB)
         assert_eq!(
@@ -697,18 +658,45 @@ mod tests {
         let config = Config::default();
         let toml_str = toml::to_string_pretty(&config).unwrap();
         let parsed: Config = toml::from_str(&toml_str).unwrap();
-        assert_eq!(parsed.node.http_port, protocol::HTTP_PORT);
+        assert_eq!(parsed.node.p2p_port, protocol::P2P_PORT);
+    }
+
+    /// What set the port, the address and the token of the local API is
+    /// read by nothing, whatever it holds, and is never a reason not to
+    /// load (decision 2026-12-23 (socket), rule 6). A configuration that
+    /// is written has none of it.
+    #[test]
+    fn test_the_settings_of_the_apis_port_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for (port, address) in [
+            ("9473", "127.0.0.1"),
+            ("8080", "192.0.2.1"),
+            ("\"no port\"", "localhost"),
+        ] {
+            let set = format!(
+                "[node]\nhttp_port = {port}\np2p_port = 9999\n\n[api]\n\
+                 bind_address = \"{address}\"\ntoken_path = \"/elsewhere/token\"\n"
+            );
+            std::fs::write(&path, &set).unwrap();
+            let config = Config::load(&path).unwrap_or_else(|e| panic!("{set}: {e}"));
+            assert_eq!(config.node.p2p_port, 9999, "{set}: the rest is read");
+            let written = toml::to_string_pretty(&config).unwrap();
+            for gone in ["http_port", "[api]", "bind_address", "token_path"] {
+                assert!(!written.contains(gone), "{gone}: {written}");
+            }
+        }
     }
 
     #[test]
     fn test_partial_config() {
         let partial = r#"
 [node]
-http_port = 8080
+p2p_port = 8080
 "#;
         let config: Config = toml::from_str(partial).unwrap();
-        assert_eq!(config.node.http_port, 8080);
-        assert_eq!(config.node.p2p_port, protocol::P2P_PORT); // default preserved
+        assert_eq!(config.node.p2p_port, 8080);
+        assert_eq!(config.node.data_dir, "~/.cordelia"); // default preserved
     }
 
     /// Local history is on unless it is turned off: 30 days and 256 MB,
@@ -941,7 +929,7 @@ http_port = 8080
     #[test]
     fn test_load_nonexistent_returns_default() {
         let config = Config::load(Path::new("/nonexistent/config.toml")).unwrap();
-        assert_eq!(config.node.http_port, protocol::HTTP_PORT);
+        assert_eq!(config.node.p2p_port, protocol::P2P_PORT);
     }
 
     /// A configuration that `cordelia swarm-init` wrote, or that sets
@@ -1120,11 +1108,11 @@ http_port = 8080
         // Every other variable is read as before.
         let mut config = Config::default();
         config.apply_overrides_from(|name| match name {
-            "CORDELIA_HTTP_PORT" => Some("9999".into()),
+            "CORDELIA_P2P_PORT" => Some("9999".into()),
             "CORDELIA_LOG_LEVEL" => Some("debug".into()),
             _ => None,
         });
-        assert_eq!(config.node.http_port, 9999);
+        assert_eq!(config.node.p2p_port, 9999);
         assert_eq!(config.logging.level, "debug");
         assert_eq!(config.metrics.address().unwrap(), None);
     }

@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use cordelia_node::api_socket;
+
 use crate::common::Node;
 use crate::configs::Settings;
 use crate::machine::{self, ProcRead};
@@ -146,7 +148,6 @@ pub struct Made {
     pub label: String,
     pub key: String,
     pub key_hex: String,
-    pub token: String,
     pub settings: Mutex<Settings>,
     /// The cores of its mask, where it has one.
     pub mask: Option<String>,
@@ -173,7 +174,7 @@ fn leaked(name: &str) -> &'static str {
 
 /// A node made in `dir` with `settings`: its configuration written and
 /// checked, and `cordelia init` run on it. Nothing is started.
-pub fn make(dir: &Path, settings: &Settings) -> Result<(Node, String, String, String), String> {
+pub fn make(dir: &Path, settings: &Settings) -> Result<(Node, String, String), String> {
     settings.check()?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let tmp = tempfile::Builder::new()
@@ -184,7 +185,8 @@ pub fn make(dir: &Path, settings: &Settings) -> Result<(Node, String, String, St
         name: leaked(&settings.name),
         child: None,
         dir: tmp,
-        http: settings.http,
+        // No node of a scale test is of a version that has a port.
+        http: 0,
         p2p: settings.p2p,
         bin: None,
     };
@@ -197,8 +199,7 @@ pub fn make(dir: &Path, settings: &Settings) -> Result<(Node, String, String, St
     let key_hex = cordelia_crypto::bech32::decode_public_key(&key)
         .map(hex::encode)
         .map_err(|e| format!("{}: its key {key}: {e}", settings.name))?;
-    let token = node.token();
-    Ok((node, key, key_hex, token))
+    Ok((node, key, key_hex))
 }
 
 impl Fleet {
@@ -436,48 +437,26 @@ impl Fleet {
 
 // ── Reads through the local API ─────────────────────────────────────
 
-/// An HTTP client that goes straight to this machine, with a bound on
-/// each request: a node that does not answer holds up no read.
-pub fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .proxy(None)
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(5)))
-        .build()
-        .into()
+/// How long a read of a node may take: a node that does not answer holds
+/// up no read.
+const READ_WAIT: Duration = Duration::from_secs(5);
+
+/// GET `path` of the node on `data_dir`: its text, where it answered with
+/// success.
+pub fn get_text(data_dir: &Path, path: &str) -> Option<String> {
+    let answer = api_socket::ask(data_dir, "GET", path, None, Some(READ_WAIT)).ok()?;
+    answer.is_success().then(|| answer.text())
 }
 
-/// GET `path` of the node at `http`, with its token: its text, where it
+/// POST `body` to `path` of the node on `data_dir`: its answer, where it
 /// answered with success.
-pub fn get_text(agent: &ureq::Agent, http: u16, token: &str, path: &str) -> Option<String> {
-    let mut resp = agent
-        .get(&format!("http://127.0.0.1:{http}{path}"))
-        .header("Authorization", &format!("Bearer {token}"))
-        .call()
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    resp.body_mut().read_to_string().ok()
-}
-
-/// POST `body` to `path` of the node at `http`, with its token, within the
-/// agent's bound: its answer, where it answered with success.
 pub fn post_json(
-    http: u16,
-    token: &str,
+    data_dir: &Path,
     path: &str,
     body: &serde_json::Value,
 ) -> Option<serde_json::Value> {
-    let mut resp = agent()
-        .post(&format!("http://127.0.0.1:{http}{path}"))
-        .header("Authorization", &format!("Bearer {token}"))
-        .send_json(body)
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    resp.body_mut().read_json().ok()
+    let answer = api_socket::ask(data_dir, "POST", path, Some(body), Some(READ_WAIT)).ok()?;
+    answer.is_success().then(|| answer.json())?
 }
 
 /// The lines of `/api/v1/metrics/load` that hold a value, by their name
@@ -709,13 +688,7 @@ pub fn read_room(data_dir: &Path) -> Option<(u64, u64)> {
 /// One sample of node `i`: /proc from outside, and for a node that is not
 /// frozen its counters; for a device its status, and for a relay its
 /// peers, and its room where `room` is asked.
-pub fn sample(
-    fleet: &Fleet,
-    agent: &ureq::Agent,
-    i: usize,
-    room: bool,
-    relay_keys: &[String],
-) -> Option<Sample> {
+pub fn sample(fleet: &Fleet, i: usize, room: bool, relay_keys: &[String]) -> Option<Sample> {
     let (is, _) = fleet.is(i);
     if !matches!(is, Is::Running | Is::Frozen) {
         return None;
@@ -730,13 +703,12 @@ pub fn sample(
         ..Sample::default()
     };
     if is == Is::Running {
-        let (http, token) = (made.node.http, made.token.as_str());
-        let metrics =
-            get_text(agent, http, token, "/api/v1/metrics/load").map(|t| parse_metrics(&t));
+        let data_dir = made.node.data_dir();
+        let metrics = get_text(&data_dir, "/api/v1/metrics/load").map(|t| parse_metrics(&t));
         match made.what {
             What::Relay(_) => {
                 s.metrics = metrics;
-                s.peers = get_text(agent, http, token, "/api/v1/peers").and_then(|text| {
+                s.peers = get_text(&data_dir, "/api/v1/peers").and_then(|text| {
                     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
                     Some(
                         v["peers"]
@@ -754,7 +726,7 @@ pub fn sample(
             }
             What::Device { .. } => {
                 s.device = metrics.map(|m| DeviceCounts::of(&m, relay_keys));
-                if let Some(text) = get_text(agent, http, token, "/api/v1/status")
+                if let Some(text) = get_text(&data_dir, "/api/v1/status")
                     && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
                 {
                     s.connections = v["peers_hot"].as_f64();

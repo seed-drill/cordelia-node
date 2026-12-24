@@ -9,7 +9,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
-use crate::{api_post, api_post_within, shell_word, short_path, sync_label};
+use crate::{api_post, api_post_within, out, shell_word, short_path, sync_label};
 
 /// `cordelia history [<name|folder>] [--removed] [--since <time>]`.
 pub fn list(
@@ -39,15 +39,10 @@ pub fn list(
 pub fn show(config_path: &str, id: &str) -> anyhow::Result<()> {
     crate::note_another_version(config_path);
     let answer = api_post(config_path, "/api/v1/history/show", json!({ "id": id }))?;
-    print!("{}", shown(&answer, &marker(), to_a_terminal()));
+    // At a terminal a kept text could move the cursor or repaint a line.
+    // In a file or a pipe it is read as it is.
+    out::as_it_is(&shown(&answer, &marker(), out::is_a_terminal()))?;
     Ok(())
-}
-
-/// Whether what is printed goes to a terminal, where a kept text could
-/// move the cursor or repaint a line, rather than to a file or a pipe,
-/// where it is read as it is.
-fn to_a_terminal() -> bool {
-    std::io::IsTerminal::is_terminal(&std::io::stdout())
 }
 
 /// `cordelia restore <id> [<id> ...]`. Each id by itself, in the order
@@ -65,8 +60,8 @@ pub fn restore(config_path: &str, ids: &[String]) -> anyhow::Result<()> {
     // It changes files: it is not sent to a node of another version.
     crate::refuse_another_version(config_path)?;
     let answer = api_post_within(config_path, "/api/v1/history/restore", body, None)?;
-    let (text, failed) = restored(&answer, &marker(), to_a_terminal());
-    print!("{text}");
+    let (text, failed) = restored(&answer, &marker(), out::is_a_terminal());
+    out::as_it_is(&text)?;
     if failed > 0 {
         anyhow::bail!("{failed} of {} not restored", ids.len());
     }
@@ -155,13 +150,35 @@ pub(crate) fn printable(text: &str) -> String {
     escaped(text, |_| false)
 }
 
-/// A kept text as it is safe to show on a terminal: the same, with its
-/// lines and tabs left as they are.
-fn for_a_terminal(text: &str) -> String {
+/// A text as it is safe to show on a terminal: the same, with its lines
+/// and tabs left as they are.
+pub(crate) fn for_a_terminal(text: &str) -> String {
     escaped(text, |c| matches!(c, '\n' | '\t'))
 }
 
+/// `text`, which is JSON, with the same characters written as JSON writes
+/// them (`\u009b`): it says what it said, and nothing in it acts on a
+/// terminal. JSON has none of them outside a string but its line ends.
+pub(crate) fn json_for_a_terminal(text: &str) -> String {
+    let as_json = |c: char, out: &mut String| {
+        for unit in c.encode_utf16(&mut [0; 2]) {
+            out.push_str(&format!("\\u{unit:04x}"));
+        }
+    };
+    escaped_as(text, |c| c == '\n', as_json)
+}
+
 fn escaped(text: &str, left: impl Fn(char) -> bool) -> String {
+    escaped_as(text, left, |c, out| out.extend(c.escape_default()))
+}
+
+/// `text` with each character that is escaped, and not `left`, written by
+/// `write`.
+fn escaped_as(
+    text: &str,
+    left: impl Fn(char) -> bool,
+    write: impl Fn(char, &mut String),
+) -> String {
     let mut out = String::new();
     // Whether the character before is one a selector can change: not at
     // the start, and not a selector or a joiner.
@@ -190,7 +207,7 @@ fn escaped(text: &str, left: impl Fn(char) -> bool) -> String {
         before = Some(c);
         joins = !escape && !joiner(c);
         match escape {
-            true => out.extend(c.escape_default()),
+            true => write(c, &mut out),
             false => out.push(c),
         }
     }
@@ -198,16 +215,16 @@ fn escaped(text: &str, left: impl Fn(char) -> bool) -> String {
 }
 
 /// Whether `c` is shown as an escape wherever it is: a control character,
-/// a mark that changes the direction of text, and what cannot be seen and
-/// is no part of ordinary writing (a zero-width space, U+2060 to U+206F
-/// whole, the byte order mark, the tag block).
+/// a mark that changes the direction of text, and what cannot be seen: the
+/// set that the commands of messages take out
+/// ([`cordelia_api::messages::shows_nothing`]), and the three marks of an
+/// annotation between lines. The joiners and the selectors are in that set
+/// too, and are looked at first, in [`escaped_as`].
 fn unseen(c: char) -> bool {
     c.is_control()
         || lays_out(c)
-        || matches!(
-            c,
-            '\u{200b}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}'
-        )
+        || cordelia_api::messages::shows_nothing(c)
+        || matches!(c, '\u{fff9}'..='\u{fffb}')
 }
 
 /// A zero-width non-joiner or joiner.
@@ -934,6 +951,14 @@ mod tests {
             ("a\u{e0067}b", "a\\u{e0067}b"),
             ("a\u{202e}b", "a\\u{202e}b"),
             ("a\u{1b}b", "a\\u{1b}b"),
+            // Of the set of messages, and the marks of an annotation.
+            ("a\u{ad}b", "a\\u{ad}b"),
+            ("a\u{34f}b", "a\\u{34f}b"),
+            ("a\u{1160}b", "a\\u{1160}b"),
+            ("a\u{2800}b", "a\\u{2800}b"),
+            ("a\u{3164}b", "a\\u{3164}b"),
+            ("a\u{fff9}b", "a\\u{fff9}b"),
+            ("a\u{1d173}b", "a\\u{1d173}b"),
         ] {
             assert_eq!(printable(text), escaped_as, "{text:?}");
         }

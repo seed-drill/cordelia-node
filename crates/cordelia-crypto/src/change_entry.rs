@@ -471,28 +471,33 @@ impl ForPhrase {
     /// secret passes it on all the same: it is read from the entry, with
     /// the phrase.
     pub fn following(secret: [u8; 32], before: &[(u64, &ForPhrase)]) -> Self {
-        let newest_first = |list: &mut Vec<Earlier>| {
-            list.sort_unstable_by(|a, b| by_age(b, a));
+        // Each list is overwritten whole when it is dropped, what a sort
+        // or a move left behind in it too, and never grows.
+        type Kept = Zeroizing<Vec<(u64, [u8; 32])>>;
+        let list = |room| -> Kept { Zeroizing::new(Vec::with_capacity(room)) };
+        let newest_first = |list: &mut Kept| {
+            list.sort_unstable_by(|a, b| b.cmp(a));
             list.dedup();
         };
-        let mut earlier: Vec<Earlier> = before
-            .iter()
-            .map(|(number, entry)| Earlier {
-                number: *number,
-                secret: entry.secret,
-            })
-            .collect();
-        newest_first(&mut earlier);
-        earlier.truncate(MAX_EARLIER_SECRETS);
-        let mut copied: Vec<Earlier> = before
-            .iter()
-            .flat_map(|(_, entry)| entry.earlier.iter().cloned())
-            .filter(|one| !earlier.contains(one))
-            .collect();
+        let mut heads = list(before.len());
+        heads.extend(before.iter().map(|(number, entry)| (*number, entry.secret)));
+        newest_first(&mut heads);
+        heads.truncate(MAX_EARLIER_SECRETS);
+        let mut copied = list(before.iter().map(|(_, entry)| entry.earlier.len()).sum());
+        for one in before.iter().flat_map(|(_, entry)| &entry.earlier) {
+            if !heads.contains(&(one.number, one.secret)) {
+                copied.push((one.number, one.secret));
+            }
+        }
         newest_first(&mut copied);
-        copied.truncate(MAX_EARLIER_SECRETS - earlier.len());
-        earlier.append(&mut copied);
-        newest_first(&mut earlier);
+        copied.truncate(MAX_EARLIER_SECRETS - heads.len());
+        let mut all = list(heads.len() + copied.len());
+        all.extend(heads.iter().chain(copied.iter()));
+        newest_first(&mut all);
+        let earlier = all
+            .iter()
+            .map(|&(number, secret)| Earlier { number, secret })
+            .collect();
         Self { secret, earlier }
     }
 
@@ -839,11 +844,11 @@ pub fn open_for_phrase(
     let part = parts(&entry.content)?.phrase;
     // What the part says holds the secrets: it is overwritten when it
     // has been read.
-    let said = Zeroizing::new(open_part(
+    let said = open_part(
         part,
         seal_key,
         &bound_to(LABEL_CHANGE_PHRASE, entry.rev, phrase_key),
-    )?);
+    )?;
     let for_phrase = ForPhrase::from_bytes(&said)?;
     for_phrase.validate(entry.rev)?;
     Ok(for_phrase)
@@ -962,14 +967,12 @@ fn open_sealed(
         }
         Layout::Before | Layout::WithLineage => {
             let envelope = EciesEnvelope::from_bytes(sealed, 32).ok()?;
-            zeroize::Zeroizing::new(
-                ecies_decrypt_for(
-                    &device.x25519_private_key(),
-                    &envelope,
-                    &bound_to(LABEL_CHANGE_SECRET, number, phrase_key),
-                )
-                .ok()?,
+            ecies_decrypt_for(
+                &device.x25519_private_key(),
+                &envelope,
+                &bound_to(LABEL_CHANGE_SECRET, number, phrase_key),
             )
+            .ok()?
         }
     };
     secret[..].try_into().ok()
@@ -1044,8 +1047,13 @@ fn sealed_part(
     item_encrypt(key, &filled, bound_to).map_err(crypto)
 }
 
-/// Open a part: what it says, with the zeros that fill it.
-fn open_part(part: &[u8], key: &[u8; 32], bound_to: &[u8]) -> Result<Vec<u8>, ChangeEntryError> {
+/// Open a part: what it says, with the zeros that fill it. It may hold
+/// secrets, and is overwritten when it is dropped.
+fn open_part(
+    part: &[u8],
+    key: &[u8; 32],
+    bound_to: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, ChangeEntryError> {
     item_decrypt(key, part, bound_to).map_err(|_| ChangeEntryError::DidNotOpen)
 }
 
@@ -1312,11 +1320,11 @@ pub(crate) mod before {
     ) -> Result<ForPhrase, ChangeEntryError> {
         the_phrases(entry, phrase_key, phrase_channel)?;
         let (_, part) = parts(&entry.content)?;
-        let said = Zeroizing::new(open_part(
+        let said = open_part(
             part,
             seal_key,
             &bound_to(LABEL_CHANGE_PHRASE, entry.rev, phrase_key),
-        )?);
+        )?;
         let for_phrase = ForPhrase::from_bytes(&said)?;
         for_phrase.validate(entry.rev)?;
         Ok(for_phrase)
@@ -2818,7 +2826,7 @@ mod tests {
             let said: Vec<u8> = (0..room).map(|i| (i % 251) as u8 + 1).collect();
             let part = sealed_part(&said, size, &key, b"bound").unwrap();
             assert_eq!(part.len(), size);
-            assert_eq!(open_part(&part, &key, b"bound").unwrap(), said);
+            assert_eq!(open_part(&part, &key, b"bound").unwrap()[..], said[..]);
             // And less is filled up with zeros, to the same size.
             let part = sealed_part(&said[..100], size, &key, b"bound").unwrap();
             assert_eq!(part.len(), size);

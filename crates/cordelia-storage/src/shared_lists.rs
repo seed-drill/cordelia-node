@@ -25,12 +25,23 @@ fn storage(e: rusqlite::Error) -> CordeliaError {
 }
 
 /// The list this device last wrote, and the revision it wrote it at.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Kept {
     /// The value of its own list.
     pub list: Vec<u8>,
     /// The revision of the entry it wrote it in.
     pub rev: u64,
+}
+
+// A list is not printed for debugging: a filing in it holds the channel's
+// card, and the card its seed.
+impl std::fmt::Debug for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Kept")
+            .field("list", &self.list.len())
+            .field("rev", &self.rev)
+            .finish()
+    }
 }
 
 /// The list this device last wrote. `None` where it has written none.
@@ -174,6 +185,17 @@ mod tests {
         };
         keep(&conn, &second).unwrap();
         assert_eq!(kept(&conn).unwrap(), Some(second));
+    }
+
+    /// A list is printed for debugging without its bytes: a filing in it
+    /// holds a channel's seed.
+    #[test]
+    fn a_list_is_printed_without_its_bytes() {
+        let kept = Kept {
+            list: vec![0x9c; 41],
+            rev: 7,
+        };
+        assert_eq!(format!("{kept:?}"), "Kept { list: 41, rev: 7 }");
     }
 
     /// The acts taken are replaced whole, read back in order of signature,

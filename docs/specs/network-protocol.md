@@ -85,7 +85,7 @@ All peer-to-peer communication uses QUIC. One QUIC connection per peer pair.
 **Why QUIC:**
 - Multiplexed streams: one stream per mini-protocol instance, no head-of-line blocking
 - TLS 1.3 built-in: encrypted transport without additional handshake
-- Connection migration: survives network changes (laptop WiFi → mobile)
+- Connection migration: a connection survives another port (a NAT that maps it anew). One whose peer moves to another address is closed by the end that accepted it, and made again (decision 2026-10-22, memory across connections, rule 16)
 - Flow control: per-stream and per-connection, receiver-side backpressure for free
 
 **Implementation**: `quinn` 0.11.x (Rust), backed by `rustls`.
@@ -103,7 +103,7 @@ cordelia-core (pre-pivot) switched from QUIC/UDP to TCP+Noise+yamux over firewal
 
 **Ports:**
 - P2P listen: `9474/UDP` (configurable)
-- Local API: `9473/TCP` (HTTP, localhost only -- not part of this spec, see channels-api.md)
+- Local API: a Unix socket in the data directory, no port (not part of this spec, see channels-api.md)
 
 **Windows and streams** (decision 2026-10-22, memory across connections,
 rules 8 to 12; parameter-rationale.md §1 and §13). They bound what one
@@ -209,6 +209,7 @@ QUIC mandates TLS 1.3. Cordelia binds TLS certificates to Ed25519 node identitie
    - Accepts self-signed certificates (no CA chain required)
    - Extracts the Ed25519 public key from the certificate
    - Stores it as the peer's verified `node_id`
+4. Where every relay configured at an address has a key, the dialling node refuses any other key inside the TLS handshake, before it sends its own certificate. A host that answers at a relay's address without the relay's key does not learn who dialled (decision 2026-10-17 §1). A relay that is configured with no key has no such check.
 
 This binds the TLS session to a specific Ed25519 identity. The peer's `node_id` is authenticated by TLS -- no separate proof of possession needed in the application-layer handshake.
 
@@ -249,7 +250,9 @@ Initiator                                    Responder
 
 These parameters apply to both client and server transport configs on the quinn endpoint.
 
-**Incoming connection accept:** The `incoming.await` call (QUIC/TLS handshake for inbound connections) MUST have a 10-second timeout. Without this, a stalled handshake blocks the accept loop and prevents ALL other protocol operations on the node. (See BV-23.)
+**Address validation:** A node that accepts connections answers the first packet of each one with a QUIC Retry (RFC 9000 §8.1), and counts, keeps and logs nothing for it until the address has answered. It sends no `NEW_TOKEN` frame. A peer's QUIC stack must therefore take a Retry, as the RFC requires: every released version does. It costs one round trip on each new connection (decision 2026-10-22, memory across connections, rule 13).
+
+**Incoming connection accept:** The `incoming.await` call (QUIC/TLS handshake for inbound connections) MUST have a 10-second timeout. Without this, a stalled handshake blocks the accept loop and prevents ALL other protocol operations on the node. (See BV-23.) The wait for the first stream is within the 10 seconds of the handshake on it (§4.1.3).
 
 **Endpoint shutdown lifecycle:** On SIGTERM, SIGINT or SIGQUIT, the node MUST:
 1. Call `endpoint.close()` to send CONNECTION_CLOSE to all peers
@@ -308,7 +311,7 @@ All wire messages use CBOR (Concise Binary Object Representation) with determini
 
 **Implementation**: `ciborium` (Rust). Note: `ciborium` with serde derive emits plain text strings (major type 3) for `String` fields; adding tag 0 requires a custom serde wrapper or explicit `ciborium::Value::Tag(0, ...)` construction.
 
-**Forward-compatibility rules:** Unknown fields within a known message type MUST be logged at DEBUG level and ignored (forward-compatible). Unknown message types (unknown protocol byte or unknown serde variant) MUST be rejected at the dispatch layer -- stream reset for unknown protocol byte (application error `0x02`), decode error for unknown variant. New capabilities are added as new protocol bytes (§3.3), not as new variants within existing protocol message sets. The handshake version negotiation (§4.1.4) ensures both sides speak the same protocol version.
+**Forward-compatibility rules:** Unknown fields within a known message type MUST be logged at DEBUG level and ignored (forward-compatible). Unknown message types (unknown protocol byte or unknown serde variant) MUST be rejected at the dispatch layer: a stream with an unknown protocol byte is let go with no answer (§3.3), and an unknown variant is a decode error. New capabilities are added as new protocol bytes (§3.3), not as new variants within existing protocol message sets. The handshake version negotiation (§4.1.4) ensures both sides speak the same protocol version.
 
 **A bound on a list or a message is raised on the receiving side one release before any sender relies on it.** Every list and every message is bounded where it is read (below; §9.3). A release that would send more raises the bound in the release before it, so a receiver that has that bound is already deployed when the first sender uses it. Lowering what a sender sends needs no such step: a release may do it by itself, as alpha.16 does for its pages and pushes to an unlisted peer (§9.3).
 
@@ -351,7 +354,7 @@ The first byte of each new QUIC stream identifies the mini-protocol:
 | `0x13` | Entry-Push | Request-Response (push) | §4.9.4 |
 | `0x14` | Relay-Entries | Request-Response, between relays that work together | §4.9.5 |
 
-Stream lifecycle: the initiator opens a bidirectional QUIC stream, writes the protocol byte, then the first message. The responder reads the protocol byte to determine the handler. Unknown protocol bytes (0x0A+) cause the stream to be reset with application error code `0x02` (unknown protocol). After 8 streams in a row that give no first byte at all, the responder closes the connection with the same code (`MAX_EMPTY_STREAMS_IN_A_ROW`; decision 2026-10-22, memory across connections, rule 9).
+Stream lifecycle: the initiator opens a bidirectional QUIC stream, writes the protocol byte, then the first message. The responder reads the protocol byte to determine the handler. A stream with an unknown protocol byte is let go: nothing is answered on it, and it ends with no error code. After 8 streams in a row that give no first byte at all (64 from a relay listed by key), the responder closes the connection with error code `0x02` (`MAX_EMPTY_STREAMS_IN_A_ROW`; decision 2026-10-22, memory across connections, rule 9). A stream that names no known protocol, or one with no limit of its own, counts as a request on the streams of entries (§9.2).
 
 > **v1 status.** `0x10` to `0x14` are the streams of a channel from its secret
 > (§4.9). They begin at `0x10`, apart from the bytes of the older kind, so
@@ -392,6 +395,12 @@ HandshakeAccept {
 }
 ```
 
+**Each is a frame of at most 1,024 bytes** (`MAX_HANDSHAKE_BYTES`): a longer
+one is refused at its length, before it is read. A node keeps only the roles
+that it knows. It never logs or shows a role, a `reject_reason` or a close
+reason in the peer's own words: only one that a node gives (decision
+2026-10-22, memory across connections, rule 15).
+
 **Every node sends `channel_digest` and `channel_count` for no channels**
 (decision 2026-11-10 (older kind), rule 7): an alpha.19 node reads them,
 and no node carries a channel they could count.
@@ -414,7 +423,7 @@ own.
 
 The responder MUST reject the handshake if:
 - `magic != 0xC0DE11A1` (reject reason: "invalid magic")
-- Handshake not received within 10 seconds of QUIC connection establishment (close connection)
+- Handshake not received within 10 seconds of QUIC connection establishment (close connection), whether or not the initiator opened a stream for it
 
 #### 4.1.4 Version Negotiation
 
@@ -767,6 +776,11 @@ EntryPulled {
   drops a channel and takes it again counts from 1 again, under another
   mark. Where the mark asked with is not the mark of the holding the relay
   has now, the channel is handed from the start, whatever `after` says.
+- **A place above the highest that the relay has given out in the holding
+  is no place** (decision 2026-10-04 §2.4, item 3), and the channel is handed
+  from the start: `next` is then below the `after` that was asked with. A
+  relay whose store was restored from a backup is asked from such places.
+  So too between relays, by `RelayChannel.places` (§4.9.5).
 - **A channel that was not proved on this connection** is answered as one
   that is not held: no entries, and the place and the mark that were asked
   with. The store is not looked at.
@@ -861,11 +875,11 @@ device sweeps its own store by a rule of its own (data-formats.md §10.1).
 Relays that their operator lists together pass entries between them without
 the proof (decision §2.4, item 6). **A listed relay is one whose key the
 operator configured** (`key` of a `[[network.bootnodes]]` entry, or one of
-the two default relays, whose keys are compiled in), once its name has
-resolved. The key is the one in the peer's certificate. A relay that is configured by address alone is not
-listed: whoever came from that address would be handed every channel. The
-stream is refused for every other peer, and a node that is no relay refuses
-it from everyone.
+the two default relays, whose keys are compiled in), whether or not its name
+resolves now. The key is the one in the peer's certificate. A relay that is
+configured by address alone is not listed: whoever came from that address
+would be handed every channel. The stream is refused for every other peer,
+and a node that is no relay refuses it from everyone.
 
 ```
 RelayChannelsAsk {
@@ -908,13 +922,18 @@ Each time is in seconds, in UTC, by the clock of the relay that says it.
 
 - **What is passed on.** An entry that a relay takes, from anyone, is passed
   on to the listed relays that are connected, but for the one it came from,
-  every 5 seconds (`ENTRY_OFFER_INTERVAL_SECS`). Nothing is tried again:
+  every 5 seconds (`ENTRY_OFFER_INTERVAL_SECS`), at most 2 MiB of entries
+  in an offer (`RELAY_OFFER_MAX_BYTES`). One offer at a time is on its way
+  to a relay: what is taken meanwhile is not offered to it (decision
+  2026-10-22, memory across connections, rule 17). Nothing is tried again:
   what did not arrive is pulled. **A head is the exception** (decision
   2026-10-24 (removal), rule 17): each head a relay stores, from a push, a
   relay it works with or a show, is offered again at each offer to each
   listed relay that has not answered for it, connected or not when it was
   taken, until that relay answers, a refusal included. One that the relay
-  no longer keeps, or that a later head was made after, waits no more. What
+  no longer keeps, or that a later head was made after, waits no more. Heads
+  have an offer of their own, one at a time as well, so that none waits
+  behind other entries. What
   waits is in memory: after a restart the pull carries what was not taken.
 - **What is pulled.** Every 10 seconds (`RELAY_ENTRY_PULL_INTERVAL_SECS`) a
   relay asks each listed relay which channels it holds, and pulls what it
@@ -1130,7 +1149,7 @@ Background tokio task, ticks every 10 seconds.
 
 | From | To | Trigger | Cost |
 |------|----|---------|------|
-| Cold | Warm | Governor step 3, `warm < warm_min` | QUIC handshake (~1-2 RTT) |
+| Cold | Warm | Governor step 3, `warm < warm_min` | QUIC handshake (~2-3 RTT, one of them the Retry of §2.3) |
 | Warm | Hot | Governor step 4 or 6, random promotion | ~0 (start data streams) |
 | Hot | Warm | Governor step 5/6, demotion/churn | ~0 (stop data streams, keep connection) |
 | Warm | Cold | Dead detection (keepalive timeout ss5.4 step 2) | Connection closed |
@@ -1677,7 +1696,7 @@ The QUIC application error codes a node closes a connection or resets a stream w
 | Code | Name | Meaning |
 |------|------|---------|
 | `0x01` | `ERR_CAPACITY` | The node holds no room for the connection (§9.1) |
-| `0x02` | `ERR_UNKNOWN_PROTOCOL` | Unknown protocol byte (§3.3); as a connection's close, 8 streams in a row that gave none |
+| `0x02` | `ERR_UNKNOWN_PROTOCOL` | A connection's close: 8 streams in a row that gave no protocol byte (§3.3) |
 | `0x03` | `ERR_RATE_LIMIT` | Over a rate limit: a stream is reset with it where a request is over, and the connection is closed with it where the peer keeps going over (§9.2) |
 | `0x04` | `ERR_STREAM_TIMEOUT` | A write that did not end within `STREAM_TIMEOUT_SECS`: the stream is reset, so that what was written and not acknowledged is let go |
 | `0x05` | `ERR_LARGE_MESSAGE_LATER` | A frame longer than a small message that the node could not take a large permit for within `STREAM_TIMEOUT_SECS` (§9.3). The node stops the stream's receive side and resets its send side with it. It counts no breach, and the same frame may be sent again as it is, a little later |
@@ -1852,7 +1871,6 @@ public_key = "cordelia_pk1..."             # Ed25519 public key (Bech32, read-on
 ```toml
 [network]
 listen_addr = "0.0.0.0:9474"              # P2P listen address
-api_addr = "127.0.0.1:9473"               # REST API listen address (127.0.0.1 or ::1 only, see below)
 role = "personal"                           # "personal" | "bootnode" | "relay" | "keeper"
 bootstrap_timeout_secs = 10              # Per-bootnode connection timeout during bootstrap
 # All stream I/O uses STREAM_TIMEOUT (10s) at the codec layer.
@@ -1865,7 +1883,7 @@ addr = "boot1.cordelia.seeddrill.ai:9474"
 addr = "boot2.cordelia.seeddrill.ai:9474"
 ```
 
-**API loopback binding (Phase 1):** Phase 1 nodes MUST bind the channels API (`api_addr`) to `127.0.0.1` or `::1` only (configuration.md SS2.9). With any other address configured, the node refuses to start, and says why. Phase 2 adds TLS and allows non-loopback binding.
+**The local API has no address:** it is a Unix socket in the data directory, for the node's own user alone (decision 2026-12-23 (socket)).
 
 ### 12.2 Governor Section
 
@@ -1985,7 +2003,7 @@ See §5.5.2 for trust scoring semantics and §5.6 for trust-driven banning.
 
 ### 13.3 Forward Compatibility
 
-The protocol version negotiation (§4.1.4) allows adding new mini-protocols and modifying existing ones without breaking older nodes. New protocol bytes (0x08+) can be added in future phases. Unknown protocol bytes cause stream reset with application error code `0x02` (unknown protocol).
+The protocol version negotiation (§4.1.4) allows adding new mini-protocols and modifying existing ones without breaking older nodes. New protocol bytes (0x08+) can be added in future phases. A stream with an unknown protocol byte is let go with no answer (§3.3), and the connection goes on.
 
 CBOR's extensibility (unknown fields preserved) means message types can gain new fields without breaking existing parsers.
 

@@ -37,7 +37,6 @@ fn test_after_start_a_read_under_the_lock_checks_nothing_again() {
         load: Default::default(),
         db: cordelia_core::lock::TimedLock::new(conn),
         identity,
-        bearer_token: "t".into(),
         home_dir: std::env::temp_dir().join("cordelia-read-ahead-test-no-such-directory"),
         started_at: std::time::Instant::now(),
         sync_errors: AtomicU64::new(0),

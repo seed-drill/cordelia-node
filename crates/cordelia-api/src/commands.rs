@@ -17,7 +17,7 @@
 //! is given. An entry and a statement travel as hex of their bytes.
 //!
 //! **No route here asks a yes** (§5): every yes is asked by the command,
-//! at a terminal. A program that holds the node's token can make these
+//! at a terminal. A program that runs as the user can make these
 //! calls itself. What it cannot do is have a phrase sign what a person
 //! was not shown.
 //!
@@ -45,8 +45,8 @@ use cordelia_storage::person::{self as held_rows, KeptAddition, State};
 
 use crate::adding::{self, Row, WouldAdd};
 use crate::at_relays;
-use crate::auth;
 use crate::error::ApiError;
+use crate::held;
 use crate::leaving::{self, Among};
 use crate::look;
 use crate::names;
@@ -65,8 +65,8 @@ fn db(state: &AppState) -> cordelia_core::lock::TimedGuard<'_, rusqlite::Connect
 /// The file that holds a device's key, in the node's data directory.
 pub const KEY_FILE: &str = "identity.key";
 
-/// A request of a command, from whoever holds the node's token, to a
-/// node that still runs under the device's key.
+/// A request of a command to a node that still runs under the device's
+/// key.
 ///
 /// The key that the node started with is the one it signs with, and the
 /// one its connections are made under. Where the file holds another, the
@@ -75,12 +75,14 @@ pub const KEY_FILE: &str = "identity.key";
 /// command, under a key that is the device's no longer. A node whose
 /// directory holds no key file has the key it was given, and is asked.
 pub(crate) fn asked(req: &HttpRequest, state: &AppState) -> Result<(), ApiError> {
-    auth::check_bearer(req, state)?;
+    held::refuse_while_held(req, state)?;
     let on_disk = std::fs::read(state.home_dir.join(KEY_FILE))
+        // Overwritten when it is dropped, as the key pair is (§16).
+        .map(zeroize::Zeroizing::new)
         .ok()
-        .and_then(|seed| <[u8; 32]>::try_from(seed).ok());
+        .filter(|seed| seed.len() == state.identity.seed().len());
     match on_disk {
-        Some(seed) if seed != *state.identity.seed() => Err(ApiError::Conflict(
+        Some(seed) if seed[..] != state.identity.seed()[..] => Err(ApiError::Conflict(
             under_the_old_key_says(std::env::consts::OS),
         )),
         _ => Ok(()),
@@ -135,12 +137,13 @@ pub fn stop_command(os: &str) -> &'static str {
 /// The one sentence that says how a node that cannot be reached is
 /// started, on the system named: the command that starts the service
 /// there ([`start_command`]), and `cordelia start` for a node that does
-/// not run as that service. Every command that names a way to start the
-/// node says this.
+/// not run as that service. A node that does not stay up says why in its
+/// log, and nowhere else. Every command that names a way to start the node
+/// says this.
 pub fn start_says(os: &str) -> String {
     format!(
         "Start it with {}. Where it does not run as the service that the install script set \
-         up, run cordelia start.",
+         up, run cordelia start. If it stops again, its log says why.",
         start_command(os)
     )
 }
@@ -523,7 +526,8 @@ pub struct ListRequest {
 /// asked for** ([`ListRequest::sent_to_no_relay`]): it is a count for
 /// each name held, over every entry of the name's channel, under the
 /// store's lock, and a status asks this route each time it is run. The
-/// answer has no such field otherwise.
+/// answer has no such field otherwise. Beside it goes what the device
+/// shares and follows ([`shared_goes`]), which the same commands say.
 pub async fn list(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -531,9 +535,21 @@ pub async fn list(
 ) -> Result<HttpResponse, ApiError> {
     asked(&req, &state)?;
     let at = state.own_channels.read();
+    let not_read = crate::shared_anew::resets_not_read_now(&state).map_err(refused)?;
+    let connected = crate::sharing::connected_relays(&state);
     let (seen, sync_on, folders, filled) = {
         let conn = db(&state);
-        let seen = look::look(&conn, &state.identity, &at, now()).map_err(refused)?;
+        let mut seen = look::look(&conn, &state.identity, &at, now()).map_err(refused)?;
+        // What the last removal reset, and whether a relay may still answer
+        // for it (decision 2026-10-24 (removal), rule 23).
+        seen.shared_made_anew = crate::shared_anew::made_at_the_last_removal(
+            &conn,
+            &state.identity.public_key(),
+            seen.applied_at,
+            &not_read,
+        )
+        .map_err(refused)?;
+        seen.shared_offers_wait = not_read.iter().any(|one| one.waits_for(&connected));
         (
             seen,
             sync_is_on(&conn)?,
@@ -571,6 +587,7 @@ pub async fn list(
         let (versions, of_names) =
             crate::names::waits_in_every_name(&db(&state), &state.identity).map_err(refused)?;
         answer["sent_to_no_relay"] = json!({ "versions": versions, "names": of_names });
+        answer["shared_goes"] = shared_goes(&db(&state)).map_err(refused)?;
     }
     answer["waiting"] = waiting(&state)?.into();
     answer["not_reached"] = not_reached(&state, &at).into();
@@ -595,6 +612,29 @@ pub async fn list(
     }
     answer["names"] = names;
     Ok(HttpResponse::Ok().json(answer))
+}
+
+/// What the device shares and follows, that goes where it begins again
+/// (decision 2026-12-23 (forgetting), rule 4): each shared channel this
+/// person files, by its name, and each repository the device follows, as
+/// `owner/name`, each in the order of their names.
+fn shared_goes(conn: &rusqlite::Connection) -> Result<serde_json::Value, PersonError> {
+    let mut channels: Vec<String> = crate::sharing::filed(conn)?
+        .iter()
+        .map(|filing| crate::messages::cleaned(&filing.name))
+        .collect();
+    let mut repositories: Vec<String> = cordelia_storage::follows::follows(conn)?
+        .into_iter()
+        .map(
+            |follow| match crate::git_list::Identity::from_text(&follow.identity) {
+                Some(of) => crate::following::name_of(&of),
+                None => crate::messages::cleaned(&follow.identity),
+            },
+        )
+        .collect();
+    channels.sort();
+    repositories.sort();
+    Ok(json!({ "channels": channels, "repositories": repositories }))
 }
 
 /// What the personal channel holds, from the report of the last sync
@@ -671,7 +711,7 @@ pub async fn add_look(
     let device = key_of("device", &body.device)?;
     let label = body.label.as_deref().unwrap_or(NO_LABEL);
     adding::would_add(&db(&state), &state.identity, &device, label).map_err(refused)?;
-    if !crate::kem::waited_for(&state, &device)
+    if !crate::kem::waited_for(&state, &device, crate::kem::AskAt::EachRelay)
         .await
         .map_err(refused)?
     {
@@ -790,8 +830,7 @@ pub struct AcceptRequest {
 /// Refused, with nothing kept, where no hand-over could be taken as the
 /// device stands: it was removed, it is in a fork, or it is alone under a
 /// phrase with sync on. Refused too where the device stands in another
-/// row than the yes named, as a conflict; and a ninth key
-/// ([`adding::type_key`]).
+/// row than the yes named, as a conflict ([`adding::type_key`]).
 pub async fn accept(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -1188,7 +1227,9 @@ pub async fn change_prepare(
             (State::Applied | State::Fork, _, _) if too_many => Err(ApiError::BadRequest(format!(
                 "this device knows of {} removed devices, and a change lists all of them. A \
                  change lists at most {MAX_STATEMENT_REMOVED}. No change can be made on this \
-                 device. Nothing was done.",
+                 device. Nothing was done. To go on, give one of your devices a new device ID. \
+                 Run `cordelia init --new-key` on it. Then add it again from another device, and \
+                 make the change on it.",
                 removed.len()
             ))),
             (State::Applied | State::Fork, false, true) => Err(ApiError::BadRequest(
@@ -1240,11 +1281,36 @@ pub async fn change_prepare(
         .iter()
         .map(written)
         .collect::<Result<_, _>>()?;
+    let mut anothers: Vec<serde_json::Value> = Vec::new();
+    for one in crate::lists::anothers(&conn).map_err(refused)? {
+        anothers.push(json!({
+            "key": written(&one.key)?,
+            "label": one.label,
+            "by": written(&one.by)?,
+        }));
+    }
     let kept = held_rows::additions(&conn)?;
+    let mut in_lists: Vec<serde_json::Value> = Vec::new();
+    for record in asked_about(&kept) {
+        let lists = crate::following::lists_that_name(&conn, &record.key).map_err(refused)?;
+        for (repository, label) in lists {
+            in_lists.push(json!({
+                "key": written(&record.key)?,
+                "label": label,
+                "repository": repository,
+            }));
+        }
+    }
     let additions: Vec<String> = asked_about(&kept)
         .into_iter()
         .map(|kept| hex::encode(&kept.record))
         .collect();
+    // When this device first saw each: the time in a record is the word of
+    // the device that made it (decision 2026-10-04 §6).
+    let first_seen = asked_about(&kept)
+        .into_iter()
+        .map(|kept| Ok((written(&kept.key)?, json!(kept.seen_at))))
+        .collect::<Result<serde_json::Map<_, _>, ApiError>>()?;
     let standing: Vec<String> = standing(&held.statement.statement, &kept)
         .into_iter()
         .map(|kept| hex::encode(&kept.record))
@@ -1256,8 +1322,32 @@ pub async fn change_prepare(
     // that counts, with what undoes it; the command names those of the
     // devices it removes.
     let own_relays = crate::sharing::own_relays(&state);
-    let (shared_names, shared_unreached, shared_past_bound, shared_acts) =
-        crate::shared_anew::at_a_removal(&conn, &own_relays).map_err(refused)?;
+    let (shared_names, shared_unreached, shared_past_bound, shared_acts, kept_in) =
+        crate::shared_anew::at_a_removal(&conn, &state.identity.public_key(), &own_relays)
+            .map_err(refused)?;
+    let shown = |stay: &[crate::shared_anew::StaysThere]| {
+        stay.iter()
+            .map(|one| {
+                let by = one.by.as_ref().map(written).transpose()?;
+                Ok(json!({
+                    "key": written(&one.key)?,
+                    "shown": one.shown,
+                    "by": by,
+                    "unnamed": one.unnamed,
+                }))
+            })
+            .collect::<Result<Vec<serde_json::Value>, ApiError>>()
+    };
+    let mut shared_kept: Vec<serde_json::Value> = Vec::new();
+    for kept in &kept_in {
+        let movers = kept.movers.iter().map(written);
+        shared_kept.push(json!({
+            "name": kept.name,
+            "movers": movers.collect::<Result<Vec<_>, _>>()?,
+            "by_the_list": kept.by_the_list.as_deref().map(shown).transpose()?,
+            "by_labels": shown(&kept.by_labels)?,
+        }));
+    }
     // Each repository this device follows: a removal says to take the
     // removed device's access away there (decision 2026-10-24, rule 24).
     // A device that can still push there can change the list.
@@ -1270,8 +1360,14 @@ pub async fn change_prepare(
     for named in shared_acts {
         acts_handed.push(json!({
             "maker": written(&named.maker)?,
-            "line": named.line(),
+            "act": named.act,
         }));
+    }
+    // And each device whose move a list's yes went on with: its removal
+    // ends that (decision 2026-11-06 (joining), rule 2.8).
+    let mut ties_handed = Vec::new();
+    for (maker, line) in crate::following::ties_a_removal_ends(&conn).map_err(refused)? {
+        ties_handed.push(json!({ "maker": written(&maker)?, "line": line }));
     }
     // The ML-KEM key of each device a change may list, signed by it, as
     // this device holds them (decision 2026-12-16 (post-quantum seals),
@@ -1316,7 +1412,14 @@ pub async fn change_prepare(
         // key known to be removed, which it lists (rule 20).
         "heads": heads,
         "removed": removed,
+        // Each key the person named as another person's, with the device
+        // that did: a removal passes over one (rule 6).
+        "anothers": anothers,
+        // Each device added since that a repository's list names, with the
+        // name it gives: a removal shows whose it is.
+        "in_lists": in_lists,
         "additions": additions,
+        "first_seen": first_seen,
         "standing": standing,
         // Each device that has said that it left: a person is asked
         // about each (§7.1).
@@ -1328,7 +1431,13 @@ pub async fn change_prepare(
         "shared_channels": shared_names,
         "shared_unreached": shared_unreached,
         "shared_past_bound": shared_past_bound,
+        // Who stays in each that the removal resets, beside the person's
+        // own devices: by a repository's list, and by the labels, with the
+        // device whose label keeps each. The command shows the one that
+        // will hold, by who the change lists.
+        "shared_kept": shared_kept,
         "shared_acts": acts_handed,
+        "shared_ties": ties_handed,
         "repositories": repositories,
         "look": seen,
     })))
@@ -1458,20 +1567,25 @@ pub async fn change_make(
     // 2026-10-10 §3.5): the person's own devices stay, and the keys a list
     // or a label of the person's keeps, never a removed one. A renewal or a
     // settlement that removes nobody changes none.
+    //
+    // The change is made, whatever becomes of these: an error here is no
+    // answer that says it was not. Each channel that was not reset stays not
+    // clean, and the end of the command names it, with what resets it.
     let made_anew = {
         let conn = db(&state);
-        let removed =
-            cordelia_storage::meta::get(&conn, cordelia_storage::meta::PERSON_REMOVED_A_KEY)
-                .map_err(|e| refused(PersonError::Storage(e)))?
-                .is_some();
-        match removed {
-            true => {
-                let own = crate::sharing::own_relays(&state);
-                crate::shared_anew::anew_at_removal(&conn, &state.identity, &own, now())
-                    .map_err(refused)?
+        let reset = || {
+            let removed =
+                cordelia_storage::meta::get(&conn, cordelia_storage::meta::PERSON_REMOVED_A_KEY)?;
+            if removed.is_none() {
+                return Ok(Vec::new());
             }
-            false => Vec::new(),
-        }
+            let own = crate::sharing::own_relays(&state);
+            crate::shared_anew::anew_at_removal(&conn, &state.identity, &own, now())
+        };
+        reset().unwrap_or_else(|e: PersonError| {
+            tracing::error!(error = %e, "a removal was made, and not every shared channel was reset");
+            Vec::new()
+        })
     };
     state.own_channels.written();
     state.own_channels.ask_whole();
@@ -1489,6 +1603,7 @@ mod tests {
     use super::*;
 
     use cordelia_crypto::addition::Addition;
+    use cordelia_crypto::phrase::Phrase;
     use cordelia_crypto::statement::Device;
 
     use crate::adding::add_device;
@@ -1948,7 +2063,7 @@ exit 0"#,
                 start_says(os),
                 format!(
                     "Start it with {start}. Where it does not run as the service that the install \
-                     script set up, run cordelia start."
+                     script set up, run cordelia start. If it stops again, its log says why."
                 )
             );
             assert!(!start_says(os).starts_with("Start it with cordelia start"));
@@ -2109,6 +2224,7 @@ exit 0"#,
             no_room: None,
             another_form: 0,
             refuses: None,
+            read_short_since: None,
             reach: Default::default(),
             key: None,
         };
@@ -2164,6 +2280,7 @@ exit 0"#,
             no_room: None,
             another_form: 0,
             refuses: None,
+            read_short_since: None,
             reach: Default::default(),
             key: None,
         };
@@ -2456,15 +2573,36 @@ exit 0"#,
         state: &web::Data<AppState>,
         settle: bool,
     ) -> Result<serde_json::Value, ApiError> {
-        let req = actix_web::test::TestRequest::post()
-            .insert_header(("Authorization", "Bearer t"))
-            .to_http_request();
+        let req = actix_web::test::TestRequest::post().to_http_request();
         let answered =
             change_prepare(req, state.clone(), web::Json(PrepareRequest { settle })).await?;
         let body = actix_web::body::to_bytes(answered.into_body())
             .await
             .unwrap();
         Ok(serde_json::from_slice(&body).unwrap())
+    }
+
+    /// A command that makes a change is handed each device of the person's
+    /// whose move the follow of a repository went on with, with what a
+    /// removal of it ends (decision 2026-11-06 (joining), rule 2.8): the
+    /// list then decides no longer who stays.
+    #[actix_web::test]
+    async fn test_a_change_is_handed_each_device_whose_move_a_follow_went_on_with() {
+        use cordelia_storage::follows;
+        let mut s = Several::of_one_person(2);
+        s.change(0, &[0, 1], &[]);
+        let desktop = s.key(1);
+        let (conn, repository) = (&s[0].conn, "example.org/team/project");
+        follows::follow(conn, repository, "origin", "/work/project", s.now).unwrap();
+        follows::set_channel(conn, repository, &[7; 32]).unwrap();
+        follows::moved(conn, Some(&[7; 32]), &[8; 32], &[desktop]).unwrap();
+        let state = web::Data::new(state_of(s.machines.remove(0)));
+        let handed = prepared(&state, false).await.unwrap();
+        let ties = handed["shared_ties"].as_array().unwrap();
+        assert_eq!(ties.len(), 1, "{ties:?}");
+        assert_eq!(ties[0]["maker"], json!(written(&desktop).unwrap()));
+        let line = ties[0]["line"].as_str().unwrap();
+        assert!(line.contains(repository), "{line}");
     }
 
     /// A command that makes a change is handed every key that the device
@@ -2558,7 +2696,9 @@ exit 0"#,
         for settle in [false, true] {
             match prepared(&state, settle).await {
                 Err(ApiError::BadRequest(said)) => {
-                    assert!(said.contains("knows of 257 removed devices"), "{said}")
+                    assert!(said.contains("knows of 257 removed devices"), "{said}");
+                    // The way on, in the refusal's own words.
+                    assert!(said.contains("cordelia init --new-key"), "{said}");
                 }
                 other => panic!("{other:?}"),
             }
@@ -2572,6 +2712,144 @@ exit 0"#,
                 }
                 other => panic!("{other:?}"),
             }
+        }
+    }
+
+    /// A change is made on the node of `state`, as a command makes one: with
+    /// what the node hands it, `goes` removed with each key it added, at any
+    /// depth, that counts, and each other device of the change followed
+    /// kept. The keys the change lists as removed.
+    async fn removes(
+        state: &web::Data<AppState>,
+        phrase: &Phrase,
+        goes: &[[u8; 32]],
+    ) -> Vec<[u8; 32]> {
+        use cordelia_crypto::statement::SignedStatement;
+        let handed = prepared(state, false).await.unwrap();
+        assert_eq!(handed["heads"], json!([]));
+        let bytes = |what: &serde_json::Value| hex::decode(what.as_str().unwrap()).unwrap();
+        let applied = SignedStatement::from_bytes(&bytes(&handed["statement"])).unwrap();
+        let mut removed: Vec<[u8; 32]> = goes.to_vec();
+        for key in handed["removed"].as_array().unwrap() {
+            removed.push(decode_public_key(key.as_str().unwrap()).unwrap());
+        }
+        let stay: Vec<Device> = applied
+            .statement
+            .devices
+            .iter()
+            .filter(|device| !removed.contains(&device.key))
+            .cloned()
+            .collect();
+        let kem = crate::several::kem_keys_of(stay.iter().map(|device| device.key));
+        let held = Entry::from_wire(&bytes(&handed["entry"]))
+            .unwrap()
+            .check()
+            .unwrap();
+        let own = state.identity.public_key();
+        let entry = crate::change::prepare_change(&applied, &own, stay, &removed, &kem)
+            .unwrap()
+            .sign(phrase, &held, &[])
+            .unwrap();
+        let req = actix_web::test::TestRequest::post().to_http_request();
+        let body = MakeRequest {
+            entry: hex::encode(entry.to_wire()),
+            over: handed["over"].as_str().unwrap().to_string(),
+            heads: Vec::new(),
+        };
+        change_make(req, state.clone(), web::Json(body))
+            .await
+            .unwrap();
+        let conn = db(state);
+        assert!(person::follows_a_clear_change(&conn).unwrap());
+        let held = person::held(&conn).unwrap().unwrap();
+        assert_eq!(held.state, State::Applied);
+        assert_eq!(
+            held.statement.statement.number,
+            applied.statement.number + 1
+        );
+        held.statement.statement.removed
+    }
+
+    /// A removal is made, and the route says so, also where a reset after it
+    /// fails (decision 2026-10-24 (removal), rule 24): an error there would
+    /// be read as that nothing was made. The channel stays not clean, and the
+    /// device names it with what resets it.
+    #[actix_web::test]
+    async fn a_removal_is_made_whatever_becomes_of_its_resets() {
+        let mut s = crate::shared::tests::bob(2);
+        let channel = crate::shared::tests::holds(&s, 0, 7, "review", s.now + 1);
+        let fails = "CREATE TRIGGER fails BEFORE UPDATE OF unreached ON shared_anew_not_clean
+                     BEGIN SELECT RAISE(ABORT, 'no room on the disk'); END";
+        s[0].conn.execute_batch(fails).unwrap();
+        let desktop = s.key(1);
+        let phrase = Phrase::parse(crate::several::WORDS).unwrap();
+        let laptop = web::Data::new(state_of(s.machines.remove(0)));
+        assert_eq!(removes(&laptop, &phrase, &[desktop]).await, [desktop]);
+        let conn = db(&laptop);
+        assert!(crate::shared_anew::is_not_clean(&conn, &channel.id).unwrap());
+        let told = crate::shared_anew::notices(&conn).unwrap();
+        let resets = "cordelia shared reset review";
+        assert!(
+            told.iter()
+                .any(|(_, kind, says)| *kind == "not_clean" && says.contains(resets))
+        );
+    }
+
+    /// A removal is made after one of a device that had signed hundreds of
+    /// records, on the device that made the first and on one that applied
+    /// it (decision 2026-10-24 (removal), rules 6 and 20): a removal
+    /// removes devices, and a key whose record never counted was none.
+    /// So is a renewal. The tablet is removed first, and then the phone,
+    /// which had signed as many under the change that removed the tablet.
+    #[actix_web::test]
+    async fn a_removal_is_made_after_one_of_a_device_that_signed_hundreds_of_records() {
+        let (laptop, desktop, tablet, phone) = (0, 1, 2, 3);
+        let mut s = Several::of_one_person(4);
+        s.change(laptop, &[laptop, desktop, tablet, phone], &[]);
+        s.meet(&[laptop, desktop, tablet, phone]);
+        let on = [&s[laptop].conn, &s[desktop].conn];
+        let (tablets, never) =
+            crate::several::signs_many(&s[tablet].identity, 1_000, 256, &on, s.now);
+        let (tablet_key, phone_key) = (s.key(tablet), s.key(phone));
+        let phone = crate::several::identity_of(phone as u16);
+        let phrase = Phrase::parse(crate::several::WORDS).unwrap();
+        let mut listed = vec![tablet_key, tablets[0], tablets[1]];
+        listed.sort_unstable();
+
+        let mut machines = std::mem::take(&mut s.machines).into_iter();
+        let laptop = web::Data::new(state_of(machines.next().unwrap()));
+        let desktop = web::Data::new(state_of(machines.next().unwrap()));
+        assert_eq!(removes(&laptop, &phrase, &listed).await, listed);
+        // The desktop applies it.
+        let shown = |on: &web::Data<AppState>, by: &web::Data<AppState>| {
+            let entry = person::kept_followed(&db(by)).unwrap().unwrap();
+            let conn = db(on);
+            let was = person::shown(&conn, &on.identity, &entry, now()).unwrap();
+            assert!(matches!(was, person::Shown::Applied(_)), "{was:?}");
+        };
+        shown(&desktop, &laptop);
+        for on in [&laptop, &desktop] {
+            let conn = db(on);
+            assert!(person::follows_a_clear_change(&conn).unwrap());
+            assert_eq!(held_rows::removed_keys(&conn).unwrap(), listed);
+            assert!(!person::who_counts(&conn).unwrap().counts(&never[0]));
+        }
+
+        // The phone does the same, on the change that removed the tablet,
+        // and is removed on the desktop.
+        let (phones, _) = {
+            let (on, other) = (db(&laptop), db(&desktop));
+            crate::several::signs_many(&phone, 2_000, 256, &[&on, &other], now())
+        };
+        let goes = [phone_key, phones[0], phones[1]];
+        listed.extend(goes);
+        listed.sort_unstable();
+        assert_eq!(removes(&desktop, &phrase, &goes).await, listed);
+        shown(&laptop, &desktop);
+        // And each device renews: nobody goes, and the list stays.
+        for (on, other) in [(&laptop, &desktop), (&desktop, &laptop)] {
+            assert_eq!(removes(on, &phrase, &[]).await, listed);
+            shown(other, on);
         }
     }
 }

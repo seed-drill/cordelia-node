@@ -265,16 +265,13 @@ Mutual authentication via QUIC TLS 1.3 with self-signed certificates binding Ed2
 
 ### 5.2 REST API Authentication
 
-Bearer token authentication for SDK-to-node localhost connections (channels-api.md SS1.3).
+> **v1 status.** Replaced ([decision 2026-12-23](../decisions/2026-12-23-the-local-api-on-a-socket.md)):
+> the API is a Unix socket in the data directory, and answers the node's own
+> user alone. There is no token, no address and no port, and `cordelia init`
+> makes no `node-token`.
 
-**Mechanism:**
-- Token: 32 bytes CSPRNG, hex-encoded (64 chars), generated at `cordelia init` (ecies-envelope-encryption.md SS2.5)
-- Transport: `Authorization: Bearer <hex>` HTTP header
-- Storage: `~/.cordelia/node-token` (mode 0600)
-- Scope: All API endpoints except `/api/v1/health` (unauthenticated liveness probe)
-- Missing or invalid token returns `401 unauthorized`
-
-**Binding:** The REST API MUST bind to `127.0.0.1` or `::1` only (configuration.md SS2.9). With any other address configured, the node refuses to start (operations.md SS5.4). The bearer token is a local secret; it is not transmitted over the P2P network.
+Gone (decision 2026-12-23 (socket), rules 1 and 3): the bearer token, its file
+and its header, and the address that the API was bound to.
 
 ---
 

@@ -353,6 +353,23 @@ impl ConnectionTracker {
     }
 }
 
+/// The address that a peer at `addr` is counted under, by every limit for
+/// an address: how many connections it may have, what it may ask, push and
+/// be handed, the new channels it may make a relay take, and how long it is
+/// refused for (decision 2026-10-22 (memory), rule 16). An IPv4 address is
+/// counted whole, one shown mapped into IPv6 as the same address. An IPv6
+/// address is counted by its /64: a network gives a host one as a rule, and
+/// the host may take any address in it.
+pub fn counted_under(addr: IpAddr) -> IpAddr {
+    match addr.to_canonical() {
+        IpAddr::V6(ip) => {
+            let [a, b, c, d, ..] = ip.segments();
+            std::net::Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0).into()
+        }
+        four => four,
+    }
+}
+
 /// Compute subnet key: /24 for IPv4, /48 for IPv6. This is how the large
 /// permits group peers' addresses too (decision 2026-10-22 (memory), rule
 /// 2): at most one permit is held for each subnet.
@@ -390,6 +407,23 @@ mod tests {
         // Two IPv4-mapped addresses in different /24s do not share a key.
         let other: IpAddr = "::ffff:198.51.100.7".parse().unwrap();
         assert_ne!(subnet_key(mapped), subnet_key(other));
+    }
+
+    /// Every address of one /64 is counted as one, and an IPv4 address by
+    /// itself, however it is shown (decision 2026-10-22 (memory), rule 16).
+    #[test]
+    fn an_ipv6_address_is_counted_by_its_64() {
+        let under = |addr: &str| counted_under(addr.parse().unwrap()).to_string();
+        assert_eq!(under("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::");
+        assert_eq!(under("2001:db8:1:2:ffff::1"), "2001:db8:1:2::");
+        assert_eq!(under("2001:db8:1:3::1"), "2001:db8:1:3::");
+        assert_eq!(under("203.0.113.7"), "203.0.113.7");
+        assert_eq!(under("::ffff:203.0.113.7"), "203.0.113.7");
+        // Its subnet is the one that the address itself is in.
+        for addr in ["2001:db8:1:2:3:4:5:6", "203.0.113.7", "::ffff:203.0.113.7"] {
+            let addr: IpAddr = addr.parse().unwrap();
+            assert_eq!(subnet_key(counted_under(addr)), subnet_key(addr));
+        }
     }
 
     #[test]

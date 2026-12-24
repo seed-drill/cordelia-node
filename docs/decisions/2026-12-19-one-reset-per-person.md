@@ -11,6 +11,7 @@
 - `shared rename` refuses a channel that is not clean on the device, with the words of `shared move`. A second review of the build found that the maker's own entry still vouched for its rename after it had marked the channel.
 - For a channel made (`shared new`), the test stays rule 25's: any device that counts may have signed its entry, so a rename does not change it. No device that has not read the removal can hold such a card.
 - Rule 5's words are in the code (`A_RESET_ELSEWHERE`), and say it in other words: "follows" is an old word, and a person reads no "hold".
+- **Rule 7 added on 23 December 2026, and built:** once a device knows of a removal, a channel whose filing in force is a take is not clean there.
 **Cited as**: "decision 2026-12-19 (one reset), rule 2".
 **Amends**: decision 2026-10-24 (removal), rule 23 (the person's ruling of 2 November, "made anew once on each device") and rule 25 (amended 13 November), and the shared record's item 66. It keeps every other rule of the removal record.
 
@@ -36,7 +37,7 @@ These are of main at 400c48b2, read for this record.
 
 ## 2. The rules
 
-**Rule 1. A reset writes the record of a channel made.** Where the device knows of a removal, each reset writes `made/<new channel ID>` in the personal channel of the change that the device follows. This is the same entry, written the same way, as at `shared new` (`write_made`). It is written in `make_anew_of`, so that it covers every reset: `shared reset`, the reset at a removal, the reset owed after a recovery, and the reset after the switch. The maker keeps the new channel as first held clean under that change.
+**Rule 1. A reset writes the record of a channel made.** Where the device knows of a removal, each reset writes `made/<new channel ID>` in the personal channel of the change that the device follows. This is the same entry, written the same way, as at `shared new` (`write_made`). It is written in `make_anew_of`, so that it covers every reset: `shared reset`, the reset at a removal, the reset owed after a recovery, and the reset after the switch. The maker keeps the new channel as first held clean under that change. A channel that no list files is filed again just before its reset (decision 2026-10-24 (removal), rule 23, amended 23 December). That filing writes no entry `made/`: the old channel is not clean, and the entry is of the new one.
 
 **Rule 2. A channel that a device of the person made anew under the change followed is clean on the person's other devices.** `made_under_the_change_followed` and `ask_again` also take a filing in force that came as made anew, where all of these hold:
 - the personal channel of the change that this device follows holds `made/<its ID>`;
@@ -68,6 +69,12 @@ A reset at a removal is not so. It leaves out a device of the person whose ML-KE
 
 **Rule 6. A removal still marks every channel held.** A removal makes each shared channel that the person holds not clean, as rule 23 says. This includes a channel whose repository line already leaves out the removed key. The card of every shared channel carries its seed (`shared_anew.rs`, line 1394), and the card is filed in the person's lists. Every key in the devices list could read those lists until the removal. The line's `without` covers only the channel's own table of keys: it is used for other people's hand-overs and new lines. So no record shows that the removed key never read the seed. The reviewer's finding of 19 December (the hold on the MacBook) is a hold of this rule. It is not a fault.
 
+**Rule 7. Once a device knows of a removal, a channel whose filing in force is a take is not clean there** (added 23 December). It is asked of the filing alone, at each read of the lists, and marks the channel where it has no mark. A mark kept already stays as it is.
+
+- **Why:** rule 23 of the removal record says already that a channel taken after a removal is clean nowhere until it is reset. A device keeps no record of first holding a channel that it holds clean as made anew out of a clean one (section 1). So the filing itself is asked.
+- **It marks nothing that was clean.** A removal marks every channel held when a device comes to know of it (rule 6), whoever filed it. A channel taken after it is marked where it is first held. What clears either is a reset, or rule 2's test, which asks for a filing made or made anew. So a take in force with no mark is one that came later, over a filing that was made or made anew.
+- **It needs no record and no step at the upgrade.** A device of this version that finds such a take in its lists marks the channel at its first read.
+
 ## 3. Why it is safe
 
 The argument is the one of rule 25, amended 13 November. It applies in the same way to a channel made anew.
@@ -92,6 +99,8 @@ What a removed key could still do is unchanged. It holds every seed that the per
 - **Rules 3 and 4 run once,** at the first whole pass at which the device stands applied under a clear change (as built).
 - **A move that a device of the person does not see in force.** A device that has not read the removal can move to the offer, and put the card in a list the removed key reads. A device of the person does not see it where its act is dated older than the one in force, or never comes, or a later act of another device takes its place before the device reads it. Then each device that holds the channel clean writes there. Before this record, only the maker did. The move can be made only in the window of the removal record, section 8, which T16 names. But the exposure lasts: the person's devices write where the removed key reads until the channel is reset, or a removal marks it.
 - **A channel made anew past its bound** gets no record at the upgrade (rule 4). Reset it again, as now.
+- **A take after a removal costs a reset** (rule 7), a take in the window among them, and an honest one that crosses the filing of another of the person's devices. Each device of the person's that reads it holds the channel not clean, shows amber, and sends nothing there until one of them resets it.
+- **A move in the window, of a channel held clean as made anew out of a clean one,** is not asked of (rule 7 asks of a take alone). A device that had not read the removal can make one only from the old channel, which it must itself have taken, or moved to, in that window. Rule 2's test is not asked there on purpose. `shared move` writes no entry `made/`, so two of the person's devices that each moved to one offer would mark the channel, and the person would reset it for nothing. If `shared move` wrote the entry, a device that holds the old channel not clean would take the new one as clean, on the word of a device that had not read why. Each is worse than the limit. The device that made the move marks the channel itself once it reads the removal (rule 6): it shows amber, and asks for the reset that ends the exposure. Until then the person's other devices write there.
 
 ## 5. What does not change
 
@@ -112,6 +121,7 @@ What a removed key could still do is unchanged. It holds every seed that the per
 - Rule 4, the upgrade: a channel that the version before marked on the second device is clean after the first start, once the first device has written its late entry.
 - A rename on another of the person's devices keeps the channel clean. A rename on a device that holds it not clean makes it not clean on the others.
 - Rule 3 writes nothing for a reset at a removal.
+- Rule 7: a take in force marks a channel held clean as made anew out of a clean one, on the device that reset it or moved to it and on the one that followed. So it does on a database of the version before, at the first read. The time of a mark stays as it was set. A take before any removal marks nothing, and nor do two moves to one offer after one. A move in the window is marked on the device that made it, once it reads the removal.
 - The words of rule 5, with their source in `PLAIN_SOURCES`.
 - The threat model's T16 and property 16 tests still pass.
 

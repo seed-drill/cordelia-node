@@ -1,6 +1,6 @@
 [package]
 name = "cordelia-api"
-description = "REST API endpoints, bearer token auth, Prometheus metrics, health checks"
+description = "REST API endpoints, Prometheus metrics, health checks"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -25,9 +25,6 @@ zeroize = { workspace = true }
 # The seven categories of characters that the messages' commands take out
 # of a name, a label, a subject or a link, and escape in a body.
 unicode-general-category = { workspace = true }
-# The node's token is compared in constant time. The crypto crates
-# already bring it: this adds no crate to the build.
-subtle = "2.6.1"
 
 [target.'cfg(unix)'.dependencies]
 # To kill git's process group at its deadline. Tokio already brings it:

@@ -61,7 +61,14 @@ fn self_signed_cert_naming(
     named: &[u8; 32],
 ) -> Result<(Vec<u8>, Vec<u8>), TransportError> {
     let bech32_pk = encode_public_key(named).map_err(|e| TransportError::CertGen(e.to_string()))?;
+    self_signed_cert_with_cn(identity, bech32_pk)
+}
 
+/// A certificate signed with `identity`'s key whose Subject CN is `cn`.
+fn self_signed_cert_with_cn(
+    identity: &NodeIdentity,
+    cn: String,
+) -> Result<(Vec<u8>, Vec<u8>), TransportError> {
     // rcgen needs the Ed25519 seed in PKCS#8 DER format
     let pkcs8_der = ed25519_seed_to_pkcs8(identity.seed());
     let pkcs8_key = PrivatePkcs8KeyDer::from(pkcs8_der.clone());
@@ -72,7 +79,7 @@ fn self_signed_cert_naming(
         .map_err(|e| TransportError::CertGen(e.to_string()))?;
     params
         .distinguished_name
-        .push(rcgen::DnType::CommonName, bech32_pk);
+        .push(rcgen::DnType::CommonName, cn);
 
     let now = time::OffsetDateTime::now_utc();
     params.not_before = now;
@@ -189,8 +196,37 @@ fn transport_with(limits: Limits) -> quinn::TransportConfig {
 /// accepts: `Endpoint::connect_with` and `Incoming::accept_with`.
 #[derive(Clone)]
 pub struct ListedConfigs {
-    pub client: ClientConfig,
+    client: rustls::ClientConfig,
+    client_transport: Arc<quinn::TransportConfig>,
     pub server: Arc<ServerConfig>,
+}
+
+/// The key that answered a dial and was refused there, once TLS has proved
+/// it: empty until then, and for a dial that no other key answered.
+pub type RefusedKey = Arc<std::sync::OnceLock<[u8; 32]>>;
+
+impl ListedConfigs {
+    /// The config of one dial of a relay listed by key, which only one of
+    /// `keys` may answer (decision 2026-10-17 §1). **Any other key is
+    /// refused inside the TLS handshake, before this node's certificate is
+    /// sent:** whoever answers at a relay's address without its key does
+    /// not learn which node dialled. The key refused is in the second
+    /// value. `None` refuses no key: a relay at the address was given none.
+    pub fn client_for(
+        &self,
+        keys: Option<&[[u8; 32]]>,
+    ) -> Result<(ClientConfig, RefusedKey), TransportError> {
+        let refused = RefusedKey::default();
+        let mut tls = self.client.clone();
+        if let Some(keys) = keys {
+            tls.dangerous()
+                .set_certificate_verifier(Arc::new(CordeliaServerVerifier {
+                    only: Some((keys.to_vec(), refused.clone())),
+                }));
+        }
+        let config = quic_client(tls, self.client_transport.clone())?;
+        Ok((config, refused))
+    }
 }
 
 /// The configs of a connection with a relay listed by key, under
@@ -198,7 +234,8 @@ pub struct ListedConfigs {
 pub fn listed_configs(identity: &NodeIdentity) -> Result<ListedConfigs, TransportError> {
     let (cert_der, key_der) = generate_self_signed_cert(identity)?;
     Ok(ListedConfigs {
-        client: client_config_with(cert_der.clone(), key_der.clone(), listed_transport_config())?,
+        client: client_tls(cert_der.clone(), key_der.clone())?,
+        client_transport: Arc::new(listed_transport_config()),
         server: Arc::new(server_config_with(
             cert_der,
             key_der,
@@ -232,6 +269,13 @@ fn server_config_with(
             .map_err(|e| TransportError::Tls(e.to_string()))?,
     ));
     server_config.transport_config(Arc::new(transport));
+    // No token for a later connection (QUIC's NEW_TOKEN; quinn gives two,
+    // good for two weeks): it would pass for an address that answered from
+    // someone who is no longer there (decision 2026-10-22, memory across
+    // connections, rule 13). Each connection's own Retry says it.
+    let mut no_tokens = quinn::ValidationTokenConfig::default();
+    no_tokens.sent(0);
+    server_config.validation_token_config(no_tokens);
 
     Ok(server_config)
 }
@@ -307,21 +351,26 @@ fn client_config_with_cert(
     client_config_with(cert_der, key_der, transport_config())
 }
 
-/// A client config with `transport` in place of a node's own: a relay's
-/// listed by key ([`listed_configs`]), or, in the tests, a stand-in peer's.
+/// A client config with `transport` in place of a node's own: in the
+/// tests, a stand-in peer's.
 fn client_config_with(
     cert_der: Vec<u8>,
     key_der: Vec<u8>,
     transport: quinn::TransportConfig,
 ) -> Result<ClientConfig, TransportError> {
-    let tls_config = client_tls(cert_der, key_der)?;
+    quic_client(client_tls(cert_der, key_der)?, Arc::new(transport))
+}
 
+/// A client config of `tls`, with the settings of `transport`.
+fn quic_client(
+    tls: rustls::ClientConfig,
+    transport: Arc<quinn::TransportConfig>,
+) -> Result<ClientConfig, TransportError> {
     let mut client_config = ClientConfig::new(Arc::new(
-        quinn::crypto::rustls::QuicClientConfig::try_from(tls_config)
+        quinn::crypto::rustls::QuicClientConfig::try_from(tls)
             .map_err(|e| TransportError::Tls(e.to_string()))?,
     ));
-    client_config.transport_config(Arc::new(transport));
-
+    client_config.transport_config(transport);
     Ok(client_config)
 }
 
@@ -344,7 +393,7 @@ fn client_tls_with(
         .with_safe_default_protocol_versions()
         .map_err(|e| TransportError::Tls(e.to_string()))?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(CordeliaServerVerifier))
+        .with_custom_certificate_verifier(Arc::new(CordeliaServerVerifier { only: None }))
         .with_client_auth_cert(vec![cert], key.into())
         .map_err(|e| TransportError::Tls(e.to_string()))?;
 
@@ -505,8 +554,10 @@ pub fn extract_peer_node_id(cert_chain: &[CertificateDer<'_>]) -> Result<[u8; 32
         .ok_or_else(|| TransportError::IdentityBinding("no CN in certificate subject".into()))?
         .as_str()
         .map_err(|e| TransportError::IdentityBinding(format!("CN is not UTF-8: {e}")))?;
+    // The error does not quote the name, which is the peer's own words, and
+    // is logged (decision 2026-10-22, memory across connections, rule 15).
     let named = cordelia_crypto::bech32::decode_public_key(cn)
-        .map_err(|e| TransportError::IdentityBinding(format!("invalid Bech32 CN: {e}")))?;
+        .map_err(|_| TransportError::IdentityBinding("the CN names no node key".into()))?;
     if named != key {
         return Err(TransportError::IdentityBinding(
             "certificate names a key other than its own".into(),
@@ -571,10 +622,15 @@ fn sig_verify_algos() -> &'static rustls::crypto::WebPkiSupportedAlgorithms {
 
 /// Server certificate verifier: accepts any self-signed Ed25519
 /// certificate that names its own key ([`extract_peer_node_id`]). TLS then
-/// proves the peer holds that key. Whether that key is the node the caller
-/// meant to reach is the caller's question.
+/// proves the peer holds that key.
 #[derive(Debug)]
-struct CordeliaServerVerifier;
+struct CordeliaServerVerifier {
+    /// The keys that may answer this dial, and where the key that answered
+    /// goes if it is none of them ([`ListedConfigs::client_for`]). `None`
+    /// where any key may: whether it is the node the caller meant to reach
+    /// is then the caller's question.
+    only: Option<(Vec<[u8; 32]>, RefusedKey)>,
+}
 
 impl rustls::client::danger::ServerCertVerifier for CordeliaServerVerifier {
     fn verify_server_cert(
@@ -599,13 +655,27 @@ impl rustls::client::danger::ServerCertVerifier for CordeliaServerVerifier {
         Err(rustls::Error::General("TLS 1.2 not supported".into()))
     }
 
+    /// The peer's proof that it holds its certificate's key. The keys that
+    /// may answer are asked here, after the proof, so that a key named as
+    /// the one that answered is one the peer holds. rustls writes this
+    /// node's certificate only once this has passed.
     fn verify_tls13_signature(
         &self,
         message: &[u8],
         cert: &CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, sig_verify_algos())
+        let proved =
+            rustls::crypto::verify_tls13_signature(message, cert, dss, sig_verify_algos())?;
+        if let Some((keys, refused)) = &self.only {
+            let answered = extract_peer_node_id(std::slice::from_ref(cert))
+                .map_err(|e| rustls::Error::General(e.to_string()))?;
+            if !keys.contains(&answered) {
+                let _ = refused.set(answered);
+                return Err(rustls::CertificateError::ApplicationVerificationFailure.into());
+            }
+        }
+        Ok(proved)
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
@@ -710,6 +780,23 @@ mod tests {
         );
     }
 
+    /// A certificate whose name is no key is refused, and the error does not
+    /// quote the name (decision 2026-10-22, memory across connections, rule
+    /// 15): it is a peer's own words, and the error is logged.
+    #[test]
+    fn a_certificate_that_names_no_key_is_refused_and_not_quoted() {
+        let own = NodeIdentity::generate().unwrap();
+        let of_another_kind = cordelia_crypto::bech32::bech32_encode("words", &[7; 32]).unwrap();
+        for words in ["a peer's words\nERROR", &of_another_kind, ""] {
+            let (cert_der, _) = self_signed_cert_with_cn(&own, words.into()).unwrap();
+            let err = extract_peer_node_id(&[CertificateDer::from(cert_der)]).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "identity binding error: the CN names no node key"
+            );
+        }
+    }
+
     /// Two nodes, connected: the client's end and the server's.
     async fn connected() -> (quinn::Connection, quinn::Connection, Endpoint, Endpoint) {
         let server_id = NodeIdentity::generate().unwrap();
@@ -728,6 +815,114 @@ mod tests {
             .unwrap();
         let server_end = accepting.await.unwrap();
         (client_end, server_end, client, server)
+    }
+
+    /// A server's check of a client's certificate that keeps each key it is
+    /// sent, whether or not the handshake then ends well.
+    #[derive(Debug, Default)]
+    struct Sees(std::sync::Mutex<Vec<[u8; 32]>>);
+
+    impl rustls::server::danger::ClientCertVerifier for Sees {
+        fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
+            &[]
+        }
+
+        fn verify_client_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            intermediates: &[CertificateDer<'_>],
+            now: UnixTime,
+        ) -> Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
+            let sent = extract_peer_node_id(std::slice::from_ref(end_entity)).unwrap();
+            self.0.lock().unwrap().push(sent);
+            CordeliaClientVerifier.verify_client_cert(end_entity, intermediates, now)
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            CordeliaClientVerifier.verify_tls12_signature(message, cert, dss)
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            CordeliaClientVerifier.verify_tls13_signature(message, cert, dss)
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            CordeliaClientVerifier.supported_verify_schemes()
+        }
+    }
+
+    /// Decision 2026-10-17 §1. A host that answers at a relay's address
+    /// with another key is not sent the dialling node's certificate, so it
+    /// does not learn which node dialled. The dial names the key that the
+    /// host proved. The relay's own key is sent the certificate, and so is
+    /// any key where a relay there was given none.
+    #[tokio::test]
+    async fn a_key_that_is_not_the_relays_is_not_told_who_dialled() {
+        within("a_key_that_is_not_the_relays_is_not_told", 30, async {
+            let (device, answers) = (
+                NodeIdentity::generate().unwrap(),
+                NodeIdentity::generate().unwrap(),
+            );
+            let (own, answered) = (device.public_key(), answers.public_key());
+            let sees = Arc::new(Sees::default());
+            let (cert, key) = generate_self_signed_cert(&answers).unwrap();
+            let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(tls_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_client_cert_verifier(sees.clone())
+                .with_single_cert(
+                    vec![CertificateDer::from(cert)],
+                    PrivatePkcs8KeyDer::from(key).into(),
+                )
+                .unwrap();
+            tls.alpn_protocols = vec![b"cordelia/1".to_vec()];
+            let config = ServerConfig::with_crypto(Arc::new(
+                quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap(),
+            ));
+            let host = Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
+            let at = host.local_addr().unwrap();
+            let client = create_client_endpoint(&device, "127.0.0.1".parse().unwrap()).unwrap();
+            let configs = listed_configs(&device).unwrap();
+
+            let relay = [9u8; 32];
+            for (keys, refuses) in [
+                (Some(vec![relay]), true),
+                (Some(vec![relay, answered]), false),
+                (None, false),
+            ] {
+                let accepting = {
+                    let host = host.clone();
+                    tokio::spawn(async move { host.accept().await.unwrap().await })
+                };
+                let (config, refused) = configs.client_for(keys.as_deref()).unwrap();
+                let dialled = client.connect_with(config, at, "cordelia").unwrap().await;
+                let accepted = accepting.await.unwrap();
+                let sent = std::mem::take(&mut *sees.0.lock().unwrap());
+                match refuses {
+                    true => {
+                        assert_eq!(sent, [[0u8; 32]; 0], "the host was sent a certificate");
+                        assert!(accepted.is_err() && dialled.is_err());
+                        assert_eq!(refused.get(), Some(&answered));
+                    }
+                    false => {
+                        assert_eq!(sent, [own]);
+                        assert!(accepted.is_ok() && dialled.is_ok(), "{accepted:?}");
+                        assert_eq!(refused.get(), None);
+                    }
+                }
+            }
+        })
+        .await;
     }
 
     /// Both ends of one connection export the same value from its TLS
@@ -1168,7 +1363,7 @@ mod tests {
         assert_eq!(listed, (1_048_576, 2_097_152, 2_097_152, 64));
         let configs = listed_configs(&id).unwrap();
         assert_eq!(limits_of(&listed_transport_config()), listed);
-        assert_eq!(limits_of(&configs.client), listed);
+        assert_eq!(limits_of(&configs.client_for(None).unwrap().0), listed);
         assert_eq!(limits_of(&configs.server.transport), listed);
 
         let every_peer = (

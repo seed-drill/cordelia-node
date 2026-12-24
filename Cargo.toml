@@ -11,7 +11,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.2.0-alpha.27"
+version = "0.2.0-alpha.28"
 edition = "2024"
 license = "AGPL-3.0-only"
 repository = "https://github.com/seed-drill/cordelia-node"
@@ -77,8 +77,8 @@ rcgen = "0.13"
 rustls = { version = "0.23", features = ["ring", "aws_lc_rs"] }
 
 # HTTP API
-# The macros alone: the local API speaks HTTP/1.1 on the loopback address,
-# and takes no compressed body, no cookie and no websocket.
+# The macros alone: the local API speaks HTTP/1.1 on a Unix socket, and
+# takes no compressed body, no cookie and no websocket.
 actix-web = { version = "4", default-features = false, features = ["macros"] }
 # Not used directly: actix-web brings it. Before 2.9.1 a graceful stop
 # could wait for ever (#99), so the node asks for one after that.

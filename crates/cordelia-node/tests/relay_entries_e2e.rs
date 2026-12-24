@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use cordelia_core::protocol::{
     BAN_THRESHOLD, ENTRY_REQUESTS_PER_PEER_PER_MINUTE, ERR_RATE_LIMIT, ERR_UNKNOWN_PROTOCOL,
-    MAX_EMPTY_STREAMS_IN_A_ROW, MAX_ENTRY_NAME_AND_VALUE_BYTES, MAX_ITEM_BYTES,
-    MAX_SLOTS_SHOWN_ON_A_CONNECTION, NEW_ENTRY_CHANNELS_PER_ADDRESS_PER_HOUR,
-    PUSH_BYTES_PER_PEER_PER_MINUTE,
+    MAX_CONNECTIONS_PER_IP, MAX_EMPTY_STREAMS_IN_A_ROW, MAX_EMPTY_STREAMS_IN_A_ROW_LISTED,
+    MAX_ENTRY_NAME_AND_VALUE_BYTES, MAX_ITEM_BYTES, MAX_SLOTS_SHOWN_ON_A_CONNECTION,
+    NEW_ENTRY_CHANNELS_PER_ADDRESS_PER_HOUR, PUSH_BYTES_PER_PEER_PER_MINUTE,
 };
 use cordelia_crypto::entry::{CheckedEntry, Entry, Inside, Value};
 use cordelia_crypto::identity::NodeIdentity;
@@ -85,7 +85,26 @@ fn key_of(node: &Node) -> [u8; 32] {
 /// sent on it. (A port that a test node was given can be another
 /// process's by the time a client dials it.)
 async fn client_to(identity: Arc<NodeIdentity>, at: u16, key: [u8; 32]) -> Result<Client, String> {
-    let endpoint = transport::create_endpoint(&identity, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let from = "127.0.0.1:0".parse().unwrap();
+    client_to_from(identity, at, key, from).await
+}
+
+/// Connect a new client to `relay`, from the address `from` of this
+/// machine.
+async fn client_from(from: &str, relay: &Node) -> Result<Client, String> {
+    let identity = Arc::new(NodeIdentity::generate().unwrap());
+    let from = format!("{from}:0").parse().unwrap();
+    client_to_from(identity, relay.p2p, key_of(relay), from).await
+}
+
+/// [`client_to`], from the address `from` of this machine.
+async fn client_to_from(
+    identity: Arc<NodeIdentity>,
+    at: u16,
+    key: [u8; 32],
+    from: std::net::SocketAddr,
+) -> Result<Client, String> {
+    let endpoint = transport::create_endpoint(&identity, from).unwrap();
     let port = endpoint.local_addr().unwrap().port();
     let mut manager = connection::ConnectionManager::new(
         identity.clone(),
@@ -1157,14 +1176,19 @@ async fn what_is_no_request_for_its_stream_counts_as_pushed() {
     );
 }
 
-/// A connection is counted under the address it was made from, for as
-/// long as it lasts. A client that has had its address's share of new
-/// channels moves its end of the connection to another address of this
-/// machine. The relay sees it there, and still takes no new channel from
-/// it, pushed or shown: one that it counted under the address the
-/// connection has now would take 256 more.
+/// A connection is counted under the address it was made from, and closed
+/// once its peer is at another (decision 2026-10-22 (memory), rule 16). A
+/// client that has had its address's share of new channels moves its end
+/// of the connection to another address of this machine. The relay takes
+/// no new channel from it there, and closes the connection. A connection
+/// that is made from the new address is counted there, and has its share;
+/// one that is made from the first meets the share that was used up.
+///
+/// Not on a Mac: its loopback has 127.0.0.1 alone, and this moves to
+/// 127.0.0.2. Nothing of the rule goes by the system.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_connection_that_moves_keeps_the_allowance_of_the_address_it_was_made_from() {
+#[cfg_attr(target_os = "macos", ignore = "its loopback has one address")]
+async fn a_connection_that_moves_is_closed_and_keeps_no_allowance_of_either_address() {
     let relay = relay_started(None);
     let client = client_of(&relay).await.expect("the client connects");
     let first = |c: u16| client.made(c, 5, "notes.md", "a small text").to_wire();
@@ -1173,67 +1197,44 @@ async fn a_connection_that_moves_keeps_the_allowance_of_the_address_it_was_made_
         let answers = client.push((from..to).map(first).collect()).await.unwrap();
         assert!(answers.iter().all(|answer| *answer == PushAnswer::Stored));
     }
-    let over = EntryRefused::OverLimit;
-    assert_eq!(
-        client.push(vec![first(256)]).await.unwrap(),
-        [PushAnswer::Refused(over)]
-    );
+    let over = [PushAnswer::Refused(EntryRefused::OverLimit)];
+    assert_eq!(client.push(vec![first(256)]).await.unwrap(), over);
 
     // It moves: its end of the connection is at 127.0.0.2 from now on.
-    let before = client.conn.remote_address();
     let moved = std::net::UdpSocket::bind("127.0.0.2:0").unwrap();
-    let port = moved.local_addr().unwrap().port();
     client.manager.endpoint().rebind(moved).unwrap();
-    // The relay comes to see it there: it says so of its peers.
-    let key = cordelia_crypto::bech32::encode_public_key(&client.identity.public_key()).unwrap();
-    let mut seen = String::new();
-    for _ in 0..60 {
-        // What it asks meanwhile is answered as before.
-        assert!(client.pull(1, NO_MARK, 0).await.entries.is_empty());
-        let peers = relay.get("/api/v1/peers").unwrap_or_default();
-        seen = peers["peers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|peer| peer["key"] == key.as_str())
-            .and_then(|peer| peer["address"].as_str())
-            .unwrap_or_default()
-            .to_string();
-        if seen == format!("127.0.0.2:{port}") {
-            break;
+    // The relay closes the connection at a tick of its governor, once it
+    // has heard from the new address. What is asked of it until then is
+    // counted where it was.
+    let closed = async {
+        loop {
+            if let Ok(answers) = client.push(vec![first(256)]).await {
+                assert_eq!(answers, over, "a new address's allowance");
+            }
+            if client.conn.close_reason().is_some() {
+                break client.conn.closed().await;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
+    };
+    let closed = tokio::time::timeout(Duration::from_secs(60), closed)
+        .await
+        .expect("a connection that moved was not closed");
     assert_eq!(
-        seen,
-        format!("127.0.0.2:{port}"),
-        "the relay did not see the connection move"
+        connection::what_ended(&closed),
+        "closed by peer: moved (code 0)"
     );
-    assert_eq!(client.conn.remote_address(), before);
-
-    // A new channel from where it is now: refused as before, pushed and
-    // shown. The allowance is the one of the address it connected from.
-    for c in [256, 257] {
-        assert_eq!(
-            client.push(vec![first(c)]).await.unwrap(),
-            [PushAnswer::Refused(over)],
-            "{c}"
-        );
-        assert_eq!(
-            client.show(first(c)).await.unwrap(),
-            ShowAnswer::Refused(over),
-            "{c}"
-        );
-        assert_eq!(held(&relay, c), None);
-    }
     assert_eq!(holds(&relay), 256 * SMALL);
-    // And a connection that is made from the first address meets the
-    // same allowance: used up.
-    let other = client_of(&relay).await.expect("another client connects");
-    assert_eq!(
-        other.push(vec![first(258)]).await.unwrap(),
-        [PushAnswer::Refused(over)]
-    );
+
+    // Made again from each address: counted where it is made.
+    for (from, answer) in [("127.0.0.1", over), ("127.0.0.2", [PushAnswer::Stored])] {
+        let other = client_from(from, &relay).await.expect("a client connects");
+        assert_eq!(
+            other.push(vec![first(258)]).await.unwrap(),
+            answer,
+            "{from}"
+        );
+    }
 }
 
 /// The limits by address bound what a connection pushes in a minute, and
@@ -1567,7 +1568,6 @@ async fn small_entries_count_for_what_they_take() {
 /// fifteen left while it has under 29 connections (issue #40: 16).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_addresss_allowance_outlasts_its_connections() {
-    use cordelia_core::protocol::MAX_CONNECTIONS_PER_IP;
     let relay = relay_started(None);
     let connected = || -> usize {
         relay
@@ -1855,8 +1855,12 @@ async fn a_relay_whose_cap_came_down_drops_its_newest_channels_when_it_starts() 
 }
 
 /// A relay drops the channels from their secrets that nobody has used
-/// for 90 days: when it starts, and each hour after. One that was used
-/// 89 days ago stays. A channel that went is taken again as a new one.
+/// for 90 days: once a node that connects to it has agreed what time it is,
+/// and each hour after. Until one has, it drops none: a relay whose clock
+/// is wrong lets nobody connect, and loses nothing (decision 2026-12-23
+/// (forgetting), rule 1). One that was used 89 days ago stays. A channel
+/// that went is taken again as a new one. So it is of a channel in use that
+/// holds only a delete, stored 91 days ago.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_relay_drops_what_nobody_has_used_for_90_days() {
     const DAY: i64 = 24 * 60 * 60;
@@ -1866,9 +1870,18 @@ async fn a_relay_drops_what_nobody_has_used_for_90_days() {
     let identity = {
         let client = client_of(&relay).await.expect("the client connects");
         let first = |c: u16| client.made(c, 5, "notes.md", "a small text").to_wire();
+        let gone = Inside {
+            name: "notes.md".into(),
+            value: Value::Delete,
+            chain: Some(Vec::new()),
+        };
+        let deleted = Entry::seal(&secret(3), &client.identity, 5, &gone).unwrap();
         assert_eq!(
-            client.push(vec![first(1), first(2)]).await.unwrap(),
-            [PushAnswer::Stored, PushAnswer::Stored]
+            client
+                .push(vec![first(1), first(2), deleted.to_wire()])
+                .await
+                .unwrap(),
+            [PushAnswer::Stored, PushAnswer::Stored, PushAnswer::Stored]
         );
         client.identity.clone()
     };
@@ -1888,12 +1901,34 @@ async fn a_relay_drops_what_nobody_has_used_for_90_days() {
                 .unwrap();
             assert_eq!(changed, 1, "{c}");
         }
+        let changed = db
+            .execute(
+                "UPDATE entries SET stored_at = stored_at - ?1 WHERE channel_id = ?2",
+                rusqlite::params![91 * DAY, channel(3).as_slice()],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
     }
     relay.start();
     wait_for("relay healthy again", &[&relay], 30, || healthy(&relay));
-    wait_for("the unused channel goes", &[&relay], 30, || {
-        held(&relay, 1).is_none().then_some(())
-    });
+    // Its loop begins within REPUSH_INTERVAL_SECS, and its first sweep with
+    // it: nobody has connected.
+    std::thread::sleep(Duration::from_secs(
+        cordelia_core::protocol::REPUSH_INTERVAL_SECS + 5,
+    ));
+    for c in [1, 3] {
+        assert!(
+            held(&relay, c).is_some(),
+            "a relay alone dropped channel {c}"
+        );
+    }
+    let _agrees = client_of(&relay).await.expect("a client connects");
+    wait_for(
+        "the unused channel and the delete go",
+        &[&relay],
+        30,
+        || (held(&relay, 1).is_none() && held(&relay, 3).is_none()).then_some(()),
+    );
     assert!(held(&relay, 2).is_some(), "a channel used 89 days ago went");
     assert_eq!(holds(&relay), SMALL);
 
@@ -1995,11 +2030,11 @@ async fn opens_holding(conn: &quinn::Connection, held: &[u8]) -> Result<(), Stri
     Ok(())
 }
 
-/// Opens streams that hold nothing on `conn`, as many in a row as close
-/// it, and says that the other end closed it, with its code for a stream
-/// that names no protocol.
-async fn is_closed_for_empty_streams(conn: &quinn::Connection) {
-    for _ in 0..MAX_EMPTY_STREAMS_IN_A_ROW {
+/// Opens `most` streams that hold nothing on `conn`, as many in a row as
+/// close it, and says that the other end closed it, with its code for a
+/// stream that names no protocol.
+async fn is_closed_for_empty_streams(conn: &quinn::Connection, most: u32) {
+    for _ in 0..most {
         if opens_holding(conn, &[]).await.is_err() {
             break;
         }
@@ -2041,7 +2076,7 @@ async fn a_peer_whose_streams_hold_nothing_is_closed_and_costs_nothing_after() {
     let served = client.push(Vec::new()).await;
     assert!(served.is_ok(), "after unknown streams: {served:?}");
 
-    is_closed_for_empty_streams(&client.conn).await;
+    is_closed_for_empty_streams(&client.conn, MAX_EMPTY_STREAMS_IN_A_ROW).await;
     let open = || {
         let text = relay.get_text("/api/v1/metrics/load");
         value_of(&text, "cordelia_connections_open")
@@ -2067,7 +2102,51 @@ async fn a_device_closes_a_relay_whose_streams_hold_nothing() {
         .await
         .expect("the device did not connect")
         .unwrap();
-    is_closed_for_empty_streams(&conn).await;
+    is_closed_for_empty_streams(&conn, MAX_EMPTY_STREAMS_IN_A_ROW).await;
+}
+
+/// A relay listed by key may leave as many streams empty in a row as it
+/// may have open at once, which is more than another peer (decision
+/// 2026-10-22 (memory), rules 9 and 12): it is served after three times
+/// what closes another, and closed at its own number.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listed_relay_may_leave_as_many_streams_empty_as_it_may_open() {
+    let (relay, listed) = relay_that_lists_the_test().await;
+    let (_manager, conn) = listed.connects_to(&relay).await;
+    const { assert!(3 * MAX_EMPTY_STREAMS_IN_A_ROW < MAX_EMPTY_STREAMS_IN_A_ROW_LISTED) };
+    for _ in 0..3 * MAX_EMPTY_STREAMS_IN_A_ROW {
+        opens_holding(&conn, &[]).await.unwrap();
+    }
+    is_served_as_a_relay(&conn).await;
+    is_closed_for_empty_streams(&conn, MAX_EMPTY_STREAMS_IN_A_ROW_LISTED).await;
+}
+
+/// A stream that names no protocol that the relay knows, or one that it
+/// serves nothing on and that has no count of its own, counts as a request
+/// on the streams of entries (decision 2026-10-22 (memory), rule 9): once
+/// a connection has opened as many of them within a minute as it may make
+/// requests, a request is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_that_names_no_protocol_counts_as_a_request() {
+    let relay = relay_started(None);
+    let client = client_of(&relay).await.expect("the client connects");
+    assert!(client.push(Vec::new()).await.is_ok());
+    let began = std::time::Instant::now();
+    // The handshake's own byte: a relay reads one handshake, and that was
+    // before this.
+    let bytes = [0x7f, Protocol::Handshake.as_byte()];
+    for n in 1..ENTRY_REQUESTS_PER_PEER_PER_MINUTE as usize {
+        opens_holding(&client.conn, &[bytes[n % 2]]).await.unwrap();
+    }
+    assert!(
+        began.elapsed() < Duration::from_secs(50),
+        "the streams took {:?}: they were not all opened within one minute",
+        began.elapsed()
+    );
+    assert!(
+        client.push(Vec::new()).await.is_err(),
+        "a request beyond the count was answered"
+    );
 }
 
 /// A personal node answers none of the streams of entries, from its own
@@ -2249,5 +2328,230 @@ async fn a_relay_checkpoints_its_store_on_its_timer_and_at_a_clean_stop() {
         log.contains("the store's log was written back and truncated"),
         "{}",
         relay.log_tail()
+    );
+}
+
+// ── Who a relay keeps a place for (decision 2026-10-22 (memory), rule 13) ──
+
+/// The first flights of `n` connections: for each, the datagrams that a
+/// client of this version sends to open it, taken where they arrive.
+async fn first_flights(n: usize) -> Vec<Vec<Vec<u8>>> {
+    let identity = NodeIdentity::generate().unwrap();
+    let here = "127.0.0.1".parse().unwrap();
+    let client = transport::create_client_endpoint(&identity, here).unwrap();
+    let taken = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let at = taken.local_addr().unwrap();
+    let _opening: Vec<_> = (0..n)
+        .map(|_| client.connect(at, "cordelia").unwrap())
+        .collect();
+    // A first packet names its connection after its first byte, its
+    // version and a length (RFC 9000 §17.2).
+    let mut flights: std::collections::HashMap<Vec<u8>, Vec<Vec<u8>>> = Default::default();
+    let mut datagram = vec![0u8; 2048];
+    loop {
+        let wait = Duration::from_millis(if flights.len() < n { 5_000 } else { 200 });
+        let Ok(read) = tokio::time::timeout(wait, taken.recv(&mut datagram)).await else {
+            break;
+        };
+        let packet = datagram[..read.unwrap()].to_vec();
+        let named = packet[6..6 + usize::from(packet[5])].to_vec();
+        flights.entry(named).or_default().push(packet);
+    }
+    assert_eq!(flights.len(), n, "a client did not send its first packet");
+    flights.into_values().collect()
+}
+
+/// A first packet is no connection until its address has answered
+/// (decision 2026-10-22 (memory), rule 13). As many first packets as one
+/// address may have connections reach a relay from addresses that never
+/// answer it. The relay asks each to show its address, in one packet that
+/// is smaller than what it was sent, and keeps nothing of it: a client at
+/// the same address then connects at once, and nobody is turned away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_packet_whose_address_never_answers_takes_no_place_at_a_relay() {
+    let relay = relay_started(None);
+    let mut silent = Vec::new();
+    for flight in first_flights(MAX_CONNECTIONS_PER_IP).await {
+        let from = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        from.connect(("127.0.0.1", relay.p2p)).await.unwrap();
+        for datagram in &flight {
+            from.send(datagram).await.unwrap();
+        }
+        silent.push(from);
+    }
+    // The relay has looked at each once it answers it.
+    let mut answers = Vec::new();
+    for from in &silent {
+        let mut answer = vec![0u8; 2048];
+        let read = tokio::time::timeout(Duration::from_secs(10), from.recv(&mut answer))
+            .await
+            .expect("the relay did not answer a first packet")
+            .unwrap();
+        answers.push((answer[0], read));
+    }
+    client_of(&relay)
+        .await
+        .map(|_| ())
+        .expect("first packets that nobody answers for hold every place of an address");
+    for (first, read) in answers {
+        // A Retry, of QUIC version 1 (RFC 9000 §17.2.5).
+        assert_eq!(first & 0xf0, 0xf0, "answered with another packet");
+        assert!(read < 1200, "{read}");
+    }
+    let said = relay.get_text("/api/v1/metrics/load");
+    for why in ["address", "subnet", "bound", "refused_for_a_time"] {
+        let away = format!("cordelia_connections_turned_away_total{{why=\"{why}\"}}");
+        assert_eq!(value_of(&said, &away), 0, "{why}");
+    }
+}
+
+/// The test itself, as a relay that another lists by key and address.
+struct Listed {
+    identity: Arc<NodeIdentity>,
+    endpoint: quinn::Endpoint,
+    port: u16,
+}
+
+/// A relay, started, that lists the test by key and address.
+async fn relay_that_lists_the_test() -> (Node, Listed) {
+    let identity = Arc::new(NodeIdentity::generate().unwrap());
+    let endpoint = transport::create_endpoint(&identity, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = endpoint.local_addr().unwrap().port();
+    let key = cordelia_crypto::bech32::encode_public_key(&identity.public_key()).unwrap();
+    let mut relay = node_with_relays(
+        "relay",
+        "relay",
+        &[(format!("127.0.0.1:{port}"), Some(key))],
+    );
+    relay.start();
+    wait_for("relay healthy", &[&relay], 30, || healthy(&relay));
+    let listed = Listed {
+        identity,
+        endpoint,
+        port,
+    };
+    (relay, listed)
+}
+
+impl Listed {
+    /// Connect to `relay`, from the port that it lists. The connection
+    /// lasts as long as the manager is kept.
+    async fn connects_to(self, relay: &Node) -> (connection::ConnectionManager, quinn::Connection) {
+        let roles = vec!["relay".to_string()];
+        let mut manager =
+            connection::ConnectionManager::new(self.identity, self.endpoint, roles, self.port);
+        let at = format!("127.0.0.1:{}", relay.p2p).parse().unwrap();
+        let relay_id = manager
+            .connect_to(at)
+            .await
+            .expect("the listed relay was turned away");
+        let conn = manager.get_connection(&relay_id).unwrap().clone();
+        (manager, conn)
+    }
+}
+
+/// The relay at the other end of `conn` serves it as one that it lists.
+async fn is_served_as_a_relay(conn: &quinn::Connection) {
+    let asked = WireMessage::RelayChannelsAsk(RelayChannelsAsk {
+        after: [0; 32],
+        limit: 1,
+    });
+    let answer = ask_on(conn, Protocol::RelayEntries, asked).await;
+    assert!(
+        matches!(answer, Ok(WireMessage::RelayChannelsHeld(_))),
+        "{answer:?}"
+    );
+}
+
+/// A relay listed by key is not turned away for how many connections are
+/// open (decision 2026-10-22 (memory), rule 13): the link between relays
+/// carries removals. A relay lists another by key and address, and holds
+/// as many connections as that address may have. One more from the address
+/// is turned away. The listed relay, from its own port and with its key,
+/// connects, and is served as the relay it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_listed_by_key_connects_where_its_address_has_its_share() {
+    let (relay, listed) = relay_that_lists_the_test().await;
+    let mut clients = Vec::new();
+    for _ in 0..MAX_CONNECTIONS_PER_IP {
+        clients.push(client_of(&relay).await.expect("a client connects"));
+    }
+    assert!(
+        client_of(&relay).await.is_err(),
+        "the address had more than its share"
+    );
+
+    let (_manager, conn) = listed.connects_to(&relay).await;
+    is_served_as_a_relay(&conn).await;
+    for client in &clients {
+        assert!(client.conn.close_reason().is_none());
+    }
+}
+
+/// A relay's log holds nothing that a peer wrote (decision 2026-10-22
+/// (memory), rule 15): a peer says a role of its own words in its
+/// handshake, and closes with a reason of its own; and another closes so
+/// before it opens a stream. The relay logs each, at every level, and none
+/// of the words. A handshake longer than its bound is refused, and another
+/// client connects as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relays_log_holds_nothing_that_a_peer_wrote() {
+    const WORDS: &str = "words-of-a-peer";
+    let relay = relay_started(None);
+    let at: std::net::SocketAddr = format!("127.0.0.1:{}", relay.p2p).parse().unwrap();
+    let saying = |role: String| {
+        let identity = Arc::new(NodeIdentity::generate().unwrap());
+        let endpoint =
+            transport::create_endpoint(&identity, "127.0.0.1:0".parse().unwrap()).unwrap();
+        connection::ConnectionManager::new(identity, endpoint, vec![role, "relay".into()], 9474)
+    };
+
+    let mut peer = saying(format!("{WORDS}\nERROR"));
+    let relay_id = peer.connect_to(at).await.expect("the peer connects");
+    let conn = peer.get_connection(&relay_id).unwrap().clone();
+    let key = peer.connect_context().public_key;
+    let shown = cordelia_crypto::bech32::encode_public_key(&key).unwrap();
+    let peer_id = format!("peer={} ", &shown["cordelia_pk1".len()..][..8]);
+    let key = hex::encode(key);
+    conn.close(9u32.into(), WORDS.as_bytes());
+    let log = || without_colour(&std::fs::read_to_string(relay.log()).unwrap());
+    wait_for(
+        "the relay says the connection closed",
+        &[&relay],
+        30,
+        || {
+            log()
+                .lines()
+                .any(|line| line.contains("peer connection closed") && line.contains(&peer_id))
+                .then_some(())
+        },
+    );
+    assert!(log().contains("roles=[\"relay\"]"), "{}", log());
+
+    // A close before any stream.
+    let early = NodeIdentity::generate().unwrap();
+    let early = transport::create_endpoint(&early, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let conn = early.connect(at, "cordelia").unwrap().await.unwrap();
+    conn.close(9u32.into(), WORDS.as_bytes());
+    wait_for("the relay says the accept failed", &[&relay], 30, || {
+        let failed = |line: &str| line.contains("inbound accept failed") && line.contains("code 9");
+        log().lines().any(failed).then_some(())
+    });
+
+    // A role that takes the handshake over its bound.
+    let mut long = saying(WORDS.repeat(100));
+    assert!(long.connect_to(at).await.is_err());
+    client_of(&relay).await.expect("another client connects");
+    assert!(!log().contains(WORDS), "{}", log());
+    // Nor a peer's whole key, but at debug (operations.md §6.4).
+    let with_key: Vec<String> = log()
+        .lines()
+        .filter(|line| line.contains(&key))
+        .map(String::from)
+        .collect();
+    assert!(!with_key.is_empty());
+    assert!(
+        with_key.iter().all(|line| line.contains("DEBUG")),
+        "{with_key:?}"
     );
 }

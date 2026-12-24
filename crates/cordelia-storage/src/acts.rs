@@ -10,7 +10,8 @@
 //!   of §5.1 that the device stood in when its yes was said. A pair
 //!   channel is read only with such a key, and only for an hour after it
 //!   was typed (§2.2). A key with which a hand-over was taken is spent:
-//!   it stays, to say what became of it, and reads nothing more.
+//!   it stays, to say what became of it, and reads nothing more. A key
+//!   that is typed takes the place of every key that is not spent (§16).
 //! - **The keys that a statement left out** (`person_left_out`): each key
 //!   that this device counted as a device before a statement it applied,
 //!   and that is in neither of that statement's lists (§8). Such a device
@@ -74,13 +75,21 @@ fn typed_from_row(row: &rusqlite::Row) -> rusqlite::Result<TypedKey> {
 /// A person typed `key` at `now`, where the device stood in the row
 /// named `stood`. It takes the place of what was kept of that key: typed
 /// again, a key that was spent reads again, for its hour, in the row it
-/// was typed in this time.
+/// was typed in this time. **And it takes the place of every other key
+/// that is not spent** (decision 2026-10-04 §16): the last key that a
+/// person typed is the one they mean, so a key typed wrongly reads
+/// nothing once the right one is typed.
 pub fn type_key(
     conn: &Connection,
     key: &[u8; 32],
     stood: &str,
     now: i64,
 ) -> Result<(), CordeliaError> {
+    conn.execute(
+        "DELETE FROM person_typed_keys WHERE key != ?1 AND taken_at IS NULL",
+        params![key.as_slice()],
+    )
+    .map_err(storage)?;
     conn.execute(
         "INSERT INTO person_typed_keys (key, typed_at, taken_at, said, stood)
          VALUES (?1, ?2, NULL, NULL, ?3)
@@ -396,15 +405,15 @@ pub fn forget_cleared_but(conn: &Connection, prefix: &[u8]) -> Result<usize, Cor
 
 /// Keep nothing of what a person typed, cleared or is to be told: for a
 /// device that leaves the phrase it followed (decision 2026-10-04 §5.2).
-/// Returns how many rows went.
-pub fn forget_all(conn: &Connection) -> Result<usize, CordeliaError> {
-    let mut gone = 0;
-    for table in [
-        "person_typed_keys",
-        "person_left_out",
-        "person_cleared",
-        "person_left",
-    ] {
+/// `but` is the key that a device moves by, where it moves to another
+/// person's devices: whoever takes the hand-over spends that key after
+/// (decision 2026-10-04 §16). Returns how many rows went.
+pub fn forget_all(conn: &Connection, but: Option<&[u8; 32]>) -> Result<usize, CordeliaError> {
+    let mut gone = match but {
+        Some(but) => forget_other_typed_keys(conn, but)?,
+        None => forget_every_typed_key(conn)?,
+    };
+    for table in ["person_left_out", "person_cleared", "person_left"] {
         gone += conn
             .execute(&format!("DELETE FROM {table}"), [])
             .map_err(storage)?;
@@ -424,8 +433,9 @@ mod tests {
         let conn = db::open_in_memory().unwrap();
         let (one, other) = ([1u8; 32], [2u8; 32]);
         assert_eq!(typed_key(&conn, &one).unwrap(), None);
-        type_key(&conn, &one, "no_phrase", 100).unwrap();
         type_key(&conn, &other, "alone", 90).unwrap();
+        assert!(spend_typed_key(&conn, &other, 90, 95, "joined").unwrap());
+        type_key(&conn, &one, "no_phrase", 100).unwrap();
         let kept = typed_key(&conn, &one).unwrap().unwrap();
         assert_eq!(
             (kept.key, kept.typed_at, kept.taken_at, kept.said.clone()),
@@ -454,8 +464,15 @@ mod tests {
         assert_eq!(again.stood, "several");
         assert_eq!(typed_keys(&conn).unwrap().len(), 2);
 
-        // Every key but one is forgotten, and then every key.
+        // A key that is typed takes the place of each that is not spent
+        // (decision 2026-10-04 §16), and of no other.
         type_key(&conn, &[7u8; 32], "several", 300).unwrap();
+        assert_eq!(typed_key(&conn, &one).unwrap(), None);
+        assert_eq!(typed_keys(&conn).unwrap().len(), 2);
+
+        // Every key but one is forgotten, and then every key.
+        assert!(spend_typed_key(&conn, &[7u8; 32], 300, 310, "joined").unwrap());
+        type_key(&conn, &one, "several", 400).unwrap();
         assert_eq!(forget_other_typed_keys(&conn, &one).unwrap(), 2);
         let left: Vec<[u8; 32]> = typed_keys(&conn)
             .unwrap()
@@ -558,7 +575,7 @@ mod tests {
         type_key(&conn, &one, "no_phrase", 100).unwrap();
         note_left_out(&conn, &one, "laptop", 2, 100).unwrap();
         note_left(&conn, &one, &other, 2, 100).unwrap();
-        assert_eq!(forget_all(&conn).unwrap(), 4);
+        assert_eq!(forget_all(&conn, None).unwrap(), 4);
         assert!(!is_cleared(&conn, &one).unwrap());
         assert!(typed_keys(&conn).unwrap().is_empty());
         assert!(left_out(&conn).unwrap().is_empty());

@@ -9,7 +9,7 @@
 
 > **v1 status.** **The schema is one baseline and the steps after it**
 > ([decision record of 2026-11-10 (older kind)](../decisions/2026-11-10-removing-the-older-kind.md),
-> rule 5; `crates/cordelia-storage/src/schema.rs`). Its version is 36.
+> rule 5; `crates/cordelia-storage/src/schema.rs`). Its version is 39.
 >
 > - **The baseline is alpha.19's schema, exactly,** at step 33
 >   (`crates/cordelia-storage/src/baseline.sql`, made from alpha.19's own
@@ -27,11 +27,39 @@
 >   (`shared_switch_owed`): each is reset once after the switch (the
 >   [decision record of 2026-12-16 (post-quantum seals)](../decisions/2026-12-16-post-quantum-seals.md),
 >   rules 7, 13 and 16).
+> - **Step 37 keeps the own channel of each repository followed**
+>   (`shared_follows.channel`), the only one this device hands over or takes
+>   for its list, and the person's devices whose moves took the follow there
+>   since their yes (`shared_follows.moved_by`: their keys, 32 bytes each,
+>   one after another), since it ends once one of them no longer counts. A
+>   follow kept from before takes the channel held under its
+>   repository's `owner/name`, where one follow and one channel have that
+>   name, and otherwise none (the
+>   [decision record of 2026-11-06 (joining)](../decisions/2026-11-06-joining-by-pull-request.md),
+>   rule 2.8).
+> - **Step 38 keeps what a device's sweep of old deletes took**
+>   (`swept_revisions`): for each author whose delete went, the slot, the
+>   author and the revision. The store takes no entry of that author in that
+>   slot below it. The rows go with the secret of their generation (the
+>   [decision record of 2026-10-04](../decisions/2026-10-04-a-persons-devices.md),
+>   section 2.3, "What a sweep keeps").
+> - **Step 39 adds `from_start_at` to `at_relays`:** when the device last
+>   began to read a channel of its own at a relay from its start, in seconds.
+>   A week after it, the device does so again (decision 2026-10-04 §16). Each
+>   row kept from before is given a moment in the week before the step, at
+>   random, so that not every device reads everything again at the update.
+> - **Step 40 keeps each offer that a device read in a shared channel**
+>   (`shared_anew_offers`): one row for each channel, maker and new channel,
+>   as it was read first, so that nothing the maker writes later changes it.
+>   It drops the revision, and has one column for the seal. Each channel held
+>   in which an entry was never opened, was refused for room or was let go is
+>   read again from its start (the
+>   [decision record of 2026-10-24 (removal)](../decisions/2026-10-24-removal-fails-safe.md),
+>   rule 26).
 > - **A new database** runs the baseline, in one transaction that reads the
->   version again, and then steps 34 to 36. **A database at step 33**, as
->   alpha.19 left it, runs steps 34 to 36; **one at step 34**, as alpha.20
->   to alpha.23 left it, runs steps 35 and 36. **Any other is refused**
->   (rules 4 and 6; §5.2).
+>   version again, and then every step after it. **A database at step 33**,
+>   as alpha.19 left it, or at a later one, runs the steps after its own.
+>   **Any other is refused** (rules 4 and 6; §5.2).
 > - **A channel from its secret** (the
 >   [decision record of 2026-10-04](../decisions/2026-10-04-a-persons-devices.md))
 >   is the one kind of channel: its tables are in §9 to §11.
@@ -1075,7 +1103,8 @@ CREATE UNIQUE INDEX idx_entries_channel_place ON entries(channel_id, channel_pla
     The slot stays while a row of `sync_files` (§10.6) names a text for that
     file. When it goes, the rows of `sync_files` that say the file is deleted
     go with it. In its personal channel and in a pair channel it drops a slot
-    as a relay does.
+    as a relay does. Its own delete goes only once some relay was sent it, by the rows
+    of `at_relays` and `at_relays_refused`.
 
 ### 10.2 relay_channels (v13; decision §2.4, §2.5): a relay's
 
@@ -1294,7 +1323,7 @@ CREATE TABLE person_clear_mark (                    -- v21
 | `person_names` | The names it holds in the generation it has applied, each with its channel's ID, so that either is found from the other: the names its folders are mapped to, and those that a carry by command or a recovery brought in (`person.names_carried`, §11.1) | §2.2, §7.3 |
 | `person_hand_overs` | For each key it made a hand-over for, the last one: its pair channel, its revision there (the next is above it), when it says it was made, and whether the store still holds it. Never the hand-over, which holds the secret | §6 |
 | `person_names_before` | Each name that a key had said it syncs, in the personal channel of a generation the device left, with when it left it. Written in the transaction that applies a statement. It is what a device shows of the names that no device lists yet in the new generation | §7.3, §8 |
-| `person_removed_keys` | Every key that a change the device has seen and checked lists as removed, on any branch, with when it was first kept. They only grow, and go only where the device leaves its phrase. At most 2,048 (`MAX_KNOWN_REMOVED`); past them the device is closed (`person.removed_past_bound`) | decision 2026-10-24 (removal), rule 2 |
+| `person_removed_keys` | Every key that a change the device has seen and checked lists as removed, on any branch, and every device that rule 6 removed, with when it was first kept. They only grow, and go only where the device leaves its phrase. At most 2,048 (`MAX_KNOWN_REMOVED`); past them the device is closed (`person.removed_past_bound`) | decision 2026-10-24 (removal), rule 2 |
 | `person_holders` | For the change it follows, and each it keeps as a head set aside, by its statement's number and hash, each key that a record of an addition under it adds, counted or not, kept apart from `person_additions` and its bound. A change's rows, and its row in `person_holders_past`, go when the device keeps it no more: at a move the change left keeps them, with the keys of its records. At most 2,048 a change (`MAX_KNOWN_HOLDERS`) | decision 2026-10-24 (removal), rule 3 |
 | `person_holders_past` | Each change that a record would have given more holders than are kept. Such a change is not clear | decision 2026-10-24 (removal), rule 3 |
 | `person_clear_mark` | One mark of 16 random bytes, made anew by a trigger at every write of the tables above that say whether the change followed is clear: the row of `person`, `person_additions`, the three before this one, and `person.removed_past_bound`. The node works out whether the change it follows is clear once for each mark, and reads the mark alone after that: a write undone puts back its mark with it, and a mark is never made twice | decision 2026-10-24 (removal), rules 3 and 5 |
@@ -1314,6 +1343,8 @@ CREATE TABLE at_relays (
     place       INTEGER NOT NULL DEFAULT 0 CHECK(place >= 0),
     sent_to     INTEGER NOT NULL DEFAULT 0 CHECK(sent_to >= 0),
     carried_to  INTEGER NOT NULL DEFAULT 0 CHECK(carried_to >= 0),
+    from_start_at INTEGER NOT NULL DEFAULT 0        -- v39
+                CHECK(typeof(from_start_at) = 'integer'),
     PRIMARY KEY (relay, channel)
 );
 CREATE INDEX idx_at_relays_channel ON at_relays(channel);
@@ -1339,7 +1370,9 @@ CREATE INDEX idx_at_relays_refused_channel ON at_relays_refused(channel);
   device has sent the relay what its own store holds of the channel, in the
   store's order (`entries.seq`). `carried_to` is the same for what the device
   carried into the channel when it applied a statement, which is sent by a
-  rule of its own (decision §7.3).
+  rule of its own (decision §7.3). `from_start_at` is when the device last
+  began to read the channel there from its start, in seconds, and 0 where it
+  keeps no place yet: it does so once a week (decision §16).
 - `person_carried`: one row. The store's order as it stood when the device
   last applied a statement: an entry of the device's own, in the channel of
   a name, that the store took no later than that, is one it carried.
@@ -1347,7 +1380,8 @@ CREATE INDEX idx_at_relays_refused_channel ON at_relays_refused(channel);
   the store's order. How far the relay was sent the channel goes on past it,
   so that what follows is still offered; the entry is sent again after a
   wait, and its row goes when the relay holds it or the store holds it no
-  more.
+  more. So is an entry of the device's own that the relay said it stored, and
+  did not hand when the channel was read there from its start.
 
 A relay keeps nothing in any of them.
 
@@ -1385,7 +1419,7 @@ CREATE TABLE person_left (                           -- v18
 
 | Table | What it holds | Decision |
 |---|---|---|
-| `person_typed_keys` | A key that a person typed at `cordelia accept`, with when. A pair channel is read only with such a key, and only for an hour after it was typed. `stood` is the row of the record's 5.1 that the device stood in when its yes was said: `no_phrase`, `alone`, `several` or `not_listed`. A hand-over is taken with the key only while the device stands there. `taken_at` is when a hand-over was taken with it: the key is then spent. `said` is what became of the last hand-over read with it, in words for a person. At most 8 keys are within their hour at one time, and a ninth is refused. A row is kept for a day, to say what became of the key: one whose hour has gone holds no place | §2.2, §5.1, §16 |
+| `person_typed_keys` | A key that a person typed at `cordelia accept`, with when. A pair channel is read only with such a key, and only for an hour after it was typed. `stood` is the row of the record's 5.1 that the device stood in when its yes was said: `no_phrase`, `alone`, `several` or `not_listed`. A hand-over is taken with the key only while the device stands there. `taken_at` is when a hand-over was taken with it: the key is then spent. `said` is what became of the last hand-over read with it, in words for a person. A key that is typed takes the place of every other that is not spent, and one key at most reads: the last one typed. A row is kept for a day, to say what became of the key | §2.2, §5.1, §16 |
 | `person_left_out` | A key that this device counted as a device before a statement it applied, and that is in neither of that statement's lists, with the label it was known by and the statement's number. It is shown until a person clears it (`cleared_at`) or a later statement lists it. Cleared, the row stays, so that adding that key still says what it is | §8 |
 | `person_cleared` | A notice that a person has cleared here, by the 32 bytes the notice is named by. It is shown no more on this device | §5.2, §6 |
 | `person_left` | A device's word that it left, kept when a statement is applied that still lists its key, where nobody had cleared it: the word itself is in a personal channel that the device reads no more. Shown until a person clears it here, or a statement lists the key no more | §5.2, §7.1 |
@@ -1698,6 +1732,7 @@ nothing in any of these tables.
 | `person.removed_a_key` | Present where the statement that the device has applied removes a key that the statement it held before did not, as the device found it when it applied the statement. A renewal removes nobody, though its list of removed keys names every key removed so far. Written at each statement applied. Its value is the JSON array of those keys in hex, which `/devices/list` gives as `newly_removed` (decision 2026-11-11 (plain words)); `1`, an earlier version's value, names none. A status shows a removal as not yet applied by every device only where it is present | Decision §10.1 |
 | `person.names_carried` | JSON array of the names that the device holds by a carry that a person asked for, or by a recovery, with no folder of its own mapped to them. It holds each, and lists it in the personal channel, whether or not sync is on. A name goes from the list when the device stops it | Decision §7.3, §9 |
 | `person.look_pending` | Present while the look of a recovery that was made on this machine has not ended: set where the recovery's statement is applied, and removed when the look has carried what it takes, or when a later statement is applied. While it is present the machine does not write that it has sent what it carried | Decision §8, §9 |
+| `person.recovered` | The number of the change that a recovery made on this machine, as an integer in text: set where the recovery's statement is applied. `cordelia recover`, run again, says it. Absent where no recovery was made here, or one was made on an earlier version | Decision 2026-10-17 §14, rule 14.5 |
 | `messages.list_again` | How many times in a row the device's list of what its agents read was written again because a relay answered that it holds another at the revision pushed, since a list was last written for a mark it lacked. A list's marks go under at most four revisions (`AGENT_MESSAGE_SENDS_MAX`), as a message's do | Decision 2026-10-09 §2.4 |
 | `messages.listed_seq` | The highest `seq` of the device's table of what its agents read when it last wrote its list, as an integer in text. A mark above it was made since and is not yet said. A merge of the device's own later list puts what the table lacked just above it, moving the marks made since up, and raises it to the highest of the marks merged. Absent where the device never wrote a list from this store; a mark made later is always above it | Decision 2026-10-09 §2.4, §7.2 |
 | `person.removed_labels` | JSON object of what the device called each key that a statement it applied removed, by the key in hex. A statement lists removed keys bare, and a person names one by its label at `cordelia sync carry --from`. A key that the device never knew by a label is not in it | Decision §7.3 |

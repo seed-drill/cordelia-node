@@ -24,8 +24,8 @@
 //!   [`crate::person`]).
 //!
 //! **Only the person at a terminal sets a bound,** and the command is the
-//! only test for that: a program that holds the node's token can set any
-//! bound through the route (rule 5).
+//! only test for that: a program that runs as the user can set any bound
+//! through the route (rule 5).
 
 use rusqlite::Connection;
 

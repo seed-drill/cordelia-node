@@ -156,7 +156,7 @@ And in `cordelia devices`, for a row that it still matches to no relay: "  a rel
 
 **The new words.**
 
-- S1, the first line of the wait after a change, and R0, the first line of a recovery's wait, each end with one sentence more: "Until the wait ends, each line below starts with the time it was said, in UTC." The lines of an end, below "The wait has ended.", have none.
+- S1, the first line of the wait after a change, and R0, the first line of a recovery's wait, each end with one sentence more: "Until the wait ends, each line below starts with the time it was said, in UTC." (Amended 23 December 2026: S1 is "This command waits until every relay has the change, and then says what is left to do. Let it run to its end. If you stop it, the node goes on. The times are in UTC." When it ends with status 3, its end says why.) The lines of an end, below "The wait has ended.", have none.
 - Each line of the wait after the first starts with its time, two spaces in, two spaces after:
 
   > `  10:53:12  relay1 holds the change`

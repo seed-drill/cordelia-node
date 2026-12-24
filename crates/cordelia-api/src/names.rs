@@ -118,6 +118,13 @@ fn write_word(
 ) -> Result<(), PersonError> {
     let personal = derive::personal_secret(&standing.secret)?;
     let before = own_word(conn, identity, &personal, name)?.map(|(rev, _)| rev);
+    // Above what a sweep took of this device's own there (decision
+    // 2026-10-04 §2.3, "What a sweep keeps"): a word said again after its
+    // delete went. Another key's delete in the slot holds nothing back.
+    let channel = derive::channel_id(&personal)?;
+    let slot = slot_id(&derive::slot_key(&personal)?, &word_name(name));
+    let own = identity.public_key();
+    let before = before.max(entries::swept_rev(conn, &channel, &slot, &own)?);
     let rev = next_under(before, standing.number()).ok_or_else(|| {
         PersonError::Held(
             "this device's own word in that slot is at the last revision under the statement"
@@ -2326,7 +2333,7 @@ mod tests {
     /// read of the whole channel gives, in every case: an entry stored,
     /// one that replaces another, a delete, a word that is no name, a
     /// row changed where it lay or removed, a sweep, a word written again
-    /// below the delete that a sweep took, a key that comes to count, a
+    /// above the delete that a sweep took, a key that comes to count, a
     /// statement applied, a key that stops counting, and a store put back
     /// as a copy of it was. Only an entry stored as none read before was
     /// is checked and opened again.
@@ -2423,15 +2430,16 @@ mod tests {
         assert_eq!(kept_is_afresh(&s[0], &slot), 0);
         assert!(said_here(&s[0].conn, &s[0].identity).unwrap().is_empty());
 
-        // A sweep takes device 0's delete of "mine", 90 days on; its word
-        // is written again then, at the first revision.
+        // A sweep takes device 0's delete of "mine", at revision 2, 90 days
+        // on. Its word is written again then, above it (decision
+        // 2026-10-04 §2.3, "What a sweep keeps").
         s.now += i64::from(cordelia_core::protocol::KEYED_TOMBSTONE_RETENTION_DAYS) * 86_400 + 1;
-        let swept = crate::swept::sweep_deletes(&s[0].conn, s.now).unwrap();
+        let swept = s[0].sweeps(s.now);
         assert!(swept.entries >= 1, "{swept:?}");
         assert_eq!(kept_is_afresh(&s[0], &slot), 0);
         let now = s.tick();
         say(&s[0].conn, &s[0].identity, "mine", now).unwrap();
-        assert_eq!(word(&s[0], "mine").unwrap().0, 1);
+        assert_eq!(word(&s[0], "mine").unwrap().0, 3);
         assert_eq!(kept_is_afresh(&s[0], &slot), 1);
         assert!(
             said_here(&s[0].conn, &s[0].identity)

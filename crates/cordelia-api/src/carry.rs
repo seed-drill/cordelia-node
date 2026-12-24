@@ -588,9 +588,9 @@ impl Handed {
 /// signed, or that a command read in its own process, signed by the
 /// phrase's key under a label of its own.
 ///
-/// **It is what stands between the node's token and what a removed key
-/// signed.** A program that holds the token can ask the node anything;
-/// it cannot make this, since the node holds no phrase. The word is
+/// **It is what stands between a program of the user's and what a removed
+/// key signed.** Such a program can ask the node anything; it cannot make
+/// this, since the node holds no phrase. The word is
 /// bound to this device, to the change entry that the device keeps when
 /// it is given (a later change ends it), and to a time: it stands for
 /// ten minutes.

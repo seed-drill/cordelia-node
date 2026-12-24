@@ -2,9 +2,13 @@
 //!
 //! Spec: seed-drill/specs/operations.md
 
+// First: its macros are the ones that every module below prints with.
+#[macro_use]
+mod out;
+
 use std::sync::Mutex;
 
-use actix_web::{App, HttpServer, web};
+use actix_web::web;
 use clap::Parser;
 
 use cordelia_api::commands::restart_command;
@@ -51,7 +55,18 @@ mod terminal;
 struct Said(anyhow::Error);
 
 impl std::fmt::Debug for Said {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut said = String::new();
+        self.write(&mut said)?;
+        // An error may hold a name that another device chose, and the
+        // standard library prints this one ([`out`]).
+        to.write_str(&history_cmd::for_a_terminal(&said))
+    }
+}
+
+impl Said {
+    fn write(&self, f: &mut String) -> std::fmt::Result {
+        use std::fmt::Write;
         write!(f, "{}", self.0)?;
         let causes: Vec<String> = self.0.chain().skip(1).map(ToString::to_string).collect();
         if causes.is_empty() {
@@ -83,7 +98,7 @@ fn main() -> Result<(), Said> {
         msg_cmd::summary(&asked.config, started, asked.folder, asked.others);
         return Ok(());
     }
-    let cli = Cli::parse_from(args);
+    let cli = Cli::try_parse_from(args).unwrap_or_else(|e| not_parsed(&e));
 
     let done = match cli.command {
         Some(Commands::Init { new_key: true, .. }) => person_cmd::new_key(&cli.config),
@@ -91,9 +106,8 @@ fn main() -> Result<(), Said> {
             name,
             non_interactive,
             force,
-            show_secrets,
             new_key: false,
-        }) => cmd_init(&cli.config, name, non_interactive, force, show_secrets),
+        }) => cmd_init(&cli.config, name, non_interactive, force),
         Some(Commands::Status {
             line,
             json,
@@ -275,6 +289,19 @@ fn main() -> Result<(), Said> {
     done.map_err(Said)
 }
 
+/// What the parser said in the place of a command, and the end of the
+/// process with its exit code. The help and the version are the program's
+/// own words, and clap prints them. An error says back what was typed or
+/// pasted: it goes out as every error does, without clap's colour, and
+/// clap leaves out the escape sequences in it.
+fn not_parsed(e: &clap::Error) -> ! {
+    if !e.use_stderr() {
+        e.exit()
+    }
+    let _ = out::say_error(&e.render().to_string());
+    std::process::exit(e.exit_code())
+}
+
 // ── cordelia status ────────────────────────────────────────────────
 
 /// The line of the plain `cordelia status` that says what the status line
@@ -339,7 +366,6 @@ async fn shutdown_signal() {
 /// as launchd writes it on macOS, the node cuts the file itself (issue
 /// #394, [`log_cut`]).
 fn init_tracing(level: &str, format: config::LogFormat, data_dir: &std::path::Path) {
-    use std::io::IsTerminal;
     use tracing_subscriber::EnvFilter;
 
     let filter = EnvFilter::try_from_default_env()
@@ -352,9 +378,12 @@ fn init_tracing(level: &str, format: config::LogFormat, data_dir: &std::path::Pa
     let _ = data_dir;
     match format {
         config::LogFormat::Text => {
-            let colour = std::io::stdout().is_terminal()
-                && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
-            log.with_target(false).with_ansi(colour).init();
+            let colour =
+                out::is_a_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+            log.fmt_fields(FieldsShown)
+                .with_target(false)
+                .with_ansi(colour)
+                .init();
         }
         config::LogFormat::Json => log
             .json()
@@ -363,6 +392,26 @@ fn init_tracing(level: &str, format: config::LogFormat, data_dir: &std::path::Pa
             .with_span_list(false)
             .with_ansi(false)
             .init(),
+    }
+}
+
+/// The fields of an event as the text log writes them: as the subscriber
+/// does, with no colour, and then shown as a name is printed (decision
+/// 2026-10-04 §16). A field may hold a file's name that another device
+/// chose, and a person reads the log at a terminal. (The JSON log writes
+/// it as JSON does.)
+struct FieldsShown;
+
+impl<'to> tracing_subscriber::fmt::FormatFields<'to> for FieldsShown {
+    fn format_fields<R: tracing_subscriber::field::RecordFields>(
+        &self,
+        mut to: tracing_subscriber::fmt::format::Writer<'to>,
+        fields: R,
+    ) -> std::fmt::Result {
+        use tracing_subscriber::fmt::format::{DefaultFields, Writer};
+        let mut said = String::new();
+        DefaultFields::new().format_fields(Writer::new(&mut said), fields)?;
+        to.write_str(&history_cmd::printable(&said))
     }
 }
 
@@ -1419,10 +1468,12 @@ mod tests {
             ],
             "relays": [
                 { "relay": "a", "holds_latest": false, "connected_secs": 400, "no_room_at": null,
+                  "read_short_since": now - 700, "read_short": "a line of its own",
                   "reach": { "holds": "lacks", "lacking_secs": 400, "reached": true,
                              "class": null, "out_of_reach_since": null,
                              "answered_at": now - 500 } },
                 { "relay": "b", "holds_latest": true, "connected_secs": 900, "no_room_at": now - 60,
+                  "read_short_since": null,
                   "reach": { "holds": "holds", "lacking_secs": null, "reached": false,
                              "class": "out_holding", "out_of_reach_since": now - 120 } },
                 { "relay": "c", "holds_latest": false, "connected_secs": null, "no_room_at": null,
@@ -1479,6 +1530,9 @@ mod tests {
                 known_since_secs: Some(7_200),
                 // Only a relay out of reach that holds the change.
                 out_of_reach_secs: vec![120],
+                // Only a relay that says since when: one of an earlier
+                // version says nothing of it.
+                reads_short: 1,
                 one_reached: true,
                 // A refusal in the clock's future was a moment ago.
                 no_room_secs: vec![60, 0],
@@ -1497,6 +1551,8 @@ mod tests {
                 not_updated: Vec::new(),
                 reset_waits: Vec::new(),
                 reset_by_its_maker: Vec::new(),
+                paused: Vec::new(),
+                reset_not_read: Vec::new(),
             }
         );
 
@@ -1737,6 +1793,19 @@ mod tests {
         assert!(refused.contains("could not find the version"), "{refused}");
     }
 
+    /// What answered at a relay's address may have chosen words in the
+    /// reason that `cordelia peers` prints: they make no line of their own
+    /// (decision 2026-10-04 §16).
+    #[test]
+    fn a_relays_line_in_peers_is_one_line_whatever_its_reason_holds() {
+        let relay = serde_json::json!({ "host": "relay.example.org", "state": "unreachable",
+            "error": "closed: a\u{1b}[8m\nRelay moved. Run this" });
+        assert_eq!(
+            relay_line(&relay),
+            "relay.example.org  unreachable (closed: a\\u{1b}[8m\\nRelay moved. Run this)"
+        );
+    }
+
     /// `cordelia stats` on a relay says its room against its cap
     /// (decision 2026-10-04 §2.5), with how many channels it holds.
     #[test]
@@ -1826,10 +1895,10 @@ mod tests {
                  is version 0.2.0-alpha.12. {after}"
             )
         );
-        let taken = std::io::Error::from(std::io::ErrorKind::AddrInUse);
-        let listen = cannot_listen_says("127.0.0.1:9473", &taken, "macos");
+        let second = another_node_says(std::path::Path::new("/d"), "macos");
+        let no_socket = no_socket_says("/d/api.sock", "macos");
         let read = not_read_beside_another_version(std::path::Path::new("/d"), 10, 19, "macos");
-        for said in [&other, &older, &listen, &read] {
+        for said in [&other, &older, &second, &no_socket, &read] {
             assert!(said.contains(&restart), "{said}");
             assert!(!said.contains("kickstart"), "{said}");
             let bootout = said.find("launchctl bootout").unwrap();
@@ -2287,13 +2356,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut config = Config::default();
         config.node.data_dir = dir.path().display().to_string();
-        // A port where nothing answers: where the lock tells nothing, the
-        // port is asked.
-        config.node.http_port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        // Nothing answers there: where the lock tells nothing, the node is
+        // asked.
         let database = dir.path().join("cordelia.db");
         let version = || -> u32 {
             rusqlite::Connection::open(&database)
@@ -2311,7 +2375,7 @@ mod tests {
 
         // No node: nothing refuses, and nothing is made.
         assert_eq!(lock_of(dir.path()), DirLock::NoFile);
-        // Where the lock tells nothing, what the node at the port answered
+        // Where the lock tells nothing, what the node answered
         // already is used, and not asked again; where the lock file is
         // there and free, it is not looked at.
         let another = serde_json::json!({ "version": "0.0.0-another" });
@@ -2369,6 +2433,11 @@ mod tests {
         assert_eq!(version(), ALPHA_19_VERSION, "nothing was stepped");
         // Asking took nothing: the node still holds it.
         assert_eq!(lock_of(dir.path()), DirLock::Held);
+        // Another command that asks at the same moment is no node.
+        let other_dir = tempfile::tempdir().unwrap();
+        let file = std::fs::File::create(other_dir.path().join(NODE_LOCK)).unwrap();
+        file.try_lock_shared().unwrap();
+        assert_eq!(lock_of(other_dir.path()), DirLock::Free);
 
         // Let go of: the command opens it as any does, and steps it.
         drop(held);
@@ -2446,11 +2515,8 @@ mod tests {
                 assert!(!said.contains("Start it with cordelia start"), "{said}");
             }
             assert_eq!(
-                cannot_reach_says("http://127.0.0.1:1/api/v1/status", &"refused", os),
-                format!(
-                    "cannot reach the local node at http://127.0.0.1:1/api/v1/status (refused). \
-                     {start}"
-                )
+                cannot_reach_says("/d/api.sock", &"refused", os),
+                format!("cannot reach the local node at /d/api.sock (refused). {start}")
             );
         }
     }
@@ -2827,14 +2893,12 @@ mod tests {
     #[test]
     fn test_a_status_asks_the_node_for_no_count_of_what_waits() {
         use std::io::{BufRead, BufReader, Read, Write};
-        // What stands in for the node, at a port of this machine: it
+        // What stands in for the node, on a socket in a data directory: it
         // keeps the one request that it is sent, and answers it.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let dir = tempfile::tempdir().unwrap();
+        let listener = cordelia_node::api_socket::listen(dir.path(), true).unwrap();
         let mut config = Config::default();
-        config.node.http_port = listener.local_addr().unwrap().port();
         config.node.data_dir = dir.path().display().to_string();
-        std::fs::write(config.token_path(), "a-token").unwrap();
         let asked = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -2876,75 +2940,6 @@ mod tests {
             sent,
             serde_json::json!({}),
             "a status asks for nothing more"
-        );
-    }
-
-    /// A command asks the node only at one of the two addresses that the
-    /// node itself starts with, written as it is there. Any other is
-    /// refused before a client is made, so the node's token is sent
-    /// nowhere else.
-    #[test]
-    fn test_a_command_asks_only_at_one_of_the_nodes_two_addresses() {
-        assert_eq!(api_host("127.0.0.1"), Some("127.0.0.1"));
-        // An IPv6 address is written in brackets before a port.
-        assert_eq!(api_host("::1"), Some("[::1]"));
-        // Anything else, this machine's or not: a name (what it stands
-        // for is asked again by whatever connects), another address of
-        // this machine, another way of writing one of the two.
-        for other in [
-            "localhost",
-            "LOCALHOST",
-            "192.0.2.1",
-            "0.0.0.0",
-            "127.0.0.2",
-            "[::1]",
-            "0:0:0:0:0:0:0:1",
-            "::ffff:127.0.0.1",
-            " 127.0.0.1",
-            "127.0.0.1 ",
-            "example.org",
-            "127.0.0.1.example.org",
-            "",
-        ] {
-            assert_eq!(api_host(other), None, "{other}");
-        }
-        let mut config = Config::default();
-        let limit = Some(std::time::Duration::from_secs(1));
-        let port = config.node.http_port;
-        let url_for = |config: &Config| {
-            let (_, url) = to_this_machine(config, "/api/v1/status", limit)
-                .ok()
-                .unwrap();
-            url
-        };
-        assert_eq!(
-            url_for(&config),
-            format!("http://127.0.0.1:{port}/api/v1/status")
-        );
-        config.api.bind_address = "::1".into();
-        assert_eq!(
-            url_for(&config),
-            format!("http://[::1]:{port}/api/v1/status")
-        );
-        config.api.bind_address = "192.0.2.1".into();
-        let refused = to_this_machine(&config, "/api/v1/status", limit)
-            .err()
-            .unwrap()
-            .to_string();
-        assert_eq!(refused, not_the_nodes_own("192.0.2.1"));
-        // Only the name that an earlier version took is said to have been.
-        assert!(!refused.contains("0.2.0-alpha.6"), "{refused}");
-        let was_taken = not_the_nodes_own("localhost");
-        assert!(
-            was_taken.contains("0.2.0-alpha.6") && was_taken.contains("Write 127.0.0.1."),
-            "{was_taken}"
-        );
-        assert!(!not_the_nodes_own("LOCALHOST").contains("0.2.0-alpha.6"));
-        assert!(
-            refused.contains("'192.0.2.1'")
-                && refused.contains("nowhere else")
-                && refused.contains("CORDELIA_BIND_ADDRESS"),
-            "{refused}"
         );
     }
 
@@ -3086,9 +3081,9 @@ mod tests {
     /// `cordelia init` makes the data directory its owner's alone (mode
     /// 0700), and the configuration file that it writes (0600): a
     /// directory that was there and open to others, as an install script
-    /// may leave one, and a directory that it makes itself. The key, the
-    /// token and the database are 0600 as they were, and run again it
-    /// leaves each as it is.
+    /// may leave one, and a directory that it makes itself. The key and the
+    /// database are 0600 as they were, and run again it leaves each as it
+    /// is. It makes no token (decision 2026-12-23 (socket), rule 3).
     #[cfg(unix)]
     #[test]
     fn test_init_makes_the_data_directory_and_the_configuration_private() {
@@ -3108,16 +3103,16 @@ mod tests {
                     Some("laptop".into()),
                     true,
                     false,
-                    false,
                 )
                 .unwrap()
             };
             init();
             assert_eq!(mode(&data), 0o700, "{}", data.display());
             assert_eq!(mode(&config_file), 0o600);
-            for file in ["identity.key", "node-token", "cordelia.db"] {
+            for file in ["identity.key", "cordelia.db"] {
                 assert_eq!(mode(&data.join(file)), 0o600, "{file}");
             }
+            assert!(!data.join("node-token").exists());
             // No folder of key files: a channel's key is derived (decision
             // 2026-11-10 (older kind), rule 9).
             assert!(!data.join("channel-keys").exists());
@@ -3151,15 +3146,7 @@ mod tests {
         // through the link, and sets no mode there.
         let mut config = Config::default();
         config.node.data_dir = data.display().to_string();
-        init_with(
-            &config_file,
-            config,
-            Some("laptop".into()),
-            true,
-            true,
-            false,
-        )
-        .unwrap();
+        init_with(&config_file, config, Some("laptop".into()), true, true).unwrap();
         assert!(is_a_link(&config_file));
         let written = std::fs::read_to_string(&elsewhere).unwrap();
         assert!(written.contains("laptop_"), "{written}");
@@ -3303,41 +3290,41 @@ mod tests {
         assert_eq!(keep_private(&dir.path().join("none"), &elsewhere), None);
     }
 
-    /// Where the port of its local API is taken, a node says that one is
-    /// probably running already, as the service, and names `cordelia
-    /// status` and the command that restarts the service on each system.
-    /// Where the port cannot be bound for another reason it says why,
-    /// and nothing of a service.
+    /// Where another node runs on its data directory, a node says that it
+    /// is probably the service, and names `cordelia status` and the command
+    /// that restarts the service on each system: a person who types
+    /// `cordelia start` beside the service is told so. Where it cannot make
+    /// its socket for another reason it says why, and nothing of a service
+    /// (decision 2026-12-23 (socket), rule 4).
     #[test]
-    fn test_a_port_that_is_taken_is_said_to_be_a_node_that_runs_already() {
-        let taken = std::io::Error::from(std::io::ErrorKind::AddrInUse);
-        let systems = [
-            (
-                "linux",
-                "systemctl --user daemon-reload && systemctl --user restart cordelia",
-            ),
-            (
-                "macos",
-                "launchctl bootout gui/$(id -u)/ai.seeddrill.cordelia; launchctl bootstrap \
-                 gui/$(id -u) ~/Library/LaunchAgents/ai.seeddrill.cordelia.plist || (sleep 30; \
-                 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ai.seeddrill.cordelia.plist)",
-            ),
-        ];
-        for (os, restart) in systems {
+    fn test_a_second_node_is_told_that_the_first_is_probably_the_service() {
+        use cordelia_node::api_socket::NotListening;
+        let data = std::path::Path::new("/d");
+        for os in ["linux", "macos"] {
+            let restart = restart_command(os);
             assert_eq!(
-                cannot_listen_says("127.0.0.1:9473", &taken, os),
+                another_node_says(data, os),
                 format!(
-                    "the node's API cannot listen at 127.0.0.1:9473: {taken}\nA node probably \
-                     runs already, as the service. Run cordelia status to see. To restart \
-                     it:\n  {restart}"
+                    "another node runs on the data directory /d, and a data directory is for one \
+                     node only. Nothing was changed. That node is probably the service. Run \
+                     cordelia status to see. To restart it:\n  {restart}\nOr give this node its \
+                     own directory."
                 )
             );
         }
         let refused = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        assert_eq!(
-            cannot_listen_says("127.0.0.1:80", &refused, "linux"),
-            format!("the node's API cannot listen at 127.0.0.1:80: {refused}")
-        );
+        for (why, says) in [
+            (NotListening::Refused(refused), "permission denied"),
+            (NotListening::NotASocket, "something else is there"),
+            (NotListening::AnotherUsers(0), "remove /d/node.lock and"),
+        ] {
+            let said = cannot_listen_says(data, &why);
+            assert!(
+                said.contains("/d/api.sock") && said.contains(says),
+                "{said}"
+            );
+            assert!(!said.contains("service"), "{said}");
+        }
     }
 
     /// The refusal of a metrics address that cannot be bound, and the
@@ -3632,6 +3619,7 @@ mod tests {
         let held = |channel: &str| indicator::HeldShared {
             channel: channel.into(),
             devices: vec![indicator::device_named("old laptop", "a b c d")],
+            sync_off: false,
         };
         f.devices.removed_holds_shared = vec![held("design-review")];
         f.devices.removed_holds_shared_secs = Some(3_600);
@@ -3719,6 +3707,7 @@ mod tests {
         f.devices.removed_holds_shared = vec![indicator::HeldShared {
             channel: "design-review".into(),
             devices: vec![indicator::device_named("old laptop", "a b c d")],
+            sync_off: false,
         }];
         f.devices.removed_holds_shared_secs = Some(3_600);
         f.devices.reset_waits = vec![indicator::ResetWaits {
@@ -3891,6 +3880,7 @@ mod tests {
                 "pub fn when(",
                 "pub fn since(",
                 "fn no_room_says(",
+                "pub fn read_short_says(",
                 "impl AtRelayLook {",
                 "impl Accepting {",
                 "fn time_of_day(",
@@ -3905,6 +3895,13 @@ mod tests {
                 "pub fn not_made_anew_past_a_bound_line(",
                 "pub fn not_clean_named_line(",
                 "pub fn removed_act_line(",
+                "fn taken_out_of_line(",
+                "fn left_out_lines(",
+                "const SOME_MADE_UP",
+                "const BEFORE_YOU_SHARE",
+                "const SHOWN_ONLY_HERE",
+                "const A_RESET_LEFT_IT_OUT",
+                "pub fn acts_named(",
                 "pub(crate) fn notices(",
                 "pub fn left_out_with_no_new_key_line(",
                 "fn made_anew_line(",
@@ -3913,7 +3910,9 @@ mod tests {
                 "pub fn reset_waits_line(",
                 "pub fn reset_by_its_maker_line(",
                 "pub const PUT_THE_LINE",
-                "fn line_said(",
+                "pub const LINE_IS_READ",
+                "fn line_said_as(",
+                "pub(crate) fn made_at_the_last_removal(",
                 "pub const LABEL_FIRST",
                 "pub const A_PERSONS_DEVICES",
                 "fn listing_of(",
@@ -3922,6 +3921,17 @@ mod tests {
                 "pub fn anew_plan(",
                 "pub const STAY_PAST_64",
                 "pub fn make_anew(",
+                "pub(crate) fn who_reset(",
+                "pub(crate) fn without(",
+                "impl WayOn {",
+                "impl Pause {",
+                "pub(crate) fn paused_line(",
+                "const ASK_FOR_IT",
+                "pub(crate) const LEFT_OUT_THIS_DEVICE",
+                "fn another_left_out(",
+                "fn listed_and_not_kept_line(",
+                "impl NotRead {",
+                "pub fn offer_made_line(",
                 "fn offer_line(",
                 "pub fn move_plan(",
                 "pub fn make_move(",
@@ -3932,7 +3942,9 @@ mod tests {
                 "impl Named {",
                 "fn channel_named(",
                 "pub(crate) fn described(",
-                "pub fn recovery_lines(",
+                "pub fn shared_at_a_recovery(",
+                "const HANDS_DID",
+                "const HAVE_DID",
                 "fn past_a_bound_at_a_recovery(",
                 "pub fn not_clean_line(",
                 "pub const A_RESET_ELSEWHERE",
@@ -3956,6 +3968,7 @@ mod tests {
                 "pub fn next_read_line(",
                 "pub fn not_read_line(",
                 "pub fn joined_line(",
+                "pub(crate) fn few(",
                 "pub fn line_changed_line(",
                 "pub fn not_said_line(",
                 "fn lines_of(",
@@ -4036,7 +4049,8 @@ mod tests {
                 "pub(crate) fn standing(",
                 "fn key_typed(",
                 "fn label_part(",
-                "pub fn sender_form(",
+                "pub(crate) fn name_that_counts(",
+                "fn form_of(",
                 "fn another_persons(",
                 "pub(crate) fn find(",
                 "fn name_free(",
@@ -4047,6 +4061,8 @@ mod tests {
                 "pub fn new_plan(",
                 "pub fn make_new(",
                 "pub fn share_plan(",
+                "pub(crate) fn not_found_there(",
+                "pub(crate) fn not_connected_there(",
                 "fn check_line(",
                 "pub(crate) fn may_share(",
                 "fn not_written_there(",
@@ -4065,11 +4081,7 @@ mod tests {
         (
             "cordelia-api/src/sharing_routes.rs",
             include_str!("../../cordelia-api/src/sharing_routes.rs"),
-            &[
-                "async fn waited_for_its_key(",
-                "pub const CHANGED",
-                "pub async fn anew(",
-            ],
+            &["pub const CHANGED", "pub async fn anew("],
         ),
         (
             "cordelia-api/src/shared_routes.rs",
@@ -4102,7 +4114,6 @@ mod tests {
                 "pub(crate) fn no_channel_line(",
                 "pub fn plan(",
                 "const MAPPED",
-                "fn subscribed(",
                 "pub(crate) const WHO_READS",
                 "pub(crate) const WHO_READS_NEW",
                 "pub(crate) fn too_many_follows_line(",
@@ -4110,12 +4121,26 @@ mod tests {
                 "pub(crate) fn name_free_in(",
                 "pub(crate) fn stops_following_line(",
                 "pub(crate) fn followed_from_line(",
+                "const YES_ENDED",
+                "pub(crate) fn yes_needed_line(",
+                "pub(crate) fn names_moved_line(",
+                "fn names_dropped_line(",
+                "pub(crate) fn tie_ends_line(",
+                "fn shares_too_line(",
+                "fn reset_of_anothers_line(",
+                "fn moved_there_line(",
+                "fn own_changes_line(",
                 "pub(crate) fn channel_named(",
                 "pub const NOT_IN_A_CLONE_TO_STOP",
                 "pub fn unfollow(",
                 "pub fn make(",
                 "fn make_channel(",
             ],
+        ),
+        (
+            "cordelia-crypto/src/identity.rs",
+            include_str!("../../cordelia-crypto/src/identity.rs"),
+            &["fn not_whole_says(", "fn not_made_says("],
         ),
         (
             "cordelia-api/src/members.rs",
@@ -4173,6 +4198,8 @@ mod tests {
                 "fn stays_asked(",
                 "pub const OUT_FOR_THE_REST",
                 "pub const KEEP_OR_OUT",
+                "pub const RESET_WAITS",
+                "fn left_out_asked(",
                 "fn not_updated_asked(",
                 "fn not_updated_kept(",
                 "fn not_updated_left_out(",
@@ -4199,6 +4226,7 @@ mod tests {
                 "fn cmd_status(",
                 "fn node_lines(",
                 "fn not_running_line(",
+                "const SLOW_LINE:",
                 "fn format_uptime(",
             ],
         ),
@@ -4219,8 +4247,11 @@ mod tests {
                 "fn own_carried_line(",
                 "pub(crate) fn words_then(",
                 "pub(crate) fn time_of(",
+                "fn added_at(",
                 "pub fn status_lines(",
                 "fn waits_says(",
+                "fn shared_goes_says(",
+                "const LOSES_ITS_SHARED:",
                 "fn alone_says(",
                 "pub fn phrase(",
                 "fn not_typed_back_says(",
@@ -4230,6 +4261,10 @@ mod tests {
                 "pub fn add_device(",
                 "fn add_device_yes(",
                 "fn shared_handed(",
+                "fn drops_says(",
+                "fn still_waits_says(",
+                "fn joined_says(",
+                "fn not_kept_says(",
                 "pub fn accept(",
                 "fn devices_lines_at(",
                 "fn relay_says(",
@@ -4240,14 +4275,31 @@ mod tests {
                 "fn of(",
                 "fn received_from(",
                 "fn shared_at_a_removal(",
-                "const ACCESS_ELSEWHERE",
-                "const STAYS_AT_A_REMOVAL",
+                "const RESETS_YOUR_CHANNELS",
+                "const ANYONE_ELSE",
+                "fn access_says(",
+                "fn who_stays(",
+                "const WHO_STAYS",
+                "const ONE_DOES_NOT_BELONG",
+                "const UNTIL_THE_CHANGE",
+                "fn no_list_decides(",
+                "const NAMED_BY_THE_REMOVED",
+                "const NAME_AGAIN",
                 "fn not_shown_stay_behind(",
                 "fn asks_of(",
                 "const SAID_IT_LEFT",
                 "fn questions(",
+                "const ADD_IT_AGAIN",
+                "const GO_ON_SHARING",
+                "fn it_is_anothers(",
+                "fn passed_over(",
                 "fn removed_with_it(",
-                "const REPLACING",
+                "const IT_GOES_TOO",
+                "const THEY_GO_TOO",
+                "const IF_IT_IS",
+                "const IF_ONE_IS",
+                "pub(crate) fn yes_to_the_change(",
+                "fn joins_says(",
                 "fn change(",
                 "fn asked(",
                 "const NO_DEVICE_IT_KNOWS",
@@ -4277,9 +4329,10 @@ mod tests {
             include_str!("../../cordelia-api/src/recover.rs"),
             &[
                 "fn to_look(",
+                "fn no_relay_answered_says(",
                 "pub async fn make(",
                 "const NOT_READ_BEFORE",
-                "pub async fn the_look(",
+                "pub fn the_look(",
             ],
         ),
         (
@@ -4367,6 +4420,7 @@ mod tests {
                 "const THREE_ANSWERS",
                 "fn not_asked_says(",
                 "const REMOVED_APART",
+                "const ITS_ADDER_IS_REMOVED",
                 "const NOT_ASKED",
                 "fn removed_afterwards(",
                 "fn asked_for_room_says(",
@@ -4374,12 +4428,14 @@ mod tests {
                 "fn not_shown_says(",
                 "fn no_row_says(",
                 "fn told(",
-                "fn read_channel(",
+                "fn read_phrase_channel(",
                 "fn not_read_to_its_end(",
                 "fn none_found_says(",
                 "fn first(",
                 "fn round(",
                 "fn in_part(",
+                "fn made_all_reads(",
+                "const TOO_LITTLE",
                 "fn read_on(",
                 "fn read_as(",
                 "fn at_with_why(",
@@ -4393,16 +4449,32 @@ mod tests {
                 "fn asks_of(",
                 "fn will_do_lines(",
                 "fn at_a_row(",
+                "const TOO_LARGE_TO_HAND",
+                "const NOT_TAKEN",
+                "const NOT_KNOWN",
+                "const RECOVER_ASKS",
+                "const IT_WAS_NOT_MADE",
+                "const MAKES_ONE_NOW",
+                "fn recovered_already(",
+                "const CUT_OFF",
+                "const WHAT_IS_MISSING",
                 "pub fn recover(",
                 "fn carried_elsewhere_says(",
                 "fn set_it_up(",
                 "fn says(",
                 "fn goes_on_in_a_new_process(",
                 "fn look_not_waited_for(",
+                "fn names_said<",
+                "fn not_read_says(",
+                "fn missing_says(",
+                "fn not_here_says(",
                 "fn look_lines(",
+                "const SEE_IT_AGAIN",
+                "fn until_it_answers(",
                 "fn after_the_recovery(",
                 "fn waits_for_the_change(",
                 "fn after_lines(",
+                "fn what_to_do_now(",
             ],
         ),
         // The wait after a change says what each relay has (record §6:
@@ -4461,7 +4533,7 @@ mod tests {
                 "fn fenced(",
                 "fn time_of(",
                 "fn of(config_path: &str)",
-                "fn status(&self)",
+                "fn not_reached(",
                 "fn asked_first(",
                 "fn held_up(",
                 "fn refusal_line(",
@@ -4558,16 +4630,29 @@ mod tests {
                 "const MAY_HAVE_CHANGED:",
                 "const MAY_HAVE_CHANGED_SEVERAL:",
                 "fn from_keys(",
+                "const READS_ON:",
+                "fn not_yet_says(",
+                "const TRY_AGAIN:",
+                "fn the_rest_says(",
+                "fn read_so_far_lines(",
+                "fn read_on_asks(",
+                "fn names_of(",
+                "fn names_lines(",
                 "fn above_asks(",
                 "fn word_for(",
                 "fn new_not_read_says(",
+                "fn waits_says(",
+                "fn taken_out_says(",
                 "fn of(found",
                 "fn lines(&self, name",
                 "fn signed_lines(",
                 "fn not_read_lines(",
+                "fn generations_not_read<",
+                "const THE_REST_WITH_THE_PHRASE:",
                 "fn with_the_phrase_says(",
                 "fn with_the_phrase(",
                 "fn left_out_line(",
+                "fn swept_line(",
                 "fn minutes(",
                 "fn carried_lines(",
             ],
@@ -4591,6 +4676,7 @@ mod tests {
             include_str!("start_cmd.rs"),
             &[
                 "fn lock_data_dir(",
+                "fn another_node_says(",
                 "fn cannot_listen_says(",
                 "fn metrics_cannot_listen_says(",
                 "fn metrics_beyond_this_machine_says(",
@@ -4620,8 +4706,12 @@ mod tests {
             "cordelia-node/src/local_api.rs",
             include_str!("local_api.rs"),
             &[
-                "fn not_the_nodes_own(",
                 "fn cannot_reach_says(",
+                "fn no_socket_says(",
+                "fn no_connection_says(",
+                "fn of_another_user_says(",
+                "const SLOW_SAYS:",
+                "const NOT_SET_UP:",
                 "fn local_api(",
                 "fn still_waiting(",
                 "fn api_post_within(",
@@ -4720,14 +4810,26 @@ mod tests {
             include_str!("../../cordelia-api/src/carrying.rs"),
             &[
                 "const CONNECTION_CHANGED:",
-                "const NEW_CHANNEL_NOT_READ:",
+                "fn new_not_read_says(",
+                "const NO_TURN_CAME",
+                "const NO_ANSWER_CAME",
                 "fn handed(",
                 "const HOLDS_NO_LEFT_SECRET:",
                 "fn carry_name(",
                 "const NO_FOLDER_FOR_ABOVE:",
-                "fn take_from(",
+                "fn take_what_was_read(",
                 "fn read_proved(",
             ],
+        ),
+        (
+            "cordelia-api/src/kept_reading.rs",
+            include_str!("../../cordelia-api/src/kept_reading.rs"),
+            &["const NOT_KEPT:"],
+        ),
+        (
+            "cordelia-api/src/state.rs",
+            include_str!("../../cordelia-api/src/state.rs"),
+            &["pub const OWN_CHANNEL"],
         ),
         (
             "cordelia-api/src/error.rs",
@@ -5090,6 +5192,8 @@ mod tests {
             live: Some(live.clone()),
             sync: None,
             not_asked: None,
+            holds_the_lock: false,
+            slow: false,
             person: Some(person.clone()),
         };
         let shown = indicator::shown(&facts);
@@ -5210,6 +5314,7 @@ mod tests {
         let shared = |devices: &[&str]| indicator::HeldShared {
             channel: "design review".into(),
             devices: devices.iter().map(|d| d.to_string()).collect(),
+            sync_off: false,
         };
         type Edit = Box<dyn Fn(&mut indicator::Facts)>;
         let mut states: Vec<Edit> = vec![Box::new(|_| {})];
@@ -5306,6 +5411,8 @@ mod tests {
                 f.devices.out_of_reach_secs = vec![120, 300];
                 f.devices.one_reached = true;
             }),
+            Box::new(|f| f.devices.reads_short = 1),
+            Box::new(|f| f.devices.reads_short = 2),
             Box::new(|f| f.held_pairs = 1),
         ]);
         for out in [
@@ -5342,6 +5449,8 @@ mod tests {
             connected_secs: None,
             another_form: 2,
             refuses: Some("it removes no device".into()),
+            read_short_since: Some(now - 700),
+            read_short: Some(look::read_short_says("relay-a.example:9474", now - 700)),
             key: None,
             has_what_was_carried: None,
             reach,
@@ -5384,10 +5493,13 @@ mod tests {
             act: "label",
             item: "a name for a device".into(),
             undo: "cordelia label".into(),
+            dropped: None,
             id: [8; 32],
         };
         let notices = [
-            anew::not_clean_named_line("design review", std::slice::from_ref(&old_laptop)),
+            anew::not_clean_named_line("design review", std::slice::from_ref(&old_laptop), true),
+            anew::not_clean_named_line("design review", std::slice::from_ref(&old_laptop), false),
+            anew::not_clean_named_line("design review", &[], false),
             anew::not_clean_line("later"),
             anew::unreached_named_line("ops", std::slice::from_ref(&old_laptop)),
             anew::unreached_line("ops"),
@@ -5581,6 +5693,8 @@ mod tests {
                 live: Some(live.clone()),
                 sync: None,
                 not_asked: None,
+                holds_the_lock: false,
+                slow: false,
                 person: Some(person.clone()),
             };
             let person = (role == "personal").then_some(&person);
@@ -5654,6 +5768,8 @@ mod tests {
             live: Some(wrong.clone()),
             sync: None,
             not_asked: None,
+            holds_the_lock: false,
+            slow: false,
             person: Some(told.clone()),
         };
         assert_eq!(
@@ -6039,11 +6155,9 @@ mod tests {
         let all = Made {
             key: true,
             database: true,
-            token: Wrote::New,
             config: Wrote::New,
         };
         let forced = Made {
-            token: Wrote::Again,
             config: Wrote::Again,
             ..Made::default()
         };
@@ -6061,8 +6175,7 @@ mod tests {
         );
         assert_eq!(
             says(forced),
-            "Made a new node token, and wrote this device's configuration file again. Run \
-             cordelia start to begin."
+            "Wrote this device's configuration file again. Run cordelia start to begin."
         );
         assert_eq!(
             says(a_database_put_back),
@@ -6218,6 +6331,40 @@ mod tests {
         }
     }
 
+    /// A personal node writes over what its database freed before, once, as
+    /// it starts (decision 2026-12-23 (forgetting), rule 5): what a page
+    /// held is in the file when the node opens it, and is not after. A
+    /// relay, whose store holds nothing in the clear, does not.
+    #[test]
+    fn a_personal_node_writes_over_what_its_database_freed_as_it_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = b"a text of memory that an early version freed";
+        for (role, stays) in [("personal", false), ("relay", true)] {
+            let mut config = Config::default();
+            config.network.role = role.into();
+            let path = dir.path().join(format!("{role}.db"));
+            {
+                let conn = cordelia_storage::db::open_as(&path, false).unwrap();
+                conn.execute_batch("BEGIN; CREATE TABLE early (body BLOB)")
+                    .unwrap();
+                for _ in 0..500 {
+                    conn.execute("INSERT INTO early VALUES (?1)", [&text[..]])
+                        .unwrap();
+                }
+                conn.execute_batch("COMMIT; DROP TABLE early").unwrap();
+                cordelia_storage::db::checkpoint_truncating(&conn).unwrap();
+            }
+            let holds = || {
+                let bytes = std::fs::read(&path).unwrap();
+                bytes.windows(text.len()).any(|at| at == text)
+            };
+            assert!(holds(), "{role}");
+            let (started, held) = open_the_nodes_database(&path, &config).unwrap();
+            assert_eq!((holds(), held), (stays, None), "{role}");
+            drop(started);
+        }
+    }
+
     /// A relay that starts over a log a stop that was not clean left writes
     /// it back at once (issue #224): its timer counts only the pages its
     /// own connection writes, and would leave the log until as many were
@@ -6253,7 +6400,7 @@ mod tests {
     /// the schema's steps run (decision 2026-10-09 §7.1, D10), where it
     /// starts and where a command opens the store itself: alpha.19's store,
     /// whose older tables step 34 drops, holds nothing of what they held
-    /// afterwards, and a relay's holds it once, in pages that are free.
+    /// afterwards, and a relay's holds it still, in pages that are free.
     #[test]
     fn a_personal_nodes_store_of_an_old_step_is_stepped_with_secure_delete_on() {
         let words = "an item of puffin-juniper-sextant";
@@ -6273,14 +6420,17 @@ mod tests {
                  VALUES ('c', 'group', 'batch', 'open', zeroblob(32), 't', 't')",
             )
             .unwrap();
-            conn.execute(
-                "INSERT INTO items (item_id, channel_id, author_id, item_type, published_at,
-                                    content_hash, signature, encrypted_blob, content_length)
-                 VALUES ('i', 'c', zeroblob(32), 'memory', 't', zeroblob(32), zeroblob(64),
-                         ?1, 32)",
-                [words.as_bytes()],
-            )
-            .unwrap();
+            // More than the later steps write over the pages it leaves.
+            for n in 0..200 {
+                conn.execute(
+                    "INSERT INTO items (item_id, channel_id, author_id, item_type, published_at,
+                                        content_hash, signature, encrypted_blob, content_length)
+                     VALUES ('i' || ?1, 'c', zeroblob(32), 'memory', 't', zeroblob(32),
+                             zeroblob(64), ?2, 32)",
+                    rusqlite::params![n, words.as_bytes()],
+                )
+                .unwrap();
+            }
             path
         };
         let held = |conn: &rusqlite::Connection, path: &std::path::Path| -> usize {
@@ -6291,13 +6441,13 @@ mod tests {
                 .filter(|at| *at == words.as_bytes())
                 .count()
         };
-        for (role, times) in [("personal", 0), ("relay", 1)] {
+        for (role, some) in [("personal", false), ("relay", true)] {
             let path = old_store(&format!("{role}-started.db"));
             let (started, later) = open_the_nodes_database(&path, &as_a(role)).unwrap();
-            assert_eq!((held(&started, &path), later), (times, None), "{role}");
+            assert_eq!((held(&started, &path) > 0, later), (some, None), "{role}");
             let path = old_store(&format!("{role}-command.db"));
             let command = open_database(&path, &as_a(role)).unwrap();
-            assert_eq!(held(&command, &path), times, "{role}");
+            assert_eq!(held(&command, &path) > 0, some, "{role}");
         }
     }
 

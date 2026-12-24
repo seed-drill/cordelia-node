@@ -4,6 +4,11 @@ name: Release
 # (v0.2.0-alpha.1) publish as pre-releases, which install.sh only installs
 # when pinned via CORDELIA_VERSION. Pull requests that touch the release
 # path, and manual dispatch, run the build matrix without publishing.
+#
+# Every action, here and in the other workflows, is named by the commit it
+# was read at, with its version beside it: a tag of another project can be
+# moved, and a commit cannot. The cost: a fix to an action reaches us only
+# when we move the commit, by hand.
 on:
   push:
     tags:
@@ -18,6 +23,7 @@ on:
       - 'Cargo.lock'
   workflow_dispatch:
 
+# What every job may do, unless it says more: read the repository.
 permissions:
   contents: read
 
@@ -55,7 +61,9 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # Its gcc also compiles aws-lc, the C under rustls's provider for
       # QUIC (aws-lc-sys), into the static binary. On these four targets
@@ -102,9 +110,11 @@ jobs:
           else
             shasum -a 256 ${{ matrix.binary }} > ${{ matrix.binary }}.sha256
           fi
+          # In the log too: a check of a release from outside it.
+          cat ${{ matrix.binary }}.sha256
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.binary }}
           path: |
@@ -115,14 +125,17 @@ jobs:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    # The one job that may write: it makes the release and its files.
     permissions:
       contents: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
 
@@ -136,11 +149,19 @@ jobs:
           cd release
           cat *.sha256 > checksums.txt
 
+      # By `gh`, which the runner has: no other project's code runs in the
+      # job that may write. It makes a draft, uploads each file, and
+      # publishes last. Where a file does not upload, it takes the draft
+      # out. It refuses a tag that has a release: a job run again replaces
+      # no file that people may have.
       - name: Create release
-        uses: softprops/action-gh-release@v2
-        with:
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          files: |
-            release/*
-            scripts/install.sh
-          generate_release_notes: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=
+          case "$GITHUB_REF_NAME" in
+            *-*) prerelease=--prerelease ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" release/* scripts/install.sh \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --generate-notes $prerelease

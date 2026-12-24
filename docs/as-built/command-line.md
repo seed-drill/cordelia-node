@@ -10,7 +10,7 @@ version than its own, with the note that says how to restart it.
 
 ## The node
 
-- `init`: make this device's key and database. Run it once; the installer does. `--new-key` gives the device a new key and it leaves your other devices. `--force` writes the configuration and token again.
+- `init`: make this device's key and database. Run it once; the installer does. `--new-key` gives the device a new key and it leaves your other devices. `--force` writes the configuration again.
 - `start`, `stop`: run or stop the node. It does the syncing.
 - `status`: see below.
 - `peers`, `channels`, `stats`: what the node is connected to, what names this device holds (or, on a relay, its channels), and counts of what it stores. `--json` where offered.
@@ -42,6 +42,10 @@ See `messages.md`.
 - `subscribe [name]`, `unsubscribe [name]`, in a folder, with `--new`, `--remote`, `--agent`.
 - `shared new | list | seen | rename | anew | move | stay | drop`.
 
+What a command prints shows control characters, and others that cannot be
+seen, as escapes (`\u{1b}`), whoever chose the text: a file's name from
+another device cannot hide a line. `--json` holds each name as it is.
+
 ## `status`
 
 With no flag it prints one line for each area when all is well: whether the
@@ -50,15 +54,16 @@ shows more where something waits or is wrong: no peer, another version, a
 hold, conflicts, errors, a shared channel, messages held for you. `-v`
 shows the rest (your key, storage, settings, peers, every list line).
 `--json` prints the whole state for panels and scripts; `--waybar` prints an
-icon, a tooltip and a class for a bar. A relay or bootnode says its role and
-its peer count.
+icon, a tooltip and a class for a bar, the tooltip as Waybar's markup, in
+which a name's `<` is `&lt;`. A relay or bootnode says its role and its peer
+count.
 
 The state and the level are worked out in the command and nowhere else
 (`crates/cordelia-node/src/indicator.rs`, functions `derive` and `holds`).
 
 - **State**: `synced`, `syncing` (sending, fetching or starting), `offline` (no relay connected), `attention`, `off` (sync off or nothing mapped), `stopped` (node not running), `uninitialised`.
 - **Red** is what you should act on now: a device that stopped (removed, not listed, a fork, a change that could not be opened or is not clear), a node held up (a database from another version), a device still on a change of alpha.23 (`memory: finish the update: run cordelia renew`), no phrase with folders mapped, a sync error or stall, a conflict file, a file too large.
-- **Amber** is what you should know of: a relay out of reach, with no room, or that may not have the last change; no relay for over five minutes; a device added, or one that left, and not yet cleared; a removal not every device knows yet; a change set aside; the personal channel nearly full; a removed device that still holds a shared channel; a device of yours that has not updated (`memory: <device> has not updated yet`), and a shared channel you made that waits for one before it is reset; names copied over and not yet sent; the node is another version; a repository's notices.
+- **Amber** is what you should know of: a relay out of reach, with no room, that never gives this device everything, or that may not have the last change; no relay for over five minutes; a device added, or one that left, and not yet cleared; a removal not every device knows yet; a change set aside; the personal channel nearly full; a removed device that still holds a shared channel; a device of yours that has not updated (`memory: <device> has not updated yet`), and a shared channel you made that waits for one before it is reset; names copied over and not yet sent; the node is another version; a repository's notices.
 - The level is the gravest that holds, and the line shows the first thing of that level. Messages never set a level.
 
 ## The status line

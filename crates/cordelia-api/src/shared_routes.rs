@@ -5,8 +5,7 @@
 //! rule 2), whose work is in [`crate::following`].
 //!
 //! - **Each is a POST with a JSON body that refuses a field it does not
-//!   know** (`deny_unknown_fields`), behind the node's token, refused while
-//!   the node is held up; `summary` aside, which answers nothing then.
+//!   know** (`deny_unknown_fields`), refused while the node is held up; `summary` aside, which answers nothing then.
 //! - **The send route builds only an address of a shared channel**
 //!   (`Address::Shared`): its body names a channel and no agent of the
 //!   person's own, and a body that says `to` is refused here. The routes of
@@ -731,24 +730,14 @@ fn refusal_of(conn: &Connection, why: &Refused, name: &str) -> Result<HttpRespon
              cordelia msg log, in a terminal"
         )),
         Refused::NotClean => line(crate::shared_anew::not_clean_line(name)),
-        Refused::Paused {
-            maker,
-            made,
-            left_out,
-        } => {
-            let form = match crate::person::held(conn).map_err(crate::commands::refused)? {
-                Some(held) => sharing::sender_form(conn, &held, &[0; 32], maker)
-                    .map_err(crate::commands::refused)?,
-                None => format!("({})", sharing::six_words(maker)),
-            };
-            line(format!(
-                "{form} reset \"{shown}\" on {} without {}. Your devices send nothing more there. \
-                 Move with cordelia shared move {word}. Or stay with cordelia shared stay {word}, \
-                 in a terminal. If you stay, those devices can read what you write.",
-                sharing::date_of(i64::try_from(*made).unwrap_or(i64::MAX)),
-                sharing::counted(*left_out as u64, "device"),
-                word = shell_word(name)
-            ))
+        Refused::Paused(pause) => {
+            // A device that follows no phrase holds no shared channel.
+            let held = crate::person::held(conn)
+                .and_then(|held| held.ok_or(crate::person::PersonError::FollowsNoPhrase))
+                .map_err(crate::commands::refused)?;
+            let says = crate::shared_anew::paused_line(conn, &held, &[0; 32], pause, name)
+                .map_err(crate::commands::refused)?;
+            line(says)
         }
         Refused::Moved { id, .. } => line(format!(
             "Message {} is from \"{shown}\" before its reset, and your devices moved. Answer in \
@@ -1071,10 +1060,8 @@ pub async fn summary(
 ) -> Result<HttpResponse, ApiError> {
     let deadline =
         Instant::now() + Duration::from_millis(body.within_ms.min(AGENT_MESSAGE_SUMMARY_WAIT_MS));
-    match crate::commands::asked(&req, &state) {
-        Ok(()) => {}
-        Err(ApiError::Unauthorized) => return Err(ApiError::Unauthorized),
-        Err(_) => return Ok(HttpResponse::NoContent().finish()),
+    if crate::commands::asked(&req, &state).is_err() {
+        return Ok(HttpResponse::NoContent().finish());
     }
     if body.version != env!("CARGO_PKG_VERSION") {
         return Ok(HttpResponse::NoContent().finish());
@@ -1234,6 +1221,7 @@ fn log_in(
             let mut refused = Vec::new();
             let mut held_back = Vec::new();
             let mut not_messages = Vec::new();
+            let mut gone = Vec::new();
             for key in kept::keys(conn, row.id).map_err(PersonError::Storage)? {
                 if key.key == own {
                     continue;
@@ -1265,11 +1253,17 @@ fn log_in(
                 {
                     not_messages.push(json!({ "form": form, "count": signer.not_messages }));
                 }
+                let went = kept::received_and_gone(conn, row.id, &key.key, now)
+                    .map_err(PersonError::Storage)?;
+                if went > 0 {
+                    gone.push(json!({ "form": form, "count": went }));
+                }
             }
             entry["keys"] = json!(keys);
             entry["refused"] = json!(refused);
             entry["held_back"] = json!(held_back);
             entry["not_messages"] = json!(not_messages);
+            entry["gone"] = json!(gone);
             let mut holds = Vec::new();
             for (channel, agent) in seen::in_force(conn)? {
                 if channel == row.channel

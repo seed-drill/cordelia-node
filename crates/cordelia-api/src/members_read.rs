@@ -9,13 +9,14 @@
 //!   last one read or comes after it. The node fetches nothing itself.
 //! - **Then each read, under the lock, in one transaction**
 //!   ([`after_read`]):
-//!   - first, a follow whose list names a channel the person dropped, on
-//!     this device or another, is stopped (rule 2.5);
+//!   - first, a follow whose own channel the person dropped, on this device
+//!     or another, is stopped (rule 2.5);
 //!   - a read that failed, whose commit does not come after the last one,
-//!     whose list does not parse, or whose list names a channel that
-//!     another follow's list names counts for nothing: the last list
-//!     stands, and why is kept for the status. A channel follows one
-//!     repository;
+//!     whose list does not parse, or whose list names a channel that is not
+//!     the follow's own ([`not_its_channel`]) counts for nothing: the last
+//!     list stands, and why is kept for the status. A channel follows one
+//!     repository, and a list hands over and takes only the channel that
+//!     the person's yes there named, or the one they moved to from it;
 //!   - otherwise the list is kept, and rule 4 is done, with the list
 //!     compared with the one kept before by what it says, never by its
 //!     commit: the notices of rules 4.5, 4.6 and 6; the shares to keys the
@@ -52,8 +53,8 @@ use cordelia_storage::shared::{self as kept, State};
 use cordelia_storage::shared_sharing as share_rows;
 
 use crate::following::{
-    MOVED_FROM, channel_named, followed_elsewhere, followed_from_line, keys_in_channel,
-    made_anew_from, name_free_in, name_of, no_channel_line, twin_line,
+    MOVED_FROM, keys_in, keys_in_channel, made_anew_from, name_free_in, name_of, no_channel_line,
+    not_its_channel, twin_line,
 };
 use crate::git_list::{ClonedList, Git, Identity, ListFailed};
 use crate::lists::Do;
@@ -61,7 +62,7 @@ use crate::members::{self, ChannelLine, Members, same_key};
 use crate::messages::cleaned;
 use crate::person::{Held, PersonError, in_one};
 use crate::shared::Judged;
-use crate::shared_anew::{Gone, OfferIs, dropped_or_moved};
+use crate::shared_anew::{Gone, dropped_or_moved};
 use crate::sharing::{
     self, Became, Failed, OwnRelay, Refusal, ShareTo, Taker, Took, channel_words, relay_shown,
 };
@@ -126,8 +127,8 @@ pub enum Done {
     /// or the follow went, or was followed again, while its clone was read.
     /// The next read does it.
     Nothing,
-    /// The follow was stopped: its list names a channel the person dropped
-    /// (rule 2.5).
+    /// The follow was stopped: the person dropped its own channel (rule
+    /// 2.5).
     Stopped,
     /// The read counted for nothing, and the last list stands.
     NotRead(NotRead),
@@ -165,20 +166,18 @@ pub fn after_read(
             .list
             .as_deref()
             .and_then(|list| members::read(list).ok());
-        let latest = latest_of(read);
-        // First, rule 2.5: a drop of the channel the list names stops the
-        // follow, whether it was made on this device or another. A move is
-        // not a drop: rule 6 says to put the new line in the list.
-        let lists = kept_list
-            .iter()
-            .chain(latest.as_ref().ok().map(|latest| &latest.list));
-        for line in lists.filter_map(|list| list.channel.as_ref()) {
-            if dropped_or_moved(conn, &line.channel)? == Some(Gone::Dropped) {
-                follows::unfollow(conn, &follow.identity)?;
-                return Ok(Done::Stopped);
-            }
+        // First, rule 2.5: a drop of the follow's own channel stops the
+        // follow, whether it was made on this device or another. A list
+        // that names another channel the person dropped stops nothing: its
+        // read counts for nothing, and says so. A move is not a drop: rule
+        // 6 says to put the new line in the list.
+        if let Some(own) = &follow.channel
+            && dropped_or_moved(conn, own)? == Some(Gone::Dropped)
+        {
+            follows::unfollow(conn, &follow.identity)?;
+            return Ok(Done::Stopped);
         }
-        let latest = match latest {
+        let latest = match latest_of(read) {
             Ok(latest) => latest,
             Err(not) => {
                 follows::not_read(conn, &follow.identity, &not)?;
@@ -186,19 +185,22 @@ pub fn after_read(
             }
         };
         let (commit, list) = (&latest.commit, &latest.list);
-        // A channel follows one repository (rule 2.5): the follow whose
-        // list named it first keeps it.
+        // Before anything is done with the list: a channel that no yes
+        // there named is none of this list's (rule 2.8). So nothing below
+        // hands it over or takes it, or notices a key of it. What the node
+        // shared of it before goes.
         if let Some(line) = &list.channel
-            && let Some(other) = followed_elsewhere(conn, &follow.identity, &line.channel)?
+            && let filings = sharing::filed(conn)?
+            && let Some(refusal) =
+                not_its_channel(conn, &follow, &line.channel, &filings, |channel| {
+                    Ok(made_anew_from(conn, identity, &filings, channel)?.cloned())
+                })?
         {
             let not = NotRead {
-                word: "followed_elsewhere".into(),
-                why: followed_from_line(
-                    &follow.identity,
-                    &channel_named(conn, &line.channel)?,
-                    &other,
-                ),
+                word: refusal.word.into(),
+                why: refusal.line,
             };
+            shares_of_no_follow_go(conn, identity, now)?;
             follows::not_read(conn, &follow.identity, &not)?;
             return Ok(Done::NotRead(not));
         }
@@ -233,13 +235,12 @@ pub fn after_read(
         shares_go(conn, identity, &follow, kept_list.as_ref(), list, now)?;
         first_named(conn, list, now)?;
         let (handed, not_handing) = match acts_in(conn, identity, own_relays, list)? {
-            Ok((line, filing)) => {
+            Ok((_, filing)) => {
                 let turn = Turn {
                     held: &held,
                     own_relays,
                     follow: &follow,
                     list,
-                    line,
                     filing: &filing,
                     waiting: &waiting,
                 };
@@ -344,15 +345,15 @@ fn noticed(
     {
         notice(NoticeOf::LineChanged)?;
     }
-    // Rule 4.6: a key in the channel that the list kept named and this one
-    // does not. Its notice goes once the list names it again, or it leaves
-    // the channel: the one this list names, or, where it names none, the
-    // one the list kept did.
-    let named = match (&list.channel, kept) {
-        (None, Some(kept)) => kept,
-        _ => list,
+    // Rule 4.6: a key that the list kept named and this one does not, and
+    // that is in the follow's own channel (rule 2.8), whatever channel the
+    // line names. Its notice goes once the list names it again, or it is
+    // not in that channel, as once the person moved to one reset without
+    // it.
+    let in_channel = match &follow.channel {
+        Some(own) => keys_in(conn, &identity.public_key(), own)?,
+        None => Vec::new(),
     };
-    let in_channel = keys_in_channel(conn, &identity.public_key(), named)?;
     let is_in = |key: &[u8; 32]| in_channel.iter().any(|one| same_key(one, key));
     for kept_notice in follows::notices(conn, of)? {
         if let NoticeOf::Dropped { key, .. } = kept_notice.of
@@ -441,13 +442,14 @@ fn first_named(conn: &Connection, list: &Members, now: i64) -> Result<(), Person
 
 // ── The shares that go (rules 4.2 and 4.3) ───────────────────────────
 
-/// The shares that go at this read, in the channels the list kept and the
-/// list just read name: the node's, once it is not of the channel the
-/// list names, or to a key the list no longer names, or made before the
-/// last read, so that each lives for two reads (rule 4.2); and a person's,
-/// to a key the list kept named and this one does not (rule 4.3). A share
-/// a person made to a key the list never named stays: a member may still
-/// hand the channel to such a key by hand (rule 10).
+/// The shares that go at this read, in the follow's own channel (rule 2.8):
+/// the node's, once the list does not name that channel, or to a key the
+/// list no longer names, or made before the last read, so that each lives
+/// for two reads (rule 4.2); and a person's, to a key the list kept named
+/// and this one does not (rule 4.3). A share a person made to a key the
+/// list never named stays: a member may still hand the channel to such a
+/// key by hand (rule 10). None goes in a channel that is another follow's
+/// (rule 2.5), and each of the node's goes in one that is no follow's.
 fn shares_go(
     conn: &Connection,
     identity: &NodeIdentity,
@@ -456,30 +458,43 @@ fn shares_go(
     list: &Members,
     now: i64,
 ) -> Result<(), PersonError> {
-    let mut channels: Vec<[u8; 32]> = Vec::new();
-    for line in kept
-        .iter()
-        .chain([&list])
-        .filter_map(|of| of.channel.as_ref())
-    {
-        if !channels.contains(&line.channel) {
-            channels.push(line.channel);
-        }
-    }
+    shares_of_no_follow_go(conn, identity, now)?;
+    let Some(own) = follow.channel else {
+        return Ok(());
+    };
     let named = list.channel.as_ref().map(|line| line.channel);
     let last = follow.last.as_ref().map(|last| last.at);
     for row in share_rows::shares(conn)? {
-        if row.gone || !channels.contains(&row.channel) {
+        if row.gone || row.channel != own {
             continue;
         }
         let listed = list.lists(&row.key);
         let goes = match row.by_node {
-            true => {
-                named != Some(row.channel) || !listed || last.is_none_or(|last| row.made < last)
-            }
+            true => named != Some(own) || !listed || last.is_none_or(|last| row.made < last),
             false => !listed && kept.is_some_and(|kept| kept.lists(&row.key)),
         };
         if goes {
+            sharing::write_over(conn, identity, &row, now)?;
+        }
+    }
+    Ok(())
+}
+
+/// The node's shares of a channel that is no follow's own go (rule 2.8):
+/// one that the person moved from, one of a repository followed no more,
+/// and one shared for a list whose yes did not name it. A person's own
+/// shares stay.
+fn shares_of_no_follow_go(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    now: i64,
+) -> Result<(), PersonError> {
+    let own: Vec<[u8; 32]> = follows::follows(conn)?
+        .into_iter()
+        .filter_map(|follow| follow.channel)
+        .collect();
+    for row in share_rows::shares(conn)? {
+        if !row.gone && row.by_node && !own.contains(&row.channel) {
             sharing::write_over(conn, identity, &row, now)?;
         }
     }
@@ -506,8 +521,9 @@ pub enum NotHanding {
     /// The removed devices that still have it, each named as a line names
     /// one ([`crate::shared_anew::not_clean_named`]).
     NotClean(Vec<String>),
-    /// An offer read there, by `maker`, made it anew: one that seals to
-    /// this person, or one "without you". Only a fault does not count.
+    /// An offer read there, by `maker`, made it anew, whomever it is for
+    /// (decision 2026-10-24, rule 26): only one that is no reset does not
+    /// count, as one by a device that the person removed.
     MadeAnew { maker: [u8; 32] },
     /// None of its relays is one of this device's.
     NotReached,
@@ -535,10 +551,10 @@ impl NotHanding {
 /// where this device hands that channel over (rule 4.1); or why it does
 /// not. Only the channel the list names, once rule 1's gate lets it; only
 /// where this device holds it and writes there: held, clean, and not moved
-/// from; and never where it read an offer there that is no fault, whether
-/// it seals to this person, who then moved, stayed or is still paused, or
-/// leaves them out ("without you"). Where it is not reached from here or
-/// is full, nothing would be handed either, and that is said.
+/// from; and never where it read a reset there, whether or not it is for
+/// this person, and whether they then stayed or are still paused. Where it
+/// is not reached from here or is full, nothing would be handed either, and
+/// that is said.
 pub fn acts_in<'a>(
     conn: &Connection,
     identity: &NodeIdentity,
@@ -597,13 +613,13 @@ pub(crate) fn acts_in_with<'a>(
             crate::shared_anew::not_clean_named(conn, &line.channel)?,
         )));
     }
-    // Any offer read there that is no fault made the channel anew, an
-    // offer "without you" too: a device left out hands a newcomer nothing
-    // that its members are leaving (rule 4.1, as the person ruled on 8
-    // November).
+    // Any reset read there made the channel anew, one "without you" too: a
+    // device left out hands a newcomer nothing that its members are leaving
+    // (rule 4.1, as the person ruled on 8 November; decision 2026-10-24, rule
+    // 26).
     let made_anew = crate::shared_anew::judged(conn, identity, &row, None)?
         .into_iter()
-        .find(|judged| !matches!(judged.is, OfferIs::Fault(_)));
+        .find(|judged| judged.resets);
     if let Some(judged) = made_anew {
         return Ok(Err(NotHanding::MadeAnew {
             maker: judged.offer.maker,
@@ -619,30 +635,74 @@ pub(crate) fn acts_in_with<'a>(
 }
 
 /// What a turn of rule 4.2 is taken from: what the person holds, the
-/// device's relays known by their keys, the follow, its list and channel
-/// line, the person's filing of that channel, and the keys a share waited
+/// device's relays known by their keys, the follow, its list, the person's
+/// filing of the channel that its line names, and the keys a share waited
 /// for as the read began.
 struct Turn<'a> {
     held: &'a Held,
     own_relays: &'a [OwnRelay],
     follow: &'a Follow,
     list: &'a Members,
-    line: &'a ChannelLine,
     filing: &'a Filing,
     waiting: &'a [[u8; 32]],
 }
 
+/// The keys that `list` hands the channel of its line to, in the list's
+/// order (rule 4.2): those of [`others_listed`] not in the channel. The
+/// turns of a read are taken from them, and the yes that first ties the
+/// channel to the list names them (rule 2.8).
+pub(crate) fn not_in_yet(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    held: &Held,
+    list: &Members,
+) -> Result<Vec<[u8; 32]>, PersonError> {
+    let own = identity.public_key();
+    let in_channel: Holders = keys_in_channel(conn, &own, list)?.into_iter().collect();
+    let mut others = others_listed(conn, identity, held, list)?;
+    others.retain(|key| !in_channel.holds(key));
+    Ok(others)
+}
+
+/// The keys of `list`, in its order, that its channel line lets in: not
+/// after `without` there, not the person's own devices, and not keys the
+/// person removed. A twin counts as its key throughout. None where the list
+/// names no channel.
+pub(crate) fn others_listed(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    held: &Held,
+    list: &Members,
+) -> Result<Vec<[u8; 32]>, PersonError> {
+    let Some(line) = &list.channel else {
+        return Ok(Vec::new());
+    };
+    let own = identity.public_key();
+    let own_devices = crate::person::who_counts(conn)?.devices_held();
+    let removed = crate::person::removed_known(conn, &held.statement.statement)?;
+    Ok(list
+        .devices
+        .iter()
+        .map(|device| device.key)
+        .filter(|key| {
+            !line.leaves_out(key)
+                && Holder::of(&own) != Holder::of(key)
+                && !own_devices.holds(key)
+                && !removed.holds(key)
+        })
+        .collect())
+}
+
 /// Rule 4.2: hand the channel of the turn's filing to the next
 /// [`MEMBERS_HANDED_AT_ONCE`] keys in its list's order, starting after the
-/// last one handed, of those listed and not in the channel, not after
-/// `without` in its line, not the person's own devices, and not keys the
-/// person removed; nor a key a share waited for as the read began, of any
-/// channel, by hand or the node's, as a share of one channel writes over
-/// another's for the same key. A twin counts as its key throughout. Each
-/// share is the node's, counted apart from the person's, through the
-/// checks `share` makes too. A key whose ML-KEM key this device does not
-/// hold is passed over, and its key channel read (decision 2026-12-16
-/// (post-quantum seals), rule 9). Returns the keys handed to.
+/// last one handed, of those not in it yet ([`not_in_yet`]); but no key a
+/// share waited for as the read began, of any channel, by hand or the
+/// node's, as a share of one channel writes over another's for the same
+/// key. A twin counts as its key throughout. Each share is the node's,
+/// counted apart from the person's, through the checks `share` makes too. A
+/// key whose ML-KEM key this device does not hold is passed over, and its
+/// key channel read (decision 2026-12-16 (post-quantum seals), rule 9).
+/// Returns the keys handed to.
 fn hand_over(
     conn: &Connection,
     identity: &NodeIdentity,
@@ -654,23 +714,12 @@ fn hand_over(
         own_relays,
         follow,
         list,
-        line,
         filing,
         waiting,
     } = *turn;
-    let own = identity.public_key();
-    let in_channel: Holders = keys_in_channel(conn, &own, list)?.into_iter().collect();
-    let own_devices = crate::person::who_counts(conn)?.devices_held();
-    let removed = crate::person::removed_known(conn, &held.statement.statement)?;
+    let not_in_yet = not_in_yet(conn, identity, held, list)?;
     let waiting: Holders = waiting.iter().collect();
-    let to_hand = |key: &[u8; 32]| {
-        !in_channel.holds(key)
-            && !line.leaves_out(key)
-            && Holder::of(&own) != Holder::of(key)
-            && !own_devices.holds(key)
-            && !removed.holds(key)
-            && !waiting.holds(key)
-    };
+    let to_hand = |key: &[u8; 32]| not_in_yet.contains(key) && !waiting.holds(key);
     let devices = &list.devices;
     let start = follow
         .last_handed
@@ -736,7 +785,8 @@ pub struct Looks {
 /// Whether this device looks for a share of the channel that the list
 /// kept for `follow` names (rule 4.4), or why it takes nothing, as a word
 /// and rule 6's line. It looks only where the latest read counted, the
-/// list names a channel, and the person holds none of these: that channel,
+/// list names the follow's own channel ([`YES_NEEDED`] where it names
+/// another, rule 2.8), and the person holds none of these: that channel,
 /// one they dropped or moved from, or one it was made anew from (they move
 /// to it). And only where the list names this device's key as `cordelia
 /// id` prints it, its channel line does not name it after `without`, every
@@ -776,7 +826,7 @@ pub(crate) fn takes_in_with(
     follow: &Follow,
     list: Option<Members>,
     filings: &[Filing],
-    made_anew_from: impl FnOnce(&[u8; 32]) -> Result<Option<Filing>, PersonError>,
+    made_anew_from: impl Fn(&[u8; 32]) -> Result<Option<Filing>, PersonError>,
 ) -> Result<Result<Looks, Refusal>, PersonError> {
     let not = |word: &'static str, line: String| Ok(Err(Refusal { word, line }));
     let repository = &follow.identity;
@@ -791,6 +841,11 @@ pub(crate) fn takes_in_with(
         .last
         .as_ref()
         .map_or("", |last| crate::git_list::short(&last.commit));
+    // A channel that no yes ties to this list is not taken for it, nor
+    // handed over (rule 2.8).
+    if let Some(refusal) = not_its_channel(conn, follow, &line.channel, filings, &made_anew_from)? {
+        return Ok(Err(refusal));
+    }
     if let Some(filing) = filings.iter().find(|filing| filing.channel == line.channel) {
         let name = cleaned(&filing.name);
         return not(
@@ -958,6 +1013,11 @@ pub struct Typing {
     pub of: String,
     pub key: [u8; 32],
     pub typed_at: i64,
+    /// The relays, by their keys, that the channel line of the follow's
+    /// list names: the share is asked for there and nowhere else, since a
+    /// share pair channel that both its devices prove at one relay tells
+    /// that relay that they know each other (decision 2026-10-10 §10).
+    pub relays: Vec<[u8; 32]>,
 }
 
 /// The node's typings to ask the relays for at `now` (rule 4.4): each
@@ -967,11 +1027,26 @@ pub struct Typing {
 /// every pass ([`take`], #336).
 /// No more than [`MEMBERS_ASKED_PER_PASS`] are given, across every follow,
 /// however many there are: the rest are asked for at the passes after.
-pub fn to_ask(conn: &Connection, now: i64) -> Result<Vec<Typing>, PersonError> {
+/// Only those that can be asked for are among them: where none of the
+/// relays that a list's channel line names is in `reached`, the keys of the
+/// relays this device is connected to, its typings wait, and take no place
+/// from another list's.
+pub fn to_ask(
+    conn: &Connection,
+    reached: &[[u8; 32]],
+    now: i64,
+) -> Result<Vec<Typing>, PersonError> {
     let mut asked = Vec::new();
     for follow in follows::follows(conn)? {
         // A follow whose latest read counted for nothing takes nothing.
         if follow.not_read.is_some() {
+            continue;
+        }
+        let list = members::read(follow.list.as_deref().unwrap_or_default());
+        let Some(line) = list.ok().and_then(|list| list.channel) else {
+            continue;
+        };
+        if !line.relays.iter().any(|relay| reached.contains(relay)) {
             continue;
         }
         for typed in follows::typed(conn, &follow.identity)? {
@@ -980,6 +1055,7 @@ pub fn to_ask(conn: &Connection, now: i64) -> Result<Vec<Typing>, PersonError> {
                     of: follow.identity.clone(),
                     key: typed.key,
                     typed_at: typed.typed_at,
+                    relays: line.relays.clone(),
                 });
             }
         }

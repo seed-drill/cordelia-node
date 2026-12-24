@@ -492,8 +492,20 @@ fn a_share_waits_for_one_key_at_a_time_and_goes_after_two_hours() {
     .unwrap();
     assert!(second.entry.check().unwrap().delete);
     assert_eq!(word(plan("review", &ninth, &relays())), "ok");
-    // And a day on, what is kept of them goes.
-    drop_old_shares(conn, identity, now + DAY + 3).unwrap();
+    // And a day on, what is kept of them goes, but only once a relay took
+    // the delete: this device slept since it shared, and has still to send
+    // each. Nothing goes at a pass before that.
+    let later = now + DAY + 3;
+    drop_old_shares(conn, identity, later).unwrap();
+    let to_send = shares_to_push(conn, identity, &AT).unwrap();
+    assert_eq!(to_send.len(), 9);
+    assert!(to_send.iter().all(|(_, _, entry)| entry.delete));
+    let (key, channel, entry) = &to_send[0];
+    share_pushed(conn, key, channel, &AT, entry.rev).unwrap();
+    drop_old_shares(conn, identity, later).unwrap();
+    assert_eq!(rows::shares(conn).unwrap().len(), 8);
+    // Where no relay ever took it, it goes when none keeps the share either.
+    drop_old_shares(conn, identity, now + 91 * DAY).unwrap();
     assert!(rows::shares(conn).unwrap().is_empty());
 }
 
@@ -721,8 +733,7 @@ fn the_list_says_each_channel_its_relays_and_what_waits() {
 }
 
 /// The routes of making, sharing and taking (decision 2026-10-10 §5.6):
-/// each needs the node's token, is a personal node's, refuses a field it
-/// does not know, says with `look` what the yes is for and does nothing,
+/// each is a personal node's, refuses a field it does not know, says with `look` what the yes is for and does nothing,
 /// and does it only where the yes was for the text it would ask now; a
 /// relay is the configuration's that has a key.
 #[actix_web::test]
@@ -760,37 +771,22 @@ async fn the_routes_ask_their_yes_and_refuse_a_field_they_do_not_know() {
             .configure(crate::configure_device_routes),
     )
     .await;
-    let call = |body: serde_json::Value, token: bool| {
-        let mut request = test::TestRequest::post()
+    let call = |body: serde_json::Value| {
+        test::TestRequest::post()
             .uri("/api/v1/shared/new")
-            .set_json(body);
-        if token {
-            request = request.insert_header(("Authorization", "Bearer t"));
-        }
-        request.to_request()
+            .set_json(body)
+            .to_request()
     };
     let status = test::call_service(
         &personal,
-        call(json!({ "name": "review", "look": true }), false),
-    )
-    .await
-    .status();
-    assert_eq!(status.as_u16(), 401);
-    let status = test::call_service(
-        &personal,
-        call(
-            json!({ "name": "review", "look": true, "to": "notes" }),
-            true,
-        ),
+        call(json!({ "name": "review", "look": true, "to": "notes" })),
     )
     .await
     .status();
     assert_eq!(status.as_u16(), 400);
-    let looked: serde_json::Value = test::call_and_read_body_json(
-        &personal,
-        call(json!({ "name": "review", "look": true }), true),
-    )
-    .await;
+    let looked: serde_json::Value =
+        test::call_and_read_body_json(&personal, call(json!({ "name": "review", "look": true })))
+            .await;
     let asks = looked["asks"].as_str().unwrap().to_string();
     assert!(asks.contains(" at relay.example.org:9474 ("), "{asks}");
     assert!(!asks.contains("nokey.example.org"), "{asks}");
@@ -798,17 +794,14 @@ async fn the_routes_ask_their_yes_and_refuse_a_field_they_do_not_know() {
     // A yes to another text does nothing.
     let changed = test::call_service(
         &personal,
-        call(
-            json!({ "name": "review", "said_yes_to": format!("{asks} ") }),
-            true,
-        ),
+        call(json!({ "name": "review", "said_yes_to": format!("{asks} ") })),
     )
     .await;
     assert_eq!(changed.status().as_u16(), 409);
     assert!(filed(&state.db.lock().unwrap()).unwrap().is_empty());
     let made: serde_json::Value = test::call_and_read_body_json(
         &personal,
-        call(json!({ "name": "review", "said_yes_to": asks }), true),
+        call(json!({ "name": "review", "said_yes_to": asks })),
     )
     .await;
     assert!(
@@ -819,11 +812,8 @@ async fn the_routes_ask_their_yes_and_refuse_a_field_they_do_not_know() {
     );
     assert_eq!(filed(&state.db.lock().unwrap()).unwrap().len(), 1);
     // A refusal is a conflict whose code is its word.
-    let refused = test::call_service(
-        &personal,
-        call(json!({ "name": "review", "look": true }), true),
-    )
-    .await;
+    let refused =
+        test::call_service(&personal, call(json!({ "name": "review", "look": true }))).await;
     assert_eq!(refused.status().as_u16(), 409);
     let said: serde_json::Value = test::read_body_json(refused).await;
     assert_eq!(said["error"]["code"], "name_taken");
@@ -834,7 +824,7 @@ async fn the_routes_ask_their_yes_and_refuse_a_field_they_do_not_know() {
             .configure(crate::configure_routes),
     )
     .await;
-    let status = test::call_service(&relay, call(json!({ "name": "x", "look": true }), true))
+    let status = test::call_service(&relay, call(json!({ "name": "x", "look": true })))
         .await
         .status();
     assert_eq!(status.as_u16(), 404);
@@ -878,7 +868,6 @@ async fn the_accept_route_answers_the_label_given_the_key() {
     let call = |body: serde_json::Value| {
         test::TestRequest::post()
             .uri("/api/v1/shared/accept")
-            .insert_header(("Authorization", "Bearer t"))
             .set_json(body)
             .to_request()
     };

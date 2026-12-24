@@ -56,6 +56,9 @@ pub(crate) struct KeyCut {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Cuts {
     keys: Vec<KeyCut>,
+    /// Each key that rule 6 passed over, with its adder: found from the
+    /// removed keys outward, so it leads back to one of them.
+    passed: BTreeMap<[u8; 32], [u8; 32]>,
     chains: BTreeMap<Change, Option<Vec<Change>>>,
     /// The keys each noted change lists as devices.
     devices: BTreeMap<Change, Vec<[u8; 32]>>,
@@ -65,11 +68,32 @@ pub(crate) struct Cuts {
 }
 
 impl Cuts {
-    /// What this device knows, as its database holds it.
+    /// What this device knows, as its database holds it: each removed key,
+    /// and each that rule 6 passes over while its record is kept
+    /// ([`crate::person::passed_over`]), which has its adder's cut.
     pub(crate) fn read(conn: &Connection) -> Result<Self, PersonError> {
         let noted = held_rows::changes_noted(conn)?;
-        let removed = held_rows::removed_with_adders(conn)?;
-        Ok(Self::of(&noted, &removed))
+        let mut removed = held_rows::removed_with_adders(conn)?;
+        let cuts = Self::of(&noted, &removed);
+        let passed = crate::person::passed_over(conn, &cuts)?;
+        if passed.is_empty() {
+            return Ok(cuts);
+        }
+        removed.extend(passed.iter().map(|(key, adder)| (*key, Some(*adder))));
+        Ok(Self {
+            passed,
+            ..Self::of(&noted, &removed)
+        })
+    }
+
+    /// The removed key that `adder` is, or goes back to where rule 6 passed
+    /// it over.
+    pub(crate) fn removed_adder(&self, adder: &[u8; 32]) -> [u8; 32] {
+        let mut by = *adder;
+        while let Some(before) = self.passed.get(&by) {
+            by = *before;
+        }
+        by
     }
 
     /// The cuts of `removed`, each with the key whose record added it where
@@ -148,6 +172,7 @@ impl Cuts {
         }
         Self {
             keys,
+            passed: BTreeMap::new(),
             chains,
             devices,
             by_commitment,

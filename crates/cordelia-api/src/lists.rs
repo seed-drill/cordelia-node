@@ -510,13 +510,26 @@ impl AnyAct {
 /// `SHARED_ACT_TIME_MAX` alone, the item's count; then the maker's key;
 /// and last the act's bytes as a list writes them, so that two acts that
 /// agree in all else are ordered alike on every device.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Order {
     time: u64,
     counts: bool,
     count: u64,
     maker: [u8; 32],
     written: Vec<u8>,
+}
+
+// An act's bytes are not printed for debugging, here or in [`Computed`]:
+// a filing's hold the channel's card, and the card its seed.
+impl std::fmt::Debug for Order {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Order")
+            .field("time", &self.time)
+            .field("counts", &self.counts)
+            .field("count", &self.count)
+            .field("maker", &hex::encode(&self.maker[..4]))
+            .finish_non_exhaustive()
+    }
 }
 
 impl Order {
@@ -584,7 +597,7 @@ impl Bounds {
 }
 
 /// What a device works out from the lists it reads (§3.4).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Computed {
     /// The valid acts on each item, the newest first.
     valid: BTreeMap<Key, Vec<AnyAct>>,
@@ -607,6 +620,18 @@ pub struct Computed {
     /// each by [`AnyAct::taking`] ([`carried`]): what is kept of when each
     /// was taken.
     taken: BTreeSet<[u8; 64]>,
+}
+
+impl std::fmt::Debug for Computed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // An act prints its card without the seed.
+        f.debug_struct("Computed")
+            .field("valid", &self.valid)
+            .field("written", &self.written)
+            .field("past_bound", &self.past_bound)
+            .field("passed", &self.passed.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Every act of a valid maker whose signature holds that `lists` carry, a
@@ -1063,6 +1088,15 @@ pub enum Do {
     /// no filing of such a channel, since the one list that did is of the
     /// generation before: so it is not refused as `NotFiled`.
     DropPastBound(Vec<[u8; 32]>),
+    /// A channel that this device holds and no list files, filed again as
+    /// this device's own act before it is reset or dropped (decision
+    /// 2026-10-24 (removal), rule 23, amended 23 December). It is never
+    /// refused for room, as those are not. `moved_from` is the channel that
+    /// the person moved from to it, where no list says so: a drop of it.
+    FileAgain {
+        filing: Filing,
+        moved_from: Option<[u8; 32]>,
+    },
     /// Subscribe an agent to a channel, or end its subscription.
     Subscribe(Subscription),
     /// Give a key a label, or take its label away.
@@ -1194,6 +1228,11 @@ fn decide(
             .map_err(|HeldAtBound(device)| Refused::HeldAtBound(device))
     };
     let signed = |made: Result<AnyAct, ListError>| made.map_err(Refused::NotWritten);
+    let drop_of = |channel: &[u8; 32]| {
+        let key = (Part::Channel, channel.to_vec());
+        let dropped = Dropped { channel: *channel };
+        signed(make(dropped, dated(&key)?, identity).map(AnyAct::Drop))
+    };
     match what {
         Do::File(filing) => {
             let key = (Part::Channel, filing.channel.to_vec());
@@ -1205,20 +1244,18 @@ fn decide(
             if !filed(channel) {
                 return Err(Refused::NotFiled);
             }
-            let key = (Part::Channel, channel.to_vec());
-            let dropped = Dropped { channel: *channel };
-            Ok(vec![signed(
-                make(dropped, dated(&key)?, identity).map(AnyAct::Drop),
-            )?])
+            Ok(vec![drop_of(channel)?])
         }
-        Do::DropPastBound(channels) => channels
-            .iter()
-            .map(|channel| {
-                let key = (Part::Channel, channel.to_vec());
-                let dropped = Dropped { channel: *channel };
-                signed(make(dropped, dated(&key)?, identity).map(AnyAct::Drop))
-            })
-            .collect(),
+        Do::DropPastBound(channels) => channels.iter().map(drop_of).collect(),
+        Do::FileAgain { filing, moved_from } => {
+            let key = (Part::Channel, filing.channel.to_vec());
+            let again = make(filing.clone(), dated(&key)?, identity).map(AnyAct::Filing);
+            let mut made = vec![signed(again)?];
+            if let Some(from) = moved_from {
+                made.push(drop_of(from)?);
+            }
+            Ok(made)
+        }
         Do::MoveWith { from, to, agents } => {
             let mut made = decide(
                 computed,
@@ -1253,11 +1290,8 @@ fn decide(
             let at = computed
                 .dated_first_of_the_filings(&key, makers, now)
                 .map_err(|HeldAtBound(device)| Refused::HeldAtBound(device))?;
-            let from_key = (Part::Channel, from.to_vec());
-            let dropped = Dropped { channel: *from };
             let filing = signed(make(to.clone(), at, identity).map(AnyAct::Filing))?;
-            let drop = signed(make(dropped, dated(&from_key)?, identity).map(AnyAct::Drop))?;
-            Ok(vec![filing, drop])
+            Ok(vec![filing, drop_of(from)?])
         }
         Do::Subscribe(subscription) => {
             let key = (Part::Subscription, subscription.item());
@@ -1432,6 +1466,34 @@ pub fn holds(conn: &Connection) -> Result<Holds, PersonError> {
     Ok(Holds::of(&acts_of(&list), &[], &makers))
 }
 
+/// A key that the person named as another person's: a label in force.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Anothers {
+    pub(crate) key: [u8; 32],
+    pub(crate) label: String,
+    /// The device that made the label.
+    pub(crate) by: [u8; 32],
+}
+
+/// Each key that a label in force names as another person's, where a device
+/// that counts now made the label (decision 2026-10-24 (removal), rule 6):
+/// the test of who stays in a shared channel that is reset (rule 24). A
+/// label that a removed device made names nobody, and nor does one of a
+/// device that a removed one added.
+pub(crate) fn anothers(conn: &Connection) -> Result<Vec<Anothers>, PersonError> {
+    let labels = holds(conn)?.labels.into_iter();
+    Ok(labels
+        .filter(|(_, maker)| *maker == Maker::Counts)
+        .filter_map(|(act, _)| {
+            Some(Anothers {
+                key: act.item.key,
+                label: act.item.label?,
+                by: act.maker,
+            })
+        })
+        .collect())
+}
+
 /// What this device holds of the person's lists, worked out from the
 /// lists it reads now, at `now`: what it would write, what a bound leaves
 /// out, and the keys whose acts it passes over.
@@ -1491,6 +1553,27 @@ pub fn recovered(
     );
     let computed = compute(lists, &makers, &Takings::default(), Bounds::OF_A_LIST);
     (list_of(computed.written), list_of(computed.past_bound))
+}
+
+/// The one list that a recovery hands its node (decision 2026-10-17
+/// (recovery), rule 14.5): what it takes of `lists`, the lists of the
+/// devices it showed, with the keys of `gone` as removed keys and every
+/// other in no list ([`recovered`]). It is within the bounds of a list,
+/// SHARED_LIST_MAX_VALUE_BYTES, whatever the lists it is worked out from
+/// come to: any device that counts can add keys, and write a list under
+/// each. `None` where it takes nothing.
+pub fn taken_at_a_recovery(
+    lists: &[([u8; 32], SharedList)],
+    gone: &[[u8; 32]],
+) -> Result<Option<Vec<u8>>, PersonError> {
+    let (written, _) = recovered(lists, |key| gone.contains(key).then_some(Maker::Removed));
+    if acts_of(&written).is_empty() {
+        return Ok(None);
+    }
+    let value = written.to_value(is_a_name);
+    Ok(Some(
+        value.map_err(|e| not_held("the list to bring back", e))?,
+    ))
 }
 
 /// The machine of a recovery writes, as its own list, what the recovery

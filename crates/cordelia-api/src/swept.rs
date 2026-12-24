@@ -21,9 +21,11 @@
 //!     that the store took before the delete.** Were the delete to go,
 //!     that entry would be the slot's version again, and a file that was
 //!     deleted would come back. (An entry that is no delete and that came
-//!     after the delete is another thing: a file made again under the
-//!     name, by a device whose own delete had gone already. It stays, and
-//!     is the slot's version once the delete has gone.)
+//!     after the delete is another thing: the file written again by a
+//!     device that never saw the delete, or that holds nothing of it. It
+//!     stays, and is the slot's version once the delete has gone.)
+//!   - **They stay while one is the device's own and no relay was sent it**
+//!     (below).
 //!   - **They stay while a folder's record names a text there.** Such a
 //!     folder has not taken the delete yet: with the delete gone, its
 //!     file would meet the channel as a new file does, and be published
@@ -34,26 +36,47 @@
 //!   pair channel of a hand-over it made), an entry is one device's own
 //!   word, whatever another key wrote in its slot. A slot's deletes go
 //!   there only where every entry in it is a delete that the device has
-//!   held for 90 days, as a relay sweeps a slot.
+//!   held for 90 days, as a relay sweeps a slot, and some relay was sent
+//!   its own.
+//!
+//! **A delete of the device's own goes only once some relay was sent it**
+//! ([`was_sent`]). The 90 days are how long the other devices have to hear
+//! of a delete, and they hear of it from a relay. A device that reaches none
+//! for longer, or whose clock was far behind when it wrote, would otherwise
+//! drop a delete that nobody heard of as soon as it reached one: the file
+//! would stay on every other device, and be refused on this one by the row
+//! that the sweep kept, with no word on either side. A delete that another
+//! key signed came from a relay.
+//!
+//! **What a sweep takes is kept** (§2.3, "What a sweep keeps"): for each
+//! author whose delete went, the slot, the author and the highest
+//! revision that went. The store takes no entry of that author in that
+//! slot below it, nor one at it that is no delete, from a relay, another
+//! device or a carry: with nothing left to compare it with, an older
+//! revision of the file would be the file again. The delete itself it
+//! takes back, as a store that never swept it would. A file made again on
+//! this device starts above every revision that went, so it reaches at
+//! once a device that still holds the delete.
 //!
 //! **A channel that a sweep took anything of is read again from its
-//! start, at every relay** (§16). A device whose delete went earlier may
-//! have made the file again since, at the first revision. Where one
-//! author wrote that entry and the delete, this device's store kept the
-//! delete and nothing of the entry below it, and its place at each relay
-//! is past the entry. So it forgets its places in the channel, and the
-//! node's next pass reads the entry.
+//! start, at every relay** (§16). A relay that still holds the delete
+//! hands it again, and the device holds it for 90 days more, as before
+//! this version: it stands again over an older text that a relay hands
+//! late. The read was first for a file made again below the delete by
+//! the delete's own author: the row now refuses that file (below).
 //!
 //! A device that follows no phrase holds no channel of its own, and one
 //! that has stopped keeps what it holds until a person acts: neither
 //! sweeps anything.
 //!
-//! **What a sweep costs.** A slot of which nothing is left has no
-//! revision: the next entry written there starts again at the first. A
-//! node that stored the delete later than this device still holds it for
-//! as long, and to that node a file that is made again under the same
-//! name in that time is below the delete until its own 90 days have
-//! passed. It has the file then: late, by as long as it was behind.
+//! **What a sweep costs.** A row for each author whose delete went, kept
+//! with the secret of its generation. A file made again by the delete's
+//! author, on a device that holds no row of it, starts at the first
+//! revision. Such a device swept on a version before this one, even if it
+//! has been upgraded since. Or its database is new, or it left and came
+//! back. The file is below the delete on a node that still holds it, and
+//! below the row on one that swept it, and reaches neither until it is
+//! written above them (§2.3, "Its limits").
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -88,16 +111,19 @@ pub struct Swept {
     /// How many slots keep their delete, though it is old, because an
     /// entry that is no delete was stored there before it.
     pub kept_over_an_entry: usize,
+    /// How many slots keep their delete, though it is old, because it is
+    /// this device's own and no relay was sent it.
+    pub kept_to_send: usize,
     /// How many channels it took something of: each is read again from
     /// its start, at every relay.
     pub read_again: usize,
 }
 
-/// Drop from this device's store each delete that it has held for 90
-/// days and that may go (see the module's documentation), at `now`, the
-/// device's time in seconds, and forget the device's places in each
-/// channel that something went from. All of it happens, or none.
-pub fn sweep_deletes(conn: &Connection, now: i64) -> Result<Swept, PersonError> {
+/// Drop from the store of the device whose key is `own` each delete that it
+/// has held for 90 days and that may go (see the module's documentation), at
+/// `now`, the device's time in seconds, and forget the device's places in
+/// each channel that something went from. All of it happens, or none.
+pub fn sweep_deletes(conn: &Connection, own: &[u8; 32], now: i64) -> Result<Swept, PersonError> {
     in_one(conn, || {
         let standing = match Standing::of(conn) {
             Ok(standing) if standing.held.state == State::Applied => standing,
@@ -105,6 +131,10 @@ pub fn sweep_deletes(conn: &Connection, now: i64) -> Result<Swept, PersonError> 
             Err(e) => return Err(e),
         };
         let by = now.saturating_sub(DELETE_HELD_SECS);
+        // The channels of the person's own that are of no name, in which
+        // whatever this device writes is for a relay.
+        let personal = derive::channel_id(&derive::personal_secret(&standing.secret)?)?;
+        let messages = derive::channel_id(&derive::messages_secret(&standing.secret)?)?;
         // The channel of each name the device holds, with its secret.
         let mut names: HashMap<[u8; 32], [u8; 32]> = HashMap::new();
         for held in held_rows::names(conn)? {
@@ -117,7 +147,8 @@ pub fn sweep_deletes(conn: &Connection, now: i64) -> Result<Swept, PersonError> 
         let mut taken_of: BTreeSet<[u8; 32]> = BTreeSet::new();
         for (channel, slot) in entries::slots_with_a_delete_stored(conn, by)? {
             let goes = match names.get(&channel) {
-                Some(secret) => match of_a_name(conn, &standing, &channel, &slot, secret, by)? {
+                Some(secret) => match of_a_name(conn, &standing, own, &channel, &slot, secret, by)?
+                {
                     Judged::Goes => true,
                     Judged::KeptForAFolder => {
                         swept.kept_for_a_folder += 1;
@@ -127,9 +158,27 @@ pub fn sweep_deletes(conn: &Connection, now: i64) -> Result<Swept, PersonError> 
                         swept.kept_over_an_entry += 1;
                         false
                     }
+                    Judged::KeptToSend => {
+                        swept.kept_to_send += 1;
+                        false
+                    }
                     Judged::Stays => false,
                 },
-                None => entries::holds_only_deletes_stored(conn, &channel, &slot, by)?,
+                None => {
+                    let old = entries::holds_only_deletes_stored(conn, &channel, &slot, by)?;
+                    // Of any other channel (the pair channel of a hand-over,
+                    // or of a share) nothing is kept here of a relay that was
+                    // sent nothing of it. A hand-over that went nowhere has a
+                    // delete that is for nobody, and what is kept of a relay
+                    // goes once its delete went everywhere.
+                    let for_a_relay = channel == personal
+                        || channel == messages
+                        || places::keeps_any_anywhere(conn, &channel)?;
+                    let to_send =
+                        old && for_a_relay && !was_sent(conn, own, &channel, &slot, false, by)?;
+                    swept.kept_to_send += usize::from(to_send);
+                    old && !to_send
+                }
             };
             if goes {
                 // The deletes, and nothing else: an entry that is no
@@ -140,8 +189,9 @@ pub fn sweep_deletes(conn: &Connection, now: i64) -> Result<Swept, PersonError> 
             }
         }
         // Each channel that something went from is read again from its
-        // start, at every relay: a file made again there since may lie
-        // behind the place that the device has reached.
+        // start, at every relay: a delete that a relay still holds comes
+        // back, and stands again over an older text that a relay hands
+        // late (decision 2026-10-04 §16).
         for channel in &taken_of {
             places::forget_places_of(conn, channel)?;
         }
@@ -153,9 +203,9 @@ pub fn sweep_deletes(conn: &Connection, now: i64) -> Result<Swept, PersonError> 
 /// What a sweep makes of one slot in the channel of a name.
 enum Judged {
     /// Its current version is a delete held for 90 days, no entry that is
-    /// no delete came before it, and no folder's record names a text
-    /// there: its old deletes go, with each folder's record that the file
-    /// is deleted.
+    /// no delete came before it, no folder's record names a text there, and
+    /// some relay was sent the device's own: its old deletes go, with each
+    /// folder's record that the file is deleted.
     Goes,
     /// They would go, and a folder's record names a text there.
     KeptForAFolder,
@@ -163,8 +213,32 @@ enum Judged {
     /// holds an entry that is no delete and that came before it: with the
     /// delete gone, that entry would be the file again.
     KeptOverAnEntry,
+    /// They would go, and one is the device's own that no relay was sent.
+    KeptToSend,
     /// Its current version is no delete, or one that is not old yet.
     Stays,
+}
+
+/// Whether some relay was sent the delete that the device whose key is `own`
+/// signed in one slot, and that its store took by the time `by`
+/// ([`places::some_relay_was_sent`]): so too where there is none. `of_a_name`
+/// says that the channel is a name's.
+fn was_sent(
+    conn: &Connection,
+    own: &[u8; 32],
+    channel: &[u8; 32],
+    slot: &[u8; 32],
+    of_a_name: bool,
+    by: i64,
+) -> Result<bool, PersonError> {
+    let stored = entries::slot_stored(conn, channel, slot)?;
+    let goes = stored
+        .iter()
+        .find(|held| held.entry.author == *own && held.entry.delete && held.stored_at <= by);
+    Ok(match goes {
+        Some(held) => places::some_relay_was_sent(conn, channel, held.seq, of_a_name)?,
+        None => true,
+    })
 }
 
 /// Judge one slot of the channel of a name that the device holds, whose
@@ -174,6 +248,7 @@ enum Judged {
 fn of_a_name(
     conn: &Connection,
     standing: &Standing,
+    own: &[u8; 32],
     channel: &[u8; 32],
     slot: &[u8; 32],
     secret: &[u8; 32],
@@ -225,6 +300,9 @@ fn of_a_name(
     if sync_state::names_a_text(conn, &written, &current.name)? {
         return Ok(Judged::KeptForAFolder);
     }
+    if !was_sent(conn, own, channel, slot, true, by)? {
+        return Ok(Judged::KeptToSend);
+    }
     sync_state::forget_deleted(conn, &written, &current.name)?;
     Ok(Judged::Goes)
 }
@@ -240,6 +318,11 @@ mod tests {
     const RELAY: [u8; 32] = [0xa1; 32];
     const OTHER_RELAY: [u8; 32] = [0xa2; 32];
     const MARK: [u8; 8] = [0x4d, 1, 2, 3, 4, 5, 6, 7];
+
+    /// The sweep of `on` at `now`, by what its relays were sent.
+    fn swept_as_it_is(on: &Machine, now: i64) -> Swept {
+        sweep_deletes(&on.conn, &on.key(), now).unwrap()
+    }
 
     /// The place that `on` keeps at `relay` in `channel`.
     fn place_at(on: &Machine, relay: &[u8; 32], channel: &[u8; 32]) -> Option<([u8; 8], u64)> {
@@ -351,13 +434,13 @@ mod tests {
 
         // A second short of 90 days from when this device stored its
         // delete, nothing goes, and no place is forgotten.
-        let none = sweep_deletes(&on.conn, deleted + 90 * DAY - 1).unwrap();
+        let none = on.sweeps(deleted + 90 * DAY - 1);
         assert_eq!(none, Swept::default());
         assert_eq!(held_of(on, "lab"), 6);
         assert_eq!(place_at(on, &RELAY, &lab), there);
         // At 90 days the delete of `gone.md` goes: the slot holds
         // nothing. The delete that device 1 wrote is not old here yet.
-        let swept = sweep_deletes(&on.conn, deleted + 90 * DAY).unwrap();
+        let swept = on.sweeps(deleted + 90 * DAY);
         assert_eq!(
             swept,
             Swept {
@@ -384,7 +467,7 @@ mod tests {
         // forgotten.
         reaches(&lab);
         for long_after in [stored + 90 * DAY, stored + 3650 * DAY] {
-            let swept = sweep_deletes(&on.conn, long_after).unwrap();
+            let swept = on.sweeps(long_after);
             assert_eq!(
                 swept,
                 Swept {
@@ -408,23 +491,22 @@ mod tests {
         assert_eq!(held_of(&s[1], "lab"), 6);
     }
 
-    /// **A file made again under a swept name reaches a device that
-    /// swept later** (decision 2026-10-04 §16). Device 0 writes a file
-    /// and deletes it, and device 1 stores that delete ten days after
-    /// device 0 did. At its 90 days device 0's delete goes, and the file
-    /// is made again there, at the first revision. To device 1 that entry
-    /// is below the delete, and of the delete's own author: its store
-    /// keeps nothing of it, and its place at a relay moves past it. When
-    /// its own 90 days have passed, its delete goes too, and its place in
-    /// the channel is forgotten: the channel is read again from its
-    /// start, and the file is there.
+    /// **A file made again under a swept name is above its delete, and
+    /// reaches at once a device that still holds the delete** (decision
+    /// 2026-10-04 §2.3, "What a sweep keeps"). Device 0 writes a file and
+    /// deletes it, and device 1 stores that delete ten days after device
+    /// 0 did. At its 90 days device 0's delete goes, and it keeps the
+    /// delete's revision. The file is made again there, above it. Device
+    /// 1 takes it at once, over the delete it still holds; at its own 90
+    /// days nothing goes, and the file stays.
     #[test]
-    fn test_a_file_made_again_under_a_swept_name_reaches_a_device_that_swept_later() {
+    fn test_a_file_made_again_under_a_swept_name_reaches_a_device_that_holds_the_delete() {
         let mut s = Several::of_one_person(2);
         s.hold(&[0, 1], "lab");
         let first = s.write(0, "lab", "again.md", "first");
         s.write(0, "lab", "other.md", "stays");
         deletes(&mut s, 0, "lab", "again.md");
+        let deleted = s[0].slot("lab", "again.md").current.unwrap();
         let early = s.now;
         s.now += 10 * DAY;
         s.pass(0, 1);
@@ -432,108 +514,83 @@ mod tests {
         assert_eq!(held_of(&s[1], "lab"), 2);
 
         // Device 0's 90 days: its delete goes, and the slot holds
-        // nothing. The file is made again there, at the first revision.
-        let swept = sweep_deletes(&s[0].conn, early + 90 * DAY).unwrap();
+        // nothing. The file is made again there, above the delete.
+        let swept = s[0].sweeps(early + 90 * DAY);
         assert_eq!((swept.slots, swept.entries, swept.read_again), (1, 1, 1));
         assert!(s[0].slot("lab", "again.md").current.is_none());
         s.now = early + 91 * DAY;
         let again = s.write(0, "lab", "again.md", "made again");
-        assert_eq!(again.rev, first.rev);
+        assert!(again.rev > deleted.rev && deleted.rev > first.rev);
 
-        // Device 1 is handed it, and keeps nothing of it: it holds the
-        // delete, of that author, at a higher revision.
+        // Device 1 is handed it, and takes it over the delete.
         s.pass(0, 1);
         let on = &s[1];
-        assert_eq!(
-            on.slot("lab", "again.md").current.unwrap().value,
-            Value::Delete
-        );
-        let holds_it = |on: &Machine| {
-            let held = on.stored_in(&on.own("lab"));
-            held.iter().any(|held| held.id() == again.id())
-        };
-        assert!(!holds_it(on));
-        // Its place at a relay is past the entry.
-        let lab = channel_of(on, "lab");
-        places::keep_place(&on.conn, &RELAY, &lab, &MARK, 4).unwrap();
-
-        // A second short of its own 90 days nothing goes, and its place
-        // is kept: read from there, the entry would never come.
-        let none = sweep_deletes(&on.conn, late + 90 * DAY - 1).unwrap();
-        assert_eq!(none, Swept::default());
-        assert_eq!(place_at(on, &RELAY, &lab), Some((MARK, 4)));
-        // At its 90 days the delete goes, and the place with it.
-        let swept = sweep_deletes(&on.conn, late + 90 * DAY).unwrap();
-        assert_eq!(
-            swept,
-            Swept {
-                slots: 1,
-                entries: 1,
-                read_again: 1,
-                ..Swept::default()
-            }
-        );
-        assert_eq!(place_at(on, &RELAY, &lab), None);
-        assert!(on.slot("lab", "again.md").current.is_none());
-
-        // The channel is read again from its start: the file is there.
-        s.now = late + 91 * DAY;
-        s.pass(0, 1);
-        assert!(holds_it(&s[1]));
-        assert_eq!(s[1].text("lab", "again.md").as_deref(), Some("made again"));
-        assert_eq!(s[1].text("lab", "other.md").as_deref(), Some("stays"));
+        assert_eq!(on.text("lab", "again.md").as_deref(), Some("made again"));
+        // At its own 90 days nothing goes: the file is the slot's version.
+        let swept = on.sweeps(late + 90 * DAY);
+        assert_eq!(swept, Swept::default());
+        assert_eq!(on.text("lab", "again.md").as_deref(), Some("made again"));
+        assert_eq!(on.text("lab", "other.md").as_deref(), Some("stays"));
     }
 
-    /// **An entry that is no delete stays** (decision 2026-10-04 §16).
-    /// Here another device than the delete's author makes the file
-    /// again, once its own delete has gone. A device that still holds
-    /// the delete keeps that entry, below the delete: it came after it.
-    /// When this device's delete goes, the entry is what the slot holds,
-    /// and the file is there at once.
+    /// **A file written by a device that never saw the delete stays on
+    /// every device, also after a change of devices** (decision 2026-10-04
+    /// §2.3, §16). Device 0 writes a file and deletes it, and device 1
+    /// stores the delete ten days after device 0 did. Device 0 sweeps it
+    /// at its 90 days. Device 2 never saw the delete, and writes the file
+    /// below the delete's revision: over the first text, or with nothing
+    /// before it. Device 1 keeps that text below its delete, which came
+    /// first. At its own 90 days the delete goes, and the text is the file.
+    /// At the next change of devices each device carries the text.
     #[test]
-    fn test_an_entry_that_came_after_the_delete_stays_when_the_delete_goes() {
-        let mut s = Several::of_one_person(3);
-        s.hold(&[0, 1, 2], "lab");
-        let first = s.write(0, "lab", "again.md", "first");
-        deletes(&mut s, 0, "lab", "again.md");
-        s.pass(0, 2);
-        let early = s.now;
-        s.now += 10 * DAY;
-        s.pass(0, 1);
-        let late = s.now;
-
-        // Device 2's delete goes, and it makes the file again: an entry
-        // of its own, at the first revision.
-        let swept = sweep_deletes(&s[2].conn, early + 90 * DAY).unwrap();
-        assert_eq!((swept.slots, swept.entries), (1, 1));
-        s.now = early + 91 * DAY;
-        let again = s.write(2, "lab", "again.md", "made again by another");
-        assert_eq!(again.rev, first.rev);
-        // Device 1 keeps it below the delete that it still holds.
-        s.pass(2, 1);
-        let on = &s[1];
-        assert_eq!(held_of(on, "lab"), 2);
-        assert_eq!(
-            on.slot("lab", "again.md").current.unwrap().value,
-            Value::Delete
-        );
-
-        // Its own 90 days: the delete goes, and the entry stays.
-        let swept = sweep_deletes(&on.conn, late + 90 * DAY).unwrap();
-        assert_eq!(
-            swept,
-            Swept {
-                slots: 1,
-                entries: 1,
-                read_again: 1,
-                ..Swept::default()
+    fn test_a_file_written_by_a_device_that_never_saw_the_delete_stays_on_every_device() {
+        for had_the_first in [true, false] {
+            let mut s = Several::of_one_person(3);
+            s.hold(&[0, 1, 2], "lab");
+            s.write(0, "lab", "plan.md", "v1");
+            if had_the_first {
+                s.pass(0, 2);
             }
-        );
-        assert_eq!(held_of(on, "lab"), 1);
-        assert_eq!(
-            on.text("lab", "again.md").as_deref(),
-            Some("made again by another")
-        );
+            s.write(0, "lab", "plan.md", "v2");
+            s.write(0, "lab", "plan.md", "v3");
+            deletes(&mut s, 0, "lab", "plan.md");
+            let deleted = s[0].slot("lab", "plan.md").current.unwrap();
+            let early = s.now;
+            s.now += 10 * DAY;
+            s.pass(0, 1);
+            let late = s.now;
+            let swept = s[0].sweeps(early + 90 * DAY);
+            assert_eq!(swept.slots, 1, "{had_the_first}");
+
+            s.now = early + 95 * DAY;
+            let written = s.write(2, "lab", "plan.md", "the edit of device 2");
+            assert!(written.rev < deleted.rev, "{had_the_first}");
+            s.pass(2, 0);
+            s.pass(2, 1);
+            s.pass(0, 2);
+            let text = |s: &Several, n: usize| s[n].text("lab", "plan.md");
+            let live = Some("the edit of device 2".to_string());
+            assert_eq!(text(&s, 0), live, "{had_the_first}");
+            assert_eq!(text(&s, 2), live, "{had_the_first}");
+            // Device 1 keeps it below the delete, until its own 90 days.
+            assert_eq!(text(&s, 1).as_deref(), Some("Delete"), "{had_the_first}");
+            let swept = s[1].sweeps(late + 90 * DAY);
+            assert_eq!(swept.slots, 1, "{had_the_first}");
+            assert_eq!(text(&s, 1), live, "{had_the_first}");
+
+            // A change of devices: each carries the text.
+            s.now = late + 200 * DAY;
+            let change = s.change(0, &[0, 1, 2], &[]);
+            let now = s.tick();
+            for n in [1, 2] {
+                crate::person::shown(&s[n].conn, &s[n].identity, &change, now).unwrap();
+            }
+            s.meet(&[0, 1, 2]);
+            s.meet(&[0, 1, 2]);
+            for n in 0..3 {
+                assert_eq!(text(&s, n), live, "device {n}, {had_the_first}");
+            }
+        }
     }
 
     /// A slot stays while a folder's record names a text there: that
@@ -555,7 +612,7 @@ mod tests {
         records(on, "/home/sam/two", "lab", "gone.md", Some("a text"));
         records(on, "/home/sam/two", "lab", "other.md", Some("another"));
 
-        let swept = sweep_deletes(&on.conn, long_after).unwrap();
+        let swept = on.sweeps(long_after);
         assert_eq!(
             swept,
             Swept {
@@ -573,7 +630,7 @@ mod tests {
         // folders' records that the file is deleted. A record of another
         // file stays, and so does that file.
         records(on, "/home/sam/two", "lab", "gone.md", None);
-        let swept = sweep_deletes(&on.conn, long_after).unwrap();
+        let swept = on.sweeps(long_after);
         assert_eq!(
             swept,
             Swept {
@@ -616,15 +673,9 @@ mod tests {
             (Value::Delete, 2)
         );
 
-        assert_eq!(
-            sweep_deletes(&on.conn, own_stored + 90 * DAY).unwrap(),
-            Swept::default()
-        );
-        assert_eq!(
-            sweep_deletes(&on.conn, arrived + 90 * DAY - 1).unwrap(),
-            Swept::default()
-        );
-        let swept = sweep_deletes(&on.conn, arrived + 90 * DAY).unwrap();
+        assert_eq!(on.sweeps(own_stored + 90 * DAY), Swept::default());
+        assert_eq!(on.sweeps(arrived + 90 * DAY - 1), Swept::default());
+        let swept = on.sweeps(arrived + 90 * DAY);
         assert_eq!((swept.slots, swept.entries), (1, 2));
     }
 
@@ -656,7 +707,7 @@ mod tests {
         );
         assert_eq!(held_of(on, "lab"), 3);
 
-        let swept = sweep_deletes(&on.conn, stored + 90 * DAY).unwrap();
+        let swept = on.sweeps(stored + 90 * DAY);
         assert_eq!(
             swept,
             Swept {
@@ -715,7 +766,7 @@ mod tests {
         assert_eq!(listed(on), ["lab"]);
         let personal = on.stored_in(&on.personal()).len();
 
-        let swept = sweep_deletes(&on.conn, long_after).unwrap();
+        let swept = on.sweeps(long_after);
         // The slot of `old` goes, with both devices' deletes. The slot
         // of `lab` stays whole: device 0's word is there.
         assert_eq!((swept.slots, swept.entries), (1, 2));
@@ -729,7 +780,7 @@ mod tests {
     fn test_a_device_that_has_stopped_sweeps_nothing() {
         let fresh = Several::new(1);
         assert_eq!(
-            sweep_deletes(&fresh[0].conn, crate::several::START + 3650 * DAY).unwrap(),
+            fresh[0].sweeps(crate::several::START + 3650 * DAY),
             Swept::default()
         );
 
@@ -748,10 +799,7 @@ mod tests {
         crate::person::shown(&on.conn, &on.identity, &change, now).unwrap();
         assert_eq!(on.state(), State::Removed);
         let before = on.everything();
-        assert_eq!(
-            sweep_deletes(&on.conn, long_after).unwrap(),
-            Swept::default()
-        );
+        assert_eq!(on.sweeps(long_after), Swept::default());
         assert_eq!(on.everything(), before);
         // The device that goes on carried the delete: it is a new entry
         // there, and its 90 days started again when it was carried.
@@ -760,15 +808,358 @@ mod tests {
             on.slot("lab", "gone.md").current.unwrap().value,
             Value::Delete
         );
-        assert_eq!(
-            sweep_deletes(&on.conn, long_after).unwrap(),
-            Swept::default()
-        );
-        assert_eq!(
-            sweep_deletes(&on.conn, carried + 90 * DAY - 1).unwrap(),
-            Swept::default()
-        );
-        let swept = sweep_deletes(&on.conn, carried + 90 * DAY).unwrap();
+        assert_eq!(on.sweeps(long_after), Swept::default());
+        assert_eq!(on.sweeps(carried + 90 * DAY - 1), Swept::default());
+        let swept = on.sweeps(carried + 90 * DAY);
         assert_eq!((swept.slots, swept.entries), (1, 1));
+    }
+
+    /// What a sweep takes is kept (decision 2026-10-04 §2.3, "What a sweep
+    /// keeps"). An older revision of a file, handed to a device after its
+    /// delete went, is refused at the door, and so is a word of the
+    /// personal channel that was deleted. The delete itself is taken back.
+    /// A file made again starts above the delete, and the other device
+    /// takes it. And a word said again after its delete went is above it,
+    /// and is taken too.
+    #[test]
+    fn test_after_a_sweep_an_older_revision_is_refused_and_one_made_again_is_above() {
+        use crate::take::{Taken, take};
+        use cordelia_storage::entries::Outcome;
+        let mut s = Several::of_one_person(2);
+        s.hold(&[0, 1], "lab");
+        let first = s.write(0, "lab", "gone.md", "a first text");
+        s.write(0, "lab", "gone.md", "a later text");
+        s.meet(&[0, 1]);
+        deletes(&mut s, 0, "lab", "gone.md");
+        let said = s.tick();
+        let own_word = |s: &Several| {
+            entries::author_entry(
+                &s[0].conn,
+                &derive::channel_id(&s[0].personal()).unwrap(),
+                &word_slot(&s[0], "garden"),
+                &s[0].identity.public_key(),
+            )
+            .unwrap()
+            .unwrap()
+            .entry
+            .check()
+            .unwrap()
+        };
+        crate::names::say(&s[0].conn, &s[0].identity, "garden", said).unwrap();
+        let word_said = own_word(&s);
+        crate::names::unsay(&s[0].conn, &s[0].identity, "garden", said).unwrap();
+        let unsaid = own_word(&s);
+        s.meet(&[0, 1]);
+        let deleted = s[0].slot("lab", "gone.md").current.unwrap();
+        assert_eq!(deleted.value, Value::Delete);
+        let the_delete = s[0]
+            .stored()
+            .into_iter()
+            .find(|entry| entry.id() == deleted.entries[0].id)
+            .unwrap();
+        let later = s.now + 90 * DAY;
+        for n in 0..2 {
+            let swept = s[n].sweeps(later);
+            assert!(swept.slots >= 2, "device {n}: {swept:?}");
+            assert!(s[n].slot("lab", "gone.md").current.is_none());
+        }
+
+        // Handed again, the first text is refused on both, and so is the
+        // word that was deleted.
+        for n in 0..2 {
+            for old in [&first, &word_said] {
+                let taken = take(&s[n].conn, &s[n].identity, old, later).unwrap();
+                assert!(
+                    matches!(
+                        taken,
+                        Taken::Own {
+                            stored: Outcome::OlderThanHeld,
+                            ..
+                        }
+                    ),
+                    "device {n}: {taken:?}"
+                );
+            }
+            assert!(s[n].slot("lab", "gone.md").current.is_none());
+        }
+        // A relay that still holds the delete hands it to device 1: it is
+        // taken back, and the file is still deleted there.
+        let taken = take(&s[1].conn, &s[1].identity, &the_delete, later).unwrap();
+        assert!(
+            matches!(
+                taken,
+                Taken::Own {
+                    stored: Outcome::Stored,
+                    ..
+                }
+            ),
+            "{taken:?}"
+        );
+        assert_eq!(s[1].text("lab", "gone.md").as_deref(), Some("Delete"));
+
+        // Made again, the file is above the delete, and device 1 takes it.
+        let again = s.write(0, "lab", "gone.md", "made again");
+        assert!(
+            again.rev > deleted.rev,
+            "{} over {}",
+            again.rev,
+            deleted.rev
+        );
+        s.meet(&[0, 1]);
+        assert_eq!(s[1].text("lab", "gone.md").as_deref(), Some("made again"));
+        // And the name's word, said again, is above its delete.
+        let now = s.tick();
+        crate::names::say(&s[0].conn, &s[0].identity, "garden", now).unwrap();
+        s.meet(&[0, 1]);
+        let word = entries::author_entry(
+            &s[1].conn,
+            &derive::channel_id(&s[1].personal()).unwrap(),
+            &word_slot(&s[1], "garden"),
+            &s[0].identity.public_key(),
+        )
+        .unwrap()
+        .expect("device 1 takes the word said again");
+        assert!(word.entry.rev > unsaid.rev);
+        assert!(!word.entry.delete);
+    }
+
+    /// The delete over a hand-over is written again once a sweep took it,
+    /// and the store takes it back (decision 2026-10-04 §2.3, "What a
+    /// sweep keeps"): a relay that was out of reach for 90 days still
+    /// waits for it. It is written once, and not again at each pass.
+    #[test]
+    fn test_the_delete_over_a_hand_over_is_written_once_again_after_a_sweep() {
+        use crate::adding::{drop_old_hand_overs, write_over_dropped};
+        let mut s = Several::new(2);
+        s.make_phrase(0);
+        let added = s.hand(0, 1);
+        let on = &s[0];
+        let pair = derive::pair_secret(&on.identity, &s.key(1)).unwrap();
+        places::sending(&on.conn, &RELAY, &added.hand_over.channel).unwrap();
+        let later = s.now + 3 * 60 * 60;
+        drop_old_hand_overs(&on.conn, later).unwrap();
+        let over = |at| write_over_dropped(&on.conn, &on.identity, at).unwrap();
+        assert_eq!(over(later), 1);
+        let held = on.stored_in(&pair).len();
+        assert!(held > 0);
+        assert_eq!(over(later + 1), 0);
+        let swept = on.sweeps(later + 90 * DAY);
+        assert!(swept.slots > 0, "{swept:?}");
+        assert!(on.stored_in(&pair).is_empty());
+        // Written again once, and taken: not again at the next pass.
+        assert_eq!(over(later + 90 * DAY), 1);
+        assert_eq!(on.stored_in(&pair).len(), held);
+        assert_eq!(over(later + 90 * DAY + 1), 0);
+    }
+
+    /// A hand-over made again after a sweep took the delete over the last
+    /// one is above that delete (decision 2026-10-04 §2.3, "What a sweep
+    /// keeps"), also where the clock was set back to before it: below, or
+    /// at it as no delete, the store would refuse it.
+    #[test]
+    fn test_a_hand_over_made_again_after_a_sweep_is_above_the_delete_that_went() {
+        use crate::adding::{drop_old_hand_overs, write_over_dropped};
+        let mut s = Several::new(2);
+        s.make_phrase(0);
+        let start = s.now;
+        let added = s.hand(0, 1);
+        let pair = derive::pair_secret(&s[0].identity, &s.key(1)).unwrap();
+        places::sending(&s[0].conn, &RELAY, &added.hand_over.channel).unwrap();
+        let later = s.now + 3 * 60 * 60;
+        drop_old_hand_overs(&s[0].conn, later).unwrap();
+        assert_eq!(
+            write_over_dropped(&s[0].conn, &s[0].identity, later).unwrap(),
+            1
+        );
+        let swept = s[0].sweeps(later + 90 * DAY);
+        assert!(swept.slots > 0, "{swept:?}");
+        assert!(s[0].stored_in(&pair).is_empty());
+        // The clock is set back to when the first was made.
+        s.now = start;
+        let again = s.hand(0, 1);
+        assert!(again.hand_over.rev > added.hand_over.rev + 1);
+        let held = s[0].stored_in(&pair);
+        assert!(
+            held.iter().any(|entry| entry.id() == again.hand_over.id()),
+            "{held:?}"
+        );
+    }
+
+    /// Another key's delete in the slot of a device's own word holds
+    /// nothing back once it is swept (decision 2026-10-04 §2.3, "What a
+    /// sweep keeps"): a device's next word starts above its own row only.
+    /// Device 2 writes a delete at the top of the band in the slots of
+    /// device 0's word for a name, and of its word that it left. After the
+    /// sweep, device 0 says the name and begins to leave all the same.
+    #[test]
+    fn test_another_keys_swept_delete_holds_back_no_word_of_a_device() {
+        use crate::take::take;
+        let mut s = Several::of_one_person(3);
+        let top = ((s[0].number() + 1) << cordelia_core::protocol::REV_COUNT_BITS) - 1;
+        let now = s.tick();
+        let personal = s[0].personal();
+        let left = crate::leaving::left_name(&s.key(0)).unwrap();
+        for name in [crate::names::word_name("garden"), left] {
+            let entry =
+                crate::several::entry_by(&s[2].identity, &personal, top, &name, Value::Delete, &[]);
+            take(&s[0].conn, &s[0].identity, &entry, now).unwrap();
+        }
+        let later = now + 90 * DAY;
+        let swept = s[0].sweeps(later);
+        assert!(swept.slots >= 2, "{swept:?}");
+        crate::names::say(&s[0].conn, &s[0].identity, "garden", later).unwrap();
+        let begun = crate::leaving::begin(&s[0].conn, &s[0].identity, later).unwrap();
+        assert!(begun.word.is_some());
+    }
+
+    /// The slot of the word of `name` in the personal channel of `on`.
+    fn word_slot(on: &Machine, name: &str) -> [u8; 32] {
+        cordelia_crypto::slots::slot_id(
+            &derive::slot_key(&on.personal()).unwrap(),
+            &crate::names::word_name(name),
+        )
+    }
+
+    /// **A delete goes only once some relay was sent it** (decision
+    /// 2026-10-04 §2.3). Device 0 is away from every relay for longer than a
+    /// delete is kept, and deleted a file meanwhile. The delete stays until
+    /// it was sent, so the other device hears of it, and the file is gone on
+    /// both. Then it goes at its next sweep. So it is for a delete that is
+    /// old only because the clock was behind when it was written.
+    #[test]
+    fn test_a_delete_that_no_relay_was_sent_stays_until_one_was() {
+        let mut s = Several::of_one_person(2);
+        s.hold(&[0, 1], "lab");
+        s.write(0, "lab", "gone.md", "a text");
+        s.meet(&[0, 1]);
+        for n in 0..2 {
+            s[n].is_sent_all(&RELAY);
+        }
+        deletes(&mut s, 0, "lab", "gone.md");
+        let kept = Swept {
+            kept_to_send: 1,
+            ..Swept::default()
+        };
+        for days in [90, 91, 3650] {
+            let later = s.now + days * DAY;
+            assert_eq!(swept_as_it_is(&s[0], later), kept, "{days}");
+        }
+        // It reaches the other device, whose file goes.
+        let lab = channel_of(&s[0], "lab");
+        let delete = s[0].slot("lab", "gone.md").highest;
+        s.meet(&[0, 1]);
+        assert_eq!(s[1].slot("lab", "gone.md").highest, delete);
+        assert_eq!(s[1].text("lab", "gone.md").as_deref(), Some("Delete"));
+        // A relay with no room for it was not sent it.
+        let last = places::last_taken(&s[0].conn, &lab).unwrap();
+        places::refused(&s[0].conn, &RELAY, &lab, last).unwrap();
+        places::sent(&s[0].conn, &RELAY, &lab, last).unwrap();
+        let later = s.now + 91 * DAY;
+        assert_eq!(swept_as_it_is(&s[0], later), kept);
+        // Another that took it was: it goes.
+        places::sent(&s[0].conn, &OTHER_RELAY, &lab, last).unwrap();
+        assert_eq!(swept_as_it_is(&s[0], later).entries, 1);
+        assert_eq!(s[0].text("lab", "gone.md"), None);
+    }
+
+    /// What was sent to a relay is of the relay as it stands now. One that
+    /// holds the channel anew, one that was found to lack the delete, and one
+    /// that the device is set up with no more, do not have it: where no other
+    /// was sent it, the delete stays.
+    #[test]
+    fn test_a_delete_stays_where_the_relay_that_was_sent_it_has_it_no_more() {
+        let of = |what: &dyn Fn(&Machine, &[u8; 32], i64)| -> Swept {
+            let mut s = Several::of_one_person(1);
+            s.hold(&[0], "lab");
+            s.write(0, "lab", "gone.md", "a text");
+            deletes(&mut s, 0, "lab", "gone.md");
+            s[0].is_sent_all(&RELAY);
+            let lab = channel_of(&s[0], "lab");
+            let last = places::last_taken(&s[0].conn, &lab).unwrap();
+            what(&s[0], &lab, last);
+            swept_as_it_is(&s[0], s.now + 90 * DAY)
+        };
+        assert_eq!(of(&|_, _, _| {}).entries, 1);
+        let anew = of(&|on, lab, _| {
+            places::start_again(&on.conn, &RELAY, lab).unwrap();
+        });
+        let lacks = of(&|on, lab, last| {
+            places::wait_again(&on.conn, &RELAY, lab, &[last]).unwrap();
+        });
+        let no_more = of(&|on, _, _| {
+            places::forget_relays_but(&on.conn, &[OTHER_RELAY]).unwrap();
+        });
+        for swept in [anew, lacks, no_more] {
+            assert_eq!((swept.entries, swept.kept_to_send), (0, 1), "{swept:?}");
+        }
+    }
+
+    /// What a device carried at a change of devices is a delete of its own in
+    /// the new channel, and is sent apart from what came since: how far a
+    /// relay was sent the one says nothing of the other.
+    #[test]
+    fn test_a_carried_delete_stays_until_what_was_carried_was_sent() {
+        let mut s = Several::of_one_person(3);
+        s.hold(&[0, 1], "lab");
+        s.write(0, "lab", "gone.md", "a text");
+        deletes(&mut s, 0, "lab", "gone.md");
+        s.change(0, &[0, 1], &[2]);
+        let on = &s[0];
+        let lab = channel_of(on, "lab");
+        let last = places::last_taken(&on.conn, &lab).unwrap();
+        assert!(last > 0 && last <= places::carried_up_to(&on.conn).unwrap());
+        let later = s.now + 91 * DAY;
+        places::sent(&on.conn, &RELAY, &lab, last + 100).unwrap();
+        let swept = swept_as_it_is(on, later);
+        assert_eq!((swept.entries, swept.kept_to_send), (0, 1), "{swept:?}");
+        places::carried(&on.conn, &RELAY, &lab, last).unwrap();
+        assert_eq!(swept_as_it_is(on, later).entries, 1);
+    }
+
+    /// A device's word that it syncs a name no more goes only once some relay
+    /// was sent it: until then every other device reads the word before it.
+    #[test]
+    fn test_a_word_taken_back_stays_until_a_relay_was_sent_it() {
+        let mut s = Several::of_one_person(1);
+        s.hold(&[0], "lab");
+        let now = s.tick();
+        crate::names::say(&s[0].conn, &s[0].identity, "lab", now).unwrap();
+        s[0].is_sent_all(&RELAY);
+        let now = s.tick();
+        crate::names::stop(&s[0].conn, &s[0].identity, "lab", now).unwrap();
+        let later = s.now + 91 * DAY;
+        let swept = swept_as_it_is(&s[0], later);
+        assert_eq!((swept.entries, swept.kept_to_send), (0, 1), "{swept:?}");
+        // So it is where the device keeps nothing of any relay.
+        places::forget_relays_but(&s[0].conn, &[]).unwrap();
+        let swept = swept_as_it_is(&s[0], later);
+        assert_eq!((swept.entries, swept.kept_to_send), (0, 1), "{swept:?}");
+        s[0].is_sent_all(&RELAY);
+        assert_eq!(swept_as_it_is(&s[0], later).entries, 1);
+    }
+
+    /// The limit that §2.3 states, under what the rule does not cover: a
+    /// delete that a device made while it was away takes away a file that
+    /// another device made meanwhile under that name, where the delete's
+    /// revision is the higher one. It was so within 90 days before the delete
+    /// was kept until it is sent, and it is so after them too.
+    #[test]
+    fn test_a_delete_made_while_away_can_take_a_file_made_anew_of_that_name() {
+        for days in [10, 91] {
+            let mut s = Several::of_one_person(2);
+            s.hold(&[0, 1], "lab");
+            s.meet(&[0, 1]);
+            s.write(0, "lab", "notes.md", "made while away");
+            deletes(&mut s, 0, "lab", "notes.md");
+            s.now += days * DAY;
+            s.write(1, "lab", "notes.md", "another file");
+            let swept = swept_as_it_is(&s[0], s.now);
+            assert_eq!(swept.entries, 0, "{days}");
+            s.meet(&[0, 1]);
+            for n in 0..2 {
+                let said = s[n].text("lab", "notes.md");
+                assert_eq!(said.as_deref(), Some("Delete"), "{days} days, device {n}");
+            }
+        }
     }
 }
