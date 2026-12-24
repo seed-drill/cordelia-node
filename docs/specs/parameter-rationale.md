@@ -4301,7 +4301,7 @@ configuration in common use.
 
 **If you lower it:** a long configuration file cannot be a secret. **If you
 raise it:** over 128 KiB no program starts, and the cleaning's memory grows
-with it (about 100 times the value, for its forms).
+with it (some 200 times the value, for its forms and their tables).
 
 ### SECRET_BAO_TIMEOUT_SECS = 10
 

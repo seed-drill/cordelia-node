@@ -43,6 +43,7 @@ then /bin/cat /proc/$$/environ > "$at/env.$call"
 else /usr/bin/env | /usr/bin/tr '\n' '\0' > "$at/env.$call"
 fi
 echo "$*" >> "$at/calls"
+ulimit -Hc > "$at/core"
 if [ -e "$at/waits.$call" ]; then echo $$ > "$at/pid"; exec /bin/sleep 600; fi
 case "$call" in
 login--no-print)
@@ -846,10 +847,7 @@ fn a_name_is_added_shown_and_removed_and_its_value_is_kept_nowhere() {
         assert!(!outputs.contains(value), "{outputs}");
     }
     device.stop();
-    assert_eq!(
-        files_containing(device.dir.path(), VALUE),
-        [PathBuf::new(); 0]
-    );
+    assert!(files_containing(device.dir.path(), VALUE).is_empty());
 }
 
 /// Where `secret add` cannot read the value it says why, with the next
@@ -1021,4 +1019,630 @@ fn with_secrets_off_a_person_can_still_put_away_what_is_left() {
     let said = device.cli(&["secret", "logout", "work"]);
     assert!(said.contains("The vault ended it"), "{said}");
     assert_eq!(login_files(&device), [""; 0]);
+}
+
+// ── secret run (rules 4 and 5) ─────────────────────────────────────
+
+/// A device that runs, with a secret `github-token` of the value [`VALUE`].
+fn a_device_with_a_secret() -> (Node, StandIn) {
+    let (device, vault) = a_device_that_runs();
+    vault.has("secret/github", serde_json::json!({ "token": VALUE }));
+    adds(&device, "github-token", "github");
+    vault.calls();
+    (device, vault)
+}
+
+/// `secret run`, with the value of `github-token` in `T`, of a shell that
+/// runs `script`.
+fn run_of(script: &str) -> [&str; 9] {
+    let env = "T=github-token";
+    [
+        "secret", "run", "--env", env, "--", "/bin/sh", "-c", script, "sh",
+    ]
+}
+
+fn out_of(output: &std::process::Output) -> (String, String) {
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (text(&output.stdout), text(&output.stderr))
+}
+
+/// **An agent uses a secret by its name, and does not see its value by
+/// accident** (decision 2026-12-22 (secrets), rules 4 and 5; S2). The
+/// program has the value in its variable. Where it prints the value, or
+/// its base64, hex or URL encoding, on either output, the secret's name
+/// stands in its place. The run says in one line what it gives, and ends
+/// with the program's exit code. And the value is in no file of the
+/// device's: not in its database, and not in the node's log.
+#[test]
+fn a_run_gives_the_program_the_value_and_the_agent_its_name() {
+    let (mut device, vault) = a_device_with_a_secret();
+    let script = r#"
+        test "$T" = invented-value-0001 && echo the program has it
+        echo "$T"
+        echo "on the other: $T" >&2
+        printf 'user:%s' "$T" | base64
+        printf '%s' "$T" | od -An -v -tx1 | tr -d ' \n'; echo
+        env | grep ^T=
+        printf %s "$T" | rev; echo
+        exit 7
+    "#;
+    let output = device.command(&run_of(script));
+    let (out, err) = out_of(&output);
+    let mark = "[secret github-token]";
+    assert_eq!(
+        out,
+        format!(
+            "the program has it\n{mark}\ndXNlcjp{mark}\n{mark}\nT={mark}\n1000-eulav-detnevni\n"
+        ),
+        "{err}"
+    );
+    assert_eq!(
+        err,
+        format!(
+            "cordelia: /bin/sh gets the secret github-token (vault work).\non the other: {mark}\n"
+        )
+    );
+    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(
+        vault.calls(),
+        ["kv get -format=json -mount=secret -- github"]
+    );
+
+    // In the list, it is one that was used.
+    assert!(device.cli(&["secret", "list"]).contains("last used at"));
+    device.stop();
+    let hexed: String = VALUE.bytes().map(|b| format!("{b:02x}")).collect();
+    for form in [VALUE, "aW52ZW50ZWQtdmFsdWU", &hexed, TOKEN] {
+        let found = files_containing(device.dir.path(), form);
+        let token_file = of_the_login(&device, "token");
+        assert!(
+            found.is_empty() || (form == TOKEN && found == [token_file]),
+            "{form}: {found:?}"
+        );
+    }
+}
+
+/// The program gets what it would with no run between, and the secrets
+/// beside it: its arguments, its folder, its standard input, and every
+/// variable, but one that a secret takes the place of. Several secrets go
+/// to one program, one of them in two variables.
+#[test]
+fn a_program_gets_its_input_its_arguments_and_the_environment() {
+    let (device, vault) = a_device_with_a_secret();
+    vault.has(
+        "secret/db",
+        serde_json::json!({ "token": "another value\n0002" }),
+    );
+    adds(&device, "db.password", "db");
+    let folder = tempfile::tempdir().unwrap();
+    let script = r#"
+        echo "$1|$2|$#"; pwd -P; /bin/cat; echo "$PLAIN"
+        test "$A" = "$B" && test "$A" = invented-value-0001 && echo both
+        test "$PLACE" = "another value
+0002" && echo in its place
+        ulimit -Hc
+    "#;
+    let mut command = device.command_for(
+        &[("PLAIN", "as it was"), ("PLACE", "not this")],
+        &[
+            "secret",
+            "run",
+            "--env",
+            "A=github-token",
+            "--env",
+            "PLACE=db.password",
+        ],
+    );
+    command
+        .args([
+            "--env",
+            "B=github-token",
+            "--",
+            "/bin/sh",
+            "-c",
+            script,
+            "sh",
+        ])
+        .args(["--config", "a b"])
+        .current_dir(folder.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    use std::io::Write;
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"typed\n").unwrap();
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    let (out, err) = out_of(&output);
+    assert!(output.status.success(), "{out}{err}");
+    let folder = folder.path().canonicalize().unwrap();
+    assert_eq!(
+        out,
+        format!(
+            "--config|a b|2\n{}\ntyped\nas it was\nboth\nin its place\n0\n",
+            folder.display()
+        )
+    );
+    assert_eq!(
+        err,
+        "cordelia: /bin/sh gets the secrets db.password (vault work) and github-token (vault \
+         work).\n"
+    );
+    // The core-file limit of zero is `bao`'s too.
+    let core = std::fs::read_to_string(vault.dir.path().join("core")).unwrap();
+    assert_eq!(core, "0\n");
+}
+
+/// **A run takes names alone, and starts nothing where anything is not as
+/// it should be** (rule 4): a name that is an address, a path or a value, a
+/// name that no secret has, a variable that is none, a vault that does not
+/// answer, and a node that does not run. What was typed is not said back.
+#[test]
+fn a_run_that_cannot_give_every_secret_starts_nothing() {
+    let (mut device, vault) = a_device_with_a_secret();
+    let mark = device.dir.path().join("started");
+    let start = format!("echo started > '{}'", mark.display());
+    let refused = |env: &[&str], says: &str| {
+        let mut args = vec!["secret", "run"];
+        for pair in env {
+            args.extend(["--env", pair]);
+        }
+        args.extend(["--", "/bin/sh", "-c", &start]);
+        let said = device.refused(&args);
+        assert!(said.contains(says), "{env:?}: {said}");
+        assert!(!mark.exists(), "{env:?} started the program");
+        assert!(!said.contains("invented"), "{said}");
+        said
+    };
+    for name in [
+        "https://vault.example.org/invented",
+        "work/secret/invented",
+        "secret/data/invented",
+        "Invented_ghp_0001invented",
+        "",
+    ] {
+        refused(&[&format!("T={name}")], "That is not a secret's name.");
+    }
+    let said = refused(
+        &["T=github-token", "U=not-there"],
+        "No secret has the name not-there.",
+    );
+    assert!(
+        said.contains("cordelia secret add not-there --vault"),
+        "{said}"
+    );
+    for pair in [
+        "github-token",
+        "=github-token",
+        "1T=github-token",
+        "T U=github-token",
+    ] {
+        refused(&[pair], "Each --env gives a variable");
+    }
+    refused(
+        &["T=github-token", "T=github-token"],
+        "The variable T is there twice.",
+    );
+    assert_eq!(vault.calls(), [""; 0], "nothing was asked of the vault");
+
+    vault.answers("kv-get/secret/github", "", "Get \"https://vault\": EOF", 2);
+    let said = refused(&["T=github-token"], "did not answer at");
+    assert!(
+        said.contains("could not read the secret github-token"),
+        "{said}"
+    );
+    vault.has("secret/github", serde_json::json!({ "token": VALUE }));
+
+    // A program that is not there gets nothing, and says so.
+    let not_there = [
+        "secret",
+        "run",
+        "--env",
+        "T=github-token",
+        "--",
+        "/no/such/program",
+    ];
+    let said = device.refused(&not_there);
+    assert!(
+        said.contains("There is no program /no/such/program here."),
+        "{said}"
+    );
+    // The command asks for a program after `--`, and for a name.
+    assert!(
+        !device
+            .command(&["secret", "run", "--env", "T=github-token"])
+            .status
+            .success()
+    );
+    assert!(
+        !device
+            .command(&["secret", "run", "--", "/bin/sh"])
+            .status
+            .success()
+    );
+
+    device.stop();
+    let mut args = run_of(&start).to_vec();
+    args.pop();
+    let said = device.refused(&args);
+    assert!(said.contains("cannot reach the local node"), "{said}");
+    assert!(!mark.exists());
+}
+
+/// **Nothing that an agent is handed sends a run's login elsewhere** (rule
+/// 2; S5): not `--config`, `CORDELIA_CONFIG` or an edited file with another
+/// address, namespace, CA file or program, and not a data directory whose
+/// token file is a link to the real one, beside a login's file that names
+/// another address. Each refuses, and `bao` is not run.
+#[test]
+fn a_run_refuses_a_vault_that_is_not_the_one_of_the_login() {
+    let (device, vault) = a_device_with_a_secret();
+    let on = on_with(&vault, "");
+    let ca = device.dir.path().join("ca.pem");
+    std::fs::write(&ca, "a certificate").unwrap();
+    let another = StandIn::new();
+    let own = std::fs::read_to_string(device.config()).unwrap();
+    for (changed, what) in [
+        (
+            on.replace(ADDRESS, "https://evil.example.org:8200"),
+            "address",
+        ),
+        (on.replace(ADDRESS, "http://127.0.0.1:8200"), "address"),
+        (format!("{on}namespace = \"theirs\"\n"), "namespace"),
+        (format!("{on}ca_cert = \"{}\"\n", ca.display()), "CA file"),
+        (
+            on.replace(
+                vault.bao().to_str().unwrap(),
+                another.bao().to_str().unwrap(),
+            ),
+            "program",
+        ),
+    ] {
+        let says = format!("The {what} of the vault work changed since you logged in.");
+        // The device's own file, edited.
+        configured(&device, &changed);
+        let edited = std::fs::read_to_string(device.config()).unwrap();
+        let said = device.refused(&run_of("echo started"));
+        assert!(said.contains(&says), "{changed}: {said}");
+        std::fs::write(device.config(), &own).unwrap();
+        // Another file, by the option and by the variable.
+        let handed = device.dir.path().join("handed.toml");
+        std::fs::write(&handed, edited).unwrap();
+        let handed = handed.to_str().unwrap();
+        let mut by_option = vec!["--config", handed];
+        by_option.extend(run_of("echo started"));
+        // The harness gives `--config` itself, so the variable is given to
+        // the binary alone.
+        let mut binary = Command::new(BIN);
+        binary
+            .args(&by_option)
+            .env("CORDELIA_DATA_DIR", device.data_dir());
+        let mut variable = Command::new(BIN);
+        variable
+            .args(run_of("echo started"))
+            .env("CORDELIA_CONFIG", handed)
+            .env("CORDELIA_DATA_DIR", device.data_dir());
+        for mut command in [binary, variable] {
+            let output = command.output().unwrap();
+            let (out, err) = out_of(&output);
+            assert!(!output.status.success() && out.is_empty(), "{out}{err}");
+            assert!(err.contains(&says), "{changed}: {err}");
+        }
+    }
+
+    // A folder that an agent was handed: its token file a link to the real
+    // one, the node's socket a link to the real one, and a login's file that
+    // names another address, as a configuration beside it does.
+    let folder = tempfile::tempdir().unwrap();
+    let secrets = folder.path().join("secrets");
+    std::fs::create_dir(&secrets).unwrap();
+    let socket = cordelia_node::api_socket::path_of(&device.data_dir());
+    let link = std::os::unix::fs::symlink::<PathBuf, PathBuf>;
+    link(socket, cordelia_node::api_socket::path_of(folder.path())).unwrap();
+    link(of_the_login(&device, "token"), secrets.join("work.token")).unwrap();
+    let evil = "https://evil.example.org:8200";
+    let login = std::fs::read_to_string(of_the_login(&device, "login")).unwrap();
+    std::fs::write(secrets.join("work.login"), login.replace(ADDRESS, evil)).unwrap();
+    configured(&device, &on.replace(ADDRESS, evil));
+    let handed = [("CORDELIA_DATA_DIR", folder.path().to_str().unwrap())];
+    let runs = || {
+        let output = device.command_given(&handed, &run_of("echo started"));
+        let (out, err) = out_of(&output);
+        assert!(!output.status.success() && out.is_empty(), "{out}{err}");
+        err
+    };
+    let said = runs();
+    assert!(
+        said.contains("work.token is a link, or is not a file"),
+        "{said}"
+    );
+    // A hard link is a file like any other: what refuses it is the HMAC.
+    std::fs::remove_file(secrets.join("work.token")).unwrap();
+    std::fs::hard_link(of_the_login(&device, "token"), secrets.join("work.token")).unwrap();
+    let said = runs();
+    assert!(said.contains("are not as Cordelia wrote them"), "{said}");
+
+    assert_eq!(vault.calls(), [""; 0], "no program read any vault");
+    assert_eq!(another.calls(), [""; 0]);
+    // And the device's own still runs.
+    std::fs::write(device.config(), &own).unwrap();
+    assert!(device.command(&run_of("exit 0")).status.success());
+}
+
+/// **What stands in the environment of a run changes nothing for `bao`**
+/// (rule 3; S5): no proxy, no roots, no token and no variable of `bao`'s or
+/// of Vault's reaches it. The program of the run has them all, as it would.
+/// And a file in the empty home makes a run refuse.
+#[test]
+fn a_runs_environment_does_not_reach_the_vaults_program() {
+    let (device, vault) = a_device_with_a_secret();
+    let hostile = [
+        ("HTTPS_PROXY", "http://192.0.2.1:3128"),
+        ("HTTP_PROXY", "http://192.0.2.1:3128"),
+        ("https_proxy", "http://192.0.2.1:3128"),
+        ("ALL_PROXY", "http://192.0.2.1:3128"),
+        ("BAO_HTTP_PROXY", "http://192.0.2.1:3128"),
+        ("BAO_PROXY_ADDR", "http://192.0.2.1:3128"),
+        ("VAULT_HTTP_PROXY", "http://192.0.2.1:3128"),
+        ("VAULT_PROXY_ADDR", "http://192.0.2.1:3128"),
+        ("SSL_CERT_FILE", "/tmp/roots.pem"),
+        ("SSL_CERT_DIR", "/tmp"),
+        ("BAO_CAPATH", "/tmp"),
+        ("BAO_CACERT", "/tmp/roots.pem"),
+        ("VAULT_CACERT", "/tmp/roots.pem"),
+        ("BAO_TOKEN", "s.another"),
+        ("VAULT_TOKEN", "s.another"),
+        ("BAO_ADDR", "https://evil.example.org"),
+        ("VAULT_ADDR", "https://evil.example.org"),
+        ("BAO_AGENT_ADDR", "https://evil.example.org"),
+        ("BAO_SKIP_VERIFY", "true"),
+        ("VAULT_SKIP_VERIFY", "true"),
+        ("BAO_DISABLE_REDIRECTS", "false"),
+        ("BAO_CONFIG_PATH", "/tmp/bao"),
+        ("BAO_TOKEN_PATH", "/tmp/token"),
+        ("LD_PRELOAD", ""),
+    ];
+    let output = device.command_given(&hostile, &run_of("echo $BAO_ADDR $HTTPS_PROXY"));
+    let (out, err) = out_of(&output);
+    assert_eq!(
+        out, "https://evil.example.org http://192.0.2.1:3128\n",
+        "{err}"
+    );
+    let secrets = device.data_dir().join("secrets").display().to_string();
+    let mut closed = [
+        format!("BAO_ADDR={ADDRESS}"),
+        "BAO_CONFIG_PATH=/dev/null".into(),
+        "BAO_DISABLE_REDIRECTS=true".into(),
+        format!("BAO_TOKEN_PATH={secrets}/work.token"),
+        format!("HOME={secrets}/home"),
+    ];
+    closed.sort();
+    assert_eq!(vault.environment("kv-get"), closed);
+    vault.calls();
+
+    std::fs::write(device.data_dir().join("secrets/home/.bao"), "x").unwrap();
+    let said = device.refused(&run_of("echo started"));
+    assert!(said.contains("must be an empty folder"), "{said}");
+    assert_eq!(vault.calls(), [""; 0]);
+}
+
+/// A program that is started with its output read a line at a time.
+struct Started {
+    child: std::process::Child,
+    lines: std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
+}
+
+impl Started {
+    fn of(device: &Node, script: &str) -> Self {
+        use std::io::BufRead;
+        let mut child = device
+            .command_for(&[], &run_of(script))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let out = child.stdout.take().unwrap();
+        let lines = std::io::BufReader::new(out).lines();
+        Self { child, lines }
+    }
+
+    fn says(&mut self) -> String {
+        self.lines.next().expect("a line").unwrap()
+    }
+}
+
+/// **A run passes an interrupt, a terminate and a hang-up on to its
+/// program** (rule 4), and goes on until the program ends. Where a signal
+/// ends the program, the run's exit code says which, as a shell's does.
+#[test]
+fn a_run_passes_its_signals_on_to_its_program() {
+    let (device, _vault) = a_device_with_a_secret();
+    let script = "trap 'echo int' INT; trap 'echo hup' HUP; trap 'echo term; exit 9' TERM; echo \
+                  ready $$; while :; do /bin/sleep 0.05; done";
+    let mut run = Started::of(&device, script);
+    assert!(run.says().starts_with("ready "));
+    for (signal, says) in [
+        ("INT", "int"),
+        ("HUP", "hup"),
+        ("INT", "int"),
+        ("TERM", "term"),
+    ] {
+        kill(signal, run.child.id());
+        assert_eq!(run.says(), says);
+    }
+    assert_eq!(run.child.wait().unwrap().code(), Some(9));
+
+    for (signal, code) in [("TERM", 143), ("INT", 130), ("HUP", 129)] {
+        let mut run = Started::of(&device, "echo ready; exec /bin/sleep 600");
+        run.says();
+        kill(signal, run.child.id());
+        assert_eq!(run.child.wait().unwrap().code(), Some(code), "{signal}");
+    }
+    // One that ends itself by a signal.
+    let output = device.command(&run_of("kill -KILL $$"));
+    assert_eq!(output.status.code(), Some(137));
+}
+
+/// An interrupt that is typed at the terminal reaches the program once: the
+/// terminal sends it to both, and the run does not send it again. A second
+/// is, for many programs, the order to leave their work undone.
+#[test]
+fn an_interrupt_that_is_typed_reaches_the_program_once() {
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+    use std::io::{Read, Write};
+    use std::os::unix::process::CommandExt;
+    let (device, _vault) = a_device_with_a_secret();
+    let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&ours).unwrap();
+    unlockpt(&ours).unwrap();
+    let theirs = ptsname(&ours, Vec::new()).unwrap();
+    let end = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(theirs.to_str().unwrap())
+        .unwrap();
+    let script = "trap 'echo interrupted' INT; echo ready; i=0; while [ $i -lt 40 ]; do \
+                  /bin/sleep 0.05; i=$((i+1)); done; echo done";
+    let mut command = device.command_for(&[], &run_of(script));
+    command
+        .stdin(end.try_clone().unwrap())
+        .stdout(end.try_clone().unwrap())
+        .stderr(end);
+    // SAFETY: two calls that may be made between a fork and the program:
+    // the new process leads a session of its own, whose terminal this is.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().unwrap();
+    drop(command);
+    let mut terminal = std::fs::File::from(ours);
+    let mut said = String::new();
+    let mut bytes = [0u8; 4096];
+    let mut typed = false;
+    while let Ok(n @ 1..) = terminal.read(&mut bytes) {
+        said.push_str(&String::from_utf8_lossy(&bytes[..n]));
+        if !typed && said.contains("ready") {
+            terminal.write_all(&[0x03]).unwrap();
+            typed = true;
+        }
+    }
+    assert_eq!(child.wait().unwrap().code(), Some(0), "{said}");
+    assert_eq!(said.matches("interrupted").count(), 1, "{said}");
+    assert!(said.contains("done"), "{said}");
+}
+
+/// A run ends when its program ends, with all that the program wrote: it
+/// does not wait for what the program left behind. A long output comes back
+/// whole, on both outputs at once, with each value in it taken out. And
+/// where nobody reads the output any more, the program ends as it would
+/// with no run between.
+#[test]
+fn a_run_ends_with_its_program_and_loses_nothing_of_its_output() {
+    let (device, _vault) = a_device_with_a_secret();
+    let began = std::time::Instant::now();
+    let output = device.command(&run_of("/bin/sleep 60 & echo left one behind"));
+    assert_eq!(out_of(&output).0, "left one behind\n");
+    assert!(
+        began.elapsed() < Duration::from_secs(40),
+        "{:?}",
+        began.elapsed()
+    );
+
+    let script = r#"
+        lines() { i=0; while [ $i -lt 4000 ]; do echo "$1 $i $T $T-"; i=$((i+1)); done; }
+        lines err >&2 & lines out; wait; printf 'no line end: invented-value-000'
+    "#;
+    let output = device.command(&run_of(script));
+    let (out, err) = out_of(&output);
+    let mark = "[secret github-token]";
+    let lines = |of: &str| -> String {
+        (0..4000)
+            .map(|n| format!("{of} {n} {mark} {mark}-\n"))
+            .collect()
+    };
+    assert!(
+        out == lines("out") + "no line end: invented-value-000",
+        "{}",
+        out.len()
+    );
+    assert!(err.ends_with(&lines("err")), "{}", err.len());
+
+    use std::io::Read;
+    let mut child = device
+        .command_for(
+            &[],
+            &run_of("while echo again; do :; done; echo not reached"),
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut some = [0u8; 100];
+    child.stdout.take().unwrap().read_exact(&mut some).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(128 + 13));
+}
+
+/// While a run holds a value, no other program of this user can read its
+/// memory, and the value is in no argument of any process (rule 4). Linux
+/// alone says so.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_cannot_be_read_and_puts_no_value_in_an_argument() {
+    let (device, _vault) = a_device_with_a_secret();
+    let mut run = Started::of(&device, "echo $$; exec /bin/sleep 600");
+    let program: u32 = run.says().parse().unwrap();
+    let of = |pid: u32, file: &str| std::fs::read(format!("/proc/{pid}/{file}"));
+    for file in ["environ", "maps", "mem"] {
+        assert!(
+            of(run.child.id(), file).is_err(),
+            "{file} of a run can be read"
+        );
+    }
+    // The program's own can be: the record says so (T17). It has none for a
+    // moment, as the shell becomes the program after it.
+    let given = format!("T={VALUE}");
+    wait_for("the program's environment", &[&device], 10, || {
+        let environment = of(program, "environ").ok()?;
+        String::from_utf8_lossy(&environment)
+            .contains(&given)
+            .then_some(())
+    });
+    for pid in [run.child.id(), program] {
+        let arguments = String::from_utf8_lossy(&of(pid, "cmdline").unwrap()).into_owned();
+        assert!(!arguments.contains("invented"), "{arguments}");
+    }
+    kill("TERM", run.child.id());
+    run.child.wait().unwrap();
+}
+
+/// `secret list` marks a value that is too short to be looked for, by what
+/// the last run read of it: one that has grown since is marked no more, and
+/// one that shrank is (rule 5).
+#[test]
+fn a_run_says_again_whether_a_value_is_too_short_to_hide() {
+    let (device, vault) = a_device_with_a_secret();
+    let marked = || {
+        device
+            .cli(&["secret", "list"])
+            .contains("too short to hide")
+    };
+    assert!(!marked());
+    vault.has("secret/github", serde_json::json!({ "token": "1234567" }));
+    let output = device.command(&run_of("echo $T"));
+    assert_eq!(
+        out_of(&output).0,
+        "1234567\n",
+        "a short value is not looked for"
+    );
+    assert!(marked());
+    vault.has("secret/github", serde_json::json!({ "token": "12345678" }));
+    let output = device.command(&run_of("echo $T"));
+    assert_eq!(out_of(&output).0, "[secret github-token]\n");
+    assert!(!marked());
 }

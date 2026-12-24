@@ -40,8 +40,6 @@ mod p2p;
 mod person_cmd;
 mod recover_cmd;
 mod relay_entries;
-// Until `secret add` and `secret run` use all of it.
-#[allow(dead_code)]
 mod secret_cmd;
 mod shared_cmd;
 mod start_cmd;
@@ -243,6 +241,13 @@ fn main() -> Result<(), Said> {
                 },
             ),
             SecretCommand::List => secret_cmd::list(&cli.config),
+            // Its exit code is the program's.
+            SecretCommand::Run { env, program } => {
+                match secret_cmd::run(&cli.config, &env, &program) {
+                    Ok(code) => std::process::exit(code),
+                    Err(why) => Err(why),
+                }
+            }
             SecretCommand::Rm { name } => secret_cmd::rm(&cli.config, &name),
         },
         Some(Commands::Msg { what }) => match what {
@@ -4926,6 +4931,8 @@ mod tests {
                 "fn added_says(",
                 "fn removed_says(",
                 "fn list_lines(",
+                "fn not_read_says(",
+                "fn gives_says(",
             ],
         ),
         (

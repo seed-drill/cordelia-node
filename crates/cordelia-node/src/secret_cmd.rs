@@ -9,6 +9,8 @@
 //! error says what was read ([`refusal`]). The types that hold one have no
 //! `Debug` ([`answer::SecretValue`]).
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -16,21 +18,25 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use cordelia_api::look::when;
 use cordelia_api::secrets::Parts;
 use cordelia_core::config::{self, Config, VaultSettings};
-use cordelia_core::protocol::{SECRET_CLEAN_MIN_BYTES, STREAM_TIMEOUT_SECS};
+use cordelia_core::protocol::{SECRET_CLEAN_MIN_BYTES, SECRETS_MAX, STREAM_TIMEOUT_SECS};
 use cordelia_core::secrets::{Reference, SecretName, VaultName};
 use serde_json::{Value, json};
 
+use crate::history_cmd::printable;
 use crate::local_api::{Told, api_post_told, note_another_version, refuse_another_version};
 use crate::terminal::{Guarded, Terminal, cannot_be_dumped};
 
 mod answer;
 mod bao;
+mod clean;
 mod login;
 mod refusal;
+mod run;
 mod signals;
 
-use answer::Looked;
+use answer::{Looked, SecretValue};
 use bao::{Places, Vault};
+use clean::Forms;
 use login::{Has, Login};
 use refusal::{HOW_A_LOGIN_IS_MADE, Refusal};
 use signals::{Program, Signals};
@@ -628,4 +634,124 @@ fn list_lines(answer: &Value, now: i64) -> Vec<String> {
         ));
     }
     lines
+}
+
+// ── run (rules 4 and 5) ───────────────────────────────────────────
+
+/// `cordelia secret run --env <VAR>=<name> ... -- <program> [<args>]`: give
+/// `program` each value in its variable, and its output back without them.
+/// The exit code is the program's.
+///
+/// **Nothing starts unless every step before it went well:** each name is
+/// known, each vault is the one that its login was made with, each value was
+/// read, and the node noted what runs. From slice 2 that note carries what
+/// the leak check knows a value by, and a run that cannot give it starts
+/// nothing.
+pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::Result<i32> {
+    cannot_be_dumped(Guarded::Secret)?;
+    let device = Device::of(config_path)?;
+    device.is_on()?;
+    let given = pairs(env)?;
+    refuse_another_version(config_path)?;
+
+    let names: Vec<SecretName> = given
+        .iter()
+        .map(|(_, name)| name.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut references = Vec::new();
+    for (name, kept) in names.iter().zip(ask_for(config_path, &names)?) {
+        references.push(match kept {
+            Kept::Reference(reference) => reference,
+            Kept::None => return Err(Refusal::NoSuchSecret(name.clone()).into()),
+            Kept::Newer => return Err(Refusal::NeedsANewerVersion(name.clone()).into()),
+            Kept::Damaged => return Err(Refusal::Damaged(name.clone()).into()),
+        });
+    }
+    // Every binding first: nothing is read of one vault where another's
+    // settings changed.
+    let mut vaults: BTreeMap<&VaultName, Vault> = BTreeMap::new();
+    for reference in &references {
+        if !vaults.contains_key(reference.vault()) {
+            vaults.insert(reference.vault(), device.bound(reference.vault())?);
+        }
+    }
+    let mut values: BTreeMap<&SecretName, SecretValue> = BTreeMap::new();
+    for (name, reference) in names.iter().zip(&references) {
+        let value = vaults[reference.vault()]
+            .read(&device.places, reference)
+            .map_err(|why| anyhow::anyhow!("{}\n{why}", not_read_says(name)))?;
+        values.insert(name, value);
+    }
+    let ran: Vec<Value> = values
+        .iter()
+        .map(|(name, value)| json!({ "name": name.as_str(), "short": value.is_short() }))
+        .collect();
+    asks(config_path, "ran", json!({ "names": ran }))?;
+
+    let at: Vec<(&SecretName, &VaultName)> = names
+        .iter()
+        .zip(references.iter().map(Reference::vault))
+        .collect();
+    eprintln!("{}", gives_says(&program[0].to_string_lossy(), &at));
+    let forms: Vec<(&SecretName, &SecretValue)> =
+        values.iter().map(|(name, value)| (*name, value)).collect();
+    let forms = Forms::of(&forms);
+    let given = given
+        .into_iter()
+        .map(|(variable, name)| (variable, &values[&name]))
+        .collect();
+    let ended = run::runs(program, given, forms)?;
+    Ok(run::exit_code(ended))
+}
+
+/// The variables that a run was asked for, each with the name of a secret.
+/// **A name and nothing else** (rule 4): no reference, address or path is
+/// one, since none is in a name's set.
+fn pairs(env: &[String]) -> anyhow::Result<Vec<(String, SecretName)>> {
+    let mut pairs: Vec<(String, SecretName)> = Vec::new();
+    for pair in env {
+        let (variable, name) = pair.split_once('=').ok_or(Refusal::NotAPair)?;
+        let mut bytes = variable.bytes();
+        let is_a_variable = bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if !is_a_variable {
+            return Err(Refusal::NotAPair.into());
+        }
+        if pairs.iter().any(|(other, _)| other == variable) {
+            return Err(Refusal::Twice(variable.into()).into());
+        }
+        pairs.push((variable.into(), SecretName::of(name)?));
+    }
+    if pairs.len() > SECRETS_MAX {
+        return Err(Refusal::TooManyNames.into());
+    }
+    Ok(pairs)
+}
+
+fn not_read_says(name: &SecretName) -> String {
+    format!("Cordelia could not read the secret {name}, so it started nothing.")
+}
+
+/// The one line that a run prints on its standard error before the program
+/// starts (rule 4): each secret, its vault and the program. It stands in the
+/// agent's transcript, where the person can read what was used.
+fn gives_says(program: &str, names: &[(&SecretName, &VaultName)]) -> String {
+    let named: Vec<String> = names
+        .iter()
+        .map(|(name, vault)| format!("{name} (vault {vault})"))
+        .collect();
+    let named = match named.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => named.concat(),
+    };
+    let what = if names.len() == 1 {
+        "secret"
+    } else {
+        "secrets"
+    };
+    format!("cordelia: {} gets the {what} {named}.", printable(program))
 }

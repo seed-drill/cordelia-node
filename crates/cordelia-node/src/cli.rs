@@ -711,6 +711,32 @@ pub(crate) enum SecretCommand {
         /// The name, as `cordelia secret list` shows it
         name: String,
     },
+    /// Run a program with secrets in its environment, by their names
+    ///
+    /// cordelia secret run --env GH_TOKEN=github-token -- gh pr list
+    ///
+    /// The program gets each value in the variable that you name. Where it
+    /// prints a value, or the value in base64, hex or URL encoding, you see
+    /// the secret's name in its place. Cordelia prints one line first: the
+    /// secrets, their vaults and the program.
+    ///
+    /// This protects against accident. It does not protect against an agent
+    /// that means to show a value, or that was told to: the agent chooses
+    /// the program, and a program can change a value and print it, or send
+    /// it anywhere.
+    ///
+    /// So never allow `cordelia secret run *` in an agent's permissions.
+    /// Allow each whole line, with its program.
+    #[command(override_usage = "cordelia secret run --env <VAR>=<NAME>... -- <PROGRAM> [ARGS]...")]
+    Run {
+        /// A variable, and the name of the secret whose value it gets. Give
+        /// it once for each
+        #[arg(long = "env", value_name = "VAR=NAME", required = true)]
+        env: Vec<String>,
+        /// The program, and its arguments
+        #[arg(last = true, required = true, value_name = "PROGRAM")]
+        program: Vec<std::ffi::OsString>,
+    },
     /// End this device's login to a vault, and remove it
     ///
     /// It ends the login at the vault and removes its files here. Where the

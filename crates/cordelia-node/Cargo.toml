@@ -54,6 +54,8 @@ libc = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# That the forms of a value a run looks for are those that others make.
+base64 = { workspace = true }
 # What is asked over TCP in a test: the metrics listener, and a node of
 # the version before, whose API had a port.
 ureq = { workspace = true }

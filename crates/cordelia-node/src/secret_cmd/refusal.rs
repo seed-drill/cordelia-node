@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use cordelia_core::config::NotASetting;
-use cordelia_core::protocol::{SECRET_BAO_TIMEOUT_SECS, SECRET_VALUE_MAX_BYTES};
+use cordelia_core::protocol::{SECRET_BAO_TIMEOUT_SECS, SECRET_VALUE_MAX_BYTES, SECRETS_MAX};
 use cordelia_core::secrets::{Reference, SecretName, VaultName};
 
 /// How the login that a vault's token should be is made (rule 2): a token
@@ -28,6 +28,19 @@ pub enum Refusal {
     /// What is kept under the name is of a form that this version does not
     /// know.
     NeedsANewerVersion(SecretName),
+    /// What is kept under the name cannot be read.
+    Damaged(SecretName),
+    /// A `--env` is not a variable, `=` and a secret's name.
+    NotAPair,
+    /// Two `--env` name this variable.
+    Twice(String),
+    /// More `--env` than a device has secrets.
+    TooManyNames,
+    /// The program could not be started: how the system says it.
+    ProgramNotStarted {
+        program: String,
+        why: std::io::ErrorKind,
+    },
     /// The configuration at this path names no such vault.
     NoSuchVault { vault: VaultName, config: PathBuf },
     /// The configuration's settings of the vault cannot be used.
@@ -133,6 +146,47 @@ impl fmt::Display for Refusal {
                 "The secret {name} needs a newer version of Cordelia. Update Cordelia on this \
                  device. Then run cordelia secret list."
             ),
+            Self::Damaged(name) => write!(
+                f,
+                "What this device keeps under the name {name} is damaged. Add it again with \
+                 cordelia secret add. Or remove it with cordelia secret rm {name}."
+            ),
+            Self::NotAPair => write!(
+                f,
+                "Each --env gives a variable the value of a secret, by its name: --env \
+                 TOKEN=github-token. A variable has letters, digits and `_`, with no digit \
+                 first. To see the names, run cordelia secret list."
+            ),
+            Self::Twice(variable) => write!(
+                f,
+                "The variable {variable} is there twice. Give each variable one secret. Then run \
+                 the same command again."
+            ),
+            Self::TooManyNames => write!(
+                f,
+                "A program can get {SECRETS_MAX} secrets at most. Give it fewer. Then run the \
+                 same command again."
+            ),
+            Self::ProgramNotStarted { program, why } => {
+                match why {
+                    std::io::ErrorKind::NotFound => {
+                        write!(f, "There is no program {program} here. ")?
+                    }
+                    std::io::ErrorKind::PermissionDenied => {
+                        write!(f, "You may not run the program {program}. ")?
+                    }
+                    std::io::ErrorKind::ArgumentListTooLong => write!(
+                        f,
+                        "The variables and arguments of {program} are too long together. "
+                    )?,
+                    why => write!(f, "The program {program} did not start ({why}). ")?,
+                }
+                write!(
+                    f,
+                    "Nothing got a secret. Check what stands after --. Then run the same command \
+                     again."
+                )
+            }
             Self::NoSuchVault { vault, config } => write!(
                 f,
                 "The configuration of this device has no vault {vault}. Add it to {}, with your \
