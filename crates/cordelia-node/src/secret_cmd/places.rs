@@ -4,8 +4,9 @@
 //! **The folder is this user's alone, or it is not used** ([`Places::checked`]):
 //! a folder and no link, the user's own, and open to nobody else. Whoever can
 //! write there can put a login of their own in it, which names a program of
-//! their own. A folder that came with a repository is open to others, since
-//! git keeps no such modes.
+//! their own. A folder that came with a repository is most often open to
+//! others, since git keeps no modes of folders. But one that is made under a
+//! umask of 077 is not, and neither is one out of an archive that keeps them.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -55,6 +56,14 @@ impl Places {
     /// What the login was made with.
     pub fn login(&self, vault: &VaultName) -> PathBuf {
         self.0.join(format!("{vault}.login"))
+    }
+
+    /// Whether they are where a device has them unless it is told otherwise:
+    /// in `.cordelia` in this user's home, by the system's own list of users.
+    /// `HOME` does not count, since whoever hands an agent an environment sets
+    /// that too.
+    pub fn are_the_usual(&self) -> bool {
+        home_of_this_user().is_some_and(|home| self.0 == home.join(".cordelia/secrets"))
     }
 
     /// See that the folder is this user's alone, where it is there. Nothing in
@@ -145,13 +154,32 @@ impl Places {
         // The token first: without it the other file is worth nothing. And a
         // new one of either, where a login was killed as it wrote it.
         let (token, login) = (self.token(vault), self.login(vault));
-        for path in [beside(&token), beside(&login), token, login] {
-            let _ = std::fs::remove_file(&path);
-            if std::fs::symlink_metadata(&path).is_ok() {
-                return Err(path);
-            }
+        let paths = [beside(&token), beside(&login), token, login];
+        for path in &paths {
+            let _ = std::fs::remove_file(path);
         }
-        Ok(())
+        let is_there = |path: &PathBuf| std::fs::symlink_metadata(path).is_ok();
+        paths.into_iter().find(is_there).map_or(Ok(()), Err)
+    }
+}
+
+/// The home of this user, as the system's list of users has it.
+fn home_of_this_user() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut text = vec![0 as libc::c_char; 16 * 1024];
+    let mut found = std::ptr::null_mut();
+    // SAFETY: `getpwuid_r` writes the entry and its texts to the two that it
+    // is given, whose lengths are true, and points `found` at the entry, or at
+    // nothing. The home is a C string in `text`, which lives to the end.
+    unsafe {
+        let mut entry: libc::passwd = std::mem::zeroed();
+        let id = libc::geteuid();
+        let code = libc::getpwuid_r(id, &mut entry, text.as_mut_ptr(), text.len(), &mut found);
+        if code != 0 || found.is_null() || entry.pw_dir.is_null() {
+            return None;
+        }
+        let home = std::ffi::CStr::from_ptr(entry.pw_dir);
+        Some(std::ffi::OsStr::from_bytes(home.to_bytes()).into())
     }
 }
 
@@ -226,6 +254,19 @@ mod tests {
     fn mode(path: &Path) -> u32 {
         let found = std::fs::symlink_metadata(path).unwrap();
         found.permissions().mode() & 0o777
+    }
+
+    /// The usual place is in this user's home by the system's list of users,
+    /// and not by `HOME`, which this test cannot change: the test of a run does.
+    #[test]
+    fn the_usual_place_is_in_the_home_that_the_system_knows() {
+        let home = home_of_this_user().unwrap();
+        assert!(home.is_absolute(), "{home:?}");
+        let at = |path: &Path| Places::of(path).unwrap().are_the_usual();
+        assert!(at(&home.join(".cordelia")));
+        assert!(!at(&home));
+        assert!(!at(&home.join("project/.cordelia")));
+        assert!(!at(Path::new("/tmp/.cordelia")));
     }
 
     /// **The folder of the logins is a folder and no link, this user's own,

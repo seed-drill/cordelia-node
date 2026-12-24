@@ -85,7 +85,7 @@ pub enum Refusal {
     /// The token has no life left, or none that the vault says.
     NoLifeLeft(VaultName),
     /// `bao login` made no login.
-    LoginNotMade(VaultName),
+    LoginNotMade { vault: VaultName, address: String },
     /// The vault did not answer.
     OutOfReach { vault: VaultName, address: String },
     /// The vault's certificate is of a CA that this device does not trust.
@@ -95,7 +95,12 @@ pub enum Refusal {
     /// The vault's certificate is for another name than its address.
     CertificateOfAnother { vault: VaultName, address: String },
     /// The vault has no such namespace, or has it no more.
-    NoSuchNamespace { vault: VaultName, namespace: String },
+    NoSuchNamespace {
+        vault: VaultName,
+        namespace: Option<String>,
+    },
+    /// What answers at the address has none of a vault's routes.
+    NotAVault { vault: VaultName, address: String },
     /// The vault answered with another address to go to.
     SentElsewhere { vault: VaultName, address: String },
     /// The vault is sealed.
@@ -155,8 +160,20 @@ pub enum NotOurs {
 
 impl std::error::Error for Refusal {}
 
+impl Refusal {
+    /// The words for a device that has no login yet: they do not say to log
+    /// out of one first.
+    pub fn with_no_login(self) -> anyhow::Error {
+        anyhow::anyhow!("{self:#}")
+    }
+}
+
+/// In the alternate form, for a device that has no login
+/// ([`Refusal::with_no_login`]).
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let has_a_login = !f.alternate();
+        let again = |vault| Again { vault, has_a_login };
         match self {
             Self::Off(config) => write!(
                 f,
@@ -231,10 +248,11 @@ impl fmt::Display for Refusal {
             ),
             Self::CaCertTooLong { vault, file } => write!(
                 f,
-                "The file {} is too long to be the ca_cert of the vault {vault}. It is for the \
-                 certificate of the vault's own CA, in {SECRET_VALUE_MAX_BYTES} bytes at most. \
-                 The system's own list is trusted without it. Then run cordelia secret login \
-                 {vault}.",
+                "The file {} is too long to be the certificate of one CA: it has more than \
+                 {SECRET_VALUE_MAX_BYTES} bytes. Set ca_cert in [secrets.vaults.{vault}] to a \
+                 file with the certificate of the vault's own CA alone. If the file is the \
+                 system's list, take ca_cert out, since that list is trusted already. Then run \
+                 cordelia secret login {vault}.",
                 file.display()
             ),
             Self::CaCertNotRead { vault, file } => write!(
@@ -254,7 +272,7 @@ impl fmt::Display for Refusal {
                 "Cordelia could not run the program {}. It reads the vault {vault}. Install \
                  OpenBao there. Or log in again with the program that you have:\n{}",
                 bao.display(),
-                Again(vault)
+                again(vault)
             ),
             Self::NotLoggedIn(vault) => write!(
                 f,
@@ -270,7 +288,7 @@ impl fmt::Display for Refusal {
                 f,
                 "The {what} of the vault {vault} changed since you logged in. Cordelia sent \
                  nothing there. If you made this change, log in again:\n{}",
-                Again(vault)
+                again(vault)
             ),
             Self::LoginNotAsWritten(vault) => write!(
                 f,
@@ -283,7 +301,7 @@ impl fmt::Display for Refusal {
                 "The path {} is a link. Cordelia did not make it, and sent nothing. A person can \
                  take it away and log in again:\n{}",
                 file.display(),
-                Again(vault)
+                again(vault)
             ),
             Self::NotAFile { vault, file } => write!(
                 f,
@@ -314,11 +332,14 @@ impl fmt::Display for Refusal {
                      nothing. "
                 )?;
                 match why {
+                    // No command that puts it right: an agent runs what it
+                    // reads, and the folder can be somebody else's trap.
                     NotOurs::OpenToOthers => write!(
                         f,
-                        "If it came with a project or from somebody else, do not use it. A login \
-                         in it can be theirs. If it is your own, run this command, and then the \
-                         same command again:\n  chmod 700 '{folder}'"
+                        "A person must look at the folder first, and an agent must not change \
+                         it. If it came with a project or from somebody else, do not use it. A \
+                         login in it can be theirs. If it is your own, close it to all other \
+                         users. Then run the same command again."
                     ),
                     _ => write!(
                         f,
@@ -336,7 +357,7 @@ impl fmt::Display for Refusal {
                 f,
                 "This device is logged in to the vault {vault} already. End that login first, so \
                  that it does not stay at the vault. Then log in again:\n{}",
-                Again(vault)
+                again(vault)
             ),
             Self::RootToken(vault) => write!(
                 f,
@@ -355,10 +376,12 @@ impl fmt::Display for Refusal {
                 "That token has no time left, and Cordelia did not keep it. Make one with a \
                  life:\n  {HOW_A_LOGIN_IS_MADE}\nThen run cordelia secret login {vault}."
             ),
-            Self::LoginNotMade(vault) => write!(
+            Self::LoginNotMade { vault, address } => write!(
                 f,
                 "The program bao did not log in, and says why above. This device is not logged \
-                 in to the vault {vault}. To try again, run cordelia secret login {vault}."
+                 in to the vault {vault}. If it says 404 or an empty response, {address} is not \
+                 the address of the vault's own server. Set that address in \
+                 [secrets.vaults.{vault}]. To try again, run cordelia secret login {vault}."
             ),
             Self::OutOfReach { vault, address } => write!(
                 f,
@@ -371,7 +394,7 @@ impl fmt::Display for Refusal {
                 "This device does not trust the certificate of the vault {vault}. If the vault \
                  has its own CA, set ca_cert in [secrets.vaults.{vault}] to the CA's file. Then \
                  log in again:\n{}",
-                Again(vault)
+                again(vault)
             ),
             Self::CertificateEnded(vault) => write!(
                 f,
@@ -383,21 +406,40 @@ impl fmt::Display for Refusal {
                 f,
                 "The certificate of the vault {vault} is not for {address}. Set the address to a \
                  name that the certificate has. Then log in again:\n{}",
-                Again(vault)
+                again(vault)
             ),
-            Self::NoSuchNamespace { vault, namespace } => write!(
+            Self::NoSuchNamespace {
+                vault,
+                namespace: Some(namespace),
+            } => write!(
                 f,
                 "The vault {vault} has no namespace {namespace}, or has it no more. A login in \
                  it is gone with it. Set the namespace to one that is there. Then log in \
                  again:\n{}",
-                Again(vault)
+                again(vault)
+            ),
+            Self::NoSuchNamespace {
+                vault,
+                namespace: None,
+            } => write!(
+                f,
+                "The vault {vault} says that the namespace of the login is not there. The \
+                 configuration names none. If the vault has namespaces, set the right one in \
+                 [secrets.vaults.{vault}]. Then log in again:\n{}",
+                again(vault)
+            ),
+            Self::NotAVault { vault, address } => write!(
+                f,
+                "What answers at {address} is not a vault (404). Set the address of the vault \
+                 {vault} in [secrets.vaults.{vault}]. Then log in again:\n{}",
+                again(vault)
             ),
             Self::SentElsewhere { vault, address } => write!(
                 f,
                 "The vault {vault} did not answer at {address} itself. It may have named another \
                  address, and Cordelia does not take a login there. Set the address of the \
                  server that answers. Then log in again:\n{}",
-                Again(vault)
+                again(vault)
             ),
             Self::Sealed(vault) => write!(
                 f,
@@ -433,7 +475,7 @@ impl fmt::Display for Refusal {
                 f,
                 "The vault {vault} no longer takes this device's login. It ended, or somebody \
                  ended it there. A person can log in again at a terminal:\n{}",
-                Again(vault)
+                again(vault)
             ),
             Self::LoginOrMountRefused(at) => write!(
                 f,
@@ -442,7 +484,7 @@ impl fmt::Display for Refusal {
                  Or the login's policy does not reach the mount {}. It must allow the path, with \
                  data/ in it:\n{}",
                 at.vault(),
-                Again(at.vault()),
+                again(at.vault()),
                 at.mount(),
                 Policy(at)
             ),
@@ -460,32 +502,26 @@ impl fmt::Display for Refusal {
             Self::NothingThere(at) => write!(
                 f,
                 "The vault {} has nothing at {}/{}. Put the value there, or give the secret its \
-                 right path with cordelia secret add. This command reads the value from its \
-                 input:\n  bao kv put -mount={} {} {}=-",
+                 right path with cordelia secret add. {}",
                 at.vault(),
                 at.mount(),
                 at.path(),
-                at.mount(),
-                at.path(),
-                at.field()
+                Puts("put", at)
             ),
             Self::NoSuchField(at) => write!(
                 f,
                 "What the vault {} has at {}/{} has no field {}. Give the secret its right field \
-                 with cordelia secret add. Or add the field, which this command reads from its \
-                 input:\n  bao kv patch -mount={} {} {}=-",
+                 with cordelia secret add. Or add the field. {}",
                 at.vault(),
                 at.mount(),
                 at.path(),
                 at.field(),
-                at.mount(),
-                at.path(),
-                at.field()
+                Puts("patch", at)
             ),
             Self::Deleted(at) => write!(
                 f,
-                "Somebody deleted the value at {}/{} in the vault {}. Whoever may can bring it \
-                 back:\n  bao kv undelete -mount={} -versions=<version> {}\nThen run the same \
+                "Somebody deleted the value at {}/{} in the vault {}. Someone with the right to \
+                 do so can bring it back:\n  bao kv undelete -mount={} -versions=<version> {}\nThen run the same \
                  command again.",
                 at.mount(),
                 at.path(),
@@ -496,25 +532,20 @@ impl fmt::Display for Refusal {
             Self::Destroyed(at) => write!(
                 f,
                 "Somebody destroyed the value at {}/{} in the vault {}. It cannot be brought \
-                 back. Put a new one there, which this command reads from its input:\n  bao kv \
-                 put -mount={} {} {}=-",
+                 back. Put a new one there. {}",
                 at.mount(),
                 at.path(),
                 at.vault(),
-                at.mount(),
-                at.path(),
-                at.field()
+                Puts("put", at)
             ),
             Self::NotText(at) => write!(
                 f,
-                "The field {} at {}/{} is not text, and Cordelia takes only text. This command \
-                 writes it as text, read from its input:\n  bao kv patch -mount={} {} {}=-",
+                "The field {} at {}/{} is not text, and Cordelia takes only text. Write it again \
+                 as text. {}",
                 at.field(),
                 at.mount(),
                 at.path(),
-                at.mount(),
-                at.path(),
-                at.field()
+                Puts("patch", at)
             ),
             Self::ZeroByte(at) => write!(
                 f,
@@ -535,8 +566,8 @@ impl fmt::Display for Refusal {
             ),
             Self::NoFolder(folder) => write!(
                 f,
-                "Cordelia could not make or read {}. It must be yours, on a disk that you can \
-                 write to. Then run the same command again.",
+                "Cordelia could not make or read {}. It must be yours, on a disk that has room \
+                 and that you can write to. Then run the same command again.",
                 folder.display()
             ),
             Self::NotTakenAway(file) => write!(
@@ -573,14 +604,38 @@ impl fmt::Display for Refusal {
 
 /// The two commands that end a login that is there and make another: `secret
 /// login` makes none beside one that has not ended.
-struct Again<'a>(&'a VaultName);
+/// Where the device has no login yet, only the second.
+struct Again<'a> {
+    vault: &'a VaultName,
+    has_a_login: bool,
+}
 
 impl fmt::Display for Again<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let vault = self.0;
+        let vault = self.vault;
+        if self.has_a_login {
+            writeln!(f, "  cordelia secret logout {vault}")?;
+        }
+        write!(f, "  cordelia secret login {vault}")
+    }
+}
+
+/// How a person puts a value at a reference's place, with `put` or `patch`: so
+/// that it is not shown as it is typed, is in no argument and in no history,
+/// and has no line end after it. `field=-` alone would take the line end of
+/// what is typed for a part of the value. It works in bash and in zsh.
+pub struct Puts<'a>(pub &'static str, pub &'a Reference);
+
+impl fmt::Display for Puts<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(how, at) = self;
         write!(
             f,
-            "  cordelia secret logout {vault}\n  cordelia secret login {vault}"
+            "Run this command, type the value and press Enter. Nothing that you type is \
+             shown:\n  (IFS= read -rs v; printf %s \"$v\" | bao kv {how} -mount={} {} {}=-)",
+            at.mount(),
+            at.path(),
+            at.field()
         )
     }
 }

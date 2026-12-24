@@ -132,14 +132,15 @@ impl Login {
         })
     }
 
-    /// Keep the login: write the token, and then the file that is bound to
-    /// it. Where this ends between the two, they do not agree, and are no
-    /// login.
+    /// Keep the login: write the file that names it, and then the token. Where
+    /// this ends between the two, they do not agree, and are no login: but the
+    /// file has the accessor, which a `logout` or the next login then names.
+    /// Where either cannot be written, neither is left.
     pub fn keep(&self, places: &Places, vault: &VaultName, token: &Token) -> Result<(), Refusal> {
         let file = self.written(token.bytes());
         places
-            .puts(&places.token(vault), token.bytes())
-            .and_then(|()| places.puts(&places.login(vault), file.as_bytes()))
+            .puts(&places.login(vault), file.as_bytes())
+            .and_then(|()| places.puts(&places.token(vault), token.bytes()))
             .inspect_err(|_| {
                 let _ = places.forgets(vault);
             })
@@ -297,11 +298,16 @@ pub fn found_on_the_path(path: Option<std::ffi::OsString>) -> Option<PathBuf> {
 /// Whether `path` is a file that may be run, and that a login's file can
 /// name on one line.
 pub fn is_a_program(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
     path.to_str()
         .is_some_and(|path| !path.chars().any(char::is_control))
-        && std::fs::metadata(path)
-            .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
+        && can_be_run(path)
+}
+
+/// Whether there is a file at `path` that may be run.
+pub fn can_be_run(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(test)]
@@ -590,6 +596,19 @@ mod tests {
         assert!(matches!(has(&places, &name), Ok(Has::None)));
         assert_eq!(refused(), Refusal::NotLoggedIn(name.clone()));
         assert_eq!(places.forgets(&name), Ok(()));
+
+        // **Where one of the two cannot be written, neither is left,** nor a
+        // half of either: here the token's place is a folder with a file in it.
+        let in_the_way = places.token(&name);
+        std::fs::create_dir(&in_the_way).unwrap();
+        std::fs::write(in_the_way.join("a file"), "").unwrap();
+        let kept = login().keep(&places, &name, &token(TOKEN));
+        assert_eq!(kept, Err(Refusal::NoFolder(in_the_way.clone())));
+        let left = std::fs::read_dir(places.folder()).unwrap();
+        let mut left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["work.lock", "work.token"]);
+        std::fs::remove_dir_all(&in_the_way).unwrap();
 
         // Nothing in a folder that others can open is read.
         login().keep(&places, &name, &token(TOKEN)).unwrap();

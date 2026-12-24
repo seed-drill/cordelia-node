@@ -7,6 +7,7 @@ use std::io::{self, PipeReader};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
 use std::sync::Arc;
 
@@ -15,8 +16,35 @@ use zeroize::Zeroizing;
 
 use super::answer::SecretValue;
 use super::clean::{Cleaner, Forms, READ};
+use super::login::can_be_run;
 use super::refusal::Refusal;
 use super::signals::{self, NotStarted, Program, Signals, Taken};
+
+/// See that `program` is there to be run, as the system looks for it: at its
+/// path, or in the folders of the PATH. Where the PATH is not set, the system
+/// has a list of its own, and says at the start what it finds.
+pub fn is_there(program: &OsStr) -> Result<(), Refusal> {
+    let mut places: Vec<PathBuf> = vec![program.into()];
+    if !program.as_bytes().contains(&b'/') {
+        let Some(path) = std::env::var_os("PATH") else {
+            return Ok(());
+        };
+        places = std::env::split_paths(&path)
+            .map(|folder| folder.join(program))
+            .collect();
+    }
+    if places.iter().any(|place| can_be_run(place)) {
+        return Ok(());
+    }
+    let is_no_program = places.iter().any(|place| place.exists());
+    Err(Refusal::ProgramNotStarted {
+        program: program.to_string_lossy().into_owned(),
+        why: match is_no_program {
+            true => io::ErrorKind::PermissionDenied,
+            false => io::ErrorKind::NotFound,
+        },
+    })
+}
 
 /// Run `program` with each of `given` in its variable, and wait for it to
 /// end: how it ended. `forms` is what its output is cleaned of.

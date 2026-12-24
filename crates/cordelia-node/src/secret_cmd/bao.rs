@@ -203,6 +203,7 @@ impl Vault {
             Why::Sealed => Refusal::Sealed(vault),
             Why::LoginEnded => Refusal::EndedAtTheVault(vault),
             Why::NoSuchNamespace => self.no_such_namespace(),
+            Why::NotAVault => Refusal::NotAVault { vault, address },
             Why::PathRefused
             | Why::NoSuchMount
             | Why::LoginOrMount
@@ -231,7 +232,7 @@ impl Vault {
     fn no_such_namespace(&self) -> Refusal {
         Refusal::NoSuchNamespace {
             vault: self.name.clone(),
-            namespace: self.namespace.clone().unwrap_or_default(),
+            namespace: self.namespace.clone(),
         }
     }
 
@@ -310,6 +311,11 @@ impl LoggedIn {
         let args = ["token", "lookup", "-format=json"];
         let ended = self.in_words(self.ended(&args)?)?;
         match ended.code {
+            // What it says where the vault's answer was to go elsewhere, and
+            // it did not go.
+            Some(0) if ended.out.trim_ascii() == b"null" => {
+                Err(self.vault.refusal(Why::SentElsewhere, ended.code))
+            }
             Some(0) => looked_up(&ended.out).ok_or_else(|| self.vault.not_understood()),
             code => Err(self.vault.refusal(why_not(&ended.err), code)),
         }
@@ -371,6 +377,8 @@ enum Why {
     SentElsewhere,
     Sealed,
     NoSuchNamespace,
+    /// There is nothing where every vault has a route.
+    NotAVault,
     /// The vault took the token for none of its own, at a route that every
     /// login reaches: `secret login` keeps none that does not.
     LoginEnded,
@@ -408,6 +416,9 @@ fn why_not(err: &[u8]) -> Why {
         Why::PathRefused
     } else if said("Code: 404.") && said("namespace not found") {
         Why::NoSuchNamespace
+    } else if said("Code: 404.") && at_the_token {
+        // Every vault has the token's own routes.
+        Why::NotAVault
     } else if err.starts_with(b"No value found at ") {
         Why::NothingThere
     } else if said("x509: certificate has expired or is not yet valid") {
@@ -1031,7 +1042,7 @@ pub(super) mod tests {
         stand_in.is(&format!("echo '{}' >&2; exit 2", none.trim_end()));
         let gone = Refusal::NoSuchNamespace {
             vault: login.vault.name.clone(),
-            namespace: "team/one".into(),
+            namespace: Some("team/one".into()),
         };
         assert_eq!(login.read(&github()).err(), Some(gone.clone()));
         login.vault.namespace = None;
@@ -1043,6 +1054,23 @@ pub(super) mod tests {
              found\\n' >&2; exit 2",
         );
         assert_eq!(login.looks_up().err(), Some(gone));
+
+        // What answers at the address is no vault, or sends `bao` elsewhere:
+        // then the lookup of 2.7.4 ends with 0, and says `null`.
+        let (vault, address) = (login.vault.name.clone(), login.vault.address.clone());
+        stand_in.is(
+            "printf 'Error looking up token: Error making API request.\\n\\nURL: GET \
+             https://vault.example.org:8200/v1/auth/token/lookup-self\\nCode: 404. \
+             Errors:\\n\\n' >&2; exit 2",
+        );
+        let no_vault = Refusal::NotAVault {
+            vault: vault.clone(),
+            address: address.clone(),
+        };
+        assert_eq!(login.looks_up().err(), Some(no_vault));
+        stand_in.is("echo null");
+        let elsewhere = Refusal::SentElsewhere { vault, address };
+        assert_eq!(login.looks_up().err(), Some(elsewhere));
     }
 
     /// **No refusal says anything that `bao` wrote,** whatever that was: a

@@ -1236,7 +1236,7 @@ impl AtTerminal {
     /// Run `command` with `args` at a terminal of its own, which says
     /// that it has `size` columns and lines where one is given, and
     /// nothing of its size otherwise.
-    fn running(
+    pub fn running(
         name: &'static str,
         mut command: Command,
         args: &[&str],

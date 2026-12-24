@@ -221,23 +221,19 @@ impl Drop for ReadsKeys {
 }
 
 /// The terminal as it was, while it shows nothing of what is typed
-/// ([`Terminal::shows_nothing`]). It is put back when this is dropped, and
-/// where a signal ends the process before that, by whoever took the signal.
+/// ([`Terminal::shows_nothing`]). When this is dropped, what was typed and not
+/// read is dropped first, as [`ReadsKeys`] does, and then the terminal is put
+/// back. So a secret that was pasted, and that no program read, does not go to
+/// the shell, which would run it as a command and keep it in its history.
 #[cfg(unix)]
 pub struct Unseen(rustix::termios::Termios);
 
 #[cfg(unix)]
-impl Unseen {
-    pub fn shows_again(&self) {
-        use rustix::termios::{OptionalActions, tcsetattr};
-        let _ = tcsetattr(rustix::stdio::stdin(), OptionalActions::Now, &self.0);
-    }
-}
-
-#[cfg(unix)]
 impl Drop for Unseen {
     fn drop(&mut self) {
-        self.shows_again();
+        use rustix::termios::{OptionalActions, tcsetattr};
+        drop_what_was_typed_ahead();
+        let _ = tcsetattr(rustix::stdio::stdin(), OptionalActions::Now, &self.0);
     }
 }
 

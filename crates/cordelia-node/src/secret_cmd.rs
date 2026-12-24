@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 use crate::history_cmd::printable;
 use crate::local_api::{Told, api_post_told, note_another_version, refuse_another_version};
-use crate::terminal::{Guarded, Terminal, Unseen, cannot_be_dumped};
+use crate::terminal::{Guarded, Terminal, cannot_be_dumped};
 
 mod answer;
 mod bao;
@@ -43,8 +43,8 @@ use bao::{LoggedIn, Token, Vault};
 use clean::Forms;
 use login::{Has, Login};
 use places::Places;
-use refusal::{HOW_A_LOGIN_IS_MADE, Refusal};
-use signals::{NotStarted, Program, Signals};
+use refusal::{HOW_A_LOGIN_IS_MADE, Puts, Refusal};
+use signals::{NotStarted, Program, Signal, Signals};
 
 /// This device, as a command of secrets sees it: its configuration, read
 /// again by each command, and the places in its data directory.
@@ -65,13 +65,6 @@ impl Device {
             config,
             places,
         })
-    }
-
-    /// Whether the data directory is the one that a device has unless it is
-    /// told otherwise, `~/.cordelia`.
-    fn is_the_usual(&self) -> bool {
-        let usual = config::expand_tilde(&config::NodeConfig::default().data_dir);
-        Places::of(&usual).is_ok_and(|usual| usual.folder() == self.places.folder())
     }
 
     /// Refuse where secrets are off on this device (rule 10).
@@ -200,12 +193,12 @@ pub fn login(config_path: &str, vault: &str) -> anyhow::Result<()> {
         ca_cert: login::ca_of(&name, settings.ca_cert.as_deref())?,
         bao,
     };
-    if !login::is_a_program(&vault.bao) {
-        return Err(vault.not_run().into());
-    }
     // From here to the end no other command changes the login.
     let _lock = device.places.locked(&name)?;
     let replaces = no_login_that_works(&device.places, &name)?;
+    if !login::is_a_program(&vault.bao) {
+        return Err(vault.not_run().with_no_login());
+    }
     if crashes_are_written_down(core_pattern().as_deref()) {
         println!("{CRASHES_ARE_WRITTEN_DOWN}");
     }
@@ -225,16 +218,15 @@ pub fn login(config_path: &str, vault: &str) -> anyhow::Result<()> {
     let token = making.has_a_token(&at, &vault)?;
     let asked = now();
     let logged_in = LoggedIn { vault, token };
-    let looked = logged_in.looks_up()?;
+    let looked = logged_in.looks_up().map_err(Refusal::with_no_login)?;
     let login = Login::of(&logged_in.vault, &looked, asked)?;
     if !at.yes(&the_vault_says(&name, &looked, &login, asked))? {
         anyhow::bail!(not_kept_says(&login));
     }
-    no_login_that_works(&device.places, &name)?;
-    {
-        // A signal that comes now waits until both files are there.
-        let _turn = making.has_the_turn();
-        login.keep(&device.places, &name, &logged_in.token)?;
+    let kept = no_login_that_works(&device.places, &name)
+        .and_then(|_| making.writes(|| login.keep(&device.places, &name, &logged_in.token)));
+    if let Err(why) = kept {
+        anyhow::bail!("{why}\n{}", not_kept_says(&login));
     }
     println!("{}", logged_in_says(&name, &login, now()));
     Ok(())
@@ -298,23 +290,25 @@ struct Making {
     /// Had while `bao` runs, and while the login is written: a signal that
     /// comes then waits for the end of it.
     turn: Mutex<()>,
-    /// The terminal as it was, while it shows nothing of what is typed.
-    unseen: Mutex<Option<Unseen>>,
 }
 
 impl Making {
     /// The token that a person types at `bao`'s own prompt. It checks it at
     /// the vault, stores nothing, and gives it back on a pipe.
+    ///
+    /// However this ends, what was typed and not read is dropped, and then the
+    /// terminal is as it was: both before the turn is let go, so before a
+    /// signal ends the command.
     fn has_a_token(&self, at: &Terminal, vault: &Vault) -> anyhow::Result<Token> {
         let _turn = self.has_the_turn();
         let mut command = vault.asks_for_a_token()?;
         // Before `bao` starts: its prompt comes a moment before it turns the
         // echo off itself, and it starts slowly. A token that was pasted by
         // then would stay on the screen.
-        *self.unseen() = Some(at.shows_nothing()?);
+        let _unseen = at.shows_nothing()?;
         let started = self.bao.starts(&mut command);
         let mut child = started.map_err(|not| match not {
-            NotStarted::Because(_) => anyhow::Error::from(vault.not_run()),
+            NotStarted::Because(_) => vault.not_run().with_no_login(),
             NotStarted::Stopped => anyhow::anyhow!(NO_LOGIN_MADE),
         })?;
         let given = child
@@ -322,8 +316,6 @@ impl Making {
             .take()
             .map(|pipe| places::all_of(pipe, SECRET_VALUE_MAX_BYTES));
         let ended = self.bao.ends(&mut child)?;
-        // What was typed is read: the terminal shows what is typed again.
-        self.unseen().take();
         match given {
             Some(Ok(mut given)) if ended.success() => {
                 // The line end that `bao` may put after it is no part of it.
@@ -333,27 +325,40 @@ impl Making {
             }
             _ => None,
         }
-        .ok_or_else(|| Refusal::LoginNotMade(vault.name.clone()).into())
+        .ok_or_else(|| {
+            let (vault, address) = (vault.name.clone(), vault.address.clone());
+            Refusal::LoginNotMade { vault, address }.into()
+        })
+    }
+
+    /// Write the login by `keeps`: a signal that comes meanwhile waits until
+    /// both files are there, or neither.
+    fn writes<T>(&self, keeps: impl FnOnce() -> T) -> T {
+        let _turn = self.has_the_turn();
+        keeps()
     }
 
     fn has_the_turn(&self) -> MutexGuard<'_, ()> {
         self.turn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn unseen(&self) -> MutexGuard<'_, Option<Unseen>> {
-        self.unseen.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Wait for a signal, and end the command by it: `bao` gets it, the
-    /// terminal is put back as it was, and a login that is being written is
-    /// written whole.
+    /// Wait for a signal, and end the command by it.
     fn is_stopped_by(&self, signals: &Signals) {
         if let Some(signal) = signals.next() {
-            self.bao.takes(signal);
-            let _turn = self.has_the_turn();
-            self.unseen().take();
+            let _turn = self.is_let_go();
             std::process::exit(signals::exit_code(signal.number));
         }
+    }
+
+    /// Stop `bao` where it runs, and wait until nothing is half done: until the
+    /// terminal is as it was, or a login that is being written is whole. `bao`
+    /// is told to end whatever the signal was, since not every signal ends it.
+    fn is_let_go(&self) -> MutexGuard<'_, ()> {
+        self.bao.takes(Signal {
+            number: libc::SIGTERM,
+            typed: false,
+        });
+        self.has_the_turn()
     }
 }
 
@@ -433,11 +438,11 @@ fn the_vault_says(name: &VaultName, looked: &Looked, login: &Login, now: i64) ->
 }
 
 /// How a login that this device does not have is ended at the vault: by its
-/// accessor, with a login that may.
+/// accessor, with a login that has the right to.
 fn end_by_accessor(accessor: &str) -> String {
     format!(
-        "Somebody who may can end it at the vault now, from any machine:\n  bao token revoke \
-         -accessor {accessor}"
+        "Someone with the right to do so can end it at the vault now, from any machine:\n  bao \
+         token revoke -accessor {accessor}"
     )
 }
 
@@ -468,19 +473,31 @@ fn logged_in_says(name: &VaultName, login: &Login, now: i64) -> String {
 /// It goes by the login's own file, where that is the token's: so the token
 /// goes to the address that the person said yes to, whatever the
 /// configuration says now. Where anything does not agree, nothing is sent.
-/// Either way the files go. **It says that the login has ended only where it
+/// Either way the files go, but for one that this user may not read: that one
+/// can be a login that works. **It says that the login has ended only where it
 /// saw that** ([`LoggedIn::is_ended`]), and else how to end it.
 pub fn logout(config_path: &str, vault: &str) -> anyhow::Result<()> {
     let device = Device::of(config_path)?;
     let name = VaultName::of(vault)?;
     cannot_be_dumped(Guarded::Secret)?;
-    if matches!(login::has(&device.places, &name)?, Has::None) {
+    // The lock makes the folder, and here is nothing to make it for.
+    if std::fs::symlink_metadata(device.places.folder()).is_err() {
         return Err(Refusal::NotLoggedIn(name).into());
     }
     let _lock = device.places.locked(&name)?;
+    let takes_away = || {
+        let gone = device.places.forgets(&name);
+        gone.map_err(Refusal::NotTakenAway)
+    };
     let settings = device.settings(&name).ok();
     let (login, ended) = match login::has(&device.places, &name)? {
-        Has::None => return Err(Refusal::NotLoggedIn(name).into()),
+        Has::None => {
+            // What a login that was killed as it wrote its first file left.
+            takes_away()?;
+            return Err(Refusal::NotLoggedIn(name).into());
+        }
+        // It can be a login that works: it is not taken away unseen.
+        Has::Odd(why @ Refusal::NotReadable { .. }) => return Err(why.into()),
         Has::Odd(_) => (None, Ends::NotAsked),
         Has::NotAgreeing(login) => (login, Ends::NotAsked),
         Has::Login(login, token) => {
@@ -494,10 +511,7 @@ pub fn logout(config_path: &str, vault: &str) -> anyhow::Result<()> {
             (Some(login), ended)
         }
     };
-    device
-        .places
-        .forgets(&name)
-        .map_err(Refusal::NotTakenAway)?;
+    takes_away()?;
     println!("{}", logged_out_says(&name, login.as_ref(), &ended, now()));
     Ok(())
 }
@@ -580,14 +594,14 @@ pub fn add(config_path: &str, adds: &Adds) -> anyhow::Result<()> {
         Some(Kept::Reference(over)) => Some(over),
         Some(Kept::Damaged | Kept::None) | None => None,
     };
-    let (long, short) = {
+    let (short, found) = {
         let vault = device.bound(to.vault())?;
         let value = vault
             .read(&to)
             .map_err(|why| anyhow::anyhow!("{why}\n{NOTHING_ADDED}"))?;
-        (value.len(), value.is_short())
+        (value.is_short(), found_says(&value, &to))
     };
-    println!("{}", found_says(long, short));
+    println!("{found}");
     if let Some(over) = &over
         && !at.yes(&points_elsewhere(&name, over, &to))?
     {
@@ -609,15 +623,22 @@ const NOTHING_ADDED: &str = "Nothing was added or changed.";
 
 /// What `secret add` says of the value that it read, which is not what it
 /// is.
-fn found_says(long: usize, short: bool) -> String {
-    let found = match long {
+fn found_says(value: &SecretValue, at: &Reference) -> String {
+    let mut found = match value.len() {
         1 => "The vault has a value there, of 1 byte.".to_string(),
         long => format!("The vault has a value there, of {long} bytes."),
     };
-    match short {
-        true => format!("{found} {}", short_says()),
-        false => found,
+    if value.is_short() {
+        found.push_str(&format!(" {}", short_says()));
     }
+    if value.ends_in_a_line_end() {
+        found.push_str(&format!(
+            "\nIt ends in a line end, and a program gets that too. A whole file can need it, and a \
+             token does not. To write the value again without it: {}",
+            Puts("patch", at)
+        ));
+    }
+    found
 }
 
 /// What is said of a value that is too short to be looked for (rule 5).
@@ -811,6 +832,8 @@ pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::R
     let device = Device::of(config_path)?;
     device.is_on()?;
     let given = pairs(env)?;
+    // Before anything is read or said of a program that is not here.
+    run::is_there(&program[0])?;
     refuse_another_version(config_path)?;
 
     let names: Vec<SecretName> = given
@@ -837,7 +860,7 @@ pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::R
 
     // A login that is not in this user's usual place can be one that somebody
     // else made: then the line says where the value came from.
-    let says_where = !device.is_the_usual();
+    let says_where = !device.places.are_the_usual();
     let at: Vec<(&SecretName, &VaultName, Option<&str>)> = names
         .iter()
         .zip(references.iter().map(Reference::vault))
@@ -1184,7 +1207,15 @@ mod tests {
             },
             Refusal::NoSuchNamespace {
                 vault: v(),
-                namespace: "team".into(),
+                namespace: Some("team".into()),
+            },
+            Refusal::NoSuchNamespace {
+                vault: v(),
+                namespace: None,
+            },
+            Refusal::NotAVault {
+                vault: v(),
+                address: address(),
             },
             Refusal::SentElsewhere {
                 vault: v(),
@@ -1241,7 +1272,10 @@ mod tests {
             Refusal::RootToken(v()),
             Refusal::BatchToken(v()),
             Refusal::NoLifeLeft(v()),
-            Refusal::LoginNotMade(v()),
+            Refusal::LoginNotMade {
+                vault: v(),
+                address: address(),
+            },
             Refusal::OutOfReach {
                 vault: v(),
                 address: address(),
@@ -1283,6 +1317,7 @@ mod tests {
                 "the same command",
                 "with cordelia secret ",
                 "\n  chmod ",
+                "Run this command, type the value and press Enter.",
             ];
             assert!(
                 next.iter().any(|next| says.contains(next)),
@@ -1298,6 +1333,59 @@ mod tests {
             assert!(
                 says[logout..].contains("cordelia secret login work"),
                 "{says}"
+            );
+        }
+    }
+
+    /// **A signal waits while a login is written** (rule 2): until both files
+    /// are there, or neither. Then it ends the command, and nothing is written
+    /// after it.
+    #[test]
+    fn a_signal_waits_until_the_login_is_written() {
+        let making = Making::default();
+        std::thread::scope(|scope| {
+            let (says, let_go) = std::sync::mpsc::channel();
+            let making = &making;
+            making.writes(|| {
+                scope.spawn(move || {
+                    let _turn = making.is_let_go();
+                    says.send(()).unwrap();
+                });
+                let early = let_go.recv_timeout(Duration::from_millis(500));
+                assert!(early.is_err(), "it did not wait");
+            });
+            let after = let_go.recv_timeout(Duration::from_secs(10));
+            assert_eq!(after, Ok(()));
+        });
+        // `bao` is not started after a signal.
+        let started = making
+            .bao
+            .starts(&mut std::process::Command::new("/bin/true"));
+        assert!(matches!(started, Err(NotStarted::Stopped)));
+    }
+
+    /// Where the device has no login yet, nothing says to log out of one.
+    #[test]
+    fn with_no_login_nothing_says_to_log_out() {
+        let vault = || VaultName::of("work").unwrap();
+        let address = || "https://vault.example.org:8200".to_string();
+        for why in [
+            Refusal::Certificate(vault()),
+            Refusal::SentElsewhere {
+                vault: vault(),
+                address: address(),
+            },
+            Refusal::BaoNotRun {
+                vault: vault(),
+                bao: "/usr/bin/bao".into(),
+            },
+        ] {
+            let says = why.clone().with_no_login().to_string();
+            assert!(!says.contains("logout"), "{says}");
+            assert!(says.ends_with("\n  cordelia secret login work"), "{says}");
+            assert!(
+                why.to_string()
+                    .contains("\n  cordelia secret logout work\n")
             );
         }
     }

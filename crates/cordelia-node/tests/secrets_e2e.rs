@@ -50,6 +50,7 @@ fi
 if [ -e "$at/waits.$call" ]; then echo $$ > "$at/pid"; exec /bin/sleep 600; fi
 case "$call" in
 login--token-only)
+  if [ -e "$at/early" ]; then /bin/sleep 1; echo 'Error: it ended early' >&2; exit 2; fi
   # As `bao` does it: the prompt first, the echo off a moment later, and the
   # terminal put back as it was found.
   was=$(/bin/stty -g)
@@ -397,6 +398,34 @@ fn a_token_that_is_pasted_early_is_not_shown() {
     let said = at.refused();
     assert!(!said.contains("Invented"), "{said}");
 
+    // **Where `bao` ends before it asks, what was pasted is read by nobody:**
+    // the shell, which reads the terminal next, does not get it and run it.
+    let early = vault.dir.path().join("early");
+    std::fs::write(&early, "").unwrap();
+    let mut at = begun();
+    wait_for("no echo", &[&device], 30, || {
+        (!at.is_as_it_was().0).then_some(())
+    });
+    at.sends(format!("{TOKEN}\nmore\nand mo").as_bytes());
+    let (done, said, left) = at.ends_and_leaves();
+    assert!(!done && said.contains("it ended early"), "{said}");
+    assert_eq!(left, "");
+    assert!(!said.contains("Invented"), "{said}");
+    assert!(!said.contains("secret logout"), "{said}");
+    std::fs::remove_file(&early).unwrap();
+
+    // Where it cannot be started, the terminal is as it was too.
+    let script = std::fs::read(vault.bao()).unwrap();
+    std::fs::write(vault.bao(), "#!/no/such/interpreter\n").unwrap();
+    let mut at = begun();
+    at.says("Cordelia could not run the program");
+    wait_for("the echo back", &[&device], 30, || {
+        at.is_as_it_was().0.then_some(())
+    });
+    let said = at.refused();
+    assert!(!said.contains("secret logout"), "{said}");
+    std::fs::write(vault.bao(), script).unwrap();
+
     for signal in ["INT", "QUIT", "TERM", "HUP", "USR1", "USR2", "ALRM"] {
         let mut at = begun();
         at.says("Token (will be hidden):");
@@ -531,6 +560,29 @@ fn a_login_that_is_not_kept_leaves_no_file() {
     assert!(at.refused().contains("did not answer at"));
     nothing_is_left("a vault that does not answer");
 
+    // The files cannot be written after the last yes, as on a full disk: the
+    // token works all the same, so it is named.
+    if !rustix::process::geteuid().is_root() {
+        vault.says_of_the_token(&["reader"], &[]);
+        let secrets = device.data_dir().join("secrets");
+        let mode = |mode| std::fs::set_permissions(&secrets, PermissionsExt::from_mode(mode));
+        let mut at = begun();
+        at.types(TOKEN);
+        at.says("says this of the token").says("Type yes");
+        mode(0o500).unwrap();
+        at.types("yes");
+        let said = at.refused();
+        mode(0o700).unwrap();
+        assert!(said.contains("Cordelia could not make or read"), "{said}");
+        assert!(
+            said.contains("The token still works at the vault"),
+            "{said}"
+        );
+        let ends = format!("bao token revoke -accessor {ACCESSOR}");
+        assert!(said.contains(&ends), "{said}");
+        nothing_is_left("a disk that takes nothing");
+    }
+
     // A signal, or a kill that no program can catch, at the second question.
     vault.says_of_the_token(&["reader"], &[]);
     for (signal, number) in [
@@ -659,12 +711,7 @@ fn one_login_at_a_time_and_none_over_one_that_was_made_meanwhile() {
             .at_terminal(other)
             .refused_within(Duration::from_secs(30));
         let busy = "Another command logs in to the vault work, or out of it.";
-        // There is nothing to log out of yet.
-        let nothing = "is not logged in to the vault work";
-        assert!(
-            said.contains(if other[1] == "login" { busy } else { nothing }),
-            "{said}"
-        );
+        assert!(said.contains(busy), "{said}");
     }
     first.types("yes");
     first.says("Token").types(TOKEN);
@@ -742,6 +789,8 @@ fn a_folder_that_others_can_open_is_not_used() {
                 said.contains("only from a folder that is yours alone"),
                 "{said}"
             );
+            // An agent runs what it reads.
+            assert!(!said.contains("chmod"), "{said}");
             assert!(!said.contains("started\n"), "{said}");
         }
         assert_eq!(vault.calls(), [""; 0]);
@@ -800,11 +849,36 @@ fn a_logout_ends_the_login_where_it_was_made_whatever_the_configuration_says() {
         );
         assert_eq!(login_files(&device), [""; 0]);
     }
+    // With no login it says so, and takes away what one that was killed as it
+    // was written left.
+    let secrets = device.data_dir().join("secrets");
+    for half_made in ["work.token.new", "work.login.new"] {
+        std::fs::write(secrets.join(half_made), TOKEN).unwrap();
+    }
     let said = device.refused(&["secret", "logout", "work"]);
     assert!(
         said.contains("is not logged in to the vault work"),
         "{said}"
     );
+    assert_eq!(login_files(&device), [""; 0]);
+
+    // One that this user may not read can be a good login: it stays, and the
+    // words say how to read it.
+    if !rustix::process::geteuid().is_root() {
+        configured(&device, &on_with(&vault, ""));
+        logs_in(&device);
+        vault.calls();
+        let token = of_the_login(&device, "token");
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let said = device.refused(&["secret", "logout", "work"]);
+        let puts_right = format!("chmod 600 '{}'", token.display());
+        assert!(said.contains(&puts_right), "{said}");
+        assert_eq!(login_files(&device), BOTH);
+        assert_eq!(vault.calls(), [""; 0]);
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        device.cli(&["secret", "logout", "work"]);
+        assert_eq!(login_files(&device), [""; 0]);
+    }
 }
 
 /// **`secret logout` says that a login has ended only where it saw that**
@@ -1720,11 +1794,28 @@ fn a_run_that_cannot_give_every_secret_starts_nothing() {
         "--",
         "/no/such/program",
     ];
-    let said = device.refused(&not_there);
-    assert!(
-        said.contains("There is no program /no/such/program here."),
-        "{said}"
-    );
+    vault.calls();
+    let no_program = device.dir.path().join("no-program");
+    std::fs::write(&no_program, "").unwrap();
+    for (program, says) in [
+        (
+            "/no/such/program",
+            "There is no program /no/such/program here.",
+        ),
+        (
+            "no-such-program",
+            "There is no program no-such-program here.",
+        ),
+        (no_program.to_str().unwrap(), "You may not run the program"),
+    ] {
+        let mut args = not_there;
+        args[5] = program;
+        let said = device.refused(&args);
+        assert!(said.contains(says), "{said}");
+        // Nothing is said to have a secret, and nothing was read.
+        assert!(!said.contains("gets the secret"), "{said}");
+        assert_eq!(vault.calls(), [""; 0]);
+    }
     // The command asks for a program after `--`, and for a name.
     assert!(
         !device
@@ -1892,6 +1983,104 @@ fn a_runs_environment_does_not_reach_the_vaults_program() {
         "HOME=/dev/null".into(),
     ];
     assert_eq!(vault.environment("kv-get"), closed);
+}
+
+/// **A run says where its value came from unless the login is in this user's
+/// own `~/.cordelia`** (rule 2), and `HOME` does not make another folder that:
+/// whoever hands an agent a data directory can hand it a `HOME` too.
+#[test]
+fn a_home_of_somebody_elses_does_not_hide_where_a_value_came_from() {
+    let (device, _vault) = a_device_with_a_secret();
+    let home = tempfile::tempdir().unwrap();
+    let usual = home.path().join(".cordelia");
+    std::os::unix::fs::symlink(device.data_dir(), &usual).unwrap();
+    let handed = [
+        ("HOME", home.path().to_str().unwrap()),
+        ("CORDELIA_DATA_DIR", usual.to_str().unwrap()),
+    ];
+    let output = device.command_given(&handed, &run_of("echo started"));
+    let (out, err) = out_of(&output);
+    assert_eq!(out, "started\n", "{err}");
+    assert!(err.contains(&format!("(vault work at {ADDRESS})")), "{err}");
+}
+
+/// **The command that Cordelia gives to put a value at the vault hides what is
+/// typed, and adds nothing to it** (rule 6), in bash, and in zsh where this
+/// machine has it: `field=-` alone takes the line end for a part of the value.
+/// And `secret add` says when a value ends in one.
+#[test]
+fn the_command_that_puts_a_value_hides_it_and_adds_no_line_end() {
+    let (device, vault) = a_device_that_runs();
+    let add = [
+        "secret", "add", "new", "--vault", "work", "--path", "team/new", "--field", "token",
+    ];
+    vault.answers("kv-get/secret/team/new", "", "No value found at x\n", 2);
+    vault.answers(
+        "read--format=json",
+        r#"{"data": {"type": "kv", "options": {"version": "2"}}}"#,
+        "",
+        0,
+    );
+    let said = device.at_terminal(&add).refused();
+    let command = said
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with('('))
+        .unwrap_or_else(|| panic!("no command: {said}"));
+    assert!(command.contains("bao kv put -mount=secret team/new token=-"));
+
+    // A `bao` that keeps what it reads.
+    let bin = tempfile::tempdir().unwrap();
+    let got = bin.path().join("got");
+    let script = format!("cat > '{0}'; echo \"$*\" > '{0}.args'", got.display());
+    let made = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "printf '#!/bin/sh\n%s\n' \"$1\" > \"$0\" && chmod 755 \"$0\"",
+        ])
+        .arg(bin.path().join("bao"))
+        .arg(script)
+        .status();
+    assert!(made.unwrap().success());
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let mut tried = Vec::new();
+    for shell in ["bash", "zsh"] {
+        let is_there = Command::new(shell).args(["-c", "exit 0"]).status();
+        if !is_there.is_ok_and(|ended| ended.success()) {
+            continue;
+        }
+        tried.push(shell);
+        let mut run = Command::new(shell);
+        run.env("PATH", &path);
+        let mut at = AtTerminal::running(shell, run, &["-c", command], None);
+        wait_for("no echo", &[], 30, || (!at.is_as_it_was().0).then_some(()));
+        let value = r"  an \invented 'value' $1 ";
+        at.types(value);
+        let (done, said) = at.ends();
+        assert!(done, "{shell}: {said}");
+        assert!(!said.contains("invented"), "{shell}: {said}");
+        assert_eq!(std::fs::read_to_string(&got).unwrap(), value, "{shell}");
+        let args = std::fs::read_to_string(got.with_extension("args")).unwrap();
+        assert_eq!(args, "kv put -mount=secret team/new token=-\n");
+    }
+    assert!(tried.contains(&"bash"), "this test needs bash");
+
+    let ends_in_one = "It ends in a line end, and a program gets that too.";
+    for (value, ends) in [(format!("{VALUE}\n"), true), (VALUE.to_string(), false)] {
+        vault.has("secret/team/new", serde_json::json!({ "token": value }));
+        let mut at = device.at_terminal(&add);
+        if !ends {
+            at.says("Type yes").types("yes");
+        }
+        let said = at.done();
+        assert_eq!(said.contains(ends_in_one), ends, "{said}");
+        let again = "bao kv patch -mount=secret team/new token=-)";
+        assert_eq!(said.contains(again), ends, "{said}");
+    }
 }
 
 /// **A run asks a node of its own version alone** (rule 4), and starts nothing

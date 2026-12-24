@@ -45,6 +45,11 @@ impl SecretValue {
         self.bytes().trim_ascii()
     }
 
+    /// Whether it ends in a line end, which a program gets with it.
+    pub fn ends_in_a_line_end(&self) -> bool {
+        matches!(self.0.last(), Some(b'\n' | b'\r'))
+    }
+
     /// Whether it is too short to be looked for in a program's output (rule
     /// 5): `secret list` marks its name.
     pub fn is_short(&self) -> bool {
