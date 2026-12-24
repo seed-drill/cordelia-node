@@ -58,6 +58,7 @@ pub mod message;
 pub mod phrase;
 pub mod proof;
 pub mod reached;
+mod remembered;
 pub mod share;
 pub mod shared;
 pub mod slots;

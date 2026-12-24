@@ -20,6 +20,7 @@ use cordelia_core::protocol::{
 use crate::CryptoError;
 use crate::ecies::hkdf_sha256_parts_wiped;
 use crate::hybrid::{KemPublicKey, KemSecretKey};
+use crate::remembered;
 
 /// Node identity wrapping an Ed25519 keypair.
 ///
@@ -401,8 +402,15 @@ pub fn x25519_from_ed25519_seed(seed: &[u8]) -> ([u8; 32], [u8; 32]) {
 ///   `docs/reference/encryption-test-vectors.md` have one of each kind.
 ///
 /// The check costs a multiplication on the curve. What a stranger sends
-/// must not be put through it key by key (see [`key_checks`]).
+/// must not be put through it key by key (see [`key_checks`]). A key that
+/// passed is remembered with its X25519 form, and is not worked out again
+/// while it is ([`crate::remembered`]).
 pub fn x25519_pub_from_ed25519_pub(ed_pk: &[u8; 32]) -> Option<[u8; 32]> {
+    remembered::x25519_form(ed_pk, || x25519_form_worked_out(ed_pk))
+}
+
+/// [`x25519_pub_from_ed25519_pub`], worked out from the key's bytes alone.
+fn x25519_form_worked_out(ed_pk: &[u8; 32]) -> Option<[u8; 32]> {
     use curve25519_dalek::edwards::CompressedEdwardsY;
     use curve25519_dalek::traits::IsIdentity;
     KEY_CHECKS.with(|n| n.set(n.get() + 1));
@@ -412,15 +420,24 @@ pub fn x25519_pub_from_ed25519_pub(ed_pk: &[u8; 32]) -> Option<[u8; 32]> {
 
 thread_local! {
     static KEY_CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static SIGNATURE_CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// How many keys the calling thread has put through
-/// [`x25519_pub_from_ed25519_pub`]. It is here for tests of what a
-/// stranger can make a device spend: a count is exact where a clock is
-/// not.
+/// How many keys the calling thread has worked out on the curve
+/// ([`x25519_pub_from_ed25519_pub`]): one that is remembered is not
+/// counted. It is here for tests of what a stranger, or a status, can make
+/// a device spend: a count is exact where a clock is not.
 #[doc(hidden)]
 pub fn key_checks() -> u64 {
     KEY_CHECKS.with(std::cell::Cell::get)
+}
+
+/// How many signatures the calling thread has checked on the curve
+/// ([`verify_signature`]): one that is remembered is not counted. It is
+/// here for the same tests as [`key_checks`].
+#[doc(hidden)]
+pub fn signature_checks() -> u64 {
+    SIGNATURE_CHECKS.with(std::cell::Cell::get)
 }
 
 /// Whether `ed_pk` can be a device's public key: a point on the curve of
@@ -580,11 +597,16 @@ fn seed_to_pkcs8(seed: &[u8; 32]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     Ok(der)
 }
 
-/// Verify an Ed25519 signature against a public key.
+/// Verify an Ed25519 signature against a public key. One that held is
+/// remembered, and is not checked again while it is
+/// ([`crate::remembered`]). One that does not hold is checked each time.
 pub fn verify_signature(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
-    use ring::signature::{ED25519, UnparsedPublicKey};
-    let peer_pk = UnparsedPublicKey::new(&ED25519, public_key);
-    peer_pk.verify(message, signature).is_ok()
+    remembered::signature_holds(public_key, message, signature, || {
+        use ring::signature::{ED25519, UnparsedPublicKey};
+        SIGNATURE_CHECKS.with(|n| n.set(n.get() + 1));
+        let peer_pk = UnparsedPublicKey::new(&ED25519, public_key);
+        peer_pk.verify(message, signature).is_ok()
+    })
 }
 
 #[cfg(test)]

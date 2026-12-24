@@ -4201,9 +4201,54 @@ beside a try (microseconds).
 **If you lower it:** the loop takes more of a core while handles are out.
 **If you raise it:** a scrape waits longer once handles are free again.
 
+## 16. The Checks That Passed, Remembered
+
+A device at rest reads the same entries, lists and statements again at each
+pass, each cycle and each answer, and each carries signatures by the same
+keys. Whether a signature holds follows from the key, the message and the
+signature alone, and a key's X25519 form from the key alone. So a check
+that passed is remembered while the program runs
+(`cordelia-crypto/src/remembered.rs`), below every caller:
+
+- A signature that held, by a SHA-256 of the key, the length of the message,
+  the message and the signature. One byte changed is another asking, and is
+  checked.
+- A usable public key, with its X25519 form.
+
+**What it never hides.** It says only what the same bytes would say again.
+Whether a signer is removed, counts or holds a channel is asked by each
+caller anew, of the database, as before. A check that fails is never kept.
+
+**What it holds:** hashes and public keys, in memory alone. No secret, and
+no message.
+
+**Its cost:** a hash of the message for each check, about a hundredth of a
+check, and the memory below. Whoever can hand a node a signed entry could
+tell, by the time of an answer, whether the node had checked those same
+bytes before. That says no more than whether it was handed them.
+
+### SIGNATURES_REMEMBERED = 14,336, KEYS_REMEMBERED = 3,584
+
+**Rationale:** both are bounds of memory, and neither changes an answer.
+Where there is no room for one more, all are dropped, and what is asked
+again is checked again: the simplest rule, whose cost is one check of each
+that is still in use.
+
+**Derivation:** seven eighths of 2^14 and of 2^12, which is as full as the
+standard library lets a table of so many places become: about 540 KB (33
+bytes a place) and 270 KB (65). Every key of every shared channel a device
+can hold is 16 × 48 = 768, so the keys of all of them fit more than four
+times, beside the device's own channels, whose IDs are keys too. An entry
+has two signatures, so 7,168 entries fit.
+
+**If you lower it:** a device whose store is read again each minute checks
+some of it again each time: its processor time rises towards what it was.
+**If you raise it:** each step doubles the memory, for a device that holds
+more than that.
+
 ---
 
-*Spec version: 1.7*
+*Spec version: 1.8*
 *Created: 2026-03-16*
-*Updated: 2026-10-24*
+*Updated: 2026-12-24*
 *Cross-refs: network-protocol.md §4.9, §9, §12; network-behaviour.md §2.2, §5; data-formats.md §9, §12; decisions/2026-10-04-a-persons-devices.md; decisions/2026-10-09-messages-between-your-own-agents.md; decisions/2026-10-10-a-shared-channel-for-messages.md*
