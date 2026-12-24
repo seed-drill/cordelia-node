@@ -294,10 +294,10 @@ fn a_row_is_of_its_own_key() {
 fn the_bytes_of_a_row() {
     let row = Row::of(&key(), b"an invented value of 32 bytes...").unwrap();
     assert_eq!(row.length, 32);
-    assert_eq!(row.first, FIRST_BITS);
+    assert_eq!(row.last, LAST_BITS);
     assert_eq!(hex_of(&row.hash), SLOW_HASH);
 }
-const FIRST_BITS: u16 = 0x60b6;
+const LAST_BITS: u16 = 0x33f3;
 const SLOW_HASH: &str = "148e7bbefad3f780142e35782aa6c4e3447567ee88608237919ea20409ce663c";
 
 /// A value of `long` bytes that `random` chooses, of the bytes `of`.
@@ -344,23 +344,49 @@ fn a_value_is_found_wherever_it_stands() {
     }
 }
 
-/// What a row whose value begins with `first` costs a text that says `first`
-/// again and again: a slow hash each time, up to the most, and then the text
-/// is refused by the name of that row.
+/// A page of links is not refused where one secret is a link, nor a page of
+/// tokens where one secret is a token of that maker: values that begin alike
+/// cost nothing.
+#[test]
+fn what_begins_as_a_value_does_costs_nothing() {
+    let mut random = StdRng::seed_from_u64(11);
+    let of = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    let mut one = |first: &str| format!("{first}{}", invented(&mut random, of, 24));
+    let firsts = [
+        "https://hooks.example/services/",
+        "sk-proj-",
+        "github_pat_",
+        "eyJhbGciOiJIUzI1NiJ9.",
+    ];
+    let values = firsts.map(&mut one);
+    let values: Vec<&str> = values.iter().map(String::as_str).collect();
+    let (key, rows) = (key(), rows(&values));
+    let check = Check::of(&key, &rows);
+    for first in firsts.into_iter().chain(["https://docs.example/page/"]) {
+        let page: String = (0..1000).map(|_| format!("- {}\n", one(first))).collect();
+        let (found, took) = check.looks(&[page.as_bytes()]);
+        assert_eq!(found, Found::Nothing, "{first}");
+        assert!(took.slow < 30, "{first}: {took:?}");
+    }
+}
+
+/// What a row costs a text that says the end of its value again and again: a
+/// slow hash each time, up to the most, and then the text is refused by the
+/// name of that row.
 #[test]
 fn a_text_gets_so_many_slow_hashes_and_no_more() {
-    let values = [TOKEN, "https://hooks.example/services/T0INVENTED"];
+    let values = [TOKEN, "https://an-invented-user@errors.example.com"];
     let (key, rows) = (key(), rows(&values));
     let check = Check::of(&key, &rows);
     let links = |many: usize| -> String {
-        let link = |n| format!("- https://docs.example/page/{n:06}/and-more\n");
+        let link = |n| format!("- a link to a page of https://{n:06}.example.com\n");
         (0..many).map(link).collect()
     };
     let (found, took) = check.looks(&[links(200).as_bytes()]);
     assert_eq!(found, Found::Nothing);
     assert!((200..210).contains(&took.slow), "{took:?}");
 
-    let last = format!("{}{TOKEN}", links(1300));
+    let last = format!("{}{TOKEN}", links(1200));
     let (found, took) = check.looks(&[last.as_bytes()]);
     assert_eq!(found, Found::TooMuch(1));
     assert_eq!(took.slow, SECRET_CHECK_SLOW_MAX);
@@ -371,15 +397,21 @@ fn a_text_gets_so_many_slow_hashes_and_no_more() {
     assert_eq!(took.slow, SECRET_CHECK_SLOW_MAX);
 }
 
-/// Values of one length that begin alike, such as a token and the one that
-/// came after it, take one slow hash between them.
+/// Values of one length that end alike take one slow hash between them.
 #[test]
 fn values_of_one_length_take_one_hash() {
-    let values = ["token-of-monday-1", "token-of-tuesday", "token-of-thursday"];
+    let values = [
+        "monday-at-example",
+        "friday-at-example",
+        "wednesday-at-example",
+    ];
     let (key, rows) = (key(), rows(&values));
     let check = Check::of(&key, &rows);
-    let (found, took) = check.looks(&[b"a token-of-nobody-of-mine"]);
+    let (found, took) = check.looks(&[b"and somebody-else-at-example"]);
     assert_eq!((found, took.slow), (Found::Nothing, 2));
+    // One that is longer than the text before its end takes none.
+    let (found, took) = check.looks(&[b"or-one-at-example"]);
+    assert_eq!((found, took.slow), (Found::Nothing, 1));
     for (at, value) in values.iter().enumerate() {
         assert_eq!(check.look(&[value.as_bytes()]), Found::Value(at));
     }
@@ -449,7 +481,10 @@ fn a_measure() {
     );
     let code = concat!(include_str!("../leak.rs"), include_str!("../entry.rs"));
     let all64 = invented(&mut random, STANDARD, long);
-    let link = |n: usize| format!("- https://docs.example/page/{n:06}/and-more-of-the-page\n");
+    let link = |n: usize| format!("- https://docs.example.com/page/{n:06}/x.html\n");
+    let host = |n: usize| format!("see https://{n:06}.example.com\n");
+    let mut maker = StdRng::seed_from_u64(12);
+    let token = |_| format!("sk-proj-{}\n", invented(&mut maker, &STANDARD[..62], 48));
     let texts = [
         ("prose", at_most(prose.into())),
         ("code", at_most(code.repeat(2))),
@@ -468,8 +503,12 @@ fn a_measure() {
             ),
         ),
         ("words, one a line", at_most("a-word-of-it\n".repeat(long))),
-        ("links", at_most((0..5000).map(link).collect())),
-        ("https:// only", at_most("https://".repeat(long / 8))),
+        ("1,336 links", at_most((0..5000).map(link).collect())),
+        (
+            "tokens of one maker",
+            at_most((0..2000).map(token).collect()),
+        ),
+        ("a value's end", at_most((0..5000).map(host).collect())),
     ];
     let tokens = |random: &mut StdRng, many: usize, first: &str, long: usize| -> Vec<Row> {
         let of = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -478,8 +517,12 @@ fn a_measure() {
             .map(|value| Row::of(&key(), value.as_bytes()).unwrap())
             .collect()
     };
-    let mut twenty = tokens(&mut random, 18, "", 40);
-    twenty.extend(rows(&["8 bytes!"]));
+    let mut twenty = tokens(&mut random, 16, "", 40);
+    twenty.extend(rows(&[
+        "8 bytes!",
+        "https://an-invented-user@errors.example.com",
+    ]));
+    twenty.extend(tokens(&mut random, 1, "sk-proj-", 48));
     twenty.extend(tokens(
         &mut random,
         1,
@@ -488,7 +531,7 @@ fn a_measure() {
     ));
     let sets = [
         ("1 row of 40", tokens(&mut random, 1, "", 40)),
-        ("20 rows, one of 8, one a link", twenty),
+        ("20 rows, two of them links", twenty),
         ("200 rows of 40", tokens(&mut random, 200, "", 40)),
         ("1024 rows of 8", tokens(&mut random, 1024, "", 8)),
     ];
@@ -506,7 +549,7 @@ fn a_measure() {
     for at in 0..100_000 {
         std::hint::black_box(bits_of(
             &fast,
-            &all64.as_bytes()[at % (long - FIRST)..][..FIRST],
+            &all64.as_bytes()[at % (long - LAST)..][..LAST],
         ));
     }
     println!("one fast hash: {:?}", began.elapsed() / 100_000);
@@ -516,7 +559,7 @@ fn a_measure() {
             let began = std::time::Instant::now();
             let (found, took) = check.looks(&[b"notes.md", text.as_bytes()]);
             println!(
-                "{rows_are:30} {text_is:18} {:6} bytes {:7.1} ms {:7} fast {:5} slow {found:?}",
+                "{rows_are:30} {text_is:20} {:6} bytes {:7.1} ms {:7} fast {:5} slow {found:?}",
                 text.len(),
                 began.elapsed().as_secs_f64() * 1000.0,
                 took.fast,

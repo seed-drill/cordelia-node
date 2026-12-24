@@ -3,15 +3,19 @@
 //!
 //! Pure functions, with no file, no database and no clock. **Whoever checks
 //! has no value.** It has a [`Row`] of each, which the run makes that has the
-//! value: how long it is, 16 bits of a keyed hash of its first 8 bytes, and
+//! value: how long it is, 16 bits of a keyed hash of its last 8 bytes, and
 //! one slow hash of all of it.
 //!
 //! **The search** ([`Check::look`]) takes the 16 bits at each byte of a text.
-//! Where they are those of a row, it takes the slow hash of as many bytes as
-//! that row's value has. By chance that is one byte in 65,536 for each row.
-//! A text gets `SECRET_CHECK_SLOW_MAX` slow hashes and no more: one that
-//! needs more is refused as if it held a value, since nobody knows that it
-//! does not.
+//! Where they are those of a row, it takes the slow hash of as many bytes
+//! before that place as the row's value has. By chance that is one byte in
+//! 65,536 for each row. A text gets `SECRET_CHECK_SLOW_MAX` slow hashes and
+//! no more: one that needs more is refused as if it held a value, since
+//! nobody knows that it does not.
+//!
+//! **The last 8 bytes, and not the first:** many values begin alike, with
+//! what their maker puts there (`https://`, `sk-proj-`), and few end alike.
+//! So a page of links is not refused where one secret is a link.
 //!
 //! **What it looks in** is the text, and what each run of base64, of hex, of
 //! URL encoding and of a JSON string's escapes in it says. One encoding is
@@ -29,10 +33,11 @@
 //! one row for a value, so that nobody can guess it in pieces.
 //!
 //! **What a row gives to whoever has it with the key** is a way to test a
-//! guess, and nothing to compute a value from. A guess whose first 8 bytes
+//! guess, and nothing to compute a value from. A guess whose last 8 bytes
 //! are wrong costs one fast hash, and not the slow one: so the slow hash
-//! protects a value whose first 8 bytes are known (`postgres`), and for any
-//! other it is the number of values that it could be that protects it.
+//! protects a value whose last 8 bytes are known (a password before
+//! `@db.example/main`), and for any other it is the number of values that it
+//! could be that protects it.
 
 use std::num::NonZeroU32;
 use std::ops::ControlFlow;
@@ -41,9 +46,9 @@ use cordelia_core::protocol::{SECRET_CHECK_SLOW_MAX, SECRET_CLEAN_MIN_BYTES, SEC
 use ring::{hmac, pbkdf2};
 use zeroize::Zeroizing;
 
-/// How many of a value's first bytes the 16 bits are taken of: all of the
+/// How many of a value's last bytes the 16 bits are taken of: all of the
 /// shortest value that has a row.
-const FIRST: usize = SECRET_CLEAN_MIN_BYTES;
+const LAST: usize = SECRET_CLEAN_MIN_BYTES;
 
 const ROUNDS: NonZeroU32 = NonZeroU32::new(SECRET_ROW_ROUNDS).unwrap();
 
@@ -74,9 +79,9 @@ impl CheckKey {
     }
 }
 
-/// The first 16 bits of the keyed hash of `first`.
-fn bits_of(key: &hmac::Key, first: &[u8]) -> u16 {
-    let hash = hmac::sign(key, first);
+/// The first 16 bits of the keyed hash of `last`.
+fn bits_of(key: &hmac::Key, last: &[u8]) -> u16 {
+    let hash = hmac::sign(key, last);
     u16::from_be_bytes([hash.as_ref()[0], hash.as_ref()[1]])
 }
 
@@ -85,8 +90,8 @@ fn bits_of(key: &hmac::Key, first: &[u8]) -> u16 {
 pub struct Row {
     /// How many bytes the value has, as it is looked for.
     pub length: u32,
-    /// 16 bits of its first 8 bytes.
-    pub first: u16,
+    /// 16 bits of its last 8 bytes.
+    pub last: u16,
     /// The slow hash of all of it.
     pub hash: [u8; 32],
 }
@@ -104,10 +109,10 @@ impl Row {
     /// would hold it.
     pub fn of(key: &CheckKey, value: &[u8]) -> Option<Self> {
         let value = Zeroizing::new(one_line_end(value.trim_ascii()));
-        let first = value.get(..FIRST)?;
+        let last = value.last_chunk::<LAST>()?;
         Some(Self {
             length: u32::try_from(value.len()).ok()?,
-            first: bits_of(&key.fast(), first),
+            last: bits_of(&key.fast(), last),
             hash: key.slow_hash(&value),
         })
     }
@@ -141,10 +146,10 @@ pub struct Check<'a> {
 impl<'a> Check<'a> {
     pub fn of(key: &'a CheckKey, rows: &'a [Row]) -> Self {
         let mut order: Vec<usize> = (0..rows.len()).collect();
-        order.sort_by_key(|at| (rows[*at].first, rows[*at].length));
+        order.sort_by_key(|at| (rows[*at].last, rows[*at].length));
         let mut has = vec![0; 1 << 10];
         for row in rows {
-            has[usize::from(row.first >> 6)] |= 1 << (row.first & 63);
+            has[usize::from(row.last >> 6)] |= 1 << (row.last & 63);
         }
         let shortest = rows.iter().map(|row| row.length as usize).min();
         Self {
@@ -153,7 +158,7 @@ impl<'a> Check<'a> {
             rows,
             order,
             has,
-            shortest: shortest.unwrap_or(usize::MAX).max(FIRST),
+            shortest: shortest.unwrap_or(usize::MAX).max(LAST),
         }
     }
 
@@ -237,33 +242,30 @@ impl Look<'_> {
         self.at_each_byte(&one_line_end(&decoded))
     }
 
-    /// Whether a value begins at any byte of `text`.
+    /// Whether a value ends at any byte of `text`.
     fn at_each_byte(&mut self, text: &[u8]) -> Goes {
-        let Some(last) = text.len().checked_sub(self.check.shortest) else {
-            return Goes::Continue(());
-        };
-        for from in 0..=last {
-            let bits = bits_of(&self.check.fast, &text[from..from + FIRST]);
+        for to in self.check.shortest..=text.len() {
+            let bits = bits_of(&self.check.fast, &text[to - LAST..to]);
             self.took.fast += 1;
             if self.check.has[usize::from(bits >> 6)] >> (bits & 63) & 1 == 1 {
-                self.slowly(&text[from..], bits)?;
+                self.slowly(&text[..to], bits)?;
             }
         }
         Goes::Continue(())
     }
 
-    /// Whether `text` begins with a value whose row has `bits`. Rows of one
+    /// Whether `text` ends in a value whose row has `bits`. Rows of one
     /// length take one hash between them.
     fn slowly(&mut self, text: &[u8], bits: u16) -> Goes {
         let Check {
             key, rows, order, ..
         } = self.check;
-        let from = order.partition_point(|at| rows[*at].first < bits);
+        let from = order.partition_point(|at| rows[*at].last < bits);
         let mut hashed = None;
         for at in &order[from..] {
             let row = &rows[*at];
             let length = row.length as usize;
-            if row.first != bits || length > text.len() {
+            if row.last != bits || length > text.len() {
                 break;
             }
             let hash = match hashed {
@@ -273,7 +275,7 @@ impl Look<'_> {
                         return Goes::Break(Found::TooMuch(self.took_the_most()));
                     }
                     self.took.slow += 1;
-                    key.slow_hash(&text[..length])
+                    key.slow_hash(&text[text.len() - length..])
                 }
             };
             hashed = Some((length, hash));
