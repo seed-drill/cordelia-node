@@ -106,8 +106,14 @@ fn stands(n: &Node) -> (String, String) {
 /// 2026-10-24 (removal), section 4, case 3). Its node sends it as anything
 /// of its own that waits.
 fn writes_a_record_adding(adder: &Node, added: &[u8; 32], label: &str) {
-    let db = cordelia_storage::db::open(&adder.data_dir().join("cordelia.db")).unwrap();
-    let identity = NodeIdentity::from_file(&adder.data_dir().join("identity.key")).unwrap();
+    writes_records_adding(adder, &identity_of(adder), &[*added], label);
+}
+
+/// [`writes_a_record_adding`], of each key in `added`, signed by `by`,
+/// which may be another key than the device's: the device's node sends what
+/// its store holds of its personal channel, whoever signed it.
+fn writes_records_adding(on: &Node, by: &NodeIdentity, added: &[[u8; 32]], label: &str) {
+    let db = cordelia_storage::db::open(&on.data_dir().join("cordelia.db")).unwrap();
     let held = cordelia_api::person::held(&db).unwrap().unwrap();
     let statement = held.statement.statement;
     let secret = cordelia_storage::person::applied_secret(&db)
@@ -115,33 +121,230 @@ fn writes_a_record_adding(adder: &Node, added: &[u8; 32], label: &str) {
         .unwrap()
         .secret;
     let personal = derive::personal_secret(&secret).unwrap();
-    let name = cordelia_api::person::added_name(added).unwrap();
     let channel = derive::channel_id(&personal).unwrap();
-    let slot = slot_id(&derive::slot_key(&personal).unwrap(), &name);
-    let own = cordelia_storage::entries::author_entry(&db, &channel, &slot, &identity.public_key())
-        .unwrap()
-        .map(|held| held.entry.rev);
-    let rev = cordelia_core::revision::next_under(own, statement.number).unwrap();
     let now = chrono::Utc::now().timestamp();
-    let record = Addition::under(
-        &statement,
-        Device::new(*added, label).unwrap(),
-        identity.public_key(),
-        now as u64,
-    )
-    .unwrap()
-    .sign(&identity)
-    .unwrap();
-    let inside = Inside {
-        name,
-        value: Value::Other(record.to_bytes().unwrap()),
-        chain: Some(Vec::new()),
-    };
-    let entry = Entry::seal(&personal, &identity, rev, &inside)
+    for key in added {
+        let name = cordelia_api::person::added_name(key).unwrap();
+        let slot = slot_id(&derive::slot_key(&personal).unwrap(), &name);
+        let own = cordelia_storage::entries::author_entry(&db, &channel, &slot, &by.public_key())
+            .unwrap()
+            .map(|held| held.entry.rev);
+        let rev = cordelia_core::revision::next_under(own, statement.number).unwrap();
+        let record = Addition::under(
+            &statement,
+            Device::new(*key, label).unwrap(),
+            by.public_key(),
+            now as u64,
+        )
         .unwrap()
-        .check()
+        .sign(by)
         .unwrap();
-    cordelia_storage::entries::store(&db, &entry, now).unwrap();
+        let inside = Inside {
+            name,
+            value: Value::Other(record.to_bytes().unwrap()),
+            chain: Some(Vec::new()),
+        };
+        let entry = Entry::seal(&personal, by, rev, &inside)
+            .unwrap()
+            .check()
+            .unwrap();
+        cordelia_storage::entries::store(&db, &entry, now).unwrap();
+    }
+}
+
+/// How many keys `n` knows to be removed, as its database holds them.
+fn known_removed(n: &Node) -> i64 {
+    store_of(n)
+        .query_row("SELECT COUNT(*) FROM person_removed_keys", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
+/// **A device that signed hundreds of records stops no later change**
+/// (decision 2026-10-24 (removal), rules 6 and 20). The laptop, the desktop,
+/// the tablet and the phone share a relay. The tablet adds a key of its own,
+/// and that key signs records of 256 more, none of which counts, as a chain
+/// is two long at most; the tablet's node sends them all.
+///
+/// It asserts:
+///
+/// - the laptop removes the tablet (change 2), and the key that counted
+///   with it, and no more: the change lists two removed devices, and the
+///   laptop and the desktop, which applied it, each know of those two;
+/// - the desktop then removes the phone (change 3), which lists three, and
+///   the laptop applies it; and the laptop renews (change 4), which the
+///   desktop applies;
+/// - `cordelia add-device` refuses the key that counted, on both.
+#[test]
+fn a_device_that_signed_hundreds_of_records_stops_no_later_change() {
+    let relay = relay_started();
+    let laptop = device_started("laptop", &relay);
+    let desktop = device_started("desktop", &relay);
+    let mut tablet = device_started("tablet", &relay);
+    let phone = device_started("phone", &relay);
+    let words = makes_a_phrase(&laptop, "laptop");
+    adds(&laptop, &desktop, "desktop");
+    adds(&laptop, &tablet, "tablet");
+    adds(&laptop, &phone, "phone");
+    let all = [&relay, &laptop, &desktop, &phone];
+
+    tablet.stop();
+    let nobodys = |n: u16| {
+        let mut seed = [0x5a; 32];
+        seed[..2].copy_from_slice(&n.to_be_bytes());
+        NodeIdentity::from_seed(seed).unwrap()
+    };
+    let counts = nobodys(0);
+    let others: Vec<[u8; 32]> = (1..=256).map(|n| nobodys(n).public_key()).collect();
+    writes_a_record_adding(&tablet, &counts.public_key(), "a key of the tablet's");
+    writes_records_adding(&tablet, &counts, &others, "one more");
+    tablet.start();
+    for n in [&laptop, &desktop] {
+        wait_for("each record is taken", &all, 180, || {
+            let kept: i64 = store_of(n)
+                .query_row(
+                    "SELECT COUNT(*) FROM person_additions WHERE adder = ?1 AND NOT counted",
+                    [counts.public_key().as_slice()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            (kept == 256).then_some(())
+        });
+    }
+
+    let removed_by = |n: &Node| person_of(n)["removed"].as_array().unwrap().len();
+    let mut at = removes(&laptop, &key_of(&tablet), &["stays", "stays"], &words);
+    at.says("The change is made (change 2).");
+    drop(at);
+    has_applied(&desktop, 2, &all);
+    has_applied(&phone, 2, &all);
+    for n in [&laptop, &desktop] {
+        assert_eq!((removed_by(n), known_removed(n)), (2, 2), "{}", n.name);
+        let key = cordelia_crypto::bech32::encode_public_key(&counts.public_key()).unwrap();
+        let at = n.at_terminal(&["add-device", &key, "--name", "one more"]);
+        let said = at.refused();
+        assert!(said.contains("removed"), "{said}");
+    }
+
+    let mut at = removes(&desktop, &key_of(&phone), &[], &words);
+    at.says("The change is made (change 3).");
+    drop(at);
+    has_applied(&laptop, 3, &all);
+    wait_for("the phone reads that it was removed", &all, 120, || {
+        (stands(&phone).0 == "removed").then_some(())
+    });
+    let mut at = renews(&laptop, &[], &words);
+    at.says("The change is made (change 4).");
+    drop(at);
+    has_applied(&desktop, 4, &all);
+    for n in [&laptop, &desktop] {
+        assert_eq!((removed_by(n), known_removed(n)), (3, 3), "{}", n.name);
+        assert_eq!(stands(n).0, "applied");
+    }
+}
+
+/// Whether the list of shared channels that `n` last wrote holds `label`.
+fn lists_the_name(n: &Node, label: &str) -> Option<()> {
+    let list: Vec<u8> = store_of(n)
+        .query_row("SELECT list FROM shared_lists WHERE one = 1", [], |row| {
+            row.get(0)
+        })
+        .ok()?;
+    let held = list.windows(label.len()).any(|at| at == label.as_bytes());
+    held.then_some(())
+}
+
+/// **A friend whom a stolen device added is named before the removal, and
+/// stays a friend** (decision 2026-10-24 (removal), rule 6). The laptop
+/// named Alice, and never named Carol. The tablet takes Alice's name away,
+/// and adds the device of each as one of the person's. The laptop's
+/// `remove-device` says so before its yes, with each device ID and what to
+/// do. The person stops there, names both, and runs it again: neither is
+/// removed, on the laptop or on the desktop, and the desktop can name one
+/// again.
+#[test]
+fn a_friend_named_before_the_removal_is_not_removed_with_the_device() {
+    let relay = relay_started();
+    let laptop = device_started("laptop", &relay);
+    let desktop = device_started("desktop", &relay);
+    let tablet = device_started("tablet", &relay);
+    let alice = device_started("alice", &relay);
+    let carol = device_started("carol", &relay);
+    let words = makes_a_phrase(&laptop, "laptop");
+    adds(&laptop, &desktop, "desktop");
+    adds(&laptop, &tablet, "tablet");
+    for n in [&laptop, &desktop, &tablet] {
+        let out = n.cli(&["sync", "claude", "--dir", &path(&n.home().join(".claude"))]);
+        assert!(out.starts_with("Sync turned on.\n"), "{out}");
+    }
+    let all = [&relay, &laptop, &desktop, &tablet];
+    let names = |n: &Node, args: &[&str]| {
+        let mut at = n.at_terminal(args);
+        at.says("Type yes to go on").types("yes");
+        at.done()
+    };
+    let (alice_key, carol_key) = (key_of(&alice), key_of(&carol));
+    names(&laptop, &["label", &alice_key, "alice"]);
+    wait_for("the tablet has Alice's name", &all, 120, || {
+        lists_the_name(&tablet, "alice")
+    });
+    names(&tablet, &["label", &alice_key, "--none"]);
+    names(&tablet, &["add-device", &alice_key, "--name", "tv"]);
+    names(&tablet, &["add-device", &carol_key, "--name", "tv two"]);
+    for n in [&laptop, &desktop] {
+        wait_for("each counts as a device", &all, 120, || {
+            let added: i64 = store_of(n)
+                .query_row(
+                    "SELECT COUNT(*) FROM person_additions WHERE adder = ?1 AND counted",
+                    [key_bytes(&tablet).as_slice()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            (added == 2).then_some(())
+        });
+    }
+
+    let tablet_key = key_of(&tablet);
+    let mut at = laptop.at_terminal(&["remove-device", &tablet_key]);
+    at.says("It added these devices since the last change, which go with it:");
+    at.says("It chose these names, and they can be false.");
+    let said = at.says("then run this again.").said.clone();
+    for key in [&alice_key, &carol_key] {
+        assert!(said.contains(key.as_str()), "{said}");
+    }
+    assert!(said.contains("cordelia label <device ID> <name>"), "{said}");
+    at.says("Type stays or removed").types("stays");
+    at.says("Type yes to go on").types("no");
+    at.done();
+
+    for (key, name) in [(&alice_key, "alice"), (&carol_key, "carol")] {
+        let mut at = laptop.at_terminal(&["label", key, name]);
+        at.says("added this device ID as one of yours, and gave it the name \"tv")
+            .says("Compare the device ID with the one that the person reads to you.")
+            .says("Type yes to go on")
+            .types("yes");
+        at.done();
+        wait_for("the desktop has the name", &all, 120, || {
+            lists_the_name(&desktop, name)
+        });
+    }
+    let mut at = laptop.at_terminal(&["remove-device", &tablet_key]);
+    at.says("It added these devices too:");
+    at.says("So they are not yours, and they do not go.");
+    at.says("Type stays or removed").types("stays");
+    at.says("Make this change?")
+        .says("Type yes to go on")
+        .types("yes");
+    at.says(ASKS_THE_PHRASE).types(&words);
+    at.says("The change is made (change 2).");
+    drop(at);
+    has_applied(&desktop, 2, &all);
+    for n in [&laptop, &desktop] {
+        let listed = person_of(n)["removed"].as_array().unwrap().len();
+        assert_eq!((listed, known_removed(n)), (1, 1), "{}", n.name);
+    }
+    names(&desktop, &["label", &carol_key, "carol k"]);
 }
 
 /// A record of an addition that hands a removed key the secret of the

@@ -412,10 +412,13 @@ pub(crate) fn ago(secs: i64) -> String {
 }
 
 /// What is said of each relay where the name is not let go: how its read
-/// ended, and how many of the entries that no relay held it had no room
-/// for, and when it last refused something for room, where the device
-/// keeps that. `said` is where the device stands at the relays, as the
-/// node last said it, and `now` the time in seconds.
+/// ended, and how many of the entries that no relay held wait to be sent
+/// there again, and when it last refused something for room, where the
+/// device keeps that. **Why one waits is not said:** the relay had no room
+/// for it, or lost it, as the weekly read from the start finds
+/// (`from_start`), and the device keeps the two alike. `said` is where the
+/// device stands at the relays, as the node last said it, and `now` the time
+/// in seconds.
 pub fn relays_say(
     conn: &Connection,
     read: &OwnRead,
@@ -436,30 +439,33 @@ pub fn relays_say(
             ),
         };
         let mut line = format!("  {}: {how}", at.relay);
-        let refused = match at.key {
+        let again = match at.key {
             Some(key) => kept_rows::waiting_refused(conn, &key, &read.channel)?,
             None => Vec::new(),
         };
-        let no_room = found
+        let waits = found
             .not_held
             .iter()
-            .filter(|seq| refused.contains(seq))
+            .filter(|seq| again.contains(seq))
             .count();
-        if no_room > 0 {
-            let them = match (no_room, found.not_held.len()) {
-                (1, 1) => "it".to_string(),
-                (n, _) => format!("{n} of them"),
+        if waits > 0 {
+            let them = match (waits, found.not_held.len()) {
+                (1, 1) => "That version waits".to_string(),
+                (1, _) => "1 of them waits".to_string(),
+                (n, _) => format!("{n} of them wait"),
             };
-            line.push_str(&format!(" It had no room for {them}"));
+            line.push_str(&format!(" {them} to go there again."));
             let last = said
                 .relays
                 .iter()
                 .find(|relay| relay.relay == at.relay)
                 .and_then(|relay| relay.no_room.as_ref());
             if let Some(last) = last {
-                line.push_str(&format!(", the last time {}", ago(now - last.at)));
+                line.push_str(&format!(
+                    " The relay last had no room {}.",
+                    ago(now - last.at)
+                ));
             }
-            line.push('.');
         }
         lines.push(line);
     }

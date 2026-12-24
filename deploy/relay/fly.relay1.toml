@@ -32,7 +32,9 @@ primary_region = "lhr"
   source = "cordelia_data"
   destination = "/data"
 
-# QUIC over UDP only. The HTTP API stays on loopback inside the machine.
+# QUIC over UDP only. The API is a socket on the volume, for the user
+# cordelia alone. A console here is root: run a command as that user, as
+#   su -s /bin/sh cordelia -c "cordelia status"
 [[services]]
   internal_port = 9474
   protocol = "udp"

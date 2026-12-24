@@ -1,0 +1,7 @@
+# What a command prints goes out one way, which escapes what could act on
+# a terminal (`src/out.rs`, decision 2026-10-04 §16). This catches a slip,
+# and not every way there is to a terminal.
+disallowed-methods = [
+    { path = "std::io::stdout", reason = "print with println! or crate::out" },
+    { path = "std::io::stderr", reason = "print with eprintln! or crate::out" },
+]

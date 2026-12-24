@@ -33,8 +33,8 @@ use cordelia_crypto::entry::Value;
 use cordelia_crypto::version::Version;
 use cordelia_storage::person::State;
 
-use crate::auth;
 use crate::error::ApiError;
+use crate::held;
 use crate::person::PersonError;
 use crate::publish::{self, Kind, PlannedAgainst, Published, Write};
 use crate::state::AppState;
@@ -253,7 +253,7 @@ pub async fn publish(
     state: web::Data<AppState>,
     body: web::Json<PublishRequest>,
 ) -> Result<HttpResponse, ApiError> {
-    auth::check_bearer(&req, &state)?;
+    held::refuse_while_held(&req, &state)?;
     let Some(key) = body.key.as_deref() else {
         return Err(ApiError::BadRequest(
             "a value is published under a key: give one".into(),
@@ -284,7 +284,7 @@ pub async fn delete_key(
     state: web::Data<AppState>,
     body: web::Json<DeleteKeyRequest>,
 ) -> Result<HttpResponse, ApiError> {
-    auth::check_bearer(&req, &state)?;
+    held::refuse_while_held(&req, &state)?;
     let live = {
         let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
         let read = publish::read(&db, &body.channel, &body.key).map_err(refused)?;
@@ -316,7 +316,7 @@ pub async fn entries(
     state: web::Data<AppState>,
     body: web::Json<EntriesRequest>,
 ) -> Result<HttpResponse, ApiError> {
-    auth::check_bearer(&req, &state)?;
+    held::refuse_while_held(&req, &state)?;
     let read = {
         let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
         publish::read_name(&db, &body.channel).map_err(refused)?
@@ -341,8 +341,6 @@ mod tests {
 
     use crate::person;
 
-    const TOKEN: &str = "t";
-
     fn node() -> web::Data<AppState> {
         web::Data::new(AppState {
             load: Default::default(),
@@ -350,7 +348,6 @@ mod tests {
                 cordelia_storage::db::open_in_memory().unwrap(),
             ),
             identity: cordelia_crypto::identity::NodeIdentity::generate().unwrap(),
-            bearer_token: TOKEN.into(),
             home_dir: std::env::temp_dir().join("cordelia-local-api-test-no-such-directory"),
             started_at: std::time::Instant::now(),
             sync_errors: Default::default(),
@@ -375,9 +372,7 @@ mod tests {
     }
 
     fn asked() -> HttpRequest {
-        TestRequest::default()
-            .insert_header(("Authorization", format!("Bearer {TOKEN}")))
-            .to_http_request()
+        TestRequest::default().to_http_request()
     }
 
     async fn answer(answered: Result<HttpResponse, ApiError>) -> (u16, serde_json::Value) {
@@ -693,8 +688,8 @@ mod tests {
     // ── GET /api/v1/metrics/load (decision 2026-10-22 §1.1, rule 3) ───
 
     /// The text the route answers with, and its status.
-    async fn load_of(state: web::Data<AppState>, request: HttpRequest) -> (u16, String) {
-        let response = match crate::handlers::metrics_load(request, state).await {
+    async fn load_of(state: web::Data<AppState>) -> (u16, String) {
+        let response = match crate::handlers::metrics_load(state).await {
             Ok(response) => response,
             Err(e) => actix_web::ResponseError::error_response(&e),
         };
@@ -721,7 +716,7 @@ mod tests {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .build()
                 .unwrap();
-            let read = runtime.block_on(load_of(reading, asked()));
+            let read = runtime.block_on(load_of(reading));
             let _ = tx.send(read);
         });
         let read = rx.recv_timeout(std::time::Duration::from_secs(10));
@@ -731,20 +726,12 @@ mod tests {
         assert!(text.contains("cordelia_connections_open 0\n"), "{text}");
     }
 
-    /// The route asks for the node's token, and is answered while the
-    /// node is held up, as every GET is; it says the lock's waits and
-    /// holds by kind and every counter, each as it moved (decision
-    /// 2026-10-22 §1.2, §7.3).
+    /// The route is answered while the node is held up, as every GET is;
+    /// it says the lock's waits and holds by kind and every counter, each
+    /// as it moved (decision 2026-10-22 §1.2, §7.3).
     #[actix_rt::test]
-    async fn the_route_of_the_counters_says_each_as_it_moved_to_whoever_has_the_token() {
+    async fn the_route_of_the_counters_says_each_as_it_moved() {
         let state = node();
-        let (status, _) = load_of(state.clone(), TestRequest::default().to_http_request()).await;
-        assert_eq!(status, 401);
-        let wrong = TestRequest::default()
-            .insert_header(("Authorization", "Bearer not-the-token"))
-            .to_http_request();
-        assert_eq!(load_of(state.clone(), wrong).await.0, 401);
-
         {
             let _api = cordelia_core::lock::taking(cordelia_core::load::Kind::Api);
             drop(state.db.lock().unwrap());
@@ -757,7 +744,7 @@ mod tests {
         state
             .held
             .hold(crate::state::Held::LaterDatabase("later".into()));
-        let (status, text) = load_of(state.clone(), asked()).await;
+        let (status, text) = load_of(state.clone()).await;
         assert_eq!(status, 200, "{text}");
         for line in [
             "cordelia_lock_hold_microseconds_count{kind=\"api\"} 1\n",

@@ -288,9 +288,7 @@ fn the_status_answers_within_its_second_while_cycles_read_a_large_personal_chann
     while asked < 20 || cycles.load(Ordering::SeqCst) < 6 {
         asked += 1;
         let asked = Instant::now();
-        let request = actix_web::test::TestRequest::default()
-            .insert_header(("authorization", "Bearer t"))
-            .to_http_request();
+        let request = actix_web::test::TestRequest::default().to_http_request();
         let answer = actix_web::rt::System::new()
             .block_on(cordelia_api::sync::sync_status(request, st.clone()))
             .unwrap();

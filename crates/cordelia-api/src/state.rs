@@ -22,7 +22,6 @@ pub struct AppState {
     /// `/api/v1/metrics/load` (decision 2026-10-22 §7.3).
     pub load: Load,
     pub identity: NodeIdentity,
-    pub bearer_token: String,
     pub home_dir: PathBuf,
     /// Instant when the node was started (for uptime).
     pub started_at: Instant,
@@ -202,6 +201,10 @@ pub struct OwnChannels {
     /// The number of the last whole pass that ended before it had read
     /// every channel to its end at every relay it reached.
     short: AtomicU64,
+    /// For each relay, by its name: the number of the last whole pass
+    /// that read every channel of the device's own to its end there
+    /// ([`Self::whole_pass_read_all_at`]).
+    read_all_at: Mutex<std::collections::HashMap<String, u64>>,
     /// For each channel of a name, and the messages channel, by its ID:
     /// the relays that have handed the whole of it, and when the first of
     /// them had.
@@ -242,18 +245,63 @@ pub struct OwnChannels {
     /// What was last read at the relays for a command, with what that
     /// reading is named by: kept until the command has been handed it.
     shelf: Mutex<(u64, Vec<Vec<u8>>)>,
+    /// How far the reads that go on at the relays for a command are, a
+    /// relay each ([`Self::reading`]).
+    reading: Mutex<Vec<ReadingAt>>,
+    /// What commands read on with, a reading at a time: the last few, the
+    /// one kept last at the end ([`crate::kept_reading`]).
+    kept_reading: Mutex<Vec<crate::kept_reading::KeptReading>>,
+    /// How many readings were begun so far: what the last is named by.
+    kept_readings: AtomicU64,
+    /// How many recoveries this node is making now ([`Self::makes_one`]).
+    making: std::sync::Arc<AtomicU64>,
     /// How far the look of a recovery is, and what it found, where this
     /// node has made one since it started (decision 2026-10-04 §9).
     look: Mutex<Option<serde_json::Value>>,
-    /// What the recovery made on this node says of the shared channels, a
-    /// line each (decision 2026-10-10 §3.5): said again at the end of its
-    /// look.
+    /// What the recovery made on this node says, at the end of its look, of
+    /// what a device that someone else may have did in the shared channels, a
+    /// line each (decision 2026-10-10 §3.5).
     shared_recovered: Mutex<Vec<String>>,
     /// What the shared pass says for the status's `shared` object
     /// (decision 2026-10-10 §9), since the node started: none of it sets
     /// a level.
     shared_said: Mutex<SharedSaid>,
+    /// Each key that a command was typed and whose ML-KEM key it waits for,
+    /// with the relays where it may be asked for, and when it was typed
+    /// (decision 2026-12-16 (post-quantum seals), rule 7). In memory: after
+    /// a start the command is run again.
+    kem_typed: Mutex<std::collections::HashMap<[u8; 32], (crate::kem::AskAt, i64)>>,
 }
+
+/// How far the read of a command's channels is at one relay (decision
+/// 2026-10-17 (recovery), rule 14.8): a person who waits is told for which
+/// relay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadingAt {
+    /// The relay, by its name.
+    pub relay: String,
+    /// How many of the channels are read there as far as they will be.
+    pub done: usize,
+    /// How many there are.
+    pub of: usize,
+    /// How much it has sent of them all, as a relay counts it against a
+    /// channel's cap.
+    pub bytes: u64,
+}
+
+/// A recovery that this node is making, for as long as this is not
+/// dropped ([`OwnChannels::makes_one`]).
+pub struct Making(std::sync::Arc<AtomicU64>);
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// For a shared channel and a relay of its card, by their keys: the revision
+/// of a record that the relay refused.
+pub type OffersRefused = std::collections::HashMap<([u8; 32], [u8; 32]), u64>;
 
 /// What the shared pass said since the node started, for the status's
 /// `shared` object (decision 2026-10-10 §9). Kept in memory: each is said
@@ -267,6 +315,9 @@ pub struct SharedSaid {
     /// how many entries of this device's own the relay refused for room,
     /// or for the address's allowance, at its latest push there.
     pub refused_at: std::collections::HashMap<([u8; 32], [u8; 32]), u64>,
+    /// The offer of a reset, or the empty record in its place, that a relay
+    /// had no room for at the latest push of it there: its revision.
+    pub offers_refused: OffersRefused,
     /// Each shared channel and relay where the channel was not proved at
     /// the latest pass: no room for more proofs on the connection (§8.4).
     pub no_proof_room: std::collections::HashSet<([u8; 32], [u8; 32])>,
@@ -298,6 +349,12 @@ pub struct ProofMade {
     pub session: [u8; 32],
     pub proof: [u8; 64],
 }
+
+/// Why a channel that is one of the device's own is not read through the
+/// door for a carry ([`LeftRead::NotRead`]). It stays so, however often it
+/// is asked again.
+pub const OWN_CHANNEL: &str = "it is one of this device's own channels, and this device reads those \
+    another way";
 
 /// What one relay handed through the door for a carry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -363,6 +420,10 @@ pub struct LeftAt {
     /// was asked of one: a recovery judges the device it recovers from by
     /// the keys of the relays it read (decision 2026-10-19 §4, rule 10).
     pub key: Option<[u8; 32]>,
+    /// Whether it was read in part because the time for the read was over:
+    /// a recovery reads on at such a relay only where it handed enough in
+    /// that time (decision 2026-10-17 (recovery), rule 14.6).
+    pub out_of_time: bool,
 }
 
 /// What a command's work asks of the node through the door for a carry
@@ -377,15 +438,18 @@ pub enum DoorAsk {
     /// Read the channel whose ID is `channel` at each relay, until
     /// `until`: it is of a generation that the device has left, or never
     /// followed. With `only`, it is read at the relays of those names
-    /// alone, and each other is not answered for: a read goes on so at a
-    /// relay whose connection was made again. At a relay named in `from`
-    /// it is read on from that place, and at any other from the start
-    /// (decision 2026-10-17 §3.2).
+    /// alone, and each other is not answered for: each relay is read so
+    /// by itself (decision 2026-10-17 (recovery), rule 14.1). At a relay
+    /// named in `from` it is read on from that place, and at any other
+    /// from the start (decision 2026-10-17 §3.2). With `one_turn` it
+    /// stops, in part, once the relay has handed a turn's worth
+    /// (CARRY_TURN_BYTES, rule 14.2).
     Read {
         channel: [u8; 32],
         by: ProvedBy,
         only: Option<Vec<String>>,
         from: std::collections::HashMap<String, LeftPlace>,
+        one_turn: bool,
         until: Instant,
         answer: tokio::sync::oneshot::Sender<Vec<LeftAt>>,
     },
@@ -443,6 +507,8 @@ const CARRYING_WAIT: std::time::Duration =
 struct Connected {
     /// Each relay that is connected, by its name, with since when.
     since: std::collections::HashMap<String, Instant>,
+    /// When each relay was last said to be connected, by its name.
+    last: std::collections::HashMap<String, Instant>,
     /// Since when no relay has been connected: `None` while one is, and
     /// before the node has said.
     none_since: Option<Instant>,
@@ -496,6 +562,28 @@ impl OwnChannels {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// A command was typed `key` at `now`, whose ML-KEM key may be asked
+    /// for at the relays of `at`: for `PAIR_KEY_TYPED_SECS`, or until a
+    /// command is typed it again.
+    pub fn kem_typed(&self, key: [u8; 32], at: crate::kem::AskAt, now: i64) {
+        self.kem_typed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (at, now));
+    }
+
+    /// Where each key that a command was typed may be asked for at `now`.
+    /// One typed longer ago is forgotten.
+    pub fn kem_asked_at(&self, now: i64) -> std::collections::HashMap<[u8; 32], crate::kem::AskAt> {
+        let mut typed = self.kem_typed.lock().unwrap_or_else(|e| e.into_inner());
+        let hour = cordelia_core::protocol::PAIR_KEY_TYPED_SECS;
+        typed.retain(|_, (_, at)| now.saturating_sub(*at) < hour);
+        typed
+            .iter()
+            .map(|(key, (at, _))| (*key, at.clone()))
+            .collect()
     }
 
     /// Something was written in a channel of the device's own: the node
@@ -660,6 +748,80 @@ impl OwnChannels {
         *self.look.lock().unwrap_or_else(|e| e.into_inner()) = Some(said);
     }
 
+    /// How far the read that goes on for a command is, a relay each: none
+    /// where none goes on.
+    pub fn reading(&self) -> Vec<ReadingAt> {
+        self.reading
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// A read for a command begins, goes on or ends ([`Self::reading`]).
+    pub fn set_reading(&self, now: Vec<ReadingAt>) {
+        *self.reading.lock().unwrap_or_else(|e| e.into_inner()) = now;
+    }
+
+    /// One channel more is read at the relay called `relay` as far as it
+    /// will be.
+    pub fn read_one_more_at(&self, relay: &str) {
+        let mut reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = reading.iter_mut().find(|at| at.relay == relay) {
+            at.done += 1;
+        }
+    }
+
+    /// The relay called `relay` has sent `bytes` more: said as each page
+    /// comes.
+    pub fn sent_more_at(&self, relay: &str, bytes: u64) {
+        let mut reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = reading.iter_mut().find(|at| at.relay == relay) {
+            at.bytes += bytes;
+        }
+    }
+
+    /// Keep `read`, which a command reads on with ([`crate::kept_reading`]).
+    /// It is named by a number that names no other. Beyond
+    /// [`crate::kept_reading::KEPT_AT_ONCE`] the one kept longest ago goes.
+    pub(crate) fn keep_reading(&self, read: crate::kept_reading::KeptReading) {
+        let mut kept = self.kept_reading.lock().unwrap_or_else(|e| e.into_inner());
+        kept.push(read);
+        let over = kept.len().saturating_sub(crate::kept_reading::KEPT_AT_ONCE);
+        kept.drain(..over);
+    }
+
+    /// What a command reads on with, where it is still kept: it is the
+    /// caller's until it is kept again.
+    pub(crate) fn take_kept_reading(&self, id: u64) -> Option<crate::kept_reading::KeptReading> {
+        let mut kept = self.kept_reading.lock().unwrap_or_else(|e| e.into_inner());
+        let place = kept.iter().position(|read| read.id == id)?;
+        Some(kept.remove(place))
+    }
+
+    /// Let go of what no command has asked for since `before`.
+    pub(crate) fn let_kept_reading_go(&self, before: Instant) {
+        let mut kept = self.kept_reading.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|read| read.asked_at >= before);
+    }
+
+    /// A number that names no other reading of this node's.
+    pub(crate) fn next_kept_reading(&self) -> u64 {
+        self.kept_readings.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// This node makes a recovery, until what is returned is dropped. A
+    /// command whose answer was lost asks whether it still does
+    /// ([`Self::makes_any`]).
+    pub fn makes_one(&self) -> Making {
+        self.making.fetch_add(1, Ordering::SeqCst);
+        Making(std::sync::Arc::clone(&self.making))
+    }
+
+    /// Whether this node is making a recovery now.
+    pub fn makes_any(&self) -> bool {
+        self.making.load(Ordering::SeqCst) > 0
+    }
+
     /// Keep what a recovery says of the shared channels, for the end of its
     /// look.
     pub fn set_shared_recovered(&self, said: Vec<String>) {
@@ -688,6 +850,17 @@ impl OwnChannels {
         match refused {
             0 => said.refused_at.remove(&(*channel, *relay)),
             n => said.refused_at.insert((*channel, *relay), n),
+        };
+    }
+
+    /// The relay `relay` refused the offer of this device's own in the shared
+    /// channel `channel`, at the revision `rev`; `None` where its latest push
+    /// there held no offer that it refused.
+    pub fn say_offer_refused(&self, channel: &[u8; 32], relay: &[u8; 32], rev: Option<u64>) {
+        let mut said = self.shared_said.lock().unwrap_or_else(|e| e.into_inner());
+        match rev {
+            None => said.offers_refused.remove(&(*channel, *relay)),
+            Some(rev) => said.offers_refused.insert((*channel, *relay), rev),
         };
     }
 
@@ -787,6 +960,22 @@ impl OwnChannels {
     /// both.
     pub fn whole_pass_was_short(&self, pass: u64) {
         self.short.fetch_max(pass, Ordering::SeqCst);
+    }
+
+    /// The whole pass numbered `pass` read every channel of the device's
+    /// own to its end at the relay called `relay`: the node says so as the
+    /// relay's turn ends, whatever another relay does.
+    pub fn whole_pass_read_all_at(&self, pass: u64, relay: &str) {
+        let mut at = self.read_all_at.lock().unwrap_or_else(|e| e.into_inner());
+        let last = at.entry(relay.to_string()).or_default();
+        *last = pass.max(*last);
+    }
+
+    /// The number of the last whole pass that read everything at the relay
+    /// called `relay` ([`Self::whole_pass_read_all_at`]): 0 where none has.
+    pub fn last_pass_read_all_at(&self, relay: &str) -> u64 {
+        let at = self.read_all_at.lock().unwrap_or_else(|e| e.into_inner());
+        at.get(relay).copied().unwrap_or(0)
     }
 
     /// The number of the last whole pass that ended short
@@ -952,6 +1141,7 @@ impl OwnChannels {
             .retain(|relay, _| relays.contains(&relay.as_str()));
         for relay in relays {
             connected.since.entry(relay.to_string()).or_insert(now);
+            connected.last.insert(relay.to_string(), now);
         }
         match relays.is_empty() {
             true => {
@@ -967,6 +1157,14 @@ impl OwnChannels {
         let connected = self.connected.lock().unwrap_or_else(|e| e.into_inner());
         let since = connected.none_since?;
         Some(now.saturating_duration_since(since))
+    }
+
+    /// Whether the relay called `relay` was connected within `lately` of
+    /// `now`: one that is away now may be back in a moment.
+    pub fn connected_lately(&self, relay: &str, now: Instant, lately: std::time::Duration) -> bool {
+        let connected = self.connected.lock().unwrap_or_else(|e| e.into_inner());
+        let last = connected.last.get(relay);
+        last.is_some_and(|last| now.saturating_duration_since(*last) <= lately)
     }
 
     /// For how long the relay called `relay` has been connected, at
@@ -1039,6 +1237,11 @@ pub struct AtRelay {
     /// secret already applied). It gives no leave for as long as it
     /// does.
     pub refuses: Option<String>,
+    /// Since when, in seconds, no whole pass has read every channel of the
+    /// device's own to its end there, though it is reached, where that has
+    /// lasted RELAY_READS_SHORT_SECS or longer by the node's own clock
+    /// (decision 2026-10-19 §4, rule 15).
+    pub read_short_since: Option<i64>,
     /// What the device knows of the relay's reach, and of whether it
     /// holds the change (decision 2026-10-19 §1).
     pub reach: Reach,
@@ -1350,9 +1553,60 @@ pub struct SyncControl {
     /// When the node last stored a cycle's report in this run, by its
     /// own clock.
     report_stored: Mutex<Option<Instant>>,
+    /// The time that another node last agreed to, in seconds, with when
+    /// that was by the clock that cannot be set; and what wakes who waits
+    /// for the first ([`Self::by_age`]).
+    agreed: Mutex<Option<(i64, Instant)>>,
+    first_agreed: tokio::sync::Notify,
 }
 
 impl SyncControl {
+    /// Another node agreed that the time was `at`, in seconds, when the
+    /// clock that cannot be set read `then`: a handshake was made, and in
+    /// one each end refuses a clock that is more than MAX_CLOCK_SKEW_SECS
+    /// from its own.
+    pub fn agreed_at(&self, at: i64, then: Instant) {
+        let before = self
+            .agreed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace((at, then));
+        if before.is_none() {
+            self.first_agreed.notify_one();
+        }
+    }
+
+    /// [`Self::agreed_at`], now, by this node's clock. For tests.
+    pub fn agreed(&self) {
+        self.agreed_at(self.now(), Instant::now());
+    }
+
+    /// The time that what goes by age goes by, in seconds, in UTC (decision
+    /// 2026-12-23 (forgetting), rule 1): the time that another node last
+    /// agreed to, and as much more as has gone by since on the clock that
+    /// cannot be set; or this node's own clock, where that says an earlier
+    /// time. `None` until a node has agreed to one since this node started:
+    /// nothing goes by age then.
+    ///
+    /// So a clock that jumps ahead deletes nothing, and nor does one that
+    /// was ahead at the start, until a node with the same wrong time
+    /// connects. **A clock set back deletes nothing either:** what is
+    /// written while it is back carries that earlier time, and is judged by
+    /// the same clock. A machine that slept counts none of its sleep until
+    /// its next connection, which errs toward keeping.
+    pub fn by_age(&self) -> Option<i64> {
+        let agreed = *self.agreed.lock().unwrap_or_else(|e| e.into_inner());
+        agreed.map(|(at, then)| {
+            let since = i64::try_from(then.elapsed().as_secs()).unwrap_or(i64::MAX);
+            at.saturating_add(since).min(self.now())
+        })
+    }
+
+    /// Wait until another node first agrees to a time ([`Self::agreed`]).
+    pub async fn wait_first_agreed(&self) {
+        self.first_agreed.notified().await;
+    }
+
     /// A setting is changing: count it, and wake the adapter so that the
     /// change takes effect now rather than at its next cycle.
     ///
@@ -1688,11 +1942,12 @@ impl History {
 
     /// Drop what is too old or over the size, in a turn of its own: the
     /// node does every hour that the machine is awake, whether or not
-    /// sync is on.
-    pub fn sweep(&self, now: chrono::DateTime<chrono::Utc>) {
+    /// sync is on. `by_age` is the time that what goes by age goes by
+    /// ([`SyncControl::by_age`]): with none, no record is too old.
+    pub fn sweep(&self, by_age: Option<i64>) {
         if let Some(store) = self.store() {
             let _turn = self.turn();
-            swept(store.sweep(now));
+            swept(store.sweep(at_age(by_age)));
         }
     }
 
@@ -1700,11 +1955,20 @@ impl History {
     /// enough has been kept since the last sweep: a sync cycle does as it
     /// ends, so that what one busy hour keeps cannot take the store far
     /// over its size.
-    pub fn sweep_if_grown(&self, now: chrono::DateTime<chrono::Utc>) {
+    pub fn sweep_if_grown(&self, by_age: Option<i64>) {
         if let Some(store) = self.store().filter(|store| store.has_grown()) {
-            swept(store.sweep(now));
+            swept(store.sweep(at_age(by_age)));
         }
     }
+}
+
+/// The time that a sweep of local history counts ages by, from what
+/// [`SyncControl::by_age`] says: with no time agreed, the start of 1970, at
+/// which nothing kept since is old.
+pub fn at_age(by_age: Option<i64>) -> chrono::DateTime<chrono::Utc> {
+    by_age
+        .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+        .unwrap_or(chrono::DateTime::UNIX_EPOCH)
 }
 
 /// Say what a sweep of local history did.
@@ -1926,7 +2190,6 @@ mod tests {
                 cordelia_storage::db::open_in_memory().unwrap(),
             ),
             identity: NodeIdentity::generate().unwrap(),
-            bearer_token: "t".into(),
             home_dir: std::env::temp_dir().join("cordelia-state-test-no-such-directory"),
             started_at: Instant::now(),
             sync_errors: Default::default(),
@@ -2392,7 +2655,8 @@ mod tests {
     fn test_the_sweep_of_history_takes_its_turn() {
         use cordelia_storage::history::{About, Change, Replacement, Store, Whose, kept};
         let at = |days: i64| chrono::DateTime::from_timestamp(1_800_000_000 + days * 86_400, 0);
-        let (then, now) = (at(0).unwrap(), at(31).unwrap());
+        let then = at(0).unwrap();
+        let now = Some(at(31).unwrap().timestamp());
         let dir = tempfile::tempdir().unwrap();
         let history = History::default();
         history.sweep(now);
@@ -2414,8 +2678,10 @@ mod tests {
         history.open(Some(store.clone()));
         let kept_now = || store.list().unwrap().records.len();
 
-        // Not enough has been kept for a sweep at a cycle's end.
+        // Not enough has been kept for a sweep at a cycle's end. And while
+        // no other node has agreed what time it is, nothing is too old.
         history.sweep_if_grown(now);
+        history.sweep(None);
         assert_eq!(kept_now(), 1);
 
         std::thread::scope(|scope| {
@@ -2428,6 +2694,47 @@ mod tests {
             sweep.join().unwrap();
         });
         assert_eq!(kept_now(), 0);
+    }
+
+    /// What goes by age goes by the time that another node last agreed to
+    /// (decision 2026-12-23 (forgetting), rule 1): there is none until one
+    /// has; the machine's clock set ahead moves it by nothing; one set back
+    /// takes it back, since what is written then is dated by that clock;
+    /// and the next node that agrees sets it. Who waits for the first is
+    /// woken once.
+    #[tokio::test]
+    async fn what_goes_by_age_goes_by_the_time_another_node_agreed_to() {
+        const DAY: i64 = 24 * 60 * 60;
+        let start = 1_800_000_000;
+        let control = SyncControl::default();
+        control.set_now(Some(start + 90 * DAY));
+        assert_eq!(control.by_age(), None, "no node has agreed to it");
+        control.set_now(Some(start));
+        control.agreed();
+        // Within a second or two of the time agreed, as this test runs.
+        let near = |at: i64| {
+            let by_age = control.by_age().unwrap();
+            assert!((at..at + 60).contains(&by_age), "{by_age}");
+        };
+        near(start);
+        for jump in [90 * DAY, 9_000 * DAY] {
+            control.set_now(Some(start + jump));
+            near(start);
+        }
+        control.set_now(Some(start - 100 * DAY));
+        assert_eq!(control.by_age(), Some(start - 100 * DAY));
+        // Set right, it goes on from what was agreed.
+        control.set_now(Some(start + DAY));
+        near(start);
+        control.set_now(Some(start + 5 * DAY));
+        control.agreed();
+        near(start + 5 * DAY);
+
+        let wait = std::time::Duration::from_millis(50);
+        let first = tokio::time::timeout(wait, control.wait_first_agreed()).await;
+        assert!(first.is_ok());
+        let again = tokio::time::timeout(wait, control.wait_first_agreed()).await;
+        assert!(again.is_err(), "the second is no first");
     }
 
     /// What a plan reads where the slot holds one text at revision 3, in

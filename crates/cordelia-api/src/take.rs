@@ -62,7 +62,7 @@ use cordelia_core::protocol::PERSONAL_ADDED_PREFIX;
 use cordelia_core::revision::band;
 use cordelia_crypto::addition::{AdditionError, SignedAddition};
 use cordelia_crypto::derive;
-use cordelia_crypto::entry::{CheckedEntry, Value};
+use cordelia_crypto::entry::{CheckedEntry, Inside, Value};
 use cordelia_crypto::identity::NodeIdentity;
 use cordelia_storage::entries::{self, Outcome};
 use cordelia_storage::person::{self as held_rows, State};
@@ -531,17 +531,10 @@ fn record_in(
         return Ok((None, 0));
     }
     let not_read = |why: NotRead| Ok(((!again).then_some(Record::NotRead(why)), 0));
-    let Value::Other(bytes) = &inside.value else {
-        return not_read(NotRead::NoBytes);
-    };
-    let record = match SignedAddition::from_bytes(bytes) {
+    let record = match its_signers_record(entry, &inside)? {
         Ok(record) => record,
-        Err(e) => return not_read(NotRead::NotARecord(e)),
+        Err(why) => return not_read(why),
     };
-    let added = &record.addition;
-    if added.adder != entry.author || inside.name != added_name(&added.device.key)? {
-        return not_read(NotRead::NotItsSigners);
-    }
     if again && (is_kept(conn, &record)? || !is_the_entry_held(conn, entry)?) {
         return Ok((None, 0));
     }
@@ -557,6 +550,47 @@ fn record_in(
     };
     let came_to_count = who_counts(conn)?.devices() - before;
     Ok((Some(Record::Seen(seen)), came_to_count))
+}
+
+/// The record of an addition that `inside`, which `entry` holds under a
+/// record's name, is as its signer's own word: or why it is none. It is not
+/// verified here.
+fn its_signers_record(
+    entry: &CheckedEntry,
+    inside: &Inside,
+) -> Result<Result<SignedAddition, NotRead>, PersonError> {
+    let Value::Other(bytes) = &inside.value else {
+        return Ok(Err(NotRead::NoBytes));
+    };
+    let record = match SignedAddition::from_bytes(bytes) {
+        Ok(record) => record,
+        Err(e) => return Ok(Err(NotRead::NotARecord(e))),
+    };
+    let added = &record.addition;
+    let its_own = added.adder == entry.author && inside.name == added_name(&added.device.key)?;
+    Ok(match its_own {
+        true => Ok(record),
+        false => Err(NotRead::NotItsSigners),
+    })
+}
+
+/// The record of an addition that `entry` holds, where it is an entry of the
+/// personal channel whose secret is `personal`, in a band that the statement
+/// numbered `number` allows, as its signer's own word: for a reader that is
+/// handed every entry at once, which judges the records together
+/// ([`crate::person::see_additions_at_once`]). `None` where it holds none.
+pub(crate) fn record_to_read(
+    entry: &CheckedEntry,
+    personal: &[u8; 32],
+    number: u64,
+) -> Result<Option<SignedAddition>, PersonError> {
+    let Ok(inside) = entry.open(personal) else {
+        return Ok(None);
+    };
+    if band(entry.rev) > number || !inside.name.starts_with(PERSONAL_ADDED_PREFIX) {
+        return Ok(None);
+    }
+    Ok(its_signers_record(entry, &inside)?.ok())
 }
 
 /// Whether the device keeps `record`, counted or not.

@@ -5,7 +5,7 @@
 //!
 //! A carry by command reads the name's channel in each generation that
 //! the device left and still holds the secret of, the newest first, at
-//! each relay it reaches ([`read_at_relays`], through the node's one door
+//! each relay it reaches ([`read_in_turns`], through the node's one door
 //! for that), and takes from each what keys that count signed there. Each
 //! version goes to the one function that judges it
 //! ([`crate::carry::bring`]): it comes in as this device's own entry, at
@@ -14,8 +14,9 @@
 //!
 //! **What a key that does not count signed is not read by that at all.**
 //! It comes in only by the command that names the key and asks for the
-//! phrase (`--from`, [`from_look`] and [`from_take`]): the node says what
-//! it found, takes nothing, and then takes only what a word that the
+//! phrase (`--from`, [`from_look`] and [`from_take`]): the node reads for
+//! as long as it takes (decision 2026-10-17 (recovery), rule 14.13), says
+//! what it found, takes nothing, and then takes only what a word that the
 //! phrase signed allows ([`crate::carry::Word`]), into slots where the new
 //! channel holds nothing, and above a version that it holds only for the
 //! files that a second yes named.
@@ -34,14 +35,14 @@
 //!
 //! The device's own store is brought up to what the relays hold of the
 //! new channel first (a whole pass), so that what is judged against is
-//! what the new channel holds now. **Where that could not be done, nothing
-//! is taken** ([`fetched_whole`]): no relay answered, or the pass did not
-//! end with every channel read to its end, so which slots of the new
-//! channel hold nothing is not known. The command says that the new
-//! channel could not be read. What is carried waits in the store and is
+//! what the new channel holds now. **It goes by the relays that gave it**
+//! ([`fetched_new`]): one is enough, and each other that is connected is
+//! named. Where none did, nothing is taken: which slots of the new channel
+//! hold nothing is not known. The command says that the new channel could
+//! not be read. What is carried waits in the store and is
 //! sent like anything the device writes.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use actix_web::{HttpRequest, HttpResponse, web};
@@ -50,7 +51,9 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use cordelia_core::protocol::{
-    CARRY_PART_MAX_BYTES, CARRY_READ_MAX_SECS, OUTBOX_FLUSH_INTERVAL_SECS, entry_cost,
+    CARRY_PART_MAX_BYTES, CARRY_READ_MAX_SECS, CARRY_TURN_BYTES, CARRY_WORD_SECS,
+    FIRST_FETCH_WAIT_SECS, OUTBOX_FLUSH_INTERVAL_SECS, RECOVERY_MAX_LEFT_SECRETS,
+    RECOVERY_READ_ON_MIN_BYTES, entry_cost,
 };
 use cordelia_crypto::derive;
 use cordelia_crypto::entry::{CheckedEntry, Entry};
@@ -61,12 +64,14 @@ use cordelia_storage::person::{self as held_rows, State};
 use cordelia_storage::relay::Mark;
 
 use crate::carry::{self, Allows, Handed, Removed, Rule, Tally, WasRead, Word};
-use crate::commands::{self, Waited};
+use crate::commands;
 use crate::error::ApiError;
+use crate::kept_reading::{KeptReading, NOT_KEPT, let_go_in_time};
 use crate::names;
 use crate::person::{self, Held, PersonError};
-use crate::publish::Standing;
-use crate::state::{AppState, DoorAsk, LeftAt, LeftPlace, LeftRead, ProofMade, ProvedBy};
+use crate::state::{
+    AppState, DoorAsk, LeftAt, LeftPlace, LeftRead, OWN_CHANNEL, ProofMade, ProvedBy, ReadingAt,
+};
 use crate::take::take;
 
 fn now() -> i64 {
@@ -77,16 +82,79 @@ fn db(state: &AppState) -> cordelia_core::lock::TimedGuard<'_, rusqlite::Connect
     state.db.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Read the channel whose ID is `channel` at each relay that the device
-/// is set up with, until `until`, through the node's one door for a carry
-/// (decision 2026-10-04 §7.3, §9). It is of a generation that the device
-/// has left, or never followed, and `by` says how its key is proved.
+/// A channel that a command reads at the relays: of a generation that the
+/// device has left, or never followed.
+#[derive(Clone)]
+pub struct ToRead {
+    /// Its ID.
+    pub channel: [u8; 32],
+    /// How its key is proved.
+    pub by: ProvedBy,
+    /// The place to read on from at each relay named here (decision
+    /// 2026-10-17 §3.2): at any other it is read from the start.
+    pub from: HashMap<String, LeftPlace>,
+    /// The relays that it is read at, by their names: every relay, where it
+    /// names none. A relay that has handed all of it is not asked again.
+    pub at: Option<Vec<String>>,
+}
+
+impl ToRead {
+    /// The channel whose secret is `secret`, which the node holds, from
+    /// its start.
+    pub(crate) fn of_a_secret(secret: &Zeroizing<[u8; 32]>) -> Result<Self, PersonError> {
+        Ok(Self {
+            channel: derive::channel_id(secret)?,
+            by: ProvedBy::Secret(secret.clone()),
+            from: HashMap::new(),
+            at: None,
+        })
+    }
+
+    /// Whether its key can be proved to the relay called `relay` once that
+    /// is back: the node makes a proof for each connection, and a command
+    /// made its own for the relays that were connected then. Of any other
+    /// it said that it is not reached.
+    fn can_be_proved_again_at(&self, relay: &str) -> bool {
+        match &self.by {
+            ProvedBy::Secret(_) => true,
+            ProvedBy::Proofs(made) => made.iter().any(|made| made.relay == relay),
+        }
+    }
+
+    /// Whether it is read at the relay called `relay`.
+    fn is_read_at(&self, relay: &str) -> bool {
+        self.at
+            .as_ref()
+            .is_none_or(|at| at.iter().any(|one| one == relay))
+    }
+}
+
+/// Read each of `channels` at each relay that the device is set up with,
+/// until `until`, through the node's one door for a carry (decision
+/// 2026-10-04 §7.3, §9). Returns, for each channel in their order, what
+/// each relay handed of it.
+///
+/// **Each relay is read by itself, beside the others** (decision
+/// 2026-10-17 (recovery), rule 14.1): what one does, slowly, wrongly or
+/// not at all, takes no time and no entry from another.
+///
+/// **At each relay the channels have turns** (rule 14.2): each is read for
+/// one turn, of about a page, and then the next, and each goes on at its
+/// next turn from the place it reached, until it is at its end or `until`
+/// has come. So what fills one of them does not keep the read from the
+/// others. A channel whose turn did not come is said to be not read.
+///
+/// **A relay that is away for a moment is asked again until `until`** (rule
+/// 14.2): a channel that it did not answer for goes back into its turns
+/// ([`ASKED_AGAIN_AFTER`]). So it is with a relay that is connected as the
+/// read begins, or was lately ([`AWAY_FOR`]). One that has been away for
+/// longer is not waited for, and nor is one that a command made no proof
+/// for.
 ///
 /// A node with no network has nobody to ask: nothing is read, of no
-/// relay. Where the node does not take the asking up in time, nothing is
-/// read either.
+/// relay.
 ///
-/// **Where a connection has no room left for the channel's proof, it is
+/// **Where a connection has no room left for a channel's proof, it is
 /// made again, and the read goes on there** (decision 2026-10-04 §16): a
 /// relay remembers the proofs of so many channels for one connection,
 /// and a new connection starts with none remembered. The node holding
@@ -94,124 +162,323 @@ fn db(state: &AppState) -> cordelia_core::lock::TimedGuard<'_, rusqlite::Connect
 /// that a command made were made for the connection that is gone: the
 /// relay is then answered for as one whose connection changed, and the
 /// command makes them again.
-pub async fn read_at_relays(
+pub async fn read_in_turns(
     state: &AppState,
-    channel: [u8; 32],
-    by: ProvedBy,
+    channels: &[ToRead],
     until: Instant,
-) -> Vec<LeftAt> {
-    read_at_relays_from(state, channel, by, &HashMap::new(), until).await
+) -> Vec<Vec<LeftAt>> {
+    let own = &state.own_channels;
+    let now = Instant::now();
+    // Each relay, and whether it is asked again where it is away.
+    let relays: Vec<(String, bool)> = match state.networked {
+        true => sessions(state).await,
+        false => Vec::new(),
+    }
+    .into_iter()
+    .filter(|(relay, _)| channels.iter().any(|of| of.is_read_at(relay)))
+    .map(|(relay, session)| {
+        let lately = session.is_some() || own.connected_lately(&relay, now, AWAY_FOR);
+        (relay, lately)
+    })
+    .collect();
+    let begins = |(relay, _): &(String, bool)| ReadingAt {
+        relay: relay.clone(),
+        done: 0,
+        of: channels.iter().filter(|of| of.is_read_at(relay)).count(),
+        bytes: 0,
+    };
+    own.set_reading(relays.iter().map(begins).collect());
+    let reads = relays.iter().map(|(relay, lately)| -> ReadsAt<'_> {
+        Box::pin(read_in_turns_at(state, relay, *lately, channels, until))
+    });
+    let read = beside_one_another(reads.collect()).await;
+    own.set_reading(Vec::new());
+    // By channel, each at every relay that it is read at.
+    let mut by_channel: Vec<Vec<LeftAt>> = vec![Vec::new(); channels.len()];
+    for (channel, at) in read.into_iter().flatten() {
+        by_channel[channel].push(at);
+    }
+    by_channel
 }
 
-/// [`read_at_relays`], read on at each relay named in `from` from the
-/// place given for it (decision 2026-10-17 §3.2), and at any other from
-/// the start. Where a connection is made again for room, the read there
-/// goes on from the same place.
-pub async fn read_at_relays_from(
-    state: &AppState,
-    channel: [u8; 32],
-    by: ProvedBy,
-    from: &HashMap<String, LeftPlace>,
-    until: Instant,
-) -> Vec<LeftAt> {
-    if !state.networked {
-        return Vec::new();
-    }
-    let mut read = asks_to_read(state, channel, by.clone(), None, from, until).await;
-    loop {
-        let no_room = |at: &&LeftAt| at.read == LeftRead::NoRoom;
-        let full: Vec<String> = read
-            .iter()
-            .filter(no_room)
-            .map(|at| at.relay.clone())
-            .collect();
-        if full.is_empty() || Instant::now() >= until {
-            return read;
-        }
-        let remade = made_again(state, &full, until).await;
-        let again = match &by {
-            ProvedBy::Secret(_) if remade.is_empty() => return read,
-            ProvedBy::Secret(_) => {
-                asks_to_read(state, channel, by.clone(), Some(remade), from, until).await
+/// How long after a relay did not answer for a channel it is asked for it
+/// again, in the same read: a connection that a relay lost is made again in
+/// about this time.
+const ASKED_AGAIN_AFTER: Duration = Duration::from_secs(2);
+
+/// How long ago a relay may have been connected at most to be asked again
+/// where it is away: as long as a word of the phrase stands, so that one
+/// that was there as a command began is still waited for at its end.
+const AWAY_FOR: Duration = Duration::from_secs(CARRY_WORD_SECS as u64);
+
+/// The reads at one relay, one of those that run beside one another: what
+/// came of each channel that is read there, by its place among them.
+type ReadsAt<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Vec<(usize, LeftAt)>> + Send + 'a>>;
+
+/// Run `reads` beside one another, a few, and give what each came to, in
+/// their order.
+async fn beside_one_another(mut reads: Vec<ReadsAt<'_>>) -> Vec<Vec<(usize, LeftAt)>> {
+    let mut done: Vec<Option<Vec<(usize, LeftAt)>>> = reads.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        for (read, done) in reads.iter_mut().zip(&mut done) {
+            if done.is_none()
+                && let std::task::Poll::Ready(read) = read.as_mut().poll(cx)
+            {
+                *done = Some(read);
             }
-            ProvedBy::Proofs(_) => full
-                .iter()
-                .map(|relay| LeftAt {
-                    relay: relay.clone(),
-                    read: LeftRead::Changed,
-                    key: None,
-                })
-                .collect(),
+        }
+        match done.iter().all(Option::is_some) {
+            true => std::task::Poll::Ready(()),
+            false => std::task::Poll::Pending,
+        }
+    })
+    .await;
+    done.into_iter().flatten().collect()
+}
+
+/// What is said of a channel whose turn did not come at a relay before
+/// the time for the read was over.
+const NO_TURN_CAME: &str = "Cordelia had no time left for it";
+
+/// What is said of a relay that a read had no answer from in its time.
+const NO_ANSWER_CAME: &str = "it did not answer in time";
+
+/// How far a channel was read at one relay, over its turns.
+struct InTurns {
+    entries: Vec<Vec<u8>>,
+    place: LeftPlace,
+    /// Whether the relay handed a page of it, in a turn.
+    begun: bool,
+    key: Option<[u8; 32]>,
+    /// What the relay last said, where it did not answer for the channel.
+    not_answered: Option<LeftRead>,
+    /// What came of the read there, once it has ended.
+    ended: Option<LeftRead>,
+    /// Whether the time was over when it ended.
+    out_of_time: bool,
+}
+
+impl InTurns {
+    fn from(place: LeftPlace) -> Self {
+        Self {
+            entries: Vec::new(),
+            place,
+            begun: false,
+            key: None,
+            not_answered: None,
+            ended: None,
+            out_of_time: false,
+        }
+    }
+
+    /// Take what the relay handed in one turn: `None` where no answer
+    /// came. The channel has another turn where it was read in part and
+    /// the read moved on; and, with `again`, where the relay was not
+    /// reached or did not answer for it. Any other answer ends it here.
+    /// **What was handed before an answer that hands nothing is kept:** the
+    /// channel is then read in part.
+    ///
+    /// Says whether the relay handed something, or was not to be asked
+    /// again: where it did not, it is asked for the channel after a while.
+    fn take(&mut self, turn: Option<LeftAt>, again: bool) -> bool {
+        let (read, key) = match turn {
+            Some(at) => (at.read, at.key),
+            None => (LeftRead::NotRead(NO_ANSWER_CAME.into()), None),
         };
-        for at in again {
-            if let Some(of_it) = read.iter_mut().find(|of_it| of_it.relay == at.relay) {
-                *of_it = at;
+        self.key = key.or(self.key);
+        match read {
+            LeftRead::Read {
+                entries,
+                whole,
+                reached,
+            } => {
+                let moved = reached != self.place;
+                self.entries.extend(entries);
+                (self.place, self.begun) = (reached, true);
+                if whole || !moved {
+                    self.ends(whole);
+                }
+            }
+            other if again && may_be_back(&other) => {
+                self.not_answered = Some(other);
+                return false;
+            }
+            _ if self.begun => self.ends(false),
+            other => self.ended = Some(other),
+        }
+        true
+    }
+
+    /// The time for the read is over: what was read of the channel is read
+    /// in part, and where nothing was, it is said why.
+    fn is_out_of_time(&mut self) {
+        self.out_of_time = true;
+        match self.begun {
+            true => self.ends(false),
+            false => {
+                let why = self.not_answered.take();
+                self.ended = Some(why.unwrap_or(LeftRead::NotRead(NO_TURN_CAME.into())));
             }
         }
     }
+
+    /// The read of the channel ends here, at its end where `whole`.
+    fn ends(&mut self, whole: bool) {
+        self.ended = Some(LeftRead::Read {
+            entries: std::mem::take(&mut self.entries),
+            whole,
+            reached: self.place,
+        });
+    }
 }
 
-/// One asking of the door to read `channel`: at every relay, or at those
-/// named in `only`, each from its place in `from` where it has one.
-async fn asks_to_read(
+/// Whether a relay that gave this for a channel may give another answer in
+/// a moment: it is away, or it did not answer.
+fn may_be_back(read: &LeftRead) -> bool {
+    match read {
+        LeftRead::NotReached => true,
+        LeftRead::NotRead(why) => why != OWN_CHANNEL,
+        _ => false,
+    }
+}
+
+/// The next of `turns` that may be asked for now: each is a channel, by its
+/// place, with from when. Where none may be yet, this waits for the first
+/// that may, until `until` at most. `None` where there is none.
+async fn next_turn(turns: &mut VecDeque<(usize, Instant)>, until: Instant) -> Option<usize> {
+    let first = turns.iter().map(|(_, from)| *from).min()?;
+    let now = Instant::now();
+    if first > now {
+        tokio::time::sleep(first.min(until).saturating_duration_since(now)).await;
+    }
+    let now = Instant::now();
+    let ready = turns.iter().position(|(_, from)| *from <= now);
+    turns.remove(ready.unwrap_or(0)).map(|(next, _)| next)
+}
+
+/// [`read_in_turns`], at the relay called `relay`. With `again`, a relay
+/// that is away is asked again.
+async fn read_in_turns_at(
     state: &AppState,
-    channel: [u8; 32],
-    by: ProvedBy,
-    only: Option<Vec<String>>,
-    from: &HashMap<String, LeftPlace>,
+    relay: &str,
+    again: bool,
+    channels: &[ToRead],
     until: Instant,
-) -> Vec<LeftAt> {
+) -> Vec<(usize, LeftAt)> {
+    let place = |of: &ToRead| of.from.get(relay).copied().unwrap_or(LeftPlace::START);
+    let mut at: Vec<InTurns> = channels.iter().map(|of| InTurns::from(place(of))).collect();
+    let is_read = |n: &usize| channels[*n].is_read_at(relay);
+    let began = Instant::now();
+    let all = (0..channels.len()).filter(is_read);
+    let mut turns: VecDeque<(usize, Instant)> = all.map(|n| (n, began)).collect();
+    while let Some(next) = next_turn(&mut turns, until).await {
+        let (channel, of_it) = (&channels[next], &mut at[next]);
+        if Instant::now() >= until {
+            of_it.is_out_of_time();
+            state.own_channels.read_one_more_at(relay);
+            continue;
+        }
+        let mut turn = one_turn(state, relay, channel, of_it.place, until).await;
+        if turn.as_ref().is_some_and(|at| at.read == LeftRead::NoRoom) {
+            let remade = made_again(state, relay, until).await;
+            match &channel.by {
+                ProvedBy::Secret(_) if remade => {
+                    turns.push_front((next, Instant::now()));
+                    continue;
+                }
+                ProvedBy::Secret(_) => {}
+                ProvedBy::Proofs(_) => {
+                    turn = turn.map(|at| LeftAt {
+                        read: LeftRead::Changed,
+                        ..at
+                    })
+                }
+            }
+        }
+        let again = again && channel.can_be_proved_again_at(relay) && Instant::now() < until;
+        let answered = of_it.take(turn, again);
+        of_it.out_of_time = Instant::now() >= until;
+        match of_it.ended {
+            Some(_) => state.own_channels.read_one_more_at(relay),
+            None => {
+                let from = match answered {
+                    true => Instant::now(),
+                    false => Instant::now() + ASKED_AGAIN_AFTER,
+                };
+                turns.push_back((next, from));
+            }
+        }
+    }
+    let said = |of_it: InTurns| LeftAt {
+        relay: relay.to_string(),
+        read: of_it.ended.unwrap_or(LeftRead::NotReached),
+        key: of_it.key,
+        out_of_time: of_it.out_of_time,
+    };
+    at.into_iter()
+        .enumerate()
+        .filter(|(n, _)| is_read(n))
+        .map(|(n, of_it)| (n, said(of_it)))
+        .collect()
+}
+
+/// One asking of the door: a turn of `channel` at the relay called
+/// `relay`, from `place`. `None` where the relay, or the node, did not
+/// answer in the time.
+async fn one_turn(
+    state: &AppState,
+    relay: &str,
+    channel: &ToRead,
+    place: LeftPlace,
+    until: Instant,
+) -> Option<LeftAt> {
     let (answer, answered) = tokio::sync::oneshot::channel();
     state.own_channels.ask_door(DoorAsk::Read {
-        channel,
-        by,
-        only,
-        from: from.clone(),
+        channel: channel.channel,
+        by: channel.by.clone(),
+        only: Some(vec![relay.to_string()]),
+        from: HashMap::from([(relay.to_string(), place)]),
+        one_turn: true,
         until,
         answer,
     });
     // A little longer than the reading itself may take: the last page
     // that was asked for before `until` is still waited for.
     let wait = until.saturating_duration_since(Instant::now()) + Duration::from_secs(30);
-    match tokio::time::timeout(wait, answered).await {
-        Ok(Ok(read)) => read,
-        _ => Vec::new(),
-    }
+    let read = tokio::time::timeout(wait, answered).await.ok()?.ok()?;
+    read.into_iter().find(|at| at.relay == relay)
 }
 
 /// How often the node is asked whether a connection that is being made
 /// again is there.
 const REMADE_ASKED_EVERY: Duration = Duration::from_millis(200);
 
-/// Have the connection to each relay named in `relays` made again
-/// (decision 2026-10-04 §16), and wait, until `until` at most, for each
-/// to have a connection that is another than the one it had: one with
-/// another session. Returns the relays that have one.
-async fn made_again(state: &AppState, relays: &[String], until: Instant) -> Vec<String> {
-    let session_of = |all: &[(String, Option<[u8; 32]>)], relay: &String| {
-        let of_it = all.iter().find(|(name, _)| name == relay);
-        of_it.and_then(|(_, session)| *session)
+/// Have the connection to the relay called `relay` made again (decision
+/// 2026-10-04 §16), and wait, until `until` at most, for it to have a
+/// connection that is another than the one it had: one with another
+/// session. Returns whether it has one.
+async fn made_again(state: &AppState, relay: &str, until: Instant) -> bool {
+    let session_of = |all: Vec<(String, Option<[u8; 32]>)>| {
+        let of_it = all.into_iter().find(|(name, _)| name == relay);
+        of_it.and_then(|(_, session)| session)
     };
-    let before = sessions(state).await;
-    for relay in relays {
-        let (answer, answered) = tokio::sync::oneshot::channel();
-        state.own_channels.ask_door(DoorAsk::Remake {
-            relay: relay.clone(),
-            peer: None,
-            answer,
-        });
-        let _ = tokio::time::timeout(Duration::from_secs(30), answered).await;
-    }
+    let before = session_of(sessions(state).await);
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    state.own_channels.ask_door(DoorAsk::Remake {
+        relay: relay.to_string(),
+        peer: None,
+        answer,
+    });
+    let _ = tokio::time::timeout(Duration::from_secs(30), answered).await;
     loop {
         tokio::time::sleep(REMADE_ASKED_EVERY).await;
-        let now = sessions(state).await;
-        let another = |relay: &&String| {
-            let is = session_of(&now, relay);
-            is.is_some() && is != session_of(&before, relay)
-        };
-        let remade: Vec<String> = relays.iter().filter(another).cloned().collect();
-        if remade.len() == relays.len() || Instant::now() >= until {
-            return remade;
+        let now = session_of(sessions(state).await);
+        if now.is_some() && now != before {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
         }
     }
 }
@@ -231,52 +498,115 @@ pub async fn sessions(state: &AppState) -> Vec<(String, Option<[u8; 32]>)> {
     }
 }
 
+/// Wait until a relay is connected, until `until` at most: each relay by its
+/// name, where none was. `None` where one is, and where there is none to
+/// wait for.
+pub(crate) async fn none_connected_until(state: &AppState, until: Instant) -> Option<Vec<String>> {
+    loop {
+        let relays = sessions(state).await;
+        if relays.is_empty() || relays.iter().any(|(_, session)| session.is_some()) {
+            return None;
+        }
+        if Instant::now() >= until {
+            return Some(relays.into_iter().map(|(relay, _)| relay).collect());
+        }
+        tokio::time::sleep(REMADE_ASKED_EVERY).await;
+    }
+}
+
 /// What is said of a relay whose connection is another than the one
 /// that a command made its proof for (decision 2026-10-04 §16): the
 /// command then asks for the sessions again, and makes its proofs again.
 pub const CONNECTION_CHANGED: &str = "not read: the connection changed";
 
-/// What is said where the new channel could not be fetched whole before
-/// a carry ([`fetched_whole`]).
-pub const NEW_CHANNEL_NOT_READ: &str = "Cordelia could not read the new channel at a relay. No \
-    relay answered, or the read did not end. So Cordelia cannot tell where the new channel has \
-    nothing, and nothing was copied in. Run this again when a relay can be read";
+/// Where the relays stand with the new channel of a name, just before a
+/// carry (decision 2026-10-17 (recovery), rule 14.4): what the carry
+/// brings is judged against what these handed of it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct NewRead {
+    /// Whether it was read to its end at one relay, or there is no relay
+    /// to read: only then is it judged which of its slots hold nothing.
+    pub(crate) read: bool,
+    /// The relays that are connected and where it was not, by their names.
+    pub(crate) not_at: Vec<String>,
+}
+
+/// What is said where the new channel was read to its end at no relay
+/// before a carry ([`fetched_new`]), with each relay that is connected.
+pub(crate) fn new_not_read_says(not_at: &[String]) -> String {
+    let why = match not_at.is_empty() {
+        true => "No relay is connected.".to_string(),
+        false => format!("It did not read it to its end at {}.", not_at.join(", ")),
+    };
+    format!(
+        "Cordelia could not read the new channel at any relay. {why} So Cordelia cannot tell \
+         where the new channel has nothing, and nothing was copied in. Run this again when a \
+         relay can be read"
+    )
+}
 
 /// Bring the device's store up to what the relays hold of its channels,
 /// the new channel of a name that it has just come to hold among them,
-/// and say whether that was done by `deadline` (decision 2026-10-04
-/// §7.3): a whole pass that began after this was asked read every channel
-/// to its end at every relay it reached ([`commands::fetch`]). **Which
-/// slots of a new channel hold nothing is judged only where this says
-/// yes.**
+/// and say at which relays that was done by `deadline` (decision
+/// 2026-10-04 §7.3): a whole pass that began after this was asked read
+/// every channel to its end there. **Which slots of a new channel hold
+/// nothing is judged only where one relay at least is among them.**
+///
+/// **It goes by the relays that gave it** (decision 2026-10-17 (recovery),
+/// rule 14.4). A relay that is connected and does not hand its channels,
+/// or gives no leave, is as one that is out of reach: it holds no carry
+/// up, and is named. Once one relay has handed everything, each other has
+/// FIRST_FETCH_WAIT_SECS more, as at a folder's first cycle.
 ///
 /// - Where no relay is connected, no relay answers: nothing is waited
 ///   for.
 /// - A pass that ends early is asked for again, after the time between
-///   two sends, for as long as `deadline` allows: a turn that it found
-///   running at a relay has ended by then, and a device that has just
-///   woken has heard from each relay or waited its time.
+///   two sends, for as long as this waits: a turn that it found running
+///   at a relay has ended by then, and a device that has just woken has
+///   heard from each relay or waited its time.
 /// - A node with no network has no relay to read, and nothing to wait
 ///   for: what it holds is all there is.
-pub(crate) async fn fetched_whole(state: &AppState, deadline: Instant) -> bool {
+pub(crate) async fn fetched_new(state: &AppState, deadline: Instant) -> NewRead {
     if !state.networked {
-        return true;
+        return NewRead {
+            read: true,
+            not_at: Vec::new(),
+        };
     }
-    let connected = sessions(state).await;
-    if !connected.iter().any(|(_, session)| session.is_some()) {
-        return false;
+    let own = &state.own_channels;
+    let connected: Vec<String> = sessions(state)
+        .await
+        .into_iter()
+        .filter_map(|(relay, session)| session.map(|_| relay))
+        .collect();
+    if connected.is_empty() {
+        return NewRead::default();
     }
+    let (begun, _) = own.whole_passes();
+    let mut asked_after = begun;
+    own.ask_whole();
+    let mut until = deadline;
+    let mut again = Instant::now() + Duration::from_secs(OUTBOX_FLUSH_INTERVAL_SECS);
     loop {
-        match commands::fetch(state, true, deadline).await {
-            Waited::Done => return true,
-            Waited::NotEnded => return false,
-            Waited::EndedEarly => {}
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let not_at: Vec<String> = connected
+            .iter()
+            .filter(|relay| own.last_pass_read_all_at(relay) <= begun)
+            .cloned()
+            .collect();
+        let read = not_at.len() < connected.len();
+        let now = Instant::now();
+        if read && until == deadline {
+            until = deadline.min(now + Duration::from_secs(FIRST_FETCH_WAIT_SECS));
         }
-        let again = Instant::now() + Duration::from_secs(OUTBOX_FLUSH_INTERVAL_SECS);
-        if again >= deadline {
-            return false;
+        if not_at.is_empty() || now >= until {
+            return NewRead { read, not_at };
         }
-        tokio::time::sleep_until(again.into()).await;
+        if own.whole_passes().1 > asked_after && now >= again {
+            asked_after = own.whole_passes().0;
+            again = now + Duration::from_secs(OUTBOX_FLUSH_INTERVAL_SECS);
+            own.ask_whole();
+        }
     }
 }
 
@@ -292,7 +622,8 @@ pub(crate) async fn fetched_whole(state: &AppState, deadline: Instant) -> bool {
 /// how many bytes they come to, as a relay counts them against a
 /// channel's cap** (decision 2026-10-17 §3.3): each entry's content and
 /// ENTRY_OVERHEAD_BYTES, so that a recovery that reads on says how far
-/// it has read.
+/// it has read. **An entry that a relay handed twice in one read counts
+/// once** (decision 2026-10-17 (recovery), rule 14.6).
 pub fn handed(read: &[LeftAt]) -> (Vec<CheckedEntry>, Vec<serde_json::Value>) {
     let mut entries: Vec<CheckedEntry> = Vec::new();
     let mut said = Vec::new();
@@ -310,8 +641,10 @@ pub fn handed(read: &[LeftAt]) -> (Vec<CheckedEntry>, Vec<serde_json::Value>) {
                 whole,
                 ..
             } => {
+                let mut once: HashSet<&[u8]> = HashSet::new();
                 let checked = wire
                     .iter()
+                    .filter(|bytes| once.insert(bytes))
                     .filter_map(|bytes| Entry::from_wire(bytes).ok()?.check().ok());
                 let before = entries.len();
                 entries.extend(checked);
@@ -330,6 +663,9 @@ pub fn handed(read: &[LeftAt]) -> (Vec<CheckedEntry>, Vec<serde_json::Value>) {
             "entries": of_the_channel,
             "bytes": bytes,
         });
+        if at.out_of_time && matches!(at.read, LeftRead::Read { whole: false, .. }) {
+            of_it["out_of_time"] = true.into();
+        }
         // The key of the connection that it was read on, as a key is
         // written (decision 2026-10-19 §4, rule 10).
         if let Some(key) = at
@@ -343,10 +679,56 @@ pub fn handed(read: &[LeftAt]) -> (Vec<CheckedEntry>, Vec<serde_json::Value>) {
     (entries, said)
 }
 
+/// Whether a relay answered for a channel, by what is said of the read: it
+/// handed an entry, or said that there is none, or no more. A read in part
+/// that brought nothing ended before an answer came.
+pub(crate) fn answered(said: &serde_json::Value) -> bool {
+    read_to_its_end(said) || said["entries"].as_u64().unwrap_or(0) > 0
+}
+
 /// Whether what a relay said of a read is that nothing more could be
 /// had there: it handed the channel whole, or holds none of it.
 fn read_to_its_end(said: &serde_json::Value) -> bool {
     matches!(said["read"].as_str(), Some("whole" | NOT_HELD))
+}
+
+/// The relays that fell short in one reading, by their names, of what is
+/// said of each channel at each relay (decision 2026-10-17 (recovery), rule
+/// 14.8): those that a person is told how to take out, where they stay so.
+/// A relay falls short where it did not answer for a channel, or where the
+/// time was over and it had sent less than RECOVERY_READ_ON_MIN_BYTES. **One
+/// that was sending as it should when the time was over does not:** nor does
+/// one that had handed as many channels, each to its end, as that much
+/// takes turns.
+pub fn fell_short<'a>(said: impl Iterator<Item = &'a serde_json::Value>) -> Vec<String> {
+    const TURNS: u64 = RECOVERY_READ_ON_MIN_BYTES / CARRY_TURN_BYTES as u64;
+    #[derive(Default)]
+    struct At {
+        in_part: bool,
+        not_answered: bool,
+        to_the_end: u64,
+        bytes: u64,
+    }
+    let no_turn = format!("not read: {NO_TURN_CAME}");
+    let mut at: BTreeMap<&str, At> = BTreeMap::new();
+    for said in said {
+        let of = at
+            .entry(said["relay"].as_str().unwrap_or_default())
+            .or_default();
+        of.bytes += said["bytes"].as_u64().unwrap_or(0);
+        match said["read"].as_str() {
+            _ if read_to_its_end(said) => of.to_the_end += 1,
+            Some(read) if read == "part" || read == no_turn => of.in_part = true,
+            _ => of.not_answered = true,
+        }
+    }
+    at.into_iter()
+        .filter(|(_, of)| {
+            let sent = of.bytes >= RECOVERY_READ_ON_MIN_BYTES || of.to_the_end >= TURNS;
+            of.not_answered || (of.in_part && !sent)
+        })
+        .map(|(relay, _)| relay.to_string())
+        .collect()
 }
 
 /// This device's key, as a key is written.
@@ -380,7 +762,14 @@ pub(crate) fn left_secrets(conn: &rusqlite::Connection) -> Result<Secrets, Perso
 
 /// What is said where a device holds the secret of no generation that it
 /// left.
-const HOLDS_NO_LEFT_SECRET: &str = "This device has the secret of no earlier change that it was in";
+///
+/// Each is forgotten 90 days after the device left it (decision 2026-12-23
+/// (forgetting), rule 2). The recovery phrase still opens what the person's
+/// own devices wrote in those changes, for as long as a relay has it.
+const HOLDS_NO_LEFT_SECRET: &str = "This device has the secret of no earlier change that it was \
+                                    in. It forgets each after 90 days. To read an earlier change \
+                                    with your recovery phrase, run cordelia sync carry <name> \
+                                    --phrase";
 
 /// What the node says of a relay that holds none of a channel: a value
 /// that the commands compare, and do not print.
@@ -400,6 +789,11 @@ pub(crate) struct Generation {
     pub(crate) entries: Vec<CheckedEntry>,
     /// What is said of each relay.
     pub(crate) said: Vec<serde_json::Value>,
+    /// How many entries the relays handed that are left out, older than
+    /// a delete that this device swept ([`Sweeps::took`]).
+    pub(crate) swept: usize,
+    /// The files that those entries are of, where they could be opened.
+    pub(crate) swept_names: BTreeSet<String>,
 }
 
 impl Generation {
@@ -415,37 +809,108 @@ impl Generation {
             "number": self.number,
             "relays": self.said,
             "by_other_keys": by_other_keys,
+            "swept": self.swept,
         })
+    }
+
+    /// Where what a sweep took of it is counted.
+    fn sweeps(&mut self) -> Sweeps<'_> {
+        Sweeps {
+            secret: &self.secret,
+            left_out: &mut self.swept,
+            names: &mut self.swept_names,
+        }
     }
 }
 
-/// Read the channel of `name` in each generation of `left`, at each
-/// relay, until `until`: the node holds each secret, and proves each
-/// channel's key itself.
-pub(crate) async fn read_generations(
+/// What a carry leaves out of a generation, older than a delete that this
+/// device swept: counted, with the files it is of.
+pub(crate) struct Sweeps<'a> {
+    /// The secret of the name's channel there.
+    pub(crate) secret: &'a [u8; 32],
+    pub(crate) left_out: &'a mut usize,
+    pub(crate) names: &'a mut BTreeSet<String>,
+}
+
+impl Sweeps<'_> {
+    /// Whether the store would refuse `entry`, read of the generation at a
+    /// relay, for a revision that a sweep took (decision 2026-10-04 §2.3,
+    /// "What a sweep keeps"): a carry reads nothing that the door would
+    /// refuse. Such an entry is counted, and the file it is of is noted,
+    /// which the command says: a file made again since on another device
+    /// can be among them. Called once for each entry.
+    pub(crate) fn took(
+        &mut self,
+        conn: &rusqlite::Connection,
+        entry: &CheckedEntry,
+    ) -> Result<bool, PersonError> {
+        let took = cordelia_storage::entries::refused_as_swept(conn, entry)?;
+        if took {
+            *self.left_out += 1;
+            if let Ok(inside) = entry.open(self.secret) {
+                self.names.insert(inside.name);
+            }
+        }
+        Ok(took)
+    }
+}
+
+/// Read the channel of each of `names` in each generation of `left`, at
+/// each relay, until `until`: the node holds each secret, and proves each
+/// channel's key itself. Returns, for each name in their order, what each
+/// generation handed, in theirs.
+///
+/// They are read in turns ([`read_in_turns`]): the newest generation of
+/// every name first, and then the one before it.
+pub(crate) async fn read_generations_of(
+    state: &AppState,
+    names: &[String],
+    left: &[(u64, Zeroizing<[u8; 32]>)],
+    until: Instant,
+) -> Result<Vec<Vec<Generation>>, PersonError> {
+    let cuts = crate::cut::Cuts::read(&db(state))?;
+    let mut read: Vec<Vec<Generation>> = names.iter().map(|_| Vec::new()).collect();
+    let mut channels: Vec<ToRead> = Vec::new();
+    for (number, secret) in left {
+        let change = cuts.generation_of(*number, secret);
+        for (name, read) in names.iter().zip(&mut read) {
+            let of_the_name = Zeroizing::new(derive::own_secret(secret, name)?);
+            channels.push(ToRead::of_a_secret(&of_the_name)?);
+            read.push(Generation {
+                number: *number,
+                change,
+                secret: of_the_name,
+                entries: Vec::new(),
+                said: Vec::new(),
+                swept: 0,
+                swept_names: BTreeSet::new(),
+            });
+        }
+    }
+    let by_channel = read_in_turns(state, &channels, until).await;
+    let conn = db(state);
+    for (at, by_relay) in by_channel.iter().enumerate() {
+        let of_it = &mut read[at % names.len()][at / names.len()];
+        let (entries, said) = handed(by_relay);
+        of_it.said = said;
+        for entry in entries {
+            if !of_it.sweeps().took(&conn, &entry)? {
+                of_it.entries.push(entry);
+            }
+        }
+    }
+    Ok(read)
+}
+
+/// [`read_generations_of`], of one name.
+async fn read_generations(
     state: &AppState,
     name: &str,
     left: &[(u64, Zeroizing<[u8; 32]>)],
     until: Instant,
 ) -> Result<Vec<Generation>, PersonError> {
-    let cuts = crate::cut::Cuts::read(&db(state))?;
-    let mut read = Vec::new();
-    for (number, secret) in left {
-        let change = cuts.generation_of(*number, secret);
-        let of_the_name = Zeroizing::new(derive::own_secret(secret, name)?);
-        let channel = derive::channel_id(&of_the_name)?;
-        let by = ProvedBy::Secret(of_the_name.clone());
-        let at = read_at_relays(state, channel, by, until).await;
-        let (entries, said) = handed(&at);
-        read.push(Generation {
-            number: *number,
-            change,
-            secret: of_the_name,
-            entries,
-            said,
-        });
-    }
-    Ok(read)
+    let read = read_generations_of(state, &[name.to_string()], left, until).await?;
+    Ok(read.into_iter().next().unwrap_or_default())
 }
 
 /// The device holds `name`, so that its new channel is fetched and what
@@ -485,8 +950,19 @@ pub struct Carried {
     pub tally: Tally,
     /// How many entries were left behind that other keys signed.
     pub by_other_keys: usize,
+    /// How many entries were left out, older than a delete that this
+    /// device swept (decision 2026-10-04 §2.3, "What a sweep keeps").
+    pub swept: usize,
+    /// The files that they are of.
+    pub swept_names: BTreeSet<String>,
     /// Whether every channel was read to its end at every relay.
     pub read_all: bool,
+    /// The relays that are connected and that did not hand the new
+    /// channel to its end ([`NewRead::not_at`]): what is brought in was
+    /// judged by the others.
+    pub new_not_at: Vec<String>,
+    /// The relays that fell short in the read ([`fell_short`]).
+    pub short: Vec<String>,
     /// Why nothing was carried, where nothing was tried.
     pub nothing: Option<String>,
 }
@@ -506,7 +982,11 @@ impl Carried {
             "deletes": self.tally.deletes,
             "cut": self.tally.cut,
             "by_other_keys": self.by_other_keys,
+            "swept": self.swept,
+            "swept_names": self.swept_names,
             "read_all": self.read_all,
+            "new_not_at": self.new_not_at,
+            "short": self.short,
             "nothing": self.nothing,
         })
     }
@@ -546,17 +1026,23 @@ pub async fn carry_name(
 
     // What the relays hold of the new channel is fetched first: what a
     // version is judged against is what the new channel holds now. Where
-    // it could not be fetched whole, nothing is taken.
+    // no relay handed it to its end, nothing is taken.
     let deadline = Instant::now() + Duration::from_secs(CARRY_READ_MAX_SECS);
-    if !fetched_whole(state, deadline).await {
-        done.read_all = false;
-        done.nothing = Some(NEW_CHANNEL_NOT_READ.into());
+    let new = fetched_new(state, deadline).await;
+    done.read_all = new.read && new.not_at.is_empty();
+    if !new.read {
+        done.nothing = Some(new_not_read_says(&new.not_at));
+    }
+    done.new_not_at = new.not_at;
+    if !new.read {
         return Ok(done);
     }
 
     let counts = |key: &[u8; 32]| counting.counts(key);
     let mut read: Vec<(WasRead, Option<carry::Generation>)> = Vec::new();
-    for generation in read_generations(state, name, &left, deadline).await? {
+    let generations = read_generations(state, name, &left, deadline).await?;
+    done.short = fell_short(generations.iter().flat_map(|of| &of.said));
+    for generation in generations {
         done.read_all &= generation.read_all();
         let was = carry::read(
             &generation.entries,
@@ -566,6 +1052,9 @@ pub async fn carry_name(
         )?;
         let other_keys = was.signed_by(|key| !counts(key));
         done.by_other_keys += other_keys;
+        done.swept += generation.swept;
+        done.swept_names
+            .extend(generation.swept_names.iter().cloned());
         done.generations.push(generation.says(other_keys));
         read.push((was, generation.change));
     }
@@ -778,44 +1267,20 @@ fn left_out_from(
     }))
 }
 
-/// What the relays hold of the channel of `name` in the generation
-/// applied, for a name that this device does not hold (decision
-/// 2026-10-04 §7.3): read through the door, as a channel that was left
-/// is read, and stored nowhere. Says too whether it was read whole: one
-/// relay at least handed it to its end or holds none of it, and every
-/// relay that was reached did.
-///
-/// **What `--from` takes is judged against this, with the name not
-/// held:** the device comes to hold a name, and to list it, only once
-/// something is taken.
-///
-/// A node with no network has no relay to read: nothing is all there is.
-async fn new_channel_read(
-    state: &AppState,
-    name: &str,
-    until: Instant,
-) -> Result<(Vec<CheckedEntry>, bool), PersonError> {
-    let secret = {
-        let conn = db(state);
-        let standing = Standing::to_write(&conn)?;
-        Zeroizing::new(derive::own_secret(&standing.secret, name)?)
-    };
-    if !state.networked {
-        return Ok((Vec::new(), true));
+/// Where the relays stand with a new channel, from what is said of the
+/// read at each (decision 2026-10-17 (recovery), rule 14.4): it was read
+/// where one relay at least handed it to its end or holds none of it. A
+/// relay that was not reached says nothing of it, as it says nothing to a
+/// pass, and any other is named.
+pub(crate) fn new_read_of(said: &[serde_json::Value]) -> NewRead {
+    NewRead {
+        read: said.iter().any(read_to_its_end),
+        not_at: said
+            .iter()
+            .filter(|said| !read_to_its_end(said) && said["read"] != "not reached")
+            .filter_map(|said| Some(said["relay"].as_str()?.to_string()))
+            .collect(),
     }
-    let channel = derive::channel_id(&secret)?;
-    let at = read_at_relays(state, channel, ProvedBy::Secret(secret), until).await;
-    let (entries, said) = handed(&at);
-    Ok((entries, read_whole(&said)))
-}
-
-/// Whether a channel was read whole, from what is said of each relay:
-/// one relay at least handed it to its end or holds none of it, and
-/// every relay that was reached did. A relay that was not reached says
-/// nothing of it, as it says nothing to a pass.
-fn read_whole(said: &[serde_json::Value]) -> bool {
-    let reached = || said.iter().filter(|said| said["read"] != "not reached");
-    reached().next().is_some() && reached().all(read_to_its_end)
 }
 
 /// What is said to undo what was written for a judgement.
@@ -885,20 +1350,73 @@ fn brought_holding(
 
 #[derive(Deserialize)]
 pub struct FromLookRequest {
-    /// The name.
-    pub name: String,
+    /// The name. With none, the lists of names are read, for the names that
+    /// the removed keys listed.
+    #[serde(default)]
+    pub name: Option<String>,
     /// The removed keys that a person named, each by a label or by the
     /// first six words of its key's fingerprint. With none, the removed
     /// keys that signed there are listed, and nothing more is looked at.
     #[serde(default)]
     pub from: Vec<String>,
+    /// The reading to read on with, by what the node named it: the rest of
+    /// the request is then not looked at.
+    #[serde(default)]
+    pub on: Option<u64>,
+    /// The reading of which to say what was found, with nothing more read.
+    #[serde(default)]
+    pub found: Option<u64>,
+}
+
+/// What `--from` is asked of: nothing, where this device holds no secret of
+/// a generation that it left, and otherwise what is to be read.
+enum Asked {
+    /// What the command is told.
+    Nothing(serde_json::Value),
+    ToRead(Box<KeptReading>),
+}
+
+/// Judge what a person asks of `--from`: the name, where there is one, and
+/// the removed keys that they named. A key is named by the label that this
+/// device knew it by, or by the first six words of its key's fingerprint:
+/// refused where either matches two removed keys, or none
+/// ([`carry::named_key`]).
+fn asked_from(state: &AppState, name: Option<&str>, from: &[String]) -> Result<Asked, PersonError> {
+    let (left, removed) = {
+        let conn = db(state);
+        let held = applied(&conn)?;
+        if let Some(name) = name
+            && !names::is_a_name(name)
+        {
+            return Err(PersonError::NameNotHeld(name.to_string()));
+        }
+        (left_secrets(&conn)?, removed_keys(&conn, &held)?)
+    };
+    let mut keys: Vec<[u8; 32]> = Vec::new();
+    for named in from {
+        let key = carry::named_key(named, &removed).map_err(PersonError::NotCarried)?;
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    if left.is_empty() {
+        return Ok(Asked::Nothing(json!({
+            "name": name,
+            "this_device": this_device(state)?,
+            "nothing": HOLDS_NO_LEFT_SECRET,
+        })));
+    }
+    let removed = removed.iter().map(|one| one.key);
+    let kept = KeptReading::of(state, name, &keys, removed, &left)?;
+    Ok(Asked::ToRead(Box::new(kept)))
 }
 
 /// What `cordelia sync carry <name> --from` says before it asks for the
-/// phrase (decision 2026-10-04 §7.3). **It takes nothing.**
+/// phrase (decision 2026-10-04 §7.3), of what `kept` holds. **It takes
+/// nothing.**
 ///
-/// It reads the name's channel in each generation that the device left
-/// and still holds the secret of, and answers with:
+/// The name's channel was read in each generation that the device left and
+/// still holds the secret of ([`KeptReading`]). This answers with:
 ///
 /// - each removed key that signed there, with how many entries, and
 ///   whether the new channel holds already all that it signed
@@ -909,68 +1427,29 @@ pub struct FromLookRequest {
 ///   channel holds; and whether a folder of this device's is mapped to
 ///   the name, without which none of those comes in.
 ///
-/// A key is named by the label that this device knew it by, or by the
-/// first six words of its key's fingerprint: refused where either
-/// matches two removed keys, or none ([`carry::named_key`]).
-///
 /// What is judged against is what the relays hold of the name's new
-/// channel. Where the device holds the name, its store is brought up to
-/// that first ([`fetched_whole`]). **Where it does not, it is not made to
-/// hold it:** the new channel is read through the door
-/// ([`new_channel_read`]), and judged against in a transaction that is
-/// undone ([`judged_as_if_held`]). After a no, nothing is held, and
-/// nothing was done.
-pub async fn look_from(
+/// channel. Where the device holds the name, its store was brought up to
+/// that first ([`fetched_new`]). **Where it does not, it is not made to
+/// hold it:** the new channel was read through the door, and is judged
+/// against in a transaction that is undone ([`judged_as_if_held`]). After a
+/// no, nothing is held, and nothing was done.
+fn found_from(
     state: &AppState,
     name: &str,
-    from: &[String],
+    kept: &KeptReading,
 ) -> Result<serde_json::Value, PersonError> {
-    let (left, removed, under) = {
+    let (removed, under) = {
         let conn = db(state);
         let held = applied(&conn)?;
-        if !names::is_a_name(name) {
-            return Err(PersonError::NameNotHeld(name.to_string()));
-        }
-        let removed = removed_keys(&conn, &held)?;
         let under = person::followed_entry(&conn)?.id();
-        (left_secrets(&conn)?, removed, under)
+        (removed_keys(&conn, &held)?, under)
     };
-    let mut keys: Vec<[u8; 32]> = Vec::new();
-    for named in from {
-        let key = carry::named_key(named, &removed).map_err(PersonError::NotCarried)?;
-        if !keys.contains(&key) {
-            keys.push(key);
-        }
-    }
     let this_device = this_device(state)?;
-    if left.is_empty() {
-        return Ok(json!({
-            "name": name,
-            "this_device": this_device,
-            "nothing": HOLDS_NO_LEFT_SECRET,
-        }));
-    }
-    let deadline = Instant::now() + Duration::from_secs(CARRY_READ_MAX_SECS);
-    // Whether the new channel was fetched whole just before: only then
-    // is it judged which of its slots hold nothing (§7.3). And what the
-    // relays hold of it, where the device does not hold the name.
-    let mut new_read = true;
-    let mut new: Option<Vec<CheckedEntry>> = None;
-    if !keys.is_empty() {
-        let holds_it = held_rows::channel_of_name(&db(state), name)?.is_some();
-        match holds_it {
-            true => new_read = fetched_whole(state, deadline).await,
-            false => {
-                let (entries, whole) = new_channel_read(state, name, deadline).await?;
-                (new_read, new) = (whole, Some(entries));
-            }
-        }
-    }
-    let read = read_generations(state, name, &left, deadline).await?;
+    let (keys, read) = (&kept.keys, &kept.left);
 
     // Each removed key that signed there, with how much.
     let mut signed: BTreeMap<[u8; 32], usize> = BTreeMap::new();
-    for generation in &read {
+    for generation in read {
         let was = carry::read(
             &generation.entries,
             &generation.secret,
@@ -990,7 +1469,7 @@ pub async fn look_from(
         let conn = db(state);
         if held_rows::channel_of_name(&conn, name)?.is_some() {
             for one in removed.iter().filter(|one| signed.contains_key(&one.key)) {
-                let versions = newest_of(&read, &[one.key])?;
+                let versions = newest_of(read, &[one.key])?;
                 if held_in_full(&conn, &state.identity, name, &versions)? {
                     brought_back.push(one.key);
                 }
@@ -1013,11 +1492,11 @@ pub async fn look_from(
     // not be read.
     let (tally, has_folder) = {
         let conn = db(state);
-        let versions = newest_read_in(&read, &keys)?;
+        let versions = newest_read_in(read, keys)?;
         let judge = || -> Result<Tally, PersonError> {
             let mut tally = Tally::default();
-            for (version, read_in) in versions.iter().filter(|_| new_read) {
-                let would = match left_out_from(&conn, version, read_in, &keys)? {
+            for (version, read_in) in versions.iter().filter(|_| kept.new.read) {
+                let would = match left_out_from(&conn, version, read_in, keys)? {
                     true => carry::Brought::Cut,
                     false => {
                         carry::would_bring(&conn, &state.identity, name, version, Rule::EmptySlots)?
@@ -1029,7 +1508,7 @@ pub async fn look_from(
         };
         // A name that the device has come to hold since is judged in
         // its store, as any name that it holds.
-        let tally = match &new {
+        let tally = match &kept.new_entries {
             Some(new) if held_rows::channel_of_name(&conn, name)?.is_none() => {
                 judged_as_if_held(state, &conn, name, new, judge)?
             }
@@ -1061,31 +1540,147 @@ pub async fn look_from(
         // Left out by the cut: another removed key wrote them, or what
         // they were written over.
         "cut": tally.cut,
+        // Left out as older than a delete that this device swept, with
+        // the files they are of.
+        "swept": read.iter().map(|g| g.swept).sum::<usize>(),
+        "swept_names": read.iter().flat_map(|g| g.swept_names.iter()).collect::<BTreeSet<_>>(),
         "has_folder": has_folder,
         "generations": read.iter().map(|g| g.says(0)).collect::<Vec<_>>(),
-        "read_all": read.iter().all(Generation::read_all),
-        // Whether the new channel was fetched whole: where it was not,
-        // nothing above was judged, and nothing is taken.
-        "new_read": new_read,
+        "read_all": kept.read_all(),
+        // Whether the new channel was read at one relay: where it was
+        // not, nothing above was judged, and nothing is taken. And the
+        // relays that are connected and did not hand it.
+        "new_read": kept.new.read,
+        "new_not_at": kept.new.not_at,
+        "short": kept.short,
         "nothing": null,
     }))
 }
 
-/// `POST /api/v1/carry/from/look` ([`look_from`]).
+/// What `cordelia sync carry --from` says with no name (decision 2026-10-17
+/// (recovery), rule 14.13), of what `kept` holds of the lists of names in
+/// each generation that this device left: for each removed key that was
+/// named, or each where none was, the names that it listed there, and which
+/// of them this device holds. **It says all of them,** so that no number of
+/// names that another device lists hides one.
+///
+/// A list is the word of whoever signed it. It is read from what each key
+/// itself signed there ([`crate::recover::names_listed`]).
+fn found_names(state: &AppState, kept: &KeptReading) -> Result<serde_json::Value, PersonError> {
+    let (removed, held) = {
+        let conn = db(state);
+        let held = applied(&conn)?;
+        let names: Vec<String> = held_rows::names(&conn)?
+            .into_iter()
+            .map(|name| name.name)
+            .collect();
+        (removed_keys(&conn, &held)?, names)
+    };
+    let is_asked = |key: &[u8; 32]| kept.keys.is_empty() || kept.keys.contains(key);
+    let mut devices = Vec::new();
+    for one in removed.iter().filter(|one| is_asked(&one.key)) {
+        let mut listed: BTreeSet<String> = BTreeSet::new();
+        for generation in &kept.left {
+            listed.extend(crate::recover::names_listed(
+                &generation.entries,
+                &generation.secret,
+                generation.number,
+                |key| *key == one.key,
+            )?);
+        }
+        if listed.is_empty() && kept.keys.is_empty() {
+            continue;
+        }
+        let (here, not_here): (Vec<String>, Vec<String>) =
+            listed.into_iter().partition(|name| held.contains(name));
+        let mut says = removed_says(one, &removed);
+        says["here"] = here.into();
+        says["not_here"] = not_here.into();
+        devices.push(says);
+    }
+    Ok(json!({
+        "name": null,
+        "this_device": this_device(state)?,
+        "devices": devices,
+        "generations": kept.left.iter().map(|g| g.says(0)).collect::<Vec<_>>(),
+        "read_all": kept.read_all(),
+        "short": kept.short,
+        "nothing": null,
+    }))
+}
+
+/// `POST /api/v1/carry/from/look`: what `cordelia sync carry [<name>]
+/// --from` asks before it asks for the phrase, a reading at a time
+/// ([`KeptReading`]; decision 2026-10-17 (recovery), rule 14.13). It answers
+/// how far each relay is, and whether it is read on; and, with `found`,
+/// what was found in what was read ([`found_from`], [`found_names`]).
 pub async fn from_look(
     req: HttpRequest,
     state: web::Data<AppState>,
     body: web::Json<FromLookRequest>,
 ) -> Result<HttpResponse, ApiError> {
     commands::asked(&req, &state)?;
-    let found = look_from(&state, &body.name, &body.from).await;
-    Ok(HttpResponse::Ok().json(found.map_err(commands::refused)?))
+    let kept = |id: u64| {
+        let kept = state.own_channels.take_kept_reading(id);
+        kept.ok_or_else(|| commands::refused(PersonError::NotCarried(format!("{NOT_KEPT}."))))
+    };
+    if let Some(id) = body.found {
+        let kept = kept(id)?;
+        let found = match kept.name.as_deref() {
+            Some(name) => found_from(&state, name, &kept),
+            None => found_names(&state, &kept),
+        };
+        // What was found of the lists is said once, and nothing is taken
+        // from them: they need not be kept.
+        if kept.name.is_some() {
+            kept.keep(&state);
+            let_go_in_time(&state);
+        }
+        return Ok(HttpResponse::Ok().json(found.map_err(commands::refused)?));
+    }
+    let mut kept = match body.on {
+        Some(id) => kept(id)?,
+        None => {
+            let asked = asked_from(&state, body.name.as_deref(), &body.from);
+            match asked.map_err(commands::refused)? {
+                Asked::Nothing(says) => return Ok(HttpResponse::Ok().json(says)),
+                Asked::ToRead(kept) => *kept,
+            }
+        }
+    };
+    let read = kept.one_reading(&state).await;
+    let says = kept.says();
+    kept.keep(&state);
+    let_go_in_time(&state);
+    read.map_err(commands::refused)?;
+    Ok(HttpResponse::Ok().json(says))
+}
+
+/// What `cordelia sync carry <name> --from` finds in one reading.
+#[cfg(test)]
+pub(crate) async fn look_from(
+    state: &AppState,
+    name: &str,
+    from: &[String],
+) -> Result<serde_json::Value, PersonError> {
+    match asked_from(state, Some(name), from)? {
+        Asked::Nothing(says) => Ok(says),
+        Asked::ToRead(mut kept) => {
+            kept.one_reading(state).await?;
+            found_from(state, name, &kept)
+        }
+    }
 }
 
 #[derive(Deserialize)]
 pub struct WordRequest {
     /// The word that the phrase gave: what it allows is read from it.
     pub word: Word,
+    /// The reading that the person was shown, by what the node named it:
+    /// what it holds is what is taken. With none, the node makes one
+    /// reading of its own.
+    #[serde(default)]
+    pub read: Option<u64>,
 }
 
 /// What `word` allows, where it holds: the phrase that this device
@@ -1123,12 +1718,17 @@ pub const NO_FOLDER_FOR_ABOVE: &str = "No folder of this device is mapped to tha
 /// as the word that the phrase gave allows ([`Allows::From`]), and
 /// nothing beyond it.
 ///
-/// The name's channel is read again in each generation that the device
-/// left, and for each file the newest version among the named keys is
-/// judged once ([`carry::bring`]): it comes in where the new channel
-/// holds nothing in that slot; and above a version that it holds only
-/// for a file that the word names, which a second yes named. A delete of
-/// theirs is never taken.
+/// **What is taken is what the person was shown** (decision 2026-10-17
+/// (recovery), rule 14.13): the reading named `read`, of the name's channel in
+/// each generation that the device left. Nothing of it is read again, so
+/// the word covers a read of any length, and nothing that came to a relay
+/// since comes in unseen. **Where nothing is taken it is kept**, so that a
+/// relay that went away meanwhile costs the person no second reading. For
+/// each file the newest version among the named
+/// keys is judged once ([`carry::bring`]): it comes in where the new channel
+/// holds nothing in that slot; and above a version that it holds only for a
+/// file that the word names, which a second yes named. A delete of theirs is
+/// never taken. With no `read`, the node makes one reading of its own.
 ///
 /// **The word is taken once** (decision 2026-10-04 §16), in the
 /// transaction that brings the versions in: posted again, it is refused,
@@ -1140,17 +1740,21 @@ pub const NO_FOLDER_FOR_ABOVE: &str = "No folder of this device is mapped to tha
 /// device holds and lists the name no more than it did.
 ///
 /// Refused, with nothing taken: a word that does not hold, or that was
-/// taken before; a key that the statement applied does not list as
-/// removed; and a file named to come in above a version, for a name that
+/// taken before; a reading of another name; a key that the statement
+/// applied does not list as removed; and a file named to come in above a version, for a name that
 /// no folder of this device's is mapped to: nothing would be kept of the
 /// text that it replaces.
-pub async fn take_from(state: &AppState, word: &Word) -> Result<serde_json::Value, PersonError> {
+async fn take_what_was_read(
+    state: &AppState,
+    word: &Word,
+    read: Option<u64>,
+) -> Result<serde_json::Value, PersonError> {
     let not = |why: &str| PersonError::NotCarried(why.to_string());
     let Allows::From { name, keys, above } = allowed(state, word)? else {
         return Err(PersonError::NoWord);
     };
     let name = name.as_str();
-    let (left, keys) = {
+    let (left, keys, removed) = {
         let conn = db(state);
         if carry::is_taken(&conn, word, now())? {
             return Err(not(&format!("{}.", carry::WORD_TAKEN)));
@@ -1173,7 +1777,8 @@ pub async fn take_from(state: &AppState, word: &Word) -> Result<serde_json::Valu
         if !above.is_empty() && !names::has_folder(&conn, name)? {
             return Err(not(NO_FOLDER_FOR_ABOVE));
         }
-        (left_secrets(&conn)?, named)
+        let removed = held.statement.statement.removed.clone();
+        (left_secrets(&conn)?, named, removed)
     };
     let mut done = Carried {
         read_all: true,
@@ -1186,36 +1791,63 @@ pub async fn take_from(state: &AppState, word: &Word) -> Result<serde_json::Valu
         });
         return Ok(done.says(name));
     }
-    // Which slots are empty is judged only where the new channel was
-    // fetched whole just before (§7.3): where it could not be, nothing
-    // is taken. A name that the device holds is fetched into its store;
-    // one that it does not hold is read through the door.
-    let deadline = Instant::now() + Duration::from_secs(CARRY_READ_MAX_SECS);
-    let holds_it = held_rows::channel_of_name(&db(state), name)?.is_some();
-    let (new_read, new) = match holds_it {
-        true => (fetched_whole(state, deadline).await, None),
-        false => {
-            let (entries, whole) = new_channel_read(state, name, deadline).await?;
-            (whole, Some(entries))
+    // Which slots are empty is judged only where the new channel was read
+    // at one relay just before (§7.3): where it could not be, nothing is
+    // taken.
+    let was_shown = read.is_some();
+    let mut kept = match read {
+        Some(id) => state
+            .own_channels
+            .take_kept_reading(id)
+            .ok_or_else(|| not(&format!("{NOT_KEPT}.")))?,
+        None => KeptReading::of(state, Some(name), &keys, removed.into_iter(), &left)?,
+    };
+    // Where nothing is taken from what the person was shown, it is kept: they
+    // waited for it, and it is asked for again by its number.
+    let put_back = |kept: KeptReading| {
+        if was_shown {
+            kept.keep(state);
         }
     };
-    if !new_read {
-        done.read_all = false;
-        done.nothing = Some(NEW_CHANNEL_NOT_READ.into());
-        return Ok(done.says(name));
+    if kept.name.as_deref() != Some(name) {
+        put_back(kept);
+        return Err(not("What was read is of another name"));
     }
-    let read = read_generations(state, name, &left, deadline).await?;
-    for generation in &read {
+    let asked = match was_shown {
+        true => kept.reads_the_new_channel_again(state).await,
+        false => kept.one_reading(state).await,
+    };
+    if let Err(e) = asked {
+        put_back(kept);
+        return Err(e);
+    }
+    let (new_read, new, read) = (&kept.new, &kept.new_entries, &kept.left);
+    done.read_all = new_read.read && new_read.not_at.is_empty();
+    done.short = kept.short.clone();
+    if !new_read.read {
+        done.nothing = Some(new_not_read_says(&new_read.not_at));
+    }
+    done.new_not_at = new_read.not_at.clone();
+    if !new_read.read {
+        let mut says = done.says(name);
+        says["kept"] = was_shown.into();
+        put_back(kept);
+        return Ok(says);
+    }
+    for generation in read {
         done.read_all &= generation.read_all();
+        done.swept += generation.swept;
+        done.swept_names
+            .extend(generation.swept_names.iter().cloned());
         done.generations.push(generation.says(0));
     }
-    {
+    let taken = (|| -> Result<(Tally, bool), PersonError> {
         let conn = db(state);
         // The word was given under the change entry that the device kept
         // then: where it keeps another by now, nothing is taken. And it
         // is taken once, as one with what it brings in.
         allowed_still(&conn, state, word)?;
-        let versions = newest_read_in(&read, &keys)?;
+        let versions = newest_read_in(read, &keys)?;
         let brings = || -> Result<Tally, PersonError> {
             let mut tally = Tally::default();
             for (version, read_in) in &versions {
@@ -1233,28 +1865,45 @@ pub async fn take_from(state: &AppState, word: &Word) -> Result<serde_json::Valu
             }
             Ok(tally)
         };
-        (done.tally, done.held_anew) = person::in_one(&conn, || {
+        person::in_one(&conn, || {
             carry::take_once(&conn, word, now())?;
-            match &new {
+            match new {
                 Some(new) => brought_holding(state, &conn, name, new, brings),
                 None => Ok((brings()?, false)),
             }
-        })?;
-    }
+        })
+    })();
+    (done.tally, done.held_anew) = match taken {
+        Ok(taken) => taken,
+        Err(e) => {
+            put_back(kept);
+            return Err(e);
+        }
+    };
     if done.tally.carried > 0 {
         state.own_channels.written();
     }
     Ok(done.says(name))
 }
 
-/// `POST /api/v1/carry/from` ([`take_from`]).
+/// [`take_what_was_read`], of one reading that the node makes for it.
+#[cfg(test)]
+pub(crate) async fn take_from(
+    state: &AppState,
+    word: &Word,
+) -> Result<serde_json::Value, PersonError> {
+    take_what_was_read(state, word, None).await
+}
+
+/// `POST /api/v1/carry/from` ([`take_what_was_read`]).
 pub async fn from_take(
     req: HttpRequest,
     state: web::Data<AppState>,
     body: web::Json<WordRequest>,
 ) -> Result<HttpResponse, ApiError> {
     commands::asked(&req, &state)?;
-    let done = take_from(&state, &body.word).await;
+    let done = take_what_was_read(&state, &body.word, body.read).await;
+    let_go_in_time(&state);
     Ok(HttpResponse::Ok().json(done.map_err(commands::refused)?))
 }
 
@@ -1270,8 +1919,8 @@ pub async fn from_take(
 ///
 /// The device comes to hold the name, and fetches its new channel, so
 /// that what is handed to it afterwards is judged against what the
-/// relays hold now. Refused where the new channel could not be fetched
-/// whole ([`fetched_whole`]): the command is handed nothing, and gives
+/// relays hold now. Refused where the new channel could not be read at
+/// any relay ([`fetched_new`]): the command is handed nothing, and gives
 /// no word.
 pub async fn look_for_phrase(
     state: &AppState,
@@ -1289,8 +1938,10 @@ pub async fn look_for_phrase(
     // where that could not be fetched whole, nothing is handed out, and
     // so nothing is taken.
     let deadline = Instant::now() + Duration::from_secs(CARRY_READ_MAX_SECS);
-    if !fetched_whole(state, deadline).await {
-        return Err(PersonError::NotCarried(format!("{NEW_CHANNEL_NOT_READ}.")));
+    let new = fetched_new(state, deadline).await;
+    if !new.read {
+        let why = new_not_read_says(&new.not_at);
+        return Err(PersonError::NotCarried(format!("{why}.")));
     }
     let sessions = sessions(state).await;
     let conn = db(state);
@@ -1309,6 +1960,7 @@ pub async fn look_for_phrase(
         "under": hex::encode(entry.id()),
         "held": held_channels,
         "counts": counting.keys().iter().map(hex::encode).collect::<Vec<_>>(),
+        "new_not_at": new.not_at,
         "sessions": sessions_say(&sessions),
     }))
 }
@@ -1356,8 +2008,9 @@ pub struct PlaceFor {
     pub place: u64,
 }
 
+/// A channel that a command asks the node to read, with its proofs.
 #[derive(Deserialize)]
-pub struct ReadRequest {
+pub struct ChannelToRead {
     /// The ID of the channel, in hex.
     pub channel: String,
     /// The proof of its key for each relay's connection: made by whoever
@@ -1369,6 +2022,21 @@ pub struct ReadRequest {
     #[serde(default)]
     pub from: Vec<PlaceFor>,
 }
+
+#[derive(Deserialize)]
+pub struct ReadRequest {
+    /// The channels, which are read in turns ([`read_in_turns`]).
+    pub channels: Vec<ChannelToRead>,
+    /// How many seconds the read takes at most: CARRY_READ_MAX_SECS, and
+    /// no more, where it says nothing or more than that.
+    #[serde(default)]
+    pub secs: Option<u64>,
+}
+
+/// The most channels that one request asks to read: what a recovery reads
+/// in one, the personal channel of each generation before (decision
+/// 2026-10-04 §9).
+const MAX_CHANNELS_IN_A_READ: usize = RECOVERY_MAX_LEFT_SECRETS;
 
 /// The place that the read reached at each relay where it read the
 /// channel, to its end or in part: its name, the mark of its holding in
@@ -1389,13 +2057,13 @@ fn places_reached(read: &[LeftAt]) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// Read, at each relay, a channel whose secret the node does not hold,
+/// Read, at each relay, channels whose secrets the node does not hold,
 /// with proofs that the command made in its own process (decision
-/// 2026-10-04 §7.3, §9). It is how the command that was typed the phrase
-/// reads the phrase's own channel, and a channel of a generation that
-/// this device never held: **the node is handed no secret, and learns
-/// none.** It proves and pulls, through the one door for a carry, and
-/// hands back what each relay handed, as it came.
+/// 2026-10-04 §7.3, §9), for `secs` at most. It is how the command that
+/// was typed the phrase reads the phrase's own channel, and the channels
+/// of generations that this device never held: **the node is handed no
+/// secret, and learns none.** It proves and pulls, through the one door
+/// for a carry, and hands back what each relay handed, as it came.
 ///
 /// **Each proof goes with the value of the session that it was made
 /// over** (decision 2026-10-04 §16). Where the connection to a relay has
@@ -1404,33 +2072,35 @@ fn places_reached(read: &[LeftAt]) -> Vec<serde_json::Value> {
 /// asks for the sessions again ([`sessions_now`]) and makes its proofs
 /// again. It is never said to hold none for that.
 ///
-/// **At each relay that `from` gives a place for, the read goes on from
-/// it, and it says the place it reached at each relay it read** (decision
-/// 2026-10-17 §3.2): so a channel larger than one read is read on, a read
-/// at a time, by whoever holds its proofs. The node keeps no place of its
-/// own.
+/// **At each relay that a channel gives a place for, the read goes on
+/// from it, and it says the place it reached at each relay it read**
+/// (decision 2026-10-17 §3.2): so a channel larger than one read is read
+/// on, a read at a time, by whoever holds its proofs. The node keeps no
+/// place of its own.
 ///
-/// Answers with what is said of each relay, how many entries were
-/// handed, the place reached at each relay it read, and what the reading
-/// is named by: the entries themselves are handed a part at a time
-/// ([`read_part`]). A channel of this device's own is not read this way.
+/// Answers, of each channel in their order, with what is said of each
+/// relay and the place reached at each relay it read; and with how many
+/// entries were handed of them all, and what the reading is named by: the
+/// entries themselves are handed a part at a time ([`read_part`]). A
+/// channel of this device's own is not read this way.
 pub async fn read_with_proofs(
     state: &AppState,
-    channel: [u8; 32],
-    proofs: Vec<ProofMade>,
-    from: HashMap<String, LeftPlace>,
+    channels: &[ToRead],
+    secs: u64,
 ) -> serde_json::Value {
-    let until = Instant::now() + Duration::from_secs(CARRY_READ_MAX_SECS);
-    let by = ProvedBy::Proofs(proofs);
-    let at = read_at_relays_from(state, channel, by, &from, until).await;
-    let (_, said) = handed(&at);
-    let reached = places_reached(&at);
+    let until = Instant::now() + Duration::from_secs(secs.min(CARRY_READ_MAX_SECS));
+    let read = read_in_turns(state, channels, until).await;
+    let says = |at: &Vec<LeftAt>| {
+        let (_, said) = handed(at);
+        json!({ "relays": said, "reached": places_reached(at) })
+    };
+    let said: Vec<serde_json::Value> = read.iter().map(says).collect();
     // Each entry once, as it came: the command checks each itself. A
     // channel read on may be handed in thousands of entries, so what was
     // handed already is looked up, not searched for.
     let mut entries: Vec<Vec<u8>> = Vec::new();
     let mut seen: HashSet<Vec<u8>> = HashSet::new();
-    for relay in at {
+    for relay in read.into_iter().flatten() {
         if let LeftRead::Read { entries: wire, .. } = relay.read {
             for bytes in wire {
                 if seen.insert(bytes.clone()) {
@@ -1441,7 +2111,50 @@ pub async fn read_with_proofs(
     }
     let count = entries.len();
     let id = state.own_channels.shelve(entries);
-    json!({ "relays": said, "read": id, "entries": count, "reached": reached })
+    json!({ "channels": said, "read": id, "entries": count })
+}
+
+impl ChannelToRead {
+    /// The channel as the node reads it, where all that it holds is what
+    /// it is to be.
+    fn to_read(&self) -> Result<ToRead, ApiError> {
+        let bad = |what: &str| ApiError::BadRequest(format!("{what} is not as many bytes in hex"));
+        let channel: [u8; 32] = carry::key_named(&self.channel).ok_or_else(|| bad("channel"))?;
+        let mut proofs: Vec<ProofMade> = Vec::new();
+        for made in &self.proofs {
+            let proof: [u8; 64] = hex::decode(&made.proof)
+                .ok()
+                .and_then(|bytes| bytes.try_into().ok())
+                .ok_or_else(|| bad("a proof"))?;
+            let session = carry::key_named(&made.session).ok_or_else(|| bad("a session"))?;
+            proofs.push(ProofMade {
+                relay: made.relay.clone(),
+                session,
+                proof,
+            });
+        }
+        let mut from = HashMap::new();
+        for place in &self.from {
+            let mark: Mark = hex::decode(&place.mark)
+                .ok()
+                .and_then(|bytes| bytes.try_into().ok())
+                .ok_or_else(|| bad("a mark"))?;
+            let at = LeftPlace {
+                mark,
+                next: place.place,
+            };
+            if from.insert(place.relay.clone(), at).is_some() {
+                let twice = format!("{} is given two places to read from", place.relay);
+                return Err(ApiError::BadRequest(twice));
+            }
+        }
+        Ok(ToRead {
+            channel,
+            by: ProvedBy::Proofs(proofs),
+            from,
+            at: None,
+        })
+    }
 }
 
 /// `POST /api/v1/carry/read` ([`read_with_proofs`]).
@@ -1451,37 +2164,15 @@ pub async fn read_proved(
     body: web::Json<ReadRequest>,
 ) -> Result<HttpResponse, ApiError> {
     commands::asked(&req, &state)?;
-    let bad = |what: &str| ApiError::BadRequest(format!("{what} is not as many bytes in hex"));
-    let channel: [u8; 32] = carry::key_named(&body.channel).ok_or_else(|| bad("channel"))?;
-    let mut proofs: Vec<ProofMade> = Vec::new();
-    for made in &body.proofs {
-        let proof: [u8; 64] = hex::decode(&made.proof)
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or_else(|| bad("a proof"))?;
-        let session = carry::key_named(&made.session).ok_or_else(|| bad("a session"))?;
-        proofs.push(ProofMade {
-            relay: made.relay.clone(),
-            session,
-            proof,
-        });
+    if body.channels.len() > MAX_CHANNELS_IN_A_READ {
+        return Err(ApiError::BadRequest(format!(
+            "one read is of {MAX_CHANNELS_IN_A_READ} channels at most"
+        )));
     }
-    let mut from = HashMap::new();
-    for place in &body.from {
-        let mark: Mark = hex::decode(&place.mark)
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or_else(|| bad("a mark"))?;
-        let at = LeftPlace {
-            mark,
-            next: place.place,
-        };
-        if from.insert(place.relay.clone(), at).is_some() {
-            let twice = format!("{} is given two places to read from", place.relay);
-            return Err(ApiError::BadRequest(twice));
-        }
-    }
-    let read = read_with_proofs(&state, channel, proofs, from).await;
+    let channels: Result<Vec<ToRead>, ApiError> =
+        body.channels.iter().map(ChannelToRead::to_read).collect();
+    let secs = body.secs.unwrap_or(CARRY_READ_MAX_SECS);
+    let read = read_with_proofs(&state, &channels?, secs).await;
     Ok(HttpResponse::Ok().json(read))
 }
 
@@ -1653,12 +2344,11 @@ mod tests {
     use super::*;
 
     use cordelia_core::protocol::{ENTRY_OVERHEAD_BYTES, MIN_ENTRY_CONTENT_BYTES};
-    use std::collections::BTreeSet;
 
     use cordelia_crypto::entry::Value;
     use cordelia_crypto::phrase::Phrase;
 
-    use crate::several::{Machine, Node, OTHER_WORDS, SESSION, Several, entry_by};
+    use crate::several::{Machine, Node, OTHER_WORDS, SESSION, Several, Slow, entry_by};
 
     const LAB: &str = "lab";
 
@@ -1751,6 +2441,60 @@ mod tests {
         );
     }
 
+    /// A carry by command reads nothing that a sweep took (decision
+    /// 2026-10-04 §2.3, "What a sweep keeps"). The laptop (1) writes a
+    /// file and deletes it, and the desktop (0) sweeps the delete after
+    /// its 90 days. After a change of devices, a relay still hands an
+    /// older revision of that file in the generation left. The look and
+    /// the carry pass over it, and say so, with the file. The carry brings
+    /// in a file that the desktop never had.
+    #[actix_web::test]
+    async fn test_a_carry_by_command_reads_nothing_that_a_sweep_took() {
+        const DAY: i64 = 24 * 60 * 60;
+        let mut s = Several::of_one_person(3);
+        s.hold(&[0, 1], LAB);
+        let old = s[1].own(LAB);
+        let first = s.write(1, LAB, "gone.md", "a first text");
+        s.meet(&[0, 1]);
+        let now = s.tick();
+        let on = &s[1];
+        let write = crate::publish::Write {
+            name: LAB,
+            file: "gone.md",
+            value: Value::Delete,
+            planned: crate::publish::PlannedAgainst::what_is_in(&on.slot(LAB, "gone.md")),
+            merge: None,
+        };
+        crate::publish::publish(&on.conn, &on.identity, &write, now).unwrap();
+        s.meet(&[0, 1]);
+        let late = s.write(1, LAB, "late.md", "only at the relay");
+        let swept = s[0].sweeps(s.now + 90 * DAY);
+        assert_eq!(swept.slots, 1);
+        s.change(0, &[0, 1], &[2]);
+        let node = Node::of(s.machines.remove(0));
+        node.relay_holds(&old, &[first, late]);
+
+        // The look that `--from` makes says it too: no removed device
+        // signed there, and one version was left out.
+        let found = look_from(&node.state, LAB, &[]).await.unwrap();
+        assert_eq!(found["signed"], json!([]), "{found}");
+        assert_eq!(
+            (&found["swept"], &found["swept_names"]),
+            (&json!(1), &json!(["gone.md"])),
+            "{found}"
+        );
+
+        let done = carry_name(&node.state, LAB, false).await.unwrap();
+        assert_eq!((done.tally.carried, done.swept), (1, 1), "{done:?}");
+        assert_eq!(done.says(LAB)["swept"], 1);
+        assert_eq!(done.says(LAB)["swept_names"], json!(["gone.md"]));
+        assert_eq!(node.text(LAB, "gone.md"), None);
+        assert_eq!(
+            node.text(LAB, "late.md").as_deref(),
+            Some("only at the relay")
+        );
+    }
+
     fn from(keys: &[[u8; 32]], above: &[&str]) -> Allows {
         Allows::From {
             name: LAB.into(),
@@ -1786,6 +2530,7 @@ mod tests {
             relay: relay.into(),
             read,
             key: None,
+            out_of_time: false,
         };
         let read_as = |entries: &[Vec<u8>], whole: bool| LeftRead::Read {
             entries: entries.to_vec(),
@@ -1841,6 +2586,7 @@ mod tests {
             relay: "one".into(),
             read: read_as(&wire, true),
             key: Some([7; 32]),
+            out_of_time: false,
         }];
         let (_, said) = handed(&on_one);
         let written = cordelia_crypto::bech32::encode_public_key(&[7; 32]).unwrap();
@@ -1894,6 +2640,7 @@ mod tests {
                 "number": 1,
                 "relays": [{ "relay": "relay", "read": "whole", "entries": 2, "bytes": smallest(2) }],
                 "by_other_keys": 1,
+                "swept": 0,
             }])
         );
 
@@ -2371,15 +3118,28 @@ mod tests {
         // Whether a channel was read whole, from what each relay said.
         let said = |how: &[&str]| -> Vec<serde_json::Value> {
             how.iter()
-                .map(|how| json!({ "relay": "r", "read": how }))
+                .enumerate()
+                .map(|(at, how)| json!({ "relay": at.to_string(), "read": how }))
                 .collect()
         };
-        assert!(read_whole(&said(&["whole"])));
-        assert!(read_whole(&said(&["not held", "not reached"])));
-        assert!(!read_whole(&said(&[])));
-        assert!(!read_whole(&said(&["not reached"])));
-        assert!(!read_whole(&said(&["whole", "part"])));
-        assert!(!read_whole(&said(&["whole", CONNECTION_CHANGED])));
+        let stands = |read: bool, not_at: &[&str]| NewRead {
+            read,
+            not_at: not_at.iter().map(|relay| relay.to_string()).collect(),
+        };
+        assert_eq!(new_read_of(&said(&["whole"])), stands(true, &[]));
+        assert_eq!(
+            new_read_of(&said(&["not held", "not reached"])),
+            stands(true, &[])
+        );
+        assert_eq!(new_read_of(&said(&[])), stands(false, &[]));
+        assert_eq!(new_read_of(&said(&["not reached"])), stands(false, &[]));
+        // One relay is enough, and each other that was reached is named.
+        assert_eq!(new_read_of(&said(&["whole", "part"])), stands(true, &["1"]));
+        assert_eq!(
+            new_read_of(&said(&["not held", CONNECTION_CHANGED])),
+            stands(true, &["1"])
+        );
+        assert_eq!(new_read_of(&said(&["part"])), stands(false, &["0"]));
 
         // A yes that brings nothing in: the relay holds of the removed
         // key only what stands above a version of the new channel, which
@@ -2726,16 +3486,18 @@ mod tests {
     }
 
     /// **Which slots of the new channel hold nothing is judged only
-    /// where the new channel was fetched whole just before** (decision
+    /// where the new channel was read at one relay just before** (decision
     /// 2026-10-04 §7.3). Where no relay answers, a plain carry, a
     /// mapping's carry, `--from` and `--phrase` take nothing, and each
     /// says that the new channel could not be read: nothing is read of
     /// what was left, and nothing is written. Once the relay answers,
     /// each does what it does.
     #[actix_web::test]
-    async fn test_nothing_is_taken_where_the_new_channel_could_not_be_fetched_whole() {
+    async fn test_nothing_is_taken_where_the_new_channel_could_not_be_read() {
         use std::sync::atomic::Ordering::SeqCst;
         let (node, phrase, removed, _) = after_a_removal();
+        let not_read = new_not_read_says(&[]);
+        assert!(not_read.contains("No relay is connected."), "{not_read}");
         let before = node.stored();
         node.not_connected.store(true, SeqCst);
 
@@ -2743,7 +3505,7 @@ mod tests {
             let done = carry_name(&node.state, LAB, only_where_empty)
                 .await
                 .unwrap();
-            assert_eq!(done.nothing.as_deref(), Some(NEW_CHANNEL_NOT_READ));
+            assert_eq!(done.nothing.as_ref(), Some(&not_read));
             assert!(!done.read_all);
             assert_eq!(done.tally, Tally::default());
         }
@@ -2757,19 +3519,20 @@ mod tests {
         assert_eq!(found["deletes"], 0);
         let word = node.word(&phrase, &from(&[removed], &[]));
         let taken = take_from(&node.state, &word).await.unwrap();
-        assert_eq!(taken["nothing"], NEW_CHANNEL_NOT_READ, "{taken}");
+        assert_eq!(taken["nothing"], not_read, "{taken}");
         assert_eq!(taken["carried"], 0);
         // `--phrase`: the command is handed nothing.
         let refused = look_for_phrase(&node.state, LAB).await;
         assert!(
-            matches!(&refused, Err(PersonError::NotCarried(why)) if why.starts_with(NEW_CHANNEL_NOT_READ)),
+            matches!(&refused, Err(PersonError::NotCarried(why)) if why.starts_with(&not_read)),
             "{refused:?}"
         );
         assert_eq!(node.stored(), before);
         assert_eq!(node.text(LAB, "only.md"), None);
-        // No pass was waited for, and nothing that was left was taken:
-        // only the look before the phrase read it, to list who signed.
-        assert_eq!(*node.did.lock().unwrap(), ["read"]);
+        // No pass was waited for, and nothing that was left was taken: the
+        // look before the phrase read it, to list who signed, and so did
+        // the take, which was handed no reading.
+        assert_eq!(*node.did.lock().unwrap(), ["read", "read"]);
 
         // The relay answers: the same word takes what it allows.
         node.not_connected.store(false, SeqCst);
@@ -2839,7 +3602,7 @@ mod tests {
             }]
         };
         let before = crate::several::session_after(2);
-        let read = read_with_proofs(&node.state, channel, made_over(before), HashMap::new()).await;
+        let read = reads(&node, channel, made_over(before), HashMap::new()).await;
         assert_eq!(*node.did.lock().unwrap(), ["no room", "remake"]);
         assert_eq!(read["entries"], 0, "{read}");
         let changed =
@@ -2858,10 +3621,10 @@ mod tests {
         // connection changed. With proofs made again over the session
         // that the node says now, the channel is read.
         node.did.lock().unwrap().clear();
-        let read = read_with_proofs(&node.state, channel, made_over(before), HashMap::new()).await;
+        let read = reads(&node, channel, made_over(before), HashMap::new()).await;
         assert_eq!(*node.did.lock().unwrap(), ["changed"]);
         assert_eq!((&read["entries"], &read["relays"]), (&json!(0), &changed));
-        let read = read_with_proofs(&node.state, channel, made_over(now), HashMap::new()).await;
+        let read = reads(&node, channel, made_over(now), HashMap::new()).await;
         assert_eq!(*node.did.lock().unwrap(), ["changed", "read"]);
         assert_eq!(read["entries"], 1, "{read}");
         assert_eq!(
@@ -2875,30 +3638,72 @@ mod tests {
         node.did.lock().unwrap().clear();
         node.no_room.store(1, SeqCst);
         node.remake_takes.store(3, SeqCst);
-        let by = ProvedBy::Secret(Zeroizing::new(old));
         let within = Instant::now() + Duration::from_secs(30);
-        let at = read_at_relays(&node.state, channel, by, within).await;
+        let at = reads_until(&node, old, HashMap::new(), within).await;
         assert_eq!(*node.did.lock().unwrap(), ["no room", "remake", "read"]);
         assert!(matches!(at[0].read, LeftRead::Read { whole: true, .. }));
         node.remake_takes.store(0, SeqCst);
 
-        // Where the time has gone by, the connection is not made again,
-        // and the relay is said to be one that was not read: for want of
-        // room, and not as one that holds none.
+        // Where the connection is not there again in the time, the relay is
+        // said to be one that was not read: for want of room, and not as
+        // one that holds none. Where the time has gone by nothing is asked
+        // of it, and it is said to be not read for that.
         node.did.lock().unwrap().clear();
         node.no_room.store(1, SeqCst);
-        let by = ProvedBy::Secret(Zeroizing::new(old));
-        let at = read_at_relays(&node.state, channel, by, Instant::now()).await;
-        assert_eq!(*node.did.lock().unwrap(), ["no room"]);
+        node.remake_takes.store(100, SeqCst);
+        let soon = Instant::now() + Duration::from_secs(1);
+        let at = reads_until(&node, old, HashMap::new(), soon).await;
+        assert_eq!(*node.did.lock().unwrap(), ["no room", "remake"]);
+        let not_read = |why: &str| {
+            json!({
+                "relay": "relay", "read": format!("not read: {why}"), "entries": 0, "bytes": 0,
+            })
+        };
         assert_eq!(
             handed(&at).1,
-            [json!({
-                "relay": "relay",
-                "read": "not read: the connection has no room left for a proof",
-                "entries": 0,
-                "bytes": 0,
-            })]
+            [not_read("the connection has no room left for a proof")]
         );
+        node.did.lock().unwrap().clear();
+        let at = reads_until(&node, old, HashMap::new(), Instant::now()).await;
+        assert!(node.did.lock().unwrap().is_empty());
+        assert_eq!(handed(&at).1, [not_read(NO_TURN_CAME)]);
+    }
+
+    /// The one channel `channel`, read with `proofs` from `from`: what is
+    /// said of it, with the read's number and how many entries it handed.
+    async fn reads(
+        node: &Node,
+        channel: [u8; 32],
+        proofs: Vec<ProofMade>,
+        from: HashMap<String, LeftPlace>,
+    ) -> serde_json::Value {
+        let by = ProvedBy::Proofs(proofs);
+        let channels = [ToRead {
+            channel,
+            by,
+            from,
+            at: None,
+        }];
+        let mut read = read_with_proofs(&node.state, &channels, CARRY_READ_MAX_SECS).await;
+        for field in ["relays", "reached"] {
+            read[field] = read["channels"][0][field].clone();
+        }
+        read
+    }
+
+    /// The channel of `secret`, which the node holds, read at the relays
+    /// until `until`, from `from`.
+    async fn reads_until(
+        node: &Node,
+        secret: [u8; 32],
+        from: HashMap<String, LeftPlace>,
+        until: Instant,
+    ) -> Vec<LeftAt> {
+        let mut channel = ToRead::of_a_secret(&Zeroizing::new(secret)).unwrap();
+        channel.from = from;
+        read_in_turns(&node.state, &[channel], until)
+            .await
+            .remove(0)
     }
 
     /// Read the channel `channel` at the relay of `node` with `proofs`,
@@ -2909,7 +3714,7 @@ mod tests {
         proofs: Vec<ProofMade>,
         from: HashMap<String, LeftPlace>,
     ) -> (serde_json::Value, Vec<Vec<u8>>) {
-        let read = read_with_proofs(&node.state, channel, proofs, from).await;
+        let read = reads(node, channel, proofs, from).await;
         let id = read["read"].as_u64().unwrap();
         let shelved = node.state.own_channels.shelved(id, 0, usize::MAX);
         (
@@ -2920,12 +3725,12 @@ mod tests {
 
     /// **A read with proofs goes on from the place it is given at each
     /// relay, and says the place it reached there** (decision 2026-10-17
-    /// §3.2). The relay hands one entry of three in a read. Asked from no
-    /// place, the read hands the first, in part, and says the place after
-    /// it; asked from that place, the second; and from the next, the
-    /// third, to the channel's end. A place given for another relay, or
-    /// under a mark that is not the relay's holding's, reads from the
-    /// start. A relay that holds none of the channel has no place said.
+    /// §3.2). The relay hands one entry of three in a turn. Asked from no
+    /// place, the read hands all three, a turn each, and says the place
+    /// after them; asked from the place after the first, the other two. A
+    /// place given for another relay, or under a mark that is not the
+    /// relay's holding's, reads from the start. A relay that holds none of
+    /// the channel has no place said.
     #[actix_web::test]
     async fn test_a_read_with_proofs_says_the_place_it_reached_at_each_relay() {
         use crate::several::RELAY_MARK;
@@ -2951,14 +3756,16 @@ mod tests {
             }]
         };
         let channel = derive::channel_id(&old).unwrap();
-        let wire = |n: usize| vec![at_the_relay[n].to_wire()];
+        let wire = |from: usize| -> Vec<Vec<u8>> {
+            at_the_relay[from..].iter().map(|e| e.to_wire()).collect()
+        };
         let from = |relay: &str, mark: [u8; 8], next: u64| {
             HashMap::from([(relay.to_string(), LeftPlace { mark, next })])
         };
-        let said = |read: &serde_json::Value, how: &str, place: u64| {
+        let said = |read: &serde_json::Value, how: &str, entries: u64, place: u64| {
             assert_eq!(
                 read["relays"],
-                json!([{ "relay": "relay", "read": how, "entries": 1, "bytes": smallest(1) }])
+                json!([{ "relay": "relay", "read": how, "entries": entries, "bytes": smallest(entries) }])
             );
             assert_eq!(
                 read["reached"],
@@ -2966,28 +3773,32 @@ mod tests {
             );
         };
 
-        // From no place: the first entry, in part, and the place after it.
+        // From no place: every entry, a turn each, to the channel's end.
         let (read, entries) = reads_from(&node, channel, made_for(&old), HashMap::new()).await;
         assert_eq!(entries, wire(0));
-        said(&read, "part", 1);
-        // Read on from the place reached: the second, and then the third,
-        // to the channel's end.
+        assert_eq!(*node.did.lock().unwrap(), ["read", "read", "read"]);
+        said(&read, "whole", 3, 3);
+        // From a place reached before: what follows it.
         let on = from("relay", RELAY_MARK, 1);
         let (read, entries) = reads_from(&node, channel, made_for(&old), on).await;
         assert_eq!(entries, wire(1));
-        said(&read, "part", 2);
-        let on = from("relay", RELAY_MARK, 2);
-        let (read, entries) = reads_from(&node, channel, made_for(&old), on).await;
-        assert_eq!(entries, wire(2));
-        said(&read, "whole", 3);
+        said(&read, "whole", 2, 3);
 
         // A place for a relay of another name, and a place under a mark
         // that is not the relay's holding's: read from the start.
         for on in [from("far", RELAY_MARK, 2), from("relay", [9; 8], 2)] {
             let (read, entries) = reads_from(&node, channel, made_for(&old), on).await;
             assert_eq!(entries, wire(0));
-            said(&read, "part", 1);
+            said(&read, "whole", 3, 3);
         }
+
+        // One that the relay hands in part, and no further: the place it
+        // reached there.
+        node.in_part.store(true, SeqCst);
+        let (read, entries) = reads_from(&node, channel, made_for(&old), HashMap::new()).await;
+        assert_eq!(entries, wire(0));
+        said(&read, "part", 3, 3);
+        node.in_part.store(false, SeqCst);
 
         // A channel that the relay holds none of: no place is said.
         let never = derive::own_secret(&old, "never-held").unwrap();
@@ -2999,37 +3810,37 @@ mod tests {
         assert_eq!(read["reached"], json!([]));
 
         // At the route, the places are handed as the node said them.
-        let req = actix_web::test::TestRequest::post()
-            .insert_header(("Authorization", "Bearer t"))
-            .to_http_request();
+        let req = actix_web::test::TestRequest::post().to_http_request();
         let proof = &made_for(&old)[0];
         let body = web::Json(ReadRequest {
-            channel: hex::encode(channel),
-            proofs: vec![ProofFor {
-                relay: proof.relay.clone(),
-                session: hex::encode(proof.session),
-                proof: hex::encode(proof.proof),
+            channels: vec![ChannelToRead {
+                channel: hex::encode(channel),
+                proofs: vec![ProofFor {
+                    relay: proof.relay.clone(),
+                    session: hex::encode(proof.session),
+                    proof: hex::encode(proof.proof),
+                }],
+                from: vec![PlaceFor {
+                    relay: "relay".into(),
+                    mark: hex::encode(RELAY_MARK),
+                    place: 1,
+                }],
             }],
-            from: vec![PlaceFor {
-                relay: "relay".into(),
-                mark: hex::encode(RELAY_MARK),
-                place: 1,
-            }],
+            secs: None,
         });
         let state = web::Data::from(std::sync::Arc::clone(&node.state));
         let answered = read_proved(req, state, body).await.unwrap();
         let body = actix_web::body::to_bytes(answered.into_body()).await;
         let read: serde_json::Value = serde_json::from_slice(&body.unwrap()).unwrap();
-        said(&read, "part", 2);
+        said(&read["channels"][0], "whole", 2, 3);
 
         // Where the connection is made again for room, the read there
         // goes on from the same place.
         node.did.lock().unwrap().clear();
         node.no_room.store(1, SeqCst);
-        let by = ProvedBy::Secret(Zeroizing::new(old));
         let within = Instant::now() + Duration::from_secs(30);
         let on = from("relay", RELAY_MARK, 2);
-        let at = read_at_relays_from(&node.state, channel, by, &on, within).await;
+        let at = reads_until(&node, old, on, within).await;
         assert_eq!(*node.did.lock().unwrap(), ["no room", "remake", "read"]);
         let expected = LeftRead::Read {
             entries: wire(2),
@@ -3064,7 +3875,7 @@ mod tests {
             proof: cordelia_crypto::proof::make(&old, &SESSION, &own).unwrap(),
         }];
         let channel = derive::channel_id(&old).unwrap();
-        let read = read_with_proofs(&node.state, channel, made, HashMap::new()).await;
+        let read = reads(&node, channel, made, HashMap::new()).await;
         assert_eq!(read["entries"], 2, "{read}");
         let id = read["read"].as_u64().unwrap();
         let (shelved, _) = node.state.own_channels.shelved(id, 0, usize::MAX).unwrap();
@@ -3072,42 +3883,359 @@ mod tests {
         assert_eq!(shelved, wire);
     }
 
-    /// The new channel was fetched whole where a whole pass that began
-    /// after the asking read every channel to its end (decision
-    /// 2026-10-04 §7.3). A pass that ends early is asked for again: three
-    /// at once, and then again after the time between two sends, for as
-    /// long as the time allows. Where none goes to its end in that time,
-    /// or no relay is connected, it was not.
+    /// The new channel was read where a whole pass that began after the
+    /// asking read every channel to its end at one relay (decision
+    /// 2026-10-04 §7.3). A pass that ends early is asked for again, after
+    /// the time between two sends, for as long as the time allows. Where
+    /// none goes to its end in that time, or no relay is connected, it was
+    /// not.
     #[actix_web::test]
-    async fn test_the_new_channel_is_fetched_whole_by_a_pass_that_read_everything() {
+    async fn test_the_new_channel_is_read_by_a_pass_that_read_everything() {
         use std::sync::atomic::Ordering::SeqCst;
         let (node, _, _, _) = after_a_removal();
         let within = |secs: u64| Instant::now() + Duration::from_secs(secs);
         let passes = |node: &Node| node.did.lock().unwrap().len();
+        let read = NewRead {
+            read: true,
+            not_at: Vec::new(),
+        };
+        let not_read = NewRead {
+            read: false,
+            not_at: vec!["relay".into()],
+        };
 
-        assert!(fetched_whole(&node.state, within(30)).await);
+        assert_eq!(fetched_new(&node.state, within(30)).await, read);
         assert_eq!(passes(&node), 1);
-        // Three passes end early, and the next goes to its end: it is
+        // Two passes end early, and the next goes to its end: each is
         // asked for after a wait.
-        node.short_passes.store(3, SeqCst);
+        node.short_passes.store(2, SeqCst);
         let began = Instant::now();
-        assert!(fetched_whole(&node.state, within(30)).await);
-        assert_eq!(passes(&node), 5);
-        assert!(began.elapsed() >= Duration::from_secs(OUTBOX_FLUSH_INTERVAL_SECS));
-        // Every pass ends early: not fetched, once the time has gone by.
+        assert_eq!(fetched_new(&node.state, within(30)).await, read);
+        assert_eq!(passes(&node), 4);
+        assert!(began.elapsed() >= 2 * Duration::from_secs(OUTBOX_FLUSH_INTERVAL_SECS));
+        // Every pass ends early: not read, once the time has gone by, and
+        // the relay is named.
         node.short_passes.store(usize::MAX, SeqCst);
         let began = Instant::now();
-        assert!(!fetched_whole(&node.state, within(1)).await);
+        assert_eq!(fetched_new(&node.state, within(1)).await, not_read);
         assert!(began.elapsed() < Duration::from_secs(5));
         // No relay is connected: no pass is waited for.
         node.short_passes.store(0, SeqCst);
         node.not_connected.store(true, SeqCst);
         let asked = passes(&node);
-        assert!(!fetched_whole(&node.state, within(30)).await);
+        let none = fetched_new(&node.state, within(30)).await;
+        assert_eq!(none, NewRead::default());
         assert_eq!(passes(&node), asked);
         // A node with no network has nothing to fetch.
         let alone = crate::several::state_of(Machine::new(9));
-        assert!(fetched_whole(&alone, within(30)).await);
+        assert_eq!(fetched_new(&alone, within(30)).await, read);
+    }
+
+    /// **A carry goes by the relays that gave it the new channel, and
+    /// names each other that is connected** (decision 2026-10-17
+    /// (recovery), rule 14.4). A relay that gives the device no leave does
+    /// not void what another handed.
+    #[actix_web::test]
+    async fn test_a_relay_that_gives_no_leave_holds_no_carry_up() {
+        let (node, _, _, _) = after_a_removal();
+        *node.slow.lock().unwrap() = Some(Slow::Stalls(Duration::ZERO, Vec::new()));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let new = fetched_new(&node.state, deadline).await;
+        let expected = NewRead {
+            read: true,
+            not_at: vec!["slow".into()],
+        };
+        assert_eq!(new, expected);
+        // Where no relay gave it, that is said, with each that did not.
+        node.not_connected
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let new = fetched_new(&node.state, deadline).await;
+        assert_eq!((new.read, &new.not_at), (false, &expected.not_at));
+        let says = new_not_read_says(&new.not_at);
+        assert!(
+            says.contains("It did not read it to its end at slow."),
+            "{says}"
+        );
+    }
+
+    /// Three channels at the relay of a node: of the first it holds five
+    /// entries, and of each other one.
+    fn one_filled_of_three() -> (Node, Vec<ToRead>, Vec<Vec<CheckedEntry>>) {
+        let mut s = Several::of_one_person(3);
+        s.hold(&[1], LAB);
+        let names = ["a-filled", LAB, "notes"];
+        let mut channels = Vec::new();
+        let mut held = Vec::new();
+        for (name, files) in names.iter().zip([5, 1, 1]) {
+            let secret = s[1].own(name);
+            let entries: Vec<CheckedEntry> = (0..files)
+                .map(|n| {
+                    let file = format!("{n}.md");
+                    entry_by(
+                        &s[1].identity,
+                        &secret,
+                        1,
+                        &file,
+                        crate::several::text("of device 1"),
+                        &[],
+                    )
+                })
+                .collect();
+            channels.push((secret, entries));
+        }
+        s.change(0, &[0, 1], &[2]);
+        let node = Node::of(s.machines.remove(0));
+        let mut to_read = Vec::new();
+        for (secret, entries) in channels {
+            node.relay_holds(&secret, &entries);
+            to_read.push(ToRead::of_a_secret(&Zeroizing::new(secret)).unwrap());
+            held.push(entries);
+        }
+        (node, to_read, held)
+    }
+
+    /// **At one relay the channels have turns** (decision 2026-10-17
+    /// (recovery), rule 14.2). The relay hands one entry in a turn: the two
+    /// small channels are read to their end after the first turn of the
+    /// filled one, which goes on from the place it reached.
+    #[actix_web::test]
+    async fn test_what_fills_one_channel_does_not_keep_a_read_from_the_others() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (node, channels, held) = one_filled_of_three();
+        node.per_read.store(1, SeqCst);
+        let until = Instant::now() + Duration::from_secs(30);
+        let read = read_in_turns(&node.state, &channels, until).await;
+        let asked: Vec<[u8; 32]> = node.asked.lock().unwrap().iter().map(|a| a.0).collect();
+        let id = |n: usize| channels[n].channel;
+        assert_eq!(
+            asked,
+            [id(0), id(1), id(2), id(0), id(0), id(0), id(0)],
+            "each has its turn before the filled one has a second"
+        );
+        for (read, held) in read.iter().zip(&held) {
+            let wire: Vec<Vec<u8>> = held.iter().map(|entry| entry.to_wire()).collect();
+            assert!(
+                matches!(&read[0].read, LeftRead::Read { entries, whole: true, .. } if *entries == wire),
+                "{read:?}"
+            );
+        }
+        assert!(node.state.own_channels.reading().is_empty());
+    }
+
+    /// **What one relay does takes no time and no entry from another**
+    /// (decision 2026-10-17 (recovery), rule 14.1). A relay that stalls,
+    /// and always says that there is more, is read until the time is over;
+    /// the other handed everything at once. So is one that never answers,
+    /// and what the other handed is kept.
+    #[actix_web::test]
+    async fn test_a_relay_that_stalls_takes_nothing_from_another() {
+        let (node, channels, held) = one_filled_of_three();
+        let entry = held[0][0].to_wire();
+        for slow in [
+            Slow::Stalls(Duration::from_millis(700), entry.clone()),
+            Slow::NeverAnswers,
+        ] {
+            *node.slow.lock().unwrap() = Some(slow.clone());
+            let state = std::sync::Arc::clone(&node.state);
+            let asked = channels.clone();
+            let until = Instant::now() + Duration::from_secs(2);
+            let reads = tokio::spawn(async move { read_in_turns(&state, &asked, until).await });
+            // Long before the time is over the other relay is done, and
+            // that is said.
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let at: Vec<(String, usize, usize)> = node
+                .state
+                .own_channels
+                .reading()
+                .into_iter()
+                .map(|at| (at.relay, at.done, at.of))
+                .collect();
+            assert_eq!(at, [("relay".into(), 3, 3), ("slow".into(), 0, 3)]);
+            let read = reads.await.unwrap();
+            for (n, read) in read.iter().enumerate() {
+                let (entries, said) = handed(&read[..1]);
+                assert_eq!(entries, held[n]);
+                assert_eq!(said[0]["read"], "whole", "{said:?}");
+            }
+            let of_slow: Vec<String> = read
+                .iter()
+                .map(|read| handed(&read[1..]).1[0]["read"].as_str().unwrap().into())
+                .collect();
+            match slow {
+                // A turn each, and the time was over in the third's: what
+                // it handed is kept, in part.
+                Slow::Stalls(..) => assert_eq!(of_slow, ["part", "part", "part"]),
+                Slow::Hands(..) | Slow::Away(..) => unreachable!(),
+                Slow::NeverAnswers => assert_eq!(
+                    of_slow,
+                    [NO_ANSWER_CAME, NO_TURN_CAME, NO_TURN_CAME]
+                        .map(|why| format!("not read: {why}"))
+                ),
+            }
+        }
+    }
+
+    /// **A relay that is away for a moment is not lost for the read**
+    /// (decision 2026-10-17 (recovery), rule 14.2): each channel that it did
+    /// not answer for goes back into its turns, and is asked for again after
+    /// a while, until the time is over. One that has been away for longer
+    /// than AWAY_FOR is not waited for.
+    #[actix_web::test]
+    async fn test_a_relay_that_is_away_for_a_moment_is_asked_again() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let (node, channels, held) = one_filled_of_three();
+        let entry = held[0][0].to_wire();
+        // Each of the three finds it away once.
+        let askings = Arc::new(AtomicUsize::new(3));
+        *node.slow.lock().unwrap() = Some(Slow::Away(Arc::clone(&askings), vec![entry.clone()]));
+        let began = Instant::now();
+        let until = began + Duration::from_secs(60);
+        let read = read_in_turns(&node.state, &channels, until).await;
+        for read in &read {
+            assert_eq!(handed(&read[1..]).1[0]["read"], "whole", "{read:?}");
+        }
+        let took = began.elapsed();
+        assert!(took >= ASKED_AGAIN_AFTER, "{took:?}");
+        assert!(took < Duration::from_secs(20), "{took:?}");
+
+        // Where it stays away, that is what is said of it once the time is
+        // over: not that no turn came.
+        askings.store(usize::MAX, SeqCst);
+        let until = Instant::now() + Duration::from_secs(3);
+        let read = read_in_turns(&node.state, &channels, until).await;
+        for read in &read {
+            let said = handed(&read[1..]).1;
+            assert_eq!(said[0]["read"], "not reached", "{said:?}");
+        }
+
+        // The stand-in's one relay has no connection as the read begins,
+        // and the node has not said that it was connected lately: it is
+        // asked once. Once the node has, it is asked again.
+        *node.slow.lock().unwrap() = None;
+        node.not_connected.store(true, SeqCst);
+        node.away_for.store(1, SeqCst);
+        let read_at = |until| read_in_turns(&node.state, &channels[..1], until);
+        let read = read_at(Instant::now() + Duration::from_secs(30)).await;
+        assert_eq!(read[0][0].read, LeftRead::NotReached);
+        node.away_for.store(1, SeqCst);
+        let own = &node.state.own_channels;
+        own.relays_connected(&["relay"], Instant::now());
+        own.relays_connected(&[], Instant::now());
+        let read = read_at(Instant::now() + Duration::from_secs(30)).await;
+        assert_eq!(handed(&read[0]).1[0]["read"], "whole", "{read:?}");
+    }
+
+    /// Which relays fell short in a reading (decision 2026-10-17
+    /// (recovery), rule 14.8): those that did not answer for a channel, and
+    /// those that sent little in all of the time. **One that was sending as
+    /// it should is not among them,** nor one that had many channels to
+    /// hand, each a short one.
+    #[test]
+    fn test_a_relay_that_was_sending_as_it_should_does_not_fall_short() {
+        const MIB: u64 = 1024 * 1024;
+        let at = |relay: &str, read: &str, bytes: u64| json!({ "relay": relay, "read": read, "bytes": bytes });
+        let no_turn = format!("not read: {NO_TURN_CAME}");
+        let no_answer = format!("not read: {NO_ANSWER_CAME}");
+        let mut said = vec![
+            at("whole", "whole", 10),
+            at("whole", NOT_HELD, 0),
+            at("paced", "part", 4 * MIB),
+            at("paced", &no_turn, 0),
+            at("slow", "part", MIB / 2),
+            at("slow", &no_turn, 0),
+            at("silent", &no_answer, 0),
+            at("silent", &no_turn, 0),
+            at("away", "whole", 3 * MIB),
+            at("away", "not reached", 0),
+        ];
+        said.extend((0..16).map(|_| at("many", "whole", 10)));
+        said.push(at("many", &no_turn, 0));
+        assert_eq!(fell_short(said.iter()), ["away", "silent", "slow"]);
+    }
+
+    /// **What `--from` takes is what the person was shown** (decision
+    /// 2026-10-17 (recovery), rule 14.13): the reading that the node keeps.
+    /// What comes to the relay after it is not taken unseen, and nothing
+    /// that was left is asked for again. A reading is taken once, and is of
+    /// one name. Where nothing is taken from it, it stays.
+    #[actix_web::test]
+    async fn test_what_from_takes_is_what_was_shown() {
+        let (node, phrase, removed, _) = after_a_removal();
+        let state = web::Data::from(std::sync::Arc::clone(&node.state));
+        let named = [carry::naming_words(&removed)];
+        let shown = || async {
+            let Asked::ToRead(mut kept) = asked_from(&state, Some(LAB), &named).unwrap() else {
+                panic!("nothing to read")
+            };
+            kept.one_reading(&state).await.unwrap();
+            let id = kept.id;
+            kept.keep(&state);
+            id
+        };
+        let id = shown().await;
+        // The relay loses what it held.
+        node.relay.lock().unwrap().clear();
+        let asked = node.asked.lock().unwrap().len();
+        let word = node.word(&phrase, &from(&[removed], &[]));
+        // No relay is there after the yes: nothing is taken, and the reading
+        // stays, and so does the word, for once one is.
+        use std::sync::atomic::Ordering::SeqCst;
+        node.not_connected.store(true, SeqCst);
+        let done = take_what_was_read(&state, &word, Some(id)).await.unwrap();
+        assert_eq!((&done["carried"], &done["kept"]), (&json!(0), &json!(true)));
+        node.not_connected.store(false, SeqCst);
+        // So it does where the word is for another name.
+        let other = Allows::From {
+            name: "another".into(),
+            keys: vec![hex::encode(removed)],
+            above: Vec::new(),
+        };
+        let another = node.word(&phrase, &other);
+        let refused = take_what_was_read(&state, &another, Some(id)).await;
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("is of another name"), "{refused}");
+        let done = take_what_was_read(&state, &word, Some(id)).await.unwrap();
+        assert_eq!((&done["carried"], &done["kept"]), (&json!(1), &json!(null)));
+        assert_eq!(node.text(LAB, "only.md").as_deref(), Some("of device 2"));
+        // The new channel is a channel of the device's own, which a pass
+        // reads: nothing went through the door.
+        assert_eq!(node.asked.lock().unwrap().len(), asked);
+        // It is taken once, whatever word comes with it: this one says the
+        // same in other bytes.
+        let word = node.word(&phrase, &from(&[removed, removed], &[]));
+        let gone = take_what_was_read(&state, &word, Some(id)).await;
+        let gone = gone.unwrap_err().to_string();
+        assert!(gone.contains("no longer has what it read"), "{gone}");
+    }
+
+    /// An entry that a relay hands twice in one read counts once (decision
+    /// 2026-10-17 (recovery), rule 14.6): a relay cannot hand the same few
+    /// again to be read on.
+    #[test]
+    fn test_an_entry_handed_twice_counts_once() {
+        let mut s = Several::of_one_person(1);
+        s.hold(&[0], LAB);
+        s.write(0, LAB, "a.md", "text");
+        let wire = s[0].stored_in(&s[0].own(LAB))[0].to_wire();
+        let at = LeftAt {
+            relay: "relay".into(),
+            read: LeftRead::Read {
+                entries: vec![wire.clone(), wire.clone(), wire],
+                whole: false,
+                reached: LeftPlace::START,
+            },
+            key: None,
+            out_of_time: true,
+        };
+        let (entries, said) = handed(&[at]);
+        assert_eq!(said[0]["out_of_time"], true);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            (&said[0]["entries"], &said[0]["bytes"]),
+            (&json!(1), &json!(smallest(1)))
+        );
     }
 
     /// A generation whose secret this device never held is read by the
@@ -3178,7 +4306,7 @@ mod tests {
             session: SESSION,
             proof,
         };
-        let read = read_with_proofs(&node.state, channel, vec![made], HashMap::new()).await;
+        let read = reads(&node, channel, vec![made], HashMap::new()).await;
         assert_eq!(read["entries"], 3, "{read}");
         assert_eq!(
             read["relays"],

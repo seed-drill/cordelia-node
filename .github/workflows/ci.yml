@@ -27,6 +27,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# What every job may do: read the repository.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   # The version before: alpha.23, the one release that this version takes
@@ -49,7 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -72,7 +76,7 @@ jobs:
 
       # Kept from main's runs only; a pull request reads main's.
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -98,7 +102,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -106,7 +110,7 @@ jobs:
         run: rustup toolchain install
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -125,7 +129,7 @@ jobs:
       # and line. No test reads the rest.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -142,12 +146,12 @@ jobs:
           df -h /
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: nextest@${{ env.NEXTEST_VERSION }}
 
@@ -158,7 +162,7 @@ jobs:
       # run again after that finds no archive, and the whole run must be
       # run again.
       - name: Upload the archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         timeout-minutes: 10
         with:
           name: nextest-archive
@@ -182,7 +186,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # The binary of the version before runs in this job: no token of
           # the job is left on disk for it. Nothing later here pushes or
@@ -193,12 +197,12 @@ jobs:
         run: rustup toolchain install
 
       - name: Install cargo nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: nextest@${{ env.NEXTEST_VERSION }}
 
       - name: Download the archive
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         timeout-minutes: 10
         with:
           name: nextest-archive
@@ -230,7 +234,7 @@ jobs:
       # An upload that fails or hangs does not fail the job.
       - name: Upload the report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         continue-on-error: true
         timeout-minutes: 10
         with:
@@ -251,7 +255,7 @@ jobs:
       tests: ${{ steps.count.outputs.tests }}
       out-of-reach: ${{ steps.count.outputs.out-of-reach }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -259,12 +263,12 @@ jobs:
         run: rustup toolchain install
 
       - name: Install cargo nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: nextest@${{ env.NEXTEST_VERSION }}
 
       - name: Download the archive
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         timeout-minutes: 10
         with:
           name: nextest-archive
@@ -307,13 +311,13 @@ jobs:
           echo "fmt, clippy and doc tests: $LINT; cryptography on ARM: $ARM; build: $BUILD; tests: $SHARDS; count: $COUNT"
           [ "$LINT" = success ] && [ "$ARM" = success ] && [ "$BUILD" = success ] && [ "$SHARDS" = success ] && [ "$COUNT" = success ]
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           sparse-checkout: .github
 
       - name: Download the shards' reports
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         timeout-minutes: 10
         with:
           pattern: junit-shard-*
@@ -346,7 +350,7 @@ jobs:
       matrix:
         shard: [1, 2]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -354,12 +358,12 @@ jobs:
         run: rustup toolchain install
 
       - name: Install cargo nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: nextest@${{ env.NEXTEST_VERSION }}
 
       - name: Download the archive
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         timeout-minutes: 10
         with:
           name: nextest-archive
@@ -376,7 +380,7 @@ jobs:
       # An upload that fails or hangs does not fail the job.
       - name: Upload the report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         continue-on-error: true
         timeout-minutes: 10
         with:
@@ -404,13 +408,13 @@ jobs:
           echo "out of reach: $SHARDS; count: $COUNT"
           [ "$SHARDS" = success ] && [ "$COUNT" = success ]
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           sparse-checkout: .github
 
       - name: Download the shards' reports
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         timeout-minutes: 10
         with:
           pattern: junit-out-of-reach-*
@@ -430,20 +434,22 @@ jobs:
     # four.
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Install Rust toolchain (pinned in rust-toolchain.toml)
         run: |
           rustup toolchain install
           rustup component add llvm-tools-preview
 
+      # With the dependencies its own lock file names: no newer one runs
+      # here before this line says so.
       - name: Install grcov
-        run: cargo install grcov
+        run: cargo install grcov --version 0.10.9 --locked
 
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -476,25 +482,46 @@ jobs:
             --ignore "*/target/*" \
             -o coverage.lcov
 
-      # A failed scan fails the job, and so main's run (the owner's ruling
-      # of 16 December 2026): a token that is rejected or has lapsed is
-      # seen at once, where `continue-on-error` hid one from April to
-      # December. Its cost: an outage of SonarCloud turns this job red too,
-      # and a rerun clears it. A hang is bounded by the timeout.
-      - name: Upload coverage to SonarCloud
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: SonarSource/sonarqube-scan-action@v6
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
-        timeout-minutes: 10
-
-      # An upload that fails or hangs does not fail the job, whose tests
-      # passed: on 11 November this one hung until the runner was lost.
+      # An upload that fails or hangs does not fail this job, whose tests
+      # passed: on 11 November this one hung until the runner was lost. The
+      # job below then has no report, and fails.
       - name: Upload coverage artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         continue-on-error: true
         timeout-minutes: 10
         with:
           name: coverage-report
           path: coverage.lcov
+
+  # The scan, in a job of its own: it holds the token of SonarCloud, and
+  # runs nothing that is built or installed from the sources or from
+  # crates.io. A failed scan fails the job, and so main's run (the owner's
+  # ruling of 16 December 2026): a token that is rejected or has lapsed is
+  # seen at once, where `continue-on-error` hid one from April to
+  # December. Its cost: an outage of SonarCloud turns this job red too, and
+  # a rerun clears it. A hang is bounded by the timeout.
+  scan:
+    name: scan
+    needs: coverage
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The whole history: the scan says who wrote each line, and when.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Download the coverage report
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        timeout-minutes: 5
+        with:
+          name: coverage-report
+
+      - name: Upload coverage to SonarCloud
+        uses: SonarSource/sonarqube-scan-action@fd88b7d7ccbaefd23d8f36f73b59db7a3d246602 # v6.0.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        timeout-minutes: 10

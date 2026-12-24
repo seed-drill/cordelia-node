@@ -424,7 +424,7 @@ If dogfooding shows these differences don't matter in practice, that is our answ
     - A line taken out on purpose, where its file was deleted within the hour and then came back, is put back, up to three times. So is one that the person took out on another device, on purpose, while the device that deleted the memory was away: when that device returns it takes the file and that index, and puts its old line back.
     - A new memory made on another device under the old name, within 90 days, that nobody lists gets the old line.
     - A device that wakes puts a line back after its minute of looks whether or not it has fetched by then: what another device did to the index meanwhile is overtaken, as by any edit made on waking.
-    - The hour, the minute and the 90 days go by this device's clock. A clock set forward ages its records out.
+    - The hour, the minute and the 90 days of the records of index lines go by this device's clock. A clock set forward ages those records out. (Local history goes by a time that another node agreed to: decision 2026-12-23 (forgetting), rule 1.)
     - A memory can be listed twice: where another device lists it in other words as this one puts its line back; where two devices deleted it and had taken out different lines for it, or one of them takes another line for it from a version that stood beside; where two versions beside have different lines for it; where it comes back listed by a link that this rule does not read (`./notes.md`); where a new memory is made under the old name within 90 days, and its file arrives a minute or more before its line.
     - A line can be put back for a file that goes again: another device deletes the memory once more, and this one has not heard, or has the delete under a key it does not hold yet. The line then points at no file until someone takes it out.
     - A line taken from a version that stood beside the channel's can be one that the channel's version had dropped on purpose.
@@ -444,7 +444,7 @@ If dogfooding shows these differences don't matter in practice, that is our answ
   - Files that take no part in sync (too large, not text, links), and text written and overwritten between two cycles, which the adapter never saw.
   - A device on a version before history, and a node left running across an upgrade until it is restarted: they keep nothing.
   - A device of yours that was taken over and floods history: the oldest records go first.
-  - A clock that is wrong when a version is kept, or set far ahead: age goes by the clock.
+  - A clock that is wrong when a version is kept: its age counts from that time. One set far ahead later deletes nothing (decision 2026-12-23 (forgetting), rule 1).
   - The index line of a file that a restore brings back: a restore puts back the file it is asked for. Its line returns only if the index is restored too, or the file is listed again.
 
 ## 10. Done means

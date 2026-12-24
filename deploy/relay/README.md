@@ -50,9 +50,22 @@ anyone can run a relay the same way (see the end).
 - **UDP 9474 reachable from the internet,** at the same port number, for
   example by a port-forward from the site's public IPv4. The host also needs
   outbound UDP, to reach the other relay.
+- **Each device's own address must reach the relay.** The relay's limits go
+  by the address a connection comes from. Behind a UDP proxy, a load
+  balancer or a container network that shows the relay one address for all,
+  those limits hold for everybody together, and one stranger who goes over
+  them has every new connection refused for 15 minutes. `compose.yml` uses
+  the host's network, which has no such problem. Step 4 checks it.
 - **The host firewall open for it.** The relay uses the host's network
   directly, so the host firewall applies: `sudo ufw allow 9474/udp`. Nothing
-  else needs opening; the relay's API listens on 127.0.0.1:9473 only.
+  else needs opening: the relay's API is a socket on its data volume, and
+  has no port.
+
+- **A clock kept right,** from a time source that you trust (most hosts run
+  `systemd-timesyncd` or `chrony`). A relay whose clock is more than 5 minutes
+  wrong connects to no node whose clock is right. It deletes nothing by age
+  until any node connects with the same wrong time, such as another node on
+  the same machine. Then what it holds goes too early.
 
 ## 2. Choose exactly what to deploy
 
@@ -65,7 +78,7 @@ cp deploy/relay/relay.env.example deploy/relay/.env
 Then edit `deploy/relay/.env`:
 
 - `RELAY=relay1` or `RELAY=relay2`.
-- **A release (preferred):** `CORDELIA_VERSION` (e.g. `v0.2.0-alpha.27`) and
+- **A release (preferred):** `CORDELIA_VERSION` (e.g. `v0.2.0-alpha.28`) and
   `CORDELIA_SHA256`, the sha256 of `cordelia-linux-amd64` from that release's
   page (its `.sha256` file). The image build downloads the binary and refuses
   it if the hash differs.
@@ -113,7 +126,7 @@ whole (decision 2026-10-22, memory across connections, §3.1).
   beside the container's 1 GiB, for example 2 GB.
 
 Releases before 0.2.0-alpha.27 hold far fewer at worst. A relay should run
-0.2.0-alpha.27 or later.
+0.2.0-alpha.28 or later.
 
 To give the container 1 GiB, leave `compose.yml` as it is and add an
 override file beside it on the host, `deploy/relay/compose.memory.yml`:
@@ -156,7 +169,9 @@ relay to one core, and so to 6 MiB for its cores.
    last heard from. That last, IDLE, is the time since a packet last came
    in on the connection, as of the last tick (10 s). A peer that is still
    there sends one at least every 15 s. One that has gone silent shows
-   longer, until the connection closes after 60 s.
+   longer, until the connection closes after 60 s. **Check the addresses:**
+   two devices on different networks must show two different addresses,
+   each the public address of its own network.
 3. **Restart keeps the identity.** `docker restart cordelia-relay1`, then
    `docker logs --tail 5 cordelia-relay1`: the same node key, and no "first
    start" line.
@@ -277,11 +292,23 @@ Nothing is lost for good by a drop while a device holds the channel: every
 device holds its channels whole, and sends a relay what it lacks. A relay
 that stays full needs a larger cap.
 
-The same counts are on the node's `/api/v1/metrics` (Prometheus format,
-127.0.0.1:9473, bearer token in `node-token` on the data volume) as
+The same counts are on the node's `/api/v1/metrics` (Prometheus format) as
 `cordelia_peers_seen`, `cordelia_peers_returning`, `cordelia_peers_new`,
 `cordelia_channels_active`, `cordelia_items_stored` and
 `cordelia_content_bytes_stored`.
+
+**If you scraped `127.0.0.1:9473/api/v1/metrics`,** nothing listens there
+any more. The API is a Unix socket, `api.sock`, in the relay's data
+directory, and it answers only the user that runs the relay
+([decision 2026-12-23](../../docs/decisions/2026-12-23-the-local-api-on-a-socket.md)).
+There is no token. Scrape the metrics listener below instead: it has the
+connections, the requests, the refusals and the bytes. For the counts above,
+which need the database, run `cordelia stats --json` in the container. A
+program that runs as the relay's user (uid 10001) can also ask the socket:
+
+```bash
+curl --unix-socket <data directory>/api.sock http://localhost/api/v1/metrics
+```
 
 ### The log, for a log store
 
@@ -303,7 +330,8 @@ Each line is then one JSON object: `timestamp`, `level`, `message`,
 fields beside them. No event has a field of its own with one of those
 names. `[logging] format = "json"` in the relay's config does the same.
 An empty `CORDELIA_LOG_FORMAT` counts as not set, so the config's format
-stays.
+stays. JSON lines are for a store and not for a terminal: a character past
+ASCII is in them as it is, a control character among them.
 
 A few lines stay text. The two lines of `entrypoint.sh` before the node
 starts are text. Where the config cannot be read, or its format is
@@ -320,9 +348,19 @@ them.
 `RUST_LOG` still sets a level for each part of the node, as
 `cordelia=info,cordelia_network=debug`.
 
+**What the log says of a device.** At `info`, a line names a device by the
+first eight characters of its key after `cordelia_pk1`, as `cordelia peers`
+shows it, with the times at which it connected and went. That name is a hint
+and no proof: anyone can make a key that begins as another does. Its
+address is there only where it was refused for going over a limit. At
+`debug` its whole key and its address are in the log.
+Docker keeps about 250 MB of the log, which on a small relay may be months.
+Whoever reads the log can tell from it when a device whose key they know
+was connected.
+
 ### Metrics, apart from the API
 
-The relay's API stays on 127.0.0.1, and it needs the node's token. A
+The relay's API answers only its own user, on its own machine. A
 monitoring host scrapes a listener of its own instead. It is off by
 default. To turn it on, give its address and port in `deploy/relay/.env`,
 then make the container again:
@@ -403,8 +441,9 @@ too, after `compose.yml`, or the container comes back at 512 MiB.
 
 Read the release's upgrade notes first.
 
-**Upgrading to this version: every relay and every device the same day,
-relays first.** This version names protocol version 2 at the handshake and
+**From 0.2.0-alpha.24 or later, upgrade a relay first, then the devices.**
+They work together meanwhile. **From 0.2.0-alpha.23 or before, upgrade every
+relay and every device the same day, relays first.** This version names protocol version 2 at the handshake and
 takes no other; a node of 0.2.0-alpha.23 or before names 1. The two refuse
 each other, both ways: a device of alpha.23 reaches no relay of this
 version, and a relay of alpha.23 carries nothing for a device of this
@@ -416,13 +455,13 @@ Before you upgrade a relay, **list by key each relay that this one works
 with** (section 7). A default relay named without a key has the key that is
 compiled in.
 
-**Only a relay of 0.2.0-alpha.19 to 0.2.0-alpha.23 is taken over**
+**Only a relay of 0.2.0-alpha.19 or later is taken over**
 ([decision 2026-11-10](../../docs/decisions/2026-11-10-removing-the-older-kind.md),
 rules 4 to 6). When one of alpha.19 first starts on this version, one step
 of the schema (step 34) drops what it held of the older kind, in one
-transaction, and the log says how long it took. Steps 35 and 36 follow,
-for any of them: on a relay, step 35 counts again the room each channel
-takes. The database file keeps its size:
+transaction, and the log says how long it took. The steps after it follow,
+for any relay that has not made them: step 35 counts again the room each
+channel takes. The database file keeps its size:
 SQLite uses the room again. A relay of an earlier release does not start
 on this version: it says so, and changes nothing. Upgrade it to
 0.2.0-alpha.19 first (`CORDELIA_VERSION=v0.2.0-alpha.19` and its
@@ -439,6 +478,11 @@ says so, and stops.
   database at a later schema version than its own names both versions,
   changes nothing, and stops: install the later version again. One from
   before 0.2.0-alpha.19 is refused the same way, as above.
+- **To go back to an earlier version,** set its pin, with the relay stopped,
+  and do one of two things to the data volume. Put back a copy of it that you
+  made before the upgrade, with the relay stopped. Or delete `cordelia.db`,
+  `cordelia.db-wal` and `cordelia.db-shm` from it, and leave the rest: the
+  relay then starts empty with its own key, and is filled again, as below.
 
 The identity stays on the `cordelia-relay1-data` volume. Do not delete that
 volume, and keep a copy of the key somewhere safe. Devices know a relay by
@@ -454,6 +498,42 @@ sent. It takes at most 256 new channels an hour from one address, and 2 MB
 a minute from one device, so a large refill takes a while. A channel that comes back
 is new from then: the relay has held it since it took it again, unless a
 relay it works with has held it longer.
+
+### If you restore the database, or the relay was in other hands
+
+**Keep a copy of the key, and not of the database.** A relay that starts
+with its key and an empty database is filled again by its devices, as
+above.
+
+A database restored from a backup is behind, and does not know it. A
+device keeps its place in each channel at each relay, and does not send
+again what the relay said it stored. So **give each channel a new mark
+before you start the relay again**. With the relay stopped, on the host
+(`sudo apt-get install -y sqlite3` first):
+
+```bash
+docker compose -f deploy/relay/compose.yml stop
+sudo sqlite3 "$(docker volume inspect -f '{{.Mountpoint}}' cordelia-relay1-data)/cordelia/cordelia.db" \
+  "UPDATE relay_channels SET mark = randomblob(8);"
+docker compose -f deploy/relay/compose.yml start
+```
+
+Each device then reads each of its channels there from the start, and sends
+the relay all that it holds of them. So a device that was off for more than
+90 days can bring back a file that was deleted since.
+
+If you leave this out, the relay is put right more slowly. A device whose
+place is past the relay's last is handed the channel from its start. Any
+other reads each channel again once a week, and sends what the relay lacks
+of its own (decision 2026-10-04 §16).
+
+Do the same, or start with an empty database, if somebody else had control
+of the relay for a while and you keep its key. While they had it, it could
+tell a device to pass entries over, and say that it stored what it threw
+away. It could read nothing. **If they may have read its key, do not keep
+it.** Whoever has the key can answer as your relay from anywhere. Start with
+an empty data volume, which makes a new key, and give that key to each
+device's config and to each relay that this one works with.
 
 Up to 0.2.0-alpha.4 a relay asked only its hot peers. Two relays that list
 each other are each other's hot peer, so their devices were not asked. With
@@ -496,11 +576,12 @@ A relay can only ever see ciphertext, whoever runs it.
 2026-10-04 §2.4): channel IDs, and all of a person's change at once when a
 device is removed; authors' keys; slots, revisions, and which entries are
 deletes; sizes by class (an entry's content is padded to a power of two);
-timing; which connection proved which channel; each pair of devices that
-meet in a pair channel; each time a recovery phrase is used; and, in the ID
-of the phrase's channel, one thing that stays the same for a person for as
-long as the phrase does and that each of their devices presents. It learns
-no content, no name of a file or a project, and no key.
+timing; which connection proved which channel, and so which device keys
+belong to one person; each pair of devices that meet in a pair channel; each
+time a recovery phrase is used; and, in the ID of the phrase's channel, one
+thing that stays the same for a person for as long as the phrase does and
+that each of their devices presents. It learns no content, no name of a file
+or a project, and no secret key.
 
 **What is not defended** (decision 2026-10-04 §2.5), which an operator
 should know:

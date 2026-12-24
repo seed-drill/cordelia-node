@@ -657,9 +657,11 @@ fn what_a_removed_device_wrote_comes_in_only_by_from_with_the_phrase() {
     // With the phrase: the new file comes in, into its empty slot. The
     // version above the laptop's stays where it is without the second
     // yes. (What the node is sent is passed on by this test, and kept.)
-    let through = PassesOn::to(laptop.http);
-    let mut at =
-        laptop.at_terminal_through(through.port, &["sync", "carry", "lab", "--from", "desktop"]);
+    let through = PassesOn::to(&laptop);
+    let mut at = laptop.at_terminal_through(
+        &through.data_dir,
+        &["sync", "carry", "lab", "--from", "desktop"],
+    );
     at.says("Copy in 1 version where").types("yes");
     at.says("Also copy in 1 version newer").types("no");
     at.says("Type your recovery phrase, one word at a time")
@@ -862,8 +864,9 @@ fn a_generation_that_a_device_never_held_is_read_with_the_phrase() {
     // With the phrase, the generation between is read, and the phone's
     // file comes in. (What the node is sent is passed on by this test,
     // and kept.)
-    let through = PassesOn::to(desktop.http);
-    let mut at = desktop.at_terminal_through(through.port, &["sync", "carry", "lab", "--phrase"]);
+    let through = PassesOn::to(&desktop);
+    let mut at =
+        desktop.at_terminal_through(&through.data_dir, &["sync", "carry", "lab", "--phrase"]);
     at.says("Read those changes of lab").types("yes");
     at.says("Type your recovery phrase, one word at a time")
         .types(&words);
@@ -1058,7 +1061,9 @@ fn a_carried_name_is_not_let_go_while_no_relay_holds_what_it_brought() {
         "{refused}"
     );
     assert!(
-        refused.contains(": has none of it. It had no room for 2 of them, the last time "),
+        refused.contains(
+            ": has none of it. 2 of them wait to go there again. The relay last had no room "
+        ),
         "{refused}"
     );
     assert!(

@@ -95,6 +95,30 @@ pub fn forget_places(conn: &Connection, id: i64) -> Result<(), CordeliaError> {
     Ok(())
 }
 
+/// No relay is taken to hold what the store holds of `own`'s in the shared
+/// channel `channel`, of row `id`, though each said that it does (decision
+/// 2026-10-10 §6.3): a read from the start says so again of each that the
+/// relay hands, and the others are pushed there again. An answer of another
+/// kind stays, and so does one about an entry the store holds no more.
+pub fn ask_again_what_is_held(
+    conn: &Connection,
+    id: i64,
+    channel: &[u8; 32],
+    own: &[u8; 32],
+) -> Result<(), CordeliaError> {
+    conn.execute(
+        "DELETE FROM shared_relay_sent
+         WHERE channel = ?1 AND answer = ?2 AND EXISTS (
+             SELECT 1 FROM entries
+             WHERE channel_id = ?3 AND author = ?4
+               AND entries.slot = shared_relay_sent.slot
+               AND entries.rev = shared_relay_sent.rev)",
+        params![id, Answer::Holds.to_sql(), &channel[..], &own[..]],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
 /// Everything here of the channel of row `id` goes: its places, the
 /// answers to its pushes, and a take-out of it or of its keys.
 pub fn forget(conn: &Connection, id: i64) -> Result<(), CordeliaError> {

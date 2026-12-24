@@ -120,14 +120,25 @@
 //! begins the reads again from the start that are due, and ends in steps
 //! every take-out of shared entries that is begun.
 //!
+//! ## A channel read again from its start
+//!
+//! A device believes a relay in the place to go on from, and in what it
+//! says it stored. So each whole pass has at most one channel of the
+//! device's own, at each relay, read again there from its start, where that
+//! was last begun a week ago or longer
+//! ([`cordelia_api::at_relays::from_start`], decision 2026-10-04 §16). At
+//! the end of any read from the start, what of the device's own the relay
+//! said it stored and did not hand is sent there again, but for what
+//! another device wrote over.
+//!
 //! ## What it keeps
 //!
 //! In its database, for each relay and channel: its place there, and how
 //! far it has sent (`cordelia_storage::at_relays`). In memory, and gone
 //! with the connection: which entry it showed whole there, and which
 //! channels it proved there and when, as the relay remembers them. Where
-//! channels that it no longer proves hold places there that a channel of
-//! its own needs, it has the connection made again
+//! channels that it no longer proves hold places there that another
+//! channel needs, it has the connection made again
 //! ([`DeviceEntries::make_again_where_full`], decision 2026-10-17 §4). In
 //! memory, for as long as the node
 //! runs: what a status reads, and how long a channel that found no room
@@ -143,6 +154,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cordelia_api::adding::{self, Accepted, drop_old_hand_overs, write_over_dropped};
+use cordelia_api::at_relays::from_start::{self, Handed};
 use cordelia_api::at_relays::known::{self, Known, RelayId};
 use cordelia_api::at_relays::{
     self, Answered, Batch, Found, Kind, Most, Own, Page, PageTaken, Places, Pushed, Sent, Stands,
@@ -159,11 +171,12 @@ use cordelia_api::{marks, members_read, sender, shared_pass};
 use cordelia_core::load::Kind as TakeKind;
 use cordelia_core::lock::{LockWhole, take_as, taking};
 use cordelia_core::protocol::{
-    CHANNEL_PROOF_AGAIN_SECS, DEVICE_DELETE_SWEEP_INTERVAL_SECS, ENTRY_OVERHEAD_BYTES,
-    ENTRY_PAGE_MAX_ENTRIES, ENTRY_WIRE_OVERHEAD_BYTES, MAX_CHANGE_HEADS,
+    CARRY_TURN_BYTES, CHANNEL_PROOF_AGAIN_SECS, DEVICE_DELETE_SWEEP_INTERVAL_SECS,
+    ENTRY_OVERHEAD_BYTES, ENTRY_PAGE_MAX_ENTRIES, ENTRY_WIRE_OVERHEAD_BYTES, MAX_CHANGE_HEADS,
     MAX_CHANNELS_PROVED_ON_A_CONNECTION, MAX_ITEM_BYTES, OUTBOX_BYTES_PER_MINUTE,
-    OUTBOX_FLUSH_INTERVAL_SECS, OUTBOX_REFUSED_RETRY_MAX_SECS, PUSH_BYTES_PER_PEER_PER_MINUTE,
-    RELAY_ENTRY_PULL_PAGES, SHARED_BYTES_PER_MINUTE, SHARED_PUSH_BYTES_PER_MINUTE,
+    OUTBOX_FLUSH_INTERVAL_SECS, OUTBOX_REFUSED_RETRY_MAX_SECS, PLACES_LET_GO_SHARE,
+    PUSH_BYTES_PER_PEER_PER_MINUTE, RELAY_ENTRY_PULL_PAGES, RELAY_READS_SHORT_SECS,
+    SHARED_BYTES_PER_MINUTE, SHARED_PUSH_BYTES_PER_MINUTE, SHARES_ASK_MAX_SECS,
     SHOW_ANSWER_ROOM_BYTES, SMALL_PAGE_BYTES, entry_cost, left_proofs_kept_back,
 };
 use cordelia_crypto::entry::{CheckedEntry, Entry};
@@ -182,6 +195,19 @@ pub use leave::{
     Refused, SharePairRead, SharedAsk, SharedDone, SharedRefused,
 };
 pub use reach::{Reach, Said};
+
+/// How long no whole pass has read everything at a relay, nor brought
+/// anything new from it, before the status says so (decision 2026-10-19 §4,
+/// rule 15). And how long a read of a channel from its start keeps another
+/// from being begun at that relay.
+const READS_SHORT: Duration = Duration::from_secs(RELAY_READS_SHORT_SECS);
+
+/// How long each relay is read in one asking for shares, over every key of
+/// it (decision 2026-10-10 §3.3).
+const SHARES_ASK_MAX: Duration = Duration::from_secs(SHARES_ASK_MAX_SECS);
+
+/// How long each relay was read for in one asking for shares.
+type AskedFor = HashMap<LinkId, Duration>;
 
 /// How long a proof stands before the channel's key is proved again on a
 /// connection that lasts.
@@ -293,6 +319,22 @@ impl Turn {
             _whole: Some(claim),
         })
     }
+}
+
+/// The turn of each kind of asking, by its kind and the relay's name.
+type AskingNow = HashMap<(Asking, String), Arc<tokio::sync::Mutex<()>>>;
+
+/// What a whole pass asks its relays for beside its turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Asking {
+    /// What the device of a typed key hands over, at one relay.
+    HandOver,
+    /// ML-KEM keys, this device's own among them, at one relay.
+    KemKeys,
+    /// The shares of the keys typed for a channel, at relay after relay.
+    Shares,
+    /// The shares of the keys that a repository's list names, as above.
+    ListedShares,
 }
 
 /// Which pass.
@@ -430,17 +472,34 @@ struct OfLink {
     /// the device no longer proves hold places there that its own need
     /// ([`DeviceEntries::make_again_where_full`]), and what it answered.
     made_again: Option<MadeAgain>,
+    /// Whether a channel that is none of the device's own found no place
+    /// on it: a shared channel, a share's pair channel or a key channel.
+    no_place: bool,
     /// Whether the relay answered that it holds this device's signed
     /// ML-KEM key in its key channel (decision 2026-12-16 (post-quantum
     /// seals), rule 7): it is pushed on each connection until it does.
     kem_held: bool,
 }
 
+impl OfLink {
+    /// Whether `channel`, none of the device's own, has a place among the
+    /// `most` proofs of the connection, beside one for each of `own`, the
+    /// device's own channels. Where it has none, that is kept
+    /// ([`Self::no_place`]).
+    fn has_place_beside(&mut self, own: &[[u8; 32]], channel: &[u8; 32], most: usize) -> bool {
+        let own_not_proved = own.iter().filter(|own| !self.proved.contains_key(*own));
+        let has =
+            self.proved.contains_key(channel) || self.proved.len() + own_not_proved.count() < most;
+        self.no_place |= !has;
+        has
+    }
+}
+
 /// A connection that the device asked the node to make again (decision
 /// 2026-10-17 §4).
 struct MadeAgain {
     /// Whether a channel of the device's memory had no place there: else
-    /// the messages channel alone.
+    /// the messages channel alone, or one that is none of its own.
     memory: bool,
     /// The node's answer, until it is read.
     answer: Option<tokio::sync::oneshot::Receiver<bool>>,
@@ -465,9 +524,12 @@ enum Remade {
     /// It is, for a channel of the device's memory that has no place
     /// there: the pass at this relay ends, and is short.
     Memory,
-    /// It is, for the messages channel alone: the pass goes on, and
-    /// passes the messages channel over, which makes no pass short
-    /// (decision 2026-10-09 §2.1).
+    /// It is, for the messages channel alone, or for a channel that is
+    /// none of the device's own: the pass is not ended for it. It passes
+    /// the messages channel over where that has no place, which makes no
+    /// pass short (decision 2026-10-09 §2.1). The node closes the
+    /// connection as soon as it is asked, and the pass at this relay is
+    /// short where it had more to ask.
     Messages,
 }
 
@@ -517,6 +579,84 @@ struct OfRelay {
     /// the one after the channel that last pushed (§8.4, channels in turn).
     shared_push_next: Option<[u8; 32]>,
     shared: SharedCounts,
+    /// Since when its whole passes have been short, with nothing new from
+    /// it, one after another (decision 2026-10-19 §4, rule 15). None where
+    /// the last one was not.
+    short: Option<Short>,
+}
+
+/// The whole passes at a relay that ended short and brought nothing new, one
+/// after another (decision 2026-10-19 §4, rule 15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Short {
+    /// When the first of them ended, by the node's own clock and by the time
+    /// of day.
+    since: (Instant, i64),
+    /// When the last of them ended.
+    last: Instant,
+}
+
+impl Short {
+    /// What is kept once a pass that is one of them ended at `now`. Where
+    /// the last ended READS_SHORT ago or longer, this is the first again: a
+    /// device that comes back after a night away counts nothing of the
+    /// evening before.
+    fn after(kept: Option<Short>, now: (Instant, i64)) -> Short {
+        let since = kept
+            .filter(|short| short.goes_on(now.0))
+            .map_or(now, |short| short.since);
+        Short { since, last: now.0 }
+    }
+
+    /// Whether the last of them ended less than READS_SHORT before `now`.
+    fn goes_on(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last) < READS_SHORT
+    }
+
+    /// Since when a status says so at `now`, by the time of day: where they
+    /// go on, and have for READS_SHORT.
+    fn said(&self, now: Instant) -> Option<i64> {
+        let long = now.saturating_duration_since(self.since.0) >= READS_SHORT;
+        (long && self.goes_on(now)).then_some(self.since.1)
+    }
+}
+
+/// What a pass read of the channels of the device's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Read {
+    /// Every channel to its end, at every relay it is said of.
+    all: bool,
+    /// The personal channel to its end, at one of them at least. It is
+    /// asked no more than that, also where another relay's turn applied a
+    /// change since: the door that applies a change works the person's lists
+    /// out in the same transaction (`cordelia_api::take`), and doing it
+    /// again at the end of the pass finds the same.
+    personal: bool,
+    /// Something the store did not hold, of a channel that was not read to
+    /// its end, the messages channel aside.
+    new: bool,
+}
+
+impl Read {
+    const NOTHING: Read = Read {
+        all: false,
+        personal: false,
+        new: false,
+    };
+    /// Of a device with no channel of its own to read.
+    const ALL: Read = Read {
+        all: true,
+        personal: true,
+        new: false,
+    };
+}
+
+/// A channel that a relay is handing from its start.
+struct FromStart {
+    /// What it has handed so far.
+    handed: Handed,
+    /// When it began.
+    began: Instant,
 }
 
 /// What became of the shows of one round at a relay.
@@ -557,6 +697,9 @@ struct Left {
     /// follows is still offered.
     all: bool,
 }
+
+/// A relay by its key, and a channel by its ID.
+type There = ([u8; 32], [u8; 32]);
 
 /// A relay by its key, a channel by its ID, and the part of it.
 type Part = ([u8; 32], [u8; 32], Which);
@@ -605,9 +748,13 @@ pub struct DeviceEntries {
     wake_asked: Mutex<Option<Instant>>,
     /// One turn at a time at each relay, by the relay's name.
     turns: Mutex<HashMap<String, Arc<Turn>>>,
-    /// One asking at a time at each relay for what the device of a typed
-    /// key hands over, by the relay's name.
-    asking: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// What each relay, by its key, has handed so far of each channel that
+    /// it is handing from its start (decision 2026-10-04 §16). Taken with
+    /// the database's lock held, and never the other way round.
+    handed: Mutex<HashMap<There, FromStart>>,
+    /// One asking of each kind at a time ([`Self::asks_alone`]), by its kind
+    /// and the relay's name, or by none where it asks relay after relay.
+    asking: Mutex<AskingNow>,
     /// One round at a time of a read of a channel of the device's own
     /// (decision 2026-10-17 §4.2).
     own_rounds: tokio::sync::Mutex<()>,
@@ -673,6 +820,7 @@ impl DeviceEntries {
             waking: tokio::sync::Mutex::new(()),
             wake_asked: Mutex::default(),
             turns: Mutex::default(),
+            handed: Mutex::default(),
             asking: Mutex::default(),
             own_rounds: tokio::sync::Mutex::new(()),
             reach,
@@ -736,7 +884,7 @@ impl DeviceEntries {
     ///
     /// The whole pass also asks each relay for what the device of a key
     /// typed at `cordelia accept` hands over, beside everything else and
-    /// whatever state the device is in ([`Self::asks_for_hand_overs`]).
+    /// whatever state the device is in ([`Self::asks_for_a_hand_over`]).
     /// A whole pass is counted as it begins and as it ends, for a
     /// command that waits for one ([`cordelia_api::state::OwnChannels`]).
     ///
@@ -805,15 +953,16 @@ impl DeviceEntries {
                 Ok(false) => {}
                 Err(e) => tracing::debug!(error = %e, "could not write this device's ML-KEM key"),
             }
-            let typed = adding::keys_that_read(&lock(&self.state.db), self.unix());
-            let typed = typed.unwrap_or_default();
-            for link in links.iter().filter(|_| !typed.is_empty()) {
-                let (engine, link, typed) = (Arc::clone(self), (*link).clone(), typed.clone());
-                // A task of its own takes the lock as the pass does
-                // (decision 2026-10-22 §1.1, rule 4), and so below.
-                asking.spawn(take_as(TakeKind::Pass, async move {
-                    engine.asks_for_hand_overs(&link, &typed).await
-                }));
+            let typed = adding::key_that_reads(&lock(&self.state.db), self.unix());
+            if let Ok(Some(typed)) = typed {
+                for link in &links {
+                    let (engine, link, typed) = (Arc::clone(self), (*link).clone(), typed.clone());
+                    // A task of its own takes the lock as the pass does
+                    // (decision 2026-10-22 §1.1, rule 4), and so below.
+                    asking.spawn(take_as(TakeKind::Pass, async move {
+                        engine.asks_for_a_hand_over(&link, &typed).await
+                    }));
+                }
             }
             // The keys typed for a channel are read at every relay of the
             // device's own by key, one after another, so that the shares
@@ -830,7 +979,12 @@ impl DeviceEntries {
             // So are the keys the node typed at a read of a repository's
             // list, once after each read (decision 2026-11-06 (joining),
             // rule 4.4).
-            let listed = members_read::to_ask(&lock(&self.state.db), self.unix());
+            let reached: Vec<[u8; 32]> = links
+                .iter()
+                .filter(|link| self.is_own_by_key(link))
+                .map(|link| link.relay().0)
+                .collect();
+            let listed = members_read::to_ask(&lock(&self.state.db), &reached, self.unix());
             let listed = listed.unwrap_or_default();
             if !listed.is_empty() {
                 let engine = Arc::clone(self);
@@ -840,12 +994,15 @@ impl DeviceEntries {
                 }));
             }
         }
-        let read_all = self.pass_at(relays, &links, kind).await;
-        // At a whole fetch of the device's own channels, the personal
-        // channel's among them, the device works out the person's lists of
-        // shared channels again, and writes its own where it differs
-        // (decision 2026-10-10 §3.4, "what a device writes").
-        if whole && read_all {
+        let read = self.pass_at(relays, &links, kind, number).await;
+        // Where at least one relay handed the personal channel to its end,
+        // the device works out the person's lists of shared channels again,
+        // and writes its own where it differs (decision 2026-10-10 §3.4,
+        // "what a device writes"). One is enough: the lists are worked out
+        // from all that the device holds, whichever relay handed it, so a
+        // relay that never lets a read finish keeps nothing from it that
+        // another handed.
+        if whole && (read.all || read.personal) {
             let now = self.unix();
             let followed = cordelia_api::lists::fetched_whole(
                 &lock(&self.state.db),
@@ -857,11 +1014,12 @@ impl DeviceEntries {
                 Ok(false) => {}
                 Err(e) => tracing::debug!(error = %e, "could not work the shared lists out"),
             }
-            // Only now, with every channel of its own read to its end at
-            // each relay reached and the lists worked out under the change
+            // Only with every channel of its own read to its end at each
+            // relay reached, and the lists worked out under the change
             // applied: a reset by another device of the person's is
-            // followed, and is not made twice.
-            if followed.is_ok() {
+            // followed, and is not made twice. One relay is not enough
+            // here: another may hold the reset that it lacks.
+            if followed.is_ok() && read.all {
                 self.shared_once_after_the_upgrade();
                 self.shared_reset_after_the_switch();
             }
@@ -887,7 +1045,7 @@ impl DeviceEntries {
             // at every relay it reached, says so before it ends: a
             // command that waited for it has not been fetched everything
             // (decision 2026-10-04 §7.1, step 1).
-            if !read_all {
+            if !read.all {
                 self.state.own_channels.whole_pass_was_short(number);
             }
             self.state.own_channels.whole_pass_ended(number);
@@ -939,6 +1097,7 @@ impl DeviceEntries {
                 by,
                 only,
                 from,
+                one_turn,
                 until,
                 answer,
             } => {
@@ -958,6 +1117,7 @@ impl DeviceEntries {
                             relay: name,
                             read: read_as,
                             key: None,
+                            out_of_time: false,
                         });
                         continue;
                     };
@@ -969,6 +1129,7 @@ impl DeviceEntries {
                             relay: name,
                             read: read_as,
                             key,
+                            out_of_time: false,
                         });
                         continue;
                     }
@@ -1000,6 +1161,7 @@ impl DeviceEntries {
                             relay: name,
                             read: read_as,
                             key,
+                            out_of_time: false,
                         });
                         continue;
                     };
@@ -1007,12 +1169,13 @@ impl DeviceEntries {
                     let place = from.get(&name).copied().unwrap_or(LeftPlace::START);
                     reads.spawn(take_as(TakeKind::Pass, async move {
                         let read = engine
-                            .read_left(&link, &channel, &proof, place, until)
+                            .read_left(&link, &channel, &proof, place, one_turn, until)
                             .await;
                         LeftAt {
                             relay: name,
                             read,
                             key,
+                            out_of_time: false,
                         }
                     }));
                 }
@@ -1042,6 +1205,13 @@ impl DeviceEntries {
     /// reads from the channel's start. A relay that holds the channel
     /// under another mark than `from`'s reads it from the start, and the
     /// place it hands is under the mark it has now.
+    ///
+    /// **With `one_turn` it stops, in part, with the page that brings what
+    /// the relay handed to CARRY_TURN_BYTES** (decision 2026-10-17
+    /// (recovery), rule 14.2): the next channel has its turn there then,
+    /// and this one goes on from its place at its next. What it handed is
+    /// counted as the minute counts it ([`counted_as_handed`]), so that no
+    /// channel takes more of the minute by being of many short entries.
     ///
     /// **A page of which nothing is an entry of the channel, though the
     /// relay handed something, is not the channel's end:** what the
@@ -1083,12 +1253,14 @@ impl DeviceEntries {
         channel: &[u8; 32],
         proof: &[u8; 64],
         from: LeftPlace,
+        one_turn: bool,
         until: Instant,
     ) -> LeftRead {
         let mut place = (from.mark, from.next);
         let reached = |(mark, next): (Mark, u64)| LeftPlace { mark, next };
         let mut read: Vec<Vec<u8>> = Vec::new();
         let mut proved = false;
+        let mut in_the_turn = 0u64;
         // When the relay last handed a page, or the read began.
         let mut paged = self.clock.now();
         loop {
@@ -1140,8 +1312,13 @@ impl DeviceEntries {
                 }) => {
                     // What the relay handed counts as taken from it,
                     // whatever is then done with it.
-                    let counted = handed.iter().map(|bytes| counted_as_handed(*bytes)).sum();
+                    let counted: u64 = handed.iter().map(|bytes| counted_as_handed(*bytes)).sum();
                     self.took(link, counted);
+                    // Said page by page to whoever waits for the read: a slow
+                    // relay's turn lasts long (rule 14.8).
+                    let own = &self.state.own_channels;
+                    own.sent_more_at(link.name(), counted);
+                    in_the_turn += counted;
                     {
                         let mut kept = lock(&self.kept);
                         let of = kept.relays.entry(link.name().to_string()).or_default();
@@ -1173,6 +1350,13 @@ impl DeviceEntries {
                         };
                     }
                     place = (mark, next);
+                    if one_turn && in_the_turn >= CARRY_TURN_BYTES as u64 {
+                        return LeftRead::Read {
+                            entries: read,
+                            whole: false,
+                            reached: reached(place),
+                        };
+                    }
                 }
                 // Asked enough for this minute: it waits, and asks again.
                 Err(LeftRefused::AskedEnough) => tokio::time::sleep(LEFT_ROOM_WAIT).await,
@@ -1206,9 +1390,7 @@ impl DeviceEntries {
                     return LeftRead::NotRead(AT_ITS_COUNT.into());
                 }
                 Err(LeftRefused::OwnChannel) if read.is_empty() => {
-                    let own = "it is one of this device's own channels, and this device reads those \
-                         another way";
-                    return LeftRead::NotRead(own.into());
+                    return LeftRead::NotRead(cordelia_api::state::OWN_CHANNEL.into());
                 }
                 Err(LeftRefused::NotAnswered(why)) if read.is_empty() => {
                     return LeftRead::NotRead(why);
@@ -1253,21 +1435,31 @@ impl DeviceEntries {
         proved.len() + kept_back < self.most_proved
     }
 
-    /// Ask the relay at `link` for what the device of each key in `typed`
-    /// hands over, through the one door for that ([`Leave::pair`]):
-    /// keys that a person typed at `cordelia accept` within the last
-    /// hour (decision 2026-10-04 §4.6, §5.1). Says whether a hand-over
+    /// The turn of an asking of the kind `kind` at `relay`, until it is let
+    /// go, or `None` where one runs. A whole pass starts each asking anew, as
+    /// often as the node fetches, and waits for no other pass: beside a relay
+    /// that answers slowly, each would wait for its answer with one page of
+    /// it, and their number would grow with the wait (decision 2026-10-22
+    /// (memory), rule 17).
+    fn asks_alone(&self, kind: Asking, relay: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let turn = {
+            let mut asking = lock(&self.asking);
+            Arc::clone(asking.entry((kind, relay.to_string())).or_default())
+        };
+        turn.try_lock_owned().ok()
+    }
+
+    /// Ask the relay at `link` for what the device of the key `typed`
+    /// hands over, through the one door for that ([`Leave::pair`]): the
+    /// key that a person typed at `cordelia accept` within the last hour
+    /// (decision 2026-10-04 §4.6, §5.1, §16). Says whether a hand-over
     /// was taken, or what the device keeps of its person's changes changed
     /// by one that was refused.
     ///
     /// One asking runs at a time at a relay: one that finds another
     /// running there does nothing.
-    async fn asks_for_hand_overs(&self, link: &Link, typed: &[TypedKey]) -> bool {
-        let asking = {
-            let mut asking = lock(&self.asking);
-            Arc::clone(asking.entry(link.name().to_string()).or_default())
-        };
-        let Ok(_asking) = asking.try_lock() else {
+    async fn asks_for_a_hand_over(&self, link: &Link, typed: &TypedKey) -> bool {
+        let Some(_asking) = self.asks_alone(Asking::HandOver, link.name()) else {
             return false;
         };
         let sync_on = |db: &Connection| cordelia_api::commands::sync_is_on(db).unwrap_or(true);
@@ -1276,23 +1468,21 @@ impl DeviceEntries {
         // (rule 19).
         let kept_before = at_relays::what_it_keeps(&lock(&self.state.db));
         let mut taken = false;
-        for key in typed {
-            let read = self.leave.pair(&self.state, link, key, sync_on).await;
-            match read {
-                Ok(PairRead::Read(each)) => {
-                    for accepted in &each {
-                        tracing::info!(
-                            relay = link.name(),
-                            "what a typed key's device handed over: {}",
-                            accepted.says()
-                        );
-                        taken |= !matches!(accepted, Accepted::Refused(_));
-                    }
+        let read = self.leave.pair(&self.state, link, typed, sync_on).await;
+        match read {
+            Ok(PairRead::Read(each)) => {
+                for accepted in &each {
+                    tracing::info!(
+                        relay = link.name(),
+                        "what a typed key's device handed over: {}",
+                        accepted.says()
+                    );
+                    taken |= !matches!(accepted, Accepted::Refused(_));
                 }
-                Ok(PairRead::NotNow | PairRead::NotHeld) => {}
-                Err(e) => {
-                    tracing::debug!(relay = link.name(), error = ?e, "could not ask for a hand-over");
-                }
+            }
+            Ok(PairRead::NotNow | PairRead::NotHeld) => {}
+            Err(e) => {
+                tracing::debug!(relay = link.name(), error = ?e, "could not ask for a hand-over");
             }
         }
         let kept_after = at_relays::what_it_keeps(&lock(&self.state.db));
@@ -1301,14 +1491,26 @@ impl DeviceEntries {
 
     /// [`Self::pass`], for the channels of the device's own. Says
     /// whether the pass read every channel to its end at every relay it
-    /// reached: where it has no channel to read, it has.
-    async fn pass_at(self: &Arc<Self>, relays: &[Relay], links: &[&Link], kind: Pass) -> bool {
+    /// reached, and the personal channel at one of them at least: where it
+    /// has no channel to read, it has. `number` is a whole pass's: each
+    /// relay at which it read everything is noted with it as that relay's
+    /// turn ends
+    /// ([`cordelia_api::state::OwnChannels::whole_pass_read_all_at`]), so
+    /// that a carry goes by the relays that gave it, and waits for no
+    /// other's turn (decision 2026-10-17 (recovery), rule 14.4).
+    async fn pass_at(
+        self: &Arc<Self>,
+        relays: &[Relay],
+        links: &[&Link],
+        kind: Pass,
+        number: Option<u64>,
+    ) -> Read {
         let stands = at_relays::stands(&lock(&self.state.db));
         let stands = match stands {
             Ok(stands) => stands,
             Err(e) => {
                 tracing::debug!(error = %e, "could not read where this device stands");
-                return false;
+                return Read::NOTHING;
             }
         };
         // A device that follows no phrase has no channel of its own: it
@@ -1316,7 +1518,7 @@ impl DeviceEntries {
         if stands == Stands::NoPhrase {
             self.observe(relays, stands);
             self.say(relays, stands);
-            return true;
+            return Read::ALL;
         }
         // A device closed by what it knows of removals growing, at the
         // door or at `cordelia accept`, moves where a change it keeps is
@@ -1338,6 +1540,11 @@ impl DeviceEntries {
         // none.
         if self.leave.reaches(&names, links) {
             self.reach.slept();
+            // Nor is what a relay's reads were before the sleep told of
+            // after it (rule 15).
+            for of in lock(&self.kept).relays.values_mut() {
+                of.short = None;
+            }
         }
         self.observe(relays, stands);
         self.forget_gone(links);
@@ -1355,7 +1562,7 @@ impl DeviceEntries {
         // is a person's.
         if matches!(stands, Stands::Stopped(state) if state != State::Fork) {
             self.say(relays, stands);
-            return true;
+            return Read::ALL;
         }
 
         // A device that wakes asks every relay first, in either pass, and
@@ -1365,7 +1572,7 @@ impl DeviceEntries {
         let mut shown: HashMap<LinkId, bool> = HashMap::new();
         if self.leave.is_waking() {
             let Ok(_waking) = self.waking.try_lock() else {
-                return false;
+                return Read::NOTHING;
             };
             let mut shows = tokio::task::JoinSet::new();
             for link in links {
@@ -1384,7 +1591,7 @@ impl DeviceEntries {
             if self.leave.is_waking() {
                 self.whole_pass_once_awake();
                 self.say(relays, stands);
-                return false;
+                return Read::NOTHING;
             }
             // The wake ended in this pass, before its wait ran out: where
             // the pass only sends, a whole pass is asked, so that what
@@ -1400,12 +1607,29 @@ impl DeviceEntries {
             let shown = shown.get(&link.id()).copied();
             let (engine, link) = (Arc::clone(self), (*link).clone());
             turns.spawn(take_as(TakeKind::Pass, async move {
-                engine.turn(&link, kind, shown).await
+                let read = engine.turn(&link, kind, shown).await;
+                if let Some(number) = number.filter(|_| read.all) {
+                    let own = &engine.state.own_channels;
+                    own.whole_pass_read_all_at(number, link.name());
+                }
+                (link, read)
             }));
         }
-        let mut read_all = true;
+        let mut read = Read {
+            all: true,
+            ..Read::NOTHING
+        };
         while let Some(turn) = turns.join_next().await {
-            read_all &= turn.unwrap_or(false);
+            let Ok((link, there)) = turn else {
+                read.all = false;
+                continue;
+            };
+            read.all &= there.all;
+            read.personal |= there.personal;
+            read.new |= there.new;
+            if whole {
+                self.was_read(&link, there);
+            }
         }
         // Where it does not say that it has sent what it carried, it may
         // say that what it carried is at the relays it reaches (decision
@@ -1415,7 +1639,24 @@ impl DeviceEntries {
         }
         let stands = at_relays::stands(&lock(&self.state.db)).unwrap_or(stands);
         self.say(relays, stands);
-        read_all
+        read
+    }
+
+    /// A whole pass read `there` at the relay at `link` (decision 2026-10-19
+    /// §4, rule 15): what is kept of the relay is since when its passes have
+    /// been short with nothing new, whatever became of the connection
+    /// between them. A pass that brought something new of a channel that it
+    /// did not read to its end ends that as a whole one does: a relay signs
+    /// no entry, so what is new came from a device, and a first read of a
+    /// large memory is so at a relay that is well.
+    fn was_read(&self, link: &Link, there: Read) {
+        let now = (self.clock.now(), self.unix());
+        let mut kept = lock(&self.kept);
+        let of = kept.relays.entry(link.name().to_string()).or_default();
+        of.short = match there.all || there.new {
+            true => None,
+            false => Some(Short::after(of.short, now)),
+        };
     }
 
     /// A dial ended with no connection: where that ends the wake of the
@@ -1661,15 +1902,15 @@ impl DeviceEntries {
     /// makes no show of its own, and shows where it finds something to
     /// send and no leave.
     ///
-    /// Says whether the turn read every channel to its end at the relay
-    /// ([`Self::relay_pass`]): a turn that did nothing has not.
-    async fn turn(&self, link: &Link, kind: Pass, shown: Option<bool>) -> bool {
+    /// Says what the turn read to its end at the relay
+    /// ([`Self::relay_pass`]): a turn that did nothing read nothing.
+    async fn turn(&self, link: &Link, kind: Pass, shown: Option<bool>) -> Read {
         let turn = {
             let mut turns = lock(&self.turns);
             Arc::clone(turns.entry(link.name().to_string()).or_default())
         };
         let Some(_turn) = turn.take(kind).await else {
-            return false;
+            return Read::NOTHING;
         };
         let whole = kind == Pass::Whole;
         let gave_leave = match shown {
@@ -1691,8 +1932,8 @@ impl DeviceEntries {
         // that a pass goes through. And one that wakes while this turn
         // runs has no leave from then on, anywhere: the one way in
         // refuses what the turn asks.)
-        let read_all = match whole && gave_leave != Some(true) {
-            true => false,
+        let read = match whole && gave_leave != Some(true) {
+            true => Read::NOTHING,
             false => self.relay_pass(link, kind).await,
         };
         // The shared channels have their pass at each relay after the turn
@@ -1700,7 +1941,7 @@ impl DeviceEntries {
         // show and no leave (decision 2026-10-10 §8.4): a shared channel
         // holds nothing of the device's own up.
         self.shared_pass(link, kind).await;
-        read_all
+        read
     }
 
     /// A closed device's turn at `link`: it pushes the delete it wrote
@@ -1749,6 +1990,10 @@ impl DeviceEntries {
     /// another is read again from its start once a day at most. A node
     /// sweeps when it starts, and where its clock was set back.
     ///
+    /// **It goes by the time that another node agreed to** (decision
+    /// 2026-12-23 (forgetting), rule 1; [`Self::by_age`]): until one has,
+    /// it sweeps nothing.
+    ///
     /// **The time is noted once the sweep has succeeded** (decision
     /// 2026-10-04 §16): one that failed is tried again when the device is
     /// next asked, and not a day later.
@@ -1758,7 +2003,9 @@ impl DeviceEntries {
         if held_up {
             return;
         }
-        let now = self.unix();
+        let Some(now) = self.by_age() else {
+            return;
+        };
         let lately = lock(&self.kept).swept_at.is_some_and(|at| {
             let since = u64::try_from(now.saturating_sub(at));
             since.is_ok_and(|since| since < DEVICE_DELETE_SWEEP_INTERVAL_SECS)
@@ -1766,7 +2013,8 @@ impl DeviceEntries {
         if lately {
             return;
         }
-        let swept = cordelia_api::swept::sweep_deletes(&lock(&self.state.db), now);
+        let own = self.state.identity.public_key();
+        let swept = cordelia_api::swept::sweep_deletes(&lock(&self.state.db), &own, now);
         if swept.is_ok() {
             lock(&self.kept).swept_at = Some(now);
         }
@@ -1793,6 +2041,16 @@ impl DeviceEntries {
     /// ahead ([`Clock::run_ahead`]) runs its time of day ahead with them.
     pub fn unix(&self) -> i64 {
         self.clock.unix_from(self.state.sync_control.now())
+    }
+
+    /// The time that what goes by age goes by, in seconds, in UTC: the time
+    /// that another node agreed to
+    /// ([`cordelia_api::state::SyncControl::by_age`]), and never this
+    /// machine's clock alone. As far ahead of it as a test has run this
+    /// side's clock ([`Self::unix`]).
+    fn by_age(&self) -> Option<i64> {
+        let agreed = self.state.sync_control.by_age()?;
+        Some(self.clock.unix_from(agreed))
     }
 
     // ── The lists of the repositories followed ──────────────────────
@@ -1856,8 +2114,13 @@ impl DeviceEntries {
     /// The hourly task of messages (decision 2026-10-09 §7.1;
     /// [`cordelia_api::reader::hourly`]): the index rows of messages that
     /// have expired, or are held at no live number, are written over and
-    /// dropped, and the write-ahead log is truncated, whatever the
-    /// device's state: applied or not, with sync on or off.
+    /// dropped, the secrets this device left 90 days ago are forgotten, and
+    /// the write-ahead log is truncated, whatever the device's state:
+    /// applied or not, with sync on or off.
+    ///
+    /// It goes by the time that another node agreed to (decision 2026-12-23
+    /// (forgetting), rule 1; [`Self::by_age`]). Until one has, it truncates
+    /// the log and does nothing else.
     ///
     /// A node that is held up does nothing: over a database from a later
     /// version, or from before alpha.19, it writes nothing.
@@ -1868,8 +2131,14 @@ impl DeviceEntries {
         if self.state.held.why().is_some() {
             return;
         }
-        let now = self.unix();
+        let by_age = self.by_age();
         let db = lock(&self.state.db);
+        let Some(now) = by_age else {
+            if let Err(e) = cordelia_storage::db::checkpoint_truncating(&db) {
+                tracing::warn!(error = %e, "could not truncate the log");
+            }
+            return;
+        };
         let fetched = sender::fetched(&db, &self.state.own_channels, self.clock.now());
         let identity = &self.state.identity;
         match cordelia_api::reader::hourly(&db, identity, now, fetched.unwrap_or(false)) {
@@ -2304,9 +2573,10 @@ impl DeviceEntries {
             return;
         };
         let own: Vec<[u8; 32]> = own.iter().map(|channel| channel.id).collect();
-        lock(&self.kept)
-            .left
-            .retain(|part, _| still_of_use(part, set_up.as_deref(), &own));
+        lock(&self.kept).left.retain(|(relay, channel, _), _| {
+            still_of_use(&(*relay, *channel), set_up.as_deref(), &own)
+        });
+        lock(&self.handed).retain(|there, _| still_of_use(there, set_up.as_deref(), &own));
     }
 
     // ── A change that could not be applied ──────────────────────────
@@ -3093,7 +3363,10 @@ impl DeviceEntries {
     /// in either kind of pass: nothing of it is proved, pulled or pushed
     /// where `prove` finds no room for it on the connection, and that is
     /// what the device says as the pass ends ([`Self::say_no_place`]).
-    async fn relay_pass(&self, link: &Link, kind: Pass) -> bool {
+    ///
+    /// And whether it read the personal channel to its end here, whatever
+    /// became of the channels after it, and whether it brought anything new.
+    async fn relay_pass(&self, link: &Link, kind: Pass) -> Read {
         // A pass begins: what a relay refuses from here is of this pass.
         lock(&self.kept)
             .relays
@@ -3107,10 +3380,10 @@ impl DeviceEntries {
         };
         let (own, under) = match read {
             Ok((own, Some(under))) => (own, under),
-            Ok((_, None)) => return true,
+            Ok((_, None)) => return Read::ALL,
             Err(e) => {
                 tracing::debug!(error = %e, "could not read this device's channels");
-                return false;
+                return Read::NOTHING;
             }
         };
         let at = At {
@@ -3119,16 +3392,29 @@ impl DeviceEntries {
             gated: false,
             closed: false,
         };
+        let mut read = Read::NOTHING;
+        read.all = self.channels_at(&at, &own, kind, &mut read).await;
+        read
+    }
+
+    /// [`Self::relay_pass`], over `own`, the channels of the device's own:
+    /// says whether it read every one to its end, and notes in `read`, as it
+    /// goes, the rest of what it read.
+    async fn channels_at(&self, at: &At<'_>, own: &[Own], kind: Pass, read: &mut Read) -> bool {
+        let link = at.link;
         let whole = kind == Pass::Whole;
         // A connection that is to be made again for the device's memory
         // is used no more: the pass at this relay ends, and is short. One
         // made again for the messages channel alone is used as before
         // (decision 2026-10-17 §4).
-        if whole && self.make_again_where_full(link, &own) == Remade::Memory {
+        if whole && self.make_again_where_full(link, own) == Remade::Memory {
             return false;
         }
+        if whole {
+            self.reads_one_again(link, own);
+        }
         let mut read_all = true;
-        for channel in &own {
+        for channel in own {
             let messages = channel.kind == Kind::Messages;
             // What a pass that stops at this channel says, where the
             // device still keeps the change entry it began under.
@@ -3142,7 +3428,7 @@ impl DeviceEntries {
             }
             let mut read_to_its_end = false;
             if whole && channel.is_pulled() {
-                match self.prove(&at, channel, true).await {
+                match self.prove(at, channel, true).await {
                     Step::Done(true) => {}
                     // The proof was not sent, or not answered: the
                     // channel is passed by, and the pass has not read it.
@@ -3150,13 +3436,17 @@ impl DeviceEntries {
                         read_all &= messages;
                         continue;
                     }
-                    Step::Stop => return self.stopped(&at, stopped),
+                    Step::Stop => return self.stopped(at, stopped),
                 }
-                match self.pull(&at, channel).await {
-                    Step::Done(caught_up) => read_to_its_end = caught_up,
-                    Step::Stop => return self.stopped(&at, stopped),
+                let mut new = false;
+                let pulled = self.pull(at, channel, &mut new).await;
+                read_to_its_end = matches!(pulled, Step::Done(true));
+                read.new |= new && !messages && !read_to_its_end;
+                if matches!(pulled, Step::Stop) {
+                    return self.stopped(at, stopped);
                 }
                 read_all &= read_to_its_end || messages;
+                read.personal |= read_to_its_end && channel.kind == Kind::Personal;
                 // The relay has handed the whole of a name's channel: a
                 // folder with no record there yet waits for that before
                 // its first cycle (decision 2026-10-04 §6). And the whole
@@ -3169,9 +3459,9 @@ impl DeviceEntries {
                         .fetched_from(&channel.id, link.name(), now);
                 }
             }
-            let mut sent = match self.push(&at, channel, Which::Since).await {
+            let mut sent = match self.push(at, channel, Which::Since).await {
                 Step::Done(sent) => sent,
-                Step::Stop => return self.stopped(&at, stopped),
+                Step::Stop => return self.stopped(at, stopped),
             };
             // A message that waits to be sent again is written again under
             // the next number, and pushed in this pass: the pull may have
@@ -3198,9 +3488,9 @@ impl DeviceEntries {
                     | self.write_bounds_list()
                     | self.write_shared_list())
             {
-                sent = match self.push(&at, channel, Which::Since).await {
+                sent = match self.push(at, channel, Which::Since).await {
                     Step::Done(sent) => sent,
-                    Step::Stop => return self.stopped(&at, stopped),
+                    Step::Stop => return self.stopped(at, stopped),
                 };
             }
             // What was carried into a name goes after the channel was
@@ -3208,15 +3498,85 @@ impl DeviceEntries {
             if read_to_its_end
                 && sent
                 && matches!(channel.kind, Kind::Name(_))
-                && matches!(self.push(&at, channel, Which::Carried).await, Step::Stop)
+                && matches!(self.push(at, channel, Which::Carried).await, Step::Stop)
             {
                 return false;
             }
         }
         if whole {
-            self.prove_listed(&at, own.len()).await;
+            self.prove_listed(at, own.len()).await;
         }
         read_all
+    }
+
+    /// Have one channel of `own`, the channels of the device's own, read
+    /// again from its start at the relay at `link`, where one is due
+    /// (decision 2026-10-04 §16; [`from_start::begin_one`]): this pass
+    /// pulls it. **One at a time,** and none while the relay has handed
+    /// more than half of what it hands in a minute: so what is new in every
+    /// other channel is not kept waiting for what is read again. A read that
+    /// has not ended in READS_SHORT keeps no other waiting: a full channel
+    /// is read in less.
+    fn reads_one_again(&self, link: &Link, own: &[Own]) {
+        let (relay, now) = (link.relay().0, self.clock.now());
+        let one_goes_on = lock(&self.handed).iter().any(|((at, _), read)| {
+            *at == relay && now.saturating_duration_since(read.began) < READS_SHORT
+        });
+        if one_goes_on {
+            return;
+        }
+        let taken = {
+            let mut kept = lock(&self.kept);
+            taken_from(kept.relays.entry(link.name().to_string()).or_default()).total()
+        };
+        if taken > PUSH_BYTES_PER_PEER_PER_MINUTE / 2 {
+            return;
+        }
+        match from_start::begin_one(&lock(&self.state.db), &relay, own, self.unix()) {
+            Ok(None) => {}
+            Ok(Some(_)) => tracing::debug!(
+                relay = link.name(),
+                "a channel is read again at a relay from its start"
+            ),
+            Err(e) => tracing::debug!(error = %e, "could not begin to read a channel again"),
+        }
+    }
+
+    /// A page of `channel` was taken at the relay called `name`, asked for
+    /// from `asked`. Where the relay has now handed the channel from its
+    /// start to its end, what of the device's own it said it stored and did
+    /// not hand waits to be sent there again (decision 2026-10-04 §16;
+    /// [`from_start::ended`]). `db` is the database, whose lock is held.
+    fn handed(&self, db: &Connection, name: &str, asked: (Mark, u64), page: &Page<'_>) {
+        let at = (*page.relay, page.channel.id);
+        let handed = {
+            let mut kept = lock(&self.handed);
+            let (so_far, began) = match kept.remove(&at) {
+                Some(read) => (Some(read.handed), read.began),
+                None => (None, self.clock.now()),
+            };
+            let Some(handed) = Handed::after_page(so_far, asked, page) else {
+                return;
+            };
+            if !page.entries.is_empty() {
+                kept.insert(at, FromStart { handed, began });
+                return;
+            }
+            handed
+        };
+        let own = &self.state.identity;
+        match from_start::ended(db, own, page.relay, page.channel, &handed) {
+            Ok(0) => {}
+            // Not above debug: a relay at fault can have it so at every pass.
+            Ok(entries) => tracing::debug!(
+                relay = name,
+                entries,
+                "a relay did not hand entries that this device sent it: they are sent there again"
+            ),
+            Err(e) => {
+                tracing::debug!(error = %e, "could not say what a relay lacks of what it was sent")
+            }
+        }
     }
 
     /// What a relay's pass that stopped says, where it would say `whole`
@@ -3331,7 +3691,7 @@ impl DeviceEntries {
             proof,
         });
         let relay = link.relay().0;
-        let unix = self.unix();
+        let by_age = self.by_age();
         let answered = self
             .through(
                 at,
@@ -3343,7 +3703,7 @@ impl DeviceEntries {
                 },
                 |db, proved| {
                     if proved == Some(false) && held {
-                        let _ = at_relays::not_held_at(db, &relay, &channel.id, unix);
+                        let _ = at_relays::not_held_at(db, &own_key, &relay, &channel.id, by_age);
                     }
                     proved
                 },
@@ -3387,15 +3747,22 @@ impl DeviceEntries {
     /// is held by a channel the device still proves, nothing is asked: a
     /// new connection would have no more room.
     ///
+    /// **So it is for a channel that is none of the device's own** (a
+    /// shared channel, a share's pair channel, a key channel), once what
+    /// the device no longer proves holds one place in PLACES_LET_GO_SHARE.
+    /// Each key channel read takes a place, and a repository's list names
+    /// keys that others chose.
+    ///
     /// **It is asked once, while the node carries it out.** Where the node
     /// answers that it did not (it found no such connection), the next
     /// whole pass may ask again: at most one asking a pass.
     ///
     /// Says what the pass makes of the connection ([`Remade`]): where a
-    /// channel of the device's memory has no place, the pass ends; where
-    /// the messages channel alone has none, it goes on.
+    /// channel of the device's memory has no place, the pass ends; for any
+    /// other channel it goes on until the node closes the connection, and
+    /// the next pass runs on the new one.
     fn make_again_where_full(&self, link: &Link, own: &[Own]) -> Remade {
-        let (memory, any) = {
+        let (memory, own_need, others_need) = {
             let mut kept = lock(&self.kept);
             let Some(of) = kept.links.get_mut(&link.id()) else {
                 return Remade::No;
@@ -3435,11 +3802,17 @@ impl DeviceEntries {
             (
                 held + memory > self.most_proved,
                 held + memory + messages > self.most_proved,
+                of.no_place,
             )
         };
-        if !any {
+        if !own_need && !others_need {
             return Remade::No;
         }
+        // How many places must be let go: any, for the device's own.
+        let least = match own_need {
+            true => 1,
+            false => (self.most_proved / PLACES_LET_GO_SHARE).max(1),
+        };
         let Ok(listed) = at_relays::listed(&lock(&self.state.db), self.most_proved) else {
             return Remade::No;
         };
@@ -3456,7 +3829,7 @@ impl DeviceEntries {
                 own.iter().chain(&listed).any(|o| o.id == *channel) || shared.contains(channel)
             };
             let left = of.proved.keys().filter(|channel| !proves(channel)).count();
-            if left > 0 {
+            if left >= least {
                 of.made_again = Some(MadeAgain {
                     memory,
                     answer: Some(answered),
@@ -3464,13 +3837,13 @@ impl DeviceEntries {
             }
             left
         };
-        if left == 0 {
+        if left < least {
             return Remade::No;
         }
         tracing::info!(
             relay = link.name(),
             left,
-            "channels this device no longer proves hold places among a connection's proofs that its own need: the connection is made again"
+            "channels this device no longer proves hold places among a connection's proofs that others need: the connection is made again"
         );
         self.state.own_channels.ask_door(DoorAsk::Remake {
             relay: link.name().to_string(),
@@ -3538,7 +3911,9 @@ impl DeviceEntries {
     /// a device takes from one relay in a minute is bounded at what a
     /// relay may hand a connection, counted for the relay and not for
     /// the connection: a new connection has no allowance of its own.
-    async fn pull(&self, at: &At<'_>, channel: &Own) -> Step {
+    ///
+    /// `new` is set once the store took an entry that it did not hold.
+    async fn pull(&self, at: &At<'_>, channel: &Own, new: &mut bool) -> Step {
         let link = at.link;
         let relay = link.relay().0;
         for _ in 0..RELAY_ENTRY_PULL_PAGES {
@@ -3556,6 +3931,7 @@ impl DeviceEntries {
                 limit: ENTRY_PAGE_MAX_ENTRIES,
             });
             let now = self.unix();
+            let by_age = self.by_age();
             let taken = self
                 .through(
                     at,
@@ -3607,25 +3983,37 @@ impl DeviceEntries {
                             _ => Places::Own,
                         };
                         let kept_before = at_relays::what_it_keeps(db);
-                        match at_relays::take_page(db, &self.state.identity, &page, places, now) {
-                            Ok(PageTaken::Taken { each, read_again }) => Some(PageSeen {
-                                entries: entries.len(),
-                                read_again,
-                                kept_changed: kept_before.is_none()
-                                    || kept_before != at_relays::what_it_keeps(db),
-                                stored: stored_one(&each),
-                                // A page asked from a place forgotten
-                                // since is no end of the channel: the pull
-                                // goes on, from the start.
-                                stale: places == Places::Own,
-                                got_somewhere: places == Places::Own
-                                    || got_somewhere(
-                                        (mark, after),
-                                        (page_mark, next),
-                                        &each,
-                                        read_again,
-                                    ),
-                            }),
+                        match at_relays::take_page(
+                            db,
+                            &self.state.identity,
+                            &page,
+                            places,
+                            now,
+                            by_age,
+                        ) {
+                            Ok(PageTaken::Taken { each, read_again }) => {
+                                if places == Places::Kept {
+                                    self.handed(db, link.name(), (mark, after), &page);
+                                }
+                                Some(PageSeen {
+                                    entries: entries.len(),
+                                    read_again,
+                                    kept_changed: kept_before.is_none()
+                                        || kept_before != at_relays::what_it_keeps(db),
+                                    stored: stored_one(&each),
+                                    // A page asked from a place forgotten
+                                    // since is no end of the channel: the pull
+                                    // goes on, from the start.
+                                    stale: places == Places::Own,
+                                    got_somewhere: places == Places::Own
+                                        || got_somewhere(
+                                            (mark, after),
+                                            (page_mark, next),
+                                            &each,
+                                            read_again,
+                                        ),
+                                })
+                            }
                             Ok(PageTaken::NotThePage) => None,
                             Err(e) => {
                                 tracing::debug!(error = %e, "could not take a page");
@@ -3649,6 +4037,7 @@ impl DeviceEntries {
                     if page.kept_changed {
                         self.state.own_channels.ask_whole();
                     }
+                    *new |= page.stored;
                     // What the store took of a name is written to its
                     // folder at once: the sync cycle is woken, and not
                     // waited for. Its timer and the pass's run in step,
@@ -4007,8 +4396,8 @@ impl DeviceEntries {
     /// most), and every take-out begun is ended in steps, each under a
     /// hold of the lock of its own.
     fn shared_before_turns(&self) {
-        let now = self.unix();
-        let begun = shared_pass::begin_reads_again(&lock(&self.state.db), now);
+        let (now, own) = (self.unix(), self.state.identity.public_key());
+        let begun = shared_pass::begin_reads_again(&lock(&self.state.db), &own, now);
         match begun {
             Ok(begun) if !begun.is_empty() => tracing::debug!(
                 channels = begun.len(),
@@ -4061,15 +4450,18 @@ impl DeviceEntries {
     /// share pair channel of each key in `typed`, and take the one share
     /// found of each key where there is one (decision 2026-10-10 §3.2,
     /// §8.4), as [`Self::shares_from`] reads them. Says whether a share was
-    /// taken.
+    /// taken. One that finds another running does nothing.
     async fn asks_for_shares(
         &self,
         links: &[Link],
         typed: &[cordelia_storage::shared_sharing::TypedForChannel],
     ) -> bool {
+        let Some(_asking) = self.asks_alone(Asking::Shares, "") else {
+            return false;
+        };
         let identity = &self.state.identity;
         let own_relays = self.own_by_key();
-        let mut taken = false;
+        let (mut taken, mut spent) = (false, AskedFor::new());
         for typing in typed {
             let reads = |conn: &Connection, now: i64| {
                 sharing::keys_that_read(conn, now).is_ok_and(|keys| {
@@ -4088,7 +4480,8 @@ impl DeviceEntries {
                 )
                 .map_err(|e| e.to_string())
             };
-            let (found, _) = self.shares_from(links, &typing.key, reads, accept).await;
+            let asked = self.shares_from(links, &typing.key, &mut spent, reads, accept);
+            let (found, _) = asked.await;
             let now = self.unix();
             let became = sharing::take_share(
                 &lock(&self.state.db),
@@ -4113,23 +4506,27 @@ impl DeviceEntries {
         taken
     }
 
-    /// Ask, at each relay of `links` that is the device's own by key, the
-    /// share pair channel of each key in `listed`, which the node typed at
-    /// a read of a repository's list, and take the one share found of the
-    /// channel the list names where there is one (decision 2026-11-06
-    /// (joining), rule 4.4), as [`Self::shares_from`] reads them. Each is
-    /// asked for once: where a relay was read, what became of it is kept,
-    /// and it is not asked for again until the next read types its key
-    /// again; where none was, it is asked for at the next pass. Says
-    /// whether a share was taken.
+    /// Ask, at each relay of `links` that is the device's own by key and
+    /// that the list's channel line names, the share pair channel of each
+    /// key in `listed`, which the node typed at a read of a repository's
+    /// list, and take the one share found of the channel the list names
+    /// where there is one (decision 2026-11-06 (joining), rule 4.4), as
+    /// [`Self::shares_from`] reads them. Each is asked for once: where a
+    /// relay was read, what became of it is kept, and it is not asked for
+    /// again until the next read types its key again; where none was, it is
+    /// asked for at the next pass. Says whether a share was taken. One that
+    /// finds another running does nothing.
     async fn asks_for_listed_shares(
         &self,
         links: &[Link],
         listed: &[members_read::Typing],
     ) -> bool {
+        let Some(_asking) = self.asks_alone(Asking::ListedShares, "") else {
+            return false;
+        };
         let identity = &self.state.identity;
         let own_relays = self.own_by_key();
-        let mut taken = false;
+        let (mut taken, mut spent) = (false, AskedFor::new());
         for typing in listed {
             let reads = |conn: &Connection, now: i64| {
                 members_read::reads_now(conn, typing, now).unwrap_or(false)
@@ -4137,7 +4534,13 @@ impl DeviceEntries {
             let accept = |conn: &Connection, entry: &CheckedEntry, now: i64| {
                 members_read::judge(conn, identity, typing, entry, now).map_err(|e| e.to_string())
             };
-            let (found, read) = self.shares_from(links, &typing.key, reads, accept).await;
+            let at: Vec<Link> = links
+                .iter()
+                .filter(|link| typing.relays.contains(&link.relay().0))
+                .cloned()
+                .collect();
+            let asked = self.shares_from(&at, &typing.key, &mut spent, reads, accept);
+            let (found, read) = asked.await;
             if !read {
                 continue;
             }
@@ -4183,10 +4586,20 @@ impl DeviceEntries {
     /// quarter; a share pair channel is proved only where the connection
     /// has room for its proof beside every channel of the device's own.
     /// Returns the shares `accept` passed, and whether any relay was read.
+    ///
+    /// **The relays are read one after another, and each has
+    /// SHARES_ASK_MAX_SECS in one asking, over every key of it** (`spent`;
+    /// decision 2026-10-10 §3.3). Once that is over, the relay is passed
+    /// over until the next asking, with what it was handing, and what the
+    /// others gave is judged: so one of two relays holds back no share that
+    /// the other has. **What a person loses by it:** a share that only a
+    /// very slow relay holds is taken at a later asking, once the relay
+    /// answers sooner. While it is always that slow, it is never taken.
     async fn shares_from<R, A>(
         &self,
         links: &[Link],
         key: &[u8; 32],
+        spent: &mut AskedFor,
         reads: R,
         accept: A,
     ) -> (Vec<CheckedEntry>, bool)
@@ -4202,7 +4615,9 @@ impl DeviceEntries {
         let mut found: Vec<CheckedEntry> = Vec::new();
         let mut read_any = false;
         for link in links.iter().filter(|link| self.is_own_by_key(link)) {
-            if !self.room_for_a_share_pair(link, key) {
+            let used = spent.get(&link.id()).copied().unwrap_or_default();
+            let left = SHARES_ASK_MAX.saturating_sub(used);
+            if left.is_zero() || !self.room_for_a_share_pair(link, key) {
                 continue;
             }
             let share = self.shared_room_to_take(link);
@@ -4216,18 +4631,25 @@ impl DeviceEntries {
                 let of = kept.relays.entry(link.name().to_string()).or_default();
                 shared_taken_from(of).record(handed);
             };
-            let read = self
-                .leave
-                .share_pair(
-                    &self.state,
-                    link,
-                    key,
-                    u32::try_from(limit).unwrap_or(ENTRY_PAGE_MAX_ENTRIES),
-                    counted,
-                    &reads,
-                    &accept,
-                )
-                .await;
+            let reading = self.leave.share_pair(
+                &self.state,
+                link,
+                key,
+                u32::try_from(limit).unwrap_or(ENTRY_PAGE_MAX_ENTRIES),
+                counted,
+                &reads,
+                &accept,
+            );
+            let began = tokio::time::Instant::now();
+            let read = tokio::time::timeout(left, reading).await;
+            *spent.entry(link.id()).or_default() += began.elapsed();
+            let Ok(read) = read else {
+                tracing::debug!(
+                    relay = link.name(),
+                    "a relay is passed over: it used its time in this asking for shares"
+                );
+                continue;
+            };
             match read {
                 Ok(SharePairRead::Read(judged)) => {
                     read_any = true;
@@ -4258,14 +4680,19 @@ impl DeviceEntries {
     /// (post-quantum seals), rules 7 and 9): push this device's own signed
     /// ML-KEM key in its key channel, where the relay has not answered on
     /// this connection that it holds it; and read the key channel of each
-    /// key this device wants a key of ([`cordelia_api::kem::wanted`]),
-    /// keeping each key found, and saying of each read that found none that
-    /// it did. A key channel is proved only where the connection has room
-    /// for its proof beside every channel of the device's own, and what the
-    /// relay hands is counted in the shared pass's quarter. Says whether a
-    /// key was found: a command may wait for it. Nothing is said of the
-    /// status.
+    /// key this device wants a key of and may ask this relay for
+    /// ([`cordelia_api::kem::wanted_at`]: another person's key, only where
+    /// a channel with it lives), keeping each key found, and saying of each
+    /// read that found none that it did. A key channel is proved only where
+    /// the connection has room for its proof beside every channel of the
+    /// device's own, and what the relay hands is counted in the shared
+    /// pass's quarter. Says whether a key was found: a command may wait for
+    /// it. Nothing is said of the status. One that finds another running at
+    /// that relay does nothing.
     async fn kem_keys_at(&self, link: &Link) -> bool {
+        let Some(_asking) = self.asks_alone(Asking::KemKeys, link.name()) else {
+            return false;
+        };
         let id = link.id();
         let held = lock(&self.kept)
             .links
@@ -4284,7 +4711,16 @@ impl DeviceEntries {
                 Err(refused) => self.shared_refused(link, &refused),
             }
         }
-        let wanted = cordelia_api::kem::wanted(&lock(&self.state.db), self.unix());
+        let now = self.unix();
+        let typed = self.state.own_channels.kem_asked_at(now);
+        let by_key = self.is_own_by_key(link).then(|| link.relay().0);
+        let wanted = cordelia_api::kem::wanted_at(
+            &lock(&self.state.db),
+            &self.state.identity,
+            &typed,
+            by_key.as_ref(),
+            now,
+        );
         let wanted = match wanted {
             Ok(wanted) => wanted,
             Err(e) => {
@@ -4342,7 +4778,9 @@ impl DeviceEntries {
     /// `channel`, a channel that is none of the device's own (decision
     /// 2026-10-10 §8.4, §19 item 29): one proved there already has its
     /// place; otherwise a place is kept back for each channel of the
-    /// device's own not yet proved there.
+    /// device's own not yet proved there. Where there is none, that is
+    /// kept: the connection may be made again for it
+    /// ([`Self::make_again_where_full`]).
     fn room_for_a_proof(&self, link: &Link, channel: &[u8; 32]) -> bool {
         let own: Vec<[u8; 32]> = at_relays::channels(&lock(&self.state.db), &self.state.identity)
             .unwrap_or_default()
@@ -4350,14 +4788,9 @@ impl DeviceEntries {
             .filter(|own| own.is_pulled())
             .map(|own| own.id)
             .collect();
-        let kept = lock(&self.kept);
-        let none = HashMap::new();
-        let proved = kept.links.get(&link.id()).map_or(&none, |of| &of.proved);
-        if proved.contains_key(channel) {
-            return true;
-        }
-        let own_not_proved = own.iter().filter(|own| !proved.contains_key(*own)).count();
-        proved.len() + own_not_proved < self.most_proved
+        let mut kept = lock(&self.kept);
+        let of = kept.links.entry(link.id()).or_default();
+        of.has_place_beside(&own, channel, self.most_proved)
     }
 
     /// `channel`, none of the device's own, was proved on the connection at
@@ -4377,23 +4810,8 @@ impl DeviceEntries {
     /// proved there already has its place; otherwise a place is kept back for
     /// each channel of the device's own not yet proved there.
     fn room_for_a_share_pair(&self, link: &Link, key: &[u8; 32]) -> bool {
-        let Some((pair, _)) = shared_pass::share_pair(&self.state.identity, key) else {
-            return false;
-        };
-        let own: Vec<[u8; 32]> = at_relays::channels(&lock(&self.state.db), &self.state.identity)
-            .unwrap_or_default()
-            .iter()
-            .filter(|own| own.is_pulled())
-            .map(|own| own.id)
-            .collect();
-        let kept = lock(&self.kept);
-        let none = HashMap::new();
-        let proved = kept.links.get(&link.id()).map_or(&none, |of| &of.proved);
-        if proved.contains_key(&pair) {
-            return true;
-        }
-        let own_not_proved = own.iter().filter(|own| !proved.contains_key(*own)).count();
-        proved.len() + own_not_proved < self.most_proved
+        shared_pass::share_pair(&self.state.identity, key)
+            .is_some_and(|(pair, _)| self.room_for_a_proof(link, &pair))
     }
 
     /// The share pair channel of `key` was proved on the connection at
@@ -4506,7 +4924,7 @@ impl DeviceEntries {
         // §6.1).
         self.shared_write_again();
         let channels = self.shared_at(link);
-        if channels.is_empty() && self.shared_delivering_at(link).is_empty() {
+        if channels.is_empty() {
             return;
         }
         if kind == Pass::Whole {
@@ -4530,21 +4948,7 @@ impl DeviceEntries {
             }
             self.shared_make_owed();
         }
-        // A channel moved from whose offer waits to be at this relay is
-        // pushed there, its offer alone (decision 2026-10-10 §7).
-        let mut pushed = channels.clone();
-        pushed.extend(self.shared_delivering_at(link));
-        self.shared_pushes(link, &pushed).await;
-    }
-
-    /// The shared channels moved from whose offer waits to be at the relay
-    /// of `link`, known there by its key.
-    fn shared_delivering_at(&self, link: &Link) -> Vec<[u8; 32]> {
-        let key = link.relay().0;
-        if self.id_of(link).key != Some(key) {
-            return Vec::new();
-        }
-        shared_pass::delivering_at(&lock(&self.state.db), &key).unwrap_or_default()
+        self.shared_pushes(link, &channels).await;
     }
 
     /// Prove the key of the shared channel `channel` at `link`, where it was
@@ -4562,17 +4966,16 @@ impl DeviceEntries {
     ) -> Option<bool> {
         let now = self.clock.now();
         {
-            let kept = lock(&self.kept);
-            let none = HashMap::new();
-            let proved = kept.links.get(&link.id()).map_or(&none, |of| &of.proved);
-            let lately = proved
+            let mut kept = lock(&self.kept);
+            let of = kept.links.entry(link.id()).or_default();
+            let lately = of
+                .proved
                 .get(channel)
                 .is_some_and(|at| now.saturating_duration_since(*at) < PROOF_AGAIN);
             if lately {
                 return Some(true);
             }
-            let own_not_proved = own.iter().filter(|own| !proved.contains_key(*own)).count();
-            if !proved.contains_key(channel) && proved.len() + own_not_proved >= self.most_proved {
+            if !of.has_place_beside(own, channel, self.most_proved) {
                 tracing::debug!(
                     relay = link.name(),
                     "a shared channel is not proved: no room for more proofs on the connection"
@@ -4870,6 +5273,7 @@ impl DeviceEntries {
             of.another_form.retain(|entry| !gone.contains(entry));
         }
         let kept = kept;
+        let now = self.clock.now();
         let relays = relays
             .iter()
             .zip(keys)
@@ -4887,6 +5291,12 @@ impl DeviceEntries {
                     no_room: of.and_then(|of| of.no_room.clone()).map(|(kept, _)| kept),
                     another_form: of.map_or(0, |of| of.another_form.len()),
                     refuses: of.and_then(|of| of.refuses.clone()),
+                    // Of a relay that is reached: of any other the status
+                    // says that it is not.
+                    read_short_since: of
+                        .and_then(|of| of.short)
+                        .filter(|_| self.reach.is_reached(&relay.id()))
+                        .and_then(|short| short.said(now)),
                     reach: cordelia_api::state::Reach {
                         // Why it lacks the entry it was last shown, where
                         // that is the kept entry.
@@ -5058,12 +5468,12 @@ fn pushed_as(answer: &PushAnswer) -> Pushed {
     }
 }
 
-/// Whether what is kept in memory of `part` still has a use: its channel
-/// is among `own`, the channels of the device's own now, and its relay is
-/// among `set_up`, the relays that the device is set up with, where
-/// those are known.
-fn still_of_use(part: &Part, set_up: Option<&[[u8; 32]]>, own: &[[u8; 32]]) -> bool {
-    let (relay, channel, _) = part;
+/// Whether what is kept in memory of `channel` at `relay` still has a use:
+/// the channel is among `own`, the channels of the device's own now, and
+/// the relay is among `set_up`, the relays that the device is set up with,
+/// where those are known.
+fn still_of_use(there: &There, set_up: Option<&[[u8; 32]]>, own: &[[u8; 32]]) -> bool {
+    let (relay, channel) = there;
     own.contains(channel) && set_up.is_none_or(|set_up| set_up.contains(relay))
 }
 
@@ -5173,7 +5583,6 @@ mod tests {
                 cordelia_storage::db::open_in_memory().unwrap(),
             ),
             identity: cordelia_crypto::identity::NodeIdentity::generate().unwrap(),
-            bearer_token: "t".into(),
             home_dir: std::env::temp_dir().join("cordelia-hourly-test-no-such-directory"),
             started_at: Instant::now(),
             sync_errors: Default::default(),
@@ -5406,6 +5815,7 @@ mod tests {
                 .unwrap()
         };
         let device = DeviceEntries::new(state.clone(), Clock::system());
+        state.sync_control.agreed();
         state
             .held
             .hold(cordelia_api::state::Held::LaterDatabase("a test".into()));
@@ -5417,13 +5827,15 @@ mod tests {
     }
 
     /// The hourly task of messages reads the node's clock, the one a test
-    /// sets and the routes read (decision 2026-10-09 §13): set to a time
-    /// long before the system's, the task drops a message whose 30 days
-    /// are up by it and keeps one with a second left; a second on, it
-    /// drops that one too. The time this side gives the door is the same.
+    /// sets and the routes read (decision 2026-10-09 §13), as another node
+    /// agreed to it: set to a time long before the system's, the task drops
+    /// a message whose 30 days are up by it and keeps one with an hour
+    /// left; an hour on, it drops that one too. The time this side gives
+    /// the door is the same.
     #[test]
     fn the_hourly_task_of_messages_reads_the_nodes_clock() {
         const DAYS_30: i64 = 30 * 24 * 60 * 60;
+        const HOUR: i64 = 60 * 60;
         let state = a_node();
         let set = 1_000_000_000;
         state.sync_control.set_now(Some(set));
@@ -5439,14 +5851,14 @@ mod tests {
                              'expired', {expired}, NULL),
                             (X'02020202020202020202020202020202', zeroblob(32), 'laptop', 1,
                              2, NULL, '~', {left}, 'a', zeroblob(16), zeroblob(16), 0, NULL,
-                             'a second left', {left}, NULL);
+                             'an hour left', {left}, NULL);
                  INSERT INTO message_numbers (signer, generation, number, id)
                      VALUES (zeroblob(32), 1, 1, X'01010101010101010101010101010101'),
                             (zeroblob(32), 1, 2, X'02020202020202020202020202020202');
                  INSERT INTO message_signers (signer, generation, highest, counted_from)
                      VALUES (zeroblob(32), 1, 2, 1);",
                 expired = set - DAYS_30,
-                left = set - DAYS_30 + 1,
+                left = set - DAYS_30 + HOUR,
             ))
             .unwrap();
         let bodies = || -> Vec<String> {
@@ -5460,12 +5872,95 @@ mod tests {
         };
         let device = DeviceEntries::new(state.clone(), Clock::system());
         assert_eq!(device.unix(), set);
+        state.sync_control.agreed();
         device.messages_hourly();
-        assert_eq!(bodies(), ["a second left"]);
-        state.sync_control.set_now(Some(set + 1));
-        assert_eq!(device.unix(), set + 1);
+        assert_eq!(bodies(), ["an hour left"]);
+        state.sync_control.set_now(Some(set + HOUR));
+        assert_eq!(device.unix(), set + HOUR);
+        state.sync_control.agreed();
         device.messages_hourly();
         assert!(bodies().is_empty());
+    }
+
+    /// **One jump of the clock deletes nothing** (decision 2026-12-23
+    /// (forgetting), rule 1). A device holds a secret it left, a message,
+    /// and a delete, none of them of age. Its clock is 100 days ahead when
+    /// it starts, and no relay connects with such a clock: the hourly work
+    /// takes nothing. The clock is set right, a relay agrees to it, and it
+    /// jumps ahead again while the device is connected: nothing goes. Once
+    /// a relay agrees that the 100 days have gone by, each goes. A clock
+    /// that is set back deletes nothing either.
+    #[test]
+    fn a_clock_that_jumps_ahead_deletes_nothing() {
+        const DAY: i64 = 24 * 60 * 60;
+        let state = a_node();
+        let now = 1_800_000_000;
+        lock(&state.db)
+            .execute_batch(&format!(
+                "INSERT INTO person_secrets (number, secret, left_at)
+                     VALUES (1, X'{left}', {now}), (2, X'{applied}', NULL);
+                 INSERT INTO message_generations (id, channel, statement, first_held)
+                     VALUES (1, zeroblob(32), 1, {now});
+                 INSERT INTO message_index (id, signer, label, generation, to_kind, to_name,
+                                            from_name, sent, subject, thread, answers, asks,
+                                            link, body, first_held, placed_at)
+                     VALUES (zeroblob(16), zeroblob(32), 'laptop', 1, 2, NULL, '~', {now}, 'a',
+                             zeroblob(16), zeroblob(16), 0, NULL, 'a', {now}, {now});
+                 INSERT INTO message_numbers (signer, generation, number, id)
+                     VALUES (zeroblob(32), 1, 1, zeroblob(16));
+                 INSERT INTO message_signers (signer, generation, highest, counted_from)
+                     VALUES (zeroblob(32), 1, 1, 1);",
+                left = "11".repeat(32),
+                applied = "22".repeat(32),
+            ))
+            .unwrap();
+        let device = DeviceEntries::new(state.clone(), Clock::system());
+        let held = || -> (i64, i64) {
+            lock(&state.db)
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM person_secrets),
+                            (SELECT COUNT(*) FROM message_index)",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap()
+        };
+        let an_hour_goes_by = || {
+            device.messages_hourly();
+            device.sweep_deletes();
+        };
+        let later = now + 100 * DAY;
+        state.sync_control.set_now(Some(later));
+        an_hour_goes_by();
+        assert_eq!(held(), (2, 1), "no relay agreed to that time");
+        // Not even a sweep of deletes was begun: its day was not counted.
+        assert_eq!(lock(&device.kept).swept_at, None);
+
+        state.sync_control.set_now(Some(now));
+        state.sync_control.agreed();
+        state.sync_control.set_now(Some(later));
+        an_hour_goes_by();
+        assert_eq!(held(), (2, 1), "the clock jumped after");
+
+        state.sync_control.agreed();
+        an_hour_goes_by();
+        assert_eq!(held(), (1, 0));
+        let applied: Vec<u8> = lock(&state.db)
+            .query_row("SELECT secret FROM person_secrets", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(applied, [0x22; 32]);
+
+        // The clock is set 100 days back while the device is connected: a
+        // secret left now is dated by that clock, and stays.
+        state.sync_control.set_now(Some(later - 100 * DAY));
+        lock(&state.db)
+            .execute(
+                "INSERT INTO person_secrets (number, secret, left_at) VALUES (1, ?1, ?2)",
+                rusqlite::params![&[0x33u8; 32][..], state.sync_control.now()],
+            )
+            .unwrap();
+        an_hour_goes_by();
+        assert_eq!(held(), (2, 0), "the clock was set back");
     }
 
     /// A device's sweep of old deletes and its hourly task each take the
@@ -5475,6 +5970,7 @@ mod tests {
     #[test]
     fn a_devices_sweep_and_its_hourly_task_take_the_lock_each_as_its_kind() {
         let state = a_node();
+        state.sync_control.agreed();
         let device = DeviceEntries::new(state.clone(), Clock::system());
         let kinds = || -> Vec<TakeKind> {
             TakeKind::ALL
@@ -5496,25 +5992,23 @@ mod tests {
     fn what_is_kept_of_a_part_is_of_use_while_its_channel_and_its_relay_are_the_devices() {
         let (relay, other_relay) = ([1u8; 32], [2u8; 32]);
         let (channel, other_channel) = ([3u8; 32], [4u8; 32]);
-        for which in [Which::Since, Which::Carried] {
-            let part = (relay, channel, which);
-            assert!(still_of_use(&part, Some(&[relay]), &[channel]));
-            assert!(still_of_use(
-                &part,
-                Some(&[other_relay, relay]),
-                &[other_channel, channel]
-            ));
-            // The channel is the device's no longer.
-            assert!(!still_of_use(&part, Some(&[relay]), &[other_channel]));
-            assert!(!still_of_use(&part, Some(&[relay]), &[]));
-            assert!(!still_of_use(&part, None, &[other_channel]));
-            // The relay is set up no longer.
-            assert!(!still_of_use(&part, Some(&[other_relay]), &[channel]));
-            assert!(!still_of_use(&part, Some(&[]), &[channel]));
-            // Which relays are set up is not known: nothing is forgotten
-            // of any.
-            assert!(still_of_use(&part, None, &[channel]));
-        }
+        let there = (relay, channel);
+        assert!(still_of_use(&there, Some(&[relay]), &[channel]));
+        assert!(still_of_use(
+            &there,
+            Some(&[other_relay, relay]),
+            &[other_channel, channel]
+        ));
+        // The channel is the device's no longer.
+        assert!(!still_of_use(&there, Some(&[relay]), &[other_channel]));
+        assert!(!still_of_use(&there, Some(&[relay]), &[]));
+        assert!(!still_of_use(&there, None, &[other_channel]));
+        // The relay is set up no longer.
+        assert!(!still_of_use(&there, Some(&[other_relay]), &[channel]));
+        assert!(!still_of_use(&there, Some(&[]), &[channel]));
+        // Which relays are set up is not known: nothing is forgotten of
+        // any.
+        assert!(still_of_use(&there, None, &[channel]));
     }
 
     /// A channel that finds no room is left a little longer each time, up

@@ -12,6 +12,10 @@ name: Scale, the small runs
 on:
   workflow_dispatch:
 
+# What every job may do: read the repository.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -22,7 +26,7 @@ jobs:
     # The build in release, and two runs of about ten minutes each.
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -30,7 +34,7 @@ jobs:
         run: rustup toolchain install
 
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -52,7 +56,7 @@ jobs:
       # An upload that fails or hangs does not fail the runs it carries.
       - name: What the runs left
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         continue-on-error: true
         timeout-minutes: 10
         with:

@@ -69,7 +69,6 @@ impl Device {
                 cordelia_storage::db::open_in_memory().unwrap(),
             ),
             identity: NodeIdentity::generate().unwrap(),
-            bearer_token: "t".into(),
             home_dir: node_dir,
             started_at: std::time::Instant::now(),
             sync_errors: AtomicU64::new(0),

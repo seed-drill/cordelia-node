@@ -51,6 +51,7 @@ use cordelia_core::protocol::{
 };
 
 use crate::found::{GitBounds, GitRan, git_run_by};
+use crate::shared_routes::shell_word;
 
 #[cfg(test)]
 mod tests;
@@ -519,7 +520,9 @@ impl ListFailed {
         }
     }
 
-    /// Why, said plainly, short enough for a status line.
+    /// Why, said plainly, short enough for a status line. A command in it
+    /// is one to paste: the owner of the repository chose the branch's
+    /// name, which is quoted for a shell where it is not plain.
     pub fn says(&self) -> String {
         match self {
             Self::GitNotRun(why) => format!("This device could not run git ({}).", shown(why)),
@@ -536,14 +539,16 @@ impl ListFailed {
                 let remote = shown(remote);
                 format!(
                     "Your clone does not say which branch of {remote} is its default. \
-                     Run git remote set-head {remote} --auto."
+                     Run git remote set-head {} --auto.",
+                    shell_word(&remote)
                 )
             }
             Self::NoBranch { remote, branch } => {
                 let (remote, branch) = (shown(remote), shown(branch));
+                let named = shell_word(&remote);
                 format!(
-                    "Your clone has no copy of {remote}/{branch}. Run git fetch {remote}. \
-                     Then run git remote set-head {remote} --auto."
+                    "Your clone has no copy of {remote}/{branch}. Run git fetch {named}. \
+                     Then run git remote set-head {named} --auto."
                 )
             }
             Self::PartialOnOldGit { version } => {
@@ -554,10 +559,10 @@ impl ListFailed {
                 )
             }
             Self::NotInClone { remote, branch } => {
-                let (remote, branch) = (shown(remote), shown(branch));
+                let branch = shell_word(&format!("{}/{}", shown(remote), shown(branch)));
                 format!(
                     "Your partial clone does not have the list. Run \
-                     git show {remote}/{branch}:{MEMBERS_PATH} in it once."
+                     git show {branch}:{MEMBERS_PATH} in it once."
                 )
             }
             Self::NotAFile => format!("{MEMBERS_PATH} is not a plain file."),

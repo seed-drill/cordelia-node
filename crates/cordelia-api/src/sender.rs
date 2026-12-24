@@ -178,16 +178,10 @@ pub enum Refused {
     /// removal (decision 2026-10-24, rules 23 and 25).
     #[error("the shared channel is not reset on this device since you removed a device")]
     NotClean,
-    /// An offer that seals to this person and leaves out a key was read in
-    /// the shared channel, and the person has neither moved nor stayed
-    /// (decision 2026-10-24, rule 26): who made it, when, and how many keys
-    /// it leaves out.
-    #[error("the shared channel was reset without some devices")]
-    Paused {
-        maker: [u8; 32],
-        made: u64,
-        left_out: usize,
-    },
+    /// A reset of the shared channel was read there, and the person has
+    /// neither left it nor stayed (decision 2026-10-24, rule 26).
+    #[error("the shared channel was reset")]
+    Paused(crate::shared_anew::Pause),
     /// A reply to a message of a channel this person moved away from
     /// (decision 2026-10-10 §5.5).
     #[error("message {id} is from a channel that was reset")]
@@ -222,7 +216,7 @@ impl Refused {
             Self::ChannelRate { .. } => "channel_rate",
             Self::SharedHeld { .. } => "pair_held",
             Self::NotClean => "not_clean",
-            Self::Paused { .. } => "paused",
+            Self::Paused(_) => "paused",
             Self::Moved { .. } => "moved",
         }
     }

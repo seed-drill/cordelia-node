@@ -42,11 +42,17 @@ const ACCEPT_STAYS: Duration = Duration::from_secs(60);
 const ANSWERED_WITHIN: Duration = Duration::from_secs(30);
 
 /// How long a command waits for the node to answer the look before its
-/// yes: as long, and a minute more, which `share` and `accept --channel`
-/// may wait for the other device's ML-KEM key (decision 2026-12-16
-/// (post-quantum seals), rule 9).
+/// yes: as long, and a minute more, which `share` and `shared reset` may
+/// wait for another device's ML-KEM key (decision 2026-12-16 (post-quantum
+/// seals), rule 9).
 const LOOK_ANSWERED_WITHIN: Duration =
     Duration::from_secs(30 + cordelia_core::protocol::KEM_KEY_WAIT_SECS);
+
+/// How long a command waits for the node to do what its yes was for: as long,
+/// and what `shared reset` may wait for a relay to answer for its offer
+/// (decision 2026-10-24 (removal), rule 23).
+const DONE_WITHIN: Duration =
+    Duration::from_secs(30 + cordelia_core::protocol::SHARED_OFFER_ANSWER_WAIT_SECS);
 
 /// Print `line` on standard error and exit 1: a refusal (§5.5).
 fn refuse(line: &str) -> ! {
@@ -83,17 +89,19 @@ fn with_a_yes(
     path: &str,
     body: Value,
 ) -> anyhow::Result<Option<Value>> {
-    with_a_yes_binding(config_path, at, path, body, &[])
+    with_a_yes_binding(config_path, at, path, body, &[], None)
 }
 
 /// [`with_a_yes`], whose yes sends back each field of `bound` that the
-/// look answered: what the yes binds beyond its text.
+/// look answered: what the yes binds beyond its text. After the yes it prints
+/// `waits`, where what it asks can take a while.
 fn with_a_yes_binding(
     config_path: &str,
     at: &Terminal,
     path: &str,
     body: Value,
     bound: &[&str],
+    waits: Option<&str>,
 ) -> anyhow::Result<Option<Value>> {
     let mut look = body.clone();
     look["look"] = true.into();
@@ -114,7 +122,10 @@ fn with_a_yes_binding(
     for field in bound {
         body[*field] = would[*field].clone();
     }
-    Ok(Some(asked(config_path, path, &body)?))
+    if let Some(waits) = waits {
+        println!("{waits}");
+    }
+    Ok(Some(asked_within(config_path, path, &body, DONE_WITHIN)?))
 }
 
 /// Print each line the node said.
@@ -176,7 +187,7 @@ pub fn accept(config_path: &str, key: &str, name: &str) -> anyhow::Result<()> {
     };
     let until = typed["until"].as_i64().unwrap_or(0);
     let until = time_of(u64::try_from(until).unwrap_or(0));
-    println!("\n{}", asking_line(text(&typed, "words"), &until));
+    println!("\n{}", asking_line(&until));
     let typed_key = decode_public_key(key.trim()).ok();
     let typed_at = typed["typed_at"].as_i64();
     let ends = Instant::now() + ACCEPT_STAYS;
@@ -218,13 +229,10 @@ pub fn accept(config_path: &str, key: &str, name: &str) -> anyhow::Result<()> {
     }
 }
 
-/// What `accept --channel` says once it has its yes (§5.2): `words` are
-/// the six of the typed key, `until` when it stops asking.
-fn asking_line(words: &str, until: &str) -> String {
-    format!(
-        "This device asks your relays for the channel that ({words}) shares. It asks until \
-         {until}."
-    )
+/// What `accept --channel` says once it has its yes (§5.2): `until` is when
+/// it stops asking.
+fn asking_line(until: &str) -> String {
+    format!("This device asks your relays for the channel until {until}.")
 }
 
 /// What `accept --channel` says of a share it took (§5.2): the name it is
@@ -295,7 +303,7 @@ pub fn follow(config_path: &str, new: bool, remote: Option<&str>) -> anyhow::Res
     // The yes binds the whole commit the look read: its text shows only
     // the first twelve characters.
     let path = "/api/v1/shared/follow";
-    if let Some(done) = with_a_yes_binding(config_path, &at, path, body, &["commit"])? {
+    if let Some(done) = with_a_yes_binding(config_path, &at, path, body, &["commit"], None)? {
         print_said(&done);
     }
     Ok(())
@@ -359,6 +367,18 @@ pub(crate) struct Asked {
     pub(crate) key: String,
     pub(crate) form: String,
     pub(crate) updated: bool,
+    /// Whether a reset that this device read left it out.
+    pub(crate) left_out_before: bool,
+}
+
+/// What `shared reset` asks of a device that a reset read in `channel` left
+/// out (decision 2026-10-24 (removal), rule 26): it says so before the
+/// question, since whoever made that reset can have removed the device.
+fn left_out_asked(form: &str, channel: &str) -> String {
+    format!(
+        "A reset that you read left out {form}. Keep it in \"{}\"? Type keep or out: ",
+        cordelia_api::messages::cleaned(channel)
+    )
 }
 
 /// What `shared anew` asks of a device that is not updated, in `channel`
@@ -423,6 +443,7 @@ pub(crate) fn answers(
     'keys: for one in asked {
         loop {
             let question = match one.updated {
+                true if one.left_out_before => left_out_asked(&one.form, channel),
                 true => stays_asked(&one.form, channel),
                 false => not_updated_asked(&one.form, channel),
             };
@@ -473,6 +494,7 @@ fn answered(
             // A listing that does not say is taken to be updated: the
             // check after the yes still holds (rule 3).
             updated: key["updated"] != false,
+            left_out_before: key["left_out_before"] == true,
         })
         .collect();
     let own_devices = listed["own_devices"].as_u64().unwrap_or(0) as usize;
@@ -514,13 +536,17 @@ pub fn anew(
     let mut body = body;
     body["keep"] = json!(keep);
     body["asked"] = json!(asked_about);
-    if let Some(made) = with_a_yes(config_path, &at, path, body)? {
+    if let Some(made) = with_a_yes_binding(config_path, &at, path, body, &[], Some(RESET_WAITS))? {
         print_said(&made);
     }
     Ok(())
 }
 
-/// `cordelia shared move <name> [--to <channel words>] [--words]` (§5.1,
+/// Said once the yes to a reset is given: it waits for a relay to store the
+/// offer (decision 2026-10-24 (removal), rule 23).
+pub const RESET_WAITS: &str = "The reset goes to your relays. This takes two minutes at most...";
+
+/// `cordelia shared move <name> [--to <channel words or ID>] [--words]` (§5.1,
 /// §7).
 pub fn move_to(
     config_path: &str,
@@ -870,15 +896,13 @@ mod tests {
     /// `cordelia-api/src/sharing/words.rs` tests.
     #[test]
     fn the_shared_commands_say_what_this_record_says_at_the_command() {
-        let six = "able bake cold dune east fair";
         let four = "gold hill iron jade";
         let relay = "relay.example.org:9474 (kind lamp mint nest)";
         assert_eq!(
-            asking_line(six, "14:00"),
+            asking_line("14:00"),
             says(
-                "This device asks your relays for the channel that (<six words>) shares. It asks \
-                 until <time>.",
-                &[six, "14:00"]
+                "This device asks your relays for the channel until <time>.",
+                &["14:00"]
             )
         );
         assert_eq!(
@@ -1063,6 +1087,7 @@ mod tests {
                 key: format!("key{k}"),
                 form: format!("form{k}"),
                 updated: true,
+                left_out_before: k == 1,
             })
             .collect();
         let script = |typed: Vec<&'static str>| {
@@ -1081,7 +1106,12 @@ mod tests {
         // Asked of form0 three times, then form1, then form2.
         assert_eq!(questions.len(), 5);
         assert!(questions[2].starts_with("Keep form0 in"));
-        assert!(questions[3].starts_with("Keep form1 in"));
+        // One that a reset left out before is said so first (decision
+        // 2026-10-24 (removal), rule 26).
+        assert_eq!(
+            questions[3],
+            "A reset that you read left out form1. Keep it in \"ours\"? Type keep or out: "
+        );
         assert!(questions[4].starts_with("Keep form2 in"));
         let (keep, _) = script(vec!["out for the rest"]);
         assert!(keep.is_empty());

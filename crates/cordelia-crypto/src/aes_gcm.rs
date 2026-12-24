@@ -7,6 +7,7 @@
 
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
+use zeroize::Zeroizing;
 
 use crate::CryptoError;
 
@@ -44,7 +45,16 @@ pub fn item_encrypt(psk: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> Result<Vec<
 ///
 /// `aad` must match the value used during encryption (channel_id UTF-8 bytes).
 /// Input format: iv[12] || ciphertext[N] || auth_tag[16]
-pub fn item_decrypt(psk: &[u8; 32], encrypted: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
+///
+/// What it opens to is overwritten when it is dropped, and there is one
+/// copy of it: it is opened in the memory that is given back. A change
+/// entry's part for the phrase, which holds the person's secrets, is opened
+/// here (decision 2026-10-04 §16).
+pub fn item_decrypt(
+    psk: &[u8; 32],
+    encrypted: &[u8],
+    aad: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     if encrypted.len() < IV_LEN + TAG_LEN {
         return Err(CryptoError::DecryptionFailed);
     }
@@ -56,12 +66,13 @@ pub fn item_decrypt(psk: &[u8; 32], encrypted: &[u8], aad: &[u8]) -> Result<Vec<
     let key = LessSafeKey::new(unbound);
     let nonce = Nonce::try_assume_unique_for_key(iv).map_err(|_| CryptoError::DecryptionFailed)?;
 
-    let mut in_out = ct_and_tag.to_vec();
-    let plaintext = key
+    let mut in_out = Zeroizing::new(ct_and_tag.to_vec());
+    let opened = key
         .open_in_place(nonce, Aad::from(aad), &mut in_out)
-        .map_err(|_| CryptoError::DecryptionFailed)?;
-
-    Ok(plaintext.to_vec())
+        .map_err(|_| CryptoError::DecryptionFailed)?
+        .len();
+    in_out.truncate(opened);
+    Ok(in_out)
 }
 
 #[cfg(test)]
@@ -80,7 +91,7 @@ mod tests {
         assert_eq!(encrypted.len(), IV_LEN + plaintext.len() + TAG_LEN);
 
         let decrypted = item_decrypt(&psk, &encrypted, CH_A).unwrap();
-        assert_eq!(decrypted, plaintext);
+        assert_eq!(decrypted[..], plaintext[..]);
     }
 
     #[test]

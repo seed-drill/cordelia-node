@@ -140,6 +140,45 @@ fn work(of: &[([u8; 32], SharedList)], makers: &Makers, bounds: Bounds) -> Compu
     compute(of, makers, &Takings::default(), bounds)
 }
 
+/// What is worked out from the lists is printed for debugging without a
+/// channel's seed, wherever a filing of it stands: written, past a bound,
+/// or passed over.
+#[test]
+fn a_filing_is_printed_without_its_channels_seed() {
+    let device = |n| NodeIdentity::from_seed([n; 32]).unwrap();
+    let (own, stranger) = (device(1), device(2));
+    let lists = lists(&[(
+        &own,
+        vec![
+            filing(0x9c, "one").by(&own, 10, 0),
+            filing(0x9d, "two").by(&own, 11, 0),
+            filing(0x9e, "three").by(&stranger, 12, 0),
+        ],
+    )]);
+    let makers = makers(&[&own], &[]);
+    let computed = work(&lists, &makers, Bounds::of(1, 1, 1, 1));
+    let found = (
+        computed.written.len(),
+        computed.past_bound.len(),
+        computed.passed.len(),
+    );
+    assert_eq!(found, (1, 1, 1));
+    let orders: Vec<Order> = acts_of(&lists[0].1)
+        .iter()
+        .map(|act| Order::of(act, &makers))
+        .collect();
+    for printed in [
+        format!("{computed:?}"),
+        format!("{orders:?}"),
+        format!("{lists:?}"),
+    ] {
+        for seed in [0x9c, 0x9d, 0x9e] {
+            let of_the_seed = format!("{seed}, {seed}, {seed}");
+            assert!(!printed.contains(&of_the_seed), "{seed}: {printed}");
+        }
+    }
+}
+
 /// The acts written, in force or undoes, by their bytes.
 fn written(computed: &Computed) -> BTreeSet<Vec<u8>> {
     computed.written.iter().map(AnyAct::written).collect()
@@ -3232,6 +3271,27 @@ fn a_channel_not_written_keeps_no_entries() {
     // The phone is shut. The laptop files `b`, then the laptop and the
     // desktop file eight each, apart.
     let t2 = t1 + 10;
+    // Each read a reset in review: the bound keeps it.
+    let paused = |n: usize| {
+        let (conn, identity) = (&s[n].conn, &s[n].identity);
+        let pause = crate::shared_anew::pause_of(conn, identity, &row(&s, n, &review));
+        pause.unwrap().is_some()
+    };
+    for n in [laptop, desktop] {
+        let reset = cordelia_storage::shared_anew::OfferRow {
+            channel: review.id,
+            maker: writer.public_key(),
+            made: 9,
+            new_channel: [2; 32],
+            relays: vec![1; 33],
+            sealed_to: vec![writer.public_key()],
+            own_seal: None,
+            first_held: t2,
+            stayed: false,
+        };
+        cordelia_storage::shared_anew::keep_offer(&s[n].conn, &reset).unwrap();
+        assert!(paused(n), "device {n}");
+    }
     on(&s, laptop, Do::File(filing(2, "b")), t2);
     let b = Shared::of(2);
     crate::shared::tests::out(&s, laptop, t2);
@@ -3338,6 +3398,7 @@ fn a_channel_not_written_keeps_no_entries() {
         assert!(filed(&s, n).contains(&"review".to_string()), "device {n}");
         let held = row(&s, n, &review);
         assert_eq!(held.state, State::Held, "device {n}");
+        assert!(paused(n), "device {n}");
         // Read again from its start.
         assert!(
             cordelia_storage::shared_pass::place(&s[n].conn, held.id, &[3; 32])
@@ -3640,7 +3701,7 @@ fn a_channel_past_its_bound_that_no_key_stays_in_is_not_made_anew() {
     assert!(crate::shared_anew::is_not_clean(conn, &review.id).unwrap());
     assert_eq!(
         said.iter()
-            .filter(|line| line.contains("is reset without the device that you removed"))
+            .filter(|line| line.contains("\" is reset. It is channel "))
             .count(),
         15,
         "{said:?}"
@@ -3890,17 +3951,15 @@ fn shared_anew_past_a_bound_lists_only_the_keys_it_holds() {
 }
 
 /// `shared move` on a channel past its bound judges the offers this device
-/// read before, from the keys it shows (decision 2026-10-10 §3.4, §7): it
-/// does not read the channel again. Past a bound every entry is taken out,
-/// so the device shows there only the person's own devices and the keys
-/// the person labelled (`keys_held_in_order` lists only keys with bytes
-/// stored). With the channel of `past_a_bound`, the member the table holds
-/// made it anew, sealed to itself and to the laptop, while the laptop held
-/// it; Dave's offer, written after the bound, is not taken. On the laptop
-/// `shared move` refuses with `no_offer` while that member is not
-/// labelled; once the person labels the key, it names the one offer it
-/// read, and its maker, and the move goes through: the channel is moved
-/// from.
+/// read before (decision 2026-10-10 §3.4, §7): it does not read the channel
+/// again. Past a bound every entry is taken out, so the device shows there
+/// only the person's own devices; an offer counts whether or not its maker
+/// is shown (decision 2026-10-24, rule 26). With the channel of
+/// `past_a_bound`, the member the table holds made it anew, sealed to itself
+/// and to the laptop, while the laptop held it; Dave's offer, written after
+/// the bound, is not taken. On the laptop `shared move` names the one offer
+/// it read, and its maker, by the name that the person gives it once they do,
+/// and the move goes through: the channel is moved from.
 #[test]
 fn shared_move_past_a_bound_judges_the_offers_read_before() {
     use crate::shared::tests::{Shared, anew_of, given, row, stores};
@@ -3951,13 +4010,9 @@ fn shared_move_past_a_bound_judges_the_offers_read_before() {
     let identity = &s[laptop].identity;
     let plan_at =
         |now| crate::shared_anew::move_plan(conn, identity, &own_relays, "review", None, None, now);
-    // Not labelled, the member is not shown, and its offer is not judged.
-    match plan_at(t2) {
-        Err(crate::sharing::Failed::Refused(refusal)) => {
-            assert_eq!(refusal.word, "no_offer", "{}", refusal.line)
-        }
-        other => panic!("{other:?}"),
-    }
+    let shown = crate::shared::shown_keys(conn, &review.id).unwrap();
+    assert!(!shown.contains(&kept.public_key()));
+    assert_eq!(plan_at(t2).unwrap().what.to.channel, new_channel);
     let ana = Label {
         key: kept.public_key(),
         label: Some("Ana".into()),
@@ -3973,7 +4028,7 @@ fn shared_move_past_a_bound_judges_the_offers_read_before() {
     );
     assert!(
         plan.asks
-            .contains("Offers from devices that this device shows: 1. Faults among them: 0."),
+            .contains("Offers that this device read: 1. Faults among them: 0."),
         "{}",
         plan.asks
     );
@@ -4058,7 +4113,8 @@ fn a_removal_makes_a_channel_past_its_bound_anew() {
     }];
 
     // Before its yes, the removal names it among the channels past a bound.
-    let (made_anew, _, past, _) = crate::shared_anew::at_a_removal(conn, &own_relays).unwrap();
+    let (made_anew, _, past, ..) =
+        crate::shared_anew::at_a_removal(conn, &identity.public_key(), &own_relays).unwrap();
     assert_eq!(past, ["review"]);
     assert_eq!(made_anew.len(), 15, "d7 is not reached");
     // Channels held come before it and after it among those not clean.
@@ -4128,7 +4184,8 @@ fn a_removal_makes_a_channel_past_its_bound_anew() {
         format!(
             "\"review\" is reset without the device that you removed. It is channel {} now. It \
              was pushed off your list of 16 shared channels. So your devices have neither it nor \
-             the new channel. Ask someone in it to share the new channel with you. This device \
+             the new channel. Ask someone in it to share the new channel with you. It keeps only \
+             the devices that you named, or that the list of its repository names. This device \
              cannot list everyone in it. Not listed: up to 1 device that you no longer have, and \
              anyone who wrote there since then. Ask someone in it to share the new channel with \
              them too.",
@@ -4213,7 +4270,9 @@ fn a_removal_makes_a_channel_past_its_bound_anew() {
     assert!(!delivering(), "at the one relay of its card");
 
     // The look and the status say the line.
-    let look = crate::shared_anew::made_at_the_last_removal(conn, Some(now)).unwrap();
+    let look =
+        crate::shared_anew::made_at_the_last_removal(conn, &identity.public_key(), Some(now), &[])
+            .unwrap();
     assert!(look.contains(&line), "{look:?}");
     let said = crate::state::SharedSaid::default();
     let beside = crate::shared_status::Beside {
@@ -4247,7 +4306,9 @@ fn a_removal_makes_a_channel_past_its_bound_anew() {
         .unwrap()
         .unwrap();
     cordelia_storage::shared::forget(conn, l0_row.id).unwrap();
-    let look = crate::shared_anew::made_at_the_last_removal(conn, Some(now)).unwrap();
+    let look =
+        crate::shared_anew::made_at_the_last_removal(conn, &identity.public_key(), Some(now), &[])
+            .unwrap();
     assert_eq!(
         look.iter()
             .filter(|said| said.contains("pushed off your list"))
@@ -4257,7 +4318,7 @@ fn a_removal_makes_a_channel_past_its_bound_anew() {
     );
     assert!(
         look.iter().any(|said| said.starts_with("\"l0\" is reset")
-            && said.contains("The other people in it move")),
+            && said.contains("No device of another person stays in it")),
         "{look:?}"
     );
     let status = crate::shared_status::status_of(conn, identity, &beside, now)
@@ -4340,14 +4401,20 @@ fn a_channel_past_its_bound_made_anew_at_a_removal_keeps_its_line() {
     assert_eq!(kept_line.line.as_deref(), Some(line.as_str()));
     assert_eq!(kept_line.left_out, [s.key(phone)]);
     // The end of the removal says it too, after its line of the channel.
-    let look = crate::shared_anew::made_at_the_last_removal(conn, Some(now)).unwrap();
+    let look =
+        crate::shared_anew::made_at_the_last_removal(conn, &s.key(laptop), Some(now), &[]).unwrap();
     let at = look
         .iter()
         .position(|said| said.starts_with("\"review\" is reset"))
         .unwrap();
     assert_eq!(
         look[at + 1..at + 3],
-        [PUT_THE_LINE.to_string(), line.clone()]
+        [
+            "If the list of a repository names \"review\", put this in place of its channel \
+             line, in a pull request:"
+                .to_string(),
+            line.clone()
+        ]
     );
 }
 
@@ -4422,8 +4489,11 @@ fn a_recovery_names_a_channel_past_its_bound_and_does_not_make_it_anew() {
     assert_eq!(lists.len(), 3);
     let devices: Vec<([u8; 32], String)> = keys.iter().map(|key| (*key, String::new())).collect();
 
-    let lines = crate::shared_anew::recovery_lines(&lists, &devices, &[]).unwrap();
-    let all = lines.join("\n");
+    let at_a_recovery = crate::shared_anew::shared_at_a_recovery;
+    let all = at_a_recovery(&lists, &devices, &[], &[])
+        .unwrap()
+        .waits
+        .join("\n");
     assert!(
         all.contains(
             "Not brought back or reset: \"review\". They were pushed off your list of 16 shared \
@@ -4447,7 +4517,7 @@ fn a_recovery_names_a_channel_past_its_bound_and_does_not_make_it_anew() {
     assert!(!filed_in(&written).contains(&review.id));
     assert_eq!(filed_in(&past), [review.id]);
 
-    let lines = crate::shared_anew::recovery_lines(&lists, &[], &devices).unwrap();
+    let lines = at_a_recovery(&lists, &[], &[], &devices).unwrap().waits;
     assert!(
         !lines
             .iter()

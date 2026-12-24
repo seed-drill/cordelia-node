@@ -6,7 +6,7 @@
 //! from the person's secret (decision 2026-10-04 §2.2, §5.2, §6, and
 //! decision 2026-09-30-agent-memory-sync §4.3 to §4.6).
 //!
-//! A device is driven only through the CLI and the local HTTP API, as a
+//! A device is driven only through the CLI and the local API, as a
 //! person would drive it. No node carries the older kind of channel
 //! (decision 2026-11-10 (older kind), rule 7): a relay and a device answer
 //! what is asked of it with nothing, and beside a relay and a device of
@@ -570,11 +570,9 @@ fn a_node_told_to_stop_gives_an_open_request_one_stream_timeout() {
         n.start();
         wait_for("node healthy", &[&n], 30, || healthy(&n));
 
-        let mut held = std::net::TcpStream::connect(("127.0.0.1", n.http)).unwrap();
-        let head = format!(
-            "POST /api/v1/sync/map HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: 64\r\n\r\n{{\"channel\":",
-            n.token()
-        );
+        let socket = cordelia_node::api_socket::path_of(&n.data_dir());
+        let mut held = std::os::unix::net::UnixStream::connect(socket).unwrap();
+        let head = "POST /api/v1/sync/map HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 64\r\n\r\n{\"channel\":";
         held.write_all(head.as_bytes()).unwrap();
         held.flush().unwrap();
         std::thread::sleep(Duration::from_millis(500));
@@ -1644,316 +1642,6 @@ fn a_node_whose_dialling_cannot_be_checked_is_not_started() {
     n.start();
 }
 
-/// A command asks its own node directly, whatever proxy the environment
-/// names: a proxy is for the network, and a request to this machine
-/// carries the node's token. Here every proxy variable names something
-/// on this machine that counts who calls it and answers with a refusal.
-/// A client that takes the proxy is counted and refused; each command
-/// works, and none of them calls it.
-#[test]
-fn a_command_asks_its_own_node_and_no_proxy() {
-    use std::io::Write;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let mut n = node("alone", "personal", None);
-    n.start();
-    wait_for("node healthy", &[&n], 30, || healthy(&n));
-
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let proxy = format!("http://{}", listener.local_addr().unwrap());
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counted = calls.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            counted.fetch_add(1, Ordering::SeqCst);
-            let mut stream = stream;
-            let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n");
-        }
-    });
-    // What stands in for a proxy does count a caller, and does refuse
-    // one: a client told to use it, asking the node what a command asks,
-    // is counted, and gets nothing.
-    let through: ureq::Agent = ureq::Agent::config_builder()
-        .proxy(Some(ureq::Proxy::new(&proxy).unwrap()))
-        .timeout_global(Some(Duration::from_secs(10)))
-        .build()
-        .into();
-    let asked = through
-        .get(&format!("http://127.0.0.1:{}/api/v1/status", n.http))
-        .header("Authorization", &format!("Bearer {}", n.token()))
-        .call();
-    assert!(asked.is_err(), "the stand-in passed a request on");
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-    // The harness passes a command no proxy of the caller's, and nothing
-    // of theirs that excepts this machine from one. Here it is given
-    // every name the client reads a proxy from, and an empty list of
-    // exceptions.
-    let named = [
-        "ALL_PROXY",
-        "all_proxy",
-        "HTTP_PROXY",
-        "http_proxy",
-        "HTTPS_PROXY",
-        "https_proxy",
-    ];
-    let mut given = named.map(|name| (name, proxy.as_str())).to_vec();
-    given.extend([("NO_PROXY", ""), ("no_proxy", "")]);
-    let run = |args: &[&str]| {
-        let mut command = n.command_for(&given, args);
-        // The command has them: the test is not passing for want of them.
-        for (name, value) in &given {
-            let set = command
-                .get_envs()
-                .find(|(key, _)| *key == std::ffi::OsStr::new(name))
-                .and_then(|(_, value)| value);
-            assert_eq!(set, Some(std::ffi::OsStr::new(value)), "{name}");
-        }
-        command.output().unwrap()
-    };
-    // One that reads, one that posts, and the one that does both.
-    for args in [&["peers", "--json"][..], &["devices"], &["status"]] {
-        let out = run(args);
-        assert!(
-            out.status.success(),
-            "cordelia {args:?}: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "cordelia {args:?}");
-    }
-    // The answers came from the node: its own key is in what it lists,
-    // and `status`, which succeeds whether or not it reached a node, says
-    // that it did.
-    let listed = String::from_utf8_lossy(&run(&["devices"]).stdout).into_owned();
-    let own = format!("This device: {}", key_of(&n));
-    assert!(listed.contains(&own), "{listed}");
-    let status = String::from_utf8_lossy(&run(&["status"]).stdout).into_owned();
-    assert!(status.contains("Running:   yes"), "{status}");
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-}
-
-/// A command asks the node at one of the two addresses that the node's
-/// API may have, and at no other: its request carries the node's token.
-/// With the API's address set to another (an address, or a name), a
-/// command that reads and one that posts each say why they do not ask,
-/// every form of `status` says that the node was not asked (not that it
-/// is stopped), and the node itself does not start, and says the same.
-///
-/// (Neither value leaves this machine, so nothing does with a refusal
-/// taken out either: `127.0.0.2` is another address of the machine on
-/// Linux, and elsewhere traffic to it stays on the machine; and
-/// `localhost` is looked up first, as the harness looks up a relay's
-/// name, and the test goes no further where it is not this machine.)
-#[test]
-fn a_command_asks_no_address_but_the_nodes_own() {
-    assert_on_this_machine("idle", "localhost:9");
-    let mut n = node("idle", "personal", None);
-    for other in ["127.0.0.2", "localhost"] {
-        let given = [("CORDELIA_BIND_ADDRESS", other)];
-        let named = format!("'{other}'");
-        for args in [&["peers", "--json"][..], &["devices"]] {
-            let out = n.command_given(&given, args);
-            let said = String::from_utf8_lossy(&out.stderr);
-            assert!(!out.status.success(), "cordelia {args:?}");
-            assert!(
-                said.contains(&named) && said.contains("nowhere else"),
-                "cordelia {args:?}: {said}"
-            );
-        }
-        let out = n.command_given(&given, &["status"]);
-        let said = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            said.contains("Running:   not asked") && said.contains(&named),
-            "{said}"
-        );
-        assert!(!said.contains("cordelia start"), "{said}");
-        // The forms that a bar and a panel read say it too.
-        let out = n.command_given(&given, &["status", "--line"]);
-        let said = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            said.contains("not asked") && !said.contains("stopped"),
-            "{said}"
-        );
-        let out = n.command_given(&given, &["status", "--json"]);
-        let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(said["state"], "attention", "{said}");
-        let summary = said["summary"].as_str().unwrap();
-        assert!(summary.contains("not asked"), "{said}");
-        // It is not said to be stopped, or running, and the reason is there.
-        assert!(said["running"].is_null(), "{said}");
-        assert!(
-            said["not_asked"].as_str().unwrap().contains(&named),
-            "{said}"
-        );
-        // A node that was not asked has a state of its own, and no
-        // level: the bar is drawn as it was before there was a level,
-        // `active` with `attention`, and the line in red.
-        assert!(said["level"].is_null(), "{said}");
-        let out = n.command_given(&given, &["status", "--waybar"]);
-        let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(
-            said["class"],
-            serde_json::json!(["attention", "active"]),
-            "{said}"
-        );
-        let out = n.command_given(&given, &["status", "--line"]);
-        let line = String::from_utf8_lossy(&out.stdout);
-        assert!(line.contains("▲ memory: the node was not asked"), "{line}");
-        let tooltip = said["tooltip"].as_str().unwrap();
-        assert!(
-            tooltip.contains("not asked") && tooltip.contains(&named),
-            "{said}"
-        );
-
-        // The node holds itself to the same: it does not start there, and
-        // says which address, and where it is set.
-        n.start_given(&given);
-        let mut child = n.child.take().unwrap();
-        let told = Instant::now();
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            if told.elapsed() > Duration::from_secs(30) {
-                let _ = child.kill();
-                panic!("a node started at {other}:\n{}", n.log_tail());
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        assert!(!status.success());
-        let log = std::fs::read_to_string(n.log()).unwrap();
-        assert!(
-            log.contains(&named) && log.contains("CORDELIA_BIND_ADDRESS"),
-            "{log}"
-        );
-        // A person who upgrades with the name in their configuration is
-        // told what to write.
-        assert_eq!(log.contains("Write 127.0.0.1."), other == "localhost");
-    }
-}
-
-/// A node whose API address is `::1` listens there and not at
-/// `127.0.0.1`, and a command reaches it there: the address is written in
-/// brackets before a port, by the node and by a command alike. (On a
-/// machine with no `::1` to listen on the test says so and shows nothing:
-/// what it says is seen only where the run prints what a passing test
-/// printed.)
-#[test]
-fn a_node_at_the_ipv6_address_is_reached_there() {
-    if let Err(e) = std::net::TcpListener::bind("[::1]:0") {
-        eprintln!("not run: this machine has no [::1] to listen on ({e})");
-        return;
-    }
-    let mut n = node("six", "personal", None);
-    // The other address at the node's port is held here for as long as
-    // the test runs: a node that listened there too could not start, and
-    // nothing else can come to answer there.
-    let _held = std::net::TcpListener::bind(("127.0.0.1", n.http)).unwrap();
-    let given = [("CORDELIA_BIND_ADDRESS", "::1")];
-    n.start_given(&given);
-    let running = || {
-        let out = n.command_given(&given, &["status"]);
-        let said = String::from_utf8_lossy(&out.stdout);
-        said.contains("Running:   yes").then_some(())
-    };
-    wait_for("the node to answer at ::1", &[&n], 30, running);
-    let out = n.command_given(&given, &["devices"]);
-    let listed = String::from_utf8_lossy(&out.stdout);
-    let own = format!("This device: {}", key_of(&n));
-    assert!(out.status.success() && listed.contains(&own), "{listed}");
-
-    // There, as the node's log says when it starts.
-    let log = std::fs::read_to_string(n.log()).unwrap();
-    assert!(log.contains(&format!("[::1]:{}", n.http)), "{log}");
-    n.stop();
-}
-
-/// Read a request's head from `stream` and answer it with `head` (a
-/// status line and any header lines) and `body`, as JSON.
-fn answer(stream: &mut std::net::TcpStream, head: &str, body: &str) {
-    use std::io::{Read, Write};
-    let mut seen = Vec::new();
-    let mut byte = [0u8; 1];
-    while !seen.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
-        seen.push(byte[0]);
-    }
-    let _ = stream.write_all(
-        format!(
-            "{head}content-type: application/json\r\ncontent-length: {}\r\n\
-             connection: close\r\n\r\n{body}",
-            body.len()
-        )
-        .as_bytes(),
-    );
-}
-
-/// A command follows no redirect, and reads none as the node's answer:
-/// the node's API sends none, and a request carries the node's token.
-/// Here what listens at the node's port answers every request with a
-/// redirect to another listener, which counts who calls it, and with what
-/// a node's status would be. A client that follows redirects is counted
-/// there. A command is not, and does not take the answer for the node's.
-#[test]
-fn a_command_follows_no_redirect() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let n = node("idle", "personal", None);
-    let status =
-        r#"{"version":"0.0.0","uptime_secs":1,"error":{"message":"said by what answered"}}"#;
-
-    let target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let there = target.local_addr().unwrap();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counted = calls.clone();
-    std::thread::spawn(move || {
-        for mut stream in target.incoming().flatten() {
-            counted.fetch_add(1, Ordering::SeqCst);
-            answer(&mut stream, "HTTP/1.1 200 OK\r\n", status);
-        }
-    });
-    let stand_in = std::net::TcpListener::bind(("127.0.0.1", n.http)).unwrap();
-    let redirect = format!("HTTP/1.1 302 Found\r\nlocation: http://{there}/api/v1/status\r\n");
-    std::thread::spawn(move || {
-        for mut stream in stand_in.incoming().flatten() {
-            answer(&mut stream, &redirect, status);
-        }
-    });
-    // What stands in for the node does send a client on, and what it
-    // sends it to does count it: a client that follows redirects, asking
-    // what a command asks, gets its answer there.
-    let follows: ureq::Agent = ureq::Agent::config_builder()
-        .proxy(None)
-        .timeout_global(Some(Duration::from_secs(10)))
-        .build()
-        .into();
-    let asked = follows
-        .get(&format!("http://127.0.0.1:{}/api/v1/status", n.http))
-        .call();
-    assert!(asked.is_ok_and(|answer| answer.status() == 200));
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-    // `status` succeeds whether or not it reached a node, and does not
-    // say that it reached one.
-    let out = n.command(&["status"]);
-    let said = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "{said}");
-    let start = cordelia_api::commands::start_says(std::env::consts::OS);
-    assert!(said.contains(&format!("Running:   no. {start}")), "{said}");
-    // One that reads, and one that posts: each fails, says that what
-    // answered is not the node, and repeats nothing of what it said.
-    for args in [&["peers", "--json"][..], &["devices"]] {
-        let out = n.command(args);
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success(), "cordelia {args:?}: {said}");
-        assert!(
-            said.contains("is not the node") && !said.contains("said by what answered"),
-            "cordelia {args:?}: {said}"
-        );
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-}
-
 /// A command that cannot reach the node, and `cordelia status` where it
 /// is not running, say how it is started in one sentence: the command
 /// that starts the service on this system, and `cordelia start` only for
@@ -2630,18 +2318,11 @@ fn claude_memory_syncs_between_two_machines() {
     // The node refuses the same, from whoever asks it: a panel that is
     // not yet brought up to date. Nothing is changed, and no change is
     // counted.
-    let asks: ureq::Agent = ureq::Agent::config_builder()
-        .proxy(None)
-        .http_status_as_error(false)
-        .build()
-        .into();
-    let mut answer = asks
-        .post(&format!("http://127.0.0.1:{}/api/v1/sync/claude", a.http))
-        .header("Authorization", &format!("Bearer {}", a.token()))
-        .send_json(serde_json::json!({ "enabled": true, "all": true, "home": true }))
-        .unwrap();
-    assert_eq!(answer.status().as_u16(), 400);
-    let asked: serde_json::Value = answer.body_mut().read_json().unwrap();
+    let (status, asked) = a.post_told(
+        "/api/v1/sync/claude",
+        &serde_json::json!({ "enabled": true, "all": true, "home": true }),
+    );
+    assert_eq!(status, 400);
     let refused = asked["error"]["message"].as_str().unwrap_or_default();
     assert!(refused.contains("Only mapped folders sync"), "{asked}");
     let after = a.post("/api/v1/sync/status", serde_json::json!({}));
@@ -3479,24 +3160,6 @@ fn the_line_of_a_memory_that_comes_back_is_put_back_after_a_restart() {
     a_memory_deleted_with_its_line_comes_back_listed(true);
 }
 
-/// A log without the colour codes a terminal would take.
-fn without_colour(log: &str) -> String {
-    let mut plain = String::with_capacity(log.len());
-    let mut chars = log.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            plain.push(c);
-        }
-    }
-    plain
-}
-
 /// Connect to `relay` as any node may, under `key`. The connection lasts
 /// as long as what is returned is kept.
 async fn client_of(
@@ -3764,7 +3427,7 @@ fn a_node_of_alpha_23_is_refused_at_the_handshake() {
     // that is dialled refuses the version, and closes the connection.
     let refused = |relay: &Node, by: &Node| {
         let key = cordelia_crypto::bech32::decode_public_key(&key_of(by)).unwrap();
-        let begun = format!("peer={}", hex::encode(key));
+        let begun = hex::encode(key);
         let log = without_colour(&std::fs::read_to_string(relay.log()).unwrap_or_default());
         let mut lines = log.lines();
         lines.find(|line| line.contains("starting app handshake") && line.contains(&begun))?;

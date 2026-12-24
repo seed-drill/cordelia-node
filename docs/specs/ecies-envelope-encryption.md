@@ -140,6 +140,9 @@ Generated per ECIES encryption operation. Never persisted.
 
 ### 2.5 Bearer Token
 
+> **v1 status.** No node has one any more
+> ([decision 2026-12-23](../decisions/2026-12-23-the-local-api-on-a-socket.md)).
+
 Authentication for SDK → node localhost connection.
 
 | Property | Value |

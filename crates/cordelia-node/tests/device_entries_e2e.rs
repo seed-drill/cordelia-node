@@ -125,7 +125,6 @@ impl Device {
                 cordelia_storage::db::open_in_memory().unwrap(),
             ),
             identity,
-            bearer_token: "t".into(),
             home_dir: dir.path().to_path_buf(),
             started_at: std::time::Instant::now(),
             sync_errors: AtomicU64::new(0),
@@ -139,6 +138,10 @@ impl Device {
             held: Default::default(),
             history: Default::default(),
         });
+        // As the node's loop says once a relay has connected: what goes by
+        // age goes by this time, run ahead with the clock (decision
+        // 2026-12-23 (forgetting), rule 1).
+        state.sync_control.agreed();
         let clock = Clock::system();
         let engine = DeviceEntries::proving_at_most(state.clone(), clock.clone(), most_proved);
         Self {
@@ -791,7 +794,13 @@ impl StandIn {
     /// A stand-in that says `roles` in its handshake: with "heads", a relay
     /// of this version, which a device shows every head it keeps.
     async fn naming(roles: &[&str]) -> Self {
-        let identity = Arc::new(NodeIdentity::generate().unwrap());
+        Self::with_the_key_of(NodeIdentity::generate().unwrap(), roles).await
+    }
+
+    /// [`Self::naming`], with the key of `identity`: with a relay's own,
+    /// what whoever took that relay over answers in its place.
+    async fn with_the_key_of(identity: NodeIdentity, roles: &[&str]) -> Self {
+        let identity = Arc::new(identity);
         let key = identity.public_key();
         let endpoint =
             transport::create_endpoint(&identity, "127.0.0.1:0".parse().unwrap()).unwrap();
@@ -3245,6 +3254,27 @@ async fn what_comes_back_after_a_change_was_applied_is_not_taken() {
     assert_eq!(device.latest().id(), change.id());
 }
 
+/// What a whole pass asks beside its turns is asked once at a time as well
+/// (decision 2026-10-22 (memory), rule 17). A relay that answers nothing
+/// keeps the push of the device's ML-KEM key waiting. The whole passes that
+/// begin meanwhile make no other: nothing piles up beside the wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_that_answers_nothing_is_asked_one_thing_of_each_kind_at_a_time() {
+    let silent = StandIn::started().await;
+    silent.goes_silent();
+    let mut device = Device::new("laptop");
+    device.makes_the_phrase(&phrase());
+    device.connects_to("silent", silent.port, silent.key).await;
+    for _ in 0..5 {
+        let (engine, relays) = (device.engine.clone(), device.relays.clone());
+        tokio::spawn(async move { engine.pass(&relays, Pass::Whole).await });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let seen = silent.seen_with_kem();
+    let kem = seen.iter().filter(|seen| **seen == Seen::Kem).count();
+    assert_eq!(kem, 1, "{seen:?}");
+}
+
 // ── A device that wakes ──────────────────────────────────────────────
 
 /// One relay never holds up another, once the device is awake. A relay
@@ -3786,6 +3816,7 @@ async fn a_second_pull_starts_where_the_first_ended_and_a_new_holding_is_read_fr
     }
     relay.start();
     wait_for("relay healthy again", &[&relay], 30, || healthy(&relay));
+    let _stranger = a_stranger_connects(&relay).await;
     wait_for("the unused channel goes", &[&relay], 30, || {
         held_at(&relay, &notes).is_empty().then_some(())
     });
@@ -3850,6 +3881,7 @@ async fn a_device_back_after_the_relay_dropped_all_its_channels_sends_them_again
     }
     relay.start();
     wait_for("relay healthy again", &[&relay], 30, || healthy(&relay));
+    let _stranger = a_stranger_connects(&relay).await;
     wait_for("every channel goes", &[&relay], 30, || {
         (channels_at(&relay) == 0).then_some(())
     });
@@ -3894,6 +3926,15 @@ fn relay_ages_its_deletes(relay: &mut Node) {
     wait_for("relay healthy again", &[&*relay], 30, || healthy(relay));
 }
 
+/// A node that is none of the person's devices connects to `relay`: another
+/// node has then agreed what time it is there, and what goes by its age
+/// goes (decision 2026-12-23 (forgetting), rule 1).
+async fn a_stranger_connects(relay: &Node) -> Device {
+    let mut stranger = Device::new("tablet");
+    stranger.connects("relay", relay).await;
+    stranger
+}
+
 /// A channel in use that holds only a delete goes from the relay at the
 /// delete's 90 days (decision 2026-12-22 (what a relay keeps), rule 3).
 /// The devices proved it there, and are answered that the relay holds
@@ -3922,6 +3963,7 @@ async fn a_device_does_not_send_back_the_old_deletes_of_a_channel_that_went_from
     }
 
     relay_ages_its_deletes(&mut relay);
+    let _stranger = a_stranger_connects(&relay).await;
     wait_for("the channel goes", &[&relay], 30, || {
         held_at(&relay, &notes).is_empty().then_some(())
     });
@@ -4347,6 +4389,10 @@ async fn a_key_channel_full_of_junk_costs_one_small_read() {
         }
     });
     cordelia_storage::kem_keys::ask(&device.db(), &key, false, device.now()).unwrap();
+    // Asked for at each relay, as a key typed at `add-device`.
+    let each = cordelia_api::kem::AskAt::EachRelay;
+    let typed = &device.state.own_channels;
+    typed.kem_typed(key, each, device.now());
     device.connects_to("relay", relay.port, relay.key).await;
     let pulls_of_it = |requests: Vec<WireMessage>| -> Vec<EntryPull> {
         requests
@@ -4369,6 +4415,329 @@ async fn a_key_channel_full_of_junk_costs_one_small_read() {
     // Found with nothing, it waits its turn to be read again.
     device.passes().await;
     assert!(pulls_of_it(relay.requests()).is_empty());
+}
+
+/// The key channel of `key` (decision 2026-12-16 (post-quantum seals), rule
+/// 7), whose ID anyone who knows the key can work out.
+fn key_channel_of(key: &[u8; 32]) -> [u8; 32] {
+    cordelia_crypto::key_channel::id(key).unwrap()
+}
+
+/// Every channel that the requests which reached `relay` name, since this,
+/// or what it saw, was last asked.
+fn named_at(relay: &StandIn) -> BTreeSet<[u8; 32]> {
+    relay.requests().iter().flat_map(channels_named).collect()
+}
+
+/// A device set up with two relays, each by its key: `team`, and `other`.
+/// It follows a phrase of its own.
+async fn at_two_relays(team: &StandIn, other: &StandIn) -> Device {
+    let mut device = Device::with_a_network("laptop");
+    device.makes_the_phrase(&phrase());
+    // Sync is on: a device whose sync is off uses no shared channel.
+    meta::set(&device.db(), meta::SYNC_CLAUDE_DIR, "/nowhere").unwrap();
+    for (name, relay) in [("team", team), ("other", other)] {
+        device.connects_to(name, relay.port, relay.key).await;
+        device.relay_mut(name).key = Some(relay.key);
+    }
+    let known = device.relays.iter().map(Relay::id).collect();
+    device.state.own_channels.set_up_as(known);
+    device
+}
+
+/// A relay that a channel does not name learns nothing of who is in it
+/// (decision 2026-10-10 §8.4 and §10; decision 2026-12-16 (post-quantum
+/// seals), rule 7). The device uses two relays. A shared channel lives at
+/// the team's alone, where Bob wrote; a repository's list, whose channel
+/// line names the team's relay alone, lists Carol. The device wants the
+/// ML-KEM key of each, and asks for a share from Carol: every such question
+/// goes to the team's relay, and the other is asked nothing that names Bob,
+/// Carol or either channel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_outside_a_channel_is_asked_nothing_of_who_is_in_it() {
+    use cordelia_api::members::ChannelLine;
+    use cordelia_api::sharing::{New, OwnRelay, filed, make_new};
+    use cordelia_crypto::bech32::encode_public_key;
+    use cordelia_crypto::shared::{Anew, anew_name};
+    use cordelia_storage::{follows, kem_keys};
+
+    let (team, other) = (StandIn::started().await, StandIn::started().await);
+    let device = at_two_relays(&team, &other).await;
+    let now = device.now();
+    let bob = NodeIdentity::from_seed([0x0b; 32]).unwrap();
+    let carol = NodeIdentity::from_seed([0x0c; 32]).unwrap().public_key();
+
+    // The shared channel, at the team's relay, with what Bob wrote there.
+    let new = New {
+        name: "review".into(),
+        relays: vec![OwnRelay {
+            name: "team".into(),
+            key: team.key,
+        }],
+    };
+    make_new(&device.db(), &device.state.identity, &new, now).unwrap();
+    let filing = filed(&device.db()).unwrap().remove(0);
+    let bobs = sealed(
+        &bob,
+        &filing.card.secret().unwrap(),
+        1,
+        &anew_name(&bob.public_key()).unwrap(),
+        Value::Other(Anew::Empty.to_value().unwrap()),
+    );
+    let bobs = bobs.check().unwrap();
+    take(&device.db(), &device.state.identity, &bobs, now).unwrap();
+
+    // The list: this device, and Carol, whose share the device looks for
+    // and whose key it wants, as after a read of it.
+    let listed = [0x77; 32];
+    let line = ChannelLine {
+        channel: listed,
+        relays: vec![team.key],
+        without: Vec::new(),
+    };
+    let list = format!(
+        "{}\n{} laptop\n{} carol\n",
+        line.to_line().unwrap(),
+        encode_public_key(&device.key()).unwrap(),
+        encode_public_key(&carol).unwrap(),
+    );
+    let repository = "example.org/team/project";
+    follows::follow(&device.db(), repository, "origin", "/nowhere", now).unwrap();
+    let read = follows::LastRead {
+        commit: "c".repeat(40),
+        at: now,
+        from_clone: true,
+    };
+    follows::read_done(&device.db(), repository, &read, list.as_bytes(), None).unwrap();
+    follows::type_key(&device.db(), repository, &carol, now).unwrap();
+    kem_keys::ask_at_a_list_read(&device.db(), &carol, now).unwrap();
+
+    // The first pass finds that it wants Bob's key; those after ask for it.
+    let (mut at_team, mut at_other) = (BTreeSet::new(), BTreeSet::new());
+    for _ in 0..3 {
+        device.passes().await;
+        at_team.extend(named_at(&team));
+        at_other.extend(named_at(&other));
+    }
+    let (pair, _) = cordelia_api::shared_pass::share_pair(&device.state.identity, &carol).unwrap();
+    for (what, channel) in [
+        ("the shared channel", filing.channel),
+        ("Bob's key channel", key_channel_of(&bob.public_key())),
+        ("Carol's key channel", key_channel_of(&carol)),
+        ("the share pair channel with Carol", pair),
+    ] {
+        assert!(at_team.contains(&channel), "the team's relay: {what}");
+        assert!(!at_other.contains(&channel), "the other relay: {what}");
+    }
+    assert!(!at_other.contains(&listed));
+    // Its control: the other relay was asked for the device's own channels.
+    assert!(at_other.contains(&device.personal()));
+}
+
+/// A list whose channel lives at a relay that is out of reach takes no place
+/// among the keys that a pass asks for, so it holds up no other list's
+/// (decision 2026-11-06 (joining), rule 4.4): the first list names 40 keys,
+/// more than a pass asks for, at a relay the device is not connected to;
+/// Carol, whom the second names, is asked for at the team's relay all the
+/// same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_whose_relay_is_out_of_reach_holds_up_no_other() {
+    use cordelia_api::members::ChannelLine;
+    use cordelia_core::protocol::MEMBERS_ASKED_PER_PASS;
+    use cordelia_crypto::bech32::encode_public_key;
+    use cordelia_storage::follows;
+
+    let (team, other) = (StandIn::started().await, StandIn::started().await);
+    let mut device = at_two_relays(&team, &other).await;
+    device.disconnects("other");
+    let now = device.now();
+    let many: Vec<[u8; 32]> = (1..=40u8)
+        .map(|n| NodeIdentity::from_seed([n; 32]).unwrap().public_key())
+        .collect();
+    assert!(many.len() > MEMBERS_ASKED_PER_PASS);
+    let carol = NodeIdentity::from_seed([0xcc; 32]).unwrap().public_key();
+    for (repository, relay, channel, keys) in [
+        ("example.org/a/first", other.key, [0x71; 32], many),
+        ("example.org/b/second", team.key, [0x72; 32], vec![carol]),
+    ] {
+        let line = ChannelLine {
+            channel,
+            relays: vec![relay],
+            without: Vec::new(),
+        };
+        let own = encode_public_key(&device.key()).unwrap();
+        let mut list = format!("{}\n{own} laptop\n", line.to_line().unwrap());
+        for (k, key) in keys.iter().enumerate() {
+            list.push_str(&format!("{} m{k}\n", encode_public_key(key).unwrap()));
+        }
+        follows::follow(&device.db(), repository, "origin", "/nowhere", now).unwrap();
+        let read = follows::LastRead {
+            commit: "c".repeat(40),
+            at: now,
+            from_clone: true,
+        };
+        follows::read_done(&device.db(), repository, &read, list.as_bytes(), None).unwrap();
+        for key in &keys {
+            follows::type_key(&device.db(), repository, key, now).unwrap();
+        }
+    }
+    // The first pass learns which relays it knows by their keys.
+    for _ in 0..2 {
+        device.passes().await;
+    }
+    let (pair, _) = cordelia_api::shared_pass::share_pair(&device.state.identity, &carol).unwrap();
+    assert!(named_at(&team).contains(&pair));
+}
+
+/// A key typed at `share` is another person's, and is asked for at the
+/// relays of the channel that is handed over, and at no other; one typed at
+/// `add-device` comes to be the person's own, and is asked for at each relay
+/// (decision 2026-12-16 (post-quantum seals), rule 7).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_typed_to_share_is_asked_for_where_its_channel_lives() {
+    use cordelia_api::kem::{AskAt, ask};
+
+    let (team, other) = (StandIn::started().await, StandIn::started().await);
+    let device = at_two_relays(&team, &other).await;
+    let now = device.now();
+    let [bob, phone] =
+        [0x0b, 0x0f].map(|seed| NodeIdentity::from_seed([seed; 32]).unwrap().public_key());
+    for (key, at) in [
+        (bob, AskAt::These(vec![team.key])),
+        (phone, AskAt::EachRelay),
+    ] {
+        device.state.own_channels.kem_typed(key, at, now);
+        ask(&device.db(), &key, now).unwrap();
+    }
+    for _ in 0..2 {
+        device.passes().await;
+    }
+    let (at_team, at_other) = (named_at(&team), named_at(&other));
+    assert!(at_team.contains(&key_channel_of(&bob)));
+    assert!(!at_other.contains(&key_channel_of(&bob)));
+    for named in [&at_team, &at_other] {
+        assert!(named.contains(&key_channel_of(&phone)));
+    }
+}
+
+/// Of a key typed at `accept --channel`, no relay is asked anything that
+/// names it (decision 2026-12-16 (post-quantum seals), rule 9): whoever
+/// takes a share seals nothing, so it wants no ML-KEM key. Which relays the
+/// channel lives at is not known yet, so each of the device's own is asked
+/// for the share, in a channel whose ID only the two devices can work out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_typed_to_accept_a_channel_is_named_to_no_relay() {
+    use actix_web::{HttpResponse, body, test::TestRequest, web};
+    use cordelia_api::sharing_routes::{AcceptRequest, accept};
+
+    let (one, two) = (StandIn::started().await, StandIn::started().await);
+    let device = at_two_relays(&one, &two).await;
+    // From the first pass on, the device knows its relays by their keys.
+    device.passes().await;
+    let key = NodeIdentity::from_seed([0x0d; 32]).unwrap().public_key();
+    let state = web::Data::from(device.state.clone());
+    let asks = |said_yes_to: Option<String>| {
+        let request = TestRequest::post().to_http_request();
+        let body = AcceptRequest {
+            key: cordelia_crypto::bech32::encode_public_key(&key).unwrap(),
+            name: "review".into(),
+            look: said_yes_to.is_none(),
+            said_yes_to,
+        };
+        accept(request, state.clone(), web::Json(body))
+    };
+    let read = |answer: HttpResponse| async {
+        let read = body::to_bytes(answer.into_body()).await.unwrap();
+        serde_json::from_slice::<serde_json::Value>(&read).unwrap()
+    };
+    // The command, as it asks for its yes and then with it, while the node
+    // makes its passes.
+    let (looked, ()) = tokio::join!(asks(None), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        device.passes().await;
+    });
+    let yes = read(looked.unwrap()).await["asks"]
+        .as_str()
+        .map(String::from);
+    if yes.is_some() {
+        read(asks(yes).await.unwrap()).await;
+        device.passes().await;
+    }
+    let (pair, _) = cordelia_api::shared_pass::share_pair(&device.state.identity, &key).unwrap();
+    for relay in [&one, &two] {
+        let named = named_at(relay);
+        assert!(!named.contains(&key_channel_of(&key)));
+        assert!(named.contains(&pair));
+    }
+}
+
+/// One of two relays that answers slowly holds back no share that the
+/// other has (decision 2026-10-10 §3.3). Bob typed five keys whose devices
+/// shared nothing, and then Alice's. The relay he lists first answers no
+/// question about any of them, each of which waits as long as a stream
+/// does. In one asking it has SHARES_ASK_MAX_SECS in all, over every key,
+/// and is then passed over: Alice's channel is taken from the other relay
+/// well before the slow one would have been asked for every key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_that_answers_slowly_holds_back_no_share_that_another_has() {
+    use cordelia_api::sharing::{ShareTo, TypeFor, filed, make_share, type_for_a_channel};
+
+    let honest = relay_started("relay", None);
+    let slow = StandIn::started().await;
+    let (mut alice, mut bob) = (Device::new("alice"), Device::new("bob"));
+    alice.makes_the_phrase(&Phrase::parse(OTHER_WORDS).unwrap());
+    alice.reads_the_kem_key_of(&bob);
+    alice.syncs(true);
+    alice.connects("honest", &honest).await;
+    alice.knows_key_of("honest");
+    bob.makes_the_phrase(&phrase());
+    bob.syncs(true);
+    bob.connects_to("slow", slow.port, slow.key).await;
+    bob.knows_key_of("slow");
+    bob.connects("honest", &honest).await;
+    bob.knows_key_of("honest");
+    // The first passes learn which relays each knows by their keys.
+    all_pass(&[&alice, &bob], 2).await;
+
+    let (channel, _) = alice.files_shared("review", &[key_of(&honest)]);
+    let to = ShareTo {
+        filing: filed(&alice.db()).unwrap().remove(0),
+        key: bob.key(),
+    };
+    let now = alice.now();
+    make_share(&alice.db(), &alice.state.identity, &[], &to, false, now).unwrap();
+    all_pass(&[&alice], 2).await;
+
+    let strangers = (1..=5u8).map(|n| NodeIdentity::from_seed([n; 32]).unwrap().public_key());
+    let mut asked: BTreeSet<[u8; 32]> = BTreeSet::new();
+    for (n, key) in strangers.chain([alice.key()]).enumerate() {
+        let typed = TypeFor {
+            key,
+            name: format!("channel-{n}"),
+        };
+        type_for_a_channel(&bob.db(), &typed, bob.now() + n as i64 - 5).unwrap();
+        let pair = cordelia_api::shared_pass::share_pair(&bob.state.identity, &key);
+        asked.insert(pair.unwrap().0);
+    }
+    slow.requests();
+    slow.hook({
+        let asked = asked.clone();
+        move |request| match request {
+            WireMessage::ChannelProve(prove) if asked.contains(&prove.channel) => {
+                Some(Say::Nothing)
+            }
+            _ => None,
+        }
+    });
+    let began = std::time::Instant::now();
+    bob.passes().await;
+    let took = began.elapsed();
+    let filed: Vec<[u8; 32]> = bob.filed_as("channel-5");
+    assert_eq!(filed, [channel], "the share was not taken");
+    assert!(took < Duration::from_secs(45), "taken after {took:?}");
+    let named: Vec<[u8; 32]> = slow.requests().iter().flat_map(channels_named).collect();
+    let of_them = named.iter().filter(|channel| asked.contains(*channel));
+    assert_eq!(of_them.count(), 3, "the slow relay was not passed over");
 }
 
 /// An entry that is sealed by `author` in the channel whose secret is
@@ -6053,17 +6422,109 @@ async fn reads_left_from(
     from: HashMap<String, LeftPlace>,
     until: std::time::Instant,
 ) -> Vec<LeftAt> {
+    reads_left_as(device, channel, by, only, from, until, false).await
+}
+
+/// [`reads_left_from`], for one turn alone where `one_turn` says so.
+async fn reads_left_as(
+    device: &Device,
+    channel: [u8; 32],
+    by: ProvedBy,
+    only: Option<Vec<String>>,
+    from: HashMap<String, LeftPlace>,
+    until: std::time::Instant,
+    one_turn: bool,
+) -> Vec<LeftAt> {
     let (answer, answered) = tokio::sync::oneshot::channel();
     let ask = DoorAsk::Read {
         channel,
         by,
         only,
         from,
+        one_turn,
         until,
         answer,
     };
     device.engine.door(&device.relays, ask).await;
     answered.await.unwrap()
+}
+
+/// **A turn ends with the page that brings it to CARRY_TURN_BYTES, as the
+/// allowance of a minute counts it** (decision 2026-10-17 (recovery), rule
+/// 14.2): each entry's content and 1 KB. A page of a hundred short entries
+/// is one, though it comes to less than that on the wire: so a channel of
+/// short entries takes one page of each round, as any other does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_of_short_entries_is_one_page() {
+    const HELD: usize = 250;
+    let relay = StandIn::started().await;
+    let mut a = Device::new("laptop");
+    a.makes_the_phrase(&phrase());
+    a.holds("lab");
+    let (old_secret, old) = (a.name_secret("lab"), a.channel("lab"));
+    let held: Vec<Vec<u8>> = (0..HELD)
+        .map(|n| {
+            let text = Value::Text("on".into());
+            sealed(&a.state.identity, &old_secret, 1, &format!("{n}.md"), text).to_wire()
+        })
+        .collect();
+    a.changes(&phrase(), &[&a], &[]);
+    a.connects_to("relay", relay.port, relay.key).await;
+    relay.holds_what_is_proved(true);
+    let hands = held.clone();
+    relay.pulls(move |pull| {
+        let limit = pull.limit as usize;
+        let page = hands.iter().skip(pull.after as usize).take(limit).cloned();
+        let page: Vec<Vec<u8>> = page.collect();
+        EntryPulled {
+            next: pull.after + page.len() as u64,
+            entries: page.into_iter().map(Into::into).collect(),
+            mark: [7; 8],
+        }
+    });
+    let turn = |from: LeftPlace| {
+        let by = ProvedBy::Secret(zeroize::Zeroizing::new(old_secret));
+        let from = HashMap::from([("relay".to_string(), from)]);
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        reads_left_as(&a, old, by, None, from, until, true)
+    };
+    // How much came is said page by page, to whoever waits for the read.
+    let own = &a.state.own_channels;
+    own.set_reading(vec![cordelia_api::state::ReadingAt {
+        relay: "relay".into(),
+        done: 0,
+        of: 1,
+        bytes: 0,
+    }]);
+    let mut place = LeftPlace::START;
+    let mut turns = Vec::new();
+    let mut counted = 0;
+    loop {
+        let read = turn(place).await;
+        let LeftRead::Read {
+            entries,
+            whole,
+            reached,
+        } = &read[0].read
+        else {
+            panic!("{read:?}");
+        };
+        let wire: usize = entries.iter().map(Vec::len).sum();
+        if turns.is_empty() {
+            assert!(wire < cordelia_core::protocol::CARRY_TURN_BYTES, "{wire}");
+        }
+        turns.push(entries.len());
+        place = *reached;
+        counted += (wire + entries.len() * cordelia_core::protocol::ENTRY_OVERHEAD_BYTES) as u64;
+        let said = own.reading()[0].bytes;
+        // Less what frames an entry on the wire, which counts for nothing.
+        assert!(said > counted / 2 && said <= counted, "{said} of {counted}");
+        if *whole {
+            break;
+        }
+    }
+    let page = cordelia_core::protocol::ENTRY_PAGE_MAX_ENTRIES as usize;
+    assert_eq!(turns, [page, page, HELD - 2 * page]);
 }
 
 /// The entries that one relay handed through the door, each by what it
@@ -9045,6 +9506,198 @@ async fn a_personal_node_makes_its_passes_on_its_timers_and_none_without_a_phras
     assert_eq!(channels_at(&relay), 5);
 }
 
+/// What a delete is held for, and a minute.
+const PAST_THE_DELETES_DAYS: u64 = 90 * 24 * 60 * 60 + 60;
+
+/// Time goes by for every entry that `relay` holds of `channel`, while it
+/// is stopped, past a delete's 90 days. It sweeps them once another node
+/// has agreed what time it is ([`a_stranger_connects`]).
+fn relay_ages(relay: &mut Node, channel: &[u8; 32]) {
+    relay.stop();
+    {
+        let db = rusqlite::Connection::open(relay.data_dir().join("cordelia.db")).unwrap();
+        db.execute(
+            "UPDATE entries SET stored_at = stored_at - ?1 WHERE channel_id = ?2",
+            rusqlite::params![PAST_THE_DELETES_DAYS as i64, channel.as_slice()],
+        )
+        .unwrap();
+    }
+    relay.start();
+    wait_for("relay healthy again", &[&*relay], 30, || healthy(relay));
+}
+
+/// A device that sweeps a slot keeps, for each author whose delete went,
+/// the slot, the author and the delete's revision (decision 2026-10-04
+/// §2.3, "What a sweep keeps"). An older revision of the file, handed by a
+/// relay once the delete has gone from every device and from the relay
+/// they share, is refused: the file stays deleted on the device that is
+/// handed it, and on every other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_revision_of_a_file_whose_delete_went_is_refused() {
+    let mut relay = relay_started("relay", None);
+    let other = StandIn::started().await;
+    other.holds_what_is_proved(true);
+    let (mut laptop, mut desktop) = (Device::new("laptop"), Device::new("desktop"));
+    laptop.makes_the_phrase(&phrase());
+    laptop.adds(&desktop);
+    for device in [&mut laptop, &mut desktop] {
+        device.connects("relay", &relay).await;
+        device.holds("lab");
+    }
+    let first = laptop.writes("lab", "gone.md", "a first text");
+    laptop.writes("lab", "gone.md", "a later text");
+    all_pass(&[&laptop, &desktop], 3).await;
+    let deleted = laptop.deletes("lab", "gone.md");
+    all_pass(&[&laptop, &desktop], 3).await;
+    let lab = laptop.channel("lab");
+    // The other relay hands the first text at each pull of the channel.
+    let wire = first.to_wire();
+    let handed = Arc::new(AtomicU64::new(0));
+    let count = handed.clone();
+    other.pulls(move |pull| {
+        let hands = pull.channel == lab;
+        if hands {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+        EntryPulled {
+            entries: match hands {
+                true => vec![serde_bytes::ByteBuf::from(wire.clone())],
+                false => Vec::new(),
+            },
+            next: 1,
+            mark: [7; 8],
+        }
+    });
+    laptop.connects_to("other", other.port, other.key).await;
+    laptop.passes().await;
+    assert!(handed.load(Ordering::SeqCst) > 0);
+    assert_eq!(laptop.text("lab", "gone.md").as_deref(), Some("Delete"));
+
+    // The delete goes from both devices, and from the relay.
+    for device in [&laptop, &desktop] {
+        device
+            .clock
+            .run_ahead(Duration::from_secs(PAST_THE_DELETES_DAYS));
+        device.engine.sweep_deletes();
+        assert!(device.holds_of(&lab).is_empty());
+    }
+    relay_ages(&mut relay, &lab);
+    let _stranger = a_stranger_connects(&relay).await;
+    wait_for("the relay sweeps the delete", &[&relay], 30, || {
+        held_at(&relay, &lab).is_empty().then_some(())
+    });
+    for device in [&mut laptop, &mut desktop] {
+        device.connects("relay", &relay).await;
+    }
+    laptop.connects_to("other", other.port, other.key).await;
+    let before = handed.load(Ordering::SeqCst);
+    for _ in 0..4 {
+        for device in [&laptop, &desktop] {
+            device.clock.run_ahead(Duration::from_secs(31));
+            device.passes().await;
+        }
+    }
+    assert!(handed.load(Ordering::SeqCst) > before);
+    for device in [&laptop, &desktop] {
+        assert_eq!(device.text("lab", "gone.md"), None);
+        assert!(device.holds_of(&lab).is_empty());
+    }
+    assert!(!holds_at(&relay, &lab, &first.id()));
+
+    // Made again, the file is above the delete that went: the other relay
+    // still hands the first text, and the new one stands.
+    let again = laptop.writes("lab", "gone.md", "made again");
+    assert!(
+        again.rev > deleted.rev,
+        "{} over {}",
+        again.rev,
+        deleted.rev
+    );
+    for _ in 0..3 {
+        for device in [&laptop, &desktop] {
+            device.passes().await;
+        }
+    }
+    for device in [&laptop, &desktop] {
+        assert_eq!(device.text("lab", "gone.md").as_deref(), Some("made again"));
+    }
+}
+
+/// A file deleted, swept and made again under its old name starts above
+/// the delete that went (decision 2026-10-04 §2.3, "What a sweep keeps").
+/// So a device that was off for all that time, and holds the old text,
+/// takes the new one when it comes back, and what it sends to a relay
+/// that holds nothing puts no old text back on the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_made_again_after_its_delete_went_reaches_a_device_that_was_off() {
+    let mut relay = relay_started("relay", None);
+    let (mut laptop, mut desktop) = (Device::new("laptop"), Device::new("desktop"));
+    laptop.makes_the_phrase(&phrase());
+    laptop.adds(&desktop);
+    for device in [&mut laptop, &mut desktop] {
+        device.connects("relay", &relay).await;
+        device.holds("lab");
+    }
+    for n in 1..=3 {
+        laptop.writes("lab", "plan.md", &format!("old plan, version {n}"));
+    }
+    laptop.writes("lab", "other.md", "stays");
+    all_pass(&[&laptop, &desktop], 3).await;
+    assert_eq!(
+        desktop.text("lab", "plan.md").as_deref(),
+        Some("old plan, version 3")
+    );
+    desktop.disconnects("relay");
+
+    let deleted = laptop.deletes("lab", "plan.md");
+    all_pass(&[&laptop], 2).await;
+    laptop
+        .clock
+        .run_ahead(Duration::from_secs(PAST_THE_DELETES_DAYS));
+    laptop.engine.sweep_deletes();
+    let lab = laptop.channel("lab");
+    relay_ages(&mut relay, &lab);
+    let _stranger = a_stranger_connects(&relay).await;
+    wait_for("the relay sweeps the delete", &[&relay], 30, || {
+        (held_at(&relay, &lab).len() == 1).then_some(())
+    });
+    laptop.connects("relay", &relay).await;
+    let made = laptop.writes("lab", "plan.md", "the new plan");
+    assert!(made.rev > deleted.rev, "{} over {}", made.rev, deleted.rev);
+    all_pass(&[&laptop], 2).await;
+    assert!(holds_at(&relay, &lab, &made.id()));
+
+    // The desktop is back.
+    desktop
+        .clock
+        .run_ahead(Duration::from_secs(PAST_THE_DELETES_DAYS));
+    desktop.connects("relay", &relay).await;
+    all_pass(&[&desktop, &laptop], 3).await;
+    assert_eq!(
+        desktop.text("lab", "plan.md").as_deref(),
+        Some("the new plan")
+    );
+    assert_eq!(
+        laptop.text("lab", "plan.md").as_deref(),
+        Some("the new plan")
+    );
+
+    // It sends all it holds to a relay that holds nothing.
+    let anew = relay_started("anew", None);
+    desktop.connects("anew", &anew).await;
+    all_pass(&[&desktop], 3).await;
+    laptop.connects("anew", &anew).await;
+    all_pass(&[&laptop, &desktop], 3).await;
+    assert_eq!(
+        laptop.text("lab", "plan.md").as_deref(),
+        Some("the new plan")
+    );
+    assert_eq!(
+        desktop.text("lab", "plan.md").as_deref(),
+        Some("the new plan")
+    );
+}
+
 /// A device drops from its own store each slot whose delete it has held
 /// for 90 days (decision 2026-10-04 §2.3, §7.3), by its own clock.
 /// **Once a day** (§16): the node's hourly timer asks, and the device
@@ -9065,6 +9718,13 @@ async fn a_device_sweeps_the_deletes_it_has_held_for_90_days() {
     device.deletes("notes", "gone.md");
     let channel = device.channel("notes");
     assert_eq!(device.holds_of(&channel).len(), 2);
+    // A relay was sent all of it: a delete goes only once one was.
+    {
+        use cordelia_storage::at_relays;
+        let db = device.db();
+        let last = at_relays::last_taken(&db, &channel).unwrap();
+        at_relays::sent(&db, &[7; 32], &channel, last).unwrap();
+    }
 
     let held_for = Duration::from_secs(u64::from(KEYED_TOMBSTONE_RETENTION_DAYS) * 24 * 60 * 60);
     device.clock.run_ahead(held_for - Duration::from_secs(60));
@@ -9118,19 +9778,63 @@ async fn a_device_sweeps_the_deletes_it_has_held_for_90_days() {
     assert_eq!(device.text("notes", "gone.md"), None);
 }
 
-/// **A file made again under a swept name reaches a device that swept
-/// later** (decision 2026-10-04 §16), against a relay. The laptop writes
-/// a file and deletes it. Ninety days on, by the laptop's clock and by
-/// the relay's, each has swept the delete, and the laptop makes the file
-/// again: at the first revision. The desktop is behind: it still holds
-/// the delete, of the same author, at a higher revision. It pulls the new
-/// entry, keeps nothing of it, and its place at the relay moves past it.
-///
-/// When the desktop's own 90 days have passed, its sweep takes the
-/// delete and forgets its place in that channel, and in no other. Its
-/// next whole pass reads the channel from the start: the file is there.
+/// **A delete goes only once some relay was sent it** (decision 2026-10-04
+/// §2.3). The laptop reaches no relay for 91 days, and deletes a file on the
+/// first of them. It sweeps as soon as it reaches one, before it sends
+/// anything. The delete is still sent, and the file goes from the desktop.
+/// The laptop's next sweep, a day later, takes the delete, and the desktop
+/// keeps no old text that the laptop refuses.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_file_made_again_under_a_swept_name_reaches_a_device_that_swept_later() {
+async fn a_delete_made_while_no_relay_was_reached_for_90_days_reaches_the_others() {
+    let relay = relay_started("relay", None);
+    let (mut laptop, mut desktop) = (Device::new("laptop"), Device::new("desktop"));
+    laptop.makes_the_phrase(&phrase());
+    laptop.adds(&desktop);
+    for device in [&mut laptop, &mut desktop] {
+        device.connects("relay", &relay).await;
+        device.holds("lab");
+    }
+    laptop.writes("lab", "gone.md", "to be deleted");
+    laptop.writes("lab", "stays.md", "stays");
+    all_pass(&[&laptop, &desktop], 3).await;
+    assert_eq!(
+        desktop.text("lab", "gone.md").as_deref(),
+        Some("to be deleted")
+    );
+    laptop.disconnects("relay");
+    let deleted = laptop.deletes("lab", "gone.md");
+    let lab = laptop.channel("lab");
+    laptop
+        .clock
+        .run_ahead(Duration::from_secs(PAST_THE_DELETES_DAYS));
+
+    laptop.connects("relay", &relay).await;
+    laptop.engine.sweep_deletes();
+    assert!(laptop.holds_of(&lab).contains(&deleted.id()));
+    all_pass(&[&laptop, &desktop], 3).await;
+    assert!(holds_at(&relay, &lab, &deleted.id()));
+    for device in [&laptop, &desktop] {
+        assert_eq!(device.text("lab", "gone.md").as_deref(), Some("Delete"));
+        assert_eq!(device.text("lab", "stays.md").as_deref(), Some("stays"));
+    }
+
+    // It was sent: the next sweep takes it.
+    laptop.clock.run_ahead(Duration::from_secs(25 * 60 * 60));
+    laptop.engine.sweep_deletes();
+    assert!(!laptop.holds_of(&lab).contains(&deleted.id()));
+    assert_eq!(laptop.text("lab", "gone.md"), None);
+}
+
+/// **A file made again under a swept name reaches at once a device that
+/// still holds the delete** (decision 2026-10-04 §2.3, "What a sweep
+/// keeps"), against a relay. The laptop writes a file and deletes it.
+/// Ninety days on, by the laptop's clock and by the relay's, each has
+/// swept the delete, and the laptop makes the file again: above the
+/// delete's revision, which it kept. The desktop is behind: it still
+/// holds the delete, of the same author. It takes the new entry over it,
+/// and at its own 90 days nothing of that file goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_made_again_under_a_swept_name_reaches_a_device_that_still_holds_the_delete() {
     use cordelia_core::protocol::KEYED_TOMBSTONE_RETENTION_DAYS;
     const HELD_SECS: u64 = KEYED_TOMBSTONE_RETENTION_DAYS as u64 * 24 * 60 * 60;
     let mut relay = relay_started("relay", None);
@@ -9141,10 +9845,10 @@ async fn a_file_made_again_under_a_swept_name_reaches_a_device_that_swept_later(
         device.connects("relay", &relay).await;
         device.holds("lab");
     }
-    let first = laptop.writes("lab", "again.md", "first");
+    laptop.writes("lab", "again.md", "first");
     laptop.writes("lab", "other.md", "stays");
     all_pass(&[&laptop, &desktop], 3).await;
-    laptop.deletes("lab", "again.md");
+    let deleted = laptop.deletes("lab", "again.md");
     all_pass(&[&laptop, &desktop], 3).await;
     let lab = laptop.channel("lab");
     for device in [&laptop, &desktop] {
@@ -9174,45 +9878,40 @@ async fn a_file_made_again_under_a_swept_name_reaches_a_device_that_swept_later(
     }
     relay.start();
     wait_for("relay healthy again", &[&relay], 30, || healthy(&relay));
-    wait_for("the relay sweeps the old delete", &[&relay], 30, || {
-        (held_at(&relay, &lab).len() == 1).then_some(())
-    });
+    // It sweeps once a node that connects agrees what time it is (decision
+    // 2026-12-23 (forgetting), rule 1).
     for device in [&mut laptop, &mut desktop] {
         device.connects("relay", &relay).await;
     }
+    wait_for("the relay sweeps the old delete", &[&relay], 30, || {
+        (held_at(&relay, &lab).len() == 1).then_some(())
+    });
 
-    // The laptop makes the file again: at the first revision. The relay
+    // The laptop makes the file again: above the delete. The relay
     // takes it.
     let again = laptop.writes("lab", "again.md", "made again");
-    assert_eq!(again.rev, first.rev);
+    assert!(
+        again.rev > deleted.rev,
+        "{} over {}",
+        again.rev,
+        deleted.rev
+    );
     all_pass(&[&laptop], 2).await;
     assert!(holds_at(&relay, &lab, &again.id()));
 
-    // The desktop still holds the delete. Whatever it is handed from
-    // the place it has reached, it keeps nothing of the new entry: that
-    // is below the delete, and of the delete's author.
+    // The desktop still holds the delete, of the same author. It takes
+    // the new entry over it.
     all_pass(&[&desktop], 2).await;
-    let at = desktop.place("relay", &lab);
-    assert_ne!(at, ([0u8; 8], 0));
-    assert!(!desktop.holds_of(&lab).contains(&again.id()));
-    assert_eq!(desktop.text("lab", "again.md").as_deref(), Some("Delete"));
-    let personal = derive::channel_id(&desktop.personal_secret()).unwrap();
-    let in_personal = desktop.place("relay", &personal);
-    assert_ne!(in_personal.1, 0);
+    assert!(desktop.holds_of(&lab).contains(&again.id()));
+    assert_eq!(
+        desktop.text("lab", "again.md").as_deref(),
+        Some("made again")
+    );
 
-    // The desktop's own 90 days: its delete goes, and its place in that
-    // channel is forgotten. Its place in its personal channel stays.
+    // The desktop's own 90 days: nothing of that file goes.
     desktop.clock.run_ahead(Duration::from_secs(HELD_SECS + 60));
     desktop.engine.sweep_deletes();
-    assert_eq!(desktop.holds_of(&lab).len(), 1);
-    assert_eq!(desktop.text("lab", "again.md"), None);
-    assert_eq!(desktop.place("relay", &lab), ([0u8; 8], 0));
-    assert_eq!(desktop.place("relay", &personal), in_personal);
-    // The next whole pass reads the channel from its start: the file is
-    // there.
-    desktop.passes().await;
-    assert_ne!(desktop.place("relay", &lab), ([0u8; 8], 0));
-    assert!(desktop.holds_of(&lab).contains(&again.id()));
+    assert_eq!(desktop.holds_of(&lab).len(), 2);
     assert_eq!(
         desktop.text("lab", "again.md").as_deref(),
         Some("made again")
@@ -9605,6 +10304,7 @@ async fn a_message_is_first_held_shown_and_dropped_by_the_nodes_clock() {
 
     let shown_at = |at: i64| -> usize {
         desktop.state.sync_control.set_now(Some(at));
+        desktop.state.sync_control.agreed();
         let now = desktop.state.sync_control.now();
         let db = desktop.db();
         cordelia_storage::messages::give_places(&db, &desktop.key(), now).unwrap();
@@ -9616,7 +10316,7 @@ async fn a_message_is_first_held_shown_and_dropped_by_the_nodes_clock() {
             .query_row("SELECT COUNT(*) FROM message_index", [], |row| row.get(0))
             .unwrap()
     };
-    assert_eq!(shown_at(set + 30 * DAY - 1), 1);
+    assert_eq!(shown_at(set + 30 * DAY - 60), 1);
     desktop.engine.messages_hourly();
     assert_eq!(indexed(), 1);
     assert_eq!(shown_at(set + 30 * DAY), 0);
@@ -10305,7 +11005,7 @@ async fn a_message_cleared_by_its_sender_leaves_the_other_devices_index() {
 
     laptop
         .clock
-        .run_ahead(Duration::from_secs(30 * 24 * 60 * 60));
+        .run_ahead(Duration::from_secs(30 * 24 * 60 * 60 + 60));
     laptop.engine.messages_hourly();
     let messages = laptop.messages();
     laptop.sends().await;
@@ -12507,6 +13207,137 @@ async fn a_shared_proof_takes_no_place_a_channel_of_the_devices_own_needs() {
     }
 }
 
+/// The places that key channels took on a connection are given back
+/// (decision 2026-10-17 §4). A device wants the keys of other devices, as
+/// a repository's list names them, and reads two of their channels a pass,
+/// until they hold every place that a connection has. Then a key more, or
+/// a new shared channel, finds no place: for either alone the device has
+/// the connection made again, once. On the new one the shared channel is
+/// proved. (The test takes the asking up as the node would, and holds its
+/// answer: the node closes the old connection at once.)
+///
+/// A key that no channel and no list at the relay names is not asked for
+/// there (decision 2026-12-16 (post-quantum seals), rule 7), and takes no
+/// place, however long it is wanted.
+///
+/// Where the device proves so many channels that a new connection would
+/// give back hardly any, nothing is asked: the shared channel waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn places_that_key_channels_took_are_given_back_to_a_shared_channel() {
+    use cordelia_storage::follows;
+    const MOST: usize = 16;
+    const REPOSITORY: &str = "example.org/team/project";
+    let proves = |relay: &StandIn, channel: [u8; 32]| {
+        relay
+            .requests()
+            .iter()
+            .any(|one| matches!(one, WireMessage::ChannelProve(p) if p.channel == channel))
+    };
+    // Its own channels are the personal channel, the messages channel and
+    // a channel for each name: 2 of the 16 places, or 15. So 14 keys fill
+    // the first connection and leave none wanting; 20 leave some.
+    for (names, keys, shares, given_back) in [
+        (0, 20, false, true),
+        (0, 14, true, true),
+        (13, 20, true, false),
+    ] {
+        let case = format!("{names} names, {keys} keys, shared: {shares}");
+        let relay = StandIn::started().await;
+        relay.holds_what_is_proved(true);
+        let mut device = Device::proving_at_most("laptop", MOST);
+        device.makes_the_phrase(&phrase());
+        device.syncs(true);
+        for name in 0..names {
+            device.holds(&format!("name-{name}"));
+        }
+        device.connects_to("relay", relay.port, relay.key).await;
+        device.knows_key_of("relay");
+        let wanted: Vec<[u8; 32]> = (1..=keys)
+            .map(|key| NodeIdentity::from_seed([key; 32]).unwrap().public_key())
+            .collect();
+        for key in &wanted {
+            cordelia_storage::kem_keys::ask(&device.db(), key, false, device.now()).unwrap();
+        }
+        // No list names them yet: none is asked for.
+        for _ in 0..2 {
+            device.passes().await;
+        }
+        let asked_for: Vec<[u8; 32]> = relay
+            .requests()
+            .iter()
+            .filter_map(|one| match one {
+                WireMessage::ChannelProve(proves) => Some(proves.channel),
+                _ => None,
+            })
+            .collect();
+        for key in &wanted {
+            let channel = cordelia_crypto::key_channel::id(key).unwrap();
+            assert!(!asked_for.contains(&channel), "named by nothing: {case}");
+        }
+        // A repository's list names each, and its channel line this relay.
+        let mut list = cordelia_api::members::ChannelLine {
+            channel: [7; 32],
+            relays: vec![relay.key],
+            without: Vec::new(),
+        }
+        .to_line()
+        .unwrap();
+        for (n, key) in wanted.iter().enumerate() {
+            let id = cordelia_crypto::bech32::encode_public_key(key).unwrap();
+            list.push_str(&format!("\n{id} m{n}"));
+        }
+        let read = follows::LastRead {
+            commit: "a".repeat(40),
+            at: device.now(),
+            from_clone: true,
+        };
+        {
+            let db = device.db();
+            follows::follow(&db, REPOSITORY, "origin", "/nowhere", device.now()).unwrap();
+            follows::read_done(&db, REPOSITORY, &read, list.as_bytes(), None).unwrap();
+        }
+        // Seven passes read 14 keys: as many as there are places for.
+        for _ in 0..7 {
+            device.passes().await;
+        }
+        assert!(door(&device, 200).await.is_none(), "with room left: {case}");
+        let shared = shares.then(|| device.files_shared("review", &[relay.key]).0);
+        relay.requests();
+        // One pass finds no place, and the next asks.
+        let mut asked = None;
+        for _ in 0..2 {
+            device.passes().await;
+            if let Some(shared) = shared {
+                assert!(!proves(&relay, shared), "there was a place: {case}");
+            }
+            asked = match asked {
+                None => door(&device, 200).await,
+                some => some,
+            };
+        }
+        if !given_back {
+            assert!(asked.is_none(), "asked for hardly any place: {case}");
+            continue;
+        }
+        let Some(DoorAsk::Remake { peer, answer, .. }) = asked else {
+            panic!("not asked for the connection to be made again: {case}");
+        };
+        assert_eq!(peer, Some(relay.key));
+        let _ = answer.send(true);
+        device.passes().await;
+        assert!(door(&device, 200).await.is_none(), "asked again: {case}");
+
+        device.connects_to("relay", relay.port, relay.key).await;
+        device.knows_key_of("relay");
+        relay.requests();
+        device.passes().await;
+        if let Some(shared) = shared {
+            assert!(proves(&relay, shared), "no place on the new connection");
+        }
+        assert!(door(&device, 200).await.is_none(), "{case}");
+    }
+}
+
 // ── Every head (decision 2026-10-24 (removal), rule 18, and rule 5) ──
 
 /// A laptop that follows its own change 2 and sets aside two changes made
@@ -13452,4 +14283,929 @@ async fn a_pull_that_closes_the_device_wakes_the_pass() {
         woken(&laptop).await,
         "a pull that closed the device did not wake the pass"
     );
+}
+
+// ── One bad relay of two (decision 2026-10-10 §3.4; decision 2026-10-04
+//    §2.4, item 3, and §16) ───────────────────────────────────────────
+
+/// How a relay keeps a read of its channels from ending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NeverWhole {
+    /// It answers a pull with a page that holds no entry.
+    BadPage,
+    /// It hands an entry that it was sent, again and again, each time at a
+    /// place further on.
+    Endless,
+    /// It answers no proof, and keeps the stream open.
+    Silent,
+}
+
+/// A stand-in at which no read of a channel ever ends, as `how` says. What
+/// it is shown it says that it holds.
+async fn never_whole(how: NeverWhole) -> StandIn {
+    let relay = StandIn::started().await;
+    relay.holds_what_is_proved(true);
+    let sent: Arc<Mutex<HashMap<[u8; 32], Vec<u8>>>> = Arc::default();
+    let kept = sent.clone();
+    relay.pushes(move |entry| {
+        let mut kept = kept.lock().unwrap();
+        kept.entry(entry.channel).or_insert(entry.to_wire());
+        PushAnswer::Stored
+    });
+    relay.pulls(move |pull| {
+        let one = match how {
+            NeverWhole::BadPage => Some(vec![0u8; 16]),
+            _ => sent.lock().unwrap().get(&pull.channel).cloned(),
+        };
+        EntryPulled {
+            next: pull.after + u64::from(one.is_some()),
+            entries: one.into_iter().map(Into::into).collect(),
+            mark: [7; 8],
+        }
+    });
+    if how == NeverWhole::Silent {
+        relay.hook(|request| {
+            matches!(request, WireMessage::ChannelProve(_)).then_some(Say::Nothing)
+        });
+    }
+    relay
+}
+
+impl Device {
+    /// Whether it writes in the shared channel `channel`.
+    fn writes_in(&self, channel: &[u8; 32]) -> bool {
+        cordelia_api::sharing::writes_there_now(&self.db(), &self.state.identity, channel).unwrap()
+    }
+
+    /// The agent `agent` subscribes to the shared channel `channel`, or
+    /// does so no longer.
+    fn subscribes(&self, channel: [u8; 32], agent: &str, subscribed: bool) {
+        let act = cordelia_api::lists::Do::Subscribe(cordelia_crypto::acts::Subscription {
+            channel,
+            agent: agent.into(),
+            subscribed,
+        });
+        cordelia_api::lists::act(&self.db(), &self.state.identity, act, self.now()).unwrap();
+    }
+
+    /// The channels that an agent of this device's person is subscribed to,
+    /// as this device holds it.
+    fn subscriptions(&self) -> Vec<[u8; 32]> {
+        let holds = cordelia_api::lists::holds(&self.db()).unwrap();
+        holds
+            .subscriptions
+            .iter()
+            .filter(|(act, _)| act.item.subscribed)
+            .map(|(act, _)| act.item.channel)
+            .collect()
+    }
+
+    /// The channel this device files as `name`, where it files one.
+    fn filed_as(&self, name: &str) -> Vec<[u8; 32]> {
+        cordelia_api::sharing::filed(&self.db())
+            .unwrap()
+            .into_iter()
+            .filter(|filing| filing.name == name)
+            .map(|filing| filing.channel)
+            .collect()
+    }
+
+    /// The person resets the shared channel `name` on this device, at the
+    /// relay whose key is `relay`, with nobody to ask about. Returns the
+    /// new channel.
+    fn resets(&self, name: &str, relay: [u8; 32]) -> [u8; 32] {
+        use cordelia_api::shared_anew::{anew_plan, make_anew};
+        let own_relays = [cordelia_api::sharing::OwnRelay {
+            name: "honest".into(),
+            key: relay,
+        }];
+        let db = self.db();
+        let (me, now) = (&self.state.identity, self.now());
+        let nobody: Option<(&[_], &[_])> = Some((&[], &[]));
+        let (_, plan) = anew_plan(&db, me, &own_relays, name, None, &[], nobody, now).unwrap();
+        make_anew(&db, me, &own_relays, &plan.unwrap().what, now).unwrap();
+        drop(db);
+        self.filed_as(name)[0]
+    }
+
+    /// An agent of this device sends `body` in the shared channel
+    /// `channel`.
+    fn says_in(&self, channel: [u8; 32], body: &str) -> Result<Sent, NotSent> {
+        let at = At {
+            now: self.engine.unix(),
+            fetched: true,
+            no_place: false,
+            mapped: true,
+            per_folder_per_hour: 20,
+            shared_fetched: true,
+            shared_reached: true,
+        };
+        let request = Request {
+            from: "proj".into(),
+            address: sender::Address::Shared(channel),
+            asks: false,
+            link: None,
+            body: body.into(),
+            thread: [0; 16],
+            answers: [0; 16],
+        };
+        sender::send(
+            &self.db(),
+            &self.state.identity,
+            &at,
+            &request,
+            sender::no_reply,
+        )
+    }
+}
+
+/// Two devices of one person, each set up with `honest`, which they call
+/// so and know by its key, with sync on and `notes` held. Each has read
+/// what the other wrote.
+async fn two_that_share(honest: &Node) -> (Device, Device) {
+    let (mut laptop, mut desktop) = (Device::new("laptop"), Device::new("desktop"));
+    laptop.makes_the_phrase(&phrase());
+    laptop.adds(&desktop);
+    laptop.reads_the_kem_key_of(&desktop);
+    desktop.reads_the_kem_key_of(&laptop);
+    for device in [&mut laptop, &mut desktop] {
+        device.syncs(true);
+        device.holds("notes");
+        device.connects("honest", honest).await;
+        device.knows_key_of("honest");
+        // As the node says it at its start, for what asks where a shared
+        // channel was read.
+        let honest = device.relay_mut("honest").id();
+        device.state.own_channels.set_up_as(vec![honest]);
+    }
+    all_pass(&[&laptop, &desktop], 3).await;
+    (laptop, desktop)
+}
+
+/// **One relay that never lets a read finish keeps nothing of the person's
+/// lists from their other device** (decision 2026-10-10 §3.4). The desktop
+/// uses two relays, and at one of them no read ever ends. The laptop
+/// resets a shared channel, drops another, and unsubscribes from a third.
+/// The other relay hands the desktop the laptop's list whole, and that is
+/// enough: it writes in the reset and the dropped channel no more, and a
+/// message for the old channel is refused. So whoever still holds the old
+/// channel's seed reads nothing written after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_that_never_ends_a_read_holds_back_no_reset_drop_or_unsubscribe() {
+    for how in [NeverWhole::BadPage, NeverWhole::Endless, NeverWhole::Silent] {
+        let honest = relay_started("relay", None);
+        let bad = never_whole(how).await;
+        let (laptop, mut desktop) = two_that_share(&honest).await;
+        let key = key_of(&honest);
+        let (old, old_secret) = laptop.files_shared("review", &[key]);
+        let (dropped, _) = laptop.files_shared("other", &[key]);
+        let (stays, _) = laptop.files_shared("stays", &[key]);
+        laptop.subscribes(old, "proj", true);
+        laptop.subscribes(stays, "proj", true);
+        all_pass(&[&laptop, &desktop], 3).await;
+        for channel in [&old, &dropped, &stays] {
+            assert!(desktop.writes_in(channel), "{how:?}");
+        }
+        assert_eq!(desktop.subscriptions().len(), 2, "{how:?}");
+        desktop.connects_to("bad", bad.port, bad.key).await;
+        desktop.passes().await;
+
+        let new = laptop.resets("review", key);
+        assert_ne!(new, old);
+        cordelia_api::sharing::make_drop(
+            &laptop.db(),
+            &laptop.state.identity,
+            &dropped,
+            "other",
+            laptop.now(),
+        )
+        .unwrap();
+        laptop.subscribes(stays, "proj", false);
+        for _ in 0..2 {
+            for device in [&laptop, &desktop] {
+                device.clock.run_ahead(Duration::from_secs(61));
+                device.passes().await;
+            }
+        }
+
+        // No pass of the desktop's read everything everywhere.
+        let own = &desktop.state.own_channels;
+        assert_eq!(own.last_short_pass(), own.whole_passes().1, "{how:?}");
+        // It follows the laptop all the same.
+        assert!(!desktop.writes_in(&old), "{how:?}: writes in the old one");
+        assert!(
+            !desktop.writes_in(&dropped),
+            "{how:?}: writes in the dropped"
+        );
+        assert_eq!(desktop.filed_as("review"), [new], "{how:?}");
+        assert!(desktop.writes_in(&new), "{how:?}");
+        assert!(desktop.writes_in(&stays), "{how:?}");
+        assert!(!desktop.subscriptions().contains(&stays), "{how:?}");
+
+        // A message for the old channel is refused, and nothing of it is at
+        // a relay for a holder of the old seed.
+        let sent = desktop.says_in(old, "written after the reset");
+        assert!(sent.is_err(), "{how:?}: {sent:?}");
+        desktop.clock.run_ahead(Duration::from_secs(61));
+        desktop.passes().await;
+        let messages = held_at(&honest, &old)
+            .into_iter()
+            .filter_map(|entry| entry.check().ok()?.open(&old_secret).ok())
+            .filter(|inside| inside.name.starts_with("msg/"))
+            .count();
+        assert_eq!(messages, 0, "{how:?}");
+    }
+}
+
+/// **What one relay can do that says it is whole and withholds the newest
+/// list** (decision 2026-10-10 §3.4, the cost of one relay being enough).
+/// Beside an honest relay it does nothing: the lists are worked out from
+/// everything the device holds, whichever relay handed it. Alone, it keeps
+/// the device where it was, as a relay that is away does: the device
+/// follows the reset once it reaches an honest one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_that_withholds_the_newest_list_does_nothing_beside_an_honest_one() {
+    let honest = relay_started("relay", None);
+    // It says yes to each proof, and hands a page of nothing to each pull:
+    // each read there ends at once.
+    let lying = StandIn::started().await;
+    lying.holds_what_is_proved(true);
+    let (laptop, mut desktop) = two_that_share(&honest).await;
+    let key = key_of(&honest);
+    let (old, _) = laptop.files_shared("review", &[key]);
+    all_pass(&[&laptop, &desktop], 3).await;
+    assert!(desktop.writes_in(&old));
+    desktop.connects_to("lying", lying.port, lying.key).await;
+
+    // Alone with it, the desktop hears nothing of the reset, and every read
+    // is whole.
+    desktop.disconnects("honest");
+    let new = laptop.resets("review", key);
+    all_pass(&[&laptop, &desktop], 2).await;
+    assert!(desktop.writes_in(&old));
+    assert_eq!(desktop.filed_as("review"), [old]);
+
+    // Beside the honest one it follows at the first pass.
+    desktop.connects("honest", &honest).await;
+    desktop.clock.run_ahead(Duration::from_secs(61));
+    desktop.passes().await;
+    assert!(!desktop.writes_in(&old));
+    assert_eq!(desktop.filed_as("review"), [new]);
+}
+
+/// **The reset after the switch, and the steps after the upgrade, wait for
+/// every relay that is reached** (decision 2026-12-16 (post-quantum seals),
+/// rule 13; decision 2026-12-19 (one reset), rules 3 and 4): one that was
+/// read whole is not enough for them, as it is for the lists. The laptop
+/// made the reset that both devices owe. At the desktop, one relay says it
+/// is whole and hands nothing, and the read at the other has not ended: the
+/// laptop's reset may be there. So the desktop resets nothing. Once it has
+/// read every relay it reaches, it follows the laptop's reset, and the
+/// person has made one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reset_that_is_owed_waits_for_every_relay_that_is_reached() {
+    let honest = relay_started("relay", None);
+    let (laptop, mut desktop) = two_that_share(&honest).await;
+    let key = key_of(&honest);
+    let (old, _) = laptop.files_shared("review", &[key]);
+    all_pass(&[&laptop, &desktop], 3).await;
+    // Both owe the reset, and have yet to run the steps after an upgrade,
+    // as where this version took their databases over.
+    let owed = |device: &Device| -> i64 {
+        device
+            .db()
+            .query_row("SELECT COUNT(*) FROM shared_switch_owed", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    let steps_ran = |device: &Device| {
+        meta::get(&device.db(), meta::SHARED_ONE_RESET)
+            .unwrap()
+            .is_some()
+    };
+    for device in [&laptop, &desktop] {
+        device
+            .db()
+            .execute(
+                "INSERT INTO shared_switch_owed (channel) VALUES (?1)",
+                [old.as_slice()],
+            )
+            .unwrap();
+        assert_eq!(owed(device), 1);
+    }
+    // The desktop's engine is one that has just started: it asks whether
+    // the steps have run.
+    meta::remove(&desktop.db(), meta::SHARED_ONE_RESET).unwrap();
+    desktop.engine = DeviceEntries::proving_at_most(
+        desktop.state.clone(),
+        desktop.clock.clone(),
+        MAX_CHANNELS_PROVED_ON_A_CONNECTION,
+    );
+
+    // The laptop reads its one relay whole, and makes the reset.
+    laptop.clock.run_ahead(Duration::from_secs(61));
+    laptop.passes().await;
+    let made = laptop.filed_as("review");
+    assert_eq!((made.len(), owed(&laptop)), (1, 0));
+    assert_ne!(made, [old]);
+    laptop.passes().await;
+
+    // The desktop reaches two others: one is whole, and one never is.
+    let lying = StandIn::started().await;
+    lying.holds_what_is_proved(true);
+    let slow = never_whole(NeverWhole::BadPage).await;
+    desktop.disconnects("honest");
+    desktop.connects_to("lying", lying.port, lying.key).await;
+    desktop.connects_to("slow", slow.port, slow.key).await;
+    for _ in 0..3 {
+        desktop.clock.run_ahead(Duration::from_secs(61));
+        desktop.passes().await;
+    }
+    assert_eq!(desktop.filed_as("review"), [old], "a second reset");
+    assert_eq!(owed(&desktop), 1);
+    assert!(!steps_ran(&desktop));
+
+    // Every relay it reaches read: it follows the one reset, and makes
+    // none.
+    desktop.sets_up_no_longer("slow");
+    desktop.connects("honest", &honest).await;
+    for _ in 0..2 {
+        desktop.clock.run_ahead(Duration::from_secs(61));
+        desktop.passes().await;
+    }
+    assert_eq!(desktop.filed_as("review"), made);
+    assert_eq!(owed(&desktop), 0);
+    assert!(steps_ran(&desktop));
+    all_pass(&[&laptop, &desktop], 2).await;
+    assert_eq!(laptop.filed_as("review"), made);
+}
+
+/// How often a device reads each channel of its own again from its start.
+const A_WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// `relay` is stopped, and whoever took it over answers in its place, under
+/// its key: a stand-in that takes what it is sent and keeps nothing of it.
+async fn taken_over(relay: &mut Node) -> StandIn {
+    relay.stop();
+    let identity = NodeIdentity::from_file(&relay.data_dir().join("identity.key")).unwrap();
+    let stand_in = StandIn::with_the_key_of(identity, &["relay"]).await;
+    stand_in.holds_what_is_proved(true);
+    stand_in
+}
+
+/// `relay` starts again, with its own key and its own store, and each of
+/// `devices` connects to it.
+async fn is_clean_again(relay: &mut Node, devices: &mut [&mut Device]) {
+    relay.start();
+    wait_for("relay healthy again", &[&*relay], 30, || healthy(relay));
+    for device in devices {
+        device.connects("relay", relay).await;
+    }
+}
+
+/// **A place past the end of what a relay holds is no place** (decision
+/// 2026-10-04 §2.4, item 3). A relay is in other hands for a while, and
+/// tells the desktop to go on from a place that no entry has. Once the
+/// relay is itself again, it hands the desktop the channel from its start,
+/// at the desktop's first pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_place_past_the_end_of_what_a_relay_holds_is_read_from_the_start() {
+    let mut relay = relay_started("relay", None);
+    let (mut laptop, mut desktop) = (Device::new("laptop"), Device::new("desktop"));
+    laptop.makes_the_phrase(&phrase());
+    laptop.adds(&desktop);
+    for device in [&mut laptop, &mut desktop] {
+        device.connects("relay", &relay).await;
+        device.holds("lab");
+    }
+    laptop.writes("lab", "a.md", "before");
+    all_pass(&[&laptop, &desktop], 3).await;
+    let lab = laptop.channel("lab");
+    let (mark, place) = desktop.place("relay", &lab);
+    assert_eq!(place, 1);
+
+    let in_other_hands = taken_over(&mut relay).await;
+    in_other_hands.pulls(|pull| EntryPulled {
+        entries: Vec::new(),
+        next: u64::MAX,
+        mark: pull.mark,
+    });
+    desktop
+        .connects_to("relay", in_other_hands.port, in_other_hands.key)
+        .await;
+    desktop.passes().await;
+    assert!(desktop.place("relay", &lab).1 > place);
+
+    is_clean_again(&mut relay, &mut [&mut laptop, &mut desktop]).await;
+    laptop.writes("lab", "b.md", "after");
+    laptop.passes().await;
+    desktop.passes().await;
+    assert_eq!(desktop.text("lab", "b.md").as_deref(), Some("after"));
+    assert_eq!(desktop.place("relay", &lab), (mark, 2));
+}
+
+/// **Once a week a device reads each channel of its own again from its
+/// start at each relay, and sends again what of its own the relay does not
+/// hold** (decision 2026-10-04 §16). A relay in other hands told the
+/// desktop to go on from a place one too far, and said "stored" of a file
+/// that it threw away. Neither shows: the place is one that the relay gives
+/// out soon after, and what a relay holds is not asked. At the next read
+/// from the start the desktop has the file it was made to pass over, and
+/// the relay has the desktop's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_reads_its_channels_again_each_week_and_sends_what_a_relay_lost() {
+    let mut relay = relay_started("relay", None);
+    let (mut laptop, mut desktop) = (Device::new("laptop"), Device::new("desktop"));
+    laptop.makes_the_phrase(&phrase());
+    laptop.adds(&desktop);
+    for device in [&mut laptop, &mut desktop] {
+        device.connects("relay", &relay).await;
+        device.holds("lab");
+    }
+    laptop.writes("lab", "a.md", "before");
+    desktop.writes("lab", "deleted.md", "to be deleted");
+    all_pass(&[&laptop, &desktop], 3).await;
+    let lab = laptop.channel("lab");
+    let (mark, place) = desktop.place("relay", &lab);
+    assert_eq!(place, 2);
+
+    let in_other_hands = taken_over(&mut relay).await;
+    in_other_hands.pulls(move |pull| EntryPulled {
+        entries: Vec::new(),
+        next: match pull.channel == lab {
+            true => place + 1,
+            false => pull.after,
+        },
+        mark: pull.mark,
+    });
+    desktop
+        .connects_to("relay", in_other_hands.port, in_other_hands.key)
+        .await;
+    let lost = desktop.writes("lab", "lost.md", "sent to a relay that threw it away");
+    let deleted = desktop.deletes("lab", "deleted.md");
+    desktop.passes().await;
+    desktop.passes().await;
+    assert_eq!(desktop.place("relay", &lab), (mark, place + 1));
+
+    is_clean_again(&mut relay, &mut [&mut laptop, &mut desktop]).await;
+    laptop.writes("lab", "passed over.md", "at the place one too far");
+    all_pass(&[&laptop, &desktop], 3).await;
+    assert_eq!(desktop.text("lab", "passed over.md"), None);
+    assert!(!holds_at(&relay, &lab, &lost.id()));
+    assert_eq!(laptop.text("lab", "lost.md"), None);
+
+    // The week is up.
+    desktop.clock.run_ahead(A_WEEK);
+    for _ in 0..3 {
+        desktop.clock.run_ahead(Duration::from_secs(61));
+        desktop.passes().await;
+    }
+    assert_eq!(
+        desktop.text("lab", "passed over.md").as_deref(),
+        Some("at the place one too far")
+    );
+    for entry in [&lost, &deleted] {
+        assert!(holds_at(&relay, &lab, &entry.id()));
+    }
+    laptop.passes().await;
+    assert!(laptop.text("lab", "lost.md").is_some());
+    assert_eq!(laptop.text("lab", "deleted.md").as_deref(), Some("Delete"));
+}
+
+/// The files of `relay`'s database, by name, with what each holds.
+fn database_of(relay: &Node) -> Vec<(std::path::PathBuf, Option<Vec<u8>>)> {
+    ["cordelia.db", "cordelia.db-wal", "cordelia.db-shm"]
+        .iter()
+        .map(|name| relay.data_dir().join(name))
+        .map(|path| (path.clone(), std::fs::read(&path).ok()))
+        .collect()
+}
+
+/// `relay`, which is stopped, has the database `kept` again.
+fn restored_from(kept: &[(std::path::PathBuf, Option<Vec<u8>>)]) {
+    for (path, held) in kept {
+        match held {
+            Some(held) => std::fs::write(path, held).unwrap(),
+            None => {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// **A relay whose store was restored from a backup** counts its places
+/// again from an earlier one, under the mark it had, with nobody at fault.
+/// A device that comes back before the relay's count has passed its place
+/// is handed the channel from its start, and sends again what of its own
+/// went with the store. One that comes back after is put right at its
+/// weekly read (decision 2026-10-04 §2.4, item 3, and §16).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_restored_from_a_backup_is_filled_and_read_again() {
+    let mut relay = relay_started("relay", None);
+    let mut laptop = Device::new("laptop");
+    let (mut desktop, mut tablet) = (Device::new("desktop"), Device::new("tablet"));
+    laptop.makes_the_phrase(&phrase());
+    laptop.adds(&desktop);
+    laptop.adds(&tablet);
+    for device in [&mut laptop, &mut desktop, &mut tablet] {
+        device.connects("relay", &relay).await;
+        device.holds("lab");
+    }
+    laptop.writes("lab", "a.md", "before the backup");
+    all_pass(&[&laptop, &desktop, &tablet], 3).await;
+    let lab = laptop.channel("lab");
+    relay.stop();
+    let backup = database_of(&relay);
+    is_clean_again(&mut relay, &mut [&mut laptop]).await;
+    // After the backup, and with the others off, the laptop sends two
+    // more.
+    let after = ["b.md", "c.md"].map(|file| laptop.writes("lab", file, "after the backup"));
+    all_pass(&[&laptop], 3).await;
+    assert_eq!(laptop.place("relay", &lab).1, 3);
+
+    // Restored. The laptop is first to come back: its place is past the
+    // relay's last.
+    relay.stop();
+    restored_from(&backup);
+    is_clean_again(&mut relay, &mut [&mut laptop, &mut desktop]).await;
+    assert_eq!(held_at(&relay, &lab).len(), 1);
+    laptop.passes().await;
+    laptop.passes().await;
+    for entry in &after {
+        assert!(holds_at(&relay, &lab, &entry.id()));
+    }
+    desktop.passes().await;
+    assert!(desktop.text("lab", "c.md").is_some());
+
+    // Restored again. The tablet is first, and writes as many as were
+    // lost: the laptop's place is one that the relay has given out again.
+    laptop.passes().await;
+    let (_, stood) = laptop.place("relay", &lab);
+    assert_eq!(stood, 3);
+    relay.stop();
+    restored_from(&backup);
+    is_clean_again(&mut relay, &mut [&mut tablet]).await;
+    for file in ["d.md", "e.md"] {
+        tablet.writes("lab", file, "written since");
+    }
+    all_pass(&[&tablet], 3).await;
+    assert_eq!(held_at(&relay, &lab).len(), 3);
+    laptop.connects("relay", &relay).await;
+    all_pass(&[&laptop], 3).await;
+    assert_eq!(laptop.place("relay", &lab).1, stood);
+    assert_eq!(laptop.text("lab", "d.md"), None);
+    assert!(!holds_at(&relay, &lab, &after[0].id()));
+    laptop.clock.run_ahead(A_WEEK);
+    for _ in 0..3 {
+        laptop.clock.run_ahead(Duration::from_secs(61));
+        laptop.passes().await;
+    }
+    assert!(laptop.text("lab", "d.md").is_some());
+    for entry in &after {
+        assert!(holds_at(&relay, &lab, &entry.id()));
+    }
+}
+
+/// The statement by which the relay guide gives each channel of a restored
+/// database a new mark, as the guide has it.
+fn new_marks() -> &'static str {
+    let guide = include_str!("../../../deploy/relay/README.md");
+    let from = guide.find("UPDATE relay_channels").expect("in the guide");
+    let said = &guide[from..];
+    &said[..said.find('"').unwrap()]
+}
+
+/// **With the new marks that the relay guide gives a restored store, each
+/// device puts the relay right at its first pass** (deploy/relay/README.md,
+/// section 6), though the relay has given its place out again since: it
+/// reads the channel from its start, and sends all that it holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restored_relay_with_new_marks_is_put_right_at_once() {
+    let mut relay = relay_started("relay", None);
+    let (mut laptop, mut desktop) = (Device::new("laptop"), Device::new("desktop"));
+    laptop.makes_the_phrase(&phrase());
+    laptop.adds(&desktop);
+    for device in [&mut laptop, &mut desktop] {
+        device.connects("relay", &relay).await;
+        device.holds("lab");
+    }
+    laptop.writes("lab", "a.md", "before the backup");
+    all_pass(&[&laptop, &desktop], 3).await;
+    let lab = laptop.channel("lab");
+    relay.stop();
+    let backup = database_of(&relay);
+    is_clean_again(&mut relay, &mut [&mut laptop]).await;
+    let lost = laptop.writes("lab", "b.md", "after the backup");
+    all_pass(&[&laptop], 3).await;
+    let (mark, place) = laptop.place("relay", &lab);
+    assert_eq!(place, 2);
+
+    relay.stop();
+    restored_from(&backup);
+    {
+        let db = rusqlite::Connection::open(relay.data_dir().join("cordelia.db")).unwrap();
+        let channels: i64 = db
+            .query_row("SELECT COUNT(*) FROM relay_channels", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(db.execute(new_marks(), []).unwrap() as i64, channels);
+        let marks: i64 = db
+            .query_row(
+                "SELECT COUNT(DISTINCT mark) FROM relay_channels",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(marks, channels);
+    }
+    is_clean_again(&mut relay, &mut [&mut desktop]).await;
+    desktop.writes("lab", "c.md", "at the place that the laptop had");
+    all_pass(&[&desktop], 3).await;
+    assert_eq!(held_at(&relay, &lab).len(), 2);
+
+    laptop.connects("relay", &relay).await;
+    laptop.passes().await;
+    assert!(laptop.text("lab", "c.md").is_some());
+    assert!(holds_at(&relay, &lab, &lost.id()));
+    assert_ne!(laptop.place("relay", &lab).0, mark);
+}
+
+/// What the status says of the relay that `device` calls "bad": since when
+/// its reads have not ended. It says nothing of any other.
+fn said_short(device: &Device) -> Option<i64> {
+    let status = device.status();
+    let others = status.relays.iter().filter(|at| at.relay != "bad");
+    assert!(others.into_iter().all(|at| at.read_short_since.is_none()));
+    device.at("bad").read_short_since
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// **A relay whose reads never end does not show as well** (decision
+/// 2026-10-19 §4, rule 15). For fifteen minutes nothing is said of it: a
+/// full channel takes most of that to read. Then the status says since when,
+/// though the relay is reached and holds the latest change, and nothing is
+/// said of the relay beside it. A new connection to it starts no new fifteen
+/// minutes; a night away does. The first pass that reads it whole ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_whose_reads_never_end_does_not_show_as_well() {
+    let honest = relay_started("relay", None);
+    let bad = never_whole(NeverWhole::BadPage).await;
+    let mut device = Device::new("laptop");
+    device.makes_the_phrase(&phrase());
+    device.holds("notes");
+    device.connects("honest", &honest).await;
+    device.connects_to("bad", bad.port, bad.key).await;
+
+    // One short pass, and a night away. The first pass of the morning is
+    // short too: it is the first of its own fifteen minutes.
+    device.passes().await;
+    assert_eq!(said_short(&device), None);
+    device.disconnects("bad");
+    device.clock.run_ahead(600 * MINUTE);
+    device.connects_to("bad", bad.port, bad.key).await;
+    device.passes().await;
+    assert_eq!(said_short(&device), None);
+    let began = device.now();
+
+    device.clock.run_ahead(7 * MINUTE);
+    device.passes().await;
+    device.connects_to("bad", bad.port, bad.key).await;
+    device.passes().await;
+    assert_eq!(said_short(&device), None);
+    device.clock.run_ahead(8 * MINUTE);
+    device.passes().await;
+    let since = said_short(&device).expect("said after fifteen minutes");
+    assert!((began - 60..=began).contains(&since), "{since} {began}");
+    let at = device.at("bad");
+    assert_eq!((at.holds_latest, at.reach.reached), (Some(true), true));
+
+    bad.pulls(|pull| EntryPulled {
+        entries: Vec::new(),
+        next: pull.after,
+        mark: pull.mark,
+    });
+    device.clock.run_ahead(MINUTE);
+    device.passes().await;
+    assert_eq!(said_short(&device), None);
+}
+
+/// **A relay that brings something new shows as well** (decision 2026-10-19
+/// §4, rule 15), however long a read of it takes: a device that reads a
+/// large memory for the first time is short for many passes. The relay hands
+/// a channel without end, ten entries in a pass. For as long as they are new
+/// nothing is said of it. Once it only hands again what the device holds,
+/// fifteen minutes begin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_that_brings_something_new_shows_as_well() {
+    const FILES: usize = 60;
+    let bad = never_whole(NeverWhole::Endless).await;
+    let (mut laptop, desktop) = (Device::new("laptop"), Device::new("desktop"));
+    laptop.makes_the_phrase(&phrase());
+    laptop.adds(&desktop);
+    for device in [&laptop, &desktop] {
+        device.holds("notes");
+    }
+    // What another device of the person's wrote.
+    let written: Vec<Vec<u8>> = (0..FILES)
+        .map(|n| {
+            let file = desktop.writes("notes", &format!("{n}.md"), "a text");
+            file.to_wire()
+        })
+        .collect();
+    let notes = laptop.channel("notes");
+    bad.pulls(move |pull| match pull.channel == notes {
+        true => EntryPulled {
+            entries: vec![written[pull.after as usize % FILES].clone().into()],
+            next: pull.after + 1,
+            mark: [7; 8],
+        },
+        false => EntryPulled {
+            entries: Vec::new(),
+            next: pull.after,
+            mark: pull.mark,
+        },
+    });
+    laptop.connects_to("bad", bad.port, bad.key).await;
+    while laptop.holds_of(&notes).len() < FILES {
+        let before = laptop.holds_of(&notes).len();
+        laptop.clock.run_ahead(8 * MINUTE);
+        laptop.passes().await;
+        assert!(laptop.holds_of(&notes).len() > before);
+        assert_eq!(said_short(&laptop), None);
+        let own = &laptop.state.own_channels;
+        assert_eq!(own.last_short_pass(), own.whole_passes().1);
+    }
+    // Nothing new from here on.
+    for minutes in [8, 7, 7] {
+        laptop.clock.run_ahead(minutes * MINUTE);
+        laptop.passes().await;
+        assert_eq!(said_short(&laptop), None, "{minutes}");
+    }
+    laptop.clock.run_ahead(MINUTE);
+    laptop.passes().await;
+    assert!(said_short(&laptop).is_some());
+}
+
+/// **News in one channel hides no fault in another** (decision 2026-10-19
+/// §4, rule 15). At each pass the relay brings a new file in one channel,
+/// which it hands to its end, and a page that is no page in another. After
+/// fifteen minutes the status says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn news_in_one_channel_hides_no_fault_in_another() {
+    let bad = StandIn::started().await;
+    bad.holds_what_is_proved(true);
+    let (mut laptop, desktop) = (Device::new("laptop"), Device::new("desktop"));
+    laptop.makes_the_phrase(&phrase());
+    laptop.adds(&desktop);
+    for device in [&laptop, &desktop] {
+        device.holds("notes");
+        device.holds("other");
+    }
+    let news: Vec<Vec<u8>> = (0..4)
+        .map(|n| {
+            let file = desktop.writes("other", &format!("{n}.md"), "a text");
+            file.to_wire()
+        })
+        .collect();
+    let (notes, other) = (laptop.channel("notes"), laptop.channel("other"));
+    let there = Arc::new(AtomicU64::new(0));
+    let so_far = there.clone();
+    bad.pulls(move |pull| {
+        let page = |entry: Vec<u8>| EntryPulled {
+            entries: vec![entry.into()],
+            next: pull.after + 1,
+            mark: [7; 8],
+        };
+        if pull.channel == notes {
+            return page(vec![0u8; 16]);
+        }
+        if pull.channel == other && pull.after < so_far.load(Ordering::SeqCst) {
+            return page(news[pull.after as usize].clone());
+        }
+        EntryPulled {
+            entries: Vec::new(),
+            next: pull.after,
+            mark: [7; 8],
+        }
+    });
+    laptop.connects_to("bad", bad.port, bad.key).await;
+    for n in 1..=3 {
+        there.store(n, Ordering::SeqCst);
+        laptop.passes().await;
+        assert_eq!(laptop.holds_of(&other).len() as u64, n);
+        // At 0, 8 and 16 minutes.
+        assert_eq!(said_short(&laptop).is_some(), n == 3, "{n}");
+        laptop.clock.run_ahead(8 * MINUTE);
+    }
+}
+
+/// **What a relay's reads were before a sleep is not told of after it**
+/// (decision 2026-10-19 §4, rule 15). Ten short minutes in the evening, a
+/// night asleep, and six in the morning are not sixteen: the device's own
+/// clock stands still in a sleep, and does not show it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn short_reads_before_a_sleep_are_not_told_of_after_it() {
+    let bad = never_whole(NeverWhole::BadPage).await;
+    let mut device = Device::new("laptop");
+    device.makes_the_phrase(&phrase());
+    device.holds("notes");
+    device.connects_to("bad", bad.port, bad.key).await;
+    device.passes().await;
+    device.clock.run_ahead(10 * MINUTE);
+    device.passes().await;
+    assert_eq!(said_short(&device), None);
+    device.clock.slept(600 * MINUTE);
+    device.connects_to("bad", bad.port, bad.key).await;
+    for minutes in [0, 3, 3] {
+        device.clock.run_ahead(minutes * MINUTE);
+        device.passes().await;
+        assert_eq!(said_short(&device), None, "{minutes}");
+    }
+    // Fifteen of the morning's own.
+    device.clock.run_ahead(9 * MINUTE);
+    device.passes().await;
+    let since = said_short(&device).expect("fifteen minutes of the morning");
+    assert!((device.now() - since) / 60 <= 16);
+}
+
+/// **A deleted file stays deleted once every node has swept the delete**
+/// (decision 2026-10-04 §16), with nobody at fault. The laptop and the
+/// desktop both carried a file at a change of the person's devices, and the
+/// desktop's copy was held back: the laptop's was at the relay. The laptop
+/// deletes the file. Ninety-one days on, the relay and both devices have
+/// swept. Each device reads the channel again from its start, finds nothing
+/// of the file, and sends nothing of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deleted_file_stays_deleted_once_every_node_has_swept_the_delete() {
+    const DAYS_91: u64 = 91 * 24 * 60 * 60;
+    let mut relay = relay_started("relay", None);
+    let (mut laptop, mut desktop) = (Device::new("laptop"), Device::new("desktop"));
+    let phrase = phrase();
+    laptop.makes_the_phrase(&phrase);
+    laptop.adds(&desktop);
+    laptop.reads_the_kem_key_of(&desktop);
+    for device in [&mut laptop, &mut desktop] {
+        device.connects("relay", &relay).await;
+        device.holds("lab");
+    }
+    laptop.writes("lab", "gone.md", "to be deleted");
+    laptop.writes("lab", "stays.md", "stays");
+    all_pass(&[&laptop, &desktop], 3).await;
+    laptop.changes(&phrase, &[&laptop, &desktop], &[]);
+    all_pass(&[&laptop, &desktop], 4).await;
+    let lab = laptop.channel("lab");
+    assert_eq!(desktop.channel("lab"), lab);
+    // The laptop's two copies are at the relay, and neither of the
+    // desktop's.
+    let by_the_laptop = held_at(&relay, &lab)
+        .iter()
+        .filter(|entry| entry.author == laptop.key())
+        .count();
+    assert_eq!((held_at(&relay, &lab).len(), by_the_laptop), (2, 2));
+    laptop.deletes("lab", "gone.md");
+    all_pass(&[&laptop, &desktop], 3).await;
+    for device in [&laptop, &desktop] {
+        assert_eq!(device.text("lab", "gone.md").as_deref(), Some("Delete"));
+    }
+
+    relay.stop();
+    {
+        let db = rusqlite::Connection::open(relay.data_dir().join("cordelia.db")).unwrap();
+        db.execute(
+            "UPDATE entries SET stored_at = stored_at - ?1",
+            [DAYS_91 as i64],
+        )
+        .unwrap();
+    }
+    for device in [&laptop, &desktop] {
+        device.clock.run_ahead(Duration::from_secs(DAYS_91));
+    }
+    is_clean_again(&mut relay, &mut [&mut laptop, &mut desktop]).await;
+    wait_for("the relay sweeps the delete", &[&relay], 30, || {
+        (held_at(&relay, &lab).len() == 1).then_some(())
+    });
+    for device in [&laptop, &desktop] {
+        device.engine.sweep_deletes();
+    }
+    let read = |device: &Device| device.counts("relay").pulled;
+    let before = (read(&laptop), read(&desktop));
+    for _ in 0..4 {
+        for device in [&laptop, &desktop] {
+            device.clock.run_ahead(Duration::from_secs(61));
+            device.passes().await;
+        }
+    }
+    // Each read it from its start: it was handed the file that stays.
+    assert!(read(&laptop) > before.0 && read(&desktop) > before.1);
+    assert_eq!(held_at(&relay, &lab).len(), 1);
+    assert_eq!(laptop.text("lab", "gone.md"), None);
+    let on_the_desktop = desktop.text("lab", "gone.md");
+    assert!(
+        on_the_desktop.is_none() || on_the_desktop.as_deref() == Some("Delete"),
+        "{on_the_desktop:?}"
+    );
+    for device in [&laptop, &desktop] {
+        assert_eq!(device.text("lab", "stays.md").as_deref(), Some("stays"));
+    }
 }

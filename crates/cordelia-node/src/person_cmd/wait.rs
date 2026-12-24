@@ -452,19 +452,13 @@ fn names(relays: &[&RelayAt]) -> String {
 /// The first line of the wait (decision 2026-10-19 §5, S1), and that each
 /// line after it has its time (decision 2026-10-24, rule 3).
 pub(crate) fn first_line() -> String {
-    format!(
-        "You can close this machine when every relay has the change. What this device copied \
-         over must also be at a relay that it reaches. This command stays until then, and says \
-         what is not done yet. It ends sooner, with status {NOT_AT_EVERY_RELAY_STATUS}, in two \
-         cases. A relay that possibly does not have the change cannot be reached, or refuses it, \
-         for five minutes. Or no relay that this machine reaches has what this device copied \
-         over. Then it does not say that you can close this machine. If you stop this command, \
-         nothing else stops. The node continues. {TIMES_SAID}"
-    )
+    "This command waits until every relay has the change, and then says what is left to do. Let it \
+     run to its end. If you stop it, the node goes on. The times are in UTC."
+        .into()
 }
 
-/// What S1 and R0 end with (decision 2026-10-24, rule 3): the lines of
-/// an end, under the line that the wait has ended, have no time.
+/// What R0 ends with (decision 2026-10-24, rule 3): the lines of an end,
+/// under the line that the wait has ended, have no time.
 const TIMES_SAID: &str = "Until the wait ends, each line below starts with its time, in UTC.";
 
 /// What the wait says of a relay that is out of reach, while it goes on
@@ -1551,6 +1545,7 @@ pub(crate) mod tests {
                     }),
                     another_form: 0,
                     refuses: None,
+                    read_short_since: None,
                     reach: Reached {
                         lacks_for: (*scenario == Scenario::Refusing).then_some(LacksFor::Room(
                             NoRoom {
@@ -1927,14 +1922,8 @@ pub(crate) mod tests {
         let now = noon();
         assert_eq!(
             first_line(),
-            "You can close this machine when every relay has the change. What this device copied \
-             over must also be at a relay that it reaches. This command stays until then, and \
-             says what is not done yet. It ends sooner, with status 3, in two cases. A relay \
-             that possibly does not have the change cannot be reached, or refuses it, for five \
-             minutes. Or no relay that this machine reaches has what this device copied over. \
-             Then it does not say that you can close this machine. If you stop this command, \
-             nothing else stops. The node continues. Until the wait ends, each line below starts \
-             with its time, in UTC."
+            "This command waits until every relay has the change, and then says what is left to \
+             do. Let it run to its end. If you stop it, the node goes on. The times are in UTC."
         );
 
         // `<when>`, today and not; `<since>`, both forms.

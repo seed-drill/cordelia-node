@@ -255,7 +255,10 @@ impl ChannelLine {
     }
 
     /// The line, as a making anew prints it and [`read`] reads it. A key
-    /// after `without` given twice, or with its twin, is printed once. A
+    /// after `without` given twice, or with its twin, is printed once, and
+    /// they are printed in the order of their bytes: the line goes in a
+    /// repository, and the order of whoever made it would say which of them
+    /// are that person's own (decision 2026-11-06 (joining), rule 5). A
     /// value that [`read`] would not take back (no relay or more than two,
     /// a relay twice, a key that is not one) is refused.
     pub fn to_line(&self) -> Result<String, &'static str> {
@@ -265,6 +268,7 @@ impl ChannelLine {
                 without.push(key);
             }
         }
+        without.sort_unstable();
         let mut line = format!("channel {}", hex::encode(self.channel));
         for key in &self.relays {
             line.push(' ');

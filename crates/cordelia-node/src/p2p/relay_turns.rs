@@ -12,11 +12,14 @@ use actix_web::web;
 /// loop's `relay_entries`, which a relay has and no other node.
 type Entries = Option<std::sync::Arc<crate::relay_entries::RelayEntries>>;
 
-/// What nobody uses goes after 90 days.
+/// What nobody uses goes after 90 days, by the time that another node
+/// agreed to (decision 2026-12-23 (forgetting), rule 1).
 pub(super) fn sweep(relay_entries: &Entries, state: &web::Data<cordelia_api::state::AppState>) {
     if let Some(entries) = relay_entries.clone() {
         let sweep_state = state.clone();
-        tokio::task::spawn_blocking(move || entries.sweep(&sweep_state.db));
+        tokio::task::spawn_blocking(move || {
+            entries.sweep(&sweep_state.db, sweep_state.sync_control.by_age())
+        });
     }
 }
 

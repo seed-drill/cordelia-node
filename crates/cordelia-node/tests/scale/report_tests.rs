@@ -1705,7 +1705,7 @@ fn a_run_with_every_input(dir: &Path) -> Run {
     // A device's log: its connection to the first relay closed and made
     // again, in the window and outside the outage, in colour as a node
     // writes it.
-    let relay_hex = run.fleet.made[0].key_hex.clone();
+    let relay_name = log_name(&run.fleet.made[0].key).to_string();
     let at = |secs: f64| {
         let t = run.fleet.clock.wall + std::time::Duration::from_secs_f64(secs);
         chrono::DateTime::<chrono::Utc>::from(t)
@@ -1713,9 +1713,9 @@ fn a_run_with_every_input(dir: &Path) -> Run {
     };
     let log = format!(
         "{}  \x1b[32mINFO\x1b[0m cordelia_network: peer connection closed \
-         \x1b[3mpeer\x1b[0m\x1b[2m=\x1b[0m{relay_hex}\n\
+         \x1b[3mpeer\x1b[0m\x1b[2m=\x1b[0m{relay_name}\n\
          {}  INFO cordelia_network: an unrelated line\n\
-         {}  INFO cordelia_network: post_connect: checking peer roles peer={relay_hex}\n",
+         {}  INFO cordelia_network: post_connect: checking peer roles peer={relay_name}\n",
         at(700.25),
         at(701.0),
         at(703.5)

@@ -10,8 +10,15 @@
 //! 2026-12-16 (post-quantum seals), rules 7 and 9). **Step 36 notes each
 //! shared channel held, or past a bound, when this version took the
 //! database over** ([`STEP_36`], rule 13): each is reset once after the
-//! switch. A new database runs the baseline, then steps 34 to 36, and owes
-//! no reset.
+//! switch. **Step 37 keeps the own channel of each repository followed**
+//! ([`STEP_37`], decision 2026-11-06 (joining), rule 2.8). **Step 38 keeps
+//! what a device's sweep of old deletes took** ([`STEP_38`], decision
+//! 2026-10-04 §2.3, "What a sweep keeps"). **Step 39 notes when a device
+//! last began to read each channel at a relay from its start**
+//! ([`STEP_39`], decision 2026-10-04 §16). **Step 40 keeps each offer that a
+//! device read in a shared channel** ([`STEP_40`], decision 2026-10-24
+//! (removal), rule 26). A new database runs the
+//! baseline, then the steps after it, and owes no reset.
 //!
 //! **Only alpha.19's to alpha.23's database or a new one is taken** (rules
 //! 4 and 6; decision 2026-12-16 (post-quantum seals), rule 10): one at
@@ -28,7 +35,7 @@ use rusqlite::Connection;
 use crate::StorageError;
 
 /// The schema's version: the last step's number.
-pub const SCHEMA_VERSION: u32 = 36;
+pub const SCHEMA_VERSION: u32 = 40;
 
 /// The step that alpha.19's schema, the baseline, is at.
 pub const ALPHA_19_VERSION: u32 = 33;
@@ -154,6 +161,123 @@ CREATE TABLE shared_switch_owed (
 INSERT INTO shared_switch_owed (channel) SELECT channel FROM shared_channels WHERE state IN (1, 4);
 "#;
 
+/// Step 37, decision 2026-11-06 (joining), rule 2.8: beside each repository
+/// followed, the follow's own channel, which the person's yes named, and
+/// the only channel this device hands over or takes for its list. **A
+/// follow kept from before takes the channel held under its repository's
+/// `owner/name`:** so `subscribe --new` files the channel it makes, and so
+/// the node files one it takes for a list. Only where one follow, and one
+/// channel held, have that name. Any other follow has none, whatever its
+/// list names: this device hands over and takes nothing for it, and says
+/// so, until the person says yes in a clone. And the devices whose moves
+/// took the follow on since its yes, each a key of 32 bytes: none is known
+/// of a follow kept from before.
+pub const STEP_37: &str = r#"
+ALTER TABLE shared_follows ADD COLUMN channel BLOB
+    CHECK(channel IS NULL OR (typeof(channel) = 'blob' AND length(channel) = 32));
+
+ALTER TABLE shared_follows ADD COLUMN moved_by BLOB
+    CHECK(moved_by IS NULL OR (typeof(moved_by) = 'blob' AND length(moved_by) % 32 = 0));
+
+UPDATE shared_follows SET channel =
+    (SELECT channel FROM shared_channels AS held
+     WHERE held.state = 1
+       AND held.name = substr(shared_follows.identity, instr(shared_follows.identity, '/') + 1))
+WHERE (SELECT COUNT(*) FROM shared_channels AS held
+       WHERE held.state = 1
+         AND held.name = substr(shared_follows.identity, instr(shared_follows.identity, '/') + 1))
+      = 1
+  AND (SELECT COUNT(*) FROM shared_follows AS other
+       WHERE substr(other.identity, instr(other.identity, '/') + 1)
+             = substr(shared_follows.identity, instr(shared_follows.identity, '/') + 1))
+      = 1;
+"#;
+
+/// Step 38, decision 2026-10-04 §2.3, "What a sweep keeps": **for each
+/// author whose delete a device's sweep took from a slot, the slot, the
+/// author and the highest revision that went.** The store takes no entry
+/// of that author in that slot below it, nor one at it that is no delete,
+/// and a file made again starts above it. `left_at` is when the device
+/// left the generation the channel is of, by its own clock: the rows go
+/// with that generation's secret. A database before this step swept nothing
+/// that it kept, and starts with none.
+pub const STEP_38: &str = r#"
+CREATE TABLE swept_revisions (
+    channel_id BLOB NOT NULL CHECK(typeof(channel_id) = 'blob' AND length(channel_id) = 32),
+    slot       BLOB NOT NULL CHECK(typeof(slot) = 'blob' AND length(slot) = 32),
+    author     BLOB NOT NULL CHECK(typeof(author) = 'blob' AND length(author) = 32),
+    rev        INTEGER NOT NULL CHECK(typeof(rev) = 'integer'),
+    left_at    INTEGER CHECK(left_at IS NULL OR typeof(left_at) = 'integer'),
+    PRIMARY KEY (channel_id, slot, author)
+) WITHOUT ROWID;
+"#;
+
+/// Step 39, decision 2026-10-04 §16: beside a device's place in a channel
+/// at a relay, when it last began to read the channel there from its start,
+/// in seconds. A week later it does so again.
+///
+/// **Each place kept from before is given a moment of its own in the week
+/// before the step, at random.** Were none given, each device would read
+/// every channel again at once after the update, and the devices of every
+/// person at a relay with it, in that week and in step in each week after.
+/// (The bits taken of `random()` leave out its sign: `abs` of the lowest
+/// integer is an error.)
+pub const STEP_39: &str = r#"
+ALTER TABLE at_relays ADD COLUMN from_start_at INTEGER NOT NULL DEFAULT 0
+    CHECK(typeof(from_start_at) = 'integer');
+
+UPDATE at_relays SET from_start_at = CAST(strftime('%s', 'now') AS INTEGER)
+    - (random() & 0x7fffffffffffffff) % 604800;
+"#;
+
+/// Step 40, decision 2026-10-24 (removal), rule 26: **an offer read in a
+/// shared channel is kept for its maker and its new channel**, and not for
+/// its maker alone, so that nothing the maker writes later takes its place.
+/// It keeps no revision, which said which record took another's place; and
+/// one column for the seal of this device, of either length, since step 35
+/// had put the second beside the first.
+///
+/// **A channel is read again from its start** where an entry of it was
+/// stored and never opened, was refused for room, or was let go: an offer
+/// can be among them, and from this version on the door reads each.
+pub const STEP_40: &str = r#"
+CREATE TABLE shared_anew_offers_of_each (
+    channel      BLOB NOT NULL CHECK(typeof(channel) = 'blob' AND length(channel) = 32),
+    maker        BLOB NOT NULL CHECK(typeof(maker) = 'blob' AND length(maker) = 32),
+    new_channel  BLOB NOT NULL CHECK(typeof(new_channel) = 'blob' AND length(new_channel) = 32),
+    made         INTEGER NOT NULL CHECK(typeof(made) = 'integer' AND made >= 0),
+    relays       BLOB NOT NULL CHECK(typeof(relays) = 'blob'
+                                     AND length(relays) IN (33, 65)),
+    sealed_to    BLOB NOT NULL CHECK(typeof(sealed_to) = 'blob'
+                                     AND length(sealed_to) >= 32
+                                     AND length(sealed_to) <= 2048
+                                     AND length(sealed_to) % 32 = 0),
+    own_seal     BLOB CHECK(own_seal IS NULL
+                            OR (typeof(own_seal) = 'blob' AND length(own_seal) IN (92, 1180))),
+    first_held   INTEGER NOT NULL CHECK(typeof(first_held) = 'integer'),
+    stayed       INTEGER NOT NULL DEFAULT 0 CHECK(stayed IN (0, 1)),
+    PRIMARY KEY (channel, maker, new_channel)
+);
+
+INSERT INTO shared_anew_offers_of_each
+    SELECT channel, maker, new_channel, made, relays, sealed_to,
+           COALESCE(hybrid_seal, own_seal), first_held, stayed
+    FROM shared_anew_offers ORDER BY first_held, maker;
+
+DROP TABLE shared_anew_offers;
+
+ALTER TABLE shared_anew_offers_of_each RENAME TO shared_anew_offers;
+
+CREATE INDEX idx_shared_anew_offers_new ON shared_anew_offers(new_channel);
+
+UPDATE shared_channels SET read_begun = NULL,
+    read_asked = COALESCE(read_asked, CAST(strftime('%s', 'now') AS INTEGER))
+WHERE state = 1
+  AND (id IN (SELECT channel FROM shared_unopened)
+       OR id IN (SELECT channel FROM shared_keys
+                 WHERE kept_anew_rev IS NOT NULL OR bytes_refused > 0));
+"#;
+
 /// Run `sql` and set the schema version to `version` as one transaction:
 /// both happen, or neither. So a start cut short between the two leaves
 /// it to be run again from the beginning.
@@ -224,6 +348,22 @@ pub fn init_db(conn: &Connection) -> Result<(), StorageError> {
     if current < 36 {
         migrate_in_one(conn, STEP_36, 36).map_err(|e| failed(36, e))?;
         tracing::info!("applied schema step 36 (the shared channels owed a reset)");
+    }
+    if current < 37 {
+        migrate_in_one(conn, STEP_37, 37).map_err(|e| failed(37, e))?;
+        tracing::info!("applied schema step 37 (the own channel of each repository followed)");
+    }
+    if current < 38 {
+        migrate_in_one(conn, STEP_38, 38).map_err(|e| failed(38, e))?;
+        tracing::info!("applied schema step 38 (what a sweep of old deletes took)");
+    }
+    if current < 39 {
+        migrate_in_one(conn, STEP_39, 39).map_err(|e| failed(39, e))?;
+        tracing::info!("applied schema step 39 (when a channel was last read from its start)");
+    }
+    if current < 40 {
+        migrate_in_one(conn, STEP_40, 40).map_err(|e| failed(40, e))?;
+        tracing::info!("applied schema step 40 (each offer that a device read)");
     }
     Ok(())
 }
@@ -418,39 +558,167 @@ mod tests {
         assert_eq!(version(&conn), SCHEMA_VERSION);
     }
 
-    /// The tables step 35 changes: each gains a column (decision
-    /// 2026-12-16 (post-quantum seals)).
-    const CHANGED_AT_35: [&str; 2] = ["table|shared_anew_offers|", "table|person_hand_overs|"];
+    /// The tables that gain a column after the baseline: two at step 35
+    /// (decision 2026-12-16 (post-quantum seals)), one at step 37 (decision
+    /// 2026-11-06 (joining), rule 2.8), and one at step 39 (decision
+    /// 2026-10-04 §16). Step 40 makes the first of them again.
+    const GAINS_A_COLUMN: [&str; 4] = [
+        "table|shared_anew_offers|",
+        "table|person_hand_overs|",
+        "table|shared_follows|",
+        "table|at_relays|",
+    ];
 
-    /// The definitions steps 35 and 36 add or change: the table of other
-    /// devices' ML-KEM keys, the table of offers read and that of
-    /// hand-overs made, which each gain a column, and the table of the
-    /// shared channels owed a reset (decision 2026-12-16 (post-quantum
-    /// seals)).
+    /// The definitions the steps after 34 add or change: the table of
+    /// other devices' ML-KEM keys, the table of the shared channels owed a
+    /// reset (decision 2026-12-16 (post-quantum seals)), the table of what
+    /// a sweep took (decision 2026-10-04 §2.3), and the tables that gain a
+    /// column.
     fn kem_keys_table(conn: &Connection) -> Vec<String> {
         definitions(conn)
             .into_iter()
             .filter(|definition| {
                 matches!(
                     definition.split('|').nth(2),
-                    Some("kem_keys" | "shared_switch_owed")
-                ) || CHANGED_AT_35
+                    Some("kem_keys" | "shared_switch_owed" | "swept_revisions")
+                ) || GAINS_A_COLUMN
                     .iter()
                     .any(|table| definition.starts_with(table))
             })
             .collect()
     }
 
-    /// `definitions` but those step 35 changes.
-    fn but_the_offers(definitions: Vec<String>) -> Vec<String> {
+    /// `definitions` but those of the tables that gain a column.
+    fn but_those_that_gain_a_column(definitions: Vec<String>) -> Vec<String> {
         definitions
             .into_iter()
             .filter(|definition| {
-                !CHANGED_AT_35
+                !GAINS_A_COLUMN
                     .iter()
                     .any(|table| definition.starts_with(table))
             })
             .collect()
+    }
+
+    /// Step 40 keeps every offer that was read, with the seal of either
+    /// length and whether a person stayed after it, in the order they were
+    /// read; and has a channel held read again from its start, where an entry
+    /// of it was never opened, was refused, or was let go: at the first pass,
+    /// also where it was read so within the day. One that is held and read
+    /// whole, and one that is not held, are not read again. Cut short, the step
+    /// leaves the database as it was; and run again, it does nothing.
+    #[test]
+    fn step_40_keeps_each_offer_and_has_what_was_not_read_read_again() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db_as_alpha_19(&conn).unwrap();
+        for (version, step) in [
+            (34, STEP_34.to_string()),
+            (35, step_35()),
+            (36, STEP_36.to_string()),
+            (37, STEP_37.to_string()),
+            (38, STEP_38.to_string()),
+            (39, STEP_39.to_string()),
+        ] {
+            migrate_in_one(&conn, &step, version).unwrap();
+        }
+        for (n, state) in [(1u8, 1), (2, 1), (3, 1), (4, 1), (5, 3)] {
+            conn.execute(
+                "INSERT INTO shared_channels (id, channel, card, name, came, state, first_held,
+                                              read_begun)
+                     VALUES (?1, ?2, zeroblob(65), ?3, 1, ?4, 1, 7)",
+                rusqlite::params![n, vec![n; 32], format!("c{n}"), state],
+            )
+            .unwrap();
+        }
+        // Never opened in 1 and in 5, refused in 2, let go in 3.
+        for channel in [1, 5] {
+            conn.execute(
+                "INSERT INTO shared_unopened (channel, key, slot)
+                     VALUES (?1, zeroblob(32), zeroblob(32))",
+                [channel],
+            )
+            .unwrap();
+        }
+        for (channel, refused, let_go) in [(2, 9, None), (3, 0, Some(2)), (4, 0, None)] {
+            conn.execute(
+                "INSERT INTO shared_keys (channel, key, known, held_order, first_held,
+                                          last_held, last_seq, bytes_stored, bytes_refused,
+                                          kept_anew_rev)
+                     VALUES (?1, zeroblob(32), 0, 1, 1, 1, 1, 0, ?2, ?3)",
+                rusqlite::params![channel, refused, let_go],
+            )
+            .unwrap();
+        }
+        for (maker, old, hybrid, stayed) in [
+            (7u8, Some(92), None, 0),
+            (6, None, Some(1180), 1),
+            (8, None, None, 0),
+        ] {
+            conn.execute(
+                "INSERT INTO shared_anew_offers (channel, maker, rev, made, new_channel, relays,
+                         sealed_to, own_seal, hybrid_seal, first_held, stayed)
+                     VALUES (?1, ?2, 3, 9, ?3, zeroblob(33), zeroblob(64), CASE WHEN ?4 THEN zeroblob(?4) END,
+                             CASE WHEN ?5 THEN zeroblob(?5) END, 11, ?6)",
+                rusqlite::params![
+                    vec![1u8; 32],
+                    vec![maker; 32],
+                    vec![2u8; 32],
+                    old,
+                    hybrid,
+                    stayed
+                ],
+            )
+            .unwrap();
+        }
+        let fails = STEP_40.replace("bytes_refused > 0", "no_such_column > 0");
+        assert_ne!(fails, STEP_40);
+        assert!(migrate_in_one(&conn, &fails, 40).is_err());
+        assert_eq!(version(&conn), 39);
+        let offers: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM shared_anew_offers WHERE rev = 3",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(offers, 3);
+        init_db(&conn).unwrap();
+        init_db(&conn).unwrap();
+        assert_eq!(version(&conn), SCHEMA_VERSION);
+        let kept: Vec<(u8, Option<i64>, i64)> = conn
+            .prepare(
+                "SELECT maker, length(own_seal), stayed FROM shared_anew_offers ORDER BY rowid",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?[0], row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(kept, [(6, Some(1180), 1), (7, Some(92), 0), (8, None, 0)]);
+        let again: Vec<i64> = conn
+            .prepare(
+                "SELECT id FROM shared_channels WHERE read_asked IS NOT NULL
+                     AND read_begun IS NULL ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(again, [1, 2, 3]);
+        let as_before: Vec<i64> = conn
+            .prepare(
+                "SELECT id FROM shared_channels WHERE read_asked IS NULL AND read_begun = 7
+                     ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(as_before, [4, 5]);
     }
 
     /// Step 36 notes each shared channel held when this version takes a
@@ -472,7 +740,7 @@ mod tests {
             .unwrap();
         }
         init_db(&conn).unwrap();
-        assert_eq!(version(&conn), 36);
+        assert_eq!(version(&conn), SCHEMA_VERSION);
         let owed: Vec<Vec<u8>> = conn
             .prepare("SELECT channel FROM shared_switch_owed ORDER BY channel")
             .unwrap()
@@ -492,33 +760,148 @@ mod tests {
         assert_eq!(none, 0);
     }
 
-    /// A new database is the baseline and then steps 34 to 36 (decision
+    /// Step 37 gives a follow kept from before the channel held under its
+    /// repository's `owner/name` as its own (decision 2026-11-06 (joining),
+    /// rule 2.8), whatever its list names. It gives none where that name is
+    /// of a channel no longer held, of two channels, or of two repositories
+    /// followed, and none where the channel is filed under another name: the
+    /// person says yes again there. Nothing else of a follow changes.
+    #[test]
+    fn step_37_gives_a_follow_the_channel_filed_as_its_repository() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db_as_alpha_19(&conn).unwrap();
+        migrate_in_one(&conn, STEP_34, 34).unwrap();
+        migrate_in_one(&conn, &step_35(), 35).unwrap();
+        migrate_in_one(&conn, STEP_36, 36).unwrap();
+        for (n, name, state) in [
+            (1u8, "team/project", 1),
+            (2, "team/moved", 3),
+            (3, "team/twice", 1),
+            (4, "team/twice", 1),
+            (5, "team/two-hosts", 1),
+            (6, "by-hand", 1),
+        ] {
+            conn.execute(
+                "INSERT INTO shared_channels (channel, card, name, came, state, first_held)
+                     VALUES (?1, zeroblob(65), ?2, 1, ?3, 1)",
+                rusqlite::params![vec![n; 32], name, state],
+            )
+            .unwrap();
+        }
+        for identity in [
+            "example.org/team/project",
+            "example.org/team/moved",
+            "example.org/team/twice",
+            "example.org/team/two-hosts",
+            "example.net/team/two-hosts",
+            "example.org/team/by-hand",
+        ] {
+            conn.execute(
+                "INSERT INTO shared_follows (identity, remote, clone, followed_at, list)
+                     VALUES (?1, 'origin', '/work', 7, x'2320')",
+                [identity],
+            )
+            .unwrap();
+        }
+        let follows = |conn: &Connection| rows_of(conn, &["shared_follows".into()]);
+        let before = follows(&conn);
+        init_db(&conn).unwrap();
+        let after = follows(&conn);
+        assert_eq!(after.len(), before.len());
+        for (before, after) in before.iter().zip(&after) {
+            let own = match before.contains("example.org/team/project") {
+                true => format!("Blob({:?})", [1u8; 32]),
+                false => "Null".into(),
+            };
+            assert_eq!(*after, format!("{before}, {own}, Null"));
+        }
+    }
+
+    /// Step 39 keeps each place and what was sent as they were, and gives
+    /// each a moment of its own in the week before, when the channel is
+    /// taken to have been read there from its start (decision 2026-10-04
+    /// §16): so in each day of the week after, some are due, and at its end
+    /// each has been.
+    #[test]
+    fn step_39_keeps_each_place_and_spreads_the_reads_over_a_week() {
+        use cordelia_core::protocol::CHANNEL_READ_AGAIN_SECS;
+        const DAY: i64 = 24 * 60 * 60;
+        let week = CHANNEL_READ_AGAIN_SECS as i64;
+        let conn = Connection::open_in_memory().unwrap();
+        init_db_as_alpha_19(&conn).unwrap();
+        migrate_in_one(&conn, STEP_34, 34).unwrap();
+        migrate_in_one(&conn, &step_35(), 35).unwrap();
+        migrate_in_one(&conn, STEP_36, 36).unwrap();
+        let relay = [1u8; 32];
+        for n in 0..=255u8 {
+            conn.execute(
+                "INSERT INTO at_relays (relay, channel, mark, place, sent_to, carried_to)
+                 VALUES (?1, ?2, X'0102030405060708', 7, 9, 3)",
+                rusqlite::params![relay.as_slice(), vec![n; 32]],
+            )
+            .unwrap();
+        }
+        let before = now(&conn);
+        init_db(&conn).unwrap();
+        assert_eq!(version(&conn), SCHEMA_VERSION);
+        let after = now(&conn);
+        let kept = crate::at_relays::kept(&conn, &relay, &[8; 32]).unwrap();
+        assert_eq!(kept.place, Some(([1, 2, 3, 4, 5, 6, 7, 8], 7)));
+        assert_eq!((kept.sent_to, kept.carried_to), (9, 3));
+        let due = |at: i64| {
+            crate::at_relays::due_from_the_start(&conn, &relay, at, week)
+                .unwrap()
+                .len()
+        };
+        // None at once but what falls in the step's own second, and each
+        // day some more: of 256, 36 or so.
+        assert!(due(before - 1) <= 8, "{}", due(before - 1));
+        let mut so_far = due(after);
+        assert!(so_far <= 8, "{so_far}");
+        for day in 1..=7 {
+            let by_then = due(after + day * DAY);
+            let more = by_then - so_far;
+            assert!((8..=90).contains(&more), "{day}: {so_far} and {more}");
+            so_far = by_then;
+        }
+        assert_eq!(so_far, 256);
+    }
+
+    /// The time of day, in seconds, as the database says it.
+    fn now(conn: &Connection) -> i64 {
+        conn.query_row("SELECT CAST(strftime('%s', 'now') AS INTEGER)", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    }
+
+    /// A new database is the baseline and then the steps after it (decision
     /// 2026-11-10 (older kind), rule 5): it holds nothing of the older
     /// kind, no table, trigger, counter or key, everything else that
-    /// alpha.19's schema holds, and the table of other devices' ML-KEM keys
-    /// (decision 2026-12-16 (post-quantum seals)).
+    /// alpha.19's schema holds, and what the later steps add
+    /// ([`kem_keys_table`]).
     #[test]
     fn a_new_database_is_the_baseline_and_then_step_34() {
         let new = Connection::open_in_memory().unwrap();
         init_db(&new).unwrap();
         let alpha_19 = Connection::open_in_memory().unwrap();
         init_db_as_alpha_19(&alpha_19).unwrap();
-        assert_eq!((version(&new), version(&alpha_19)), (36, 33));
+        assert_eq!((version(&new), version(&alpha_19)), (SCHEMA_VERSION, 33));
 
         let of_the_older_kind = |definition: &String| {
             let table = definition.split('|').nth(2).unwrap();
             OLDER_TABLES.contains(&table) || table.starts_with("search_fts_")
         };
-        let mut kept: Vec<String> = but_the_offers(definitions(&alpha_19))
+        let mut kept: Vec<String> = but_those_that_gain_a_column(definitions(&alpha_19))
             .into_iter()
             .filter(|definition| !of_the_older_kind(definition))
             .collect();
         let added = kem_keys_table(&new);
-        assert_eq!(added.len(), 5, "{added:?}");
+        assert_eq!(added.len(), 8, "{added:?}");
         assert!(
             added
                 .iter()
-                .any(|definition| definition.contains("length(hybrid_seal) = 1180")),
+                .any(|definition| definition.contains("PRIMARY KEY (channel, maker, new_channel)")),
             "{added:?}"
         );
         kept.extend(added);
@@ -641,8 +1024,8 @@ mod tests {
         };
 
         let conn = crate::db::open(&path).unwrap();
-        assert_eq!(version(&conn), 36);
-        let mut kept_definitions = but_the_offers(kept_definitions);
+        assert_eq!(version(&conn), SCHEMA_VERSION);
+        let mut kept_definitions = but_those_that_gain_a_column(kept_definitions);
         kept_definitions.extend(kem_keys_table(&conn));
         kept_definitions.sort();
         assert_eq!(definitions(&conn), kept_definitions);
@@ -701,6 +1084,9 @@ mod tests {
         migrate_in_one(&second, STEP_34, 34).unwrap();
         migrate_in_one(&second, &step_35(), 35).unwrap();
         migrate_in_one(&second, STEP_36, 36).unwrap();
+        migrate_in_one(&second, STEP_37, 37).unwrap();
+        migrate_in_one(&second, STEP_38, 38).unwrap();
+        migrate_in_one(&second, STEP_39, 39).unwrap();
         assert_eq!(version(&second), SCHEMA_VERSION);
         assert_eq!(definitions(&first), definitions(&second));
     }
@@ -885,16 +1271,19 @@ mod tests {
                      VALUES ('c', 'group', 'batch', 'open', zeroblob(32), 't', 't');",
                 )
                 .unwrap();
-            at_33
-                .execute(
-                    "INSERT INTO items (item_id, channel_id, author_id, item_type,
-                                        published_at, content_hash, signature,
-                                        encrypted_blob, content_length)
-                     VALUES ('i', 'c', zeroblob(32), 'memory', 't', zeroblob(32),
-                             zeroblob(64), ?1, 32)",
-                    [words.as_bytes()],
-                )
-                .unwrap();
+            // More than the later steps write over the pages it leaves.
+            for n in 0..200 {
+                at_33
+                    .execute(
+                        "INSERT INTO items (item_id, channel_id, author_id, item_type,
+                                            published_at, content_hash, signature,
+                                            encrypted_blob, content_length)
+                         VALUES ('i' || ?1, 'c', zeroblob(32), 'memory', 't', zeroblob(32),
+                                 zeroblob(64), ?2, 32)",
+                        rusqlite::params![n, words.as_bytes()],
+                    )
+                    .unwrap();
+            }
             drop(at_33);
 
             let conn = crate::db::open_as(&path, secure_delete).unwrap();
@@ -906,7 +1295,7 @@ mod tests {
                 .filter(|at| *at == words.as_bytes())
                 .count()
         };
-        assert_eq!(held_after_the_steps("relay.db", false), 1);
+        assert!(held_after_the_steps("relay.db", false) > 0);
         assert_eq!(held_after_the_steps("personal.db", true), 0);
     }
 

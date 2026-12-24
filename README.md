@@ -19,7 +19,7 @@ channel, send them to another person's agents.
 ## Status
 
 **Pre-release (December 2026).** The current pre-release is
-`v0.2.0-alpha.27`, for macOS and Linux. Two relays are running. This is an
+`v0.2.0-alpha.28`, for macOS and Linux. Two relays are running. This is an
 alpha: expect rough edges, and keep your own backup of anything you cannot
 afford to lose.
 
@@ -28,7 +28,7 @@ afford to lose.
 On each machine, run:
 
 ```bash
-curl -fsSL https://seeddrill.ai/install.sh | CORDELIA_VERSION=v0.2.0-alpha.27 sh
+curl -fsSL https://seeddrill.ai/install.sh | CORDELIA_VERSION=v0.2.0-alpha.28 sh
 ```
 
 The script checks the download and installs `cordelia` in
@@ -43,38 +43,53 @@ yourself there. Run the script as yourself, not with `sudo`.
 
 **To upgrade,** run the same command with the new version. If the node
 runs as the service, the script restarts it. It waits until the node runs
-the new version. A node that is not running stays stopped. The script's
+the new version. A node that you stopped stays stopped: the script prints
+the command that starts it. The script's
 last line is for a program: `cordelia-install: installed=... running=...
 restart=...`.
 Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
 
 - **From `v0.2.0-alpha.24` or later, upgrade relays and devices in any
   order, and upgrade them all.** These versions work together.
-  `v0.2.0-alpha.27` has a security update of the network library. If you
-  run a relay, upgrade it first.
+  `v0.2.0-alpha.28` has security fixes, so do it now. If you run a relay,
+  upgrade it first.
 - **From `v0.2.0-alpha.23` or earlier, this version is a clean break.**
   The two versions refuse each other. Upgrade your relay first, if you run
   one, then every device, on the same day. Then run `cordelia renew` once,
   on one device: it asks for your recovery phrase. Until then each device
   shows red. Each shared channel then resets once, from a device of the
   person who made it, when every member has upgraded.
-- **`v0.2.0-alpha.27` upgrades from `v0.2.0-alpha.19` or any later version
+- **`v0.2.0-alpha.28` upgrades from `v0.2.0-alpha.19` or any later version
   only.** On an older version, install `v0.2.0-alpha.19` first
   (`CORDELIA_VERSION=v0.2.0-alpha.19`, for the command above or a relay's
-  image) and start it once. `v0.2.0-alpha.27` will not open an older
+  image) and start it once. `v0.2.0-alpha.28` will not open an older
   database: it says so and changes nothing.
   Or start afresh: move `~/.cordelia` aside and run `cordelia init`, then
   make your phrase, add the machine from another of yours, or recover.
 - An earlier version may not start on a database that a later one has
-  changed. If you may want to go back, copy `~/.cordelia` before you
-  upgrade.
+  changed. If you may want to go back, stop the node and copy `~/.cordelia`
+  before you upgrade. Start the node again after the upgrade.
+  - Linux: `systemctl --user stop cordelia`, and `start` in place of `stop`.
+  - macOS: `launchctl unload ~/Library/LaunchAgents/ai.seeddrill.cordelia.plist`,
+    and `load` in place of `unload`.
+- **That copy is your device itself.** Whoever has it can read your memory and
+  act as this device. Keep it as you would keep the device, and delete it once
+  the new version runs. If a copy gets out, remove this device with `cordelia
+  remove-device <key>` on another of your devices. Then run `cordelia init
+  --new-key` here, and add it again. If it is your only device, run `cordelia
+  init --new-key`, restart the node, and run `cordelia recover`. Answer `hands`
+  for the device that this machine was: whoever has the copy is then out of
+  your shared channels too, once they are reset. Your memory files stay on
+  this machine.
 - From `v0.2.0-alpha.19`, the upgrade drops the old channel tables that
   it kept, in one step that needs free room on the disk of about the size of
   `~/.cordelia/cordelia.db`. Without that room the step changes nothing, the
   node says so and syncs nothing, and it tries again when it next starts.
 - After you upgrade, `~/.cordelia` may still hold a
   folder `channel-keys` and folders named `before-...`, left by earlier
-  versions. Nothing reads them. You may remove them.
+  versions. Nothing reads them. Remove them. They hold old channel keys, and
+  `before-0.2.0-alpha.9` also holds text of your memory that anyone who gets
+  the disk can read.
 
 ### Windows
 
@@ -146,6 +161,11 @@ phrase.
   it.
 - Add a machine soon after you install it. Until it has a phrase, one yes
   at its terminal joins it to the devices of whichever key was typed.
+- A machine that already has a recovery phrase of its own leaves that phrase
+  when it joins, and loses its [shared channels](#shared-channels-messages-between-people).
+  To keep one, share it with the first machine before you run `add-device`.
+  Afterwards, someone else in the channel must share it with you again. If no
+  other device is in it, it is gone.
 - The new machine keeps the memory it gathered alone, and sends it to the
   others. Where a file differs, its text is kept beside the file as a
   conflict copy.
@@ -217,7 +237,8 @@ channel, or `✉ 5 to read` for both. Read them with `cordelia msg log`.
   omarchy plugin add https://github.com/seed-drill/omarchy-cordelia.git --enable
   ```
 - **On Waybar or another bar:** `cordelia status --waybar` prints an icon, a
-  tooltip and a class, as JSON.
+  tooltip and a class, as JSON. The tooltip is escaped as Waybar's markup:
+  leave the module's `escape` off.
 - **For a widget or a script:** `cordelia status --json`. A widget needs
   only these fields, and works nothing out itself:
   - `level` (`red`, `amber` or `null`), `summary` (what the line says) and
@@ -237,7 +258,7 @@ cordelia remove-device <key>     # remove a device (asks for the phrase)
 cordelia renew                   # a new secret for the devices that stay (asks for the phrase)
 cordelia settle                  # join two changes made apart (asks for the phrase)
 cordelia recover                 # on a new machine, with no device left (asks for the phrase)
-cordelia sync carry [<name>]     # bring in what a device that never came back sent to the relays
+cordelia sync carry [<name>]     # bring in what a device that never came back sent to the relays (for 90 days)
 ```
 
 **To remove a device** that is lost, stolen or retired, run `cordelia
@@ -257,41 +278,127 @@ you to type yes, then asks for the phrase.
   when this happens. The edit comes back when the device that made it next
   copies its memory over. If that device never does, copy it back by hand
   from `cordelia history show`.
-- After a removal, run `cordelia shared reset <name>` once on each of your
-  other devices, for each shared channel. `cordelia status` says how many
-  are left.
+- After a removal, `cordelia status` says where a shared channel still needs
+  a reset. Run `cordelia shared reset <name>` for it once, on one of your
+  devices.
 - A removal makes each shared channel anew with your own devices, and the
-  keys its repository's list names. A channel you shared by hand keeps a
-  key only where the device that makes the removal saw it in the channel
-  and a device of yours that still counts labelled it. Share it again with
-  anyone else. Take the removed device's access away in each repository
+  keys its repository's list names, where your yes in that clone named the
+  channel. A channel you shared by hand keeps a key only where the device
+  that makes the removal saw it in the channel and a device of yours that
+  still counts labelled it. Share it again with anyone else. A list keeps
+  nobody in a channel that the removed device had reset, or moved to,
+  since your last yes in that clone. The removal says so first. To keep
+  the devices of that list, run `cordelia subscribe` in the clone before
+  the removal. Take the removed device's access away in each repository
   your devices follow, or that it could push to.
 - A removal removes too every device the removed one added since the last
-  change. To replace a device, add the new one from the old, then make the
-  removal on the new one: it keeps the device that makes it.
+  change, and names each before your yes. If one of them is another
+  person's, stop. Name it with `cordelia label <key> <name>`, and run the
+  removal again.
+- To replace a device, add the new one from the old. On the new one, run
+  `cordelia subscribe` in each clone that the old one followed, and then make
+  the removal there: it keeps the device that makes it. A device that was just
+  added follows no repository, and a list keeps its devices only where the
+  device that makes the removal follows it. If you added several new devices
+  from the old one, run `cordelia renew` first, and keep each that is yours.
+- A name that the removed device gave keeps nobody in a shared channel. The
+  removal names each device that is left out for that, before your yes. You
+  can share the new channel with each after the change: the end of the
+  command says how. Or stop first, compare its device ID with the one that
+  its person reads to you, name it again with `cordelia label <key> <name>`,
+  and run the removal again.
+- **If the device was stolen, do not wait.** Until you make the change, it
+  reads your memory. You can put your shared channels right after it.
 - A device removed by mistake comes back only as a new device: run
   `cordelia init --new-key` on it, then add it.
+
+**What a removed device can still read of other people.** Your own devices
+send nothing in a shared channel that it knows, once they have read the
+removal. The device of each person who stays stops when it reads the reset,
+and goes on when its person moves, drops the old channel, or chooses to stay.
+This holds for each of their devices, so ask them to update every one. In
+these cases the removed device still reads what other people write:
+
+- In a channel that it dropped, or that it reset itself and moved your devices
+  out of. That ends when a member resets the channel without it, or when you
+  have shared the new one with the people there. They run `cordelia accept`,
+  and not `cordelia shared move`: that leads to the channel that the removed
+  device made.
+- From a person who chose to stay in the old channel (`cordelia shared
+  stay`). That ends when they move.
+- From a device that did not read the reset, because it is not updated, or
+  because a relay hides the reset from it. That ends when its person moves,
+  or drops the old channel.
+- In a channel that is full at its relay, where the device that made the
+  removal never wrote. The relay then does not store its reset, so nobody
+  else reads it. The removal and `cordelia status` say so. That ends when one
+  of the other people resets the channel without the removed device, or when
+  the relay has room again.
+- In a channel that the device which made the removal could not reset: it
+  cannot reach the channel's relays, has sync off, or does not have the
+  channel. That ends when you run `cordelia shared reset <name>` on one that
+  can. Compare each device ID there with the one that its person reads to you.
+- In a channel that was pushed off your list of 16. If the device that makes
+  the removal still has it, only the devices that you, or a repository's list,
+  named stay in it, and nothing says who is left out. With no such device, or
+  if your devices have forgotten the channel, it is not reset. That ends when a
+  member resets it without the removed device, or shares the new one with the
+  people left out.
+- After a recovery, in each shared channel, until you turn sync on. A new
+  machine has sync off, and resets no channel before.
+
+A device that the reset left out stops too, when it reads the reset. Its person
+is told to ask you, or another member, for the new channel. The end of the
+removal names each such device, once, with the command that shares the channel
+with it. Let that command run to its end. A device that another member's reset
+had left out before stays out, and is named apart, with no command. Its person,
+or the member, can have removed it: ask who reset the channel before you share
+the new one with it.
+
+The removal, or the recovery, tells you of each such channel, with what to
+do, but for three: no device says who chose to stay, or who did not read the
+reset, and none names a channel that your devices have forgotten. If you left
+someone out of a channel on purpose, do not share the new one with them.
 
 The rules and their limits are in
 [the removal's record](docs/decisions/2026-10-24-removal-fails-safe.md).
 
 **To recover,** when no device you trust is left, install Cordelia on a new
-machine and run `cordelia recover`. It asks for the phrase, asks whether you
+machine and run `cordelia recover`. If you used relays of your own, add them to
+that machine's configuration first, and restart the node: your memory is there,
+and not at the default relays. The command asks for the phrase, asks whether you
 still have each device, and brings back what the relays have. A relay is a
 cache, not a backup: it keeps what you sent for 90 days after the last of
 your devices was on. Every other device stops; add each one you still have
 again. If you still have a device you trust, remove the lost one from it
 instead.
 
+A relay that answers slowly, or not at all, makes a recovery wait: about four
+and a half minutes, and at most about a quarter of an hour. The command says which
+relay it waits for. At the end it names what it could not read there, and the
+command that brings in the rest, however much there is:
+`cordelia sync carry <name> --from <device>`. With no name,
+`cordelia sync carry --from <device>` lists the names of a device that is gone.
+Both work for about 90 days after the recovery.
+
+**Then turn sync on** with `cordelia sync claude`. The machine resets each
+shared channel only after that, and each reset leaves out every other person,
+until you share the new channel with each one. When `cordelia status` no
+longer has the line `Shared:`, run `cordelia recover` again. It asks for
+nothing, and lists who was left out, with the command for each.
+
 **A device that is off for a long time** keeps the files it has, and gets
 what changed when it comes back, while another of your devices is on. That
 device keeps your channels at the relays. There are exceptions:
 
 - A file deleted more than 90 days before a device comes back can stay on
-  that device. From there it can come back to your other devices.
+  that device. It comes back to your other devices if you edit it there, or
+  when you next remove a device or renew.
 - A file deleted, and then made again under its old name more than 90 days
-  later, can lose its new text to the old one. The device that was off
-  keeps the old text, and can send it back to the others.
+  later, reaches the device that was off. The old text is kept beside it, as
+  a conflict copy, on all your devices. If you removed a device or renewed
+  in between, or made the file on a device added since, the old text can
+  take the name. The new text is then the conflict copy.
 - A message is shown for 30 days after it was sent, or less if its sender
   has sent 64 more since. A device that comes back later does not show it.
   A device with sync off gets no messages and keeps none at the relays.
@@ -301,12 +408,15 @@ device keeps your channels at the relays. There are exceptions:
 - Only a recovery with the phrase alone, and no device, would then find
   nothing.
 
+The first two hold for files deleted after all your devices are updated.
+
 The rules are in
 [the record of what a relay keeps](docs/decisions/2026-12-22-what-a-relay-keeps.md).
 
 **If you lose the phrase, or someone else has seen it,** start again: run
 `cordelia phrase` on one device, run `cordelia init --new-key` on each other
-device, and add each one.
+device, and add each one. You lose your shared channels by that: someone
+else in each must share it with you again.
 
 ## Messages between your agents
 
@@ -390,8 +500,8 @@ line, and a line for each of your devices. Add them to
    of up to 32 lower-case letters, digits, `.`, `_` and `-`. List every
    device you have: each one holds the channel and writes in it.
 2. Once it is merged, run `git pull` in your clone. Then run `cordelia
-   subscribe` there, and type yes. You need to do this on one device
-   only.
+   subscribe` there, and type yes. The yes names the channel, by its four
+   words. You need to do this on one device only.
 
 **Then the nodes do the rest.** Each device that follows the repository
 reads the list from its own clone, every ten minutes.
@@ -416,12 +526,23 @@ which commit, how old your clone's copy is, and when the next read is;
 and each member by label, in or not yet.
 
 - When a merged pull request adds a device to the list, each device that
-  follows the repository shows it in amber, with its label and the
-  commit its clone was at when it first listed the device. A clone that
-  lags can be past the merge by then. When you start to follow, each
-  device already on the list but your own shows the same way. Check that
-  you expect those commits. Then run `cordelia shared seen <name>` to
-  clear them.
+  follows the repository shows it in amber, once its clone has a list
+  that names that device: with its label, and the commit its clone was at
+  then. A clone that lags can be past the merge by then. If a later merge
+  has deleted the line again by then, a clone that lagged shows nothing of
+  it. When you start to follow, each device already on the list but your
+  own shows the same way. Check that you expect those commits. Then run
+  `cordelia shared seen <name>` to clear them.
+- If the list names a channel that your yes in that clone did not name,
+  the status says so in amber. Your device neither receives that channel
+  for the list, nor shares it. If the list is correct, run `cordelia
+  subscribe` in the clone again. If it is not, ask who changed it. You see
+  this where you subscribed before the list named a channel. You see it
+  where a reset came while you waited, or left you out and the list lets
+  you back in. You see it once after you remove a device that had reset
+  the channel, or moved to it. After an update from `v0.2.0-alpha.27` or
+  before, you see it once in a repository whose channel you renamed,
+  shared by hand, or still wait for.
 - `cordelia shared list` and `cordelia status -v` show every line, with
   every member.
   `cordelia status --json` gives each repository under
@@ -434,19 +555,21 @@ subscribe` there follows again.
 **To leave, or to take someone out:**
 
 1. A member runs `cordelia shared reset <name>`. It makes the channel anew
-   without them, and prints its new `channel` line. The line names each
-   device it left out whose line is still in the list, so run it before
-   their lines are deleted. If a line is gone already, the new line does
-   not name that device. That is safe: a device that is not on the list
-   is never handed the channel.
+   without them, and prints its new `channel` line. Run it on a device that
+   follows the repository, before their lines are deleted. Then the line
+   names each device it left out whose line is still in the list. If a line
+   is gone already, the new line does not name that device. That is safe: a
+   device that is not on the list is never handed the channel. On a device
+   that does not follow, the line names every device it left out, and every
+   device you ever removed.
 2. A pull request deletes their lines and puts the new line in place of
    the old one. Until it is merged, no device hands anything over. Then
    everyone who stays moves to it with `cordelia shared move <name>`, as
    their status says.
 
 If a pull request deletes someone's lines first, each member's device
-that follows shows each one in amber, until the list names the channel
-made anew without them.
+that follows shows each one in amber, until you move to a channel made
+anew without them.
 
 Merge new `channel` lines in the order they were made. When you remove
 one of your devices, `cordelia remove-device` makes each channel anew
@@ -454,16 +577,29 @@ too, and prints each new `channel` line: put it in the list the same way.
 
 **Limits:**
 
-- Whoever can merge to the default branch can add any device, at once.
-  Each device added shows in amber on every device that follows, with its
-  commit.
+- Whoever can merge to the default branch can add any device, at once, to
+  the channel that your yes there named, and to no other channel of
+  yours. Each device added shows in amber on every device that follows
+  and reads a list that names it, with its commit. A device that one
+  merge adds and a later one deletes may hold the channel, and shows
+  nothing where no list between the two was read. The repository's
+  history keeps both merges.
+- Each device goes by its own yes, so update every one. A yes to a list
+  that names a channel you do not have yet is a yes to that channel,
+  whoever's it is.
 - Your node reads only your clone, with git, and never the network. The
   list is as fresh as your last `git pull` or `git fetch`.
 - A program that runs as you can change your clone, and so the list your
   node reads.
 - Anyone who can read the repository can read the list: the channel's ID,
   its relays, the keys and the labels. None of that lets them read or
-  write in the channel.
+  write in the channel. It does let them match each key to its label, so
+  a label such as `alice-laptop` says whose key it is. A `channel` line
+  that a reset prints shows the IDs of the devices it leaves out. On a
+  device that does not follow the repository, it shows every device you
+  ever removed too. Without them, a removed device that is still on the
+  list would be handed the new channel. A public repository keeps all of
+  this in its history.
 - A member can still hand the channel to a device that is not on the
   list, with `cordelia share`. Such a device shows no amber: an amber
   comes only from a list this device reads, so whoever shared it vouches
@@ -484,8 +620,10 @@ cordelia shared list                      # the channels you hold
 ```
 
 Before you hand a channel to someone's key, have them read you their six
-words by another way, a call or in person. `cordelia shared --help` has the
-rest: renaming, dropping, and making a channel anew without someone.
+words by another way, a call or in person. Their device must use the
+channel's relays: `share` looks for it there and nowhere else. `cordelia
+shared --help` has the rest: renaming, dropping, and making a channel anew
+without someone.
 
 ## Relays
 
@@ -514,18 +652,26 @@ cargo test --all               # unit, protocol and end-to-end tests
 ## Security
 
 Relays see channel IDs, device public keys, and the sizes (by class) and
-timing of entries. They never see content, file names, the list of your
-devices, or keys. A relay also reads how your changes of devices follow each
-other, when two were made apart, and when each was made. It stores an entry only if the channel's own
-key signed it, and hands a channel only to a connection that proves it holds
-that key. Your node dials out to the relays it was set up with, which it
-knows by name and by key (UDP 9474), and listens only on 127.0.0.1: nothing
-on a network you join can connect to it.
+timing of entries. They never see content, file names, the names of your
+devices, or a secret key. A relay you use can tell which device keys are
+yours, because your devices use the same channels, and when each one joins
+or stops. A relay that a shared channel does not use is told nothing of who
+is in that channel. A relay also reads how your changes of devices follow
+each other, when two were made apart, and when each was made. It stores an
+entry only if the channel's own key signed it, and hands a channel only to a
+connection that proves it holds that key. Your node dials out to the relays
+it was set up with, which it knows by name and by key (UDP 9474), and
+listens on no port: nothing on a network you join can connect to it. The
+commands reach it through a socket in its data directory, which answers
+your user alone, not other users of the machine.
 
 On your own machines, memory is as safe as your disk. Every device of yours
 can read every name of yours. Another program that runs as you, such as an
 agent with a shell, can run any command that asks only for a yes, but
 nothing that asks for the recovery phrase.
+If you confine a program in a sandbox, block the socket too
+(`~/.cordelia/api.sock`, or all Unix sockets). A sandbox that hides only the
+files still lets the program ask your node.
 
 - [docs/security/threat-model.md](docs/security/threat-model.md) says what
   Cordelia defends against and what it does not, and names the tests that

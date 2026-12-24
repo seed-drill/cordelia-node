@@ -140,7 +140,7 @@ These are NOT codec operations and require explicit timeout wrappers:
 
 | Operation | Timeout | Log on timeout | Action |
 |-----------|---------|---------------|--------|
-| QUIC incoming handshake | 10s | WARN | log WARN, continue accepting |
+| QUIC incoming handshake | 10s | DEBUG | log DEBUG, continue accepting |
 | Bootstrap connect per bootnode | 10s | WARN | continue to next bootnode |
 | Handshake (initiate/accept) | 10s | WARN | close connection |
 | open_bi (all protocols) | 10s | DEBUG | log, skip peer |

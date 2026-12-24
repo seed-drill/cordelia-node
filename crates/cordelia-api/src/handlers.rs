@@ -9,8 +9,8 @@ use actix_web::{HttpRequest, HttpResponse, web};
 
 use cordelia_crypto::bech32::{HRP_X25519_PK, encode_public_key};
 
-use crate::auth;
 use crate::error::ApiError;
+use crate::held;
 use crate::state::AppState;
 use crate::types::*;
 
@@ -41,7 +41,7 @@ pub(crate) async fn identity_with(
     state: web::Data<AppState>,
     relay: bool,
 ) -> Result<HttpResponse, ApiError> {
-    auth::check_bearer(&req, &state)?;
+    held::refuse_while_held(&req, &state)?;
 
     let pk = state.identity.public_key();
     let ed_bech32 = encode_public_key(&pk).map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -73,17 +73,13 @@ pub(crate) async fn identity_with(
 /// the waits and holds of the lock by kind, the connections, the governor,
 /// and what a device asked of each relay.
 ///
-/// **It takes no lock.** The bearer token is checked, and nothing else: a
-/// GET is answered whether or not the node is held up, and whether it is
-/// is read under a lock. Then the atomics are read. So a read neither
+/// **It takes no lock.** It does not ask whether the node is held up,
+/// which is read under one: a GET is answered in either case. It reads
+/// atomics alone. So a read neither
 /// waits for the node's work nor holds it up, and reading it once a minute
 /// changes nothing it measures; `/api/v1/metrics` takes the store's lock
 /// to count channels and items, and is not used for this.
-pub async fn metrics_load(
-    req: HttpRequest,
-    state: web::Data<AppState>,
-) -> Result<HttpResponse, ApiError> {
-    auth::check_token(&req, &state)?;
+pub async fn metrics_load(state: web::Data<AppState>) -> Result<HttpResponse, ApiError> {
     let body = cordelia_core::load::render(&state.load, state.db.times(), state.uptime_secs());
     Ok(HttpResponse::Ok()
         .content_type("text/plain; version=0.0.4")
@@ -97,7 +93,7 @@ pub async fn metrics_load(
 /// `started` gives it), and what `/api/v1/metrics/load` serves, less each
 /// series that a relay's key labels ([`cordelia_core::load::render_unkeyed`]).
 ///
-/// **No token, and no lock.** It reads atomics alone, as that route does.
+/// **No lock.** It reads atomics alone, as that route does.
 /// So a scrape neither waits for the node's work nor holds it up, however
 /// often it comes. Whoever can reach the listener reads the counts. The
 /// counts that need the database, such as channels held, are on
@@ -145,7 +141,7 @@ pub(crate) async fn metrics_with(
     state: web::Data<AppState>,
     relay: bool,
 ) -> Result<HttpResponse, ApiError> {
-    auth::check_bearer(&req, &state)?;
+    held::refuse_while_held(&req, &state)?;
 
     let db = state
         .db
@@ -242,7 +238,7 @@ pub(crate) async fn metrics_with(
 /// The peers this node is connected to, and the relays it was configured
 /// with, connected or not (`cordelia peers`).
 pub async fn peers(req: HttpRequest, state: web::Data<AppState>) -> Result<HttpResponse, ApiError> {
-    auth::check_bearer(&req, &state)?;
+    held::refuse_while_held(&req, &state)?;
     let peers = state
         .peers
         .read()
@@ -258,13 +254,12 @@ pub async fn peers(req: HttpRequest, state: web::Data<AppState>) -> Result<HttpR
 
 // ── Health + Status ────────────────────────────────────────────────
 
-/// GET /api/v1/health -- unauthenticated, returns 200 if node is running.
-/// Used by Docker healthcheck and load balancers.
+/// GET /api/v1/health: returns 200 if the node is running, held up or not.
 pub async fn health() -> HttpResponse {
     HttpResponse::Ok().json(serde_json::json!({"status": "ok"}))
 }
 
-/// GET /api/v1/status -- authenticated, returns node status with peer counts.
+/// GET /api/v1/status: returns node status with peer counts.
 pub async fn status(
     state: web::Data<crate::state::AppState>,
     req: actix_web::HttpRequest,
@@ -282,7 +277,7 @@ pub(crate) async fn status_with(
     req: actix_web::HttpRequest,
     relay: bool,
 ) -> Result<HttpResponse, crate::error::ApiError> {
-    crate::auth::check_bearer(&req, &state)?;
+    crate::held::refuse_while_held(&req, &state)?;
 
     let uptime = state.uptime_secs();
     let peers_hot = state.peers_hot.load(std::sync::atomic::Ordering::Relaxed);
@@ -296,18 +291,7 @@ pub(crate) async fn status_with(
     // 2026-10-10 §9): the relays known by their keys, those connected, and
     // what the shared pass said. Read before the database is held.
     let own_relays = crate::sharing::own_relays(&state);
-    let connected: Vec<[u8; 32]> = state
-        .relays
-        .read()
-        .map(|relays| {
-            relays
-                .iter()
-                .filter(|relay| relay.state == "connected")
-                .filter_map(|relay| relay.key.as_deref())
-                .filter_map(|key| cordelia_crypto::bech32::decode_public_key(key).ok())
-                .collect()
-        })
-        .unwrap_or_default();
+    let connected = crate::sharing::connected_relays(&state);
     let said = state.own_channels.shared_said();
     let db = state.db.lock().unwrap();
     let channels = channels_it_has(&db, relay).unwrap_or(0);

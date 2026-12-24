@@ -30,7 +30,13 @@ Writes go to a temporary file and then rename.
 The unit of storage is an **entry**: one per author (device key) per
 slot (one slot per file name), at a revision. A reader takes, among keys
 that count, the highest revision. A tie at one revision goes to the higher
-hash of the text. A delete is an entry too; it is kept 90 days.
+hash of the text. A delete is an entry too; it is kept 90 days. When a
+device's sweep takes it, the device keeps the slot, the author and the
+revision that went. It refuses that author's entries there below that
+revision, and one at it that is no delete. It takes the delete back. A
+file made again on that device starts above it (decision 2026-10-04
+§2.3, "What a sweep keeps", and table `swept_revisions`, schema step
+38). The rows of a generation go with its secret.
 
 A folder with no record in its channel yet has its first cycle only after
 the channel was fetched from a relay, so what other devices already sent

@@ -27,7 +27,7 @@ handshake (decision 2026-12-16 (post-quantum seals)).
 - `crates/cordelia-network`: QUIC transport, the codec (framing), the governor, rate limits, the mini-protocols.
 - `crates/cordelia-api`: the local REST API (actix-web) and the logic behind each device command.
 - `crates/cordelia-sync`: the adapter between Claude Code memory folders and channels.
-- `crates/cordelia-node`: the binary: the CLI (`main.rs`), the commands and their prompts (`*_cmd.rs`), the daemon and P2P (`p2p.rs`), a relay's and a device's sides of the entry streams, the status indicator.
+- `crates/cordelia-node`: the binary: the CLI (`main.rs`), the commands and their prompts (`*_cmd.rs`), the daemon and P2P (`p2p.rs`), the local API's socket from both ends (`api_socket.rs`), a relay's and a device's sides of the entry streams, the status indicator.
 - `docs/decisions/`: the records that code comments cite (below).
 - `docs/specs/`: protocol and component specs, and the TLA+ model. Most predate v1; those open with a "v1 status" note. `parameter-rationale.md` gives every constant's reason; `demand-model.md` the rates they derive from.
 - `docs/security/threat-model.md`: what Cordelia defends against, naming the test of each claim.
@@ -63,6 +63,8 @@ Comments cite a record by its date and section or rule: `decision 2026-10-04 §4
 - `2026-12-19-one-reset-per-person.md` (one reset): after a removal, one reset of a shared channel on any device of the person's is clean on the others.
 - `2026-12-22-secrets.md` (secrets): how an agent uses a secret by name, through a vault (OpenBao first), and does not see its value by accident. Accepted, not built.
 - `2026-12-22-what-a-relay-keeps.md` (what a relay keeps): what a relay keeps and for how long, R1's retention period, and the warning at the cap.
+- `2026-12-23-the-local-api-on-a-socket.md` (socket): the local API is a Unix socket in the data directory, for the node's own user alone; no port, no address and no token.
+- `2026-12-23-what-a-device-forgets.md` (forgetting): what a device deletes, when, and by whose time.
 
 The design today is 2026-10-04 with 2026-09-30, and the later records that add to them. Each record's Status line says what is built and what it amends. `2026-11-05` is accepted but not built.
 

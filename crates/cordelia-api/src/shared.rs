@@ -195,17 +195,25 @@ impl Knows {
     }
 
     /// The keys this device shows in the channel of row `id`, in the one
-    /// order of §2.4, up to 64: every key labelled, in the order the
-    /// labels were made; then the person's own devices; then every other
-    /// key whose entries the store holds, in the order this device first
-    /// held an entry of it there (a key let go has nothing to show). A
-    /// key the person's statement lists as removed, or its twin, is shown
-    /// nothing.
+    /// order of §2.4, up to 64: every key labelled whose entries the store
+    /// holds there, in the order the labels were made; then the person's own
+    /// devices; then every other key whose entries the store holds, in the
+    /// order this device first held an entry of it there (a key let go has
+    /// nothing to show). A key the person's statement lists as removed, or
+    /// its twin, is shown nothing.
+    ///
+    /// **A name takes a place only where its key wrote:** a removed device
+    /// can have named as many keys as a channel shows, and with a place in
+    /// every channel they would leave none for anybody in the ones that the
+    /// removal makes, which no such key can write in (§2.4, amended 23
+    /// December).
     pub(crate) fn shown(&self, conn: &Connection, id: i64) -> Result<Vec<ShownKey>, PersonError> {
         let mut shown: Vec<[u8; 32]> = Vec::with_capacity(SHARED_MAX_KEYS);
         let room = SHARED_MAX_KEYS + self.labels.len() + self.devices.len() + self.removed.len();
         let others = kept::keys_held_in_order(conn, id, room)?;
-        for key in self.labels.iter().chain(&self.devices).chain(&others) {
+        let known = kept::known_held(conn, id)?;
+        let labels = self.labels.iter().filter(|key| known.contains(key));
+        for key in labels.chain(&self.devices).chain(&others) {
             if shown.len() == SHARED_MAX_KEYS {
                 break;
             }
@@ -243,7 +251,12 @@ pub(crate) fn taken_as_shared(
     let Some(row) = kept::channel(conn, &entry.channel)? else {
         return Ok(None);
     };
-    if row.state != State::Held {
+    // A channel that this device reset is read while its offer waits to be at
+    // each relay, for the resets of others alone: where no relay stores the
+    // offer, one of theirs is what stops the old channel (decision 2026-10-24
+    // (removal), rule 23).
+    let left = row.state != State::Held;
+    if left && !crate::shared_anew::delivering(conn, &row)? {
         return Ok(None);
     }
     let refused = |why: NotTaken| Ok(Some(Taken::Refused(why)));
@@ -282,6 +295,18 @@ pub(crate) fn taken_as_shared(
     // `revision::may_be_under`.
     if entry.rev >= REV_BAND_HALF {
         return refused(NotTaken::NotInBandZero);
+    }
+
+    // An offer is read whoever wrote it, however many keys come before it,
+    // and whether or not its entry is stored below: what is read here pauses
+    // the channel, and no key's place or room is to keep that from the
+    // person (decision 2026-10-24 (removal), rule 26). A message has to have
+    // a place, and an offer has not.
+    if kind == SlotOf::Anew {
+        read_offer(conn, own, &row, &secret, entry, now)?;
+    }
+    if left {
+        return Ok(None);
     }
 
     // Rule 4: the room of the keys the person does not know.
@@ -346,10 +371,10 @@ pub(crate) fn taken_as_shared(
         - i64::try_from(replaced).unwrap_or(i64::MAX);
     kept::stored(conn, row.id, &entry.author, known, more, now)?;
 
-    // Rule 6: only an entry of a key the device shows is opened.
+    // Rule 6: only an entry of a key the device shows is indexed.
     let shown = knows.shown(conn, row.id)?;
     let read = if shown.iter().any(|key| key.key == entry.author) {
-        index(conn, own, &row, &secret, entry, now)?
+        index(conn, &row, &secret, entry, now)?
     } else {
         kept::unopened(conn, row.id, &entry.author, &entry.slot)?;
         Read::NotShown
@@ -360,17 +385,39 @@ pub(crate) fn taken_as_shared(
     }))
 }
 
+/// Read the offer in `entry`, an anew record of the shared channel of `row`
+/// whose secret is `secret`, where it holds one (decision 2026-10-10 §7). It
+/// is read each time that a relay hands it: what is kept of it stays as it
+/// was read first.
+fn read_offer(
+    conn: &Connection,
+    own: &[u8; 32],
+    row: &Channel,
+    secret: &[u8; 32],
+    entry: &CheckedEntry,
+    now: i64,
+) -> Result<(), PersonError> {
+    let Ok(inside) = entry.open(secret) else {
+        return Ok(());
+    };
+    match forms::take(&inside.name, &entry.author, entry.rev, &inside.value) {
+        Ok(SharedTaken::Anew(record)) => {
+            crate::shared_anew::read(conn, own, row, &entry.author, &record, now)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Read `entry`, an entry of the shared channel of `row` whose secret is
 /// `secret`, which the store has just kept and whose key the device shows
 /// (decision 2026-10-10 §2.3, §6.1): as the messages record's reader reads
 /// an entry of the messages channel (`crate::reader::taken`), in the
 /// caller's write. A message is written into the index of shared
 /// messages, keyed by the channel and its ID; a clearing drops the row it
-/// clears; an anew record is read once for this revision of it; anything
-/// else is counted as no message.
+/// clears; an anew record is what the door read of it ([`read_offer`]);
+/// anything else is counted as no message.
 pub fn index(
     conn: &Connection,
-    own: &[u8; 32],
     row: &Channel,
     secret: &[u8; 32],
     entry: &CheckedEntry,
@@ -418,12 +465,7 @@ pub fn index(
         Ok(SharedTaken::Clearing { number }) => Ok(Read::Clearing {
             dropped: kept::clear(conn, row.id, &signer, number, now)?,
         }),
-        Ok(SharedTaken::Anew(record)) => {
-            // An offer is kept as it says, once for this revision of it
-            // (§7).
-            crate::shared_anew::read(conn, own, row, &signer, entry.rev, &record, now)?;
-            Ok(Read::Anew(record))
-        }
+        Ok(SharedTaken::Anew(record)) => Ok(Read::Anew(record)),
         Err(why) => no_message(why),
     }
 }
@@ -440,7 +482,7 @@ pub fn keep(conn: &Connection, own: &[u8; 32], now: i64) -> Result<(), PersonErr
             return Ok(());
         };
         follow_the_lists(conn, own, now)?;
-        crate::shared_anew::deliveries(conn, own, now)?;
+        crate::shared_anew::deliveries(conn, own, None)?;
         let knows = Knows::of(conn, &held)?;
         let seen = kept::labelled(conn)?;
         let newly_labelled = knows.labels.iter().any(|key| !seen.contains(key));
@@ -457,7 +499,7 @@ pub fn keep(conn: &Connection, own: &[u8; 32], now: i64) -> Result<(), PersonErr
                 kept::ask_read_again(conn, row.id, now)?;
             }
             keep_known(conn, &knows, &row, now)?;
-            open_shown(conn, own, &knows, &row, now)?;
+            open_shown(conn, &knows, &row, now)?;
         }
         // Each subscription starts when this device first takes it
         // (decision 2026-10-10 §4.1).
@@ -519,8 +561,38 @@ fn follow_the_lists(conn: &Connection, own: &[u8; 32], now: i64) -> Result<(), P
     };
     let kept_before = first_held_kept(conn, now)?;
     let mut first_held = kept_before.clone();
+    // The channels that this device first hears of now.
+    let mut new_here = Vec::new();
+    for filing in &filed {
+        if kept::channel(conn, &filing.channel)?.is_none() {
+            new_here.push(*filing);
+        }
+    }
     for (act, _) in &holds.filings {
         let filing = &act.item;
+        // A move takes the follow of the channel left with it, and no list
+        // does (decision 2026-11-06 (joining), rule 2.8). A move is a
+        // filing that this device first hears the channel by, beside a drop
+        // of the old one. A channel this device knows already did not come
+        // by a move, whatever a later filing of it says. The makers of both
+        // acts are kept, as a rename since makes the filing another
+        // device's: once either counts no more, the follow has no channel
+        // of its own ([`crate::following::end_ties`], below). Where this
+        // device hears of two channels moved to from the old one at once,
+        // neither takes its follow: which was the person's move is not
+        // known here.
+        if let FiledAs::Moved(from) = &filing.came
+            && new_here.contains(&filing)
+            && let Some((dropped, _)) = holds
+                .drops
+                .iter()
+                .find(|(act, _)| act.item.channel == *from)
+        {
+            let by = [act.maker, dropped.maker];
+            let claims = new_here.iter().filter(|one| one.came == filing.came);
+            let from = (claims.count() == 1).then_some(from);
+            cordelia_storage::follows::moved(conn, from, &filing.channel, &by)?;
+        }
         // A channel whose every entry is being taken out is held again
         // only once the take-out has ended: what the door stored meanwhile
         // would go with the rest. A channel moved from or dropped that is
@@ -561,6 +633,7 @@ fn follow_the_lists(conn: &Connection, own: &[u8; 32], now: i64) -> Result<(), P
             now,
         )?;
     }
+    crate::following::end_ties(conn)?;
     for row in kept::channels(conn)? {
         if filed.iter().any(|filing| filing.channel == row.channel) {
             continue;
@@ -604,12 +677,18 @@ fn follow_the_lists(conn: &Connection, own: &[u8; 32], now: i64) -> Result<(), P
                 pass_rows::begin_channel(conn, row.id, ChannelOut::Dropped)?;
             }
         } else {
-            // A channel past its bound that a removal could not make anew
-            // (refused, or not reached) is carried by no list of the
-            // generation the removal began: it stays, past the bound and
-            // not clean, so that it is named until a person clears it
-            // (§3.5). Its entries went at the bound.
-            if row.state == State::NotInForce
+            // A channel not clean after a removal stays as this device
+            // holds it, though no list carries an act on it: no act of the
+            // person's took it away. So it is named until it is reset or
+            // dropped, and it can be.
+            // - One held, whose last act was a removed key's: it is reset
+            //   as any other (decision 2026-10-24 (removal), rule 23,
+            //   amended 23 December).
+            // - One past its bound that a removal could not make anew
+            //   (refused, or not reached), which no list of the generation
+            //   the removal began carries (§3.5). Its entries went at the
+            //   bound.
+            if matches!(row.state, State::Held | State::NotInForce)
                 && cordelia_storage::shared_anew::not_clean_of(conn, &row.channel)?.is_some()
             {
                 continue;
@@ -631,6 +710,25 @@ fn follow_the_lists(conn: &Connection, own: &[u8; 32], now: i64) -> Result<(), P
     ask_again(conn, &holds, followed.as_ref(), &mut first_held, now)?;
     if first_held != kept_before {
         keep_first_held(conn, &first_held)?;
+    }
+    // Once this device knows of a removal, a channel whose filing in force
+    // is a take is not clean, however it came to be held here (decision
+    // 2026-12-19 (one reset), rule 7). A device of the person's that had
+    // not read the removal can have taken it, and put its card in a list
+    // the removed key reads. It is asked of the filing alone, at each read,
+    // and of no record: a channel held clean as made anew out of a clean
+    // one has none. A channel taken before the removal was marked at it
+    // (rule 23 of the removal record), and only a reset clears a mark, so
+    // this marks none that was clean by those rules.
+    if removal_known {
+        for (act, _) in &holds.filings {
+            let filing = &act.item;
+            let held_here = kept::channel(conn, &filing.channel)?
+                .is_some_and(|row| matches!(row.state, State::Held | State::NotInForce));
+            if held_here && matches!(filing.came, FiledAs::Taken(_)) {
+                cordelia_storage::shared_anew::not_clean_where_clean(conn, &filing.channel, now)?;
+            }
+        }
     }
     Ok(())
 }
@@ -1075,7 +1173,6 @@ fn keep_known(
 /// reader has not read, by revision.
 fn open_shown(
     conn: &Connection,
-    own: &[u8; 32],
     knows: &Knows,
     row: &Channel,
     now: i64,
@@ -1103,7 +1200,7 @@ fn open_shown(
         }
         waiting.sort_by_key(|entry| entry.rev);
         for entry in &waiting {
-            index(conn, own, row, &secret, entry, now)?;
+            index(conn, row, &secret, entry, now)?;
         }
     }
     Ok(())
@@ -1133,6 +1230,8 @@ pub struct Hourly {
 pub fn hourly(conn: &Connection, own: &[u8; 32], now: i64) -> Result<Hourly, PersonError> {
     keep(conn, own, now)?;
     in_one(conn, || {
+        // The offer of a reset waits for its relays 30 days at most.
+        crate::shared_anew::deliveries(conn, own, Some(now))?;
         let mut done = Hourly::default();
         for row in kept::channels(conn)? {
             if row.state != State::Held {
@@ -1151,6 +1250,7 @@ pub fn hourly(conn: &Connection, own: &[u8; 32], now: i64) -> Result<Hourly, Per
             }
         }
         done.gone = kept::drop_gone(conn, now)?;
+        crate::forgetting::what_opens_a_channel_left(conn)?;
         Ok(done)
     })
 }
@@ -1252,11 +1352,12 @@ pub fn take_out_step(conn: &Connection, now: i64) -> Result<Stepped, PersonError
                     cordelia_storage::shared_anew::forget_offers_in(conn, &row.channel)
                         .map_err(anew)?;
                     cordelia_storage::shared_anew::forget_made(conn, &row.channel).map_err(anew)?;
-                    // A drop forgets the seed; a filing made later carries
-                    // the card again (§3.4). A channel moved from keeps it
-                    // while its offer goes to each relay of its card (§7).
-                    kept::forget_seed(conn, id)?;
                 }
+                // Its seed goes, and each seal of a seed read there; a
+                // filing made later carries the card again (§3.4). A
+                // channel moved from whose offer still goes to each relay
+                // of its card comes here once it has gone (§7).
+                crate::forgetting::what_opens(conn, &row)?;
                 pass_rows::forget(conn, id)?;
             }
             return Ok(Stepped::Ended(row.channel));
@@ -2447,6 +2548,8 @@ pub(crate) mod tests {
             stores(&s, 0, &daves, later),
             Some(Read::Message(Indexed::New))
         );
+        // Ten of the records are offers, and pause the channel: Bob stays.
+        crate::shared_anew::make_stay(&s[0].conn, &channel.id, "review").unwrap();
         assert!(bodies(&s, 0, &channel, later).contains(&"dave's".to_string()));
 
         // A let-go key that writes again is stored: a message, and its
@@ -2664,7 +2767,9 @@ pub(crate) mod tests {
         }
         let is_labelled = |k: u32| [95, 96, 97, 99].contains(&k);
         let others: Vec<u32> = (0..100).filter(|k| !is_labelled(*k)).collect();
-        for k in 0..100u32 {
+        // The labelled ones write first: a name takes a place once its key
+        // wrote there, and not before.
+        for k in [95, 96, 97, 99].into_iter().chain(others.clone()) {
             for number in 1..=2u64 {
                 let sent = now - 1_000 + i64::from(k) * 2 + i64::try_from(number).unwrap();
                 let entry = message(&key(k), &channel, number, &format!("{k}.{number}"), sent);

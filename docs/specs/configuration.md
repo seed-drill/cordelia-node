@@ -95,7 +95,7 @@ Core node settings: ports, storage location, storage quota.
 
 | Parameter | Type | Default | Valid Range | Description | Source |
 |-----------|------|---------|-------------|-------------|--------|
-| `http_port` | integer | `9473` | 1-65535 | REST API port (TCP, localhost only). | operations.md SS5.1 |
+| `http_port` | -- | not set | -- | Read by nothing since decision 2026-12-23 (socket), rule 6: the API is the socket `api.sock` in the data directory. Set, it stops nothing, and can be removed. | operations.md SS5.1 |
 | `p2p_port` | integer | `9474` | 1-65535 | P2P transport port (UDP, QUIC). | operations.md SS5.1 |
 | `data_dir` | string | `"~/.cordelia"` | Valid directory path | Base data directory. Tilde expanded at startup. Created automatically if it does not exist (with mode 0700); one that is there is set to 0700 only where others than its owner and its group can read, write or enter it (§5.4). | operations.md SS5.1 |
 | `max_storage_bytes` | integer | `1073741824` (1 GB) | > 0 | The most a relay may hold of the channels from their secrets. It is counted by what their entries are counted at (an entry's content and 1 KB), and not by the database's pages. At its cap a relay takes no channel which it does not already hold; over it, it drops the channels that it has held for the shortest time (decision 2026-09-30 §4.6; decision 2026-10-04 §2.5). It is read when the node starts. Not applied on a personal node. | operations.md SS5.1 |
@@ -146,7 +146,7 @@ Defaults match the Personal Node profile (network-protocol.md SS8.6). Override f
 | `hot_min_relays` | integer | `1` | <= `hot_max` | Minimum relay peers in hot set. Ensures relay backbone connectivity. Independent target from `hot_min`. | SS5.3, SS5.4 step 4a, SS8.6 |
 | `warm_min` | integer | `3` | >= `hot_min` | Minimum warm peers. Below this, connect cold peers. | SS5.3, SS8.6 |
 | `warm_max` | integer | `10` | >= `warm_min` | Maximum warm+hot peers. | SS5.3, SS8.6 |
-| `cold_max` | integer | `50` | >= `warm_max` | Maximum cold (known, not connected) peers. | SS5.3, SS8.6 |
+| `cold_max` | integer | `50` | >= `warm_max` | Maximum cold (known, not connected) peers. On a bootnode, also the most peers that it keeps of those it is told of. | SS5.3, SS8.6 |
 | `tick_interval_secs` | integer | `10` | >= 1 | Governor tick interval. Each tick evaluates promotions, demotions, and churn. | SS5.4, SS12.2 |
 | `churn_interval_secs` | integer | `3600` | > 0 | Base churn interval. Warm peers swapped with cold to prevent topology ossification. A personal node never closes, by churn, its connection to a relay it is set up with. A relay's warm churn closes no connection. | SS5.4, SS12.2; decision 2026-10-17 §2; decision 2026-10-22 §7.6 |
 | `churn_jitter_secs` | integer | `300` | >= 0 | Random jitter added to churn interval (0 to this value). Prevents correlated churn across nodes. | SS5.4, SS12.2 |
@@ -220,14 +220,7 @@ Search tuning parameters for hybrid FTS5 + vector similarity scoring.
 
 ### 2.9 `[api]`
 
-REST API binding and authentication.
-
-| Parameter | Type | Default | Valid Range | Description | Source |
-|-----------|------|---------|-------------|-------------|--------|
-| `bind_address` | string | `"127.0.0.1"` | `127.0.0.1` or `::1` | REST API bind address. MUST be `127.0.0.1` or `::1`, written so. A name is not taken, `localhost` included (up to 0.2.0-alpha.6 it was): what a name stands for is asked again by whatever binds or connects. With any other value the node refuses to start, and a command refuses to ask it: a command's request carries the node's token. Phase 2 adds TLS for non-loopback binding. | operations.md SS5.4, network-protocol.md SS12.2 |
-| `token_path` | string | `"~/.cordelia/node-token"` | Valid file path | Path to the bearer token file for HTTP API authentication. Tilde expanded at startup. | operations.md SS5.1 |
-
-**Note:** network-protocol.md SS12.2 includes `api_addr` (combining address and port) under `[network]`. operations.md SS5.1 splits this into `api.bind_address` and `node.http_port`. This document follows the split form: bind address under `[api]`, port under `[node]`, as this is more granular and allows independent overrides via environment variables.
+Nothing reads this section any more. The local API is a Unix socket in the data directory, for the node's own user alone, with no address, no port and no token ([decision 2026-12-23](../decisions/2026-12-23-the-local-api-on-a-socket.md)). A configuration that has it still loads, whatever it holds.
 
 ### 2.10 `[logging]`
 
@@ -312,7 +305,6 @@ public_key = "cordelia_pk1..."             # Ed25519 public key (Bech32, read-on
 
 # --- Node ---
 [node]
-http_port = 9473                           # REST API port (TCP, localhost only)
 p2p_port = 9474                            # P2P transport port (UDP, QUIC)
 data_dir = "~/.cordelia"                   # Base data directory (~ expanded at startup)
 max_storage_bytes = 1073741824             # 1 GB local storage limit
@@ -389,11 +381,6 @@ ollama_url = "http://localhost:11434"        # Ollama API endpoint
 embedding_enabled = true                     # false = FTS5-only search
 embedding_queue_size = 1000                  # Pending embedding request cap
 
-# --- API ---
-[api]
-bind_address = "127.0.0.1"                # MUST be 127.0.0.1 or ::1 (any other = refuse to start)
-token_path = "~/.cordelia/node-token"      # Bearer token file path
-
 # --- Logging ---
 [logging]
 level = "info"                             # trace | debug | info | warn | error
@@ -422,22 +409,24 @@ Environment variables override `config.toml` values. All use the `CORDELIA_` pre
 
 | Variable | Overrides | Example | Source |
 |----------|-----------|---------|--------|
-| `CORDELIA_HTTP_PORT` | `node.http_port` | `9473` | operations.md SS5.2 |
 | `CORDELIA_P2P_PORT` | `node.p2p_port` | `9474` | operations.md SS5.2 |
 | `CORDELIA_DATA_DIR` | `node.data_dir` | `/data/cordelia` | operations.md SS5.2 |
 | `CORDELIA_LOG_LEVEL` | `logging.level` | `debug` | operations.md SS5.2 |
 | `CORDELIA_LOG_FORMAT` | `logging.format` | `json` | operations.md SS5.2 |
 | `CORDELIA_LISTEN_ADDR` | `network.listen_addr` | `0.0.0.0:9474` | operations.md SS5.2 |
-| `CORDELIA_BIND_ADDRESS` | `api.bind_address` | `127.0.0.1` | operations.md SS5.2 |
 | `CORDELIA_METRICS_LISTEN` | `metrics.listen` | `127.0.0.1:9475` | #105 |
 
 An empty `CORDELIA_LOG_FORMAT` or `CORDELIA_METRICS_LISTEN` is not set: the file's value stands. A Compose file passes each on from `.env` whether or not it is set there (`deploy/relay/compose.yml`).
+
+`CORDELIA_HTTP_PORT` and `CORDELIA_BIND_ADDRESS` are no longer read (decision 2026-12-23 (socket), rule 6).
 
 No variable sets the relays (`network.bootnodes`) or the role: those are read from the file alone. Which file that is can be set: the binary takes `CORDELIA_CONFIG` for the path of the configuration, where `--config` is not given. `CORDELIA_SWARM_INDEX`, `CORDELIA_LEAD_IDENTITY_PATH` and `CORDELIA_LEAD_ENTITY_ID`, for the swarm settings from before v1, are no longer read (decision 2026-11-10 (older kind), rule 2).
 
 See SS4.2 for SDK-specific variables (`CORDELIA_TOKEN`).
 
 ### 4.2 SDK Environment Variables
+
+> **v1 status.** No SDK is built, and no node has a token (decision 2026-12-23 (socket), rule 3).
 
 The SDK (`@seeddrill/cordelia`) uses a separate variable for API token discovery (sdk-api-reference.md SS8):
 
@@ -469,11 +458,12 @@ The node validates configuration at startup. Invalid configuration prevents the 
 
 | Condition | Error |
 |-----------|-------|
-| `api.bind_address` is neither `127.0.0.1` nor `::1` (SS2.9) | `the node's API address is set to '...'`, with the two it may be and where it is set |
+| Something that is no socket is at `api.sock` in the data directory | `The node needs the path ... for its socket, and something else is there.` It is left as it is |
+| The data directory is on a volume that holds no sockets | `The node cannot make its socket at ...`, with why |
+| `api.sock` is another user's, as a node that root started leaves it, and the data directory's lock could not be taken | `The socket ... belongs to another user of this machine`, with what to remove |
 | `config.toml` contains invalid TOML syntax | `config parse error` |
-| Key files (`identity.key`, `node-token`) are world-readable (mode & 0044 != 0) | `permission denied on key file` |
-| `node.http_port` or `node.p2p_port` already in use | `address already in use` |
-| `node.http_port` == `node.p2p_port` | `port conflict: HTTP and P2P ports must differ` |
+| Key files (`identity.key`) are world-readable (mode & 0044 != 0) | `permission denied on key file` |
+| `node.p2p_port` already in use, where the node listens | `address already in use` |
 | `messages.per_folder_per_hour` is over 20 (SS2.12) | `[messages] per_folder_per_hour is ...: it may be from 0 to 20` |
 | `messages.git_wait_ms` is outside 1 to 10000, or `messages.answer_wait_ms` outside 1 to 30000 (SS2.12) | `[messages] git_wait_ms is ...: it may be from 1 to 10000` (or `answer_wait_ms`, to 30000) |
 | `members.read_interval_secs` is outside 1 to 600 (SS2.13) | `[members] read_interval_secs is ...: it may be from 1 to 600` |
@@ -505,9 +495,9 @@ The `identity.entity_id` and `identity.public_key` fields are written by `cordel
 
 These are hard invariants enforced at startup (operations.md SS5.4, network-protocol.md SS12.2):
 
-1. **API loopback binding**: `api.bind_address` MUST be `127.0.0.1` or `::1` (SS2.9). With any other value the node refuses to start, and says why. Phase 2 adds TLS and permits non-loopback binding.
+1. **The local API is the user's own**: it is a Unix socket in the data directory, mode 0600, and answers no other user of the machine, root included (decision 2026-12-23 (socket), rule 2). Nothing sets it to listen elsewhere.
 
-2. **Key file permissions**: Files at `~/.cordelia/identity.key` and `~/.cordelia/node-token` MUST have mode 0600. The node warns on startup if permissions are too open and MUST refuse to start if key files are world-readable.
+2. **Key file permissions**: The file at `~/.cordelia/identity.key` MUST have mode 0600. The node warns on startup if permissions are too open and MUST refuse to start if key files are world-readable.
 
 3. **Data directory permissions**: `~/.cordelia` SHOULD have mode 0700.
 
@@ -532,8 +522,8 @@ These are hard invariants enforced at startup (operations.md SS5.4, network-prot
 > volume refuses the change) it says so in one line, with why, and goes on:
 > only a directory that cannot be made is an error. A node that starts on a
 > data directory that is open to others sets it to 0700, and the
-> configuration file to 0600 where that file is in the directory. It does so after its port is bound
-> and its lock is held: a node that does not start changes nothing. Nothing
+> configuration file to 0600 where that file is in the directory. It does so
+> once its lock is held, and before it makes its socket there. Nothing
 > else's mode changes, and a configuration file that is kept elsewhere is
 > left as whoever put it there set it. That holds for a `config.toml` in the
 > directory that is a symbolic link: `init`, the install script and the node
@@ -568,7 +558,7 @@ This section documents contradictions between source specs that this document re
 
 - **network-protocol.md SS12.2**: Single `api_addr = "127.0.0.1:9473"` under `[network]`.
 - **operations.md SS5.1**: Split into `api.bind_address` and `node.http_port`.
-- **Resolution**: Split form is canonical. Allows independent override of address and port via `CORDELIA_BIND_ADDRESS` and `CORDELIA_HTTP_PORT` environment variables.
+- **Resolution**: Neither. The API has no address and no port (decision 2026-12-23 (socket)).
 
 ---
 

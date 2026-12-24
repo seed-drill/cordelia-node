@@ -199,6 +199,9 @@ fn write_word(
     let channel = derive::channel_id(&personal)?;
     let slot = slot_id(&derive::slot_key(&personal)?, &name);
     let before = entries::author_entry(conn, &channel, &slot, &own)?.map(|held| held.entry.rev);
+    // Above what a sweep took of this device's own there (decision
+    // 2026-10-04 §2.3, "What a sweep keeps").
+    let before = before.max(entries::swept_rev(conn, &channel, &slot, &own)?);
     let rev = next_under(before, standing.number()).ok_or_else(|| {
         PersonError::Held(
             "this device's own word in that slot is at the last revision under the statement"
@@ -278,8 +281,9 @@ pub fn forget(
             false => None,
         };
         // Every entry of every channel it can name, the hand-overs it
-        // still holds, and every secret.
-        leave(conn, &held)?;
+        // still holds, and every secret; and all that it shared, typed or
+        // followed.
+        leave(conn, &held, None)?;
         // What it handed a key under the phrase it leaves is written over
         // at each relay that was sent it, and it keeps nothing more of
         // any hand-over it made (§6).
@@ -288,26 +292,6 @@ pub fn forget(
         held_rows::drop_change_entries(conn)?;
         held_rows::clear_additions(conn)?;
         held_rows::forget_person(conn)?;
-        acts::forget_all(conn)?;
-        // What it held of the person's lists of shared channels is the
-        // person's (decision 2026-10-10 §3.4).
-        cordelia_storage::shared_lists::forget_all(conn)?;
-        // And the shared channels it held, their seeds with them (§2.2).
-        for row in cordelia_storage::shared::channels(conn)? {
-            entries::remove_channel(conn, &row.channel)?;
-        }
-        cordelia_storage::shared::forget_all(conn)?;
-        // The shares it wrote, each holding a card, and the keys typed for
-        // a channel, which would take a share into the next person's list
-        // (§3.1, §3.2).
-        for row in cordelia_storage::shared_sharing::shares(conn)? {
-            entries::remove_channel(conn, &row.pair)?;
-        }
-        cordelia_storage::shared_sharing::forget_all(conn)?;
-        cordelia_storage::shared_anew::forget_all(conn)?;
-        // And every repository it follows: a device that leaves its person
-        // follows nothing (decision 2026-11-06 (joining), rule 2.5).
-        cordelia_storage::follows::unfollow_all(conn)?;
         if let Some(word) = word {
             entries::store(conn, &word, now)?;
         }
@@ -1068,6 +1052,29 @@ mod tests {
         // The control: what waits in the personal channel is counted.
         write_word(&on.conn, &on.identity, Value::Text("1".into()), s.now).unwrap();
         assert_eq!(waits_at(&on.conn, &on.identity, &relay).unwrap(), 1);
+    }
+
+    /// The word that a device has left is written again above its own
+    /// delete that a sweep took (decision 2026-10-04 §2.3, "What a sweep
+    /// keeps"). Device 1 says that it leaves, takes it back, and 90 days
+    /// on its sweep takes the delete. When it says so again, the word is
+    /// above the delete, and is stored: the others would refuse it below.
+    #[test]
+    fn test_a_word_left_again_after_a_sweep_is_above_the_delete_that_went() {
+        const DAY: i64 = 24 * 60 * 60;
+        let mut s = Several::of_one_person(2);
+        let now = s.tick();
+        let on = &s[1];
+        let first = begin(&on.conn, &on.identity, now).unwrap().word.unwrap();
+        let gone = take_back(&on.conn, &on.identity, now).unwrap().unwrap();
+        assert!(gone.delete && gone.rev > first.rev);
+        let later = now + 91 * DAY;
+        let swept = on.sweeps(later);
+        assert!(swept.slots >= 1, "{swept:?}");
+        assert!(own_word(&on.conn, &on.identity).unwrap().is_none());
+        let again = begin(&on.conn, &on.identity, later).unwrap().word.unwrap();
+        assert!(again.rev > gone.rev, "{} over {}", again.rev, gone.rev);
+        assert_eq!(own_word(&on.conn, &on.identity).unwrap(), Some(again));
     }
 
     /// A device that goes on under its key keeps its word that it has

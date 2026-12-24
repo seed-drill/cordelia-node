@@ -65,10 +65,10 @@ The install script:
 > node already: the service's own job, or the node of this data directory,
 > which answers `cordelia status`.
 >
-> **Known limit:** where another node already holds the API port (another
-> user's node, a node with its own data directory, or a relay in a
-> container), the script starts the service all the same. That service
-> cannot start, and its service manager starts it again and again.
+> Another node on the machine does not stop this one: another user's, one
+> with a data directory of its own, or a relay in a container. The API has
+> no port, and a personal node listens on none (decision 2026-12-23
+> (socket), rule 1).
 >
 > On Linux, where the user does not linger, the script says after the
 > start that the node stops at logout. It names the one command that keeps
@@ -119,7 +119,7 @@ The install script verifies the checksum before installing:
 echo "<expected_hash>  cordelia" | sha256sum -c -
 ```
 
-If verification fails, the script aborts with exit code 1 and prints the mismatch.
+If verification fails, the script aborts with exit code 1 and prints the mismatch. It aborts too where the published checksum is not a SHA-256, and where the machine has none of `sha256sum`, `shasum` and `openssl` to work one out: nothing is installed unchecked.
 
 GPG signature verification is Phase 2 (requires Seed Drill signing key infrastructure).
 
@@ -131,10 +131,10 @@ GPG signature verification is Phase 2 (requires Seed Drill signing key infrastru
 
 ```bash
 # Download binary
-curl -LO https://github.com/seed-drill/cordelia-core/releases/latest/download/cordelia-darwin-arm64
+curl -LO https://github.com/seed-drill/cordelia-node/releases/latest/download/cordelia-darwin-arm64
 
 # Verify checksum
-curl -LO https://github.com/seed-drill/cordelia-core/releases/latest/download/cordelia-darwin-arm64.sha256
+curl -LO https://github.com/seed-drill/cordelia-node/releases/latest/download/cordelia-darwin-arm64.sha256
 sha256sum -c cordelia-darwin-arm64.sha256
 
 # Install
@@ -171,7 +171,7 @@ $ cordelia init
 Made this device's key and database in ~/.cordelia. Run `cordelia start` to begin.
 ```
 
-> **v1 status.** `cordelia init` creates this device's key, its token, its
+> **v1 status.** `cordelia init` creates this device's key, its
 > configuration and its database, and no channel: there is no personal
 > channel until there is a recovery phrase. `cordelia start` runs the node.
 > A device that follows no phrase publishes nothing, and its status says "no
@@ -193,11 +193,11 @@ Made this device's key and database in ~/.cordelia. Run `cordelia start` to begi
 
 1. **Generate Ed25519 keypair** (CSPRNG, 32-byte seed)
 2. **Derive X25519 key** from Ed25519 (for ECIES envelope encryption)
-3. **Generate node token** (32-byte random, hex-encoded)
+3. (No token is made: decision 2026-12-23 (socket), rule 3)
 4. **Derive entity ID** from public key (human-memorable: `<name>_<first4hex>`)
 5. **Create personal channel** (auto-subscribe, realtime, invite_only, PSK generated)
 6. **Write configuration** to `~/.cordelia/config.toml`
-7. **Start node temporarily** in the foreground for bootstrap (HTTP API on 9473, P2P on 9474)
+7. **Start node temporarily** in the foreground for bootstrap (P2P on 9474)
 8. **Bootstrap peer discovery** (DNS SRV lookup + hardcoded seeds)
 9. **Hand off to system service** -- install and enable launchctl/systemd service, then exit the init process. The system service is the long-running daemon.
 
@@ -207,13 +207,13 @@ Made this device's key and database in ~/.cordelia. Run `cordelia start` to begi
 |------|------|---------|
 | `~/.cordelia/config.toml` | 0600 | Node configuration |
 | `~/.cordelia/identity.key` | 0600 | Ed25519 seed (32 bytes, raw). X25519 key derived on demand, never persisted separately (ecies-envelope-encryption.md §2). |
-| `~/.cordelia/node-token` | 0600 | Bearer token for HTTP API auth (32 bytes CSPRNG, hex-encoded, 64 chars) |
+| `~/.cordelia/api.sock` | 0600 | The local API's socket, made each time the node starts (decision 2026-12-23 (socket)) |
 | `~/.cordelia/cordelia.db` | 0600 | SQLite database (items, groups, FTS5) |
 | `~/.cordelia/channel-keys/` | 0700 | Directory for channel PSK files |
 | `~/.cordelia/channel-keys/<personal_channel_id>.key` | 0600 | Personal channel PSK |
 
 > **v1 status.** In this version the data directory of a personal node
-> holds `config.toml`, `identity.key`, `node-token`, `cordelia.db`,
+> holds `config.toml`, `identity.key`, `api.sock`, `cordelia.db`,
 > `history/` (local history, mode 0700), and `node.lock` (mode 0600, empty:
 > the file that a running node holds its lock on, §10.5). No channel has a
 > key file: the keys of a device's channels are derived from the person
@@ -272,12 +272,9 @@ Skips all prompts. Uses defaults. Prints JSON to stdout:
   "entity_id": "agent-01_c3d4",
   "public_key": "cordelia_pk1...",
   "x25519_public_key": "cordelia_xpk1...",
-  "node_token": "<written to ~/.cordelia/node-token>",
   "config_path": "/home/agent/.cordelia/config.toml"
 }
 ```
-
-The `node_token` is redacted by default (secrets should not appear in CI logs or container orchestrator output). Use `--show-secrets` to include raw token in output (for automated provisioning that pipes directly to a secrets manager).
 
 ---
 
@@ -377,7 +374,7 @@ Phase 4: device management UI, selective revocation via key rotation.
 > | `cordelia status [--line \| --json \| --waybar]` | This device, its peers and memory sync. `--line` for a status bar, `--json` for tools, `--waybar` for a bar module (§4.3) | |
 > | `cordelia id` | Print this device's public key | |
 > | `cordelia phrase [--name <label>]` | Make the recovery phrase of your devices on this one: twelve words, shown once with their numbers and typed back one at a time | Yes |
-> | `cordelia add-device <key> [--name <label>]` | Add another of your devices; then `cordelia accept` on it, within the hour | Yes |
+> | `cordelia add-device <key> [--name <label>]` | Add another of your devices; then `cordelia accept` on it, within the hour. A device ID that you named with `cordelia label`, as another person's, is refused until you take the name away | Yes |
 > | `cordelia accept <key>` | Take what the device that added this one hands over | Yes |
 > | `cordelia devices [--clear]` | Your devices, what each has applied, and what each relay holds. `--clear` goes through what this device has to tell you | `--clear` does |
 > | `cordelia remove-device <key>` | Remove one of your devices. Given a key that this device knows nothing of (it is in no list of the last change, and was not added since), it says so, and that removing it refuses that key for good, and asks a typed answer, `refuse`, before it goes on as any removal | Yes, and the phrase |
@@ -390,7 +387,8 @@ Phase 4: device management UI, selective revocation via key rotation.
 > | `cordelia sync off` | Stop syncing | |
 > | `cordelia sync status` | Show what syncs, what was found and what your other devices sync | |
 > | `cordelia sync carry [name]` | Bring into the channels of the last change what your devices that count had sent to the relays before it, in each generation that this device left in the last 90 days; with no name, for every name this device holds | |
-> | `cordelia sync carry <name> --from [<label or six words>]` | Take what a removed device signed there, in the generations that this device left. `--from` is given once for each device, which it names by its label or by the first six words of its key's fingerprint, in quotes. With no device after it, it lists the removed keys that signed there, takes nothing and asks nothing: a key whose versions the new channel holds already, all of them, is marked "already brought back". Before its second yes it says that the text which a version replaces is kept beside the file as a conflict copy, and that the status shows a conflict until that copy is deleted | With a device named: twice a yes at most, and then the phrase |
+> | `cordelia sync carry <name> --from [<label or six words>]` | Take what a removed device signed there, in the generations that this device left. `--from` is given once for each device, which it names by its label or by the first six words of its key's fingerprint, in quotes. With no device after it, it lists the removed keys that signed there, takes nothing and asks nothing: a key whose versions the new channel holds already, all of them, is marked "already brought back". It reads on for as long as a relay has more, and says how far each is (decision 2026-10-17 §14, rule 14.13). Before its second yes it says that the text which a version replaces is kept beside the file as a conflict copy, and that the status shows a conflict until that copy is deleted | With a device named: twice a yes at most, and then the phrase |
+> | `cordelia sync carry --from [<label or six words>]` | List the names that a removed device listed, or that each did, in the generations that this device left. It takes nothing | |
 > | `cordelia sync carry <name> --phrase` | Read the generations whose secret this device never held, and take what your devices that count signed there. `--from` and `--phrase` together are refused | Yes, and the phrase |
 > | `cordelia history [<name or folder>] [--removed] [--since <time>]`, `cordelia history show <id>`, `cordelia history drop`, `cordelia restore <id>...` | Local history: the versions that sync replaced or removed here, printing one, removing kept versions, and putting versions back | |
 > | `cordelia peers`, `cordelia channels`, `cordelia stats` | Connected peers; the names this device holds (on a relay, how many channels it holds); what the node stores, as counts | |
@@ -418,7 +416,7 @@ Phase 4: device management UI, selective revocation via key rotation.
 >   note (decision 2026-10-04 §10.1, rule 6).
 > - **A command that opens the database itself asks the data directory's
 >   lock first,** the one a node holds for as long as it runs (§10.5), and
->   asks the port only where the lock tells nothing (below): opening runs
+>   asks the node only where the lock tells nothing (below): opening runs
 >   the schema's steps, and would step the database under the node. Where a
 >   node holds the lock, `cordelia init`, where it makes the database or is
 >   given `--force`, opens nothing and names the command that stops the node;
@@ -427,8 +425,8 @@ Phase 4: device management UI, selective revocation via key rotation.
 >   and only where it is at their own schema version: at another the node
 >   is of another version, and they open nothing, and name `cordelia status`
 >   and the restart instead. Where the directory has no lock file, or its
->   lock cannot be asked, a node that takes no lock may run there: the port
->   is asked as well, and a node of another version there refuses them.
+>   lock cannot be asked, a node that takes no lock may run there: the node's
+>   socket is asked as well, and a node of another version there refuses them.
 >   Where the lock file is there and no node holds it, each goes on, and a
 >   node on another data directory never refuses them.
 > - **A command that cannot reach the node says how it is started:** the
@@ -470,7 +468,7 @@ Entity:     russwing_a1b2 (cordelia_pk1...)
 Peers:      5 hot, 12 warm
 Channels:   7 subscribed
 Storage:    24.5 MB
-API:        http://127.0.0.1:9473
+API:        ~/.cordelia/api.sock
 P2P:        0.0.0.0:9474
 ```
 
@@ -487,7 +485,6 @@ JSON output (`--json`):
   "peers_warm": 12,
   "channels_subscribed": 7,
   "storage_bytes": 25690112,
-  "api_address": "127.0.0.1:9473",
   "p2p_listen_address": "0.0.0.0:9474",
   "p2p_external_address": "203.0.113.5:9474"
 }
@@ -659,7 +656,7 @@ Replication lag:
 | 2 | Invalid arguments or usage |
 | 3 | Configuration error (missing or invalid config.toml) |
 | 4 | Node not running (for commands that require it) |
-| 5 | Authentication error (invalid or missing node-token) |
+| 5 | Not used: there is no token (decision 2026-12-23 (socket), rule 3) |
 | 6 | Network error (cannot reach bootnodes, peer connection failed) |
 | 7 | Key error (missing keys, invalid format, permission denied on key files) |
 | 8 | Storage error (database corruption, disk full) |
@@ -680,7 +677,6 @@ entity_id = "russwing_a1b2"           # Informational, derived from public key
 public_key = "cordelia_pk1..."         # Ed25519 public key (Bech32)
 
 [node]
-http_port = 9473                       # REST API port (TCP, localhost only)
 p2p_port = 9474                        # P2P transport port (UDP, QUIC)
 data_dir = "~/.cordelia"               # Base data directory (~ expanded at startup)
 max_storage_bytes = 1073741824         # 1 GB default local storage limit
@@ -705,10 +701,6 @@ format = "text"                        # text or json
 output = "stderr"                      # stderr, stdout, or file path
 file_max_bytes = 10485760              # 10 MB per log file (if output is file path)
 file_max_count = 5                     # Keep 5 rotated log files
-
-[api]
-bind_address = "127.0.0.1"            # MUST be 127.0.0.1 or ::1 (any other = refuse to start)
-token_path = "~/.cordelia/node-token"  # Bearer token file
 ```
 
 ### 5.2 Environment Variables
@@ -717,13 +709,11 @@ Environment variables override config.toml values. Prefix: `CORDELIA_`, but for 
 
 | Variable | Overrides | Example |
 |----------|-----------|---------|
-| `CORDELIA_HTTP_PORT` | `node.http_port` | `9473` |
 | `CORDELIA_P2P_PORT` | `node.p2p_port` | `9474` |
 | `CORDELIA_DATA_DIR` | `node.data_dir` | `/data/cordelia` |
 | `CORDELIA_LOG_LEVEL` | `logging.level` | `debug` |
 | `CORDELIA_LOG_FORMAT` | `logging.format` | `json` |
 | `CORDELIA_LISTEN_ADDR` | `network.listen_addr` | `0.0.0.0:9474` |
-| `CORDELIA_BIND_ADDRESS` | `api.bind_address` | `127.0.0.1` |
 
 No variable sets the relays or the role; `CORDELIA_CONFIG` sets which file is read (configuration.md SS4.1).
 
@@ -737,8 +727,8 @@ CLI flags  >  Environment variables  >  config.toml  >  Compiled defaults
 
 ### 5.4 Security Constraints
 
-- `api.bind_address` MUST be `127.0.0.1` or `::1` (configuration.md SS2.9). With any other value the node refuses to start, and says why. This is a hard security boundary (network-protocol.md §12.2).
-- Key files (`~/.cordelia/identity.key`, `~/.cordelia/node-token`) MUST have mode 0600. The node MUST warn on startup if permissions are too open and SHOULD refuse to start if key files are world-readable (mode & 0044 != 0).
+- The local API is a Unix socket in the data directory, and answers the node's own user alone, root included among those it refuses (decision 2026-12-23 (socket), rules 1 and 2). This is a hard security boundary.
+- The key file (`~/.cordelia/identity.key`) MUST have mode 0600. The node MUST warn on startup if permissions are too open and SHOULD refuse to start if key files are world-readable (mode & 0044 != 0).
 
 ---
 
@@ -761,7 +751,7 @@ Default: `info`. Recommended for production: `info`. Recommended for debugging: 
 **Text format** (default, human-readable):
 
 ```
-2026-03-11T15:30:00Z INFO  [node] Started on 127.0.0.1:9473 (HTTP), 0.0.0.0:9474 (P2P)
+2026-03-11T15:30:00Z INFO  [node] Started on 0.0.0.0:9474 (P2P)
 2026-03-11T15:30:01Z INFO  [p2p] Connected to boot1.cordelia.seeddrill.ai:9474 (hot)
 2026-03-11T15:30:05Z INFO  [channel] Subscribed to research-findings (3 items synced)
 2026-03-11T15:31:00Z WARN  [p2p] Peer relay-eu2 disconnected (timeout after 30s)
@@ -771,7 +761,7 @@ Default: `info`. Recommended for production: `info`. Recommended for debugging: 
 **JSON format** (structured, for log aggregation):
 
 ```json
-{"ts":"2026-03-11T15:30:00Z","level":"info","module":"node","msg":"Started","http_addr":"127.0.0.1:9473","p2p_addr":"0.0.0.0:9474"}
+{"ts":"2026-03-11T15:30:00Z","level":"info","module":"node","msg":"Started","p2p_addr":"0.0.0.0:9474"}
 {"ts":"2026-03-11T15:30:01Z","level":"info","module":"p2p","msg":"Peer connected","peer":"boot1.cordelia.seeddrill.ai:9474","state":"hot"}
 ```
 
@@ -933,7 +923,7 @@ loginctl enable-linger $USER
 GET /api/v1/health
 ```
 
-No authentication required. Returns:
+Answered to the node's own user alone, on its socket, as every route is (decision 2026-12-23 (socket)). Returns:
 - `200 OK` with `{"status": "healthy"}` when node is operational
 - `503 Service Unavailable` with `{"status": "degraded"}` when unhealthy (no internal details in unauthenticated response)
 
@@ -942,17 +932,13 @@ Degraded conditions (logged internally, not exposed in response):
 - Zero hot peers for more than 120 seconds
 - P2P listener not bound
 
-Detailed health information available via authenticated `POST /api/v1/diagnostics` endpoint (channels-api.md).
-
-Suitable for load balancer probes, container health checks, and monitoring systems. Probe interval: 10s recommended. Timeout: 5s.
-
-**Note:** When exposing the API via reverse proxy or SSH tunnel (§13), consider restricting `/api/v1/health` to specific source IPs or internal networks. The response intentionally omits version, peer count, and other fingerprinting data, but confirms a Cordelia node is running at the address.
+Suitable for a container's health check that runs as the node's user, as the relay image's `cordelia peers` does. Probe interval: 10s recommended. Timeout: 5s.
 
 ### 8.2 Prometheus Metrics
 
-`GET /api/v1/metrics` (bearer token required, Prometheus exposition format). Full metric definitions in channels-api.md §3.15.
+`GET /api/v1/metrics` on the socket (Prometheus exposition format). Full metric definitions in channels-api.md §3.15.
 
-> **v1 (#105).** A monitoring host scrapes the metrics listener instead, where the operator turns it on (`[metrics] listen`, configuration.md §2.14). Its one route, `GET /metrics`, needs no token and reads no database: what `/api/v1/metrics/load` serves, less each series that a relay's key labels, with `cordelia_build_info` and `cordelia_start_time_seconds`. It holds four connections at most, each for one stream timeout. The API stays on loopback. `deploy/relay/README.md` §5 says how a relay's operator turns it on.
+> **v1 (#105).** A monitoring host scrapes the metrics listener instead, where the operator turns it on (`[metrics] listen`, configuration.md §2.14). Its one route, `GET /metrics`, needs no token and reads no database: what `/api/v1/metrics/load` serves, less each series that a relay's key labels, with `cordelia_build_info` and `cordelia_start_time_seconds`. It holds four connections at most, each for one stream timeout. The API has no port to scrape. `deploy/relay/README.md` §5 says how a relay's operator turns it on.
 
 ### 8.3 Alerting Thresholds
 
@@ -1003,13 +989,17 @@ SPOs running Cardano nodes already have Prometheus + Grafana. The Cordelia dashb
 >   once at what the relays hold, and brings it back; and stops every other
 >   device until each is added again by hand. It takes nothing that a device
 >   answered with `hands` wrote: that comes in by `cordelia sync carry <name>
->   --from <device>`, with the phrase. It reaches back 90 days from when the
+>   --from <device>`, with the phrase. `cordelia sync carry --from <device>`
+>   lists the names of such a device. Run again after a Ctrl-C or a power cut,
+>   `cordelia recover` says that the machine has recovered, and what to run for
+>   anything missing. It reaches back 90 days from when the
 >   last device was on: a relay is a cache, not a backup.
 > - **A device never returned, and had sent edits that no other device
 >   took:** `cordelia sync carry <name>` on a device that remains brings in
 >   what the relays hold of them, from each generation that the device left
 >   in the last 90 days. `--phrase` reads the generations that the device
->   never held the secret of.
+>   never held the secret of. Do either within 90 days of the change: as a
+>   rule the relays have dropped the channels of an earlier change after that.
 > - **The phrase is lost:** devices can still be added, and none can ever be
 >   removed or recovered. The way on is to start again on every device:
 >   `cordelia phrase` on one, and `cordelia init --new-key` and the two
@@ -1029,7 +1019,6 @@ SPOs running Cardano nodes already have Prometheus + Grafana. The Cordelia dashb
 |------|----------|----------|-----------------|
 | Ed25519 private key | `~/.cordelia/identity.key` | CRITICAL | Without this, identity is lost. All channels inaccessible. |
 | Channel PSKs | `~/.cordelia/channel-keys/*.key` | HIGH | Without these, channel content is unreadable. Re-subscribing to open channels restores PSK. Invite-only channels require re-invitation. |
-| Node token | `~/.cordelia/node-token` | LOW | Regeneratable. SDK/clients need the new token. |
 | Database | `~/.cordelia/cordelia.db` | MEDIUM | Rebuildable via replication from peers. Loss means re-sync delay, not data loss. |
 | Config | `~/.cordelia/config.toml` | LOW | Recreatable via `cordelia init`. |
 
@@ -1139,16 +1128,32 @@ restarted) name the same commands.
 > the node says that it is the new version. A node and a command that find
 > the database at a later schema version than their own name both versions
 > and change nothing; one from before 0.2.0-alpha.19 they refuse likewise.
-> §10.5 is the upgrade to this version, from alpha.19 only, and how to go
-> back from it.
+> §10.5 is the upgrade to this version, from alpha.19 or later.
 
 ### 10.4 Rollback
 
-> **v1 status.** The upgrade to this version runs step 34 on the database,
-> and alpha.19 then refuses it as one from a later version, changing
-> nothing: going back needs a copy of the data directory made before the
-> upgrade (§10.5). The short way below is for an upgrade that stepped no
-> database.
+> **v1 status.** The upgrade to this version steps the database, and every
+> earlier version then refuses it as one from a later version, and changes
+> nothing. So going back needs a copy of the data directory, made before the
+> upgrade with the service stopped:
+>
+> ```bash
+> cp -a ~/.cordelia ~/.cordelia-before
+> ```
+>
+> The copy is the device itself (§10.5): keep it as you would keep the
+> device, and delete it once you will not go back.
+>
+> **Back to 0.2.0-alpha.27 or before,** with that copy: stop the service, move
+> `~/.cordelia` aside, put the copy in its place, and start the service. The
+> copy holds the earlier binary too, in `bin/`, and the token's file, which that
+> version does not start without. (Where `[api] token_path` names a file
+> elsewhere, that file is still there: the upgrade reads and removes none.) What
+> this device stored after the copy was made is not in it. The local API is then
+> on a TCP port again. A device with no copy has no way back. A relay has one
+> (`deploy/relay/README.md` §6).
+>
+> The short way below is for an upgrade that stepped no database.
 
 If an upgrade causes issues:
 
@@ -1174,18 +1179,20 @@ launchctl load ~/Library/LaunchAgents/ai.seeddrill.cordelia.plist     # macOS
 > What this section said of it is at
 > [c3cc5756](https://github.com/seed-drill/cordelia-node/blob/c3cc5756/docs/specs/operations.md).
 
-**From 0.2.0-alpha.19 only.** This version takes over a data directory that
-0.2.0-alpha.19 left (schema step 33), or makes a new one. A device or a
-relay on alpha.19 takes it as it takes any release (§10.2). It keeps its
-key, its phrase, its settings, its mappings, what each folder had agreed,
-and local history. A device of this version works beside an alpha.19 relay,
-and an alpha.19 device beside a relay of this version (rule 4). Upgrade a
-relay first, then the devices. Relays that list each other take this
-version together: an alpha.19 relay that lists one of this version is
-answered with nothing when it asks for the older kind of channel (rule 8).
+**From 0.2.0-alpha.19 or later.** This version takes over a data directory
+that 0.2.0-alpha.19 or any later version left (schema step 33 or later), or
+makes a new one. A device or a relay takes it as it takes any release
+(§10.2). It keeps its key, its phrase, its settings, its mappings, what each
+folder had agreed, and local history.
 
-**When it starts on alpha.19's database,** it runs one step of the schema,
-step 34 (data-formats.md §5.2). The step drops the tables of the older kind
+**From 0.2.0-alpha.24 or later,** upgrade a relay first, then the devices.
+They work together meanwhile. **From 0.2.0-alpha.23 or before,** upgrade every
+relay and every device on the same day, relays first: that version and this
+one refuse each other at the handshake (decision 2026-12-16 (post-quantum
+seals), rules 10 and 11). Then run `cordelia renew` once, on one device.
+
+**When it starts on an earlier database,** it runs each step of the schema
+that the database lacks (data-formats.md §5.2). On alpha.19's, step 34 drops the tables of the older kind
 of channel, which no node carries, and what an earlier version's first
 start kept. On a relay that held many items of the older kind it may take
 seconds; the log says how long (`applied schema step 34`, in ms). The file
@@ -1223,17 +1230,19 @@ is refused likewise.
 **Folders that an earlier version left.** A folder `channel-keys/`, and
 folders `before-<version>` (some named with `.partial` or `.earlier` at the
 end), that an earlier version's first start made, are read by nothing
-(rule 9). You may remove them once you are content. A `before-` folder is a
+(rule 9). Remove them once you are content. A `before-` folder is a
 copy of what the device held before that version: keys of the older
 channels, and text in the clear (removed lines of the index, the names and
 paths of memory files).
 
-**Going back.** This version makes no copy. Once it has run step 34,
-alpha.19 refuses the database as one from a later version, and changes
-nothing. To be able to go back, copy the data directory, with the node
-stopped, before you install this version. Going back is then the older
-binary (§10.4) and that copy put back in place of the data directory, with
-the node stopped. A release before 0.2.0-alpha.9 that is started on the
+**Going back.** This version makes no copy. Once it has stepped the
+database, every earlier version refuses it as one from a later version, and
+changes nothing. To be able to go back, copy the data directory, with the
+node stopped, before you install this version. The copy holds the device's key and
+the person secret: whoever has it can act as the device, so delete it once
+the new version runs. Going back is then the older
+binary and that copy put back in place of the data directory, with the node
+stopped (§10.4). A release before 0.2.0-alpha.9 that is started on the
 database by mistake stops at its first write, with SQLite's words.
 
 ---
@@ -1244,18 +1253,19 @@ database by mistake stops at its first write, with SQLite's words.
 
 | Symptom | Likely Cause | Resolution |
 |---------|-------------|------------|
-| `Error: address already in use` | Another process on port 9473/9474 | `lsof -i :9473` to find process. Stop it or change port in config.toml |
+| `Error: address already in use` | Another process on UDP port 9474, where the node listens | `lsof -i :9474` to find process. Stop it or change port in config.toml |
 | `Error: permission denied on key file` | Key file permissions too restrictive | `chmod 0600 ~/.cordelia/identity.key` |
-| `Error: the node's API address is set to '...'` | `api.bind_address`, or `CORDELIA_BIND_ADDRESS`, is neither `127.0.0.1` nor `::1` | Set it to one of the two. This is a security constraint, not a bug |
 | `Error: database locked` | Another program has the database open: a second node, a backup or a database tool | Stop that program (`lsof ~/.cordelia/cordelia.db` names it), then start the node again. A lock ends with its program. **Never delete `cordelia.db-wal`:** it holds what was written last, and that is lost with it |
 | `Error: config parse error` | Invalid TOML | Check `config.toml` syntax. Run `cordelia init` to regenerate |
 
-> **v1 status.** Five more, of this version:
+> **v1 status.** More, of this version:
 >
 > | What is said | Why | What to do |
 > |--------------|-----|------------|
-> | `the node's API cannot listen at ...: Address already in use` | The port is taken: a node is probably running already, as the service. The message says so, and names the command that restarts the service on this system | `cordelia status` says whether one runs. Restart the service; do not start a second node |
-> | `another node is running on the data directory ...` | A data directory is one node's: the node that runs holds the lock on it | Stop that node first, or give this one a directory of its own. Nothing was changed |
+> | `The node needs the path ... for its socket, and something else is there.` | Something that is no socket is at `api.sock` in the data directory. Cordelia did not make it, and leaves it | Move it away, and start the node again |
+> | `another node runs on the data directory ...` | A data directory is one node's: the node that runs holds the lock on it. It is probably the service | `cordelia status` says whether one runs. Restart the service; do not start a second node. Or give this one a directory of its own. Nothing was changed |
+> | A command says `The running node does not listen on its socket` | The node that runs is of a version before the socket: it keeps the version it started with | Restart it, with the command that the message names |
+> | A command says `The socket ... belongs to another user of this machine` | A command asks only the node of its own user | Run it as the user that runs the node. Root is no exception |
 > | `the database at ... is from a later version of Cordelia than this one` | The database was stepped by a later version | Install the later version again; or put back a copy of the data directory made before that upgrade |
 > | `This database is from a Cordelia before 0.2.0-alpha.19` | This version takes over only alpha.19's database (§10.5) | Install 0.2.0-alpha.19, start it once, then this version again; or start afresh, as the message says |
 > | `cordelia status` says `Problem:   the node cannot go on:` | The database is from a later version, or from before 0.2.0-alpha.19 | As the two rows above |
@@ -1316,8 +1326,7 @@ Pre-deployment verification:
 | Check | Command | Expected |
 |-------|---------|----------|
 | Key file permissions | `ls -la ~/.cordelia/identity.key` | `-rw-------` |
-| Token file permissions | `ls -la ~/.cordelia/node-token` | `-rw-------` |
-| API bind address | `grep bind_address ~/.cordelia/config.toml` | `127.0.0.1` |
+| The API's socket | `ls -la ~/.cordelia/api.sock` | `srw-------` |
 | Data directory permissions | `ls -ld ~/.cordelia` | `drwx------` |
 | No secrets in logs | `grep -rE "cordelia_sk\|[0-9a-f]{64}" ~/.cordelia/logs/` | No matches (catches Bech32 private keys and hex-encoded 64-char strings such as tokens/PSKs; manual review recommended for base64-encoded secrets) |
 | Binary checksum | `sha256sum ~/.cordelia/bin/cordelia` | Matches release checksum |
@@ -1337,7 +1346,7 @@ COPY cordelia.sha256 /tmp/cordelia.sha256
 RUN cd /usr/local/bin && sha256sum -c /tmp/cordelia.sha256 && rm /tmp/cordelia.sha256
 VOLUME /data/cordelia
 ENV CORDELIA_DATA_DIR=/data/cordelia
-EXPOSE 9473/tcp 9474/udp
+EXPOSE 9474/udp
 ENTRYPOINT ["cordelia", "start", "--persistent"]
 ```
 
@@ -1348,7 +1357,7 @@ docker run -d \
   ghcr.io/seed-drill/cordelia:latest
 ```
 
-Note: Port 9473 (HTTP API) is NOT exposed externally. Keepers expose only P2P port 9474. API access is local-only or via SSH tunnel.
+Note: The API is a socket in the data directory, and has no port to expose. Keepers expose only P2P port 9474.
 
 ---
 

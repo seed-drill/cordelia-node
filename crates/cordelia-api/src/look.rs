@@ -196,8 +196,12 @@ pub struct AddedSince {
     pub this_device: bool,
     /// The device that added it.
     pub by: Shown,
-    /// When its record says it was added, in seconds.
+    /// When its record says it was added, in seconds: the adder's word,
+    /// which nothing checks.
     pub at: u64,
+    /// When this device first saw that record, by its own clock (decision
+    /// 2026-10-04 §6).
+    pub first_seen: i64,
     /// Whether it counts.
     pub counted: bool,
     /// Why it does not, where it does not.
@@ -337,6 +341,13 @@ pub struct AtRelayLook {
     /// Why this device refuses the change that the relay holds, where it
     /// does.
     pub refuses: Option<String>,
+    /// Since when, in seconds, in UTC, this device has not read everything
+    /// there to its end, though the relay is reached, once that has lasted
+    /// fifteen minutes with nothing new from it (decision 2026-10-19 §4,
+    /// rule 15).
+    pub read_short_since: Option<i64>,
+    /// The same, in words.
+    pub read_short: Option<String>,
     /// Its node key, as a key is written, where the device knows one:
     /// what another device's carried word names it by (decision
     /// 2026-10-19, rule 6).
@@ -507,8 +518,15 @@ pub struct Look {
     pub relays_known_since: Option<i64>,
     /// What the removal that this device applied last made anew of the
     /// shared channels, a line each (decision 2026-10-10 §3.5): what
-    /// `remove-device` says among the lines of its end.
+    /// `remove-device` says among the lines of its end. The node's route
+    /// fills it in: it knows what the relays refused.
     pub shared_made_anew: Vec<String>,
+    /// Whether a relay that the node is connected to may still answer the
+    /// first push of one of those resets: the node's route fills it in.
+    pub shared_offers_wait: bool,
+    /// The shared channels, by name, that wait for a reset here after a
+    /// removal or a recovery.
+    pub shared_not_reset: Vec<String>,
     /// Whether this device stands on a change of an old layout, as a
     /// device of the version before left it: it is red until the person
     /// renews (decision 2026-12-16 (post-quantum seals), rule 12).
@@ -626,6 +644,8 @@ pub fn look(
             woke_at: at_relays.woke_at,
             relays_known_since: relays_known_since(conn, now)?,
             shared_made_anew: Vec::new(),
+            shared_offers_wait: false,
+            shared_not_reset: Vec::new(),
             finish_update: false,
             not_updated: Vec::new(),
         };
@@ -767,6 +787,7 @@ fn of_its_person(
             this_device: shown.key == own,
             by: Shown::of(&shown.adder, &reader.label(&shown.adder))?,
             at: read.at,
+            first_seen: shown.seen_at,
             counted: shown.counted,
             why_not,
             applied: reader.applied(conn, &shown.key)?,
@@ -818,7 +839,7 @@ fn of_its_person(
     }
 
     look.notices = notices(conn, identity, statement, &kept, &reader)?;
-    look.shared_made_anew = crate::shared_anew::made_at_the_last_removal(conn, look.applied_at)?;
+    look.shared_not_reset = crate::shared_anew::not_reset_yet(conn)?;
 
     // Why it cannot go on. A device whose own key is among those it knows
     // to be removed, applied or in a fork, was removed: no change that
@@ -1905,6 +1926,10 @@ pub fn relays(at_relays: &AtRelays) -> Vec<AtRelayLook> {
             connected_secs: None,
             another_form: relay.another_form,
             refuses: relay.refuses.clone(),
+            read_short_since: relay.read_short_since,
+            read_short: relay
+                .read_short_since
+                .map(|since| read_short_says(&relay.relay, since)),
             key: relay.key.and_then(|key| encode_public_key(&key).ok()),
             has_what_was_carried: None,
             reach: ReachLook {
@@ -2093,6 +2118,19 @@ fn no_room_says(relay: &str, refused: &NoRoom) -> String {
     }
 }
 
+/// What is said of a relay at which no read of everything has ended since
+/// `since`, in seconds, though it is reached (decision 2026-10-19 §4, rule
+/// 15). The device cannot tell a slow relay from one at fault, and says
+/// both.
+pub fn read_short_says(relay: &str, since: i64) -> String {
+    format!(
+        "{relay} has not given this device everything since {}. It is slow, or something is \
+         wrong with it. This device goes on with your other relays, if you have more than one. \
+         If you run this relay, look at its log",
+        time_of_day(since)
+    )
+}
+
 impl AtRelayLook {
     /// Whether it is out of reach, as the node last said, by what is
     /// known of it about `latest`, the change entry that the device keeps
@@ -2145,6 +2183,7 @@ impl AtRelayLook {
             ));
         }
         says.extend(self.no_room.clone());
+        says.extend(self.read_short.clone());
         if let Some(why) = &self.refuses {
             says.push(format!(
                 "{} has a change to your devices that this device cannot use ({why}). While the \
@@ -2172,6 +2211,7 @@ impl AtRelayLook {
 /// The keys that a person typed in the last day, and what became of
 /// each.
 fn accepting(conn: &Connection, now: i64) -> Result<Vec<Accepting>, PersonError> {
+    let reads = crate::adding::key_that_reads(conn, now)?.map(|typed| typed.key);
     let mut all = Vec::new();
     for typed in acts::typed_keys(conn)? {
         // What became of a key typed more than a day ago is said no more.
@@ -2179,6 +2219,12 @@ fn accepting(conn: &Connection, now: i64) -> Result<Vec<Accepting>, PersonError>
             continue;
         }
         let taken = typed.taken_at.is_some();
+        let asking = reads == Some(typed.key);
+        // Within its hour, and yet it reads nothing: a key typed after it
+        // took its place.
+        if !taken && !asking && within_its_hour(typed.typed_at, now) {
+            continue;
+        }
         all.push(Accepting {
             key: encode_public_key(&typed.key)?,
             words: fingerprint::shown(&typed.key),
@@ -2186,7 +2232,7 @@ fn accepting(conn: &Connection, now: i64) -> Result<Vec<Accepting>, PersonError>
             until: typed.typed_at.saturating_add(PAIR_KEY_TYPED_SECS),
             taken,
             taken_at: typed.taken_at,
-            asking: !taken && within_its_hour(typed.typed_at, now),
+            asking,
             said: typed.said,
         });
     }
@@ -2237,7 +2283,9 @@ mod tests {
     use crate::several::Several;
     use crate::state::{AtRelay, NoRoom};
     use crate::take::take;
+    use cordelia_crypto::addition::Addition;
     use cordelia_crypto::entry::CheckedEntry;
+    use cordelia_crypto::statement::Device;
 
     fn seen(s: &Several, n: usize) -> Look {
         look(&s[n].conn, &s[n].identity, &AtRelays::default(), s.now).unwrap()
@@ -2404,6 +2452,30 @@ mod tests {
         assert_eq!(look.devices[1].applied, Some(2));
         assert_eq!(look.devices[2].applied, None);
         assert_eq!(seen(&s, 1).devices[0].applied, Some(2));
+    }
+
+    /// The time in the record of an addition is the word of the device that
+    /// made it. A device that is asked what it knows says that time, and
+    /// when it first saw the record, by its own clock (decision 2026-10-04
+    /// §6).
+    #[test]
+    fn test_an_addition_dated_back_is_shown_with_when_this_device_first_saw_it() {
+        let s = Several::of_one_person(2);
+        let key = crate::several::identity_of(9).public_key();
+        let long_ago = (s.now - 200 * 86_400) as u64;
+        let statement = s[0].held().statement.statement;
+        let device = Device::new(key, "an old one").unwrap();
+        let record = Addition::under(&statement, device, s.key(1), long_ago)
+            .unwrap()
+            .sign(&s[1].identity)
+            .unwrap();
+        crate::person::see_addition(&s[0].conn, &record, s.now + 5).unwrap();
+        let written = encode_public_key(&key).unwrap();
+        let look = seen(&s, 0);
+        let shown = look.added.iter().find(|a| a.device.key == written);
+        let shown = shown.expect("the device added is shown");
+        assert!(shown.counted);
+        assert_eq!((shown.at, shown.first_seen), (long_ago, s.now + 5));
     }
 
     /// A device added since the statement is listed with who added it,
@@ -2976,6 +3048,7 @@ mod tests {
             no_room,
             another_form: 0,
             refuses: None,
+            read_short_since: None,
             reach,
             key: None,
         };
@@ -3060,6 +3133,7 @@ mod tests {
                     no_room: Some(no_room),
                     another_form: 0,
                     refuses: None,
+                    read_short_since: None,
                     reach: Default::default(),
                     key: None,
                 }],
@@ -3173,6 +3247,7 @@ mod tests {
             no_room,
             another_form: 0,
             refuses: None,
+            read_short_since: None,
             reach: Default::default(),
             key: None,
         };
@@ -3636,6 +3711,8 @@ mod tests {
             connected_secs: None,
             another_form: 0,
             refuses: None,
+            read_short_since: None,
+            read_short: None,
             key: None,
             has_what_was_carried: None,
             reach,
@@ -3721,6 +3798,44 @@ mod tests {
         assert_eq!(
             reached.says(Some(now - 600), latest, now),
             ["b.example:9474 does not have the latest change to your devices yet"]
+        );
+    }
+
+    /// What a status, and `cordelia devices`, say of a relay that is well
+    /// but for its reads, which never end (decision 2026-10-19 §4, rule
+    /// 15): since when, from what the node says; and nothing where the node
+    /// says nothing.
+    #[test]
+    fn a_relay_whose_reads_never_end_is_said_since_when() {
+        // Noon, 2026-10-21, in UTC.
+        let now = 1_792_584_000;
+        let at = |read_short_since| AtRelays {
+            relays: vec![AtRelay {
+                relay: "b.example:9474".into(),
+                holds_latest: Some(true),
+                heard_since_woke: true,
+                no_room: None,
+                another_form: 0,
+                refuses: None,
+                read_short_since,
+                reach: Default::default(),
+                key: None,
+            }],
+            ..Default::default()
+        };
+        let says = |at: &AtRelays| {
+            let look = relays(at).remove(0);
+            (look.read_short_since, look.says(None, None, now))
+        };
+        assert_eq!(says(&at(None)), (None, Vec::new()));
+        let since = now - 700;
+        let said = "b.example:9474 has not given this device everything since 11:48 UTC on \
+                    2026-10-21. It is slow, or something is wrong with it. This device goes on \
+                    with your other relays, if you have more than one. If you run this relay, \
+                    look at its log";
+        assert_eq!(
+            says(&at(Some(since))),
+            (Some(since), vec![said.to_string()])
         );
     }
 

@@ -13,7 +13,7 @@ use crate::members_read::tests::{
 };
 use crate::members_read::{CloneRead, Done, after_read};
 use crate::several::Several;
-use crate::shared::tests::{Shared, bob, holds, member, stores};
+use crate::shared::tests::{Shared, acts, bob, holds, member, stores};
 use crate::shared_anew::tests::{anew_keeping, filed_as, holds_at_line_at, written_by};
 use cordelia_storage::shared_anew::MadeRow;
 
@@ -568,6 +568,134 @@ fn a_list_that_names_a_channel_another_follow_names_says_so() {
     );
 }
 
+/// A list that names a channel with no yes of the person's to that says so in
+/// amber (rules 2.8 and 6), of a channel they hold by their name for it. So
+/// does a list kept from before, before the next read. The view is said by the
+/// repository's own name, and not by the channel's, so `shared seen` of that
+/// channel does not reach it. After the yes, and the read it asks for, the
+/// line is gone.
+#[test]
+fn a_list_that_names_a_channel_with_no_yes_says_so_in_amber() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let review = holds(&s, 0, 7, "review", now);
+    follows_at(&s, &list_with(None, &listed(1..=1)), &commit('a'), now);
+    let list = list_with(Some((&review.id, &[])), &listed(1..=1));
+    let says = format!(
+        "The list of {REPOSITORY} names \"review\", which you have. No yes of yours ties that \
+         channel to this list. So this device shares \"review\" with no one from that list. If the \
+         list is correct, run cordelia subscribe in your clone at {FOLDER}. If it is not, ask who \
+         changed it, or run cordelia unsubscribe there."
+    );
+    let amber = [("yes_needed".to_string(), says, true)];
+    reads(&s, &list, &commit('b'), now + READ);
+    let view = view_now(&s, now + READ);
+    assert_eq!(lines(&view), amber);
+    assert_eq!(
+        (&view["in_step"], &view["name"]),
+        (&json!(false), &json!("team/project"))
+    );
+
+    let last = row(&s).unwrap().last.unwrap();
+    follows::read_done(&s[0].conn, REPOSITORY, &last, list.as_bytes(), None).unwrap();
+    let view = view_now(&s, now + READ);
+    assert_eq!(lines(&view), amber);
+    assert_eq!(
+        (&view["held"], &view["name"]),
+        (&json!(false), &json!("team/project"))
+    );
+    let seen = seen(&s[0].conn, &s[0].identity, "review", None);
+    assert!(
+        matches!(seen, Err(sharing::Failed::Refused(refusal)) if refusal.word == "not_followed")
+    );
+
+    follows::set_channel(&s[0].conn, REPOSITORY, &review.id).unwrap();
+    reads(&s, &list, &commit('b'), now + 2 * READ);
+    let view = view_now(&s, now + 2 * READ);
+    assert!(!words(&view).contains(&"yes_needed".to_string()), "{view}");
+    assert_eq!(view["name"], "review");
+}
+
+/// A list that names a channel the person moved from, or dropped, and not
+/// the follow's own, says so in amber (rules 2.8 and 6), at the read and
+/// from a list kept: a channel of another repository's that they reset. It
+/// does not say to put that one's new line in this list.
+#[test]
+fn a_list_that_names_a_channel_you_moved_from_elsewhere_says_so_in_amber() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let own = holds_at_line_at(&s, 0, 7, "team/project", now);
+    let acme = holds_at_line_at(&s, 0, 8, "acme/project", now);
+    let old = holds_at_line_at(&s, 0, 9, "old", now);
+    let list = |channel: &Shared| list_with(Some((&channel.id, &[])), &listed(1..=1));
+    follows_at(&s, &list(&own), &commit('a'), now);
+    anew_keeping(&s, 0, "acme/project", &[], now + 1);
+    acts(&s, 0, crate::lists::Do::Drop(old.id), now + 1);
+    let moved = format!(
+        "The list of {REPOSITORY} names channel {}, which you moved from to \"acme/project\". No \
+         yes of yours ties that channel to this list. If the list is not correct, ask who changed \
+         it, or run cordelia unsubscribe in your clone at {FOLDER}.",
+        channel_words(&acme.id)
+    );
+    let dropped = format!(
+        "The list of {REPOSITORY} names channel {}, which you dropped. This device does not \
+         receive a dropped channel again. To stop reading that list, run cordelia unsubscribe in \
+         your clone at {FOLDER}.",
+        channel_words(&old.id)
+    );
+    for (channel, word, says) in [
+        (&acme, "names_moved", moved),
+        (&old, "names_dropped", dropped),
+    ] {
+        reads(&s, &list(channel), &commit('b'), now + READ);
+        let first = |s: &Several| lines(&view_now(s, now + READ))[0].clone();
+        assert_eq!(first(&s), (word.to_string(), says.clone(), true));
+        let last = row(&s).unwrap().last.unwrap();
+        let kept = list(channel);
+        follows::read_done(&s[0].conn, REPOSITORY, &last, kept.as_bytes(), None).unwrap();
+        assert_eq!(first(&s), (word.to_string(), says, true));
+    }
+}
+
+/// A key dropped from the list is said no more once the person moved to a
+/// channel reset without it (rule 4.6), before the next read clears its
+/// notice: the line says to reset the channel, and that is done.
+#[test]
+fn a_key_dropped_is_said_no_more_after_a_reset_without_it() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let own = holds_at_line_at(&s, 0, 7, "review", now);
+    write_in(&s, &own, &[&member(1), &member(2)], now);
+    let of = |last: u32| list_with(Some((&own.id, &[])), &listed(1..=last));
+    follows_at(&s, &of(2), &commit('a'), now);
+    reads(&s, &of(1), &commit('b'), now + 1);
+    assert_eq!(amber_words(&view_now(&s, now + 1)), ["no_longer_listed"]);
+    anew_keeping(&s, 0, "review", &[member(1).public_key()], now + 2);
+    assert_eq!(amber_words(&view_now(&s, now + 3)), ["put_the_line"]);
+    let said = seen_on(&s, "review").unwrap();
+    assert!(!said.contains(&DROPPED_STAYS.to_string()), "{said:?}");
+}
+
+/// A key dropped from the list is said by the person's name for the
+/// follow's own channel, whatever channel the line names (rules 2.8 and
+/// 4.6): the command it gives is of a channel that they have.
+#[test]
+fn a_key_dropped_is_said_by_the_name_of_the_follows_own_channel() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let own = holds(&s, 0, 7, "review", now);
+    write_in(&s, &own, &[&member(2)], now);
+    let of = |id: &[u8; 32], last: u32| list_with(Some((id, &[])), &listed(1..=last));
+    follows_at(&s, &of(&own.id, 2), &commit('a'), now);
+    reads(&s, &of(&own.id, 1), &commit('b'), now + 1);
+    reads(&s, &of(&Shared::of(9).id, 1), &commit('c'), now + 2);
+    let dropped = "m2 is no longer on the list of review, but can still read new messages there. \
+                   To stop that, run cordelia shared reset review";
+    let view = view_now(&s, now + 2);
+    assert_eq!(amber_words(&view), ["yes_needed", "no_longer_listed"]);
+    assert_eq!(ambers(&view)[1], dropped);
+}
+
 // ── A joiner's lines (rules 4.4 and 6) ───────────────────────────────
 
 /// A device on the list that does not hold the channel says the wait; one
@@ -686,9 +814,10 @@ fn a_member_says_why_it_hands_nothing_over() {
         [(
             "offer_read".to_string(),
             "alice-laptop reset review. This device shares it with no one new until the list \
-             names the new channel."
+             names the new channel. To go on, put its new channel line in the list. Or reset it \
+             again, and put that line in."
                 .to_string(),
-            false
+            true
         )]
     );
     let (conn, identity) = (&s[0].conn, &s[0].identity);
@@ -703,6 +832,34 @@ fn a_member_says_why_it_hands_nothing_over() {
     assert_eq!(
         lines(&view),
         [("moved".to_string(), MOVED_FROM.to_string(), false)]
+    );
+}
+
+/// A reset by a device that the list does not name can be of one that was taken
+/// off it: the line gives its channel line no place in the list, and says to
+/// reset the channel (decision 2026-10-24 (removal), rule 26).
+#[test]
+fn a_reset_by_a_device_not_on_the_list_puts_no_line_of_its_in() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let channel = holds(&s, 0, 7, "review", now);
+    let gone = member(1);
+    write_in(&s, &channel, &[&gone], now);
+    let list = list_named(&channel.id, &[], &[(member(4).public_key(), "dave")]);
+    follows_at(&s, &list, &commit('a'), now);
+    let keys = [gone.public_key(), s.key(0)];
+    stores(&s, 0, &offer_by(&gone, &channel, 21, &keys, now), now);
+    reads(&s, &list, &commit('a'), now + 1);
+    assert_eq!(
+        lines(&view_now(&s, now + 1)),
+        [(
+            "offer_read".to_string(),
+            "A device that is not on the list reset review. This device shares it with no one \
+             new until the list names a new channel. Do not use a channel line from that device. \
+             Reset it yourself, and put the line that it prints in the list."
+                .to_string(),
+            true
+        )]
     );
 }
 
@@ -838,9 +995,10 @@ fn the_notices_are_amber_and_seen_clears_the_new_keys_and_the_changed_line_alone
                 .to_string(),
         ]
     );
-    // The line names another channel, which Carol is in too, so her
-    // notice stays.
+    // The line names another channel, which the person's yes named too, and
+    // which Carol is in too, so her notice stays.
     let notes = holds(&s, 0, 9, "notes", now);
+    follows::set_channel(&s[0].conn, REPOSITORY, &notes.id).unwrap();
     write_in(&s, &notes, &[&carol], now + 5);
     reads(
         &s,
@@ -1505,8 +1663,9 @@ fn a_making_anew_at_a_removal_shows_its_line_until_the_list_names_the_new_channe
     // `shared seen` does not end it: the list does.
     seen_on(&s, "review").unwrap();
     assert_eq!(ambers(&view_now(&s, now + 3)).len(), 1);
-    // Merged: the list names the new channel, which says it changed, and
-    // the line is said no more.
+    // Merged: the list names the new channel, which the follow went on to
+    // with the move, and says that it changed. The line is said no more.
+    follows::set_channel(&s[0].conn, REPOSITORY, &new.id).unwrap();
     let merged = list_of_line_at(&new.id, &[removed], &[alice]);
     reads(&s, &merged, &commit('b'), now + 4);
     assert_eq!(amber_words(&view_now(&s, now + 5)), ["line_changed"]);

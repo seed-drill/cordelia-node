@@ -9,9 +9,11 @@
 //!   that still holds a shared channel the person has not made anew
 //!   (property 16); `reset_waits` and `reset_by_its_maker`, each channel
 //!   owed a reset after the switch (decision 2026-12-16 (post-quantum
-//!   seals), rule 13); and each line of `repositories` that is amber, with
-//!   its word, the joining record's ambers, by the person's ruling of 6
-//!   November (decision 2026-11-06 (joining), rule 6;
+//!   seals), rule 13); `paused`, each channel that a reset pauses, and
+//!   `reset_not_read`, each reset made here that no relay stored (decision
+//!   2026-10-24 (removal), rules 26 and 23); and each line of `repositories`
+//!   that is amber, with its word, the joining record's ambers, by the
+//!   person's ruling of 6 November (decision 2026-11-06 (joining), rule 6;
 //!   [`crate::repository_status`]). Everything else is for a person and a
 //!   panel to read.
 //! - **Nothing in it is another person's text:** a relay is given by the
@@ -38,7 +40,7 @@ use crate::at_relays::{Stands, stands};
 use crate::lists::AnyAct;
 use crate::person::{PersonError, in_one};
 use crate::shared_anew::{self, Fault, OfferIs};
-use crate::sharing::{self, OwnRelay, channel_words, sender_form, six_words};
+use crate::sharing::{self, OwnRelay, channel_words, form_to_decide, six_words};
 use crate::state::SharedSaid;
 
 fn st<T>(answer: Result<T, cordelia_core::CordeliaError>) -> Result<T, PersonError> {
@@ -161,6 +163,9 @@ pub fn status_of(
                 "words": fingerprint::shown(key),
             }))
         };
+        // With sync off none of them is reset, which the line says.
+        let sync_on =
+            crate::commands::sync_is_on(conn).map_err(|e| PersonError::Held(e.to_string()))?;
         let mut removed_device_holds: Vec<Value> = Vec::new();
         for (since, channels) in by_since {
             let removed = shared_anew::removed_at(conn, since)?.unwrap_or_default();
@@ -169,6 +174,7 @@ pub fn status_of(
                 "channels": channels,
                 "since": rfc3339(since),
                 "devices": devices,
+                "sync_on": sync_on,
             });
             if !removed.is_empty() {
                 let device: Vec<String> = removed.iter().map(named).collect();
@@ -266,7 +272,7 @@ pub fn status_of(
                 shared_anew::AfterTheSwitch::Waits(row, keys) => {
                     let devices: Vec<String> = keys
                         .iter()
-                        .map(|key| crate::sharing::sender_form(conn, &held, &own, key))
+                        .map(|key| crate::sharing::form_to_decide(conn, &held, &own, key))
                         .collect::<Result<_, _>>()?;
                     let waits_for: Vec<Value> = keys
                         .iter()
@@ -291,9 +297,43 @@ pub fn status_of(
             }
         }
 
+        // Each reset that this device made and nobody else read (decision
+        // 2026-10-24, rule 23), with what to do.
+        let not_read = shared_anew::resets_not_read(
+            conn,
+            &own,
+            beside.own_relays,
+            &beside.said.offers_refused,
+        )?;
+        let reset_not_read: Vec<Value> = not_read
+            .iter()
+            .filter(|one| !one.refused_by.is_empty())
+            .map(|one| json!({ "says": one.line(), "short": one.short() }))
+            .collect();
+
+        // Each channel that a reset pauses here (decision 2026-10-24, rule
+        // 26), with how the person leaves it, and the command, where there is
+        // one alone.
+        let mut paused = Vec::new();
+        for row in st(kept::channels(conn))? {
+            if shared_anew::is_not_clean(conn, &row.channel)? {
+                continue;
+            }
+            if let Some(pause) = shared_anew::pause_of(conn, identity, &row)? {
+                paused.push(json!({
+                    "channel": row.name,
+                    "says": shared_anew::paused_line(conn, &held, &own, &pause, &row.name)?,
+                    "short": pause.short(&row.name),
+                    "command": pause.command(&row.name),
+                }));
+            }
+        }
+
         Ok(Some(json!({
             "channels": channels,
             "typed": typed,
+            "paused": paused,
+            "reset_not_read": reset_not_read,
             "reset_waits": reset_waits,
             "reset_by_its_maker": reset_by_its_maker,
             "removed_device_holds": removed_device_holds,
@@ -391,7 +431,7 @@ fn channel_of(
                 OfferIs::ForThisDevice(_) => ("move", None),
             };
             offers.push(json!({
-                "by": sender_form(conn, held, &own, &judged.offer.maker)?,
+                "by": form_to_decide(conn, held, &own, &judged.offer.maker)?,
                 "made": rfc3339(i64::try_from(judged.offer.made).unwrap_or(i64::MAX)),
                 "left_out": judged.left_out.len(),
                 "words": channel_words(&judged.offer.new_channel),

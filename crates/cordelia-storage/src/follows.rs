@@ -1,5 +1,6 @@
 //! What a device keeps of the repositories it follows (decision 2026-11-06
-//! (joining), rules 2 to 6): the tables of schema step 33.
+//! (joining), rules 2 to 6): the tables of schema step 33, and the columns
+//! of step 37.
 //!
 //! - **The follows** (`shared_follows`): each repository this device
 //!   follows, by its identity (`host/owner/name`), with the clone's remote
@@ -7,8 +8,10 @@
 //!   person's git had last fetched it, the bytes of the last list read, the
 //!   last key the node handed the channel to,
 //!   after which its next turn starts (rule 4.2), and why the latest read
-//!   counted for nothing, where it did (rules 1 and 3). Following again
-//!   starts never-back over, and keeps the rest (rule 2.5).
+//!   counted for nothing, where it did (rules 1 and 3); and the follow's
+//!   own channel, the one the person's yes named, or the one they moved to
+//!   from it, with the devices whose moves took it there (rule 2.8).
+//!   Following again starts never-back over, and keeps the rest (rule 2.5).
 //! - **The node's typings** (`shared_follow_typed`): the listed keys the node
 //!   looks for shares from (rule 4.4), apart from the person's own typings
 //!   (`shared_typed_keys`), with what became of each.
@@ -86,6 +89,14 @@ pub struct Follow {
     /// Why the latest read counted for nothing, where it did: the last
     /// list read stands.
     pub not_read: Option<NotRead>,
+    /// The follow's own channel: the one that the person's yes to this
+    /// repository named, or the one they moved to from it since (rule 2.8).
+    /// None where no yes named one, or where a device whose move took the
+    /// follow there counts no more ([`untie`]).
+    pub channel: Option<[u8; 32]>,
+    /// The person's devices whose moves took the follow on from the channel
+    /// that their yes named, each once.
+    pub moved_by: Vec<[u8; 32]>,
 }
 
 /// Why a read of the list counted for nothing (rules 1 and 3): a word, as
@@ -106,7 +117,8 @@ pub struct LastRead {
 }
 
 const FOLLOW_COLUMNS: &str = "identity, remote, clone, followed_at, last_commit, last_read_at, \
-                              read_from, list, last_handed, not_read, not_read_why, fetched_at";
+                              read_from, list, last_handed, not_read, not_read_why, fetched_at, \
+                              channel, moved_by";
 
 fn follow_of_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Follow> {
     let commit: Option<String> = row.get(4)?;
@@ -115,6 +127,8 @@ fn follow_of_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Follow> {
     let last_handed: Option<Vec<u8>> = row.get(8)?;
     let word: Option<String> = row.get(9)?;
     let why: Option<String> = row.get(10)?;
+    let channel: Option<Vec<u8>> = row.get(12)?;
+    let moved_by: Option<Vec<u8>> = row.get(13)?;
     Ok(Follow {
         identity: row.get(0)?,
         remote: row.get(1)?,
@@ -135,6 +149,8 @@ fn follow_of_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Follow> {
             (Some(word), Some(why)) => Some(NotRead { word, why }),
             _ => None,
         },
+        channel: channel.and_then(|channel| channel.try_into().ok()),
+        moved_by: moved_by.unwrap_or_default().as_chunks::<32>().0.to_vec(),
     })
 }
 
@@ -142,14 +158,16 @@ fn follow_of_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Follow> {
 /// `clone`, from `at`.
 ///
 /// Following a repository again (rule 2.5) takes the remote and the clone
-/// given, and forgets only the last commit read, with when and from
-/// where: the caller sets them again in the same write
-/// ([`set_last_read`]), at the commit the person's yes named, where
-/// never-back starts over, for a history that was rewritten. It keeps the
+/// given, and forgets the last commit read, with when and from where: the
+/// caller sets them again in the same write ([`set_last_read`]), at the
+/// commit the person's yes named, where never-back starts over, for a
+/// history that was rewritten. It forgets too why the latest read counted
+/// for nothing, where it did, which the yes may have answered. It keeps the
 /// rest: the list last read, which the next read is compared with (rule
 /// 4.6); the notices, which go only as rules 4.5 and 4.6 say; the last key
-/// handed and the node's typings; and when it was first followed, before
-/// which no key's join is noticed (rule 4.5).
+/// handed and the node's typings; when it was first followed, before which
+/// no key's join is noticed (rule 4.5); and the follow's own channel, until
+/// the caller sets the one that this yes names ([`set_channel`]).
 pub fn follow(
     conn: &Connection,
     identity: &str,
@@ -161,7 +179,7 @@ pub fn follow(
         let again = conn
             .execute(
                 "UPDATE shared_follows SET remote = ?2, clone = ?3, last_commit = NULL,
-                     last_read_at = NULL, read_from = NULL
+                     last_read_at = NULL, read_from = NULL, not_read = NULL, not_read_why = NULL
                  WHERE identity = ?1",
                 params![identity, remote, clone],
             )
@@ -281,6 +299,76 @@ pub fn set_last_read(
         )
         .map_err(storage)?;
     Ok(changed == 1)
+}
+
+/// `channel` is the own channel of the follow of `identity` (rule 2.8): the
+/// one that the person's yes to it named. No move took the follow there.
+/// Nothing is done for a repository this device does not follow.
+pub fn set_channel(
+    conn: &Connection,
+    identity: &str,
+    channel: &[u8; 32],
+) -> Result<bool, CordeliaError> {
+    let changed = conn
+        .execute(
+            "UPDATE shared_follows SET channel = ?2, moved_by = NULL WHERE identity = ?1",
+            params![identity, &channel[..]],
+        )
+        .map_err(storage)?;
+    Ok(changed == 1)
+}
+
+/// The person moved from the channel `from` to `to`, by acts of their
+/// devices `by` (rule 2.8): the follow whose own channel `from` was goes on
+/// with `to`, and keeps which devices moved it. **The move decides alone:**
+/// `to` is the own channel of no other follow from now on, though a yes
+/// named it there before the person had it. `from` is `None` where another
+/// channel is said to be the one moved to as well: then no follow goes on.
+/// Returns whether one did.
+pub fn moved(
+    conn: &Connection,
+    from: Option<&[u8; 32]>,
+    to: &[u8; 32],
+    by: &[[u8; 32]],
+) -> Result<bool, CordeliaError> {
+    in_savepoint(conn, || {
+        conn.execute(
+            "UPDATE shared_follows SET channel = NULL, moved_by = NULL WHERE channel = ?1",
+            [&to[..]],
+        )
+        .map_err(storage)?;
+        let Some(from) = from else {
+            return Ok(false);
+        };
+        let own = |follow: &Follow| follow.channel == Some(*from);
+        let Some(follow) = follows(conn)?.into_iter().find(own) else {
+            return Ok(false);
+        };
+        let mut moved_by = follow.moved_by;
+        for key in by {
+            if !moved_by.contains(key) {
+                moved_by.push(*key);
+            }
+        }
+        conn.execute(
+            "UPDATE shared_follows SET channel = ?2, moved_by = ?3 WHERE identity = ?1",
+            params![follow.identity, &to[..], moved_by.concat()],
+        )
+        .map_err(storage)?;
+        Ok(true)
+    })
+}
+
+/// A device whose move took the follow of `identity` to its own channel
+/// counts no more: the follow has no channel of its own until the person's
+/// next yes (rule 2.8). Which devices moved it is kept, to say why.
+pub fn untie(conn: &Connection, identity: &str) -> Result<(), CordeliaError> {
+    conn.execute(
+        "UPDATE shared_follows SET channel = NULL WHERE identity = ?1",
+        [identity],
+    )
+    .map_err(storage)?;
+    Ok(())
 }
 
 /// A read of the list of `identity` counted for nothing, for `not`: the

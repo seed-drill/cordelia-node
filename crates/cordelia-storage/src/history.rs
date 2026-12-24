@@ -425,7 +425,7 @@ impl Store {
             // that is lost. A record that keeps no text (of a file that
             // arrived) has nothing to lose that way, and is not flushed.
             if text.is_some() {
-                crate::atomic::flush(&file)?;
+                cordelia_core::flush::flush(&file)?;
             }
             let bytes = line.len() + text.map_or(0, str::len);
             self.grown.fetch_add(bytes as u64, Ordering::Relaxed);

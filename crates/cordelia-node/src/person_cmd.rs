@@ -14,7 +14,7 @@
 //! **Every yes is asked here, at a terminal** ([`crate::terminal`]), and
 //! each command that asks refuses, before anything else, where its input
 //! is not one. What a command then asks of the node is a call that any
-//! program with the node's token can make: the yes stops a command that
+//! program of the same user can make: the yes stops a command that
 //! is run by mistake, and nothing else.
 //!
 //! **The recovery phrase stays in this process** (§5). It is made here
@@ -40,6 +40,7 @@
 //! shown: the change entry. For a new phrase it is also handed the
 //! statement key, which every device that follows a phrase is given.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -51,13 +52,14 @@ use cordelia_api::person::{PersonError, first_entry};
 use cordelia_core::config::{self, Config};
 use cordelia_core::protocol::{
     CHANGE_FETCH_MAX_SECS, LEAVING_SEND_WAIT_SECS, MAX_ENTRY_CHANNEL_BYTES_AT_RELAY,
-    PERSONAL_CHANNEL_WARN_BYTES, PHRASE_WORDS, STATUS_AMBER_WAIT_SECS,
+    PERSONAL_CHANNEL_WARN_BYTES, PHRASE_WORDS, REMOVAL_TAKEN_MARGIN_SECS,
+    SHARED_OFFER_ANSWER_WAIT_SECS, STATUS_AMBER_WAIT_SECS,
 };
 use cordelia_crypto::addition::SignedAddition;
 use cordelia_crypto::bech32::{decode_public_key, encode_public_key};
 use cordelia_crypto::entry::{CheckedEntry, Entry};
 use cordelia_crypto::fingerprint;
-use cordelia_crypto::identity::NodeIdentity;
+use cordelia_crypto::identity::{Holder, NodeIdentity};
 use cordelia_crypto::phrase::{Phrase, PhraseError};
 use cordelia_crypto::statement::{Device, SignedStatement, Statement, StatementError};
 
@@ -416,6 +418,22 @@ pub(crate) fn time_of(at: u64) -> String {
         .unwrap_or_else(|| format!("{at}"))
 }
 
+/// When a device was added, as a person is shown it: `at`, the word of the
+/// device that added it, which nothing checks. **Where this device first
+/// heard of it at another time, by more than two clocks differ, that is
+/// said as well** (decision 2026-10-04 §6): a device in someone else's
+/// hands can name any time.
+fn added_at(at: u64, first_seen: Option<u64>) -> String {
+    match first_seen {
+        Some(seen) if seen.abs_diff(at) > REMOVAL_TAKEN_MARGIN_SECS => format!(
+            "{} (this device first heard of it at {})",
+            time_of(at),
+            time_of(seen)
+        ),
+        _ => time_of(at),
+    }
+}
+
 /// The name that this machine goes by, for the label of a device that a
 /// person gave none.
 pub(crate) fn default_label() -> String {
@@ -504,6 +522,48 @@ fn waits_says(seen: &Value) -> Option<String> {
     ))
 }
 
+/// What a command that has this device begin again says before its yes of
+/// the shared channels it holds and the lists of repositories it reads,
+/// each by its name (decision 2026-12-23 (forgetting), rule 4). It keeps
+/// none of them. `None` where it has neither, or beside a node that does
+/// not say.
+///
+/// **There is one way back to a channel, and it is another person's act:**
+/// they share it by hand. The nodes that read a repository's list do not
+/// hand the channel to a key that has written there before (decision
+/// 2026-11-06 (joining), rule 4.2), so `subscribe` alone brings none back.
+/// A person who shares nothing by now cannot: `accept` asks this once
+/// `add-device` has made this device one of theirs, and a channel is shared
+/// only with another person's ([`LOSES_ITS_SHARED`]).
+fn shared_goes_says(seen: &Value) -> Option<String> {
+    let names = |field: &str| -> Vec<String> {
+        list(&seen["shared_goes"], field)
+            .filter_map(|name| name.as_str())
+            .map(crate::history_cmd::printable)
+            .collect()
+    };
+    let (channels, repositories) = (names("channels"), names("repositories"));
+    let mut lines = Vec::new();
+    if !channels.is_empty() {
+        let named: Vec<String> = channels.iter().map(|name| format!("\"{name}\"")).collect();
+        lines.push(format!(
+            "This device loses {}: {}. To have {} again, someone else in it must share it with \
+             you. If no other device is in it, it is gone for good.",
+            counted(named.len(), "shared channel"),
+            named.join(", "),
+            if named.len() == 1 { "it" } else { "one" },
+        ));
+    }
+    if !repositories.is_empty() {
+        lines.push(format!(
+            "This device stops reading the list of {}. To read it again, run cordelia subscribe \
+             in your clone.",
+            repositories.join(", ")
+        ));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 /// What `cordelia phrase` says, before its yes, of what the device has
 /// sent to no relay ([`waits_says`], decision 2026-10-04 §16): where it
 /// goes on to ask a yes, on a device that is alone under a phrase or one
@@ -512,9 +572,19 @@ fn waits_says(seen: &Value) -> Option<String> {
 /// which that refusal names, says it before its own yes.)
 fn waits_before_a_new_phrase(seen: &Value) -> Option<String> {
     match text(seen, "among") {
-        "alone" | "several" => waits_says(seen),
+        "alone" | "several" => goes_says(seen),
         _ => None,
     }
+}
+
+/// [`waits_says`], and then [`shared_goes_says`]: what goes from this device
+/// where it begins again, each on a line of its own.
+fn goes_says(seen: &Value) -> Option<String> {
+    let lines: Vec<String> = [waits_says(seen), shared_goes_says(seen)]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// What the yes of `cordelia accept` says on a device that is alone
@@ -523,14 +593,16 @@ fn waits_before_a_new_phrase(seen: &Value) -> Option<String> {
 /// everything that the device holds, a name that a carry or a recovery
 /// holds among it: **what it has sent to no relay is said first**
 /// ([`waits_says`], decision 2026-10-04 §16), as before the yes of any
-/// command that has a device begin again.
+/// command that has a device begin again. So are the shared channels it
+/// holds, which do not go with it (decision 2026-12-23 (forgetting), rule
+/// 4; [`shared_goes_says`]).
 fn alone_says(seen: &Value, from: &str) -> String {
     let leaves = format!(
-        "The recovery phrase that this device is under stops working here. This device leaves \
-         it, and joins the devices of {from}."
+        "This device leaves its own recovery phrase, which then stops working here. It joins the \
+         devices of {from}."
     );
-    match waits_says(seen) {
-        Some(waits) => format!("{waits}\n{leaves}"),
+    match goes_says(seen) {
+        Some(goes) => format!("{goes}\n{leaves}"),
         None => leaves,
     }
 }
@@ -874,10 +946,19 @@ pub fn add_device(config_path: &str, key: &str, name: Option<String>) -> anyhow:
 fn add_device_yes(device: &str, would: &Value) -> String {
     format!(
         "This gives {device} every name's memory, {}and the means to read what your devices \
-         write from now on.",
+         write from now on.\n{LOSES_ITS_SHARED}",
         shared_handed(would)
     )
 }
+
+/// What `add-device` says, before its yes, of a new device that has a
+/// phrase of its own and shared channels under it (decision 2026-12-23
+/// (forgetting), rule 4): this device cannot see whether it has. Here it is
+/// not too late: until it is added it is another person's device, so it can
+/// share a channel with this one.
+const LOSES_ITS_SHARED: &str = "If that device has shared channels already, it loses them when it \
+                                joins. To keep one, answer no here. Then share it with this \
+                                device first: run cordelia share on that device.";
 
 /// What `add-device`'s yes adds where the person holds a shared channel
 /// (decision 2026-10-10 §5.2): the shared channels the new device holds,
@@ -892,6 +973,93 @@ fn shared_handed(would: &Value) -> String {
 }
 
 // ── cordelia accept ─────────────────────────────────────────────────
+
+/// What the yes of `cordelia accept` says on a device that follows no
+/// phrase, and that maps `folders` folders: it joins the devices of `from`,
+/// and sends them what is in its folders, where it has any.
+fn joins_says(folders: u64, from: &str) -> String {
+    let joins = format!("This device will join the devices of {from}.");
+    match folders {
+        0 => joins,
+        1 => format!("{joins} It will send them what is in the folder that it maps."),
+        n => format!("{joins} It will send them what is in the {n} folders that it maps."),
+    }
+}
+
+/// The key typed at `accept` that this device still waits for, as the node
+/// lists it: one at most (decision 2026-10-04 §16).
+fn waits_for(seen: &Value) -> Option<&Value> {
+    list(seen, "accepting").find(|of| of["asking"] == true)
+}
+
+/// Whether what the node lists of a typed key is of `typed`.
+fn is_typed(of: &Value, typed: &[u8; 32]) -> bool {
+    decode_public_key(text(of, "key")).ok().as_ref() == Some(typed)
+}
+
+/// What `accept`'s yes adds where this device still waits for another
+/// key that was typed here: the key typed now takes its place (decision
+/// 2026-10-04 §16). Nothing where it waits for none, or for this one.
+fn drops_says(seen: &Value, typed: &[u8; 32]) -> Option<String> {
+    let other = waits_for(seen).filter(|of| !is_typed(of, typed))?;
+    Some(format!(
+        "You typed {} here before. After your yes, this device waits for {} in its place.",
+        shown(other),
+        named("", typed)
+    ))
+}
+
+/// What `accept` adds after an answer that was no yes: the key typed
+/// before still stands, and until when. Nothing where there is none.
+fn still_waits_says(seen: &Value) -> Option<String> {
+    let of = waits_for(seen)?;
+    let until = of["until"].as_u64().map(time_of).unwrap_or_default();
+    Some(format!(
+        "This device still waits for {}, until {until}.",
+        shown(of)
+    ))
+}
+
+/// What `accept` says where this device came to follow a phrase by a typed
+/// key while the command was open: which device it joined, and what to do
+/// where that is not one of the person's (decision 2026-10-04 §16).
+/// `before` is what the node said as the command began, and `now` what it
+/// says now. Nothing where no key was taken since, or where the device
+/// followed that phrase before.
+fn joined_says(before: &Value, now: &Value) -> Option<String> {
+    let could_join = text(before, "state") == "no_phrase" || text(before, "among") == "alone";
+    let taken = |seen: &Value, key: &str| {
+        list(seen, "accepting").any(|of| text(of, "key") == key && of["taken"] == true)
+    };
+    let of = list(now, "accepting")
+        .find(|of| of["taken"] == true && !taken(before, text(of, "key")))
+        .filter(|_| could_join)?;
+    Some(format!(
+        "This device joined {}, whose device ID was typed here before. If that is not a device of \
+         yours, run `cordelia init --new-key` here. Then add this device again, with its new \
+         device ID. What this device sent in between stays with the devices that it joined.",
+        shown(of)
+    ))
+}
+
+/// What `accept` says where the node keeps the key `typed` no longer while
+/// the command waits, at the look `now`: what took its place (decision
+/// 2026-10-04 §16).
+fn not_kept_says(before: &Value, now: &Value, typed: &[u8; 32]) -> String {
+    if let Some(joined) = joined_says(before, now) {
+        return joined;
+    }
+    match waits_for(now).filter(|of| !is_typed(of, typed)) {
+        Some(other) => format!(
+            "Another device ID was typed here since, and it took the place of this one. This \
+             device now waits for {}.",
+            shown(other)
+        ),
+        None => {
+            "The node no longer keeps that device ID. Type it again with `cordelia accept`.".into()
+        }
+    }
+}
 
 /// `cordelia accept <key>`: take what the device of that key hands over
 /// (decision 2026-10-04 §5.1). What it does goes by the state this
@@ -911,12 +1079,7 @@ pub fn accept(config_path: &str, key: &str) -> anyhow::Result<()> {
     let (row, says) = match (text(&seen, "state"), text(&seen, "among")) {
         ("no_phrase", _) => {
             let folders = seen["folders"].as_u64().unwrap_or(0);
-            let says = format!(
-                "This device, and the {folders} folder{} that it maps, will join the devices of \
-                 {from}. This device will send what is in those folders to them.",
-                if folders == 1 { "" } else { "s" }
-            );
-            ("no_phrase", says)
+            ("no_phrase", joins_says(folders, &from))
         }
         ("removed", _) => anyhow::bail!(
             "this device was removed. Run `cordelia init --new-key` first. Then add it as a new \
@@ -946,9 +1109,8 @@ pub fn accept(config_path: &str, key: &str) -> anyhow::Result<()> {
         (_, "alone") => {
             if seen["sync_on"] == true {
                 anyhow::bail!(
-                    "sync is on here, and this device is alone under a recovery phrase. Run \
-                     `cordelia sync off` first. Then it takes two acts to send its folders to \
-                     other devices."
+                    "sync is on here, and this device is alone under a recovery phrase. To join \
+                     other devices, run `cordelia sync off` first. Then run this again."
                 );
             }
             ("alone", alone_says(&seen, &from))
@@ -962,12 +1124,28 @@ pub fn accept(config_path: &str, key: &str) -> anyhow::Result<()> {
             ),
         ),
     };
+    let says = match drops_says(&seen, &typed) {
+        Some(drops) => format!("{says}\n{drops}"),
+        None => says,
+    };
     if !at.yes(&says)? {
         println!("{NOT_A_YES}");
+        if let Some(waits) = still_waits_says(&look(config_path)?) {
+            println!("{waits}");
+        }
         return Ok(());
     }
     let typed_in = json!({ "key": key, "row": row });
-    let kept = api_post(config_path, "/api/v1/devices/accept", typed_in)?;
+    let limit = Some(Duration::from_secs(30));
+    let kept = match api_post_told(config_path, "/api/v1/devices/accept", typed_in, limit)? {
+        Told::Yes(kept) => kept,
+        // A hand-over to a key typed before can have come while the prompt
+        // was open: which device this one joined is said then.
+        Told::No { message, .. } => {
+            let joined = joined_says(&seen, &look(config_path)?);
+            anyhow::bail!("{}", joined.unwrap_or(message))
+        }
+    };
     let until = kept["until"].as_u64().map(time_of).unwrap_or_default();
     println!("\nThis device asks the relays for what {from} sends, until {until}.");
 
@@ -977,13 +1155,9 @@ pub fn accept(config_path: &str, key: &str) -> anyhow::Result<()> {
     let mut said = String::new();
     loop {
         std::thread::sleep(ASK_EVERY);
-        let seen = look(config_path)?;
-        let of_the_key = list(&seen, "accepting").find(|typed| text(typed, "key") == key);
-        let Some(of_the_key) = of_the_key else {
-            anyhow::bail!(
-                "the node no longer keeps that device ID. Type it again with `cordelia \
-                           accept`"
-            );
+        let now = look(config_path)?;
+        let Some(of_the_key) = list(&now, "accepting").find(|of| is_typed(of, &typed)) else {
+            anyhow::bail!("{}", not_kept_says(&seen, &now, &typed));
         };
         let now_said = text(of_the_key, "said");
         if of_the_key["taken"] == true {
@@ -1249,7 +1423,10 @@ fn devices_lines_at(seen: &Value, own: &[u8; 32], now: i64, lookup: &Lookup) -> 
     }
     for device in added {
         let by = shown(&device["by"]);
-        let at = device["at"].as_u64().map(time_of).unwrap_or_default();
+        let at = device["at"]
+            .as_u64()
+            .map(|at| added_at(at, device["first_seen"].as_u64()))
+            .unwrap_or_default();
         let says = match device["counted"] == true {
             true => format!("{}{}{}", applied(device), left(device), keeps(device)),
             false => format!(
@@ -1383,7 +1560,7 @@ fn devices_lines_at(seen: &Value, own: &[u8; 32], now: i64, lookup: &Lookup) -> 
             Some(still) => out.push(format!("  {}: {holds}. {still}", text(relay, "relay"))),
             None => out.push(format!("  {}: {holds}", text(relay, "relay"))),
         }
-        for more in [&relay["no_room"], &relay["refuses"]] {
+        for more in [&relay["no_room"], &relay["refuses"], &relay["read_short"]] {
             if let Some(more) = more.as_str() {
                 out.push(format!("      {more}"));
             }
@@ -1687,7 +1864,7 @@ pub fn remove_device(config_path: &str, key: &str) -> anyhow::Result<()> {
 
 /// Make the change that `which` says, at the terminal of a command that
 /// reads a recovery phrase: it is asked for first, before anything is
-/// read, in a process that cannot be dumped or traced from then on
+/// read, in a process that is guarded from then on
 /// (decision 2026-10-04 §16).
 fn made_at_a_terminal(
     config_path: &str,
@@ -1709,6 +1886,84 @@ pub fn renew(config_path: &str) -> anyhow::Result<()> {
 /// (decision 2026-10-04 §4.5; decision 2026-10-24 (removal), rule 21).
 pub fn settle(config_path: &str) -> anyhow::Result<()> {
     made_at_a_terminal(config_path, || Ok(Which::Settle))
+}
+
+/// A key that the person named as another person's in shared channels, as
+/// the node handed it: the name, and the device that gave it.
+struct Anothers {
+    key: [u8; 32],
+    label: String,
+    by: [u8; 32],
+}
+
+/// A device added since that the list of a repository names, as the node
+/// handed it: the name that the list gives it, and the repository.
+struct InAList {
+    key: [u8; 32],
+    label: String,
+    repository: String,
+}
+
+/// A device of another person's that stays in a shared channel.
+struct Kept {
+    /// Its device ID.
+    id: String,
+    /// As it is shown: its words, and its name.
+    shown: String,
+    /// The device whose label keeps it, where one does.
+    by: Option<[u8; 32]>,
+    /// Whether the person gave it no name: a repository's list alone keeps
+    /// it.
+    unnamed: bool,
+}
+
+/// Who stays in one channel that a removal makes anew, beside the person's
+/// own devices, as the node handed it: by a repository's list, and by the
+/// labels. Which of the two holds goes by what the change lists
+/// ([`Self::under`]).
+struct KeptIn {
+    channel: String,
+    /// The person's devices whose moves took the list's follow there.
+    movers: Vec<[u8; 32]>,
+    by_the_list: Option<Vec<Kept>>,
+    by_labels: Vec<Kept>,
+}
+
+impl KeptIn {
+    /// Who stays once the change `signs` is made. A list decides for its own
+    /// channel, and no longer where one device whose move led there counts
+    /// no more (decision 2026-11-06 (joining), rule 2.8): the labels decide
+    /// then. A label keeps nobody unless `signs` lists the device that made
+    /// it. Whatever `signs` lists nowhere counts no more, removed or not.
+    fn under<'a>(&'a self, signs: &'a Statement) -> impl Iterator<Item = &'a Kept> {
+        self.decides(signs)
+            .iter()
+            .filter(|one| one.by.is_none_or(|by| signs.lists(&by)))
+    }
+
+    /// Who is left out only since the device that named them last counts no
+    /// more once the change `signs` is made. A person who names one again,
+    /// on a device that stays, keeps it.
+    fn left_out_by_a_name<'a>(&'a self, signs: &'a Statement) -> impl Iterator<Item = &'a Kept> {
+        self.decides(signs)
+            .iter()
+            .filter(|one| one.by.is_some_and(|by| !signs.lists(&by)))
+    }
+
+    /// The devices of the list, or those with a label: whichever decides
+    /// once the change `signs` is made.
+    fn decides(&self, signs: &Statement) -> &[Kept] {
+        self.decides_by(&|mover| signs.lists(mover))
+    }
+
+    /// [`Self::decides`], where `counts` says which devices still count.
+    fn decides_by(&self, counts: &dyn Fn(&[u8; 32]) -> bool) -> &[Kept] {
+        let still_its_own = self.movers.iter().all(counts);
+        match &self.by_the_list {
+            Some(devices) if still_its_own => devices,
+            _ => &self.by_labels,
+        }
+    }
 }
 
 /// What the node hands a command that makes a change: read from the
@@ -1738,6 +1993,11 @@ struct Handed {
     /// the statement lists in neither list: what the node says a person
     /// is asked about.
     added: Vec<SignedAddition>,
+    /// Each key the person named as another person's (decision 2026-10-24
+    /// (removal), rule 6).
+    anothers: Vec<Anothers>,
+    /// Each device added since that a repository's list names.
+    in_lists: Vec<InAList>,
     /// The key of each device that has said that it left, as the node
     /// says it: a person is asked about each.
     left: Vec<[u8; 32]>,
@@ -1751,6 +2011,9 @@ struct Handed {
     /// How many versions each key wrote that this device received, in
     /// the last day and in the last week. `None` with local history off.
     received: Option<Vec<([u8; 32], u64, u64)>>,
+    /// When this device first saw the record of each of `added`, by its own clock, as
+    /// the node says it.
+    first_seen: BTreeMap<[u8; 32], u64>,
     /// The shared channels the person holds, by name, and each act in
     /// force in the person's lists with its maker and what undoes it
     /// (decision 2026-10-10 §3.5).
@@ -1764,7 +2027,16 @@ struct Handed {
     /// the new channel takes the old one's place past the bound (decision
     /// 2026-10-10 §3.5).
     shared_past_bound: Vec<String>,
+    /// Who stays in each channel that a removal makes anew, beside the
+    /// person's own devices (decision 2026-10-24, rule 24).
+    shared_kept: Vec<KeptIn>,
+    /// The kind of each act in force of the person's devices in their shared
+    /// channels, with its maker.
     shared_acts: Vec<([u8; 32], String)>,
+    /// Each device whose move a list's yes went on with, and what is said
+    /// of that where it is removed (decision 2026-11-06 (joining), rule
+    /// 2.8): the list decides no longer who stays.
+    shared_ties: Vec<([u8; 32], String)>,
     /// The repositories this device follows (decision 2026-10-24, rule
     /// 24): a removal says to take the removed device's access away in each.
     repositories: Vec<String>,
@@ -1859,6 +2131,24 @@ impl Handed {
                 added.push(record);
             }
         }
+        let anothers = list(handed, "anothers")
+            .filter_map(|one| {
+                Some(Anothers {
+                    key: decode_public_key(one["key"].as_str()?).ok()?,
+                    label: one["label"].as_str()?.to_string(),
+                    by: decode_public_key(one["by"].as_str()?).ok()?,
+                })
+            })
+            .collect();
+        let in_lists = list(handed, "in_lists")
+            .filter_map(|one| {
+                Some(InAList {
+                    key: decode_public_key(one["key"].as_str()?).ok()?,
+                    label: one["label"].as_str()?.to_string(),
+                    repository: one["repository"].as_str()?.to_string(),
+                })
+            })
+            .collect();
         let left: Vec<[u8; 32]> = list(handed, "left")
             .filter_map(|key| decode_public_key(key.as_str()?).ok())
             .collect();
@@ -1894,6 +2184,12 @@ impl Handed {
                 })
                 .collect()
         });
+        let first_seen = handed["first_seen"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, at)| Some((decode_public_key(key).ok()?, at.as_u64()?)))
+            .collect();
         // What the prompt is shown over is worked out here, from the
         // entry that was handed, and is not the node's word of it (§16).
         let held = entry_of(text(handed, "entry"))?;
@@ -1907,15 +2203,48 @@ impl Handed {
         let shared_past_bound: Vec<String> = list(handed, "shared_past_bound")
             .filter_map(|name| name.as_str().map(str::to_string))
             .collect();
+        let shared_kept = list(handed, "shared_kept")
+            .map(|channel| {
+                let stay = |of: &str| -> Vec<Kept> {
+                    list(channel, of)
+                        .map(|one| {
+                            let by = one["by"].as_str();
+                            let by = by.and_then(|key| decode_public_key(key).ok());
+                            Kept {
+                                id: text(one, "key").to_string(),
+                                shown: text(one, "shown").to_string(),
+                                by,
+                                unnamed: one["unnamed"] == true,
+                            }
+                        })
+                        .collect()
+                };
+                let movers = list(channel, "movers").filter_map(Value::as_str);
+                KeptIn {
+                    channel: text(channel, "name").to_string(),
+                    movers: movers
+                        .filter_map(|key| decode_public_key(key).ok())
+                        .collect(),
+                    by_the_list: channel["by_the_list"]
+                        .is_array()
+                        .then(|| stay("by_the_list")),
+                    by_labels: stay("by_labels"),
+                }
+            })
+            .collect();
         let repositories: Vec<String> = list(handed, "repositories")
             .filter_map(|identity| identity.as_str().map(str::to_string))
             .collect();
-        let shared_acts: Vec<([u8; 32], String)> = list(handed, "shared_acts")
-            .filter_map(|act| {
-                let maker = decode_public_key(act["maker"].as_str()?).ok()?;
-                Some((maker, act["line"].as_str()?.to_string()))
-            })
-            .collect();
+        let by_maker = |of: &str, what: &str| -> Vec<([u8; 32], String)> {
+            list(handed, of)
+                .filter_map(|one| {
+                    let maker = decode_public_key(one["maker"].as_str()?).ok()?;
+                    Some((maker, one[what].as_str()?.to_string()))
+                })
+                .collect()
+        };
+        let shared_acts = by_maker("shared_acts", "act");
+        let shared_ties = by_maker("shared_ties", "line");
         // Each ML-KEM key, checked here as its device's own: the node's
         // word of one is no key.
         let kem = list(handed, "kem_keys")
@@ -1932,7 +2261,9 @@ impl Handed {
             shared_channels,
             shared_unreached,
             shared_past_bound,
+            shared_kept,
             shared_acts,
+            shared_ties,
             repositories,
             this_device: *own,
             applied,
@@ -1941,10 +2272,13 @@ impl Handed {
             heads,
             removed,
             added,
+            anothers,
+            in_lists,
             left,
             names,
             names_not_shown,
             received,
+            first_seen,
         })
     }
 
@@ -1961,11 +2295,18 @@ impl Handed {
             .iter()
             .find(|(device, _, _)| device == key)
             .map_or((0, 0), |(_, day, week)| (*day, *week));
-        format!(
-            "Of what it wrote, this device received {} in the last day, and {} in the last week.",
-            counted(day as usize, "version"),
-            counted(week as usize, "version")
-        )
+        match (week, day) {
+            (0, _) => "This device received nothing that it wrote in the last week.".into(),
+            (week, day) => format!(
+                "In the last week this device received {} that it wrote, {} of them in the last \
+                 day.",
+                counted(week as usize, "version"),
+                match day {
+                    0 => "none".to_string(),
+                    day => day.to_string(),
+                }
+            ),
+        }
     }
 
     /// The names that only keys which `removed` says go have listed
@@ -1988,6 +2329,25 @@ impl Handed {
             .filter(|(key, _)| removed(key))
             .map(|(_, words)| words)
             .sum()
+    }
+
+    /// The name the person gave `key`, or its twin, as another person's,
+    /// where a device that is not among `going` gave it (decision
+    /// 2026-10-24 (removal), rule 6): a name that a device being removed
+    /// gave, or one that it added, says nothing. None for a key that a head
+    /// set aside lists: the phrase made that one a device.
+    fn named_as_anothers(&self, key: &[u8; 32], going: &[[u8; 32]]) -> Option<&str> {
+        if self
+            .heads
+            .iter()
+            .any(|(head, _, _)| head.statement.lists(key))
+        {
+            return None;
+        }
+        let is_it = |one: &&Anothers| Holder::of(&one.key) == Holder::of(key);
+        let named = self.anothers.iter().filter(is_it);
+        let mut stands = named.filter(|one| !going.contains(&one.by));
+        stands.next().map(|one| one.label.as_str())
     }
 
     /// Whether the device knows `key` to be removed, on any branch: the
@@ -2020,109 +2380,268 @@ impl Handed {
     }
 }
 
-/// What a removal says before its yes of the shared channels (decision
-/// 2026-10-10 §3.5; decision 2026-10-24, rule 24): each the person holds,
-/// that it is made anew without the device removed, who stays in it, and
-/// that the other people in it move with a yes of their own; each act in
-/// force of a device it removes, with the command that undoes it; and each
-/// repository this device follows, where the removed device's access is
-/// for the person to take away, since no rule here can. Nothing where the
-/// change removes no device that the statement applied lists or that was
-/// added since.
-fn shared_at_a_removal(handed: &Handed, signs: &Statement) -> Vec<String> {
-    let removes = |key: &[u8; 32]| signs.removes(key) && !handed.applied.statement.removes(key);
-    let removes_any = handed
-        .applied
-        .statement
-        .devices
+/// Whether the change `signs` removes a device that the statement applied
+/// lists, or that was added since: the removals of earlier changes are no
+/// news.
+fn removes_anew<'a>(handed: &'a Handed, signs: &'a Statement) -> impl Fn(&[u8; 32]) -> bool + 'a {
+    |key| signs.removes(key) && !handed.applied.statement.removes(key)
+}
+
+/// Whether the change `signs` removes any key that the last change did not,
+/// one that this device does not know among them: the node resets every
+/// shared channel then, whichever key it is, so the person is told of it.
+fn removes_any(handed: &Handed, signs: &Statement) -> bool {
+    signs.removed.iter().any(removes_anew(handed, signs))
+}
+
+/// Whether this device sees a sign that the device being removed is in
+/// someone else's hands (decision 2026-10-24, rule 24): it added a device
+/// since the last change, it was the last to name another person's device,
+/// or it moved the person to a shared channel, or dropped one. An ordinary
+/// removal shows none, and then reads like one.
+fn looks_stolen(handed: &Handed, signs: &Statement) -> bool {
+    shows_a_theft(handed, &removes_anew(handed, signs))
+}
+
+/// [`looks_stolen`], of the devices that `goes` says go: known before a
+/// person has answered of any other, and so before there is a change.
+fn shows_a_theft(handed: &Handed, goes: &dyn Fn(&[u8; 32]) -> bool) -> bool {
+    let by = |made: &[([u8; 32], String)], is: &dyn Fn(&str) -> bool| {
+        made.iter().any(|(maker, what)| goes(maker) && is(what))
+    };
+    handed
+        .added
         .iter()
-        .any(|d| removes(&d.key))
-        || handed.added.iter().any(|r| removes(&r.addition.device.key));
+        .any(|record| goes(&record.addition.adder))
+        || handed.shared_kept.iter().any(|kept| {
+            let decides = kept.decides_by(&|mover| !goes(mover));
+            decides.iter().any(|one| one.by.is_some_and(|by| goes(&by)))
+        })
+        || by(&handed.shared_acts, &|act| act == "drop")
+        || by(&handed.shared_ties, &|_| true)
+}
+
+/// Said right after the device to remove, where it looks stolen, before any
+/// word to stop: what waiting costs, and that a shared channel can wait. A
+/// name is given, and a channel is reset, as well after the change.
+const UNTIL_THE_CHANGE: &str = "Until you make this change, that device reads your memory. You \
+                                can put your shared channels right after it.";
+
+/// What a removal says before its yes of the shared channels (decision
+/// 2026-10-10 §3.5; decision 2026-10-24, rule 24): that it resets each the
+/// person holds without the device removed, who stays in it and who is left
+/// out for a name that the removed device gave, and each that it does not
+/// reset. A name in a list says what a rule would, so no rule is said beside
+/// it. What the removed device did there is said at the end, with what undoes
+/// it then: nothing of it bears on the yes. Nothing where the change removes
+/// no device.
+fn shared_at_a_removal(handed: &Handed, signs: &Statement) -> Vec<String> {
     let mut lines = Vec::new();
-    if !removes_any {
+    if !removes_any(handed, signs) {
         return lines;
     }
-    if !handed.shared_channels.is_empty() {
-        let names: Vec<String> = handed
-            .shared_channels
-            .iter()
-            .map(|name| format!("\"{name}\""))
-            .collect();
-        lines.push(format!(
-            "\nThis change resets these shared channels without the removed device: {}. Each \
-             other member moves with a yes of their own. Until they do, their devices send \
-             nothing more in the old channel.",
-            names.join(", ")
-        ));
-        lines.push(STAYS_AT_A_REMOVAL.into());
+    if !handed.shared_channels.is_empty() || !handed.shared_kept.is_empty() {
+        lines.push(RESETS_YOUR_CHANNELS.into());
     }
+    lines.extend(who_stays(handed, signs));
+    lines.extend(left_out_by_a_name(handed, signs));
+    // A tie ends with any mover that the change does not list: one that it
+    // removes, or that a removal passes over.
+    for (maker, line) in &handed.shared_ties {
+        if !signs.lists(maker) && !lines.contains(line) {
+            lines.push(line.clone());
+        }
+    }
+    if !lines.is_empty() {
+        lines.push(ANYONE_ELSE.into());
+    }
+    let named = |names: &[String]| -> String {
+        let names: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
+        names.join(", ")
+    };
     if !handed.shared_unreached.is_empty() {
-        let names: Vec<String> = handed
-            .shared_unreached
-            .iter()
-            .map(|name| format!("\"{name}\""))
-            .collect();
         lines.push(format!(
             "\nThis device cannot reach these shared channels, so this change does not reset \
              them: {}. Your devices send nothing in each channel until you reset it. To reset \
              it, run cordelia shared reset <name> on a device of yours that reaches its relays.",
-            names.join(", ")
+            named(&handed.shared_unreached)
         ));
     }
     if !handed.shared_past_bound.is_empty() {
-        let names: Vec<String> = handed
-            .shared_past_bound
-            .iter()
-            .map(|name| format!("\"{name}\""))
-            .collect();
         lines.push(format!(
             "\nThese shared channels were pushed off your list of 16, so your devices do not \
              have them: {}. This change resets each without the removed device, if this device \
              reaches its relays. Your devices do not have the new channel either. Ask a member \
              to share the new channel with you, and with each person who wrote there since.",
-            names.join(", ")
+            named(&handed.shared_past_bound)
         ));
     }
-    let acts: Vec<&String> = handed
-        .shared_acts
-        .iter()
-        .filter(|(maker, _)| removes(maker))
-        .map(|(_, line)| line)
-        .collect();
-    if !acts.is_empty() {
-        lines.push(
-            "\nWhat the removed device did in your shared channels that is still in force, and \
-             what undoes each:"
-                .into(),
-        );
-        lines.extend(acts.into_iter().map(|line| format!("  {line}")));
-    }
-    for repository in &handed.repositories {
-        lines.push(format!(
-            "\nThis device is subscribed to {repository}. Remove the access of the removed \
-             device there. Then delete its line from .cordelia/members in a pull request."
-        ));
-    }
-    // Follows are a device's own: another device of the person's, or the
-    // removed one, may follow a repository this device does not.
-    lines.push(ACCESS_ELSEWHERE.into());
     lines
 }
 
-/// What a removal says of the repositories this device does not follow
-/// (decision 2026-10-24, rule 24).
-const ACCESS_ELSEWHERE: &str = "\nAlso remove its access in each other repository that your \
-                                devices are subscribed to. Do this also in each repository that \
-                                the removed device could push to.";
+/// Said first of the shared channels that a removal resets.
+const RESETS_YOUR_CHANNELS: &str = "\nThis also resets your shared channels. The removed device \
+                                    can then read nothing new from you there.";
 
-/// Who stays in a shared channel that a removal makes anew (decision
-/// 2026-10-24, rule 24), said before its yes.
-const STAYS_AT_A_REMOVAL: &str = "In each channel, your own devices stay. A channel of a \
-                                  repository that this device is subscribed to keeps the devices \
-                                  that its list names. Any other channel keeps a device only if \
-                                  this device saw it there. One of your devices that still \
-                                  counts must also have named it. Anyone else is left out. Share \
-                                  the new channel with them again.";
+/// Said last of who stays.
+const ANYONE_ELSE: &str = "Anyone else is left out.";
+
+/// Each other person's device that stays in each channel a removal makes
+/// anew, by name, before its yes (decision 2026-10-24, rule 24): the
+/// removed device may have let someone into a channel that the person never
+/// shared with them. Each is on a line of its own, with its device ID,
+/// which the commands to take one out ask for. A channel in which nobody
+/// else stays says that. Whether a list decides or the labels do goes by
+/// `signs`, the new change ([`KeptIn::under`]). One that a device which the
+/// change removes added is said so: the person named it, and may have been
+/// misled.
+///
+/// **How to take one out is said where one may not belong:** where this
+/// device sees a sign of a theft ([`looks_stolen`]), or where a repository's
+/// list alone keeps a device, which the person never named. Whoever can push
+/// there can list a key.
+fn who_stays(handed: &Handed, signs: &Statement) -> Vec<String> {
+    let added = handed
+        .added
+        .iter()
+        .filter(|record| signs.removes(&record.addition.adder));
+    let added: Vec<String> = added
+        .filter_map(|record| encode_public_key(&record.addition.device.key).ok())
+        .collect();
+    let mut lines = Vec::new();
+    let (mut anyone, mut unnamed) = (false, false);
+    for kept in &handed.shared_kept {
+        let named: Vec<String> = kept
+            .under(signs)
+            .map(|one| {
+                unnamed |= one.unnamed;
+                let by = match added.contains(&one.id) {
+                    true => " (the removed device added it)",
+                    false => "",
+                };
+                format!("    {}: {}{by}", one.shown, one.id)
+            })
+            .collect();
+        anyone |= !named.is_empty();
+        match named.is_empty() {
+            true => lines.push(format!("  \"{}\": nobody", kept.channel)),
+            false => lines.push(format!("  \"{}\":", kept.channel)),
+        }
+        lines.extend(named);
+    }
+    if !lines.is_empty() {
+        lines.insert(0, WHO_STAYS.into());
+    }
+    if anyone && (unnamed || looks_stolen(handed, signs)) {
+        lines.push(ONE_DOES_NOT_BELONG.into());
+    }
+    let no_list: Vec<String> = handed
+        .shared_kept
+        .iter()
+        .filter(|kept| kept.by_the_list.is_none() && kept.channel.contains('/'))
+        .map(|kept| format!("\"{}\"", kept.channel))
+        .collect();
+    if !no_list.is_empty() {
+        lines.push(no_list_decides(&no_list));
+    }
+    lines
+}
+
+/// Each other person's device that a removal leaves out of a channel since
+/// the removed device named it last (decision 2026-10-24, rule 24): what a
+/// removed device wrote keeps nobody, a name for a device that the person
+/// had named before among it. Said before the yes, with the way to keep
+/// them, as nothing pauses a person whom a reset leaves out. Each is on a
+/// line of its own, with its device ID. Nothing where there is none.
+fn left_out_by_a_name(handed: &Handed, signs: &Statement) -> Vec<String> {
+    let mut lines = Vec::new();
+    for kept in &handed.shared_kept {
+        let named: Vec<String> = kept
+            .left_out_by_a_name(signs)
+            .map(|one| format!("    {}: {}", one.shown, one.id))
+            .collect();
+        if !named.is_empty() {
+            lines.push(format!("  \"{}\":", kept.channel));
+            lines.extend(named);
+        }
+    }
+    if !lines.is_empty() {
+        lines.insert(0, NAMED_BY_THE_REMOVED.into());
+        lines.push(NAME_AGAIN.into());
+    }
+    lines
+}
+
+/// Said before the names of [`left_out_by_a_name`].
+const NAMED_BY_THE_REMOVED: &str = "These devices of other people are left out. The removed \
+                                    device, or one that it added, was the last to name them:";
+
+/// Said after them.
+const NAME_AGAIN: &str = "You can share the new channel with each of them after the change. The \
+                          end of this command says how. To keep one now, stop. Compare the device \
+                          ID with the one that its person reads to you. Then run cordelia label \
+                          <device ID> <name>, and run this again.";
+
+/// Said before the names of [`who_stays`].
+const WHO_STAYS: &str = "These devices of other people stay:";
+
+/// Said after them, where one may not belong. It is taken out after the
+/// change, and not before it: a line deleted from a list counts here only
+/// once it is merged, fetched and read, and the device that goes reads on
+/// until the change is made.
+const ONE_DOES_NOT_BELONG: &str = "If one does not belong there, go on. After the change, run \
+                                   cordelia shared reset <name>, and type out for that device.";
+
+/// Said of the channels `names`, each filed under a repository's name, where
+/// no list decides on this device who stays (decision 2026-11-06 (joining),
+/// rule 2.8). A list keeps its devices only where the device that makes the
+/// removal follows it, and a new device follows none. A person can give a
+/// channel such a name by hand, so it goes by the name, and says so.
+fn no_list_decides(names: &[String]) -> String {
+    match names {
+        [name] => format!(
+            "By its name, {name} is the channel of a repository. On this device no list decides \
+             who stays there. To keep the devices of its list, stop. Run cordelia subscribe in \
+             your clone on this device, then run this again."
+        ),
+        names => format!(
+            "By their names, {} are channels of repositories. On this device no list decides who \
+             stays there. To keep the devices of a list, stop. Run cordelia subscribe in each \
+             clone on this device, then run this again.",
+            cordelia_api::look::joined(names)
+        ),
+    }
+}
+
+/// What a person does about a removed device outside of Cordelia, said once
+/// the change is made and before the wait, since they can do it at once
+/// (decision 2026-10-24, rule 24): its access to the repositories, which no
+/// rule here can take away. In a repository that this device follows, its
+/// line is deleted too. Follows are a device's own: another device of the
+/// person's, or the removed one, may follow a repository that this device
+/// does not, so the sentence is of each. It is said to be for a device that
+/// is lost or stolen, but where this device sees that it may be one.
+fn access_says(handed: &Handed, signs: &Statement) -> Vec<String> {
+    if !removes_any(handed, signs) {
+        return Vec::new();
+    }
+    let mut lines =
+        vec![
+        match looks_stolen(handed, signs) {
+            true => "Take the access of the removed device away in each repository that it could \
+                     push to.",
+            false => {
+                "If the removed device is lost or stolen, take its access away in each repository \
+                 that it could push to."
+            }
+        }
+        .to_string(),
+    ];
+    lines.extend(handed.repositories.iter().map(|repository| {
+        format!("In {repository}, delete its line from .cordelia/members in a pull request.")
+    }));
+    lines
+}
 
 /// What a removal says of the things that a device being removed lists
 /// as names and that are no names as this version would map one: how
@@ -2143,7 +2662,8 @@ fn not_shown_stay_behind(how_many: usize) -> String {
 enum Answer {
     Stays,
     Removed,
-    /// In no list: only at a settlement.
+    /// In no list: at a settlement, and of a device added since that the
+    /// person named as another person's.
     Neither,
 }
 
@@ -2163,22 +2683,19 @@ impl Answers for Terminal {
 
 /// Ask whether a device stays or is removed. **No answer is suggested:
 /// each is typed** (decision 2026-10-04 §6), and pressing Enter answers
-/// nothing. `neither` says that the third answer is on offer: the device
-/// is in no list.
+/// nothing. `neither` is given where the third answer is on offer, that the
+/// device goes in no list, with what is said of it.
 ///
 /// Where the input ends at the question, the command is refused: nothing
 /// is made of an answer that nobody typed.
-fn asks_of(at: &impl Answers, says: &str, neither: bool) -> anyhow::Result<Answer> {
-    let third = match neither {
-        true => ", or neither (it goes in no list, and you add it again by hand)",
-        false => "",
-    };
+fn asks_of(at: &impl Answers, says: &str, neither: Option<&str>) -> anyhow::Result<Answer> {
+    let third = neither.map_or(String::new(), |what| format!(", or neither ({what})"));
     loop {
         let typed = at.answer(&format!("{says}\n  Type stays or removed{third}: "))?;
         match typed.as_deref() {
             Some("stays") => return Ok(Answer::Stays),
             Some("removed") => return Ok(Answer::Removed),
-            Some("neither") if neither => return Ok(Answer::Neither),
+            Some("neither") if neither.is_some() => return Ok(Answer::Neither),
             Some(_) => println!(
                 "  That is not one of the answers. No answer is suggested. Type \
                                  one of them."
@@ -2188,12 +2705,39 @@ fn asks_of(at: &impl Answers, says: &str, neither: bool) -> anyhow::Result<Answe
     }
 }
 
+/// What `neither` does with a device of the person's.
+const ADD_IT_AGAIN: &str = "it goes in no list, and you add it again by hand";
+
+/// What `neither` does with a device of another person's.
+/// It counted, so it has the shared channels of the person: no reset follows
+/// where nothing is removed.
+const GO_ON_SHARING: &str = "it goes in no list, and you can go on sharing with it. It can read \
+                             each shared channel that you have now, until you reset that channel \
+                             without it";
+
 /// One device that a person is asked about at a removal or a renewal.
 struct Question {
     /// The device, as the change lists it where it stays.
     device: Device,
     /// What is said of it before the answer is asked.
     says: String,
+    /// The third answer, where it is on offer at any change: the device is
+    /// named as another person's, and may go in no list.
+    neither: Option<&'static str>,
+}
+
+/// What is said of a device added since that the person named as another
+/// person's, before the answer is asked: what each answer does, and that
+/// the device which added it, `adder`, may be in other hands, since
+/// `add-device` refuses such a key.
+fn it_is_anothers(label: &str, adder: &str) -> String {
+    format!(
+        "You named this device ID {:?} in your shared channels, as another person's device. If \
+         you type stays, it goes on reading all your memory, as a device of yours. If you type \
+         removed, you can never share with it again. If you did not add it, your device {adder} \
+         may be in other hands. Remove that device too",
+        cordelia_api::messages::cleaned(label)
+    )
 }
 
 /// What is said of a device that has said that it left.
@@ -2241,6 +2785,7 @@ fn questions(handed: &Handed, goes: Option<[u8; 32]>) -> Vec<Question> {
                 "\n{}, a device of the last change. {SAID_IT_LEFT}:",
                 named(&device.label, &key)
             ),
+            neither: None,
         });
     }
     for record in first.into_iter().chain(after) {
@@ -2249,19 +2794,26 @@ fn questions(handed: &Handed, goes: Option<[u8; 32]>) -> Vec<Question> {
         if key == own || Some(key) == goes || handed.knows_removed(&key) || with_it.contains(&key) {
             continue;
         }
+        let going: Vec<[u8; 32]> = goes.iter().chain(&with_it).copied().collect();
+        let anothers = handed.named_as_anothers(&key, &going);
         let says = format!(
-            "\n{}, added since the last change, from {} at {}{}:",
+            "\n{}, added since the last change, from {} at {}{}{}:",
             named(&added.device.label, &key),
             named(&handed.label(&added.adder), &added.adder),
-            time_of(added.at),
+            added_at(added.at, handed.first_seen.get(&key).copied()),
             match handed.left.contains(&key) {
                 true => format!(". {SAID_IT_LEFT}"),
                 false => String::new(),
-            }
+            },
+            anothers.map_or(String::new(), |label| {
+                let adder = named(&handed.label(&added.adder), &added.adder);
+                format!(". {}", it_is_anothers(label, &adder))
+            })
         );
         asked.push(Question {
             device: added.device.clone(),
             says,
+            neither: anothers.map(|_| GO_ON_SHARING),
         });
     }
     asked
@@ -2301,26 +2853,95 @@ fn added_by_the_one_that_goes(handed: &Handed, goes: Option<[u8; 32]>) -> Vec<&S
 }
 
 /// What a removal says of the keys it removes with the device, as that
-/// device added them ([`added_by_the_one_that_goes`]), in one line.
-fn removed_with_it(with_it: &[&SignedAddition]) -> String {
-    let names: Vec<String> = with_it
-        .iter()
-        .map(|record| named(&record.addition.device.label, &record.addition.device.key))
-        .collect();
-    format!(
-        "\nThese devices are removed with it, because the device that you remove added them \
-         after the last change: {}. If one of them is yours, it can come back as a new device. \
-         Run cordelia init --new-key on it. Then add it from one of your devices.\n{REPLACING}",
-        names.join(", ")
-    )
+/// device added them ([`added_by_the_one_that_goes`]): each on a line of
+/// its own, with its device ID. **And what to do of one that is another
+/// person's** (decision 2026-10-24 (removal), rule 6): once a change lists
+/// it, nothing takes that back, and before the yes the person can name it
+/// here ([`cordelia_api::sharing`]), so that the removal passes over it.
+///
+/// **The name shown is the one that its record gives it,** which the device
+/// that goes chose: a thief can give a key of their own a friend's name. So
+/// it says so, and to compare the device ID with the person's. Where the
+/// person gave that very device ID a name themselves, on a device that is
+/// not among `going`, or the list of a repository names it, that is shown
+/// beneath it.
+fn removed_with_it(
+    handed: &Handed,
+    with_it: &[&SignedAddition],
+    going: &[[u8; 32]],
+) -> anyhow::Result<String> {
+    let mut names = String::new();
+    for record in with_it {
+        let device = &record.addition.device;
+        let id = encode_public_key(&device.key)?;
+        names.push_str(&format!("  {}: {id}\n", named(&device.label, &device.key)));
+        let is_it = |key: &[u8; 32]| Holder::of(key) == Holder::of(&device.key);
+        for one in handed.anothers.iter().filter(|one| is_it(&one.key)) {
+            if !going.contains(&one.by) {
+                names.push_str(&format!("    You named this device ID {:?}.\n", one.label));
+            }
+        }
+        for one in handed.in_lists.iter().filter(|one| is_it(&one.key)) {
+            names.push_str(&format!(
+                "    The list of {} names this device ID {:?}.\n",
+                one.repository, one.label
+            ));
+        }
+    }
+    let (goes, then) = match with_it {
+        [_] => (IT_GOES_TOO, IF_IT_IS),
+        _ => (THEY_GO_TOO, IF_ONE_IS),
+    };
+    Ok(format!("\n{goes}\n{names}{then}"))
 }
 
-/// What a removal says of a device replaced, beside the keys it removes
-/// with the device (decision 2026-10-24 (removal), rule 6): every removal
-/// removes them, not only one of a stolen device.
-const REPLACING: &str = "This is true each time that you remove a device, not only a stolen \
-                         device. To replace a device, remove the old device from the new device. \
-                         Then the new device stays.";
+/// Said before the name of the one device that goes with the one removed,
+/// and before the names of several (decision 2026-10-24 (removal), rule 6):
+/// every removal removes them, not only one of a stolen device.
+const IT_GOES_TOO: &str = "It added one device since the last change, which goes with it:";
+const THEY_GO_TOO: &str = "It added these devices since the last change, which go with it:";
+
+/// Said after the name of the one, and after the names of several: what to
+/// do where it is no device of a thief's. A person who replaces a device
+/// makes the removal on the new one: the device that makes it stays.
+const IF_IT_IS: &str = "It chose this name, and it can be false. Compare the device ID with the \
+                        one that its person reads to you.\nIf it is another person's, stop. Run \
+                        cordelia label <device ID> <name>, then run this again.\nIf it is yours, \
+                        stop. Run this on that device instead, and it stays.";
+const IF_ONE_IS: &str = "It chose these names, and they can be false. Compare each device ID with \
+                         the one that its person reads to you.\nIf one is another person's, stop. \
+                         Run cordelia label <device ID> <name>, then run this again.\nIf one is \
+                         yours, stop. Run this on that device instead, and it stays. If several \
+                         are yours, run cordelia renew here first, and type stays for each that is \
+                         yours. Then run this again.";
+
+/// What a removal says of the keys that the device it removes added, and
+/// that the person named as another person's (decision 2026-10-24
+/// (removal), rule 6): each goes in no list. Each is on a line of its own,
+/// with its device ID, and the last lines are for a person who was misled
+/// into naming one.
+fn passed_over(anothers: &[(&SignedAddition, &str)]) -> anyhow::Result<String> {
+    let mut names = String::new();
+    for (record, label) in anothers {
+        let key = &record.addition.device.key;
+        let id = encode_public_key(key)?;
+        names.push_str(&format!("  {}: {id}\n", named(label, key)));
+    }
+    Ok(match anothers {
+        [_] => format!(
+            "\nIt added this device too:\n{names}You named it as another person's device. So it \
+             is not one of yours, and it does not go.\nIf you did not compare its device ID with \
+             the one that its person reads to you, stop. Run cordelia label <device ID> --none, \
+             then run this again."
+        ),
+        _ => format!(
+            "\nIt added these devices too:\n{names}You named them as other people's devices. So \
+             they are not yours, and they do not go.\nIf you did not compare each device ID with \
+             the one that its person reads to you, stop. Run cordelia label <device ID> --none, \
+             then run this again."
+        ),
+    })
+}
 
 /// The devices of the last change that stay with nothing asked: each but
 /// the one that goes, but those that a person is asked about, and but
@@ -2339,17 +2960,36 @@ fn stays_unasked(handed: &Handed, goes: Option<[u8; 32]>, asked: &[Question]) ->
         .collect()
 }
 
+/// Show the change that the phrase signs, and ask the yes for it. `lists`
+/// is what the change says, a line each, read from the bytes that the
+/// phrase will sign, and `asks` is the question.
+///
+/// **The change stands last, directly above its yes** (decision 2026-10-04
+/// §5), whichever command signs it. So this is the one place where a
+/// command shows it, and what it says beside it, it says before: the names
+/// and the devices there are as many as another device wrote.
+pub(crate) fn yes_to_the_change(
+    at: &Terminal,
+    number: u64,
+    lists: &[String],
+    asks: &str,
+) -> anyhow::Result<bool> {
+    println!("\nThe change that the recovery phrase will sign (change {number}):");
+    for line in lists {
+        println!("{line}");
+    }
+    at.yes(asks)
+}
+
 /// Make a change (see the module's documentation): what the node
-/// prepared is shown, a person answers, the lists are shown from the
-/// bytes that will be signed, and then the yes and the phrase. Where a
+/// prepared is shown, a person answers, what the change means is said, and
+/// then the change is shown from the bytes that will be signed, with its
+/// yes ([`yes_to_the_change`]). The phrase comes after that. Where a
 /// statement arrived meanwhile, nothing is made and it asks again.
 fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()> {
     let settles = matches!(which, Which::Settle);
     loop {
-        println!(
-            "This device shows each relay the last change, and gets what the relays have. This \
-             takes two minutes at most..."
-        );
+        println!("This device gets what your relays have. This takes two minutes at most...");
         let handed = api_post_told(
             config_path,
             "/api/v1/change/prepare",
@@ -2361,7 +3001,8 @@ fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()>
             Told::No { message, .. } => anyhow::bail!("{message}"),
         };
         for line in list(&handed, "could_not_fetch") {
-            println!("  Could not get: {}.", line.as_str().unwrap_or_default());
+            let line = crate::history_cmd::printable(line.as_str().unwrap_or_default());
+            println!("  Could not get: {line}.");
         }
         let mut handed = Handed::of(&handed, &own_key(config_path)?)?;
         handed.kem.insert(handed.this_device, own_kem(config_path)?);
@@ -2369,15 +3010,7 @@ fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()>
         // 2026-12-16 (post-quantum seals), rules 9 and 12).
         let prepared = asked(at, &handed, which).map_err(|e| not_sealed(e, &handed))?;
 
-        // The lists, from the bytes that the phrase will sign.
         let signs = Statement::from_bytes(prepared.bytes())?;
-        println!(
-            "\nThe change that the recovery phrase will sign (change {}):",
-            signs.number
-        );
-        for line in lists_shown(&signs, &handed)? {
-            println!("{line}");
-        }
         // Each name that only a device being removed syncs.
         let stay_behind = handed.names_only_of(|key| signs.removes(key));
         if !stay_behind.is_empty() {
@@ -2397,7 +3030,8 @@ fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()>
                 println!("{}", crate::history_cmd::printable(line));
             }
         }
-        if !at.yes("\nMake this change?")? {
+        let lists = lists_shown(&signs, &handed)?;
+        if !yes_to_the_change(at, signs.number, &lists, "\nMake this change?")? {
             println!("{NOT_A_YES}");
             return Ok(());
         }
@@ -2450,9 +3084,11 @@ fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()>
                 }
                 println!(
                     "\nThe change is made (change {number}). Do not make it again on another \
-                     device, even if this command stops now. Two changes made separately must be \
-                     settled with the recovery phrase."
+                     device, even if this command stops now."
                 );
+                for line in access_says(&handed, &signs) {
+                    println!("{}", crate::history_cmd::printable(&line));
+                }
                 return stays_in_a_new_process(config_path, number, &entry.id());
             }
             // A statement arrived between the prompt and the phrase:
@@ -2520,6 +3156,10 @@ fn asked(at: &impl Answers, handed: &Handed, which: &Which) -> anyhow::Result<Pr
                     named(&handed.label(&goes), &goes)
                 );
                 println!("  {}", handed.received_from(&goes));
+                // First of all that is said, before any word to stop.
+                if shows_a_theft(handed, &|key| *key == goes || swept.contains(key)) {
+                    println!("  {UNTIL_THE_CHANGE}");
+                }
             }
             // A key that this device knows nothing of is removed by key
             // (decision 2026-10-04 §10): a key that is in no list is not
@@ -2528,10 +3168,21 @@ fn asked(at: &impl Answers, handed: &Handed, which: &Which) -> anyhow::Result<Pr
             false => refuses_a_key_it_does_not_know(at, &goes)?,
         }
         removed.push(goes);
-        // Each key it added since the last change goes with it.
-        let with_it = added_by_the_one_that_goes(handed, Some(goes));
+        // Each key it added since the last change goes with it, but one that
+        // the person named as another person's: that one goes in no list.
+        let going: Vec<[u8; 32]> = std::iter::once(goes).chain(swept.clone()).collect();
+        let mut with_it = added_by_the_one_that_goes(handed, Some(goes));
+        let mut anothers = Vec::new();
+        with_it.retain(|record| {
+            let name = handed.named_as_anothers(&record.addition.device.key, &going);
+            anothers.extend(name.map(|name| (*record, name)));
+            name.is_none()
+        });
+        if !anothers.is_empty() {
+            println!("{}", passed_over(&anothers)?);
+        }
         if !with_it.is_empty() {
-            println!("{}", removed_with_it(&with_it));
+            println!("{}", removed_with_it(handed, &with_it, &going)?);
             removed.extend(with_it.iter().map(|record| record.addition.device.key));
         }
     }
@@ -2572,11 +3223,11 @@ fn asked(at: &impl Answers, handed: &Handed, which: &Which) -> anyhow::Result<Pr
         if !asked.is_empty() {
             println!(
                 "\nFor each of these devices, type if it stays or is removed. No answer is \
-                 suggested for any of them."
+                 suggested."
             );
         }
         for question in asked {
-            match asks_of(at, &question.says, false)? {
+            match asks_of(at, &question.says, question.neither)? {
                 Answer::Stays => stay.push(question.device),
                 Answer::Removed => removed.push(question.device.key),
                 Answer::Neither => {}
@@ -2650,7 +3301,7 @@ fn asked(at: &impl Answers, handed: &Handed, which: &Which) -> anyhow::Result<Pr
                 false => String::new(),
             }
         );
-        match asks_of(at, &says, true)? {
+        match asks_of(at, &says, Some(ADD_IT_AGAIN))? {
             Answer::Stays => stay.push(device.clone()),
             Answer::Removed => removed.push(device.key),
             Answer::Neither => {}
@@ -2665,7 +3316,7 @@ fn asked(at: &impl Answers, handed: &Handed, which: &Which) -> anyhow::Result<Pr
         if gone(&key) || heads.iter().any(|statement| statement.lists(&key)) {
             continue;
         }
-        match asks_of(at, &question.says, true)? {
+        match asks_of(at, &question.says, question.neither.or(Some(ADD_IT_AGAIN)))? {
             Answer::Stays => stay.push(question.device),
             Answer::Removed => removed.push(key),
             Answer::Neither => {}
@@ -2968,11 +3619,10 @@ pub const NOT_AT_EVERY_RELAY_STATUS: i32 = 3;
 /// cannot be run again (it was replaced where it lay, say), nothing waits
 /// in this process: the command says where to look, and ends.
 fn stays_in_a_new_process(config_path: &str, number: u64, made: &[u8; 32]) -> anyhow::Result<()> {
-    use std::io::Write;
     // The change is made: a failure from here on gives the status of a
     // change not known to be at every relay, and never 1 (decision
     // 2026-10-19 §4, rule 8).
-    if let Err(e) = std::io::stdout().flush() {
+    if let Err(e) = crate::out::flush() {
         eprintln!("{}", wait::could_not_go_on(number, &e.into()));
         std::process::exit(NOT_AT_EVERY_RELAY_STATUS);
     }
@@ -3315,6 +3965,7 @@ fn waits_after(
     // Which row is this device's goes by its key file, as the prompts
     // go, and not by the node's word (decision 2026-10-04 §16).
     let own = node.own()?;
+    let mut ends_since = None;
     loop {
         node.pause();
         // A node of another version, put in this one's place during the
@@ -3345,6 +3996,15 @@ fn waits_after(
             return Ok(Waited::Another);
         }
         let (relays, word, end) = wait::end_of_look(&seen, number, &own)?;
+        // An end waits until each relay that this device reaches has answered
+        // for a reset of the change, or one has stored it, for a time: one that
+        // none has is not said to be read (decision 2026-10-24 (removal), rule
+        // 23).
+        let end = end.filter(|_| {
+            let since = *ends_since.get_or_insert(at);
+            seen["shared_offers_wait"] != true
+                || !(0..SHARED_OFFER_ANSWER_WAIT_SECS as i64).contains(&(at - since))
+        });
         let lines = after_a_change(&seen, number, &own, at);
         for line in told.of_look(lines, at, end.is_some()) {
             say(line);
@@ -3410,8 +4070,8 @@ pub fn new_key(config_path: &str) -> anyhow::Result<()> {
         ("no_phrase", _) => "It is under no recovery phrase, and has nothing to leave.".into(),
         _ => "It has stopped, and says nothing to the devices it was with.".into(),
     };
-    if let Some(waits) = waits_says(&seen) {
-        println!("{waits}");
+    if let Some(goes) = goes_says(&seen) {
+        println!("{goes}");
     }
     let agreed = at.yes(&format!(
         "This gives this device a new device ID. {leaves}\nIt keeps its memory folders and their \
@@ -3534,7 +4194,8 @@ enum Forgot {
 /// three steps, and say what state the device is in where any of them
 /// fails (decision 2026-10-04 §5.2, §16):
 ///
-/// 1. **the new key is written beside the old one** ([`write_beside`]).
+/// 1. **the new key is written beside the old one**
+///    ([`cordelia_crypto::identity::write_key_beside`]).
 ///    Where that fails nothing was changed;
 /// 2. **the node forgets** what it holds of its person (`forget`). Where
 ///    it refuses, the device keeps its key and what it holds; where its
@@ -3554,7 +4215,7 @@ fn give_new_key(
     seed: &[u8; 32],
     forget: impl FnOnce() -> Forgot,
 ) -> anyhow::Result<()> {
-    let beside = write_beside(path, seed).map_err(|e| {
+    let beside = cordelia_crypto::identity::write_key_beside(path, seed).map_err(|e| {
         anyhow::anyhow!(
             "could not write the new device ID ({e}). Nothing was changed. The file that keeps \
              the device ID is as it was. This device keeps its device ID, and what it knows of \
@@ -3594,41 +4255,10 @@ fn give_new_key(
         );
     }
     // The name is flushed too, as far as the volume can.
-    if let Some(folder) = path.parent()
-        && let Ok(folder) = std::fs::File::open(folder)
-    {
-        let _ = folder.sync_all();
+    if let Some(folder) = path.parent() {
+        let _ = cordelia_core::flush::flush_names(folder);
     }
     Ok(())
-}
-
-/// Write `seed` to a file beside the key file at `path`, flushed, and
-/// return where (decision 2026-10-04 §16). The file is the device's alone
-/// to read from the moment it is made, and is made anew each time: never
-/// written through whatever was left under that name. Where it cannot be
-/// written, nothing is left beside the key file.
-fn write_beside(path: &std::path::Path, seed: &[u8; 32]) -> std::io::Result<std::path::PathBuf> {
-    use std::io::Write;
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(".new");
-    let beside = std::path::PathBuf::from(beside);
-    let _ = std::fs::remove_file(&beside);
-    let mut made = std::fs::OpenOptions::new();
-    made.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        made.mode(0o600);
-    }
-    let written = made.open(&beside).and_then(|mut file| {
-        file.write_all(seed)?;
-        file.sync_all()
-    });
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&beside);
-        return Err(e);
-    }
-    Ok(beside)
 }
 
 #[cfg(test)]
@@ -3661,11 +4291,17 @@ mod tests {
         "letter advice cage absurd amount doctor acoustic avoid letter advice cage above";
 
     /// `add-device`'s yes counts the shared channels the person holds, in
-    /// one line (decision 2026-10-10 §5.2, made terser on 11 November 2026,
-    /// issue #338), and says nothing of them where the person holds none.
+    /// its first line (decision 2026-10-10 §5.2, made terser on 11 November
+    /// 2026, issue #338), and says nothing of them where the person holds
+    /// none. After it, whatever they hold, comes what the new device loses.
     #[test]
     fn add_device_counts_the_shared_channels_in_its_one_line() {
-        let yes = |would: &Value| add_device_yes("<device>", would);
+        let yes = |would: &Value| {
+            let said = add_device_yes("<device>", would);
+            let (first, rest) = said.split_once('\n').unwrap();
+            assert_eq!(rest, LOSES_ITS_SHARED);
+            first.to_string()
+        };
         let none = yes(&json!({ "shared": [] }));
         assert_eq!(none, yes(&json!({})));
         let one = yes(&json!({ "shared": [{ "name": "design", "keys": 1 }] }));
@@ -3927,37 +4563,339 @@ mod tests {
         assert!(f.read(&no_entry).is_err());
     }
 
-    /// A removal says before its yes who stays in each shared channel it
-    /// makes anew, and names each repository this device follows, to take
-    /// the removed device's access away there (decision 2026-10-24, rule
-    /// 24, condition 1 of the person's ruling of 7 November), and then any
-    /// other a device of the person's follows or the removed one could push
-    /// to. A change that removes no device says none of it.
+    /// `f`'s statement without the phone, which it removes.
+    fn without_the_phone(f: &Fixture) -> Statement {
+        let mut removes = f.statement.statement.clone();
+        removes.devices.retain(|device| device.key != f.listed);
+        removes.removed.push(f.listed);
+        removes
+    }
+
+    /// The node resets every shared channel where a change removes any key
+    /// that the last one did not, one that this device knows nothing of among
+    /// them: typed at `remove-device`, or removed by a change that this one
+    /// joins. So the prompt says so of each. A key that the last change
+    /// removed already is no news.
+    #[test]
+    fn a_change_that_removes_an_unknown_key_says_that_it_resets_the_channels() {
+        let f = Fixture::new();
+        let mut handed = f.handed(&f.statement, &[]);
+        handed["shared_channels"] = json!(["review"]);
+        let read = f.read(&handed).unwrap();
+        let mut signs = f.statement.statement.clone();
+        assert!(signs.removes(&f.removed));
+        assert!(shared_at_a_removal(&read, &signs).is_empty());
+        let unknown = NodeIdentity::from_seed([9; 32]).unwrap().public_key();
+        signs.removed.push(unknown);
+        let said = shared_at_a_removal(&read, &signs);
+        assert!(said.contains(&RESETS_YOUR_CHANNELS.to_string()), "{said:?}");
+    }
+
+    /// Once a removal's change is made, a person is told what they can do at
+    /// once outside of Cordelia (decision 2026-10-24, rule 24, condition 1 of
+    /// the person's ruling of 7 November, amended 23 December): to take the
+    /// removed device's access away wherever it could push, and to delete its
+    /// line in each repository that this device follows. Before the yes none
+    /// of it is said. It is said to be for a device that is lost or stolen,
+    /// but where this device sees a sign of that. A change that removes no
+    /// device says none of it.
     #[test]
     fn a_removal_names_each_repository_this_device_follows() {
         let f = Fixture::new();
         let mut handed = f.handed(&f.statement, &[]);
         handed["shared_channels"] = json!(["review"]);
         handed["repositories"] = json!(["example.org/team/project", "example.org/team/other"]);
+        let removes = without_the_phone(&f);
         let read = f.read(&handed).unwrap();
+        let ordinary = "If the removed device is lost or stolen, take its access away in each \
+                        repository that it could push to.";
+        let delete = |repository: &str| {
+            format!("In {repository}, delete its line from .cordelia/members in a pull request.")
+        };
+        assert_eq!(
+            access_says(&read, &removes),
+            [
+                ordinary.to_string(),
+                delete("example.org/team/project"),
+                delete("example.org/team/other"),
+            ]
+        );
+        let before = shared_at_a_removal(&read, &removes).join("\n");
+        assert!(!before.contains("access"), "{before}");
+        assert!(access_says(&read, &f.statement.statement).is_empty());
+        assert!(shared_at_a_removal(&read, &f.statement.statement).is_empty());
+        // Said where this device follows none too. A drop of the removed
+        // device's is a sign.
+        handed["repositories"] = json!([]);
+        assert_eq!(access_says(&f.read(&handed).unwrap(), &removes), [ordinary]);
+        let phone = encode_public_key(&f.listed).unwrap();
+        handed["shared_acts"] = json!([{ "maker": phone, "act": "drop" }]);
+        assert_eq!(
+            access_says(&f.read(&handed).unwrap(), &removes),
+            [
+                "Take the access of the removed device away in each repository that it could push \
+                 to."
+            ]
+        );
+    }
+
+    /// What a removal says of the shared channels before its yes (decision
+    /// 2026-10-24, rule 24): who stays in each, by name, that nobody does,
+    /// and nobody else. **An ordinary one reads like one:** how to take a
+    /// device out is said only where a sign of a theft is seen, or where a
+    /// repository's list alone keeps a device that the person never named.
+    #[test]
+    fn an_ordinary_removal_says_nothing_of_a_theft() {
+        let f = Fixture::new();
+        let removes = without_the_phone(&f);
+        let written = |key: &[u8; 32]| encode_public_key(key).unwrap();
+        let (own, phone) = (written(&f.own.public_key()), written(&f.listed));
+        let mut handed = f.handed(&f.statement, &[]);
+        handed["shared_channels"] = json!(["review", "plans"]);
+        let alice = json!({ "key": "id-a", "shown": "(a b) \"alice\"", "by": own });
+        handed["shared_kept"] = json!([
+            { "name": "review", "movers": [], "by_the_list": null, "by_labels": [alice] },
+            { "name": "plans", "movers": [], "by_the_list": null, "by_labels": [] },
+        ]);
+        // Its own honest acts, of any kind but a drop, are no sign.
+        handed["shared_acts"] = json!([
+            { "maker": phone, "act": "filing" },
+            { "maker": phone, "act": "subscription" },
+            { "maker": own, "act": "drop" },
+        ]);
+        let says = |handed: &Value| shared_at_a_removal(&f.read(handed).unwrap(), &removes);
+        assert_eq!(
+            says(&handed),
+            [
+                RESETS_YOUR_CHANNELS,
+                WHO_STAYS,
+                "  \"review\":",
+                "    (a b) \"alice\": id-a",
+                "  \"plans\": nobody",
+                ANYONE_ELSE,
+            ]
+        );
+        // Dave, whom a list alone names.
+        let mut by_a_list = handed.clone();
+        by_a_list["shared_kept"][1]["by_the_list"] = json!([{
+            "key": "id-d", "by": null, "unnamed": true,
+            "shown": "(d e) with no name from you, \"dave\" in the repository's list",
+        }]);
+        assert_eq!(
+            says(&by_a_list)[4..],
+            [
+                "  \"plans\":",
+                "    (d e) with no name from you, \"dave\" in the repository's list: id-d",
+                ONE_DOES_NOT_BELONG,
+                ANYONE_ELSE,
+            ]
+        );
+        // And each sign.
+        let mut dropped = handed.clone();
+        dropped["shared_acts"][0]["act"] = "drop".into();
+        let mut moved = handed.clone();
+        moved["shared_ties"] = json!([{ "maker": phone, "line": "It moved you." }]);
+        let phones = NodeIdentity::from_seed([3; 32]).unwrap();
+        let added = NodeIdentity::from_seed([5; 32]).unwrap().public_key();
+        let mut added = f.handed(&f.statement, &[f.added_by(&phones, added, "tv")]);
+        added["shared_kept"] = handed["shared_kept"].clone();
+        for sign in [&dropped, &moved, &added] {
+            let said = says(sign);
+            assert!(said.contains(&ONE_DOES_NOT_BELONG.to_string()), "{said:?}");
+        }
+        // Each is seen as well before there is a change, of the device to
+        // remove alone: what waiting costs is said first.
+        let mut named_last = handed.clone();
+        named_last["shared_kept"][0]["by_labels"][0]["by"] = phone.clone().into();
+        let seen_first =
+            |handed: &Value| shows_a_theft(&f.read(handed).unwrap(), &|key| *key == f.listed);
+        for sign in [&dropped, &moved, &added, &named_last] {
+            assert!(seen_first(sign), "{sign}");
+            assert!(looks_stolen(&f.read(sign).unwrap(), &removes), "{sign}");
+        }
+        for honest in [&handed, &by_a_list] {
+            assert!(!seen_first(honest), "{honest}");
+            assert!(
+                !looks_stolen(&f.read(honest).unwrap(), &removes),
+                "{honest}"
+            );
+        }
+    }
+
+    /// A list keeps its devices only where the device that makes the removal
+    /// follows it (decision 2026-11-06 (joining), rule 2.8), and a device
+    /// just added follows none. So a channel that bears a repository's name,
+    /// and for which no list decides here, is said, with what to run first.
+    /// One that a list decides is not, nor one with a name of another kind.
+    #[test]
+    fn a_removal_says_where_no_list_decides_for_a_repositorys_channel() {
+        let f = Fixture::new();
+        let removes = without_the_phone(&f);
+        let mut handed = f.handed(&f.statement, &[]);
+        let kept = |name: &str, by_the_list: Value| json!({ "name": name, "movers": [], "by_the_list": by_the_list, "by_labels": [] });
+        let mut said_of = |kept: Vec<Value>| -> Vec<String> {
+            handed["shared_kept"] = kept.into();
+            let said = shared_at_a_removal(&f.read(&handed).unwrap(), &removes);
+            let says = |line: &String| line.contains("no list decides");
+            said.into_iter().filter(says).collect()
+        };
+        let none = Value::Null;
+        assert!(said_of(vec![kept("review", none.clone()), kept("a/b", json!([]))]).is_empty());
+        let one = said_of(vec![
+            kept("a/b", none.clone()),
+            kept("review", none.clone()),
+        ]);
+        assert_eq!(
+            one,
+            [
+                "By its name, \"a/b\" is the channel of a repository. On this device no list \
+                 decides who stays there. To keep the devices of its list, stop. Run cordelia \
+                 subscribe in your clone on this device, then run this again."
+            ]
+        );
+        let two = said_of(vec![kept("a/b", none.clone()), kept("c/d", none)]);
+        assert!(
+            two[0].starts_with("By their names, \"a/b\" and \"c/d\" are channels of repositories."),
+            "{two:?}"
+        );
+    }
+
+    /// Who stays, where the removed device did more than hold the channels:
+    /// a device that it added and that the person named is said so, and one
+    /// that its own name alone would keep, or that of a device that the
+    /// change lists nowhere, is said to be left out, each with its device ID
+    /// and the way to keep it.
+    #[test]
+    fn a_removal_names_who_stays_and_whom_the_removed_device_named_last() {
+        let f = Fixture::new();
+        // The phone, which goes, added a device that the person named.
+        let added = NodeIdentity::from_seed([5; 32]).unwrap().public_key();
+        let phone = NodeIdentity::from_seed([3; 32]).unwrap();
+        let record = f.added_by(&phone, added, "alice-laptop");
+        let mut handed = f.handed(&f.statement, &[record]);
+        handed["shared_channels"] = json!(["review"]);
+        let removes = without_the_phone(&f);
+        let written = |key: &[u8; 32]| encode_public_key(key).unwrap();
+        // One whose label a device made that the change lists nowhere is
+        // out too: it counts no more.
+        let left_out = NodeIdentity::from_seed([9; 32]).unwrap().public_key();
+        handed["shared_kept"] = json!([
+            { "name": "review", "movers": [written(&f.own.public_key())], "by_the_list": [
+                { "key": written(&added), "shown": "(a b) \"alice\"",
+                  "by": written(&f.own.public_key()) },
+                { "key": "id-c", "shown": "(c d) \"bob\"", "by": null },
+                { "key": "id-e", "shown": "(e f) \"carol\"", "by": written(&f.listed) },
+                { "key": "id-g", "shown": "(g h) \"dave\"", "by": written(&left_out) },
+            ], "by_labels": [] },
+            { "name": "plans", "movers": [], "by_the_list": null, "by_labels": [
+                { "key": "id-e", "shown": "(e f) \"carol\"", "by": written(&f.listed) },
+            ] },
+        ]);
+        assert_eq!(
+            shared_at_a_removal(&f.read(&handed).unwrap(), &removes),
+            [
+                RESETS_YOUR_CHANNELS,
+                WHO_STAYS,
+                "  \"review\":",
+                &format!(
+                    "    (a b) \"alice\": {} (the removed device added it)",
+                    written(&added)
+                ),
+                "    (c d) \"bob\": id-c",
+                "  \"plans\": nobody",
+                ONE_DOES_NOT_BELONG,
+                NAMED_BY_THE_REMOVED,
+                "  \"review\":",
+                "    (e f) \"carol\": id-e",
+                "    (g h) \"dave\": id-g",
+                "  \"plans\":",
+                "    (e f) \"carol\": id-e",
+                NAME_AGAIN,
+                ANYONE_ELSE,
+            ]
+        );
+    }
+
+    /// Where a device that a removal removes had moved the person on from the
+    /// channel of a list, it says once that this list decides no longer who
+    /// stays (decision 2026-11-06 (joining), rule 2.8). Of a device that
+    /// stays, nothing.
+    #[test]
+    fn a_removal_says_where_a_list_decides_no_longer_who_stays() {
+        let f = Fixture::new();
+        let mut handed = f.handed(&f.statement, &[]);
         let mut removes = f.statement.statement.clone();
         removes.devices.retain(|device| device.key != f.listed);
         removes.removed.push(f.listed);
-        let said = shared_at_a_removal(&read, &removes);
-        assert!(said.contains(&STAYS_AT_A_REMOVAL.to_string()), "{said:?}");
-        for repository in ["example.org/team/project", "example.org/team/other"] {
-            let line = format!(
-                "\nThis device is subscribed to {repository}. Remove the access of the removed \
-                 device there. Then delete its line from .cordelia/members in a pull request."
-            );
-            assert!(said.contains(&line), "{said:?}");
-        }
-        assert_eq!(said.last(), Some(&ACCESS_ELSEWHERE.to_string()), "{said:?}");
-        // Said where this device follows none too.
-        handed["repositories"] = json!([]);
+        let ends = |maker: &[u8; 32], line: &str| {
+            let maker = encode_public_key(maker).unwrap();
+            json!({ "maker": maker, "line": line })
+        };
+        // One that the change lists nowhere, as a removal passes over a key
+        // that the removed device added, ends it too.
+        let passed_over = NodeIdentity::from_seed([9; 32]).unwrap().public_key();
+        handed["shared_ties"] = json!([
+            ends(&f.listed, "The list decides no longer."),
+            ends(&f.listed, "The list decides no longer."),
+            ends(&f.own.public_key(), "Nothing of this one."),
+            ends(&passed_over, "Nor does this one."),
+        ]);
         let said = shared_at_a_removal(&f.read(&handed).unwrap(), &removes);
-        assert!(said.contains(&ACCESS_ELSEWHERE.to_string()), "{said:?}");
-        assert!(shared_at_a_removal(&read, &f.statement.statement).is_empty());
+        let of = |line: &str| said.iter().filter(|one| one.contains(line)).count();
+        assert_eq!(of("The list decides no longer."), 1, "{said:?}");
+        assert_eq!(of("Nothing of this one."), 0, "{said:?}");
+        assert_eq!(of("Nor does this one."), 1, "{said:?}");
+    }
+
+    /// Who a removal says stays in a repository's channel is who its reset
+    /// keeps (decision 2026-10-24 (removal), rule 24; decision 2026-11-06
+    /// (joining), rule 2.8): those of the list, where the change lists each
+    /// device whose move led there, and those of the labels where it does
+    /// not list one of them. Never the two together: Alice is on the list
+    /// and labelled, Dave is on the list alone, and Carol is labelled and
+    /// not on the list. Erin, whom the removed device named last, is said to
+    /// be left out only where the labels decide.
+    #[test]
+    fn who_stays_goes_by_the_list_until_a_mover_counts_no_more() {
+        let f = Fixture::new();
+        let mut handed = f.handed(&f.statement, &[]);
+        let mut removes = f.statement.statement.clone();
+        removes.devices.retain(|device| device.key != f.listed);
+        removes.removed.push(f.listed);
+        let written = |key: &[u8; 32]| encode_public_key(key).unwrap();
+        let own = f.own.public_key();
+        let elsewhere = NodeIdentity::from_seed([9; 32]).unwrap().public_key();
+        let mut who = |movers: &[[u8; 32]], the_list: bool| -> Vec<&'static str> {
+            let stays = |name: &str, by: Option<&[u8; 32]>| json!({ "key": name, "shown": name, "by": by.map(written) });
+            handed["shared_kept"] = json!([{
+                "name": "team/project",
+                "movers": movers.iter().map(written).collect::<Vec<_>>(),
+                "by_the_list": the_list.then(|| [stays("alice", None), stays("dave", None)]),
+                "by_labels": [
+                    stays("alice", Some(&own)),
+                    stays("carol", Some(&own)),
+                    stays("erin", Some(&f.listed)),
+                ],
+            }]);
+            let said = shared_at_a_removal(&f.read(&handed).unwrap(), &removes);
+            let names = ["alice", "carol", "dave", "erin"];
+            let at = |last: &str| said.iter().position(|line| line == last);
+            let line = |name: &str| format!("    {name}: {name}");
+            let ends = at(NAMED_BY_THE_REMOVED).or(at(ANYONE_ELSE)).unwrap();
+            let stay = &said[at(WHO_STAYS).unwrap()..ends];
+            let labels_decide = !the_list || movers.iter().any(|one| !removes.lists(one));
+            assert_eq!(at(NAMED_BY_THE_REMOVED).is_some(), labels_decide);
+            assert_eq!(said.contains(&line("erin")), labels_decide);
+            names
+                .into_iter()
+                .filter(|name| stay.contains(&line(name)))
+                .collect()
+        };
+        assert_eq!(who(&[], true), ["alice", "dave"]);
+        assert_eq!(who(&[own], true), ["alice", "dave"]);
+        assert_eq!(who(&[own, f.listed], true), ["alice", "carol"]);
+        assert_eq!(who(&[elsewhere], true), ["alice", "carol"]);
+        assert_eq!(who(&[], false), ["alice", "carol"]);
     }
 
     /// What a command shows as this device is its own reading of the key
@@ -4074,6 +5012,28 @@ mod tests {
                 time_of(7)
             )
         );
+        // The time is the adder's word. Where this device first heard of a
+        // device at another time, by more than two clocks differ, the
+        // question says that too (decision 2026-10-04 §6).
+        let mut late = f.handed(&f.statement, &records);
+        let margin = REMOVAL_TAKEN_MARGIN_SECS;
+        late["first_seen"] = json!({
+            encode_public_key(&key(5)).unwrap(): 7 + margin,
+            encode_public_key(&key(6)).unwrap(): 7 + margin + 1,
+        });
+        let asked_late = questions(&f.read(&late).unwrap(), None);
+        assert_eq!(asked_late[1].says, asked[1].says);
+        assert_eq!(
+            asked_late[2].says,
+            format!(
+                "\n{}, added since the last change, from {} at {} (this device first heard of it \
+                 at {}):",
+                named("tablet", &key(6)),
+                named("desktop", &key(5)),
+                time_of(7),
+                time_of(7 + margin + 1)
+            )
+        );
         // The one that goes is not asked about, nor what it added: the
         // removal removes those with it.
         let asked = questions(&handed, Some(key(5)));
@@ -4092,11 +5052,12 @@ mod tests {
     }
 
     /// A removal removes every key the device it removes added since the
-    /// last change, at any depth, with no question, and says so in one line
-    /// (decision 2026-10-24 (removal), rule 6, as the person ruled on 8
-    /// November): the phone goes; it added the desktop, which added a
-    /// second laptop. Neither is asked about; both are removed with it, and
-    /// the line names both.
+    /// last change, at any depth, with no question, and says so (decision
+    /// 2026-10-24 (removal), rule 6, as the person ruled on 8 November): the
+    /// phone goes; it added the desktop, which added a second laptop.
+    /// Neither is asked about; both are removed with it, and each is named
+    /// on a line of its own, with its device ID and what to do of one that
+    /// is another person's.
     #[test]
     fn a_key_added_by_one_the_removed_device_added_is_said_so() {
         let f = Fixture::new();
@@ -4114,16 +5075,19 @@ mod tests {
         let with_it = added_by_the_one_that_goes(&handed, Some(f.listed));
         let keys: Vec<[u8; 32]> = with_it.iter().map(|r| r.addition.device.key).collect();
         assert_eq!(keys, [id(5).public_key(), id(6).public_key()]);
-        let line = removed_with_it(&with_it);
-        assert!(
-            line.contains(&named("desktop", &id(5).public_key())),
-            "{line}"
-        );
-        assert!(
-            line.contains(&named("laptop two", &id(6).public_key())),
-            "{line}"
-        );
-        assert!(line.contains("cordelia init --new-key"), "{line}");
+        let going = [f.listed, id(5).public_key(), id(6).public_key()];
+        let line = removed_with_it(&handed, &with_it, &going).unwrap();
+        for (name, n) in [("desktop", 5), ("laptop two", 6)] {
+            let key = id(n).public_key();
+            let written = encode_public_key(&key).unwrap();
+            let one = format!("\n  {}: {written}\n", named(name, &key));
+            assert!(line.contains(&one), "{line}");
+        }
+        assert!(line.starts_with(&format!("\n{THEY_GO_TOO}\n")), "{line}");
+        assert!(line.ends_with(IF_ONE_IS), "{line}");
+        let one = removed_with_it(&handed, &with_it[..1], &going).unwrap();
+        assert!(one.starts_with(&format!("\n{IT_GOES_TOO}\n")), "{one}");
+        assert!(one.ends_with(IF_IT_IS), "{one}");
         // A change that removes nobody removes nothing with it.
         assert!(added_by_the_one_that_goes(&handed, None).is_empty());
         // The change asks of the watch alone, and removes the two with the
@@ -4136,6 +5100,128 @@ mod tests {
         for key in [f.listed, id(5).public_key(), id(6).public_key()] {
             assert!(signs.removes(&key));
         }
+    }
+
+    /// A removal passes over a key that the person named as another
+    /// person's (decision 2026-10-24 (removal), rule 6, the person's ruling
+    /// of 23 December): the phone goes, and it added Alice's key, a key of
+    /// its holder's, and by that one a third. Alice's goes in neither list,
+    /// and a line says so. The other two are removed with the phone: each
+    /// was named by a key that goes, which says nothing.
+    #[test]
+    fn a_removal_passes_over_a_key_named_as_another_persons() {
+        let f = Fixture::new();
+        let id = |n: u8| NodeIdentity::from_seed([n; 32]).unwrap();
+        let written = |n: u8| encode_public_key(&id(n).public_key()).unwrap();
+        let records = [
+            f.added_by(&id(3), id(5).public_key(), "tv"),
+            f.added_by(&id(3), id(6).public_key(), "desktop"),
+            f.added_by(&id(6), id(7).public_key(), "laptop two"),
+        ];
+        let mut handed = f.handed(&f.statement, &records);
+        let own = encode_public_key(&f.own.public_key()).unwrap();
+        handed["anothers"] = json!([
+            { "key": written(5), "label": "alice", "by": own },
+            { "key": written(6), "label": "bob", "by": written(3) },
+            { "key": written(7), "label": "carol", "by": written(6) },
+        ]);
+        let read = f.read(&handed).unwrap();
+        let typed = Typed::of(&[]);
+        let prepared = asked(&typed, &read, &Which::Remove(f.listed)).unwrap();
+        let signs = Statement::from_bytes(prepared.bytes()).unwrap();
+        let alice = id(5).public_key();
+        assert!(!signs.removes(&alice) && !signs.lists(&alice));
+        for key in [f.listed, id(6).public_key(), id(7).public_key()] {
+            assert!(signs.removes(&key));
+        }
+        // By the name the person gave her, with her device ID, and what to
+        // do where they did not compare it.
+        let line = passed_over(&[(&records[0], "alice")]).unwrap();
+        let one = format!("\n  {}: {}\n", named("alice", &alice), written(5));
+        assert!(line.contains(&one), "{line}");
+        assert!(line.contains("cordelia label <device ID> --none"), "{line}");
+        assert!(
+            line.contains("So it is not one of yours, and it does not go."),
+            "{line}"
+        );
+
+        // Where nobody goes, she is asked about, and the third answer is on
+        // offer: she goes in neither list.
+        let questioned = questions(&read, None);
+        assert_eq!(questioned[0].device.key, alice);
+        let phone = named("phone", &f.listed);
+        assert!(
+            questioned[0]
+                .says
+                .contains(&it_is_anothers("alice", &phone))
+        );
+        assert_eq!(questioned[0].neither, Some(GO_ON_SHARING));
+        assert_eq!(questioned[1].neither, Some(GO_ON_SHARING));
+        let typed = Typed::of(&["neither", "removed", "removed"]);
+        let prepared = asked(&typed, &read, &Which::Renew).unwrap();
+        let signs = Statement::from_bytes(prepared.bytes()).unwrap();
+        assert!(!signs.removes(&alice) && !signs.lists(&alice));
+
+        // A key that a head set aside lists is a device by the phrase.
+        let (apart, apart_entry) = f.apart(2);
+        let mut stay = apart.statement.devices.clone();
+        stay.push(Device::new(alice, "tv").unwrap());
+        let phrase = Phrase::parse(WORDS).unwrap();
+        let head = prepare_change(&apart, &f.own.public_key(), stay, &[], kem()).unwrap();
+        let statement = Statement::from_bytes(head.bytes()).unwrap();
+        let statement = statement.sign(&phrase.signing_key().unwrap()).unwrap();
+        let entry = head.sign(&phrase, &apart_entry, &[]).unwrap();
+        assert_eq!(read.named_as_anothers(&alice, &[]), Some("alice"));
+        handed["heads"] = json!([{
+            "statement": hex::encode(statement.to_bytes().unwrap()),
+            "entry": hex::encode(entry.to_wire()),
+        }]);
+        let read = f.read(&handed).unwrap();
+        assert_eq!(read.named_as_anothers(&alice, &[]), None);
+    }
+
+    /// **The names of what goes with a removed device are that device's
+    /// own words** (decision 2026-10-24 (removal), rule 6): a thief can give
+    /// a key of their own the name of a friend's. The removal says so before
+    /// it says to name one, and to compare the device ID. A name that the
+    /// person gave that device ID, or that a repository's list gives it, is
+    /// shown beneath it; one that a device which goes gave is not.
+    #[test]
+    fn a_removal_says_whose_the_names_of_what_it_removes_are() {
+        let f = Fixture::new();
+        let id = |n: u8| NodeIdentity::from_seed([n; 32]).unwrap();
+        let written = |n: u8| encode_public_key(&id(n).public_key()).unwrap();
+        let records = [
+            f.added_by(&id(3), id(5).public_key(), "alice-laptop"),
+            f.added_by(&id(3), id(6).public_key(), "tv"),
+        ];
+        let mut handed = f.handed(&f.statement, &records);
+        let own = encode_public_key(&f.own.public_key()).unwrap();
+        handed["anothers"] = json!([
+            { "key": written(5), "label": "alice", "by": written(3) },
+            { "key": written(6), "label": "bob", "by": own },
+        ]);
+        handed["in_lists"] = json!([
+            { "key": written(6), "label": "bob-tv", "repository": "example.org/team/project" },
+        ]);
+        let handed = f.read(&handed).unwrap();
+        let going = [f.listed, id(5).public_key(), id(6).public_key()];
+        let line = removed_with_it(&handed, &[&records[0], &records[1]], &going).unwrap();
+        let names = format!(
+            "\n  {}: {}\n  {}: {}\n    You named this device ID \"bob\".\n    The list of \
+             example.org/team/project names this device ID \"bob-tv\".\nIt chose these names",
+            named("alice-laptop", &id(5).public_key()),
+            written(5),
+            named("tv", &id(6).public_key()),
+            written(6),
+        );
+        assert!(line.contains(&names), "{line}");
+        let whose = line.find(
+            "It chose these names, and they can be false. Compare each device ID with the one \
+             that its person reads to you.",
+        );
+        let name_it = line.find("Run cordelia label <device ID> <name>");
+        assert!(whose.is_some() && whose < name_it, "{line}");
     }
 
     /// A settlement that removes a device asks nothing of a key that
@@ -4899,14 +5985,20 @@ mod tests {
 
         assert_eq!(
             read.received_from(&goes),
-            "Of what it wrote, this device received 1 version in the last day, and 12 versions \
-             in the last week."
+            "In the last week this device received 12 versions that it wrote, 1 of them in the \
+             last day."
         );
         // A device from which nothing arrived.
         assert_eq!(
             read.received_from(&f.removed),
-            "Of what it wrote, this device received 0 versions in the last day, and 0 versions \
-             in the last week."
+            "This device received nothing that it wrote in the last week."
+        );
+        // One from which nothing arrived in the last day.
+        handed["received"] = json!({ key(&f.listed): { "day": 0, "week": 1 } });
+        assert_eq!(
+            f.read(&handed).unwrap().received_from(&goes),
+            "In the last week this device received 1 version that it wrote, none of them in the \
+             last day."
         );
         // With local history off, it cannot be said, and that is said.
         handed["received"] = Value::Null;
@@ -5232,10 +6324,7 @@ mod tests {
         let (waited, said) = node.said();
         assert_eq!(waited.unwrap(), Waited::Ended(wait::End::Done), "{said:?}");
         assert_eq!(said[0], wait::first_line());
-        assert!(
-            said[0].ends_with("Until the wait ends, each line below starts with its time, in UTC."),
-            "{said:?}"
-        );
+        assert!(said[0].ends_with("The times are in UTC."), "{said:?}");
         let ended = said
             .iter()
             .position(|line| line.ends_with("  The wait has ended."))
@@ -5253,6 +6342,34 @@ mod tests {
         );
         assert_eq!(holds("relay-1.example:9474").len(), 1, "{said:?}");
         assert_eq!(said[ended], "  10:53:40  The wait has ended.");
+    }
+
+    /// **An end waits for the relays to answer for a reset that the change
+    /// made** (decision 2026-10-24 (removal), rule 23): what it says of the
+    /// reset is what the look after the answer says. Where none comes, it waits
+    /// 75 seconds from the first look that would end it, and no longer.
+    #[test]
+    fn an_end_waits_for_the_answer_to_a_reset() {
+        use wait::OwnWord;
+        use wait::tests::Scenario::Ok as Reached;
+        let look = |waits: bool, says: &str| {
+            let mut look = after(&[Reached], OwnWord::Sent);
+            look["shared_offers_wait"] = json!(waits);
+            look["shared_made_anew"] = json!([says]);
+            look
+        };
+        for (last, answered) in [(3, true), (76, false)] {
+            let looks = vec![
+                (AT_10_53 + 1, look(true, "early")),
+                (AT_10_53 + last - 1, look(true, "early")),
+                (AT_10_53 + last, look(!answered, "at the end")),
+            ];
+            let (waited, said) = Looks::from(AT_10_53, looks).said();
+            let done = Waited::Ended(wait::End::Done);
+            assert_eq!(waited.unwrap(), done, "{said:?}");
+            assert!(said.contains(&"at the end".to_string()), "{said:?}");
+            assert!(!said.contains(&"early".to_string()), "{said:?}");
+        }
     }
 
     /// **Where no line has been said for a minute, the wait says that it
@@ -5575,6 +6692,112 @@ mod tests {
         );
     }
 
+    /// `cordelia accept` says before its yes that a key typed earlier, for
+    /// which the device still waits, gives way to this one (decision
+    /// 2026-10-04 §16). It says nothing of the same key typed again, of
+    /// one that is spent, or of one whose hour is over.
+    #[test]
+    fn accept_names_the_key_whose_place_the_typed_one_takes() {
+        let (before, now) = ([3u8; 32], [4u8; 32]);
+        let seen = |key: &[u8; 32], asking: bool| {
+            json!({ "accepting": [{
+                "key": encode_public_key(key).unwrap(),
+                "words": fingerprint::shown(key),
+                "asking": asking,
+            }]})
+        };
+        assert_eq!(
+            drops_says(&seen(&before, true), &now).unwrap(),
+            format!(
+                "You typed the device ({}) here before. After your yes, this device waits for \
+                 the device ({}) in its place.",
+                fingerprint::shown(&before),
+                fingerprint::shown(&now)
+            )
+        );
+        for none in [
+            seen(&now, true),
+            seen(&before, false),
+            json!({ "accepting": [] }),
+        ] {
+            assert_eq!(drops_says(&none, &now), None, "{none}");
+        }
+    }
+
+    /// `cordelia accept` on a new device says what goes with it, and nothing
+    /// of folders where it maps none.
+    #[test]
+    fn a_new_device_says_which_folders_it_sends() {
+        let from = "the device (w1 w2 w3 w4)";
+        assert_eq!(
+            [0, 1, 3].map(|folders| joins_says(folders, from)),
+            [
+                "This device will join the devices of the device (w1 w2 w3 w4).",
+                "This device will join the devices of the device (w1 w2 w3 w4). It will send them \
+                 what is in the folder that it maps.",
+                "This device will join the devices of the device (w1 w2 w3 w4). It will send them \
+                 what is in the 3 folders that it maps.",
+            ]
+        );
+    }
+
+    /// What `cordelia accept` says where another key typed at this device
+    /// comes between (decision 2026-10-04 §16): after a "no", that the key
+    /// typed before still stands; where a key typed since took the place
+    /// of this one, that, and never to type this one again; and where the
+    /// device joined by a key typed before, which device that was and what
+    /// to do. A key taken before the command began is no joining since.
+    #[test]
+    fn accept_says_what_another_typed_key_did_while_it_was_open() {
+        let (other, typed) = ([3u8; 32], [4u8; 32]);
+        let words = fingerprint::shown(&other);
+        let seen = |state: &str, among: &str, asking: bool, taken: bool| {
+            json!({ "state": state, "among": among, "accepting": [{
+                "key": encode_public_key(&other).unwrap(), "words": words,
+                "asking": asking, "taken": taken, "until": 7,
+            }]})
+        };
+        let waits = seen("no_phrase", "no_phrase", true, false);
+        assert_eq!(
+            still_waits_says(&waits).unwrap(),
+            format!(
+                "This device still waits for the device ({words}), until {}.",
+                time_of(7)
+            )
+        );
+        assert_eq!(still_waits_says(&json!({ "accepting": [] })), None);
+
+        assert_eq!(
+            not_kept_says(&waits, &waits, &typed),
+            format!(
+                "Another device ID was typed here since, and it took the place of this one. This \
+                 device now waits for the device ({words})."
+            )
+        );
+        let none = json!({ "state": "no_phrase", "among": "no_phrase", "accepting": [] });
+        assert!(not_kept_says(&none, &none, &typed).contains("Type it again"));
+
+        let joined = seen("applied", "several", false, true);
+        let says = joined_says(&waits, &joined).unwrap();
+        assert!(
+            says.starts_with(&format!(
+                "This device joined the device ({words}), whose device ID was typed here before. \
+                 If that is not a device of yours, run `cordelia init --new-key` here."
+            )),
+            "{says}"
+        );
+        assert_eq!(not_kept_says(&waits, &joined, &typed), says);
+        let alone = seen("applied", "alone", true, false);
+        assert_eq!(joined_says(&alone, &joined).as_deref(), Some(says.as_str()));
+        // One of several joins nobody by a typed key, and nor does one that
+        // had taken the key already.
+        let several = seen("applied", "several", true, false);
+        assert_eq!(joined_says(&several, &joined), None);
+        let had = seen("applied", "alone", false, true);
+        assert_eq!(joined_says(&had, &joined), None);
+        assert_eq!(joined_says(&waits, &waits), None);
+    }
+
     /// `cordelia accept` on a device that is alone under a recovery
     /// phrase leaves that phrase, which lets go of everything that the
     /// device holds: what it has sent to no relay is said before its
@@ -5582,8 +6805,8 @@ mod tests {
     /// §16). Where nothing waits, the yes says what it said.
     #[test]
     fn accepting_alone_says_what_the_device_has_sent_to_no_relay() {
-        let leaves = "The recovery phrase that this device is under stops working here. This \
-                      device leaves it, and joins the devices of the device (w1 w2 w3 w4).";
+        let leaves = "This device leaves its own recovery phrase, which then stops working here. \
+                      It joins the devices of the device (w1 w2 w3 w4).";
         let from = "the device (w1 w2 w3 w4)";
         let waits = json!({
             "among": "alone",
@@ -5602,6 +6825,50 @@ mod tests {
         });
         assert_eq!(alone_says(&none, from), leaves);
         assert_eq!(alone_says(&json!({ "among": "alone" }), from), leaves);
+    }
+
+    /// A command that has the device begin again says before its yes which
+    /// shared channels it loses and which lists it stops reading (decision
+    /// 2026-12-23 (forgetting), rule 4), the same in each of the three
+    /// commands: with how a person has a channel again, and that one which
+    /// no other device is in is gone. Nothing is said where there is
+    /// neither. `add-device`, where it is not too late, says how to keep one.
+    #[test]
+    fn beginning_again_says_which_shared_channels_and_lists_go() {
+        let seen = |channels: &[&str], repositories: &[&str]| {
+            json!({
+                "among": "alone",
+                "shared_goes": { "channels": channels, "repositories": repositories },
+            })
+        };
+        assert_eq!(shared_goes_says(&seen(&[], &[])), None);
+        assert_eq!(shared_goes_says(&json!({})), None);
+        assert_eq!(
+            waits_before_a_new_phrase(&seen(&["review"], &[])).unwrap(),
+            "This device loses 1 shared channel: \"review\". To have it again, someone else in it \
+             must share it with you. If no other device is in it, it is gone for good."
+        );
+        assert_eq!(
+            waits_before_a_new_phrase(&seen(&[], &["team/project"])).unwrap(),
+            "This device stops reading the list of team/project. To read it again, run cordelia \
+             subscribe in your clone."
+        );
+        let mut both = seen(&["review", "team/project"], &["team/project"]);
+        both["sent_to_no_relay"] = json!({ "versions": 1, "names": 1 });
+        let goes = "1 version of 1 name on this device has not been sent to a relay yet. It is \
+                    removed with everything else on this device.\nThis device loses 2 shared \
+                    channels: \"review\", \"team/project\". To have one again, someone else in it \
+                    must share it with you. If no other device is in it, it is gone for \
+                    good.\nThis device stops reading the list of team/project. To read it again, \
+                    run cordelia subscribe in your clone.";
+        assert_eq!(waits_before_a_new_phrase(&both).unwrap(), goes);
+        let said = alone_says(&both, "the device (w1 w2 w3 w4)");
+        assert!(
+            said.starts_with(&format!("{goes}\nThis device leaves its own")),
+            "{said}"
+        );
+        let added = add_device_yes("the new device (w1 w2 w3 w4)", &json!({}));
+        assert!(added.ends_with(LOSES_ITS_SHARED), "{added}");
     }
 
     /// `cordelia phrase` says what the device has sent to no relay where
@@ -5920,6 +7187,28 @@ mod tests {
         // A time ahead of this device's clock holds nothing back.
         assert!(says_of(&adder, 1, "desktop", now - wait).contains(advice));
         assert!(says_of(&adder, 1, "desktop", now - 1).contains(advice));
+
+        // It is shown with the time in its record, the adder's word, and
+        // with when this device first heard of it where that is another
+        // time by more than two clocks differ (decision 2026-10-04 §6).
+        let (from, at) = ("added from (w) \"laptop\" at", |secs| time_of(secs as u64));
+        let mut dated_back = adder.clone();
+        for (first_seen, shown) in [
+            (json!(null), format!("{from} {}: ", at(now))),
+            (json!(now + 600), format!("{from} {}: ", at(now))),
+            (
+                json!(now + 601),
+                format!(
+                    "{from} {} (this device first heard of it at {}): ",
+                    at(now),
+                    at(now + 601)
+                ),
+            ),
+        ] {
+            dated_back["added"][0]["first_seen"] = first_seen;
+            let line = says_of(&dated_back, 1, "desktop", now + 700);
+            assert!(line.contains(&shown), "{line}");
+        }
 
         // On a third device, which did not add the desktop: the time of the
         // record is the laptop's, written by its clock, and holds nothing

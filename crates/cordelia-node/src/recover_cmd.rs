@@ -83,21 +83,24 @@ use cordelia_api::look::{CarriedWordLook, held_named, joined, lists_of};
 use cordelia_api::person::PersonError;
 use cordelia_api::recover::{self, Answer, Candidate, Generation, Judged, Row};
 use cordelia_core::protocol::{
-    CARRY_PROOFS_MADE_AGAIN, CARRY_READ_MAX_SECS, MAX_COUNTED_DEVICES,
+    CARRY_PROOFS_MADE_AGAIN, CARRY_READ_MAX_SECS, LOCAL_API_BODY_MAX_BYTES, MAX_COUNTED_DEVICES,
     MAX_ENTRY_CHANNEL_BYTES_AT_RELAY, MAX_STATEMENT_REMOVED, RECOVERY_MAX_DEVICES_SHOWN,
-    RECOVERY_MAX_NAMES, RECOVERY_READ_ON_READS, kept_out_per_adder,
+    RECOVERY_MAX_LEFT_SECRETS, RECOVERY_MAX_NAMES, RECOVERY_PHRASE_READ_SECS,
+    RECOVERY_READ_ON_MIN_BYTES, RECOVERY_READ_ON_READS, kept_out_per_adder,
 };
+use cordelia_crypto::change_entry::ForPhrase;
 use cordelia_crypto::entry::CheckedEntry;
 use cordelia_crypto::statement::{Device, Statement, StatementError};
 use cordelia_crypto::{derive, fingerprint};
 
 use crate::carry_cmd::{
-    Sessions, bytes_handed, entries_handed, key_written, read_round, read_with_secret,
+    Sessions, bytes_handed, entries_handed, from_written, key_written, mib, name_written,
+    read_round, read_with_secret, read_with_secrets, saying_who_is_waited_for, taken_out_says,
 };
 use crate::person_cmd::wait::{self, RecoveryEnd};
 use crate::person_cmd::{
-    NOT_A_YES, NOT_AT_EVERY_RELAY_STATUS, counted, default_label, file_shown, list, look,
-    made_all_the_same, named, names_this_device, own_key, text, time_of, typed_phrase,
+    NOT_A_YES, NOT_AT_EVERY_RELAY_STATUS, counted, default_label, file_shown, list, look, named,
+    names_this_device, own_key, text, time_of, typed_phrase, yes_to_the_change,
 };
 use crate::terminal::Terminal;
 use crate::{Told, api_post_told, api_post_told_of, refuse_before_a_phrase, wipe_strings};
@@ -106,29 +109,26 @@ use crate::{Told, api_post_told, api_post_told_of, refuse_before_a_phrase, wipe_
 /// 2026-10-04 §9).
 const A_REMOVAL_IS_BETTER: &str = "\
 Recovery is for when you have no device left that you trust. If a device of yours remains, do
-not recover. Remove the device that is gone from it. Run cordelia remove-device <device ID>
-there. That stops no other device, and each device that remains keeps what it has.
+not recover. On that device, run cordelia remove-device <device ID> for the one that is gone.
+That stops no other device.
 
-A recovery stops every other device of yours. You must add each one again by hand. A recovery
-brings back what the relays have. A relay is a cache, and not a backup.";
+A recovery stops every other device of yours, and you add each one again by hand. It brings back
+what the relays have. A relay is a cache, and not a backup.";
 
 /// Whose words a recovery phrase is, said where one is asked for at a
 /// recovery (decision 2026-10-04 §5).
 const WHOSE_WORDS: &str = "\
-The recovery phrase is twelve words. It is Cordelia's recovery phrase for your devices. The words
-come from the list that a wallet's seed phrase uses, but they are not the words of a wallet.
-Never type a wallet's words here. Never type these words into a wallet.";
+The recovery phrase is the twelve words that Cordelia gave you. They are not the words of a
+wallet. Never type a wallet's words here. Never type these words into a wallet.";
 
 /// The three answers, as they are said before the first is asked.
 const THREE_ANSWERS: &str = "\
 For each device, type one of three answers. No answer is suggested.
-  `have`   You still have it. It stops when it learns of this recovery. Then you add it again
-           from this machine by hand, with the device ID that the device itself shows.
+  `have`   You still have it. It stops, and you add it again by hand from this machine.
   `lost`   It is lost or broken. The recovery removes it, and brings back what it wrote.
-  `hands`  It is possibly in someone else's hands. The recovery removes it. The recovery
-           does not bring back what it wrote, or what a device that it added wrote. Only
-           `cordelia sync carry <name> --from <device>` can copy that in later, with the
-           recovery phrase. That command tells you what this means.";
+  `hands`  Someone else possibly has it. The recovery removes it. It does not bring back what
+           that device wrote, or what a device that it added wrote. To copy that in later, use
+           the recovery phrase: cordelia sync carry <name> --from <device>";
 
 /// What is said of a record that does not count, in the place of a
 /// question (decision 2026-10-04 §9, step 3). `removed` is whether the
@@ -167,6 +167,17 @@ fn not_asked_says(row: &Row, removed: bool) -> String {
 const REMOVED_APART: &str = "  Another change that Cordelia read removed it. That change was made \
     separately from this one. Cordelia asks nothing of it, and brings back nothing that it wrote. \
     It stays removed.";
+
+/// What is said of a device that counts, where another change removed every
+/// device that added it: whoever holds one of those may have made this one.
+const ITS_ADDER_IS_REMOVED: &str = "  Another change that Cordelia read removed the device that \
+    added it. If you did not add this one yourself, answer `hands`.";
+
+/// Whether every device that added the one of `row` is one that a change
+/// has removed.
+fn added_by_removed_alone(row: &Row, removed_already: &dyn Fn(&[u8; 32]) -> bool) -> bool {
+    row.added_by.is_some() && row.adders().all(|adder| removed_already(&adder))
+}
 
 /// What is said of a record that does not count and whose key no change
 /// has removed.
@@ -421,6 +432,9 @@ pub const MADE_COMMAND: &str = "recover-made";
 const READ_WAITS: Duration = Duration::from_secs(60);
 
 /// What the node answered, or its refusal as this command's own error.
+/// **It is asked so before the change alone:** once the change is made,
+/// "nothing was made" is never true, and a node that does not answer is busy
+/// ([`TheNode`]).
 fn told(asked: anyhow::Result<Told>) -> anyhow::Result<Value> {
     match asked? {
         Told::Yes(answer) => Ok(answer),
@@ -428,24 +442,45 @@ fn told(asked: anyhow::Result<Told>) -> anyhow::Result<Value> {
     }
 }
 
-/// Read the channel whose secret is `secret` at every relay, through the
-/// node, and say of which relay it could not be read to its end. The
-/// proofs are made over `sessions`: where a connection has changed since
-/// those were said, they are asked for again, and the proofs are made
-/// again ([`read_with_secret`], decision 2026-10-04 §16). Returns what
-/// was handed, and what the node says of each relay.
-fn read_channel(
+/// Read the phrase's own channel, whose secret is `secret`, at every
+/// relay, through the node, for RECOVERY_PHRASE_READ_SECS at most, and say
+/// of which relay it could not be read to its end. The proofs are made
+/// over `sessions`: where a connection has changed since those were said,
+/// they are asked for again, and the proofs are made again
+/// ([`read_with_secret`], decision 2026-10-04 §16). Returns what was
+/// handed, and what the node says of each relay.
+fn read_phrase_channel(
     config_path: &str,
     secret: &[u8; 32],
     sessions: &mut Sessions,
     own: &[u8; 32],
-    what: &str,
 ) -> anyhow::Result<(Vec<CheckedEntry>, Vec<Value>)> {
-    let (entries, relays) = read_with_secret(config_path, secret, sessions, own)?;
+    let secs = RECOVERY_PHRASE_READ_SECS;
+    let (entries, relays) = read_with_secret(config_path, secret, sessions, own, secs)?;
     for (relay, read) in not_read_to_its_end(&relays) {
-        println!("  Could not read {what} at {relay} to its end ({read}).");
+        println!("  Could not read it at {relay} to its end ({read}).");
     }
     Ok((entries, relays))
+}
+
+/// Text of a field in which a relay may have chosen words, as why its
+/// read stopped: printed as a name is, it makes no line of its own
+/// (decision 2026-10-04 §16).
+fn relays_words(of: &Value, field: &str) -> String {
+    crate::history_cmd::printable(text(of, field))
+}
+
+/// The relays that a recovery asks for the lists of the changes before the
+/// one it recovers from (decision 2026-10-17 (recovery), rule 14.6), and
+/// those that it does not: **a relay at which it could not read that
+/// change's own list to its end is not waited for again.** Where that is
+/// every relay, each is asked.
+fn asked_for_the_lists_before(read: &PersonalRead) -> (Vec<String>, Vec<String>) {
+    let asked = read.at(&[ReadAs::Whole, ReadAs::NotHeld]);
+    match asked.is_empty() {
+        true => (read.at(&[ReadAs::Part, ReadAs::Nothing]), Vec::new()),
+        false => (asked, read.at(&[ReadAs::Part, ReadAs::Nothing])),
+    }
 }
 
 /// The relays at which a channel could not be read to its end, of what
@@ -462,7 +497,7 @@ fn not_read_to_its_end(relays: &[Value]) -> Vec<(String, String)> {
     relays
         .iter()
         .filter(|relay| !matches!(text(relay, "read"), "whole" | recover::NOT_HELD))
-        .map(|relay| (text(relay, "relay").into(), text(relay, "read").into()))
+        .map(|relay| (text(relay, "relay").into(), relays_words(relay, "read")))
         .collect()
 }
 
@@ -474,9 +509,11 @@ fn not_read_to_its_end(relays: &[Value]) -> Vec<(String, String)> {
 fn none_found_says(not_read: &[String]) -> String {
     if not_read.is_empty() {
         return "no relay that Cordelia reached has a change of this recovery phrase. There is \
-                nothing to recover from. Possibly these are not the words of your devices' \
-                recovery phrase. Or the relays dropped what they had. A relay drops what nobody \
-                used for 90 days. Nothing was done."
+                nothing to recover from there. If you used relays of your own, add them to this \
+                machine's configuration first. Then restart the node, and run `cordelia recover` \
+                again. Possibly these are not the words of your devices' recovery phrase. Or the \
+                relays dropped what they had. A relay drops what nobody used for 90 days. Nothing \
+                was done."
             .to_string();
     }
     format!(
@@ -485,11 +522,6 @@ fn none_found_says(not_read: &[String]) -> String {
          Run `cordelia recover` again. Nothing was done.",
         not_read.join(", ")
     )
-}
-
-/// A number of bytes, in MiB, to one place after the point.
-fn mib(bytes: u64) -> String {
-    format!("{:.1}", bytes as f64 / (1024.0 * 1024.0))
 }
 
 /// The mark of a holding that a relay answers under where it holds none
@@ -535,12 +567,13 @@ struct ReadingOn {
 impl ReadingOn {
     /// How a relay stands after the first round, of what the node said
     /// of it last, where it was asked in `readings` readings of that
-    /// round. It is read on where it was read in part and the read moved
-    /// on from the start, and where its connection changed.
+    /// round. It is read on where it was read in part, the read moved on
+    /// from the start and brought as much as a relay has to hand
+    /// ([`too_little`]), and where its connection changed.
     fn first(said: &Value, readings: u64) -> Self {
         let mut at = Self {
             relay: text(said, "relay").to_string(),
-            read: text(said, "read").to_string(),
+            read: relays_words(said, "read"),
             handed: entries_handed(said),
             bytes: bytes_handed(said),
             place: None,
@@ -565,11 +598,14 @@ impl ReadingOn {
         // is read in the next round, from the start, over the connection
         // there is then.
         at.changed = at.read == CONNECTION_CHANGED;
-        at.on = at.changed
-            || (at.read == "part"
-                && place
-                    .as_ref()
-                    .is_some_and(|(mark, next)| (mark.as_str(), *next) != (no_mark().as_str(), 0)));
+        let moved = at.read == "part"
+            && place
+                .as_ref()
+                .is_some_and(|(mark, next)| (mark.as_str(), *next) != (no_mark().as_str(), 0));
+        at.on = at.changed || (moved && !too_little(said));
+        if moved && !at.on {
+            at.why = Some(TOO_LITTLE.into());
+        }
         at.place = place;
         at
     }
@@ -580,7 +616,8 @@ impl ReadingOn {
     /// round.
     ///
     /// - **Read to its end** at a place under a mark: it stops there.
-    /// - **Read in part, and the place moved on:** it is asked again.
+    /// - **Read in part, and the place moved on:** it is asked again,
+    ///   where it handed as much as a relay has to ([`too_little`]).
     /// - **Read in part, and the place did not move** (the round ended
     ///   before a page, or at a page of which nothing is an entry of the
     ///   channel): that is no progress, and it is not asked again.
@@ -594,7 +631,8 @@ impl ReadingOn {
     ///   asked again, and stays as it was.
     fn round(&mut self, said: Option<&Value>) -> String {
         self.on = false;
-        let read = said.map(|said| text(said, "read")).unwrap_or_default();
+        let read = said.map(|said| relays_words(said, "read"));
+        let read = read.as_deref().unwrap_or_default();
         self.changed = read == CONNECTION_CHANGED;
         let place = said.and_then(place_of);
         // What it handed in the round counts, however the round ended.
@@ -641,6 +679,9 @@ impl ReadingOn {
             return self.in_part("it sent nothing more");
         }
         self.place = place;
+        if said.is_some_and(too_little) {
+            return self.in_part(TOO_LITTLE);
+        }
         self.on = true;
         format!("  {}: {} MiB read so far.", self.relay, mib(self.bytes))
     }
@@ -681,6 +722,23 @@ impl ReadingOn {
     }
 }
 
+/// Why a relay that was still sending is not read on.
+fn made_all_reads() -> String {
+    format!("Cordelia made all {RECOVERY_READ_ON_READS} reads")
+}
+
+/// Why a relay that hands too little in a reading is not read on.
+const TOO_LITTLE: &str = "it sends too little";
+
+/// Whether what the node said of a relay's reading in part is that it
+/// took all of its time and handed less than RECOVERY_READ_ON_MIN_BYTES
+/// (decision 2026-10-17 (recovery), rule 14.6): it is not read on. An entry
+/// that a relay hands twice counts once. A read that ended before its time,
+/// as where a connection was lost, is no slow relay's.
+fn too_little(said: &Value) -> bool {
+    said["out_of_time"] == true && bytes_handed(said) < RECOVERY_READ_ON_MIN_BYTES
+}
+
 /// The place that the node said a read reached at a relay: the mark and
 /// the place, where it said them.
 fn place_of(said: &Value) -> Option<(String, u64)> {
@@ -705,8 +763,9 @@ fn place_of(said: &Value) -> Option<(String, u64)> {
 ///    as a relay counts it against its cap.
 /// 3. **It stops at a relay that has handed the channel to its end or
 ///    holds none of it, at one that was not reached in a round, at one
-///    where a round did not move the place, and at one that has been
-///    asked in RECOVERY_READ_ON_READS rounds:** each relay has its own
+///    where a round did not move the place, at one that handed too little
+///    in a round ([`too_little`]), and at one that has been asked in
+///    RECOVERY_READ_ON_READS rounds:** each relay has its own
 ///    count, so what one relay does never costs another a reading. **In a
 ///    round after the first, a relay whose connection changed is asked
 ///    again in the next round,** from where it was, over the connection
@@ -816,10 +875,10 @@ fn read_on(
             if relay.readings >= RECOVERY_READ_ON_READS {
                 let made = match relay.changed {
                     true => format!(
-                        "Cordelia made all {RECOVERY_READ_ON_READS} reads, and its connection \
-                         changed at the last read"
+                        "{}, and its connection changed at the last read",
+                        made_all_reads()
                     ),
-                    false => format!("Cordelia made all {RECOVERY_READ_ON_READS} reads"),
+                    false => made_all_reads(),
                 };
                 say(relay.in_part(&made));
             }
@@ -905,12 +964,12 @@ struct PersonalRead {
 impl PersonalRead {
     fn of(relays: &[Value]) -> Self {
         let of = |relay: &Value| {
-            let (name, said) = (text(relay, "relay"), text(relay, "read"));
-            (name.to_string(), read_as(relay), said.to_string())
+            let (name, said) = (text(relay, "relay"), relays_words(relay, "read"));
+            (name.to_string(), read_as(relay), said)
         };
         let why = relays.iter().filter_map(|relay| {
-            let why = relay["why"].as_str()?;
-            Some((text(relay, "relay").to_string(), why.to_string()))
+            relay["why"].as_str()?;
+            Some((text(relay, "relay").to_string(), relays_words(relay, "why")))
         });
         let keys = relays.iter().filter_map(|relay| {
             let key = relay["key"].as_str()?;
@@ -942,6 +1001,19 @@ impl PersonalRead {
             None => relay,
         };
         self.at(known).into_iter().map(named).collect()
+    }
+
+    /// The relays that did not answer, or that sent too little: each that
+    /// was not read to its end, but for one that was still sending as it
+    /// should at the last of the readings that Cordelia makes.
+    fn fell_short(&self) -> Vec<String> {
+        let paced = |relay: &String| {
+            let why = self.why.iter().find(|(of, _)| of == relay);
+            why.is_some_and(|(_, why)| *why == made_all_reads())
+        };
+        let mut short = self.at(&[ReadAs::Part, ReadAs::Nothing]);
+        short.retain(|relay| !paced(relay));
+        short
     }
 
     /// The relays of which `known` is what is known, each by its name.
@@ -1019,12 +1091,13 @@ const A_MISSING_DEVICE: &str = "Cordelia does not ask about a device that is not
 /// the name comes in by the command that names its removed key, with the
 /// phrase, and what a device that the person still has holds of it comes
 /// once that device is added again.
-const A_MISSING_NAME: &str = "Cordelia does not copy over a name that is not in what it read. To \
-                              copy in what a device that is gone wrote under it, run `cordelia \
-                              sync carry <name> --from <device>` with the recovery phrase. A \
-                              device that you still have keeps what it wrote under the name. \
-                              That comes back when you add the device again and map a folder \
-                              here to the name.";
+const A_MISSING_NAME: &str = "Cordelia does not copy over a name that is not in what it read. \
+                              After the recovery, `cordelia sync carry --from <device>` lists \
+                              the names of a device that is gone. To copy in what it wrote under \
+                              one, run `cordelia sync carry <name> --from <device>` with the \
+                              recovery phrase. A device that you still have keeps what it wrote \
+                              under the name. That comes back when you add the device again and \
+                              map a folder here to the name.";
 
 /// What a recovery read of the personal channels, for what it says
 /// before its yes of what it could not read (decision 2026-10-04 §16),
@@ -1052,6 +1125,12 @@ struct WasRead {
     /// such a channel, or the node says nothing of any relay, nothing of
     /// it was read.
     before_at_no_relay: Vec<u64>,
+    /// The relays that fell short where those were read
+    /// ([`cordelia_api::carrying::fell_short`]).
+    before_short: Vec<String>,
+    /// How many relays the node said anything of where the phrase's own
+    /// channel was read: every one that this machine is set up with.
+    relays: usize,
 }
 
 impl WasRead {
@@ -1064,6 +1143,7 @@ impl WasRead {
             phrase_not_read: not_read_at(phrase),
             latest,
             number,
+            relays: phrase.len(),
             personal,
             ..Default::default()
         }
@@ -1072,9 +1152,11 @@ impl WasRead {
     /// Note what was read of the personal channel of a generation
     /// before, of the change numbered `number`: `relays` is what the node
     /// says of each relay ([`Self::before`],
-    /// [`Self::before_at_no_relay`]).
-    fn read_before(&mut self, number: u64, relays: &[Value]) {
-        let not_read = not_read_at(relays);
+    /// [`Self::before_at_no_relay`]), and `not_asked` the relays that were
+    /// not asked for it ([`asked_for_the_lists_before`]).
+    fn read_before(&mut self, number: u64, relays: &[Value], not_asked: &[String]) {
+        let mut not_read = not_read_at(relays);
+        not_read.extend(not_asked.iter().cloned());
         if !not_read.is_empty() {
             self.before.push((number, not_read));
         }
@@ -1187,6 +1269,32 @@ impl WasRead {
                 not_read.join(", ")
             ));
         }
+        if !self.before.is_empty() {
+            lines.push(
+                "After the recovery, `cordelia sync carry --from <device>` lists the names of a \
+                 device that is gone."
+                    .to_string(),
+            );
+        }
+        // How each relay that fell short is left out, while nothing is made
+        // (decision 2026-10-17 (recovery), rule 14.8).
+        let mut at: Vec<String> = self.phrase_not_read.clone();
+        at.extend(of.fell_short());
+        at.extend(self.before_short.iter().cloned());
+        let mut once = HashSet::new();
+        at.retain(|relay| once.insert(relay.clone()));
+        if !at.is_empty() {
+            let mut says = format!(
+                "To read it with this recovery, answer no. Then run `cordelia recover` again when \
+                 {} answers as it should.",
+                at.join(", ")
+            );
+            if let Some(out) = taken_out_says(&at, self.relays.max(of.relays.len())) {
+                says.push(' ');
+                says.push_str(&out);
+            }
+            lines.push(says);
+        }
         lines
     }
 }
@@ -1195,8 +1303,9 @@ impl WasRead {
 /// says which to recover from (decision 2026-10-04 §9, step 2):
 /// `on_neither` is how many more changes the relays hold that are on the
 /// chain of neither of the two. And what the recovery does with the two:
-/// **what the devices of the other had not sent comes back only by
-/// adding them again.**
+/// it reads what the devices it asks about sent under either (decision
+/// 2026-10-17 (recovery), rule 14.10), and **what the devices of the other
+/// had not sent comes back only by adding them again.**
 fn apart_lines(on_neither: usize) -> Vec<String> {
     let mut lines = Vec::new();
     if on_neither > 0 {
@@ -1210,17 +1319,24 @@ fn apart_lines(on_neither: usize) -> Vec<String> {
     }
     lines.push(
         "You choose one of them to recover from. The change that the recovery makes settles the \
-         two. Each device that either change removed stays removed. The devices of the other \
-         change that Cordelia does not ask about here are in no list after it. What they wrote \
-         and did not send to a relay comes back only when you add them again."
+         two. Each device that either change removed stays removed. Cordelia also copies in what \
+         the devices that it asks about here wrote under the other change. The devices of the \
+         other change that Cordelia does not ask about here are in no list after it. What they \
+         wrote and did not send to a relay comes back only when you add them again."
             .to_string(),
     );
     lines
 }
 
 /// A statement's lists, a line each, read from the statement: each key
-/// with the first four words of its fingerprint.
-fn lists_lines(statement: &Statement, own: &[u8; 32]) -> anyhow::Result<Vec<String>> {
+/// with the first four words of its fingerprint. A removed key is listed
+/// bare in a statement, and is shown beside the name that `label_of` says
+/// its row was shown by, where it had one.
+fn lists_lines(
+    statement: &Statement,
+    own: &[u8; 32],
+    label_of: impl Fn(&[u8; 32]) -> String,
+) -> anyhow::Result<Vec<String>> {
     let lists = lists_of(statement)?;
     let mut out = vec![format!("  made on {}", lists.made_on.named())];
     out.push(format!("  devices ({}):", lists.devices.len()));
@@ -1235,7 +1351,11 @@ fn lists_lines(statement: &Statement, own: &[u8; 32]) -> anyhow::Result<Vec<Stri
         out.push(format!("  removed devices ({}):", statement.removed.len()));
     }
     for key in &statement.removed {
-        out.push(format!("    ({})", fingerprint::shown(key)));
+        let known = match label_of(key) {
+            label if label.is_empty() => String::new(),
+            label => format!(", {label:?}"),
+        };
+        out.push(format!("    ({}){known}", fingerprint::shown(key)));
     }
     Ok(out)
 }
@@ -1316,16 +1436,33 @@ fn row_says(rows: &[Row], answers: &[Answer], at: usize, number: u64) -> String 
             }
         ),
     };
+    let too: Vec<String> = row
+        .also_by
+        .iter()
+        .map(|(adder, at, label)| {
+            let adder = named(&label_of(adder), adder);
+            format!(
+                "  {adder} added it too, at {}, and named it {label:?}.",
+                time_of(*at)
+            )
+        })
+        .collect();
+    more.extend(too.iter().map(String::as_str));
     if row.signed_a_record {
         more.push(
             "  Cordelia does not show a device that it added. A device that does not count adds \
              nothing.",
         );
     }
+    // How much it signed is nothing that a person can weigh. That it signed
+    // nothing is: it never joined, or no relay has what it sent.
     let mut says = format!(
-        "\n{}, {whose}. It signed {} in the list of devices and names of that change.",
+        "\n{}, {whose}.{}",
         named(label, &row.key),
-        counted(row.signed, "entry").replace("entrys", "entries")
+        match row.signed {
+            0 => " It wrote nothing that Cordelia read.",
+            _ => "",
+        }
     );
     for line in more {
         says.push('\n');
@@ -1359,6 +1496,9 @@ fn asks_of(at: &Terminal, says: &str) -> anyhow::Result<Answer> {
 /// every record that it read, how many keys have no row at all and how
 /// many rows are of a key one of whose records went ([`no_row_says`]);
 /// the names that are carried, and those that are left; and what stops.
+/// **The names stand first:** a device can have listed as many as it likes,
+/// and what Cordelia says for itself stands after them, nearest to the yes
+/// (decision 2026-10-17 (recovery), rule 14.7).
 ///
 /// `was_read` is what was read of the personal channels, relay by relay.
 /// **What could not be read is said here** ([`WasRead::lines`], decision
@@ -1408,6 +1548,67 @@ fn will_do_lines(
         })
         .map(|(_, row)| row)
         .collect();
+    match names.carried.is_empty() {
+        // Names are listed, and none of them is carried: "none is
+        // listed" is said only where none is. The line for the names
+        // that are left says which they are, and why.
+        true if !names.only_other_hands.is_empty() => {
+            lines.push("\nCordelia copies over no name.".into())
+        }
+        true => lines.push(match was_read.to_the_end() {
+            true => "\nCordelia copies over no name. Your devices list no name.".to_string(),
+            false => "\nCordelia copies over no name. No name is listed in what Cordelia read."
+                .to_string(),
+        }),
+        // Under the line that says what the recovery brings back: first the
+        // names that the change recovered from lists.
+        false => {
+            let listed = names.carried.len().saturating_sub(names.only_before);
+            let (listed, before) = names.carried.split_at(listed);
+            if !listed.is_empty() {
+                lines.push(format!(
+                    "  {}: {}",
+                    counted(listed.len(), "name"),
+                    names_said(listed)
+                ));
+            }
+            if !before.is_empty() {
+                lines.push(format!(
+                    "  {} from earlier changes. This machine keeps {}: {}",
+                    counted(before.len(), "name"),
+                    match before.len() {
+                        1 => "it if something comes back in it",
+                        _ => "those in which something comes back",
+                    },
+                    names_said(before)
+                ));
+            }
+        }
+    }
+    if !names.over_the_bound.is_empty() {
+        lines.push(format!(
+            "{} left out, beyond the {RECOVERY_MAX_NAMES} that a recovery copies over: {}. After \
+             the recovery, `cordelia sync carry --from <device>` lists the names of a device that \
+             is gone.",
+            match names.over_the_bound.len() {
+                1 => "1 name is".to_string(),
+                n => format!("{n} names are"),
+            },
+            names_said(&names.over_the_bound)
+        ));
+    }
+    if !names.only_other_hands.is_empty() {
+        let (left, them) = match names.only_other_hands.len() {
+            1 => ("1 name is".to_string(), "it"),
+            n => (format!("{n} names are"), "them"),
+        };
+        lines.push(format!(
+            "{left} left out. Only devices that Cordelia copies in nothing from, or that do not \
+             count, list {them}: {}. After the recovery, `cordelia sync carry --from <device>` \
+             lists the names of one of them.",
+            names_said(&names.only_other_hands)
+        ));
+    }
     match from.is_empty() {
         true => lines.push(
             "\nThis recovery brings back nothing that those devices wrote. What a device that is \
@@ -1417,15 +1618,14 @@ fn will_do_lines(
                 .to_string(),
         ),
         false => lines.push(format!(
-            "\nCordelia copies in what these devices wrote, as the relays have it now: {}.",
+            "It copies in what these devices wrote, as the relays have it now: {}.",
             shown(from)
         )),
     }
     if !nothing.is_empty() {
         lines.push(format!(
-            "It copies in nothing from: {}. What they wrote comes in only with `cordelia sync \
-             carry <name> --from <device>`. Until then, where one of them wrote over a version \
-             of another device, Cordelia copies over that older version.",
+            "It copies in nothing from: {}. Where one of them wrote over a version of another \
+             device, you get that older version.",
             shown(nothing)
         ));
     }
@@ -1438,57 +1638,13 @@ fn will_do_lines(
         ));
     }
     lines.extend(no_row_says(generation, was_read.number));
-    let said = |all: &[String]| -> String {
-        let all: Vec<String> = all.iter().map(|name| file_shown(name)).collect();
-        all.join(", ")
-    };
-    match names.carried.is_empty() {
-        // Names are listed, and none of them is carried: "none is
-        // listed" is said only where none is. The line for the names
-        // that are left says which they are, and why.
-        true if !names.only_other_hands.is_empty() => {
-            lines.push("Cordelia copies over no name.".into())
-        }
-        true => lines.push(match was_read.to_the_end() {
-            true => "Cordelia copies over no name. Your devices list no name.".to_string(),
-            false => {
-                "Cordelia copies over no name. No name is listed in what Cordelia read.".to_string()
-            }
-        }),
-        false => lines.push(format!(
-            "Cordelia copies over {}: {}.",
-            counted(names.carried.len(), "name"),
-            said(&names.carried)
-        )),
-    }
     lines.extend(was_read.lines());
     // R2, with the lines that say how the personal channel was read
     // (decision 2026-10-19 §4, rule 10).
     lines.extend(carried_elsewhere.map(str::to_string));
-    if !names.over_the_bound.is_empty() {
-        lines.push(format!(
-            "{} left out, beyond the {RECOVERY_MAX_NAMES} that a recovery copies over: {}.",
-            match names.over_the_bound.len() {
-                1 => "1 name is".to_string(),
-                n => format!("{n} names are"),
-            },
-            said(&names.over_the_bound)
-        ));
-    }
-    if !names.only_other_hands.is_empty() {
-        let (left, them) = match names.only_other_hands.len() {
-            1 => ("1 name is".to_string(), "it"),
-            n => (format!("{n} names are"), "them"),
-        };
-        lines.push(format!(
-            "{left} left out. Only devices that Cordelia copies in nothing from, or that do not \
-             count, list {them}: {}.",
-            said(&names.only_other_hands)
-        ));
-    }
     lines.push(
-        "Every other device of yours stops when it learns of this change. Add each one that you \
-         still have again from this machine, by hand."
+        "Every other device of yours stops when it learns of this. Add each one that you still \
+         have again by hand."
             .to_string(),
     );
     lines
@@ -1552,20 +1708,16 @@ fn at_a_row(
         return AtARow::Asks(for_room_says(rows, answers, at, number, left));
     }
     let mut says = says;
-    // What was said of the device that added it bears on it.
-    let adders_answer = rows[at]
-        .added_by
-        .and_then(|(adder, _)| rows.iter().position(|row| row.key == adder))
-        .is_some_and(|adder| {
-            let mut so_far = answers.to_vec();
-            so_far.push(Answer::Have);
-            recover::in_other_hands(rows, &so_far, adder)
-        });
-    if adders_answer {
+    // What was said of the devices that added it bears on it: where each
+    // may be in someone else's hands (rule 14.9).
+    if recover::in_other_hands(rows, answers, at) {
         says.push_str(
             "\n  A device that is possibly in someone else's hands added it. Cordelia brings \
              back nothing that it wrote, whatever your answer.",
         );
+    } else if added_by_removed_alone(&rows[at], removed_already) {
+        says.push('\n');
+        says.push_str(ITS_ADDER_IS_REMOVED);
     }
     AtARow::Asks(says)
 }
@@ -1604,24 +1756,219 @@ fn labels_for_the_node(generation: &Generation, answers: &[Answer], own: &[u8; 3
         // A row that counts is not asked about only where another change
         // removed it (`at_a_row`).
         "gone": labelled(|_, said| matches!(said, Answer::Lost | Answer::OtherHands)),
+        // Those of them that someone else may have.
+        "hands": labelled(|_, said| *said == Answer::OtherHands),
         "removed_apart": labelled(|row, said| row.counts && *said == Answer::NotAsked),
         "still_have": labelled(|_, said| *said == Answer::Have),
         "not_shown": not_shown,
     })
 }
 
+/// The generations that a recovery reads, and whose secrets the machine
+/// keeps, each by its statement's number: the one it recovers from first;
+/// then one made apart from it that the recovery settles (decision
+/// 2026-10-17 (recovery), rule 14.10); then those before either, the newest
+/// first. Each secret once, and RECOVERY_MAX_LEFT_SECRETS at most.
+fn generations_read<'a>(
+    from: (u64, &'a ForPhrase),
+    apart: Option<(u64, &'a ForPhrase)>,
+) -> Vec<(u64, &'a [u8; 32])> {
+    let its_own = |(number, of): (u64, &'a ForPhrase)| (number, &of.secret);
+    let mut all = vec![its_own(from)];
+    all.extend(apart.map(its_own));
+    let both = std::iter::once(from).chain(apart);
+    let mut earlier: Vec<(u64, &'a [u8; 32])> = both
+        .flat_map(|(_, of)| of.earlier.iter().map(|one| (one.number, &one.secret)))
+        .collect();
+    earlier.sort_by_key(|(number, _)| std::cmp::Reverse(*number));
+    all.extend(earlier);
+    let mut once = HashSet::new();
+    all.retain(|(_, secret)| once.insert(*secret));
+    all.truncate(RECOVERY_MAX_LEFT_SECRETS);
+    all
+}
+
+/// Whether what a recovery hands its node fits one request (decision
+/// 2026-10-17 (recovery), rule 14.5): `handed` with the names and the keys
+/// of its word, `names` and `takes`, comes to half of what a request holds
+/// at most. The other half is for the change, its secrets and what frames
+/// them, which are of fixed sizes and come to far less.
+fn fits_one_request(handed: &Value, names: &[String], takes: &[[u8; 32]]) -> bool {
+    let word =
+        json!({ "names": names, "takes": takes.iter().map(hex::encode).collect::<Vec<_>>() });
+    // The word is written as text in the body, where its quotes are escaped.
+    let sized = json!({ "handed": handed, "word": word.to_string() });
+    sized.to_string().len() <= LOCAL_API_BODY_MAX_BYTES / 2
+}
+
+/// From how many entries a list of devices and names on, a recovery says that
+/// it works through them: fewer take no time that a person notices.
+const SAID_OF_A_LIST: usize = 1000;
+
+/// What is asked at the end (decision 2026-10-17 (recovery), rule 14.7). The
+/// node makes the recovery, and goes on by itself once it is asked to.
+const RECOVER_ASKS: &str = "\nAfter a yes, Ctrl-C stops this command, but not the recovery.\n\
+                            Recover on this machine?";
+
+/// What is said where it does not fit.
+const TOO_LARGE_TO_HAND: &str = "this recovery is too large for one request to the node. The \
+                                 recovery phrase signed nothing, and nothing was made.";
+
+/// What became of a recovery whose answer was lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Became {
+    /// The node made it.
+    Made,
+    /// The node does not make it: it did not take the request, or refused
+    /// it.
+    NotMade,
+    /// The node does not answer.
+    NotKnown,
+}
+
+/// What is said where the node did not make it.
+const NOT_TAKEN: &str = "the node did not make this recovery, and does not make it now. Nothing was \
+                         made. Run `cordelia recover` again.";
+
+/// What is said where the node does not answer.
+const NOT_KNOWN: &str = "the node does not answer, so Cordelia does not know if it made the \
+                         recovery. Run `cordelia devices` to see if this machine is under a \
+                         recovery phrase, and which change it is on. If it is under none, run \
+                         `cordelia recover` again.";
+
+/// How many times in a row a node that does not answer is asked.
+const ASKED_WITH_NO_ANSWER: usize = 15;
+
+/// Ask the node what became of a recovery whose answer was lost, until it
+/// is known (decision 2026-10-17 (recovery), rule 14.5). `ask` gives
+/// whether the node still makes a recovery, and whether the one handed is
+/// the latest change it keeps; `None` where the node does not answer.
+///
+/// **A recovery that the node refused is never said to be one that it may
+/// still make.** While the node makes one it is waited for: it reads at the
+/// relays for no longer than a carry may, and then applies the change.
+fn became_of_it(mut ask: impl FnMut() -> Option<(bool, bool)>, pause: impl Fn()) -> Became {
+    let (mut no_answer, mut not_made) = (0, 0);
+    loop {
+        pause();
+        match ask() {
+            Some((_, true)) => return Became::Made,
+            Some((true, false)) => (no_answer, not_made) = (0, 0),
+            // Said twice, since a request can be on its way to its answer.
+            Some((false, false)) if not_made > 0 => return Became::NotMade,
+            Some((false, false)) => (no_answer, not_made) = (0, 1),
+            None if no_answer + 1 >= ASKED_WITH_NO_ANSWER => return Became::NotKnown,
+            None => no_answer += 1,
+        }
+    }
+}
+
+/// What the node says of the recovery whose change entry is `made`
+/// ([`became_of_it`]): first whether it makes one now, and then which
+/// change it keeps, so that one that ends between the two is seen.
+fn asked_of_it(config_path: &str, made: &[u8; 32]) -> Option<(bool, bool)> {
+    let asks = |path: &str| {
+        let asked = api_post_told(config_path, path, json!({}), Some(Duration::from_secs(3)));
+        match asked {
+            Ok(Told::Yes(answer)) => Some(answer),
+            _ => None,
+        }
+    };
+    let making = asks("/api/v1/recover/progress")?["making"].as_bool()?;
+    let latest = asks("/api/v1/devices/list")?;
+    Some((making, latest["latest"] == hex::encode(made).as_str()))
+}
+
+/// What the node says before a recovery asks anything. Where a recovery is
+/// being made here already, by a run of this command that was stopped after
+/// its yes, it is waited for first (decision 2026-10-17 (recovery), rule
+/// 14.5).
+fn what_the_node_says(config_path: &str, own: &[u8; 32]) -> anyhow::Result<Value> {
+    let mut said = false;
+    loop {
+        let asked = told(api_post_told(
+            config_path,
+            "/api/v1/recover/look",
+            json!({}),
+            Some(READ_WAITS),
+        ))?;
+        names_this_device(&asked, own)?;
+        if asked["making"] != true {
+            if said && asked["recovered"].is_null() {
+                println!("{IT_WAS_NOT_MADE}");
+            }
+            return Ok(asked);
+        }
+        if !said {
+            println!("{MAKES_ONE_NOW}");
+            said = true;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// What is said where the node did not make it after all: no relay answered,
+/// or it was refused.
+const IT_WAS_NOT_MADE: &str = "The node did not make that recovery. Nothing was made. This \
+                               command now begins again.\n";
+
+/// What is said while a recovery that an earlier run asked for is made.
+const MAKES_ONE_NOW: &str = "This machine makes a recovery now. An earlier `cordelia recover` \
+                             began it, after your yes. Cordelia waits until it is made...";
+
+/// `cordelia recover` on a machine that has recovered already, at the change
+/// numbered `number` (decision 2026-10-17 (recovery), rule 14.5): after a
+/// Ctrl-C, or a power cut. **It says what that recovery did, and how what is
+/// missing is brought in.** While the node knows what the copy did, this goes
+/// on as the first run would have. Once the node has started again it knows
+/// that no more, and what it has in its database is said all the same: whom
+/// a reset left out, which no other command says, and what is left to do.
+fn recovered_already(config_path: &str, number: u64, asked: &Value) -> anyhow::Result<()> {
+    println!("This machine has already recovered (change {number}). Nothing more is made.");
+    let node = TheNode(config_path);
+    let knows = node.progress()?["look"]["change"].as_u64() == Some(number);
+    if !knows {
+        println!(
+            "{}",
+            match asked["cut_off"] == true {
+                true => CUT_OFF,
+                false => "The copy ended.",
+            }
+        );
+    }
+    println!("{WHAT_IS_MISSING}");
+    if knows {
+        std::process::exit(recover_made(config_path, number, None));
+    }
+    let seen = node.look()?;
+    if seen["change"].as_u64() == Some(number) {
+        for line in left_out_by_a_reset(&seen).chain(to_do_lines(&seen)) {
+            println!("{line}");
+        }
+    }
+    Ok(())
+}
+
+/// What is said where the node stopped before a recovery's copy had ended.
+const CUT_OFF: &str = "The node stopped before it had copied in everything. The copy does not \
+                       start again by itself. This machine keeps what it copied in, and sends it.";
+
+/// How what a recovery did not bring back is brought in afterwards.
+const WHAT_IS_MISSING: &str = "If something is missing, run `cordelia devices` to see your removed \
+                               devices. Then run `cordelia sync carry --from <device>` to list \
+                               the names of one of them. To copy in what it wrote under a name, \
+                               run `cordelia sync carry <name> --from <device>` with the recovery \
+                               phrase. This works for about 90 days after the recovery.";
+
 /// `cordelia recover` (see the module's documentation).
 pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
     let at = Terminal::for_a_phrase()?;
     refuse_before_a_phrase(config_path)?;
     let own = own_key(config_path)?;
-    let asked = told(api_post_told(
-        config_path,
-        "/api/v1/recover/look",
-        json!({}),
-        Some(READ_WAITS),
-    ))?;
-    names_this_device(&asked, &own)?;
+    let asked = what_the_node_says(config_path, &own)?;
+    if let Some(number) = asked["recovered"].as_u64() {
+        return recovered_already(config_path, number, &asked);
+    }
     if asked["follows_a_phrase"] != false {
         anyhow::bail!(
             "this device is already under a recovery phrase. `cordelia recover` is for a machine \
@@ -1655,10 +2002,10 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
 
     // 1. The phrase, and its own channel at every relay.
     let phrase = typed_phrase(&at)?;
-    println!("Cordelia reads the recovery phrase's own channel at each relay...");
+    println!("Cordelia asks each relay for your last change...");
     let (handed, phrase_read) = {
         let secret = phrase.channel_secret()?;
-        read_channel(config_path, &secret, &mut sessions, &own, "it")?
+        read_phrase_channel(config_path, &secret, &mut sessions, &own)?
     };
     let not_read = not_read_at(&phrase_read);
 
@@ -1688,7 +2035,7 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
             for (n, candidate) in [(1, &found.from), (2, other)] {
                 let statement = &candidate.statement.statement;
                 println!("\n{n}. Change {}:", statement.number);
-                for line in lists_lines(statement, &own)? {
+                for line in lists_lines(statement, &own, |_| String::new())? {
                     println!("{line}");
                 }
             }
@@ -1715,8 +2062,8 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
     let statement = from.statement.statement.clone();
     let statement_key = phrase.statement_key()?;
     println!(
-        "\nCordelia recovers from change {}. It reads the list of devices and names at each \
-         relay...",
+        "\nCordelia recovers from change {}. It asks each relay for the list of your devices and \
+         names...",
         statement.number
     );
     let (generation, personal_read) = {
@@ -1738,6 +2085,13 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
         if let Some(refusal) = personal_not_read_says(statement.number, &personal_read) {
             anyhow::bail!("{refusal}");
         }
+        // A list that a device filled takes seconds, and that is said.
+        if handed.len() >= SAID_OF_A_LIST {
+            println!(
+                "Cordelia works through {} entries of that list...",
+                handed.len()
+            );
+        }
         let now = chrono::Utc::now().timestamp();
         let read =
             recover::read_generation(&from, &statement_key, &for_phrase.secret, &handed, now)?;
@@ -1745,9 +2099,8 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
     };
     let rows = &generation.rows;
     println!(
-        "\nThese are the devices of change {}, and those added since, each with its fingerprint \
-         words. Each name is the name that the device which added it gave it. The fingerprint \
-         words tell two devices apart.\n\n{THREE_ANSWERS}",
+        "\nThese are your devices as of change {}, and those added since. The device that added \
+         one gave it its name. The fingerprint words tell two devices apart.\n\n{THREE_ANSWERS}",
         statement.number
     );
     // Before anything is asked: whether the answers could all be kept,
@@ -1786,25 +2139,52 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
 
     // The names: those of this generation, and those of the generations
     // before, where a key in either list of this statement listed them.
-    let excluded: Vec<[u8; 32]> = (0..rows.len())
-        .filter(|at_row| recover::in_other_hands(rows, &answers, *at_row))
-        .map(|at_row| rows[at_row].key)
-        .collect();
-    let mut before: Vec<Vec<String>> = Vec::new();
     // What was read of the personal channels, for what is said before
     // the yes: nothing refuses for a generation before.
+    let (asked_before, not_asked) = asked_for_the_lists_before(&personal_read);
     let mut was_read = WasRead::of(statement.number, personal_read, &phrase_read, latest);
-    for earlier in &for_phrase.earlier {
-        let personal = Zeroizing::new(derive::personal_secret(&earlier.secret)?);
-        let what = format!("the list of devices and names of change {}", earlier.number);
-        let (handed, relays) = read_channel(config_path, &personal, &mut sessions, &own, &what)?;
-        was_read.read_before(earlier.number, &relays);
-        before.push(recover::names_before(
-            &handed,
-            &earlier.secret,
-            earlier.number,
-            |key| (statement.lists(key) || statement.removes(key)) && !excluded.contains(key),
-        )?);
+    // The secrets of the change recovered from, of one made apart that the
+    // recovery settles, and of those before them, which this machine is to
+    // keep and the look reads (decision 2026-10-17 (recovery), rule 14.10).
+    let apart_for_phrase = match &apart {
+        Some(other) => Some((
+            other.statement.statement.number,
+            read_with(&phrase, &other.entry)
+                .map_err(not_this_phrases)?
+                .1,
+        )),
+        None => None,
+    };
+    let generations = generations_read(
+        (statement.number, &for_phrase),
+        apart_for_phrase.as_ref().map(|(number, of)| (*number, of)),
+    );
+    let mut before: Vec<Vec<recover::ListOf>> = Vec::new();
+    if generations.len() > 1 {
+        println!(
+            "\nCordelia reads the lists of names of {} at the relays...",
+            counted(generations.len() - 1, "other change")
+        );
+        let personal: Result<Vec<Zeroizing<[u8; 32]>>, _> = generations[1..]
+            .iter()
+            .map(|(_, secret)| derive::personal_secret(secret).map(Zeroizing::new))
+            .collect();
+        let personal = personal?;
+        let (handed, by_change) = read_with_secrets(
+            config_path,
+            &personal.iter().map(|secret| &**secret).collect::<Vec<_>>(),
+            &mut sessions,
+            &own,
+            Some(&asked_before),
+            CARRY_READ_MAX_SECS,
+        )?;
+        was_read.before_short = cordelia_api::carrying::fell_short(by_change.iter().flatten());
+        for ((number, secret), relays) in generations[1..].iter().zip(&by_change) {
+            was_read.read_before(*number, relays, &not_asked);
+            before.push(recover::lists_before(&handed, secret, *number, |key| {
+                statement.lists(key) || statement.removes(key)
+            })?);
+        }
     }
     let names = recover::names_in_order(&generation, &answers, &before, RECOVERY_MAX_NAMES);
     let takes = recover::takes(rows, &answers);
@@ -1824,12 +2204,31 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
         &kem,
     )?;
     let signs = Statement::from_bytes(prepared.bytes())?;
-    println!(
-        "\nThe change that the recovery phrase will sign (change {}):",
-        signs.number
-    );
-    for line in lists_lines(&signs, &own)? {
-        println!("{line}");
+    // What it brings back of the shared channels, and the acts of the
+    // devices it removes (decision 2026-10-10 §3.5).
+    let labels = labels_for_the_node(&generation, &answers, &own);
+    let labelled = |field: &str| -> Vec<([u8; 32], String)> {
+        list(&labels, field)
+            .filter_map(|one| {
+                let key: [u8; 32] = hex::decode(one["key"].as_str()?).ok()?.try_into().ok()?;
+                Some((key, one["label"].as_str().unwrap_or_default().to_string()))
+            })
+            .collect()
+    };
+    let shared = cordelia_api::shared_anew::shared_at_a_recovery(
+        &generation.lists,
+        &labelled("gone"),
+        &labelled("hands")
+            .iter()
+            .map(|(key, _)| *key)
+            .collect::<Vec<_>>(),
+        &labelled("still_have"),
+    )?;
+    if !shared.brings.is_empty() || !names.carried.is_empty() {
+        println!("\nThis recovery brings back:");
+    }
+    for line in shared.brings.iter().chain(&shared.waits) {
+        println!("{}", crate::history_cmd::printable(line));
     }
     let (cut_short, carried_elsewhere) = judged_before_the_yes(&generation, &was_read, &asked);
     for line in will_do_lines(
@@ -1842,26 +2241,29 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
     ) {
         println!("{line}");
     }
-    // What it brings back of the shared channels, and the acts of the
-    // devices it removes (decision 2026-10-10 §3.5).
-    let labels = labels_for_the_node(&generation, &answers, &own);
-    let labelled = |field: &str| -> Vec<([u8; 32], String)> {
-        list(&labels, field)
-            .filter_map(|one| {
-                let key: [u8; 32] = hex::decode(one["key"].as_str()?).ok()?.try_into().ok()?;
-                Some((key, one["label"].as_str().unwrap_or_default().to_string()))
-            })
-            .collect()
-    };
-    let shared_lines = cordelia_api::shared_anew::recovery_lines(
-        &generation.lists,
-        &labelled("gone"),
-        &labelled("still_have"),
-    )?;
-    for line in shared_lines.iter().flat_map(|line| line.split('\n')) {
-        println!("{}", crate::history_cmd::printable(line));
+    // What the node is handed beside the change, its secrets and the word
+    // is known now, and fits one request, or the phrase signs nothing
+    // (rule 14.5).
+    let gone_keys: Vec<[u8; 32]> = labelled("gone").into_iter().map(|(key, _)| key).collect();
+    let mut handed = labels.clone();
+    handed["shared_list"] =
+        match cordelia_api::lists::taken_at_a_recovery(&generation.lists, &gone_keys)? {
+            Some(list) => hex::encode(list).into(),
+            None => Value::Null,
+        };
+    handed["only_before"] = names.only_before.into();
+    handed["left_out"] = (names.over_the_bound.len() + names.only_other_hands.len()).into();
+    if !fits_one_request(&handed, &names.carried, &takes) {
+        anyhow::bail!(TOO_LARGE_TO_HAND);
     }
-    if !at.yes("\nRecover on this machine?")? {
+    let known = |key: &[u8; 32]| {
+        let row = rows.iter().find(|row| row.key == *key);
+        row.map_or(String::new(), |row| {
+            recover::label_shown(rows, &answers, row).to_string()
+        })
+    };
+    let lists = lists_lines(&signs, &own, known)?;
+    if !yes_to_the_change(&at, signs.number, &lists, RECOVER_ASKS)? {
         println!("{NOT_A_YES}");
         return Ok(());
     }
@@ -1883,73 +2285,70 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
     let word = Word::give(&phrase, &own, &entry.id(), allows.says()?, now)?;
     drop(phrase);
 
-    // The secrets that the machine keeps: of the generation recovered
-    // from, and of those before it that its entry gave the phrase.
-    // (Each is written from where it lies: no copy of it is made on the
-    // way, and the text that is made of it is overwritten once it is
-    // sent.)
-    let mut left = vec![json!({
-        "number": statement.number,
-        "secret": hex::encode(&for_phrase.secret[..]),
-    })];
-    for earlier in &for_phrase.earlier {
-        left.push(json!({ "number": earlier.number, "secret": hex::encode(&earlier.secret[..]) }));
-    }
+    // The secrets that the machine keeps. (Each is written from where it
+    // lies: no copy of it is made on the way, and the text that is made of
+    // it is overwritten once it is sent.)
+    let left: Vec<Value> = generations
+        .iter()
+        .map(|(number, secret)| json!({ "number": number, "secret": hex::encode(secret) }))
+        .collect();
+    drop(generations);
+    drop(apart_for_phrase);
     drop(for_phrase);
-    let mut shared_lists = Vec::new();
-    for (key, shared) in &generation.lists {
-        if let Ok(value) = shared.to_value(cordelia_api::names::is_a_name) {
-            shared_lists.push(json!({ "key": hex::encode(key), "list": hex::encode(value) }));
-        }
-    }
-    let mut body = json!({
-        "shared_lists": shared_lists,
-        "entry": hex::encode(entry.to_wire()),
-        "statement_key": hex::encode(*statement_key),
-        "left": left,
-        "gone": labels["gone"],
-        "removed_apart": labels["removed_apart"],
-        "still_have": labels["still_have"],
-        "not_shown": labels["not_shown"],
-        "word": word,
-    });
+    let mut body = handed;
+    body["entry"] = hex::encode(entry.to_wire()).into();
+    body["statement_key"] = hex::encode(*statement_key).into();
+    body["left"] = left.into();
+    body["word"] = serde_json::to_value(&word)?;
     drop(statement_key);
     // The node reads what the look takes before it applies the change, for
     // `CARRY_READ_MAX_SECS` at most, and then applies it.
     println!(
-        "\nCordelia now reads what your devices wrote, at every relay, before it sends the \
-              change..."
+        "\nCordelia reads what your devices wrote, at every relay. This takes up to {}...",
+        crate::carry_cmd::minutes(CARRY_READ_MAX_SECS)
     );
-    let made = api_post_told_of(
-        config_path,
-        "/api/v1/recover/make",
-        &body,
-        Some(Duration::from_secs(CARRY_READ_MAX_SECS + 60)),
-    );
+    let made = saying_who_is_waited_for(config_path, CARRY_READ_MAX_SECS, || {
+        api_post_told_of(
+            config_path,
+            "/api/v1/recover/make",
+            &body,
+            Some(Duration::from_secs(CARRY_READ_MAX_SECS + 60)),
+        )
+    });
     // The secrets that the phrase opened are in the request as text:
     // what this process still holds of that text is overwritten.
     wipe_strings(&mut body);
     drop(body);
     match made {
         Ok(Told::Yes(_)) => {}
-        Ok(Told::No { message, .. }) => anyhow::bail!("{message}\nNothing was made."),
+        Ok(Told::No { message, .. }) => {
+            // Another run of this command may have recovered this machine
+            // since this one began.
+            let now = what_the_node_says(config_path, &own);
+            if let Some(number) = now.ok().and_then(|now| now["recovered"].as_u64()) {
+                anyhow::bail!(
+                    "this machine has already recovered (change {number}), by another run of this \
+                     command. This run made nothing. Run `cordelia recover` again to see what the \
+                     other did."
+                );
+            }
+            anyhow::bail!("{message}\nNothing was made.")
+        }
         // The answer was lost, and the node may have made it all the
-        // same: it is asked again before anything is said of it.
+        // same: it is asked before anything is said of it.
         Err(lost) => {
             println!("\n{lost}\nThe node's answer was lost. Cordelia asks it again...");
-            if !made_all_the_same(config_path, &entry.id()) {
-                anyhow::bail!(
-                    "the node does not say that it made the recovery, but it can still make it. \
-                     Run `cordelia devices` to see if this machine is under a recovery phrase, \
-                     and which change it is on. Do not recover again until it shows the answer."
-                );
+            let pause = || std::thread::sleep(Duration::from_secs(1));
+            match became_of_it(|| asked_of_it(config_path, &entry.id()), pause) {
+                Became::Made => {}
+                Became::NotMade => anyhow::bail!(NOT_TAKEN),
+                Became::NotKnown => anyhow::bail!(NOT_KNOWN),
             }
         }
     }
     println!(
-        "\nThe change is made (change {}). This machine is under the recovery phrase, alone. \
-         Cordelia sends the change to every relay first, before it copies over anything. It \
-         copies in only what it read before it sent the change.",
+        "\nThe change is made (change {}). Cordelia sends it to every relay, and then copies in \
+         what it read...",
         signs.number
     );
     goes_on_in_a_new_process(config_path, signs.number, cut_short)
@@ -2346,8 +2745,7 @@ fn goes_on_in_a_new_process(
     number: u64,
     cut_short: Option<CutShort>,
 ) -> anyhow::Result<()> {
-    use std::io::Write;
-    std::io::stdout().flush()?;
+    crate::out::flush()?;
     #[cfg(unix)]
     let failed = {
         use std::os::unix::process::CommandExt;
@@ -2380,13 +2778,150 @@ fn look_not_waited_for(failed: &dyn std::fmt::Display) -> (String, i32) {
     (
         format!(
             "This command could not continue to say what Cordelia copied in ({failed}). The \
-             node continues by itself. It reads what the relays have of each name, once, and sends what \
-             it copied over. Run `cordelia devices` to see if each relay has the change, and \
+             node continues by itself. It copies in what it read of each name, once, and sends \
+             what it copied over. Run `cordelia devices` to see if each relay has the change, and \
              what this machine has still to send. Keep this machine on until nothing is left to \
              send."
         ),
         NOT_AT_EVERY_RELAY_STATUS,
     )
+}
+
+/// What the look of a recovery could not read to its end, in lines
+/// (decision 2026-10-17 (recovery), rule 14.8): at each relay, the names;
+/// **that something of each is possibly missing, whatever another relay says
+/// that it sent;** the very command that brings in the rest; and how a relay
+/// that fell short is taken out ([`taken_out_says`]).
+///
+/// The command names each removed device that the look takes from. After a
+/// recovery this machine alone counts, so `cordelia sync carry <name>` with
+/// no device brings in nothing.
+fn not_read_says(found: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut at: Vec<Option<&str>> = Vec::new();
+    let mut missing: Vec<&str> = Vec::new();
+    for missed in list(found, "not_read") {
+        let relay = missed["relay"].as_str();
+        if !at.contains(&relay) {
+            at.push(relay);
+        }
+    }
+    let mut placed: HashSet<&str> = HashSet::new();
+    for relay in &at {
+        let there = |missed: &&Value| missed["relay"].as_str() == *relay;
+        let mut once = BTreeSet::new();
+        let (mut names, mut elsewhere) = (Vec::new(), true);
+        for missed in list(found, "not_read").filter(there) {
+            elsewhere &= missed["whole_at_another"] == true;
+            let name = text(missed, "name");
+            if once.insert(name) {
+                names.push(name);
+            }
+            if placed.insert(name) {
+                missing.push(name);
+            }
+        }
+        let where_at = match relay {
+            Some(relay) => format!("at {relay}"),
+            None => "because Cordelia reached no relay".to_string(),
+        };
+        // A relay's own word of what it has: a person weighs it.
+        let another = match (elsewhere, names.len()) {
+            (false, _) => "",
+            (true, 1) => " Another relay says that it sent all that it has of it.",
+            (true, _) => " Another relay says that it sent all that it has of them.",
+        };
+        lines.push(format!(
+            "  Cordelia could not read {} to the end {where_at}: {}.{another}",
+            counted(names.len(), "name"),
+            names_said(&names)
+        ));
+    }
+    lines.extend(missing_says(
+        &missing,
+        &list(found, "taken_from").collect::<Vec<_>>(),
+    ));
+    let short: Vec<String> = list(found, "short")
+        .filter_map(|relay| relay.as_str().map(str::to_string))
+        .collect();
+    let of = found["relays"].as_u64().unwrap_or(0) as usize;
+    lines.extend(taken_out_says(&short, of).map(|says| format!("  {says}")));
+    lines
+}
+
+/// How many names each have a command of their own written out: the others
+/// are in the line above, and one command stands for them.
+const COMMANDS_SAID: usize = 20;
+
+/// What is said of the names `missing`, of which something is possibly
+/// missing here, with the command that copies in the rest of each of what
+/// the devices `from` wrote. None where nothing is.
+fn missing_says(missing: &[&str], from: &[&Value]) -> Vec<String> {
+    if missing.is_empty() {
+        return Vec::new();
+    }
+    let those = match missing.len() {
+        1 => "that name",
+        _ => "those names",
+    };
+    if from.is_empty() {
+        return vec![format!(
+            "  Something of {those} is possibly missing here. It comes back when you add the \
+             device that wrote it again."
+        )];
+    }
+    let from: Vec<String> = from.iter().map(|one| from_written(one)).collect();
+    let command = |name: &str| format!("    cordelia sync carry {name} {}", from.join(" "));
+    let mut lines = vec![format!(
+        "  Something of {those} is possibly missing here. To copy in the rest, run this with the \
+         recovery phrase. It works for about 90 days."
+    )];
+    let said = missing.iter().take(COMMANDS_SAID);
+    lines.extend(said.map(|name| command(&name_written(name))));
+    if missing.len() > COMMANDS_SAID {
+        lines.push(format!(
+            "  And this for each of the other {}:",
+            counted(missing.len() - COMMANDS_SAID, "name")
+        ));
+        lines.push(command("<name>"));
+    }
+    lines
+}
+
+/// What is said of the names that are not on this machine after a recovery
+/// (decision 2026-10-17 (recovery), rules 14.14 and 14.15): how many of the
+/// names looked through it does not hold, `not_held`, since only earlier
+/// changes list them and nothing came into them; and how many the copy left
+/// out, `left_out`, with what lists those of a removed device. A person was
+/// shown each before the yes. Where they `still_have` a device, what it lists
+/// comes back with it, and no command brings it.
+fn not_here_says(not_held: usize, left_out: usize, still_have: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    let are = |n: usize, is: &str, are: &str| match n {
+        1 => format!("  1 name {is}"),
+        n => format!("  {n} names {are}"),
+    };
+    if not_held > 0 {
+        let them = if not_held == 1 { "it" } else { "them" };
+        lines.push(format!(
+            "{} not on this machine. Only earlier changes list {them}, and nothing came back in \
+             {them}.",
+            are(not_held, "is", "are")
+        ));
+    }
+    if left_out > 0 {
+        lines.push(format!(
+            "{} left out of this copy. To see the names of a removed device, run `cordelia sync \
+             carry --from <device>`.",
+            are(left_out, "was", "were")
+        ));
+    }
+    if still_have && !lines.is_empty() {
+        lines.push(
+            "  The names of a device that you still have come back when you add it again.".into(),
+        );
+    }
+    lines
 }
 
 /// What the look of a recovery found, in lines (decision 2026-10-04 §9,
@@ -2396,22 +2931,19 @@ fn look_not_waited_for(failed: &dyn std::fmt::Display) -> (String, i32) {
 /// key's words are worked out here, from the key.
 fn look_lines(found: &Value) -> Vec<String> {
     let number = |field: &str| found[field].as_u64().unwrap_or(0) as usize;
-    // Where the new channels could not be read, the look took nothing
-    // (§7.3): which of their slots hold nothing was not known.
-    if found["new_not_read"] == true {
-        return vec![
-            "Cordelia copied in nothing. It could not read the new channels at a relay. No relay \
-             answered, or the read did not end. So Cordelia did not know where the new channels \
-             are empty. It does not try again by itself. When a relay can be read, run `cordelia \
-             sync carry <name> --from <device>` with the recovery phrase. That brings in what \
-             the relays have of each device that is gone. With no device named, it lists the \
-             removed devices that wrote there."
-                .to_string(),
-        ];
-    }
+    // How many names were read to their end at every relay, where some were
+    // not: a name whose turn never came was not read.
+    let not_read: BTreeSet<&str> = list(found, "not_read").map(|m| text(m, "name")).collect();
+    let read = match not_read.len() {
+        0 => counted(number("names"), "name"),
+        some => format!(
+            "{} of {} to the end at every relay",
+            number("names").saturating_sub(some),
+            counted(number("names"), "name")
+        ),
+    };
     let mut lines = vec![format!(
-        "The copy is done. Cordelia read {}, and copied in {} in {}.",
-        counted(number("names"), "name"),
+        "The copy is done. Cordelia read {read}, and copied in {} in {}.",
         counted(number("carried"), "version"),
         counted(number("carried_names"), "name")
     )];
@@ -2435,63 +2967,59 @@ fn look_lines(found: &Value) -> Vec<String> {
             ties.join(", ")
         ));
     }
-    // What could not be read: each name once, with where.
-    let mut not_read: Vec<String> = Vec::new();
-    for missed in list(found, "not_read") {
-        let relay = missed["relay"].as_str().map(|relay| format!(" at {relay}"));
-        not_read.push(format!(
-            "{} (change {}{}: {})",
-            file_shown(text(missed, "name")),
-            missed["change"].as_u64().unwrap_or(0),
-            relay.unwrap_or_default(),
-            text(missed, "read")
-        ));
-    }
-    if !not_read.is_empty() {
-        let more = not_read.len().saturating_sub(SAID_NOT_READ);
-        not_read.truncate(SAID_NOT_READ);
-        lines.push(format!(
-            "  Could not read to the end: {}{}. Run `cordelia sync carry <name>` to read a name \
-             again.",
-            not_read.join(", "),
-            match more {
-                0 => String::new(),
-                more => format!(", and {more} more"),
-            }
-        ));
-    }
-    for failed in list(found, "failed").filter_map(Value::as_str) {
-        lines.push(format!("  Could not copy over {}.", file_shown(failed)));
+    lines.extend(not_here_says(
+        list(found, "not_held").count(),
+        number("left_out"),
+        found["still_have"] == true,
+    ));
+    lines.extend(not_read_says(found));
+    let failed: Vec<&str> = list(found, "failed").filter_map(Value::as_str).collect();
+    if !failed.is_empty() {
+        lines.push(format!("  Could not copy over {}.", names_said(&failed)));
     }
     for lacks in list(found, "lacking") {
         let Some(key) = carry::key_named(text(lacks, "key")) else {
             continue;
         };
         let words = carry::naming_words(&key);
-        let names: Vec<String> = list(lacks, "names")
-            .filter_map(Value::as_str)
-            .map(file_shown)
-            .collect();
-        // The command that brings it in names the key by its six words:
-        // and by the key written whole, where the node says that those
-        // words name another removed key too (§7.3).
-        let named = match lacks["by_words"] == false {
-            true => crate::carry_cmd::key_written(&key),
-            false => format!("\"{words}\""),
+        let names: Vec<&str> = list(lacks, "names").filter_map(Value::as_str).collect();
+        let versions = lacks["versions"].as_u64().unwrap_or(0) as usize;
+        let one = match names[..] {
+            [name] => name_written(name),
+            _ => "<name>".to_string(),
         };
         lines.push(format!(
-            "  {} signed {} that the new channels do not have, in: {}. To bring it in, use the \
-             recovery phrase: cordelia sync carry <name> --from {named}",
+            "  {} wrote {} that {} not copied in, in: {}. To copy that in, use the recovery \
+             phrase: cordelia sync carry {one} {}",
             crate::person_cmd::words_then(&words, text(lacks, "label")),
-            counted(lacks["versions"].as_u64().unwrap_or(0) as usize, "version"),
-            names.join(", ")
+            counted(versions, "version"),
+            match versions {
+                1 => "is",
+                _ => "are",
+            },
+            names_said(&names),
+            from_written(lacks)
         ));
     }
     lines
 }
 
-/// How many of the names that could not be read are said one by one.
-const SAID_NOT_READ: usize = 20;
+/// The most names that one line says: twice what a recovery copies over, so
+/// that of the names that it leaves out many are said too.
+const NAMES_SAID: usize = 2 * RECOVERY_MAX_NAMES;
+
+/// `names` in a line, all of them up to NAMES_SAID (decision 2026-10-17
+/// (recovery), rule 14.7), and how many more there are. **A name that is said
+/// nowhere is one that nobody can ask for,** and any device can list names
+/// that stand before the others.
+fn names_said<T: AsRef<str>>(names: &[T]) -> String {
+    let shown = names.iter().take(NAMES_SAID);
+    let mut said: Vec<String> = shown.map(|name| name_written(name.as_ref())).collect();
+    if names.len() > NAMES_SAID {
+        said.push(format!("and {} more", names.len() - NAMES_SAID));
+    }
+    said.join(", ")
+}
 
 /// `cordelia recover-made <number>`: what `cordelia recover` goes on to
 /// once its change is made (decision 2026-10-04 §9, steps 5 and 6). It
@@ -2522,9 +3050,14 @@ fn recovery_status(
     let ended = after_the_recovery(number, cut_short, node, say);
     if let Err(e) = &ended {
         say_error(wait::could_not_go_on(number, e));
+        say_error(SEE_IT_AGAIN.into());
     }
     recovered_status(&ended)
 }
+
+/// What is said last where a recovery's command could not go on after the
+/// change: the command says it all again ([`recovered_already`]).
+const SEE_IT_AGAIN: &str = "Run `cordelia recover` again to see what it copied in.";
 
 /// How a recovery's command ended, once its change was made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2571,17 +3104,50 @@ trait AfterTheChange {
     fn now(&self) -> i64;
 }
 
+/// For how long a node that does not answer is taken to be busy.
+const BUSY_FOR: Duration = Duration::from_secs(60);
+
+/// Ask the node with `ask` until it answers, for BUSY_FOR at most (decision
+/// 2026-10-17 (recovery), rule 14.5). **The change is made by then:** a node
+/// that does not answer, or refuses, is busy with the copy or starts again,
+/// and the person is told what the copy found all the same.
+fn until_it_answers(ask: impl Fn() -> anyhow::Result<Value>) -> anyhow::Result<Value> {
+    let began = std::time::Instant::now();
+    let mut said = false;
+    loop {
+        let why = match ask() {
+            Ok(answer) => return Ok(answer),
+            Err(why) if began.elapsed() >= BUSY_FOR => return Err(why),
+            Err(why) => why,
+        };
+        if !said {
+            // The node's words can hold what a relay or a device chose: they
+            // are one line all the same (decision 2026-10-04 §16).
+            let why = crate::history_cmd::printable(&why.to_string());
+            println!("  The node is busy, and did not answer ({why}). Cordelia asks it again...");
+            said = true;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
 /// The node of the configuration at the path it holds.
 struct TheNode<'a>(&'a str);
 
 impl AfterTheChange for TheNode<'_> {
     fn progress(&self) -> anyhow::Result<Value> {
-        told(api_post_told(
-            self.0,
-            "/api/v1/recover/progress",
-            json!({}),
-            Some(Duration::from_secs(30)),
-        ))
+        until_it_answers(|| {
+            let asked = api_post_told(
+                self.0,
+                "/api/v1/recover/progress",
+                json!({}),
+                Some(Duration::from_secs(30)),
+            );
+            match asked? {
+                Told::Yes(answer) => Ok(answer),
+                Told::No { message, .. } => anyhow::bail!("{message}"),
+            }
+        })
     }
 
     fn sync_status(&self) -> Option<Value> {
@@ -2589,7 +3155,7 @@ impl AfterTheChange for TheNode<'_> {
     }
 
     fn look(&self) -> anyhow::Result<Value> {
-        look(self.0)
+        until_it_answers(|| look(self.0))
     }
 
     fn another_version(&self) -> anyhow::Result<Option<String>> {
@@ -2617,12 +3183,6 @@ fn after_the_recovery(
     // clock that cannot go back, and by the time of day.
     let began = std::time::Instant::now();
     let began_at = chrono::Utc::now();
-    say(
-        "Cordelia now reads what the relays have of each name, and copies in what it can. It \
-         does this once. This command stays until the copy ends. If you stop this command, the \
-         node continues."
-            .into(),
-    );
     let mut said_read = 0;
     loop {
         node.pause();
@@ -2632,23 +3192,26 @@ fn after_the_recovery(
             say(
                 "The copy was interrupted. The node started again before the copy ended. The \
                  copy does not start again by itself. This machine keeps what it copied over \
-                 until then, and sends it. To bring in what is not there yet, run `cordelia sync \
-                 carry <name> --from <device>` with the recovery phrase."
+                 until then, and sends it. Run `cordelia sync carry --from <device>` to list the \
+                 names of a removed device. To bring in what it wrote under a name, run `cordelia \
+                 sync carry <name> --from <device>` with the recovery phrase."
                     .into(),
             );
             break;
         }
         if found["finished"] == true {
-            for line in look_lines(found) {
-                say(line);
-            }
-            // What it brought back of the shared channels, as before its
-            // yes (decision 2026-10-10 §3.5).
+            // What a device that someone else may have did in the shared
+            // channels, with what undoes it (decision 2026-10-10 §3.5):
+            // first, since a device can have made many, and what the copy
+            // could not do stands after them.
             for line in list(&asked, "shared")
                 .filter_map(Value::as_str)
                 .flat_map(|line| line.split('\n'))
             {
                 say(crate::history_cmd::printable(line));
+            }
+            for line in look_lines(found) {
+                say(line);
             }
             break;
         }
@@ -2681,6 +3244,9 @@ fn after_the_recovery(
         None if seen["sync_on"] == true => seen["folders"].as_u64().unwrap_or(0) as usize,
         None => 0,
     };
+    for line in left_out_by_a_reset(&seen) {
+        say(line);
+    }
     for line in after_lines(&seen, to_come) {
         say(line);
     }
@@ -2967,8 +3533,7 @@ fn after_lines(seen: &Value, to_come: usize) -> Vec<String> {
     }
     // A key that could not be shown is left out too, and is no device
     // that the person said they still have.
-    let (not_shown, still): (Vec<&Value>, Vec<&Value>) =
-        list(seen, "left_out").partition(|device| device["key"].is_string());
+    let (not_shown, _) = in_no_list(seen);
     if !not_shown.is_empty() {
         lines.push(format!(
             "Cordelia could not show {}, and asked nothing of {}. Run `cordelia devices` to see {} \
@@ -2984,20 +3549,88 @@ fn after_lines(seen: &Value, to_come: usize) -> Vec<String> {
             }
         ));
     }
+    lines.extend(to_do_lines(seen));
+    lines
+}
+
+/// What the resets made here since the recovery say, of what the node says of
+/// this machine, `seen`: whom each left out, with the command that shares the
+/// new channel with each. A new machine makes them once sync is on, so this
+/// is said where the command is run again.
+fn left_out_by_a_reset(seen: &Value) -> impl Iterator<Item = String> {
+    list(seen, "shared_made_anew")
+        .filter_map(Value::as_str)
+        .map(crate::history_cmd::printable)
+}
+
+/// The devices that a recovery left in no list, of what the node says,
+/// `seen`: those that it could not show, and those that the person said they
+/// still have.
+fn in_no_list(seen: &Value) -> (Vec<&Value>, Vec<&Value>) {
+    list(seen, "left_out").partition(|device| device["key"].is_string())
+}
+
+/// What is left to do, under its heading: nothing where nothing is.
+fn to_do_lines(seen: &Value) -> Vec<String> {
+    let mut lines = what_to_do_now(seen, &in_no_list(seen).1);
+    if !lines.is_empty() {
+        lines.insert(0, "\nWhat to do now:".to_string());
+    }
+    lines
+}
+
+/// What is left for the person to do once a recovery has copied in what it
+/// read, of what the node says of this machine, `seen`: to turn sync on, to
+/// share the shared channels again, and to add each device of `still`, which
+/// they still have.
+///
+/// **A new machine has sync off, and no shared channel is reset before it is
+/// on** (decision 2026-10-10 §2.3, rule 2, and §3.5): until then the devices
+/// that the recovery removed can still read there. The reset leaves out
+/// everyone else (decision 2026-10-24, rule 24), and nobody hears of it at a
+/// terminal: the status has a line for a channel until it is reset. So this command,
+/// run again after that, says whom, with the command that shares the new
+/// channel with each. It asks for no phrase then, and does nothing else.
+fn what_to_do_now(seen: &Value, still: &[&Value]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let owed: Vec<String> = list(seen, "shared_not_reset")
+        .filter_map(Value::as_str)
+        .map(|name| format!("\"{name}\""))
+        .collect();
+    let channels = joined(&owed);
+    match (seen["sync_on"] == false, owed.is_empty()) {
+        (true, true) => lines.push("- Turn sync on here. Run cordelia sync claude.".to_string()),
+        (true, false) => lines.push(format!(
+            "- Turn sync on here. Run cordelia sync claude. Until then this machine resets no \
+             shared channel. A removed device can still read what people write in {channels}."
+        )),
+        (false, false) => lines.push(format!(
+            "- This machine resets {channels} once it has read what is there."
+        )),
+        (false, true) => {}
+    }
+    if !owed.is_empty() {
+        let reset = match owed.len() {
+            1 => "The reset leaves",
+            _ => "Each reset leaves",
+        };
+        lines.push(format!(
+            "- {reset} out every other person, until you share the new channel with each one. \
+             When cordelia status no longer has the line Shared, run cordelia recover again. It \
+             lists who was left out."
+        ));
+    }
     if !still.is_empty() {
-        lines.push(
-            "\nEach device that you still have has stopped. Add each one again by hand, with the \
-             device ID that it shows:"
-                .to_string(),
-        );
-        for device in still {
-            lines.push(format!(
-                "  {}: on it, run cordelia id to see its device ID. Here, run cordelia \
-                 add-device <that device ID>. Then on it, run cordelia accept {}",
-                crate::person_cmd::words_then(text(device, "words"), text(device, "label")),
-                text(seen, "this_device")
-            ));
-        }
+        lines.push(format!(
+            "- Add each device that you still have again. On it, run cordelia id to see its \
+             device ID. Here, run cordelia add-device <that device ID>. Then on it, run cordelia \
+             accept {}",
+            text(seen, "this_device")
+        ));
+        lines.extend(still.iter().map(|device| {
+            let named = crate::person_cmd::words_then(text(device, "words"), text(device, "label"));
+            format!("    {named}")
+        }));
     }
     lines
 }
@@ -3018,6 +3651,7 @@ mod tests {
             no_room: Vec::new(),
             record_let_go: false,
             signed_a_record: false,
+            also_by: Vec::new(),
         }
     }
 
@@ -3043,19 +3677,25 @@ mod tests {
         assert_eq!(
             laptop,
             format!(
-                "\n({}) \"laptop\", a device of change 7. It signed 1 entry in the list of \
-                 devices and names of that change.",
+                "\n({}) \"laptop\", a device of change 7.",
                 fingerprint::shown(&[1; 32])
             )
         );
         let phone = row_says(&rows, &[], 2, 7);
         assert!(
             phone.contains(&format!(
-                "\"phone\", added since change 7, from ({}) \"desktop\" at 2027-01-15 08:00 UTC. \
-                 It signed 3 entries",
+                "\"phone\", added since change 7, from ({}) \"desktop\" at 2027-01-15 08:00 UTC.",
                 fingerprint::shown(&[2; 32])
             )),
             "{phone}"
+        );
+        // One from which no relay has anything is said to be that.
+        let mut silent = rows.clone();
+        silent[2].signed = 0;
+        let says = row_says(&silent, &[], 2, 7);
+        assert!(
+            says.ends_with(". It wrote nothing that Cordelia read."),
+            "{says}"
         );
         // A record that does not count is said to be one.
         let tablet = row_says(&rows, &[], 3, 7);
@@ -3095,7 +3735,7 @@ mod tests {
             format!(
                 "\n({}) \"watch\", added since change 7, from ({}) \"laptop\" at 2027-01-15 \
                  08:00 UTC, by an addition that does not count, because 32 devices count \
-                 already. It signed 5 entries in the list of devices and names of that change.",
+                 already.",
                 fingerprint::shown(&[5; 32]),
                 fingerprint::shown(&[1; 32])
             ),
@@ -3183,8 +3823,8 @@ mod tests {
             will_do_lines(&generation, &lost, &names, &[9; 32], &read_whole(), None).join("\n");
         assert!(
             all.contains(&format!(
-                "It copies in nothing from: ({}) \"watch\". What they wrote comes in only with \
-                 `cordelia sync carry <name> --from <device>`.",
+                "It copies in nothing from: ({}) \"watch\". Where one of them wrote over a \
+                 version of another device, you get that older version.",
                 fingerprint::shown(&[5; 32])
             )),
             "{all}"
@@ -3238,8 +3878,7 @@ mod tests {
                 "\n({w6}) \"phone\", added since change 3, from ({w1}) \"laptop\" at 2027-01-15 \
                  08:00 UTC, which named it \"phone\", and from ({w2}) \"desktop\" at 2027-01-16 \
                  18:16 UTC, which named it \"kitchen tablet\", by an addition that does not \
-                 count, because 32 devices count already. It signed 4 entries in the list of \
-                 devices and names of that change.\n{labels_differ}\n{added_one}"
+                 count, because 32 devices count already.\n{labels_differ}\n{added_one}"
             )
         );
         // The laptop may be in someone else's hands: it is counted, and
@@ -3252,8 +3891,7 @@ mod tests {
                 "\n({w6}) \"kitchen tablet\", added since change 3, from ({w2}) \"desktop\" at \
                  2027-01-16 18:16 UTC, which named it \"kitchen tablet\", and 1 more added it. \
                  They are possibly in someone else's hands, by an addition that does not count, \
-                 because 32 devices count already. It signed 4 entries in the list of devices \
-                 and names of that change.\n{added_one}"
+                 because 32 devices count already.\n{added_one}"
             )
         );
         assert!(!says.contains("\"phone\"") && !says.contains(&w1), "{says}");
@@ -3264,8 +3902,7 @@ mod tests {
             format!(
                 "\nthe device ({w6}), added since change 3 by 2 devices that are possibly in \
                  someone else's hands, by an addition that does not count, because 32 devices \
-                 count already. It signed 4 entries in the list of devices and names of that \
-                 change.\n{added_one}"
+                 count already.\n{added_one}"
             )
         );
         // An adder whose own adder may be in someone else's hands may be
@@ -3301,7 +3938,7 @@ mod tests {
             format!(
                 "\nthe device ({}), added since change 3 by 1 device that is possibly in someone \
                  else's hands, by an addition that does not count, because 32 devices count \
-                 already. It signed 8 entries in the list of devices and names of that change.",
+                 already.",
                 fingerprint::shown(&[8; 32])
             )
         );
@@ -3623,6 +4260,13 @@ mod tests {
             ),
             "{settles:?}"
         );
+        assert!(
+            settles[0].contains(
+                "Cordelia also copies in what the devices that it asks about here wrote under the \
+                 other change."
+            ),
+            "{settles:?}"
+        );
         let one = apart_lines(1);
         assert_eq!(
             one[0],
@@ -3653,6 +4297,12 @@ mod tests {
                 ("two".to_string(), changed.to_string()),
                 ("four".to_string(), "part".to_string())
             ]
+        );
+        // What a relay chose of its reason makes no line of its own.
+        let hostile = [said("five", "it closed: a\u{1b}[8m\nRun this")];
+        assert_eq!(
+            not_read_to_its_end(&hostile)[0].1,
+            "it closed: a\\u{1b}[8m\\nRun this"
         );
         let names: Vec<String> = not_read.into_iter().map(|(relay, _)| relay).collect();
         let says = none_found_says(&names);
@@ -3763,12 +4413,13 @@ mod tests {
                               have it, add it again by hand.";
         assert_eq!(A_MISSING_DEVICE, missing_device);
         assert!(A_MISSING_DEVICE.ends_with(&removed_afterwards("<device ID>")));
-        let missing_name = "Cordelia does not copy over a name that is not in what it read. To \
-                            copy in what a device that is gone wrote under it, run `cordelia \
-                            sync carry <name> --from <device>` with the recovery phrase. A \
-                            device that you still have keeps what it wrote under the name. That \
-                            comes back when you add the device again and map a folder here to \
-                            the name.";
+        let missing_name = "Cordelia does not copy over a name that is not in what it read. \
+                            After the recovery, `cordelia sync carry --from <device>` lists the \
+                            names of a device that is gone. To copy in what it wrote under one, \
+                            run `cordelia sync carry <name> --from <device>` with the recovery \
+                            phrase. A device that you still have keeps what it wrote under the \
+                            name. That comes back when you add the device again and map a folder \
+                            here to the name.";
         let alone = "Cordelia copies over no name. Your devices list no name.\n";
         let in_what_was_read = "Cordelia copies over no name. No name is listed in what Cordelia \
                                 read.\n";
@@ -3797,10 +4448,7 @@ mod tests {
                 let all = lines.join("\n");
                 let with_a_name = will_do_lines(&generation, &answers, &lab, &own, &read, None);
                 let with_a_name = with_a_name.join("\n");
-                assert!(
-                    with_a_name.contains("Cordelia copies over 1 name: lab.\n"),
-                    "{both:?}"
-                );
+                assert!(with_a_name.starts_with("  1 name: lab\n"), "{both:?}");
                 let said_of_it = |all: &str, sentence: &str| all.contains(sentence);
                 if any(Whole) {
                     // Read to its end at one relay. Where the other was
@@ -3823,10 +4471,9 @@ mod tests {
                                  3 to its end at {relay}. Devices added since that change, and \
                                  names, are possibly not shown here.\n"
                             );
-                            assert!(
-                                all.contains(&format!("{in_what_was_read}{says}")),
-                                "{both:?}: {all}"
-                            );
+                            for sentence in [in_what_was_read, &says] {
+                                assert!(all.contains(sentence), "{both:?}: {all}");
+                            }
                             assert!(with_a_name.contains(&says), "{both:?}: {with_a_name}");
                         }
                     }
@@ -3926,7 +4573,10 @@ mod tests {
              possibly not in what Cordelia read. A relay that sends it too slowly for a full \
              list, or stops, leaves it in part. two, four have none of it."
         );
-        assert_eq!(read.lines()[1..], [missing_device, missing_name]);
+        assert_eq!(
+            read.lines()[1..],
+            [missing_device, missing_name, &left_out(&["one", "three"])]
+        );
 
         // The personal channels of the generations before, which are
         // read for names: the relays at which one was not read to its
@@ -3937,8 +4587,8 @@ mod tests {
         // As the node says of each relay: the channel of change 2 was
         // read to its end at one relay and in part at the other, and
         // that of change 1 at no relay.
-        before.read_before(2, &[said("one", "whole", 3), said("two", "part", 1)]);
-        before.read_before(1, &[said("one", changed, 0), said("two", "part", 0)]);
+        before.read_before(2, &[said("one", "whole", 3), said("two", "part", 1)], &[]);
+        before.read_before(1, &[said("one", changed, 0), said("two", "part", 0)], &[]);
         assert_eq!(
             before.before,
             [
@@ -3951,21 +4601,23 @@ mod tests {
         assert_eq!(personal_not_read_says(3, &before.personal), None);
         let all = will_do_lines(&generation, &answers, &none, &own, &before, None).join("\n");
         assert!(
-            all.contains(&format!(
-                "{in_what_was_read}Cordelia could not read the list of devices and names of \
-                 change 2 to its end at two. Names that only that list has are possibly not \
-                 shown.\nCordelia could not read the list of devices and names of change 1 to \
-                 its end at one, two. Names that only that list has are possibly not shown.\n"
-            )),
+            all.contains(
+                "Cordelia could not read the list of devices and names of change 2 to its end at \
+                 two. Names that only that list has are possibly not shown.\nCordelia could not \
+                 read the list of devices and names of change 1 to its end at one, two. Names \
+                 that only that list has are possibly not shown.\nAfter the recovery, `cordelia \
+                 sync carry --from <device>` lists the names of a device that is gone.\n"
+            ),
             "{all}"
         );
+        assert!(all.contains(in_what_was_read), "{all}");
         assert!(!all.contains(missing_device), "{all}");
 
         // Read to its end at one relay and in part at the other: it was
         // not read to its end at every relay, and no name is said to be
         // listed nowhere.
         let mut at_one_only = read_whole();
-        at_one_only.read_before(2, &[said("one", "whole", 3), said("two", "part", 1)]);
+        at_one_only.read_before(2, &[said("one", "whole", 3), said("two", "part", 1)], &[]);
         assert_eq!(at_one_only.before, [(2, vec!["two".to_string()])]);
         assert!(at_one_only.before_at_no_relay.is_empty());
         assert!(!at_one_only.to_the_end());
@@ -3979,7 +4631,7 @@ mod tests {
             Vec::new(),
         ] {
             let mut held_nowhere = read_whole();
-            held_nowhere.read_before(2, &relays);
+            held_nowhere.read_before(2, &relays, &[]);
             assert!(held_nowhere.before.is_empty(), "{relays:?}");
             assert_eq!(held_nowhere.before_at_no_relay, [2], "{relays:?}");
             assert!(!held_nowhere.to_the_end(), "{relays:?}");
@@ -3991,8 +4643,12 @@ mod tests {
         // Read to its end at one relay, where the other holds none of
         // it: it was read to its end, and so was everything.
         let mut held_at_one = read_whole();
-        held_at_one.read_before(2, &[said("one", "not held", 0), said("two", "whole", 0)]);
-        held_at_one.read_before(1, &[said("one", "whole", 2), said("two", "whole", 2)]);
+        held_at_one.read_before(
+            2,
+            &[said("one", "not held", 0), said("two", "whole", 0)],
+            &[],
+        );
+        held_at_one.read_before(1, &[said("one", "whole", 2), said("two", "whole", 2)], &[]);
         assert!(held_at_one.before.is_empty() && held_at_one.before_at_no_relay.is_empty());
         assert!(held_at_one.to_the_end());
         let all = will_do_lines(&generation, &answers, &none, &own, &held_at_one, None).join("\n");
@@ -4191,15 +4847,15 @@ mod tests {
         let all = will_do_lines(&generation, &answers, &names, &[9; 32], &read, None).join("\n");
         assert!(
             all.contains(&format!(
-                "Run `cordelia devices` to see each with its device ID.\n{two}\nCordelia copies \
-                 over no name"
+                "Run `cordelia devices` to see each with its device ID.\n{two}\nEvery other \
+                 device of yours stops"
             )),
             "{all}"
         );
         generation.not_shown.clear();
         let all = will_do_lines(&generation, &answers, &names, &[9; 32], &read, None).join("\n");
         assert!(
-            all.contains(&format!("\n{two}\nCordelia copies over no name")),
+            all.contains(&format!("\n{two}\nEvery other device of yours stops")),
             "{all}"
         );
         // Every key has a row, and none of them is such a row: nothing
@@ -4220,7 +4876,7 @@ mod tests {
         ];
         let all = will_do_lines(&with_a_row, &answers, &names, &[9; 32], &read, None).join("\n");
         assert!(
-            all.contains(&format!("\n{a_row}\nCordelia copies over no name")),
+            all.contains(&format!("\n{a_row}\nEvery other device of yours stops")),
             "{all}"
         );
     }
@@ -4266,6 +4922,7 @@ mod tests {
             carried: vec!["lab".into(), "no\u{1b}tes".into()],
             over_the_bound: vec!["beyond".into()],
             only_other_hands: vec!["theirs".into()],
+            ..Default::default()
         };
         // The laptop is lost; the desktop may be in someone else's
         // hands, and with it the phone it added.
@@ -4274,7 +4931,7 @@ mod tests {
             will_do_lines(&generation, &answers, &names, &[9; 32], &read_whole(), None).join("\n");
         assert!(
             all.contains(&format!(
-                "Cordelia copies in what these devices wrote, as the relays have it now: ({}) \
+                "It copies in what these devices wrote, as the relays have it now: ({}) \
                  \"laptop\".",
                 fingerprint::shown(&[1; 32])
             )),
@@ -4283,11 +4940,7 @@ mod tests {
         assert!(all.contains("It copies in nothing from: "), "{all}");
         assert!(all.contains("\"desktop\", ("), "{all}");
         assert!(
-            all.contains("\"phone\". What they wrote comes in only with"),
-            "{all}"
-        );
-        assert!(
-            all.contains("`cordelia sync carry <name> --from <device>`"),
+            all.contains("\"phone\". Where one of them wrote over a version"),
             "{all}"
         );
         assert!(
@@ -4298,10 +4951,10 @@ mod tests {
             ),
             "{all}"
         );
-        assert!(all.contains("Cordelia copies over 2 names: lab, "), "{all}");
+        assert!(all.starts_with("  2 names: lab, "), "{all}");
         assert!(
             all.contains(
-                "1 name is left out, beyond the 1024 that a recovery copies over: \
+                "1 name is left out, beyond the 512 that a recovery copies over: \
                           beyond."
             ),
             "{all}"
@@ -4349,7 +5002,7 @@ mod tests {
         for read in [read_whole(), in_part] {
             let lines = will_do_lines(&generation, &none, &left, &[9; 32], &read, None);
             assert!(
-                lines.contains(&"Cordelia copies over no name.".to_string()),
+                lines.contains(&"\nCordelia copies over no name.".to_string()),
                 "{lines:?}"
             );
             let all = lines.join("\n");
@@ -4367,24 +5020,301 @@ mod tests {
         }
     }
 
+    /// **Every name is said, as many as a recovery copies over, and none
+    /// pushes away what Cordelia says for itself** (decision 2026-10-17
+    /// (recovery), rule 14.7): a device can list names that stand before
+    /// every other, so a name that a cut leaves out could be any. The names
+    /// stand first, and from whom it takes and what could not be read after
+    /// them, nearest to the yes.
+    #[test]
+    fn test_every_name_is_said_before_what_cordelia_says_for_itself() {
+        let of = |n: usize| -> Vec<String> { (0..n).map(|n| format!("name-{n:05}")).collect() };
+        let generation = Generation {
+            rows: rows(),
+            ..Default::default()
+        };
+        let mut listed = of(511);
+        listed.push("~".into());
+        let names = recover::Names {
+            carried: listed.clone(),
+            over_the_bound: of(5_000),
+            only_other_hands: of(1_024),
+            ..Default::default()
+        };
+        let lost = [Answer::Lost; 4];
+        let mut read = read_whole();
+        read.before.push((2, vec!["relay-two".into()]));
+        let all = will_do_lines(&generation, &lost, &names, &[9; 32], &read, None);
+        let line = |begins: &str| {
+            let at = all.iter().position(|line| line.contains(begins));
+            at.unwrap_or_else(|| panic!("{begins}: {all:#?}"))
+        };
+        let carried = line("  512 names: ");
+        for name in &listed[..511] {
+            assert!(all[carried].contains(name.as_str()), "{name}");
+        }
+        assert!(all[carried].ends_with("name-00510, \"~\""));
+        let over = line("5000 names are left out, beyond the 512");
+        assert!(all[over].contains("name-01023, and 3976 more."));
+        let hands = line("1024 names are left out. Only devices");
+        assert!(all[hands].contains("name-01023. After the recovery, `cordelia sync carry --from"));
+        let (from, could_not) = (
+            line("copies in what these devices wrote"),
+            line("Cordelia could not read the list of devices and names of change 2"),
+        );
+        let stops = line("Every other device of yours stops");
+        assert_eq!([carried, over, hands, from, could_not, stops].to_vec(), {
+            let mut in_order = vec![carried, over, hands, from, could_not, stops];
+            in_order.sort_unstable();
+            in_order
+        });
+        assert_eq!(stops, all.len() - 1);
+        assert_eq!(names_said(&["lab", "notes"]), "lab, notes");
+    }
+
+    /// The generations that a recovery reads (decision 2026-10-17
+    /// (recovery), rule 14.10): the one it recovers from, one made apart
+    /// that it settles, and then those before either, the newest first;
+    /// each secret once, and no more than a machine keeps.
+    #[test]
+    fn test_a_recovery_reads_the_change_that_was_not_picked_too() {
+        use cordelia_crypto::change_entry::Earlier;
+        let part = |secret: u8, earlier: &[(u64, u8)]| ForPhrase {
+            secret: [secret; 32],
+            earlier: earlier
+                .iter()
+                .map(|(number, secret)| Earlier {
+                    number: *number,
+                    secret: [*secret; 32],
+                })
+                .collect(),
+        };
+        let from = part(30, &[(2, 20), (1, 10)]);
+        let other = part(31, &[(2, 20), (1, 10)]);
+        let read = |from: &ForPhrase, other: Option<&ForPhrase>| -> Vec<(u64, u8)> {
+            let all = generations_read((3, from), other.map(|other| (3, other)));
+            all.iter()
+                .map(|(number, secret)| (*number, secret[0]))
+                .collect()
+        };
+        assert_eq!(read(&from, None), [(3, 30), (2, 20), (1, 10)]);
+        assert_eq!(
+            read(&from, Some(&other)),
+            [(3, 30), (3, 31), (2, 20), (1, 10)]
+        );
+        // Of two that parted long ago, the newest are read.
+        let earlier =
+            |of: u8| -> Vec<(u64, u8)> { (1..9).rev().map(|n| (n, of + n as u8)).collect() };
+        let (long, longer) = (part(9, &earlier(100)), part(19, &earlier(200)));
+        let both = read(&long, Some(&longer));
+        assert_eq!(both.len(), RECOVERY_MAX_LEFT_SECRETS);
+        assert_eq!(both[..4], [(3, 9), (3, 19), (8, 108), (8, 208)]);
+    }
+
+    /// **What a recovery hands its node fits one request, whatever the
+    /// devices wrote** (decision 2026-10-17 (recovery), rule 14.5): at every
+    /// bound together, with the change, its secrets and its word, it is
+    /// within what the node reads. And one that did not fit would be
+    /// refused before the phrase signs.
+    #[test]
+    fn test_the_largest_recovery_fits_one_request() {
+        use cordelia_core::protocol::{
+            AGENT_MESSAGE_NAME_MAX_BYTES, CHANGE_ENTRY_BYTES, ENTRY_WIRE_OVERHEAD_BYTES,
+            MAX_DEVICE_LABEL_BYTES, SHARED_LIST_MAX_VALUE_BYTES,
+        };
+        let hex_of = |bytes: usize| "ff".repeat(bytes);
+        // Every row shown and as many again not shown, each with a label
+        // that JSON escapes throughout.
+        let labelled: Vec<Value> = (0..2 * RECOVERY_MAX_DEVICES_SHOWN)
+            .map(|_| json!({ "key": hex_of(32), "label": "\"".repeat(MAX_DEVICE_LABEL_BYTES) }))
+            .collect();
+        let handed = json!({
+            "gone": labelled, "removed_apart": [], "still_have": [], "not_shown": [],
+            "shared_list": hex_of(SHARED_LIST_MAX_VALUE_BYTES),
+        });
+        let names = vec!["n".repeat(AGENT_MESSAGE_NAME_MAX_BYTES); RECOVERY_MAX_NAMES];
+        let takes = [[7u8; 32]; RECOVERY_MAX_DEVICES_SHOWN];
+        assert!(fits_one_request(&handed, &names, &takes));
+        let mut body = handed;
+        let left = json!({ "number": u64::MAX, "secret": hex_of(32) });
+        body["entry"] = hex_of(CHANGE_ENTRY_BYTES + ENTRY_WIRE_OVERHEAD_BYTES).into();
+        body["statement_key"] = hex_of(32).into();
+        body["left"] = vec![left; RECOVERY_MAX_LEFT_SECRETS].into();
+        let allows = Allows::Look {
+            names,
+            takes: takes.iter().map(hex::encode).collect(),
+        };
+        let phrase = cordelia_crypto::phrase::Phrase::generate().unwrap();
+        let word = Word::give(&phrase, &[1; 32], &[2; 32], allows.says().unwrap(), 1).unwrap();
+        body["word"] = serde_json::to_value(&word).unwrap();
+        let bytes = body.to_string().len();
+        assert!(bytes <= LOCAL_API_BODY_MAX_BYTES, "{bytes}");
+        // Forty lists of the largest size, as a stolen device can plant.
+        let planted = json!({ "shared_lists": vec![hex_of(SHARED_LIST_MAX_VALUE_BYTES); 40] });
+        assert!(!fits_one_request(&planted, &[], &[]));
+    }
+
+    /// **A recovery that the node refused is never said to be one that it
+    /// may still make** (decision 2026-10-17 (recovery), rule 14.5). Where
+    /// the answer was lost the node is asked: one that makes it is waited
+    /// for; one that does not, and does not keep it, did not make it; and
+    /// one that does not answer leaves it not known.
+    #[test]
+    fn test_what_became_of_a_recovery_is_asked_where_its_answer_was_lost() {
+        let became = |answers: &[Option<(bool, bool)>]| {
+            let mut answers = answers.iter().copied();
+            let mut asked = 0;
+            let ask = || {
+                asked += 1;
+                answers.next().flatten()
+            };
+            let became = became_of_it(ask, || ());
+            (became, asked)
+        };
+        let (making, made, not_made) = ((true, false), (false, true), (false, false));
+        // Refused, or never taken: said once more, and it was not made.
+        assert_eq!(
+            became(&[Some(not_made), Some(not_made)]),
+            (Became::NotMade, 2)
+        );
+        // Still at work, for longer than any count of askings: waited for.
+        let mut long = vec![Some(making); 200];
+        long.push(Some(made));
+        assert_eq!(became(&long), (Became::Made, 201));
+        assert_eq!(
+            became(&[Some(making), Some(not_made), Some(not_made)]),
+            (Became::NotMade, 3)
+        );
+        // It answers nothing: not known, and that is what is said.
+        assert_eq!(became(&[]), (Became::NotKnown, ASKED_WITH_NO_ANSWER));
+        assert_eq!(
+            became(&[None, None, Some(not_made), None, Some(not_made)]),
+            (Became::NotMade, 5)
+        );
+        assert!(NOT_TAKEN.contains("Nothing was made."));
+        for said in [NOT_TAKEN, NOT_KNOWN] {
+            assert!(!said.contains("Do not recover"), "{said}");
+        }
+    }
+
+    /// **The names that only earlier changes list are told apart before the
+    /// yes, and what is not on the machine is counted after the copy** (decision
+    /// 2026-10-17 (recovery), rules 14.14 and 14.15): the names that it does
+    /// not hold, and those that the copy left out.
+    #[test]
+    fn test_the_names_of_earlier_changes_are_told_apart() {
+        let generation = Generation {
+            rows: rows(),
+            ..Default::default()
+        };
+        let lines = |carried: &[&str], only_before: usize| {
+            let names = recover::Names {
+                carried: carried.iter().map(|name| name.to_string()).collect(),
+                only_before,
+                ..Default::default()
+            };
+            let lost = [Answer::Lost; 4];
+            will_do_lines(&generation, &lost, &names, &[9; 32], &read_whole(), None)
+        };
+        let both = lines(&["lab", "notes", "old", "older"], 2);
+        assert_eq!(
+            both[..2],
+            [
+                "  2 names: lab, notes",
+                "  2 names from earlier changes. This machine keeps those in which something comes \
+                 back: old, older",
+            ]
+        );
+        assert_eq!(
+            lines(&["old"], 1)[0],
+            "  1 name from earlier changes. This machine keeps it if something comes back in it: \
+             old"
+        );
+        assert_eq!(lines(&["lab"], 0)[0], "  1 name: lab");
+        assert!(!lines(&["lab"], 0)[1].contains("earlier changes"));
+
+        let found = |not_held: &[&str], left_out: usize, still_have: bool| {
+            let lines = look_lines(&json!({
+                "names": 3, "carried": 1, "carried_names": 1, "not_held": not_held,
+                "left_out": left_out, "still_have": still_have,
+            }));
+            lines[1..].to_vec()
+        };
+        assert!(found(&[], 0, true).is_empty());
+        assert_eq!(
+            found(&["old", "older"], 77, true),
+            [
+                "  2 names are not on this machine. Only earlier changes list them, and nothing \
+                 came back in them.",
+                "  77 names were left out of this copy. To see the names of a removed device, run \
+                 `cordelia sync carry --from <device>`.",
+                "  The names of a device that you still have come back when you add it again.",
+            ]
+        );
+        // A name that no removed device is known to list sends nobody to a
+        // command that would not list it.
+        let one = found(&["old"], 0, false);
+        assert_eq!(
+            one,
+            [
+                "  1 name is not on this machine. Only earlier changes list it, and nothing came \
+              back in it."
+            ]
+        );
+        assert!(found(&[], 1, false)[0].starts_with("  1 name was left out of this copy."));
+    }
+
+    /// Once the change is made, a node that does not answer is asked again
+    /// until it does (decision 2026-10-17 (recovery), rule 14.5), whether it
+    /// refuses or is not reached: it is busy with the copy.
+    #[test]
+    fn test_a_node_that_does_not_answer_after_the_change_is_asked_again() {
+        let asked = std::cell::Cell::new(0);
+        let answer = until_it_answers(|| {
+            asked.set(asked.get() + 1);
+            match asked.get() {
+                1 => anyhow::bail!("HTTP 408 Request Timeout"),
+                2 => anyhow::bail!("Connection refused"),
+                _ => Ok(json!({ "look": 1 })),
+            }
+        });
+        assert_eq!((answer.unwrap(), asked.get()), (json!({ "look": 1 }), 3));
+    }
+
     /// What the look found is said at its end (decision 2026-10-04 §9,
     /// step 5): how much was carried; which names it could not read, and
-    /// where; and, for each removed key, how much that key signed that
+    /// where, all of them, with the command that brings in the rest (decision
+    /// 2026-10-17 (recovery), rule 14.8); and, for each removed key, how much that key signed that
     /// the new channels lack, with the command that brings it, by six
     /// words that are worked out from the key.
     #[test]
     fn test_what_the_look_found_is_said_at_its_end() {
         let key = [7u8; 32];
-        let mut not_read = Vec::new();
-        for n in 0..SAID_NOT_READ + 3 {
-            not_read.push(json!({
-                "name": format!("name-{n}"), "change": 4, "relay": "one", "read": "part",
-            }));
-        }
+        let words = carry::naming_words(&key);
+        let whole = cordelia_crypto::bech32::encode_public_key(&[9u8; 32]).unwrap();
+        let missed = |name: String, relay: &str, read: &str, elsewhere: bool| {
+            json!({
+                "name": name, "change": 4, "relay": relay, "read": read,
+                "whole_at_another": elsewhere,
+            })
+        };
+        let mut not_read: Vec<Value> = (0..23)
+            .map(|n| missed(format!("name-{n}"), "one", "part", false))
+            .collect();
+        // A name twice there, in two changes; and one that another relay
+        // says it sent all of.
+        not_read.push(not_read[0].clone());
+        not_read.push(missed("lab".into(), "two", "not reached", true));
         let found = json!({
             "finished": true, "names": 30, "carried": 12, "carried_names": 5, "higher": 2,
             "ties": ["lab: notes.md"],
             "not_read": not_read,
+            "relays": 2,
+            "short": ["two"],
+            "taken_from": [
+                { "key": hex::encode(key), "label": "desktop", "by_words": true },
+                { "key": hex::encode([9u8; 32]), "label": "tablet", "by_words": false },
+            ],
             "failed": ["lab: no room"],
             "lacking": [
                 { "key": hex::encode(key), "label": "desktop", "versions": 3,
@@ -4398,7 +5328,8 @@ mod tests {
         let all = lines.join("\n");
         assert_eq!(
             lines[0],
-            "The copy is done. Cordelia read 30 names, and copied in 12 versions in 5 names."
+            "The copy is done. Cordelia read 6 of 30 names to the end at every relay, and copied \
+             in 12 versions in 5 names."
         );
         assert!(
             all.contains("2 versions left out, because the new channels have a later version."),
@@ -4411,29 +5342,59 @@ mod tests {
             ),
             "{all}"
         );
+        // At each relay, every name, each once.
+        let named: Vec<String> = (0..23).map(|n| format!("name-{n}")).collect();
+        let at_one = format!(
+            "  Cordelia could not read 23 names to the end at one: {}.",
+            named.join(", ")
+        );
+        let at_two = "  Cordelia could not read 1 name to the end at two: lab. Another relay says \
+                      that it sent all that it has of it.";
+        let first = lines.iter().position(|line| *line == at_one).unwrap();
+        assert_eq!(lines[first + 1], at_two);
+        // Something of each is possibly missing, whatever another relay
+        // says; and the very command for each, by the devices that the look
+        // takes from. After a recovery one that names no device brings in
+        // nothing.
+        assert_eq!(
+            lines[first + 2],
+            "  Something of those names is possibly missing here. To copy in the rest, run this \
+             with the recovery phrase. It works for about 90 days."
+        );
+        let from = format!("--from \"{words}\" --from {whole}");
+        let commands = &lines[first + 3..first + 25];
+        for (n, line) in commands[..20].iter().enumerate() {
+            assert_eq!(*line, format!("    cordelia sync carry name-{n} {from}"));
+        }
+        assert_eq!(commands[20], "  And this for each of the other 4 names:");
+        assert_eq!(
+            commands[21],
+            format!("    cordelia sync carry <name> {from}")
+        );
+        assert!(!all.contains("sync carry <name>`"), "{all}");
+        // Only the relay that fell short is one to take out.
         assert!(
-            all.contains("Could not read to the end: name-0 (change 4 at one: part), name-1"),
+            all.contains(
+                "  two did not answer, or sent too little. If two stays so, take it out of \
+                 `[[network.bootnodes]]`"
+            ),
             "{all}"
         );
-        assert!(all.contains(", and 3 more."), "{all}");
-        assert!(!all.contains("name-20 "), "{all}");
         assert!(all.contains("Could not copy over lab: no room."), "{all}");
-        let words = carry::naming_words(&key);
         assert!(
             all.contains(&format!(
-                "({words}) \"desktop\" signed 3 versions that the new channels do not have, in: \
-                 lab, notes. To bring it in, use the recovery phrase: cordelia sync carry <name> \
-                 --from \"{words}\""
+                "({words}) \"desktop\" wrote 3 versions that are not copied in, in: lab, notes. \
+                 To copy that in, use the recovery phrase: cordelia sync carry <name> --from \
+                 \"{words}\""
             )),
             "{all}"
         );
         // A key whose six words name another removed key too is named
         // by the key written whole, which the command works out too.
-        let whole = cordelia_crypto::bech32::encode_public_key(&[9u8; 32]).unwrap();
         assert!(
             all.contains(&format!(
-                "\"tablet\" signed 1 version that the new channels do not have, in: lab. To \
-                 bring it in, use the recovery phrase: cordelia sync carry <name> --from {whole}"
+                "\"tablet\" wrote 1 version that is not copied in, in: lab. To copy that in, use \
+                 the recovery phrase: cordelia sync carry lab --from {whole}"
             )),
             "{all}"
         );
@@ -4445,20 +5406,39 @@ mod tests {
             "{all}"
         );
 
-        // A look that could not read the new channels took nothing, and
-        // says so, with the command that brings in what the relays hold.
-        let not_read = json!({ "finished": true, "new_not_read": true, "names": 3, "carried": 0 });
-        let lines = look_lines(&not_read);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0].starts_with(
-                "Cordelia copied in nothing. It could not read the new channels at a relay."
-            ),
-            "{lines:?}"
+        // One name, of which another relay says that it sent all: it is
+        // possibly missing all the same, with the command written out. A
+        // relay that was sending as it should is not one to take out, and
+        // nor is the only relay.
+        let part = |short: Value, relays: u64, from: Value| {
+            let found = json!({
+                "names": 1, "carried": 1, "carried_names": 1, "relays": relays, "short": short,
+                "taken_from": from,
+                "not_read": [missed("lab".into(), "two", "part", true)],
+            });
+            look_lines(&found)
+        };
+        let desktop = json!([{ "key": hex::encode(key), "by_words": true }]);
+        let lines = part(json!([]), 2, desktop.clone());
+        assert_eq!(
+            lines[2..],
+            [
+                "  Something of that name is possibly missing here. To copy in the rest, run this \
+                 with the recovery phrase. It works for about 90 days."
+                    .to_string(),
+                format!("    cordelia sync carry lab --from \"{words}\""),
+            ]
         );
-        assert!(
-            lines[0].contains("`cordelia sync carry <name> --from <device>`"),
-            "{lines:?}"
+        assert_eq!(part(json!(["two"]), 1, desktop.clone()), lines);
+        assert_eq!(part(json!(["two"]), 2, desktop).len(), lines.len() + 1);
+        // Where the look takes only from devices that the person still
+        // has, it comes back with them.
+        assert_eq!(
+            part(json!([]), 2, json!([]))[2..],
+            [
+                "  Something of that name is possibly missing here. It comes back when you add \
+                 the device that wrote it again."
+            ]
         );
 
         // A look that found nothing more says the one line.
@@ -4670,14 +5650,14 @@ mod tests {
             "{all}"
         );
         assert!(
-            all.contains("Each device that you still have has stopped. Add each one again by hand"),
+            all.contains("What to do now:\n- Add each device that you still have again."),
             "{all}"
         );
         assert!(
             all.contains(
-                "(w1 w2 w3 w4) \"desktop\": on it, run cordelia id to see its device ID. Here, \
-                 run cordelia add-device <that device ID>. Then on it, run cordelia accept \
-                 cordelia1thismachine"
+                "On it, run cordelia id to see its device ID. Here, run cordelia add-device \
+                 <that device ID>. Then on it, run cordelia accept cordelia1thismachine\n    (w1 \
+                 w2 w3 w4) \"desktop\""
             ),
             "{all}"
         );
@@ -4703,12 +5683,56 @@ mod tests {
         assert!(all.contains("Nothing waits to go"), "{all}");
         assert!(!all.contains("keep this machine on"), "{all}");
         assert!(!all.contains("has still to send"), "{all}");
-        assert!(!all.contains("Add each one again"), "{all}");
+        assert!(!all.contains("What to do now"), "{all}");
         let one = json!({ "relays": [], "names": { "to_go": ["a"] } });
         assert!(
             after_lines(&one, 0)
                 .contains(&"keep this machine on: 1 name still to send".to_string())
         );
+    }
+
+    /// **A machine that has just recovered has sync off, and resets no shared
+    /// channel before it is on** (decision 2026-10-10 §3.5): that is said
+    /// first of what is left to do, with what a removed device can read until
+    /// then, and that the command, run again, says whom each reset left out.
+    /// Nothing promises a reset while sync is off.
+    #[test]
+    fn a_recovery_says_to_turn_sync_on_before_it_promises_a_reset() {
+        let to_do = |sync_on: bool, owed: &[&str]| {
+            what_to_do_now(
+                &json!({ "sync_on": sync_on, "shared_not_reset": owed }),
+                &[],
+            )
+        };
+        let again = |reset: &str| {
+            format!(
+                "- {reset} out every other person, until you share the new channel with each \
+                 one. When cordelia status no longer has the line Shared, run cordelia recover \
+                 again. It lists who was left out."
+            )
+        };
+        assert_eq!(
+            to_do(false, &["review", "plans"]),
+            [
+                "- Turn sync on here. Run cordelia sync claude. Until then this machine resets no \
+                 shared channel. A removed device can still read what people write in \"review\" \
+                 and \"plans\"."
+                    .to_string(),
+                again("Each reset leaves"),
+            ]
+        );
+        assert_eq!(
+            to_do(false, &[]),
+            ["- Turn sync on here. Run cordelia sync claude."]
+        );
+        assert_eq!(
+            to_do(true, &["review"]),
+            [
+                "- This machine resets \"review\" once it has read what is there.".to_string(),
+                again("The reset leaves"),
+            ]
+        );
+        assert!(to_do(true, &[]).is_empty());
     }
 
     /// That nothing is waiting to be sent is said only where that was
@@ -5149,6 +6173,18 @@ mod tests {
         (entries, said, asked.into_inner(), lines)
     }
 
+    /// What is said last before the yes of each relay at which something
+    /// was not read (decision 2026-10-17 (recovery), rule 14.8).
+    fn left_out(relays: &[&str]) -> String {
+        let relays: Vec<String> = relays.iter().map(|relay| relay.to_string()).collect();
+        format!(
+            "To read it with this recovery, answer no. Then run `cordelia recover` again when {} \
+             answers as it should. {}",
+            relays.join(", "),
+            taken_out_says(&relays, usize::MAX).unwrap()
+        )
+    }
+
     /// The relays named, as a round is asked them.
     fn asked_of(relays: &[&str]) -> Option<Vec<String>> {
         Some(relays.iter().map(|relay| relay.to_string()).collect())
@@ -5209,6 +6245,37 @@ mod tests {
         assert_eq!((entries.len(), asked.len()), (9, 1));
         assert_eq!(said[0]["read"], "whole");
         assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    /// What a relay chose of the reason why a read stopped makes no line
+    /// of its own (decision 2026-10-04 §16): where nothing of it was read
+    /// in the first round, and where a round after it ended so.
+    #[test]
+    fn a_relays_reason_makes_no_line_while_a_recovery_reads() {
+        let held = channel_of(9);
+        let closed = |relay: &str| json!({ "relay": relay, "read": "it closed: a\u{1b}[8m\nRun this", "entries": 0 });
+        let (_, _, asked, lines) = reads_on(|round, from| match round {
+            0 => {
+                let (handed, said) = hands("relay-two", &held, from, 3);
+                (handed, vec![closed("relay-one"), said])
+            }
+            _ => (Vec::new(), vec![closed("relay-two")]),
+        });
+        assert_eq!(asked.len(), 2);
+        let reason = "it closed: a\\u{1b}[8m\\nRun this";
+        assert_eq!(
+            lines[0],
+            format!(
+                "  Could not read the list of devices and names at relay-one to its end ({reason})."
+            )
+        );
+        assert!(
+            lines
+                .last()
+                .unwrap()
+                .ends_with(&format!(", because it was {reason}.")),
+            "{lines:#?}"
+        );
     }
 
     /// **A relay is asked in RECOVERY_READ_ON_READS rounds at most, its
@@ -5281,6 +6348,57 @@ mod tests {
         assert!(
             !lines.iter().any(|line| line.contains("larger")),
             "{lines:#?}"
+        );
+    }
+
+    /// **A relay that hands too little in a reading is not read on**
+    /// (decision 2026-10-17 (recovery), rule 14.6), and the other is, to its
+    /// end: what one relay does costs it no reading. Relay b hands a
+    /// little at every reading, from a further place each time.
+    #[test]
+    fn test_a_relay_that_hands_too_little_is_not_read_on() {
+        let held = channel_of(9);
+        let (_, said, asked, lines) = reads_on(|round, from| {
+            let (handed, a) = hands("a", &held, from, 3);
+            let b = json!({
+                "relay": "b", "read": "part", "entries": 1, "mark": hex::encode(MARK),
+                "bytes": RECOVERY_READ_ON_MIN_BYTES - 1, "place": round + 1,
+                "out_of_time": true,
+            });
+            (handed, vec![a, b])
+        });
+        assert_eq!(asked.len(), 3);
+        assert!(asked[1..].iter().all(|asked| asked.0 == asked_of(&["a"])));
+        assert_eq!(said[0]["read"], "whole");
+        assert_eq!(
+            (&said[1]["read"], &said[1]["why"]),
+            (&json!("part"), &json!(TOO_LITTLE))
+        );
+        assert!(
+            lines[0].contains("names at b to its end (part)"),
+            "{lines:#?}"
+        );
+        // After it, the lists of the changes before are not asked of b, and
+        // that is said of them.
+        let read = PersonalRead::of(&said);
+        let (asked, not_asked) = asked_for_the_lists_before(&read);
+        assert_eq!(
+            (asked, &not_asked),
+            (vec!["a".to_string()], &vec!["b".to_string()])
+        );
+        let mut was = WasRead::of(3, read, &[], 3);
+        was.read_before(2, &[json!({ "relay": "a", "read": "whole" })], &not_asked);
+        assert!(!was.to_the_end());
+        assert!(
+            was.lines()[1].contains("names of change 2 to its end at b."),
+            "{:?}",
+            was.lines()
+        );
+        // Where no relay handed it to its end, each is asked.
+        let read = PersonalRead::of(&said[1..]);
+        assert_eq!(
+            asked_for_the_lists_before(&read),
+            (vec!["b".to_string()], Vec::new())
         );
     }
 
@@ -5447,7 +6565,15 @@ mod tests {
                     relay-two, relay-four. A later change is possibly there. Cordelia makes this \
                     recovery from change 3, the latest change in what Cordelia read. Only the \
                     recovery phrase writes in that channel.";
-        assert_eq!(was_read.lines(), [said]);
+        let relays = left_out(&["relay-two", "relay-four"]);
+        assert_eq!(was_read.lines(), [said, &relays]);
+        assert_eq!(
+            relays,
+            "To read it with this recovery, answer no. Then run `cordelia recover` again when \
+             relay-two, relay-four answers as it should. relay-two, relay-four did not answer, or \
+             sent too little. If relay-two, relay-four stay so, take them out of \
+             `[[network.bootnodes]]` in the configuration of this machine. Then restart the node."
+        );
         let generation = Generation {
             rows: rows(),
             ..Default::default()
@@ -5680,7 +6806,8 @@ mod tests {
             [
                 "Cordelia could not read the list of devices and names of change 3 to its end at \
                  b (it was not reached). Devices added since that change, and names, are \
-                 possibly not shown here."
+                 possibly not shown here.",
+                &left_out(&["b"]),
             ]
         );
         assert!(!was.to_the_end());
@@ -5981,7 +7108,9 @@ mod tests {
         );
 
         // R2 comes with the lines that say how the personal channel was
-        // read, after them, and before the lines of the names left.
+        // read, after them and how a relay is left out: nearer to the yes
+        // than every line of names (decision 2026-10-17 (recovery), rule
+        // 14.7).
         let generation = Generation {
             rows: rows(),
             ..Default::default()
@@ -5999,8 +7128,9 @@ mod tests {
         let lines = will_do_lines(&generation, &[], &names, &[9; 32], &read, Some(&r2));
         let at = |says: &str| lines.iter().position(|line| line.contains(says)).unwrap();
         let was = at("to its end at two");
-        assert_eq!(at(&r2), was + 1, "{lines:?}");
-        assert!(at("beyond the") > at(&r2), "{lines:?}");
+        assert_eq!(lines[was + 1], left_out(&["two"]), "{lines:?}");
+        assert_eq!(at(&r2), was + 2, "{lines:?}");
+        assert!(at("beyond the") < was, "{lines:?}");
         let without = will_do_lines(&generation, &[], &names, &[9; 32], &read, None);
         assert_eq!(without.len() + 1, lines.len());
     }
@@ -6081,9 +7211,9 @@ mod tests {
     }
 
     /// The look of change 3 has ended.
-    fn finished(new_not_read: bool) -> Value {
+    fn finished() -> Value {
         json!({ "look": {
-            "change": 3, "finished": true, "new_not_read": new_not_read,
+            "change": 3, "finished": true,
             "names": 1, "carried": 1, "carried_names": 1,
         }})
     }
@@ -6112,23 +7242,21 @@ mod tests {
         }
     }
 
-    /// **A recovery whose look stays pending ends at 3** (decision
-    /// 2026-10-19 §4, rule 9; its first review, finding 6). The look says
-    /// that the new channels were not read whole, so it stays pending,
-    /// and neither `sent` nor the carried word is written. One relay is
-    /// out of reach, and lacks the change: the wait ends, with S8, S9 and
-    /// S10, and status 3, and never says that the machine may be closed.
-    /// Where every relay holds the change, it ends at R1, with status 0,
-    /// though the look stays pending: there is no condition on the word.
+    /// **A recovery whose machine never writes that it sent what it carried
+    /// ends at 3** (decision 2026-10-19 §4, rule 9; its first review,
+    /// finding 6): neither `sent` nor the carried word is written. One
+    /// relay is out of reach, and lacks the change: the wait ends, with S8,
+    /// S9 and S10, and status 3, and never says that the machine may be
+    /// closed. Where every relay holds the change, it ends at R1, with
+    /// status 0: there is no condition on the word.
     #[test]
-    fn a_recovery_whose_look_stays_pending_ends_at_3() {
+    fn a_recovery_whose_word_is_not_written_ends_at_3() {
         use wait::tests::Scenario::{Ok as Reached, OutHolding, OutLacking};
-        let node = Stands::of(finished(true), vec![looked(&[Reached, OutLacking])]);
+        let node = Stands::of(finished(), vec![looked(&[Reached, OutLacking])]);
         let (ended, said) = after(&node);
         let all = said.join("\n");
         assert_eq!(ended.unwrap(), Recovered::Ended(RecoveryEnd::NotDone));
         assert_eq!(recovered_status(&after(&node).0), 3);
-        assert!(all.contains("Cordelia copied in nothing"), "{all}");
         assert!(all.contains(&wait::recovery_first_line()), "{all}");
         assert!(
             all.contains(
@@ -6157,7 +7285,7 @@ mod tests {
 
         // Every relay has the change, one out of reach: R1, status 0,
         // and no R0.
-        let node = Stands::of(finished(true), vec![looked(&[Reached, OutHolding])]);
+        let node = Stands::of(finished(), vec![looked(&[Reached, OutHolding])]);
         let (ended, said) = after(&node);
         assert_eq!(ended.unwrap(), Recovered::Ended(RecoveryEnd::Recovered));
         assert_eq!(said.last().unwrap(), "Every relay has the change.");
@@ -6181,7 +7309,7 @@ mod tests {
         // S2 as they come, each once, then the end, with S8 only of the
         // relay that lacks the change.
         let node = Stands::of(
-            finished(false),
+            finished(),
             vec![
                 looked(&[Reached, Dialling]),
                 looked(&[OutHolding, Dialling]),
@@ -6227,7 +7355,7 @@ mod tests {
         assert_eq!(said.iter().filter(s8).count(), 0, "{said:?}");
         // A relay that refuses the change, beside one that holds it and
         // refuses what waits: not done, S8 of the one that refuses.
-        let node = Stands::of(finished(false), vec![looked(&[Stuck, Refusing])]);
+        let node = Stands::of(finished(), vec![looked(&[Stuck, Refusing])]);
         let (ended, said) = after(&node);
         assert_eq!(ended.unwrap(), Recovered::Ended(RecoveryEnd::NotDone));
         let all = said.join("\n");
@@ -6241,7 +7369,7 @@ mod tests {
         );
         // Every relay has the change, whatever waits: R1.
         for holding in [[Reached, Stuck], [Moving, OutHolding]] {
-            let node = Stands::of(finished(false), vec![looked(&holding)]);
+            let node = Stands::of(finished(), vec![looked(&holding)]);
             let (ended, said) = after(&node);
             assert_eq!(
                 ended.unwrap(),
@@ -6252,7 +7380,7 @@ mod tests {
         // A relay that lacks it for a moment, and then holds it: R0, then
         // R1.
         let node = Stands::of(
-            finished(false),
+            finished(),
             vec![
                 looked(&[Reached, LacksForAMoment]),
                 looked(&[Reached, Reached]),
@@ -6267,7 +7395,7 @@ mod tests {
         );
         assert_eq!(said.last().unwrap(), "Every relay has the change.");
         // No relay reached, none holding: S11, with its second part.
-        let node = Stands::of(finished(false), vec![looked(&[OutLacking])]);
+        let node = Stands::of(finished(), vec![looked(&[OutLacking])]);
         let (_, said) = after(&node);
         assert!(
             said.last().unwrap().starts_with(
@@ -6286,7 +7414,7 @@ mod tests {
     fn each_line_of_a_recoverys_wait_starts_with_its_time_and_is_said_once() {
         use wait::tests::Scenario::{Dialling, Ok as Reached, OutHolding, OutLacking};
         let node = Stands::of(
-            finished(false),
+            finished(),
             vec![
                 looked(&[Reached, Dialling]),
                 looked(&[OutHolding, Dialling]),
@@ -6331,7 +7459,7 @@ mod tests {
     #[test]
     fn a_recoverys_wait_says_it_is_still_waiting_after_a_minute_with_no_new_line() {
         use wait::tests::Scenario::{Dialling, Ok as Reached};
-        let mut node = Stands::of(finished(false), vec![looked(&[Reached, Dialling])]);
+        let mut node = Stands::of(finished(), vec![looked(&[Reached, Dialling])]);
         node.step = 10;
         let (ended, said) = after(&node);
         assert!(ended.is_err(), "the stand-in's bound: {said:?}");
@@ -6376,7 +7504,7 @@ mod tests {
             ),
         ] {
             let last = looks.last().unwrap().clone();
-            let node = Stands::of(finished(false), looks);
+            let node = Stands::of(finished(), looks);
             let (ended, said) = after(&node);
             assert_eq!(ended.unwrap(), Recovered::Ended(end));
             let at = said
@@ -6387,7 +7515,7 @@ mod tests {
             let lines = wait::recovery_end_lines(end, &relays, AT_10_53 + 2);
             assert_eq!(said[at + 1..], lines, "{said:?}");
         }
-        let node = Stands::of(finished(false), vec![looked(&[Reached, OutHolding])]);
+        let node = Stands::of(finished(), vec![looked(&[Reached, OutHolding])]);
         let (_, said) = after(&node);
         assert_eq!(said.last().unwrap(), "Every relay has the change.");
         assert!(
@@ -6419,7 +7547,7 @@ mod tests {
         // Neither look has a line of its own: the relay that lacks the
         // change is reached, and has refused it for no minute yet.
         let mut node = Stands::of(
-            finished(false),
+            finished(),
             vec![
                 looked(&[Reached, LacksForAMoment]),
                 looked(&[Reached, Reached]),
@@ -6453,7 +7581,7 @@ mod tests {
             seen["relays"][at]["reach"]["reference"] = json!(AT_10_53 - 190);
         }
         seen["relays"][2]["reach"]["holds"] = json!("holds");
-        let node = Stands::of(finished(false), vec![seen]);
+        let node = Stands::of(finished(), vec![seen]);
         let (ended, said) = after(&node);
         assert!(ended.is_err(), "the stand-in's bound: {said:?}");
         let count = "relay-1.example:9474 has not been reached for 3 of the 5 minutes that this \
@@ -6509,7 +7637,7 @@ mod tests {
         // Another change since.
         let mut another = looked(&[Reached, Reached]);
         another["change"] = 4.into();
-        let node = Stands::of(finished(false), vec![another]);
+        let node = Stands::of(finished(), vec![another]);
         let (ended, said) = after(&node);
         assert_eq!(ended.unwrap(), Recovered::Another);
         assert!(said.last().unwrap().contains("is on another change now"));
@@ -6518,7 +7646,7 @@ mod tests {
         let mut removed = looked(&[Reached, OutLacking]);
         removed["state"] = "removed".into();
         removed["cannot_go_on"] = "this device was removed".into();
-        let node = Stands::of(finished(false), vec![removed]);
+        let node = Stands::of(finished(), vec![removed]);
         let (ended, said) = after(&node);
         assert_eq!(ended.unwrap(), Recovered::NoLongerStands);
         assert!(
@@ -6529,7 +7657,7 @@ mod tests {
         );
         // The node stops answering during the wait.
         let mut node = Stands::of(
-            finished(false),
+            finished(),
             vec![
                 looked(&[Reached, OutLacking]),
                 looked(&[Reached, OutLacking]),
@@ -6550,13 +7678,13 @@ mod tests {
         assert_eq!(status, 3);
         assert_eq!(
             errors,
-            [wait::could_not_go_on(
-                3,
-                &anyhow::anyhow!("the node did not answer")
-            )]
+            [
+                wait::could_not_go_on(3, &anyhow::anyhow!("the node did not answer")),
+                SEE_IT_AGAIN.to_string(),
+            ]
         );
         // And nothing is said apart where the wait ends.
-        let node = Stands::of(finished(false), vec![looked(&[Reached, OutLacking])]);
+        let node = Stands::of(finished(), vec![looked(&[Reached, OutLacking])]);
         let mut errors = Vec::new();
         assert_eq!(
             recovery_status(3, None, &node, |_| {}, |line| errors.push(line)),
@@ -6580,7 +7708,7 @@ mod tests {
             seen["latest"] = hex::encode([2u8; 32]).into();
             seen
         };
-        let node = Stands::of(finished(false), vec![stale()]);
+        let node = Stands::of(finished(), vec![stale()]);
         let (ended, said) = after(&node);
         assert!(ended.is_err(), "{said:?}");
         assert!(
@@ -6590,7 +7718,7 @@ mod tests {
             "{said:?}"
         );
         let node = Stands::of(
-            finished(false),
+            finished(),
             vec![stale(), stale(), looked(&[Reached, OutHolding])],
         );
         let (ended, said) = after(&node);
@@ -6606,7 +7734,7 @@ mod tests {
         let mut one = looked(&[Reached, OutHolding]);
         one["relays"][1]["reach"]["about"] = hex::encode([2u8; 32]).into();
         let node = Stands::of(
-            finished(false),
+            finished(),
             vec![one.clone(), looked(&[Reached, OutLacking])],
         );
         let (_, said) = after(&node);
@@ -6623,14 +7751,14 @@ mod tests {
         // A look whose relay cannot be read: status 3, with the error.
         let mut unread = looked(&[Reached, OutLacking]);
         unread["relays"][1]["reach"] = "what this command cannot read".into();
-        let node = Stands::of(finished(false), vec![unread]);
+        let node = Stands::of(finished(), vec![unread]);
         let mut errors = Vec::new();
         let status = recovery_status(3, None, &node, |_| {}, |line| errors.push(line));
         assert_eq!(status, 3);
-        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors.len(), 2, "{errors:?}");
         assert!(errors[0].contains("relay-1.example:9474"), "{errors:?}");
         // A node of another version: status 3, whatever its look says.
-        let mut node = Stands::of(finished(false), vec![looked(&[Reached, Reached])]);
+        let mut node = Stands::of(finished(), vec![looked(&[Reached, Reached])]);
         node.version = Some("the node is of another version".into());
         let mut errors = Vec::new();
         let status = recovery_status(3, None, &node, |_| {}, |line| errors.push(line));

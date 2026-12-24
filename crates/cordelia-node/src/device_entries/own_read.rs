@@ -367,16 +367,17 @@ impl DeviceEntries {
                         next,
                     };
                     let identity = &self.state.identity;
-                    let pulled = match at_relays::take_page(db, identity, &page, Places::Own, now) {
-                        Ok(PageTaken::Taken { each, .. }) => {
-                            Pulled::Page(entries, mark, next, stored_one(&each))
-                        }
-                        Ok(PageTaken::NotThePage) => Pulled::NotThePage,
-                        Err(e) => {
-                            tracing::debug!(error = %e, "could not take a page");
-                            Pulled::Failed
-                        }
-                    };
+                    let pulled =
+                        match at_relays::take_page(db, identity, &page, Places::Own, now, None) {
+                            Ok(PageTaken::Taken { each, .. }) => {
+                                Pulled::Page(entries, mark, next, stored_one(&each))
+                            }
+                            Ok(PageTaken::NotThePage) => Pulled::NotThePage,
+                            Err(e) => {
+                                tracing::debug!(error = %e, "could not take a page");
+                                Pulled::Failed
+                            }
+                        };
                     (handed, pulled)
                 },
             );

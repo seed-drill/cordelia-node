@@ -24,8 +24,8 @@ use cordelia_storage::history::{
 };
 use cordelia_storage::meta;
 
-use crate::auth;
 use crate::error::ApiError;
+use crate::held;
 use crate::state::AppState;
 
 /// The index file: restoring it says which lines go.
@@ -939,7 +939,7 @@ pub async fn list_handler(
     state: web::Data<AppState>,
     body: web::Json<ListRequest>,
 ) -> Result<HttpResponse, ApiError> {
-    auth::check_bearer(&req, &state)?;
+    held::refuse_while_held(&req, &state)?;
     blocking(state, move |state| list(state, &body)).await
 }
 
@@ -948,7 +948,7 @@ pub async fn show_handler(
     state: web::Data<AppState>,
     body: web::Json<ShowRequest>,
 ) -> Result<HttpResponse, ApiError> {
-    auth::check_bearer(&req, &state)?;
+    held::refuse_while_held(&req, &state)?;
     blocking(state, move |state| show(state, &body)).await
 }
 
@@ -957,7 +957,7 @@ pub async fn restore_handler(
     state: web::Data<AppState>,
     body: web::Json<RestoreRequest>,
 ) -> Result<HttpResponse, ApiError> {
-    auth::check_bearer(&req, &state)?;
+    held::refuse_while_held(&req, &state)?;
     blocking(state, move |state| restore(state, &body, TURN_WAIT)).await
 }
 
@@ -966,7 +966,7 @@ pub async fn drop_handler(
     state: web::Data<AppState>,
     body: web::Json<DropRequest>,
 ) -> Result<HttpResponse, ApiError> {
-    auth::check_bearer(&req, &state)?;
+    held::refuse_while_held(&req, &state)?;
     blocking(state, move |state| drop_records(state, &body, TURN_WAIT)).await
 }
 
@@ -996,7 +996,6 @@ mod tests {
                 cordelia_storage::db::open_in_memory().unwrap(),
             ),
             identity: cordelia_crypto::identity::NodeIdentity::generate().unwrap(),
-            bearer_token: "t".into(),
             home_dir: home.clone(),
             started_at: std::time::Instant::now(),
             sync_errors: Default::default(),

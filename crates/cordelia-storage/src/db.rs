@@ -4,7 +4,7 @@ use rusqlite::Connection;
 use std::path::Path;
 
 use crate::StorageError;
-use crate::schema;
+use crate::{meta, schema};
 
 /// Open (or create) the Cordelia database and run migrations.
 pub fn open(path: &Path) -> Result<Connection, StorageError> {
@@ -16,16 +16,89 @@ pub fn open(path: &Path) -> Result<Connection, StorageError> {
 /// true ([`secure_delete_on`]), as a personal node opens it: a step that
 /// rewrites a table then writes zeros over what it frees (decision
 /// 2026-10-09 §7.1).
+///
+/// **The file is its owner's alone** (mode 0600; decision 2026-12-23
+/// (forgetting), rule 5), whoever makes it: a personal node's holds the
+/// person's secret. One that is open to others already is set so once it
+/// was taken, with its log beside it.
 pub fn open_as(path: &Path, secure_delete: bool) -> Result<Connection, StorageError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    make_private(path)?;
     let conn = Connection::open(path)?;
     if secure_delete {
         secure_delete_on(&conn)?;
     }
     schema::init_db(&conn)?;
+    keep_private(path);
     Ok(conn)
+}
+
+/// Make the database's file, where there is none, for its owner alone,
+/// before SQLite would make it for others to read. SQLite gives the log
+/// beside it the same mode.
+fn make_private(path: &Path) -> Result<(), StorageError> {
+    let mut made = std::fs::OpenOptions::new();
+    made.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut made, 0o600);
+    match made.open(path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Set the database's file, and its log's files, to their owner alone,
+/// where one is open to others. A mode that cannot be set keeps no node
+/// from starting.
+#[cfg(unix)]
+fn keep_private(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for beside in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(beside);
+        let Ok(is) = std::fs::metadata(&file) else {
+            continue;
+        };
+        if is.permissions().mode() & 0o077 != 0
+            && let Err(e) = std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600))
+        {
+            tracing::warn!(error = %e, "could not set the database to its owner alone");
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn keep_private(_path: &Path) {}
+
+/// Write over what the database's free pages hold, once for a database
+/// (decision 2026-12-23 (forgetting), rule 5): an early version freed pages
+/// before `secure_delete` was on, and SQLite writes over none that is free
+/// already. The database is written afresh without them (`VACUUM`), with
+/// its working copy in memory, so that none is left in a temporary file;
+/// and the log is truncated after, also where the rewrite failed for want
+/// of room: what it had written there goes. Returns whether it was done
+/// now. Where it could not be, it is tried again at the next start.
+pub fn free_pages_written_over(conn: &Connection) -> Result<bool, StorageError> {
+    let stored = |e: cordelia_core::CordeliaError| StorageError::Migration(e.to_string());
+    if meta::get(conn, meta::FREE_PAGES_WRITTEN_OVER)
+        .map_err(stored)?
+        .is_some()
+    {
+        return Ok(false);
+    }
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    let afresh = conn.execute_batch("VACUUM");
+    conn.pragma_update(None, "temp_store", "DEFAULT")?;
+    let truncated = checkpoint_truncating(conn);
+    afresh?;
+    if !truncated? {
+        return Ok(false);
+    }
+    meta::set(conn, meta::FREE_PAGES_WRITTEN_OVER, "1").map_err(stored)?;
+    Ok(true)
 }
 
 /// Have SQLite write zeros over the content of every row this connection
@@ -134,6 +207,69 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, schema::SCHEMA_VERSION);
+    }
+
+    /// What a page held before it was free, and before `secure_delete` was
+    /// on, goes from the file once, with every row kept (decision 2026-12-23
+    /// (forgetting), rule 5); and it is done once.
+    #[test]
+    fn what_free_pages_held_goes_from_the_file_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cordelia.db");
+        let text = b"a text of memory that an early version freed";
+        // As an early version left it: a table dropped with nothing written
+        // over.
+        {
+            let conn = open_as(&path, false).unwrap();
+            conn.execute_batch("BEGIN; CREATE TABLE early (body BLOB)")
+                .unwrap();
+            for _ in 0..500 {
+                conn.execute("INSERT INTO early VALUES (?1)", [&text[..]])
+                    .unwrap();
+            }
+            conn.execute_batch("COMMIT; DROP TABLE early").unwrap();
+            meta::set(&conn, "kept", "yes").unwrap();
+            checkpoint_truncating(&conn).unwrap();
+        }
+        let in_the_file = || {
+            let bytes = std::fs::read(&path).unwrap();
+            bytes.windows(text.len()).any(|at| at == text)
+        };
+        let conn = open_as(&path, true).unwrap();
+        assert!(in_the_file(), "an open alone writes over nothing");
+        assert!(free_pages_written_over(&conn).unwrap());
+        assert!(!in_the_file());
+        assert_eq!(meta::get(&conn, "kept").unwrap().as_deref(), Some("yes"));
+        assert!(!free_pages_written_over(&conn).unwrap(), "once");
+    }
+
+    /// The database's file, and its log's, are their owner's alone, whoever
+    /// makes them, and one made open to others is set so when it is opened
+    /// (decision 2026-12-23 (forgetting), rule 5).
+    #[cfg(unix)]
+    #[test]
+    fn a_database_is_its_owners_alone_whoever_makes_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cordelia.db");
+        let modes = || -> Vec<u32> {
+            ["cordelia.db", "cordelia.db-wal", "cordelia.db-shm"]
+                .iter()
+                .map(|name| std::fs::metadata(dir.path().join(name)).unwrap())
+                .map(|is| is.permissions().mode() & 0o777)
+                .collect()
+        };
+        // Its own before SQLite opens it, and whatever this process's files
+        // are made with.
+        make_private(&path).unwrap();
+        let made = std::fs::metadata(&path).unwrap();
+        assert_eq!((made.len(), made.permissions().mode() & 0o777), (0, 0o600));
+        let conn = open(&path).unwrap();
+        assert_eq!(modes(), [0o600; 3]);
+        drop(conn);
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o664)).unwrap();
+        let _conn = open(&path).unwrap();
+        assert_eq!(modes(), [0o600; 3]);
     }
 
     #[test]

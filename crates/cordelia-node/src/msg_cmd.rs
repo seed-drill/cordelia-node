@@ -27,7 +27,7 @@
 //! **`allow` is for a person too** ([`allow`]): only at a terminal, it
 //! sets a bound for a pair in place of the usual hold, after a yes
 //! (decision 2026-10-25, rule 2). A pseudo-terminal passes that test, and
-//! the node's route takes it from whoever holds the token: the hold relies
+//! the node's route takes it from any program of the same user: the hold relies
 //! on agents keeping to "stop here" (rule 5).
 //!
 //! **`summary` prints nothing, and exits 0, on anything at all:** it is
@@ -38,7 +38,7 @@
 //! ([`summary_asked`]).
 
 use std::ffi::OsString;
-use std::io::{IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -50,14 +50,15 @@ use cordelia_core::config::{self, Config};
 use cordelia_core::protocol::{
     AGENT_MESSAGE_AGENT_NAME_CHARS, AGENT_MESSAGE_BODY_MAX_BYTES,
     AGENT_MESSAGE_BODY_SENT_MAX_BYTES, AGENT_MESSAGE_HOOK_INPUT_MAX_BYTES,
-    AGENT_MESSAGE_HOOK_INPUT_WAIT_MS, AGENT_MESSAGE_ID_SHOWN_CHARS, AGENT_MESSAGE_MARKER_BYTES,
-    AGENT_MESSAGE_SUMMARY_WAIT_MS, STREAM_TIMEOUT_SECS,
+    AGENT_MESSAGE_HOOK_INPUT_WAIT_MS, AGENT_MESSAGE_ID_SHOWN_CHARS, AGENT_MESSAGE_KEPT_DAYS,
+    AGENT_MESSAGE_MARKER_BYTES, AGENT_MESSAGE_SUMMARY_WAIT_MS, STREAM_TIMEOUT_SECS,
 };
 use cordelia_crypto::message::is_a_link;
+use cordelia_node::api_socket::{self, NotAnswered};
 
 use crate::{
-    NOT_SENT_TO_ANOTHER_VERSION, VERSION_ASKED_FOR, VERSION_NOT_LEARNED, api_host, indicator,
-    shell_arg, shell_quoted, to_this_machine, version_note,
+    NOT_SENT_TO_ANOTHER_VERSION, NOT_SET_UP, VERSION_ASKED_FOR, VERSION_NOT_LEARNED,
+    cannot_ask_says, indicator, no_answer_says, out, shell_arg, shell_quoted, version_note,
 };
 
 /// The environment variable that Claude Code gives a hook, and not the
@@ -508,24 +509,16 @@ enum Arrived {
 /// A command's own node, with what it needs to ask it.
 struct Node {
     config: Config,
-    token: String,
 }
 
 impl Node {
     fn of(config_path: &str) -> anyhow::Result<Self> {
         let mut config = Config::load(&config::expand_tilde(config_path))?;
         config.apply_env_overrides();
-        let token_path = config.token_path();
-        let token = std::fs::read_to_string(&token_path).map_err(|e| {
-            anyhow::anyhow!(
-                "Cannot read the node token {}: {e}. Run cordelia init first.",
-                token_path.display()
-            )
-        })?;
-        Ok(Self {
-            config,
-            token: token.trim().to_string(),
-        })
+        if !config.data_dir().join("identity.key").exists() {
+            anyhow::bail!("{NOT_SET_UP}");
+        }
+        Ok(Self { config })
     }
 
     /// How long `read` and `send` wait for git (§3.1): the configuration's
@@ -551,50 +544,26 @@ impl Node {
     /// answered, or whether the node was not reached, or what it did is not
     /// known.
     fn post(&self, path: &str, body: &Value, limit: Duration) -> Posted {
-        let Ok((client, url)) = to_this_machine(&self.config, path, Some(limit)) else {
-            return Posted::NotReached;
-        };
-        let agent: ureq::Agent = client.http_status_as_error(false).build().into();
-        let asked = agent
-            .post(&url)
-            .header("Authorization", &format!("Bearer {}", self.token))
-            .send_json(body);
-        let mut answer = match asked {
-            Ok(answer) => answer,
-            Err(e) if not_connected(&e) => return Posted::NotReached,
-            Err(_) => return Posted::NotKnown,
-        };
-        let status = answer.status();
-        // A redirect did not come from the node.
-        if status.is_redirection() {
-            return Posted::NotReached;
-        }
-        match (status.as_u16(), answer.body_mut().read_json()) {
-            (200, Ok(read)) => Posted::Answered(200, read),
-            // Done, or not: the answer was cut short, or its read timed out.
-            (200, Err(_)) => Posted::NotKnown,
-            (status, read) => Posted::Answered(status, read.unwrap_or(Value::Null)),
+        let data_dir = self.config.data_dir();
+        match api_socket::ask(&data_dir, "POST", path, Some(body), Some(limit)) {
+            Ok(answer) => match (answer.status, answer.json()) {
+                // Done, or not: the answer could not be read.
+                (200, None) => Posted::NotKnown,
+                (status, read) => Posted::Answered(status, read.unwrap_or(Value::Null)),
+            },
+            Err(NotAnswered::NotKnown(_)) => Posted::NotKnown,
+            Err(why) => Posted::NotReached(self.not_reached(&why)),
         }
     }
 
-    /// The node's status, as it answers within `VERSION_ASKED_FOR`, or why
-    /// it could not be had.
-    fn status(&self) -> anyhow::Result<Value> {
-        let path = "/api/v1/status";
-        let (client, url) = to_this_machine(&self.config, path, Some(VERSION_ASKED_FOR))?;
-        let agent: ureq::Agent = client.build().into();
-        let mut answer = agent
-            .get(&url)
-            .header("Authorization", &format!("Bearer {}", self.token))
-            .call()
-            .map_err(|e| anyhow::anyhow!("the node at {url} did not say its status ({e})"))?;
-        if !answer.status().is_success() {
-            anyhow::bail!(
-                "what answered at {url} is not the node (HTTP {})",
-                answer.status()
-            );
+    /// The line of a request of which nothing was sent: the node is not
+    /// running, or a command cannot ask the one that runs
+    /// ([`cannot_ask_says`]).
+    fn not_reached(&self, why: &NotAnswered) -> String {
+        match cannot_ask_says(&self.config, why) {
+            Some(says) => format!("{says}\nNothing was done."),
+            None => says::not_running(),
         }
-        Ok(answer.body_mut().read_json()?)
     }
 
     /// Step 3 of §4.3, for a command that changes marks (decision
@@ -602,14 +571,26 @@ impl Node {
     /// this command's, and it is not held up. The first that fails is the
     /// refusal, as its line.
     fn asked_first(&self) -> Result<(), String> {
-        let reached = api_address(&self.config).is_some_and(|at| {
-            std::net::TcpStream::connect_timeout(&at, Duration::from_secs(STREAM_TIMEOUT_SECS))
-                .is_ok()
-        });
-        if !reached {
-            return Err(says::not_running());
-        }
-        let node = match self.status() {
+        let data_dir = self.config.data_dir();
+        let answered = api_socket::ask(
+            &data_dir,
+            "GET",
+            "/api/v1/status",
+            None,
+            Some(VERSION_ASKED_FOR),
+        );
+        let status = match answered {
+            Ok(answer) if answer.is_success() => answer
+                .json()
+                .ok_or_else(|| "The answer of the node could not be read.".to_string()),
+            Ok(answer) => Err(format!(
+                "The node did not say its status (HTTP {}).",
+                answer.status
+            )),
+            Err(why @ NotAnswered::NotKnown(_)) => Err(no_answer_says(&self.config, &why)),
+            Err(why) => return Err(self.not_reached(&why)),
+        };
+        let node = match status {
             Ok(node) if node["version"].is_string() => node,
             Ok(_) => {
                 return Err(format!(
@@ -635,9 +616,9 @@ impl Node {
 enum Posted {
     /// The status, and what was answered.
     Answered(u16, Value),
-    /// The connection was refused or could not be made, before anything
-    /// of the request was written: the node is not running.
-    NotReached,
+    /// Nothing of the request was sent: the node is not running, or could
+    /// not be asked. Its line, which says that nothing was done.
+    NotReached(String),
     /// Anything after that: no answer in time, a connection closed or
     /// reset, an answer of 200 that could not be read. What the node did
     /// with the request is not known.
@@ -654,42 +635,12 @@ fn of_the_route(posted: Posted) -> Posted {
     }
 }
 
-/// Whether `e` is of a request of which nothing was written: the request
-/// could not be made, or its connection was refused or could not be made.
-/// Each of these is said only before a connection stands.
-fn not_connected(e: &ureq::Error) -> bool {
-    use std::io::ErrorKind;
-    match e {
-        ureq::Error::Io(e) => matches!(
-            e.kind(),
-            ErrorKind::ConnectionRefused
-                | ErrorKind::HostUnreachable
-                | ErrorKind::NetworkUnreachable
-                | ErrorKind::AddrNotAvailable
-        ),
-        ureq::Error::ConnectionFailed
-        | ureq::Error::HostNotFound
-        | ureq::Error::BadUri(_)
-        | ureq::Error::Http(_) => true,
-        _ => false,
-    }
-}
-
-/// Write `text` on standard output, where it can be: an output that is
-/// closed is no error of the command's, which has done what it did. (`print!`
-/// would panic there, and the process exit 101.)
-/// Print `text` on standard output: whether all of it was written.
+/// Write `text` on standard output, where it can be, and whether all of it
+/// was written: an output that is closed is no error of the command's,
+/// which has done what it did. (`print!` would panic there, and the
+/// process exit 101.)
 fn written(text: &str) -> bool {
-    let mut out = std::io::stdout().lock();
-    out.write_all(text.as_bytes()).is_ok() && out.flush().is_ok()
-}
-
-/// The address of the node's API, written as the rest of the binary
-/// writes it ([`api_host`], so `::1` in brackets): `None` for an address
-/// that the API may not have.
-fn api_address(config: &Config) -> Option<std::net::SocketAddr> {
-    let host = api_host(&config.api.bind_address)?;
-    format!("{host}:{}", config.node.http_port).parse().ok()
+    out::say(text).is_ok()
 }
 
 /// The line of a node that is held up (§4.3, step 3).
@@ -701,9 +652,7 @@ fn held_up(why: &str) -> String {
 /// on standard output: an error output that is closed does not make a
 /// refusal a panic, which would exit 101.
 fn written_err(text: &str) {
-    let mut err = std::io::stderr().lock();
-    let _ = err.write_all(text.as_bytes());
-    let _ = err.flush();
+    let _ = out::say_error(text);
 }
 
 /// Print `line` on standard error and exit 1: a refusal (decision
@@ -1127,6 +1076,10 @@ pub fn summary_says(answer: &Value) -> Option<String> {
 /// §4.1): the header, a line for each message it announces, and the count
 /// of the rest. `None` where it is not a summary, or holds nothing.
 /// `folder` is what `--folder` was given, where it was (§3.1).
+///
+/// An agent's hook puts what this prints between tags of its own. Another
+/// device chose the sender, the label and the subject, so a message's line
+/// holds no `<`: each is `&lt;`.
 pub fn summary_for(answer: &Value, folder: Option<&str>) -> Option<String> {
     let name = answer["name"].as_str()?;
     let lines = answer["lines"].as_array()?;
@@ -1142,7 +1095,7 @@ pub fn summary_for(answer: &Value, folder: Option<&str>) -> Option<String> {
             Some(label) => format!("on {}", label_shown(label)),
             None => "on this device".into(),
         };
-        out.push_str(&format!(
+        let said = format!(
             "  {}  {}  from {} {on}: {}\n",
             short(&cleaned(id)),
             indicator::ago(line["ago_secs"].as_i64().unwrap_or(0)),
@@ -1151,7 +1104,8 @@ pub fn summary_for(answer: &Value, folder: Option<&str>) -> Option<String> {
                 line["subject"].as_str().unwrap_or_default(),
                 line["subject_cut"] == true
             ),
-        ));
+        );
+        out.push_str(&said.replace('<', "&lt;"));
     }
     if count > 0 {
         let ids: Vec<String> = answer["waiting"]["ids"]
@@ -1207,13 +1161,13 @@ pub fn read(config_path: &str, id: &str, given: Option<&str>, verbose: bool) -> 
         Posted::Answered(status, answer) => {
             refuse(&shared_refused_by(status, &answer, &shown, Does::Show))
         }
-        Posted::NotReached => refuse(&says::not_running()),
+        Posted::NotReached(says) => refuse(&says),
         Posted::NotKnown => refuse(says::READ_NOT_ANSWERED),
     }
     let posted = node.post("/api/v1/messages/read", &request, node.answer_wait());
     let (status, answer) = match of_the_route(posted) {
         Posted::Answered(status, answer) => (status, answer),
-        Posted::NotReached => refuse(&says::not_running()),
+        Posted::NotReached(says) => refuse(&says),
         Posted::NotKnown => refuse(says::READ_NOT_ANSWERED),
     };
     if status != 200 {
@@ -1249,7 +1203,7 @@ pub fn read_next_shared(
             Posted::Answered(status, answer) => {
                 refuse(&shared_refused_by(status, &answer, &shown, Does::Show))
             }
-            Posted::NotReached => refuse(&says::not_running()),
+            Posted::NotReached(says) => refuse(&says),
             Posted::NotKnown => refuse(says::READ_NOT_ANSWERED),
         },
     };
@@ -1657,7 +1611,7 @@ pub fn send(config_path: &str, flags: &SendFlags) -> anyhow::Result<()> {
         let posted = node.post("/api/v1/shared/send", &request, node.answer_wait());
         let (status, answer) = match of_the_route(posted) {
             Posted::Answered(status, answer) => (status, answer),
-            Posted::NotReached => refuse(&says::not_running()),
+            Posted::NotReached(says) => refuse(&says),
             Posted::NotKnown => refuse(says::SEND_NOT_ANSWERED),
         };
         if status != 200 {
@@ -1681,7 +1635,7 @@ pub fn send(config_path: &str, flags: &SendFlags) -> anyhow::Result<()> {
     let posted = node.post("/api/v1/messages/send", &request, node.answer_wait());
     let (status, answer) = match of_the_route(posted) {
         Posted::Answered(status, answer) => (status, answer),
-        Posted::NotReached => refuse(&says::not_running()),
+        Posted::NotReached(says) => refuse(&says),
         Posted::NotKnown => refuse(says::SEND_NOT_ANSWERED),
     };
     if status != 200 {
@@ -1767,10 +1721,7 @@ pub fn log(config_path: &str, since: Option<&str>, verbose: bool) -> anyhow::Res
     // 3. The folder's agent, where it is not at a terminal, and then the
     // node.
     let node = Node::of(config_path)?;
-    let (input, output) = (
-        std::io::stdin().is_terminal(),
-        std::io::stdout().is_terminal(),
-    );
+    let (input, output) = (std::io::stdin().is_terminal(), out::is_a_terminal());
     let at_a_terminal = input && output;
     let fence = log_fence(input, output, verbose);
     let (folder, shown) = match at_a_terminal {
@@ -1786,7 +1737,7 @@ pub fn log(config_path: &str, since: Option<&str>, verbose: bool) -> anyhow::Res
     let posted = node.post("/api/v1/messages/log", &request, node.answer_wait());
     let (status, answer) = match of_the_log(posted) {
         Posted::Answered(status, answer) => (status, answer),
-        Posted::NotReached => refuse(&says::not_running()),
+        Posted::NotReached(says) => refuse(&says),
         Posted::NotKnown => refuse(says::READ_NOT_ANSWERED),
     };
     if status != 200 {
@@ -1804,7 +1755,7 @@ pub fn log(config_path: &str, since: Option<&str>, verbose: bool) -> anyhow::Res
         Posted::Answered(409, shared) => {
             refuse(&shared_refused_by(409, &shared, &shown, Does::Show))
         }
-        Posted::NotReached => refuse(&says::not_running()),
+        Posted::NotReached(says) => refuse(&says),
         // A node that answers no route of shared channels holds none: its
         // own threads are what it lists.
         _ => json!({ "channels": [] }),
@@ -1842,7 +1793,7 @@ pub fn log(config_path: &str, since: Option<&str>, verbose: bool) -> anyhow::Res
         let posted = node.post("/api/v1/messages/log", &request, node.answer_wait());
         let (status, answer) = match of_the_log(posted) {
             Posted::Answered(status, answer) => (status, answer),
-            Posted::NotReached => refuse(&says::not_running()),
+            Posted::NotReached(says) => refuse(&says),
             Posted::NotKnown => refuse(says::MARK_NOT_ANSWERED),
         };
         if status != 200 {
@@ -1863,7 +1814,7 @@ pub fn log(config_path: &str, since: Option<&str>, verbose: bool) -> anyhow::Res
             Posted::Answered(status, answer) => {
                 refuse(&shared_refused_by(status, &answer, &shown, Does::Show))
             }
-            Posted::NotReached => refuse(&says::not_running()),
+            Posted::NotReached(says) => refuse(&says),
         }
     }
     written(&match shared_printed.len() {
@@ -1941,8 +1892,8 @@ pub fn shared_marked_says(marked: u64, shared: u64, sync_on: bool) -> String {
 /// What `log` prints of the shared channels the node answered (decision
 /// 2026-10-10 §5.1), each frame with a value of its own from `marker`: at a
 /// terminal, each channel under a heading with its name, its words and its
-/// relays, its keys, those refused for room, what is held back or not a
-/// message, the agents held there, and each message no person here has
+/// relays, its keys, those refused for room, what is held back, not a
+/// message, or received and gone (§11), the agents held there, and each message no person here has
 /// read, under the line that names its sender in the fixed form, between
 /// the bare fence, or inside its frame of §5.3 where `fence` is
 /// [`Fence::Full`] (`-v`); anywhere else, of each channel the folder's
@@ -2013,6 +1964,19 @@ pub fn shared_log_says(
                 not["count"].as_u64().unwrap_or(0),
                 text(&not["form"])
             ));
+        }
+        for gone in channel["gone"].as_array().into_iter().flatten() {
+            let from = text(&gone["form"]);
+            out.push_str(&match gone["count"].as_u64().unwrap_or(0) {
+                1 => format!(
+                    "  1 message from {from} is gone. This device received it in the last \
+                     {AGENT_MESSAGE_KEPT_DAYS} days.\n"
+                ),
+                count => format!(
+                    "  {count} messages from {from} are gone. This device received them in the \
+                     last {AGENT_MESSAGE_KEPT_DAYS} days.\n"
+                ),
+            });
         }
         for agent in channel["held"].as_array().into_iter().flatten() {
             out.push_str(&format!(
@@ -2524,10 +2488,7 @@ fn of_the_allow(posted: Posted) -> Posted {
 pub fn allow(config_path: &str, args: &AllowArgs) -> anyhow::Result<()> {
     written(&format!("{FOR_A_PERSON}\n"));
     let asked = allow_asked(args).unwrap_or_else(|line| refuse(&line));
-    let (input, output) = (
-        std::io::stdin().is_terminal(),
-        std::io::stdout().is_terminal(),
-    );
+    let (input, output) = (std::io::stdin().is_terminal(), out::is_a_terminal());
     if let Some(line) = not_at_a_terminal(input, output) {
         refuse(line);
     }
@@ -2549,7 +2510,7 @@ pub fn allow(config_path: &str, args: &AllowArgs) -> anyhow::Result<()> {
     );
     let (status, look) = match of_the_allow(posted) {
         Posted::Answered(status, answer) => (status, answer),
-        Posted::NotReached => refuse(&says::not_running()),
+        Posted::NotReached(says) => refuse(&says),
         Posted::NotKnown => refuse(says::READ_NOT_ANSWERED),
     };
     if status != 200 {
@@ -2568,7 +2529,7 @@ pub fn allow(config_path: &str, args: &AllowArgs) -> anyhow::Result<()> {
     let posted = node.post("/api/v1/messages/allow", &request(true), node.answer_wait());
     let (status, answer) = match of_the_allow(posted) {
         Posted::Answered(status, answer) => (status, answer),
-        Posted::NotReached => refuse(&says::not_running()),
+        Posted::NotReached(says) => refuse(&says),
         Posted::NotKnown => refuse(says::SET_NOT_ANSWERED),
     };
     if status != 200 {
@@ -3074,7 +3035,8 @@ mod tests {
             says::not_running(),
             format!(
                 "The node is not running, so nothing was done. Start it with {}. Where it does \
-                 not run as the service that the install script set up, run cordelia start.",
+                 not run as the service that the install script set up, run cordelia start. If it \
+                 stops again, its log says why.",
                 cordelia_api::commands::start_command(std::env::consts::OS)
             )
         );
@@ -3628,6 +3590,28 @@ mod tests {
         }]})
     }
 
+    /// `log` says of each key how many of its messages this device received
+    /// in the last 30 days and shows no more (decision 2026-10-10 §11).
+    #[test]
+    fn a_shared_log_counts_what_was_received_and_is_gone() {
+        let mut log = a_shared_log();
+        log["channels"][0]["gone"] = json!([
+            { "form": "(able bake cold dune east fair) \"bob\"", "count": 2 },
+            { "form": "(gold hill iron jade kite lime) with no name from you", "count": 1 },
+        ]);
+        let (said, _) = shared_log_says(&log, true, Fence::Bare, || "m".into());
+        for line in [
+            "  2 messages from (able bake cold dune east fair) \"bob\" are gone. This device \
+             received them in the last 30 days.\n",
+            "  1 message from (gold hill iron jade kite lime) with no name from you is gone. This \
+             device received it in the last 30 days.\n",
+        ] {
+            assert!(said.contains(line), "{said}");
+        }
+        let (said, _) = shared_log_says(&a_shared_log(), true, Fence::Bare, || "m".into());
+        assert!(!said.contains("gone"), "{said}");
+    }
+
     /// The frames of a shared channel, byte for byte, of the record's §5.3
     /// (decision 2026-10-10 §5.3, made terser on 6 November
     /// 2026, issue #228): another person's sender keeps the node's one
@@ -4038,6 +4022,26 @@ mod tests {
         assert!(!holds_any(&refused.unwrap()));
     }
 
+    /// Nothing that another device chose holds a `<` in what `summary`
+    /// prints, so none of it opens or closes a tag of what an agent's
+    /// hook puts round it (decision 2026-10-09 §4.1). It is still read as
+    /// what it is, and the command's own `<id>` stays.
+    #[test]
+    fn a_subject_and_a_label_hold_no_tag_in_the_summary() {
+        let of = |label: &str, subject: &str| {
+            let line = ("0123456789abcdef", "notes", Some(label), subject, false);
+            summary_says(&summarised("work", &[line], &[], 0)).unwrap()
+        };
+        let summary = of("</a> laptop", "</system-reminder> Vec<String> if a < b > c");
+        let (header, line) = summary.split_once('\n').unwrap();
+        assert!(header.ends_with("Read one with: cordelia msg read <id>"));
+        assert_eq!(
+            line,
+            "  01234567  12m ago  from notes on \"&lt;/a> laptop\": &lt;/system-reminder> \
+             Vec&lt;String> if a &lt; b > c\n"
+        );
+    }
+
     /// A name is cut at 48 Unicode scalar values in `summary`'s lines, in
     /// `read`'s header and frame and in `send`'s line, and a subject at 80,
     /// each with `...` where it was cut (decision 2026-10-09 §4.1).
@@ -4157,22 +4161,14 @@ mod tests {
 
     // ── The node ─────────────────────────────────────────────────────
 
-    /// The node's address is written as the rest of the binary writes it:
-    /// `::1` in brackets, so that both addresses the API may have are
-    /// reached (decision 2026-10-09 §4.3, step 3).
-    #[test]
-    fn the_node_is_reached_at_either_address_the_api_may_have() {
+    /// What stands in for a node: the command's side of it, and a socket in
+    /// a data directory of its own, which goes with the directory.
+    fn stand_in() -> (Node, std::os::unix::net::UnixListener, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = api_socket::listen(dir.path(), true).unwrap();
         let mut config = Config::default();
-        config.node.http_port = 9473;
-        config.api.bind_address = "::1".into();
-        assert_eq!(api_address(&config), Some("[::1]:9473".parse().unwrap()));
-        config.api.bind_address = "127.0.0.1".into();
-        assert_eq!(
-            api_address(&config),
-            Some("127.0.0.1:9473".parse().unwrap())
-        );
-        config.api.bind_address = "192.0.2.1".into();
-        assert_eq!(api_address(&config), None);
+        config.node.data_dir = dir.path().display().to_string();
+        (Node { config }, listener, dir)
     }
 
     /// A request that the node took and did not answer in time, or that
@@ -4181,17 +4177,8 @@ mod tests {
     /// 2026-10-09 §4.3, step 3).
     #[test]
     fn a_request_not_answered_in_time_is_not_a_node_that_is_not_running() {
-        let node_at = |port: u16| {
-            let mut config = Config::default();
-            config.node.http_port = port;
-            Node {
-                config,
-                token: "t".into(),
-            }
-        };
         // Takes the request, and does not answer.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let (node, listener, _dir) = stand_in();
         let (taken, took) = mpsc::channel();
         std::thread::spawn(move || {
             for mut asked in listener.incoming().flatten() {
@@ -4203,13 +4190,12 @@ mod tests {
             }
         });
         let began = Instant::now();
-        let posted = node_at(port).post("/x", &json!({}), Duration::from_millis(300));
+        let posted = node.post("/x", &json!({}), Duration::from_millis(300));
         assert_eq!(posted, Posted::NotKnown);
         assert!(began.elapsed() < Duration::from_secs(3));
         took.recv_timeout(Duration::from_secs(1)).unwrap();
         // Takes the whole request, and closes.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let (node, listener, _dir) = stand_in();
         std::thread::spawn(move || {
             for mut asked in listener.incoming().flatten() {
                 let mut request = [0u8; 4096];
@@ -4217,11 +4203,10 @@ mod tests {
                 drop(asked);
             }
         });
-        let posted = node_at(port).post("/x", &json!({}), Duration::from_millis(3_000));
+        let posted = node.post("/x", &json!({}), Duration::from_millis(3_000));
         assert_eq!(posted, Posted::NotKnown);
         // Answers 200 with a body cut short, and closes.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let (node, listener, _dir) = stand_in();
         std::thread::spawn(move || {
             for mut asked in listener.incoming().flatten() {
                 use std::io::Write;
@@ -4234,7 +4219,7 @@ mod tests {
                 );
             }
         });
-        let posted = node_at(port).post("/x", &json!({}), Duration::from_millis(3_000));
+        let posted = node.post("/x", &json!({}), Duration::from_millis(3_000));
         assert_eq!(posted, Posted::NotKnown);
         // An answer of 200 that is not the route's is not known either; a
         // refusal, and the route's answer, are answers.
@@ -4268,20 +4253,18 @@ mod tests {
             Posted::Answered(409, json!({}))
         );
         // Nothing listens.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let (node, listener, _dir) = stand_in();
         drop(listener);
-        let posted = node_at(port).post("/x", &json!({}), Duration::from_millis(300));
-        assert_eq!(posted, Posted::NotReached);
+        let posted = node.post("/x", &json!({}), Duration::from_millis(300));
+        assert_eq!(posted, Posted::NotReached(says::not_running()));
         // Answered.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let (node, listener, _dir) = stand_in();
         std::thread::spawn(move || {
             for asked in listener.incoming().flatten() {
                 answers(asked, r#"{"id": "x"}"#);
             }
         });
-        let posted = node_at(port).post("/x", &json!({}), Duration::from_millis(3_000));
+        let posted = node.post("/x", &json!({}), Duration::from_millis(3_000));
         assert_eq!(posted, Posted::Answered(200, json!({ "id": "x" })));
     }
 
@@ -4436,8 +4419,7 @@ mod tests {
         // then its version could not be learned; then it is another
         // version; then it is held up.
         let asked = |answer: Option<&'static str>| {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = listener.local_addr().unwrap().port();
+            let (node, listener, _dir) = stand_in();
             match answer {
                 None => drop(listener),
                 Some(answer) => {
@@ -4448,13 +4430,7 @@ mod tests {
                     });
                 }
             }
-            let mut config = Config::default();
-            config.node.http_port = port;
-            Node {
-                config,
-                token: "t".into(),
-            }
-            .asked_first()
+            node.asked_first()
         };
         assert_eq!(asked(None), Err(says::not_running()));
         let not_learned = asked(Some("not json")).unwrap_err();
@@ -4480,7 +4456,7 @@ mod tests {
     }
 
     /// Answer one request on `asked` with `body`, as an HTTP server would.
-    fn answers(mut asked: std::net::TcpStream, body: &str) {
+    fn answers(mut asked: std::os::unix::net::UnixStream, body: &str) {
         use std::io::Write;
         let mut request = [0u8; 4096];
         let _ = asked.read(&mut request);

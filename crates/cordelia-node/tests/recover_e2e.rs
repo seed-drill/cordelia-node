@@ -12,6 +12,7 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -123,6 +124,12 @@ fn store_of(node: &Node) -> rusqlite::Connection {
     conn
 }
 
+/// The names that `node` holds, as its store has them.
+fn names_held(node: &Node) -> Vec<String> {
+    let names = cordelia_storage::person::names(&store_of(node)).unwrap();
+    names.into_iter().map(|held| held.name).collect()
+}
+
 /// Whether the store of `relay` holds the change entry numbered `number`
 /// of the phrase that `device` follows. The change entry is the one
 /// entry of the phrase's channel, and its revision is the statement's
@@ -223,20 +230,25 @@ fn two_devices(relays: &[&Node], words: Option<String>) -> Two {
     }
 }
 
-/// `cordelia recover` on `new`, at a terminal, reached at `port` where
-/// one is given: the phrase `words`; of each device, in the order it is
+/// `cordelia recover` on `new`, at a terminal, asking the stand-in on the
+/// data directory `through` where one is given: the phrase `words`; of each device, in the order it is
 /// asked about, the answer in `answers`; and the yes. Returns the
 /// command, still running, after the yes was typed.
-fn recovers(new: &Node, port: Option<u16>, words: &str, answers: &[&str]) -> AtTerminal {
+fn recovers(
+    new: &Node,
+    through: Option<&std::path::Path>,
+    words: &str,
+    answers: &[&str],
+) -> AtTerminal {
     let args = ["recover", "--name", new.name];
-    let mut at = match port {
-        Some(port) => new.at_terminal_through(port, &args),
+    let mut at = match through {
+        Some(through) => new.at_terminal_through(through, &args),
         None => new.at_terminal(&args),
     };
     // It says first that a removal is the better way, and whose words
     // these are, and then asks for the phrase.
     at.says("Recovery is for when you have no device left that you trust.")
-        .says("Remove the device that is gone from it.")
+        .says("On that device, run cordelia remove-device <device ID> for the one that is gone.")
         .says("Never type a wallet's words here.")
         .says("Type your recovery phrase, one word at a time")
         .types(words);
@@ -306,21 +318,18 @@ fn a_person_who_lost_both_devices_recovers_what_either_had_sent() {
     let no_terminal = new.refused(&["recover"]);
     assert!(no_terminal.contains("terminal"), "{no_terminal}");
 
-    let through = PassesOn::to(new.http);
-    let mut at = recovers(&new, Some(through.port), &words, &["lost", "lost"]);
+    let through = PassesOn::to(&new);
+    let mut at = recovers(&new, Some(&through.data_dir), &words, &["lost", "lost"]);
     at.says("The change is made (change 2)")
-        .says(
-            "Cordelia sends the change to every relay first, before it copies over anything. It \
-             copies in only what it read before it sent the change.",
-        )
+        .says("Cordelia sends it to every relay, and then copies in what it read...")
         .says("The copy is done. Cordelia read 1 name, and copied in 2 versions in 1 name.");
     let said = at.done();
     println!("{said}");
-    // Each device, with whether the statement lists it or who added it,
-    // and how much it signed.
+    // Each device, with whether the statement lists it or who added it.
     assert!(said.contains("Cordelia recovers from change 1."), "{said}");
     assert!(
-        said.contains("\"laptop\", a device of change 1. It signed "),
+        said.contains("\"laptop\", a device of change 1.\r\n")
+            || said.contains("\"laptop\", a device of change 1.\n"),
         "{said}"
     );
     assert!(
@@ -344,9 +353,10 @@ fn a_person_who_lost_both_devices_recovers_what_either_had_sent() {
         "devices (1):",
         "\"new\"  (this machine)",
         "removed devices (2):",
-        "Cordelia copies in what these devices wrote, as the relays have it now:",
-        "Cordelia copies over 1 name: lab.",
-        "Every other device of yours stops when it learns of this change.",
+        "This recovery brings back:",
+        "  1 name: lab",
+        "It copies in what these devices wrote, as the relays have it now:",
+        "Every other device of yours stops when it learns of this.",
     ] {
         assert!(said.contains(shown), "{shown}: {said}");
     }
@@ -483,15 +493,31 @@ fn a_person_who_lost_both_devices_recovers_what_either_had_sent() {
     assert_eq!((kept[0].0, &kept[0].1), (1, &first_secret));
     assert!(kept[0].2.is_some() && kept[1].2.is_none(), "{kept:?}");
 
-    // It follows a phrase now: a recovery is refused on it.
-    let again = new.at_terminal(&["recover"]).refused();
+    // It has recovered: run again, the command says so, and what that
+    // recovery did, and makes nothing.
+    let again = new.at_terminal(&["recover"]).done();
     assert!(
-        again.contains("this device is already under a recovery phrase"),
+        again.contains("This machine has already recovered (change 2). Nothing more is made."),
+        "{again}"
+    );
+    assert!(
+        again.contains("Cordelia read 1 name, and copied in 2 versions in 1 name."),
         "{again}"
     );
     assert!(
         !again.contains("Type your recovery phrase, one word at a time"),
         "{again}"
+    );
+    // A device that did not recover is told what the command is for.
+    two.laptop.start();
+    wait_for("the laptop is up", &[&two.laptop], 30, || {
+        healthy(&two.laptop)
+    });
+    let laptop = two.laptop.at_terminal(&["recover"]).refused();
+    two.laptop.stop();
+    assert!(
+        laptop.contains("this device is already under a recovery phrase"),
+        "{laptop}"
     );
 
     // A folder that is mapped to the name there has the files.
@@ -512,8 +538,21 @@ fn a_person_who_lost_both_devices_recovers_what_either_had_sent() {
     wait_for("it has sent everything", &all, 180, || {
         has_sent_everything(&new)
     });
-    // The look is not taken up again by itself.
+    // The look is not taken up again by itself. The command, run again,
+    // says that this machine has recovered, and how what is missing is
+    // brought in: a person meets this after a power cut.
     assert!(new.post("/api/v1/recover/progress", json!({}))["look"].is_null());
+    let again = new.at_terminal(&["recover"]).done();
+    assert!(
+        again.contains("This machine has already recovered (change 2). Nothing more is made."),
+        "{again}"
+    );
+    assert!(
+        again.contains("The copy ended.")
+            && again.contains("If something is missing, run `cordelia devices`")
+            && again.contains("`cordelia sync carry --from <device>` to list the names"),
+        "{again}"
+    );
     // What the command had gone on to says so, and ends, where it finds
     // that the node was started again before the look had ended.
     let (ended, waited) = new
@@ -601,14 +640,7 @@ fn nothing_of_a_device_in_someone_elses_hands_comes_in_but_by_from() {
     assert!(said.contains("It copies in nothing from: "), "{said}");
     assert!(
         said.contains(
-            "What they wrote comes in only with `cordelia sync carry <name> --from <device>`."
-        ),
-        "{said}"
-    );
-    assert!(
-        said.contains(
-            "where one of them wrote over a version of another device, Cordelia copies over that \
-             older version"
+            "Where one of them wrote over a version of another device, you get that older version."
         ),
         "{said}"
     );
@@ -617,13 +649,13 @@ fn nothing_of_a_device_in_someone_elses_hands_comes_in_but_by_from() {
     // lack, and the command that brings it.
     assert!(
         said.contains(&format!(
-            "({desktop_words}) \"desktop\" signed 2 versions that the new channels do not have, in: lab."
+            "({desktop_words}) \"desktop\" wrote 2 versions that are not copied in, in: lab."
         )),
         "{said}"
     );
     assert!(
         said.contains(&format!(
-            "cordelia sync carry <name> --from \"{desktop_words}\""
+            "cordelia sync carry lab --from \"{desktop_words}\""
         )),
         "{said}"
     );
@@ -710,7 +742,7 @@ fn a_device_that_the_person_still_has_stops_and_is_added_again() {
     println!("{said}");
     assert!(said.contains("removed devices (1):"), "{said}");
     assert!(
-        said.contains("Each device that you still have has stopped. Add each one again by hand"),
+        said.contains("- Add each device that you still have again."),
         "{said}"
     );
     assert!(
@@ -930,7 +962,7 @@ fn a_device_that_signs_hundreds_of_records_pushes_no_device_out_of_a_recovery() 
     println!("{said}");
     assert!(said.contains("Cordelia recovers from change 2."), "{said}");
     assert!(
-        said.contains("\"desktop\", a device of change 2. It signed "),
+        said.contains("\"desktop\", a device of change 2."),
         "{said}"
     );
     // Each record that does not count is shown as that, and is asked
@@ -1135,10 +1167,8 @@ fn a_device_added_since_is_asked_about_where_only_the_bound_of_64_kept_it_out() 
     let by = of_the_phone.split(" at ").next().unwrap();
     assert!(by.ends_with(") \"desktop\""), "{by}: {said}");
     assert!(
-        of_the_phone.contains(
-            ", by an addition that does not count, because 32 devices count already. \
-                       It signed "
-        ),
+        of_the_phone
+            .contains(", by an addition that does not count, because 32 devices count already."),
         "{said}"
     );
     assert!(
@@ -1163,7 +1193,7 @@ fn a_device_added_since_is_asked_about_where_only_the_bound_of_64_kept_it_out() 
         .split("It copies in nothing from: ")
         .nth(1)
         .unwrap_or_else(|| panic!("{said}"));
-    let nothing = nothing.split(". What they wrote").next().unwrap();
+    let nothing = nothing.split(". Where one of them").next().unwrap();
     assert!(nothing.contains("\"phone\""), "{said}");
 
     // The look took what the desktop wrote, and nothing of the phone: it
@@ -1171,7 +1201,7 @@ fn a_device_added_since_is_asked_about_where_only_the_bound_of_64_kept_it_out() 
     assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
     assert_eq!(text_of(&new, "p.md"), None);
     assert!(
-        said.contains("\"phone\" signed 1 version that the new channels do not have, in: lab."),
+        said.contains("\"phone\" wrote 1 version that is not copied in, in: lab."),
         "{said}"
     );
     assert_eq!(person_of(&new)["removed"].as_array().unwrap().len(), 33);
@@ -1221,7 +1251,7 @@ fn a_device_that_the_64_kept_out_and_was_not_asked_about_is_removed_by_its_key()
     let of_the_phone = said
         .split(
             "), added since change 2 by 1 device that is possibly in someone else's hands, by an \
-             addition that does not count, because 32 devices count already. It signed ",
+             addition that does not count, because 32 devices count already.",
         )
         .nth(1)
         .unwrap_or_else(|| panic!("{said}"));
@@ -1558,8 +1588,8 @@ fn a_recovery_reads_at_a_connection_that_changed_after_its_session_was_said() {
         assert_eq!(said["sessions"].as_array().unwrap().len(), 1, "{said}");
         said["sessions"][0]["session"].as_str().map(str::to_string)
     };
-    let through = PassesOn::to(new.http);
-    let mut at = new.at_terminal_through(through.port, &["recover", "--name", "new"]);
+    let through = PassesOn::to(&new);
+    let mut at = new.at_terminal_through(&through.data_dir, &["recover", "--name", "new"]);
     at.says("Type your recovery phrase, one word at a time");
     // The command was told the session of the connection there is now.
     let before = session_now(&new).expect("the relay is connected");
@@ -1590,7 +1620,7 @@ fn a_recovery_reads_at_a_connection_that_changed_after_its_session_was_said() {
         .bodies("/api/v1/carry/read")
         .iter()
         .map(|body| {
-            let proofs = body["proofs"].as_array().unwrap();
+            let proofs = body["channels"][0]["proofs"].as_array().unwrap();
             assert_eq!(proofs.len(), 1, "{body}");
             proofs[0]["session"].as_str().unwrap().to_string()
         })
@@ -1689,13 +1719,22 @@ fn a_recovery_that_was_cut_short_is_recovered_from_and_the_rest_comes_by_from() 
     println!("{said}");
     assert!(said.contains("Cordelia recovers from change 2."), "{said}");
     assert!(said.contains("\"first\", a device of change 2."), "{said}");
-    assert!(said.contains("Cordelia copies over 1 name: lab."), "{said}");
+    // Only the change before lists it, and what is in it does not come in
+    // here: the machine does not hold it yet, and says so (decision
+    // 2026-10-17 (recovery), rule 14.14).
+    assert!(
+        said.contains(
+            "  1 name from earlier changes. This machine keeps it if something comes back in it: \
+             lab"
+        ),
+        "{said}"
+    );
+    assert!(said.contains("  1 name is not on this machine."), "{said}");
     assert!(said.contains("removed devices (3):"), "{said}");
     for words in [&laptop_words, &desktop_words] {
         assert!(
             said.contains(&format!(
-                "the device ({words}) signed 1 version that the new channels do not have, in: \
-                 lab."
+                "the device ({words}) wrote 1 version that is not copied in, in: lab."
             )),
             "{words}: {said}"
         );
@@ -1719,7 +1758,7 @@ fn a_recovery_that_was_cut_short_is_recovered_from_and_the_rest_comes_by_from() 
         said.contains("No relay that answered has the list of devices and names of change 2"),
         "{said}"
     );
-    assert!(held(&second).is_empty(), "{:?}", held(&second));
+    assert_eq!(names_held(&second), Vec::<String>::new());
 
     // It never knew either device by a label: a label names none.
     let by_label = second
@@ -1854,7 +1893,7 @@ fn a_recovery_says_at_which_relay_the_personal_channel_was_not_read() {
         "{said}"
     );
     // What was read is carried.
-    assert!(said.contains("Cordelia copies over 1 name: lab."), "{said}");
+    assert!(said.contains("  1 name: lab"), "{said}");
     assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
     assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
 }
@@ -1866,7 +1905,8 @@ fn a_recovery_says_at_which_relay_the_personal_channel_was_not_read() {
 /// command shows both lists and asks which to recover from, and the
 /// statement it makes settles the two: each device, on either branch, is
 /// answered with it and says that it was removed, and neither says that
-/// two changes were made apart.
+/// two changes were made apart. Each device wrote a file under its own
+/// change, and both come back, whichever change is picked.
 #[test]
 fn two_changes_made_apart_are_found_and_settled_at_a_recovery() {
     let mut first = relay_named("relay-one");
@@ -1875,6 +1915,8 @@ fn two_changes_made_apart_are_found_and_settled_at_a_recovery() {
     let mut desktop = device_at("desktop", &[&first, &second]);
     let words = makes_a_phrase(&laptop, "laptop");
     adds(&laptop, &desktop, "desktop");
+    let laptop_memory = syncs_lab(&laptop);
+    let desktop_memory = syncs_lab(&desktop);
     // A change that lists both, which both apply.
     let mut at = renews(&laptop, &["stays"], &words);
     at.says("The change is made (change 2).");
@@ -1900,6 +1942,16 @@ fn two_changes_made_apart_are_found_and_settled_at_a_recovery() {
         120,
         || holds_the_change(&first, &laptop, 3).then_some(()),
     );
+    // Each writes a file under its own change, which only the relay that
+    // it reaches is sent.
+    let sent = |relay: &Node, device: &Node| {
+        let (_, lab) = channel_of(device, "lab");
+        (held_by(relay, &lab, &raw_key(device)) >= 1).then_some(())
+    };
+    std::fs::write(laptop_memory.join("since.md"), ON_THE_LAPTOP).unwrap();
+    wait_for("the first relay has it", &[&first, &laptop], 180, || {
+        sent(&first, &laptop)
+    });
     laptop.stop();
 
     // The desktop makes one that only the second relay is shown.
@@ -1932,6 +1984,10 @@ fn two_changes_made_apart_are_found_and_settled_at_a_recovery() {
         120,
         || holds_the_change(&second, &desktop, 3).then_some(()),
     );
+    std::fs::write(desktop_memory.join("too.md"), ON_THE_DESKTOP).unwrap();
+    wait_for("the second relay has it", &[&second, &desktop], 180, || {
+        sent(&second, &desktop)
+    });
     desktop.stop();
     first.start();
     wait_for("the first relay is up again", &[&first], 30, || {
@@ -2025,6 +2081,10 @@ fn two_changes_made_apart_are_found_and_settled_at_a_recovery() {
     assert!(said.contains("(change 4):"), "{said}");
     assert_eq!(person_of(&new)["change"], 4);
     assert_eq!(person_of(&new)["state"], "applied");
+    // **What was sent under the change that was not picked comes back
+    // too** (decision 2026-10-17 (recovery), rule 14.10).
+    assert_eq!(text_of(&new, "since.md").as_deref(), Some(ON_THE_LAPTOP));
+    assert_eq!(text_of(&new, "too.md").as_deref(), Some(ON_THE_DESKTOP));
 
     // Each device, on either branch, is answered with the statement that
     // settles them, and says that it was removed.
@@ -2070,6 +2130,37 @@ fn signs_in_the_personal_channel(
     let personal = cordelia_crypto::derive::personal_secret(&secret).unwrap();
     let rev = (statement.number << cordelia_core::protocol::REV_COUNT_BITS) + 1;
     (identity, statement, personal, rev)
+}
+
+/// The words by which the device of which `signs` are what it signs with
+/// ([`signs_in_the_personal_channel`]) lists each of `names`.
+fn words_that_list(
+    signs: &(
+        cordelia_crypto::identity::NodeIdentity,
+        cordelia_crypto::statement::Statement,
+        [u8; 32],
+        u64,
+    ),
+    names: &[String],
+) -> Vec<cordelia_crypto::entry::CheckedEntry> {
+    use cordelia_crypto::entry::{Entry, Inside, Value};
+    let (signer, _, personal, rev) = signs;
+    let word = |name: &String| {
+        let inside = Inside {
+            name: cordelia_api::names::word_name(name),
+            value: Value::Text("on".into()),
+            chain: Some(Vec::new()),
+        };
+        let entry = Entry::seal(personal, signer, *rev, &inside).unwrap();
+        entry.check().unwrap()
+    };
+    names.iter().map(word).collect()
+}
+
+/// More names than a recovery copies over, or a line says: they stand before
+/// every other.
+fn more_names_than_there_is_room_for() -> Vec<String> {
+    (0..1_100).map(|n| format!("a-{n:04}")).collect()
 }
 
 /// Put `entries` in the store of `relay`, which is stopped, after
@@ -2142,8 +2233,8 @@ fn recovers_and_reads_on(new: &Node, words: &str, relay: &str) -> AtTerminal {
     at.says("Type your recovery phrase, one word at a time")
         .types(words);
     at.says(
-        "Cordelia recovers from change 1. It reads the list of devices and names at each \
-             relay...",
+        "Cordelia recovers from change 1. It asks each relay for the list of your devices and \
+         names...",
     )
     .says(
         "The list of devices and names of change 1 is larger than one read. Cordelia reads \
@@ -2220,7 +2311,7 @@ fn a_recovery_reads_a_personal_channel_larger_than_one_read_to_its_end() {
     // It was read to its end: nothing is said of a read in part.
     assert!(!said.contains("read in part"), "{said}");
     assert!(!said.contains("to its end at"), "{said}");
-    assert!(said.contains("Cordelia copies over 1 name: lab."), "{said}");
+    assert!(said.contains("  1 name: lab"), "{said}");
     assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
 }
 
@@ -2297,7 +2388,7 @@ fn a_recovery_whose_personal_channel_stays_read_in_part_goes_on_to_the_look() {
     assert!(stopped_so, "{why}: {said}");
     let yes = said.find("Recover on this machine?").unwrap();
     assert!(warned < yes, "{said}");
-    assert!(said.contains("Cordelia copies over 1 name: lab."), "{said}");
+    assert!(said.contains("  1 name: lab"), "{said}");
     assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
     assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
 }
@@ -2676,7 +2767,7 @@ fn a_recovery_ends_with_3_where_its_look_cannot_be_waited_for_or_on_an_error() {
         (&other_version, "0.0.1-another"),
         (&unreadable, "what this command cannot read"),
     ] {
-        let at = new.at_terminal_through(through.port, &["recover-made", "2"]);
+        let at = new.at_terminal_through(&through.data_dir, &["recover-made", "2"]);
         let (status, said) = at.ends_with_status_within(Duration::from_secs(60));
         assert_eq!(status, Some(3), "{said}");
         assert!(
@@ -2700,5 +2791,1321 @@ fn a_recovery_ends_with_3_where_its_look_cannot_be_waited_for_or_on_an_error() {
             "Do not make the change again. `cordelia devices` shows if each relay has it."
         ),
         "{error}"
+    );
+}
+
+// ── A thief, and one relay that does its worst (decision 2026-10-17
+//    (recovery), section 14) ─────────────────────────────────────────
+
+/// The secret of the change that `n` follows.
+fn secret_of(n: &Node) -> [u8; 32] {
+    let secret: Vec<u8> = store_of(n)
+        .query_row(
+            "SELECT secret FROM person_secrets WHERE left_at IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    secret.try_into().unwrap()
+}
+
+/// The channel of `name` under the change that `n` follows: its secret and
+/// its ID.
+fn channel_of(n: &Node, name: &str) -> ([u8; 32], [u8; 32]) {
+    let own = cordelia_crypto::derive::own_secret(&secret_of(n), name).unwrap();
+    (own, cordelia_crypto::derive::channel_id(&own).unwrap())
+}
+
+/// The key of `n`.
+fn raw_key(n: &Node) -> [u8; 32] {
+    cordelia_crypto::bech32::decode_public_key(&key_of(n)).unwrap()
+}
+
+/// How many entries of `channel` that `author` signed `relay` holds.
+fn held_by(relay: &Node, channel: &[u8; 32], author: &[u8; 32]) -> i64 {
+    store_of(relay)
+        .query_row(
+            "SELECT COUNT(*) FROM entries WHERE channel_id = ?1 AND author = ?2",
+            rusqlite::params![channel.as_slice(), author.as_slice()],
+            |row| row.get(0),
+        )
+        .unwrap_or(0)
+}
+
+/// A folder of its own of `n` is mapped to `name`: the memory folder.
+fn syncs_name(n: &Node, name: &str) -> PathBuf {
+    let folder = n.home().join(format!("folder-{name}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let memory = claude_folder(&n.home(), &folder);
+    let out = n.cli(&["sync", "map", &path(&folder), name]);
+    assert!(out.contains(&format!("to {name}.")), "{out}");
+    memory
+}
+
+/// [`two_devices`] at `relay`, with a change since that lists both, so that
+/// the desktop is no device that the laptop added since: what is said of
+/// the laptop is not said of it.
+fn two_devices_in_a_change(relay: &Node) -> Two {
+    let two = two_devices(&[relay], None);
+    let mut at = renews(&two.laptop, &["stays"], &two.words);
+    at.says("The change is made (change 2).");
+    drop(at);
+    let all = [relay, &two.laptop, &two.desktop];
+    wait_for("the desktop applies change 2", &all, 120, || {
+        (person_of(&two.desktop)["change"] == 2).then_some(())
+    });
+    wait_for("the relay was sent what each carried", &all, 180, || {
+        has_sent_everything(&two.laptop).and(has_sent_everything(&two.desktop))
+    });
+    two
+}
+
+/// The laptop also syncs `aaa`, whose one file it wrote, and the relay was
+/// sent it: a name that comes before `lab`.
+fn and_a_name_before_it(relay: &Node, two: &Two) -> [u8; 32] {
+    let memory = syncs_name(&two.laptop, "aaa");
+    std::fs::write(memory.join("f.md"), "in aaa\n").unwrap();
+    let (_, aaa) = channel_of(&two.laptop, "aaa");
+    let laptop = raw_key(&two.laptop);
+    wait_for("the relay holds aaa", &[relay, &two.laptop], 180, || {
+        (held_by(relay, &aaa, &laptop) >= 1 && has_sent_everything(&two.laptop).is_some())
+            .then_some(())
+    });
+    aaa
+}
+
+/// The entries of `channel` that `n` holds.
+fn entries_of(n: &Node, channel: &[u8; 32]) -> Vec<cordelia_crypto::entry::Entry> {
+    cordelia_storage::entries::channel_entries_after(&store_of(n), channel, 0, 100)
+        .unwrap()
+        .into_iter()
+        .map(|held| held.entry)
+        .collect()
+}
+
+/// A new machine that is set up with `relay` and with the stand-in
+/// `other`, and is connected to both.
+fn new_at_both(relay: &Node, other: &StandIn) -> Node {
+    let at = [
+        (format!("127.0.0.1:{}", relay.p2p), None),
+        (format!("127.0.0.1:{}", other.port), Some(other.key.clone())),
+    ];
+    let mut new = node_with_relays("new", "personal", &at);
+    new.start();
+    wait_for("new healthy", &[&new], 30, || healthy(&new));
+    wait_for("new reaches both", &[&new], 120, || {
+        let set_up = relays_of(&new);
+        (set_up.len() == 2 && set_up.iter().all(|relay| relay["state"] == "connected"))
+            .then_some(())
+    });
+    new
+}
+
+/// A list of shared channels of the largest form, whose acts are signed by
+/// nobody: a device that counts can write it.
+fn a_largest_list(maker: [u8; 32], salt: u8) -> Vec<u8> {
+    use cordelia_core::protocol::*;
+    use cordelia_crypto::acts::*;
+    use cordelia_crypto::share::{Card, Relays};
+    fn act<T>(item: T, maker: [u8; 32]) -> Act<T> {
+        Act {
+            item,
+            time: 1_760_000_000,
+            count: 0,
+            maker,
+            signature: [7; 64],
+        }
+    }
+    let filler = |n: usize| {
+        let mut id = [salt; 32];
+        id[..8].copy_from_slice(&(n as u64).to_be_bytes());
+        id
+    };
+    let long = "n".repeat(AGENT_MESSAGE_NAME_MAX_BYTES);
+    let relays = || {
+        let key = |n: u8| {
+            let one = cordelia_crypto::identity::NodeIdentity::from_seed([n; 32]).unwrap();
+            one.public_key()
+        };
+        Relays::new(&[key(1), key(2)]).unwrap()
+    };
+    let filing = |n: usize| {
+        let card = Card::make(relays()).unwrap();
+        let filing = Filing {
+            channel: card.channel_id().unwrap(),
+            card,
+            name: long.clone(),
+            came: Came::Taken(filler(1000 + n)),
+        };
+        act(filing, maker)
+    };
+    let dropped = |n: usize| {
+        let channel = filler(2000 + n);
+        act(Dropped { channel }, maker)
+    };
+    let subscription = |n: usize| {
+        let subscription = Subscription {
+            channel: filler(3000 + n),
+            agent: long.clone(),
+            subscribed: true,
+        };
+        act(subscription, maker)
+    };
+    let label = |n: usize| {
+        let label = Label {
+            key: filler(4000 + n),
+            label: Some("l".repeat(SHARED_LABEL_MAX_BYTES)),
+        };
+        act(label, maker)
+    };
+    let list = SharedList {
+        filings: (0..SHARED_MAX_CHANNELS).map(filing).collect(),
+        drops: (0..SHARED_MAX_DROPPED).map(dropped).collect(),
+        subscriptions: (0..SHARED_MAX_SUBSCRIPTIONS).map(subscription).collect(),
+        labels: (0..SHARED_MAX_LABELS).map(label).collect(),
+    };
+    list.to_value(cordelia_api::names::is_a_name).unwrap()
+}
+
+/// **What a stolen device writes cannot make a recovery too large to be
+/// made** (decision 2026-10-17 (recovery), rule 14.5). The laptop signs
+/// records of 40 keys, and under each key a list of shared channels of the
+/// largest size. The recovery hands its node one list, of what it takes,
+/// and is made.
+#[test]
+fn lists_that_a_stolen_device_plants_do_not_stop_a_recovery() {
+    use cordelia_crypto::entry::{Entry, Inside, Value as Held};
+    const PLANTED: u16 = 40;
+    let mut relay = relay_named("relay-one");
+    let mut two = two_devices_in_a_change(&relay);
+    two.laptop.stop();
+    two.desktop.stop();
+    relay.stop();
+    let (laptop, _, personal, rev) = signs_in_the_personal_channel(&two.laptop);
+    signs_records(&two.laptop, PLANTED);
+    let channel = cordelia_crypto::derive::channel_id(&personal).unwrap();
+    // The records, as the laptop's store holds them now, and the lists.
+    let added: BTreeSet<[u8; 32]> = {
+        let slot_key = cordelia_crypto::derive::slot_key(&personal).unwrap();
+        (0..PLANTED)
+            .map(|n| cordelia_api::person::added_name(&nobodys(n).public_key()).unwrap())
+            .map(|name| cordelia_crypto::slots::slot_id(&slot_key, &name))
+            .collect()
+    };
+    let mut planted: Vec<_> = entries_of(&two.laptop, &channel)
+        .into_iter()
+        .filter(|entry| added.contains(&entry.slot) && entry.author == laptop.public_key())
+        .map(|entry| entry.check().unwrap())
+        .collect();
+    assert_eq!(planted.len(), PLANTED as usize);
+    for n in 0..PLANTED {
+        let key = nobodys(n);
+        let inside = Inside {
+            name: cordelia_crypto::acts::list_name(&key.public_key()).unwrap(),
+            value: Held::Other(a_largest_list(key.public_key(), n as u8)),
+            chain: Some(Vec::new()),
+        };
+        let entry = Entry::seal(&personal, &key, rev, &inside).unwrap();
+        planted.push(entry.check().unwrap());
+    }
+    relay_takes(&relay, &planted);
+    relay.start();
+    wait_for("relay healthy again", &[&relay], 30, || healthy(&relay));
+
+    let new = device_at("new", &[&relay]);
+    // Of those it added, as many count as a person may have devices, and
+    // each is asked about.
+    let mut answers = vec!["hands", "lost"];
+    let counted = cordelia_core::protocol::MAX_COUNTED_DEVICES - answers.len();
+    answers.extend(std::iter::repeat_n("hands", counted));
+    let mut at = recovers(&new, None, &two.words, &answers);
+    let made = [
+        "The change is made (change 3)",
+        "Nothing was made",
+        "The node's answer was lost",
+        "does not say that it made",
+    ];
+    assert_eq!(at.says_one_of(&made), 0, "{}", at.said);
+    at.says("The copy is done.");
+    let said = at.done();
+    println!("{said}");
+    assert_eq!(person_of(&new)["change"], 3);
+    stands_directly_above_the_yes(&said, &new, &two);
+    // What the desktop wrote is back, and nothing of the laptop's.
+    assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
+    assert_eq!(text_of(&new, "a.md"), None);
+}
+
+/// **The change that the phrase will sign stands directly above the yes**
+/// (decision 2026-10-17 (recovery), rule 14.7): between its heading and the
+/// question there is that change and nothing else. It is a change of the
+/// machine `new` alone, which removes the two devices and every other that
+/// was said to be gone.
+fn stands_directly_above_the_yes(said: &str, new: &Node, two: &Two) {
+    let lines: Vec<&str> = said.lines().map(str::trim_end).collect();
+    let heading = "The change that the recovery phrase will sign (change 3):";
+    let from = lines.iter().rposition(|line| *line == heading).unwrap();
+    let asks = "After a yes, Ctrl-C stops this command, but not the recovery.";
+    let to = lines.iter().rposition(|line| *line == asks).unwrap();
+    assert_eq!(lines[to + 1], "Recover on this machine?");
+    let between = &lines[from + 1..to];
+    let shown = |of: &Node| cordelia_crypto::fingerprint::shown(&raw_key(of));
+    assert_eq!(
+        between[..3],
+        [
+            format!("  made on ({}) \"new\"", shown(new)),
+            "  devices (1):".to_string(),
+            format!("    ({}) \"new\"  (this machine)", shown(new)),
+        ]
+    );
+    assert_eq!(between[to - from - 2], "", "a line of space");
+    let removed = &between[3..between.len() - 1];
+    assert_eq!(
+        removed[0],
+        format!("  removed devices ({}):", removed.len() - 1)
+    );
+    // Each by its words, and the name that its row was shown by, if any.
+    for (gone, name) in [(&two.laptop, "laptop"), (&two.desktop, "desktop")] {
+        let by_name = format!("    ({}), \"{name}\"", shown(gone));
+        assert!(removed.contains(&by_name.as_str()), "{between:#?}");
+    }
+    for line in &removed[1..] {
+        let words = line
+            .strip_prefix("    (")
+            .and_then(|line| line.split(')').next());
+        let words = words.unwrap_or_else(|| panic!("{line:?}: {between:#?}"));
+        assert_eq!(words.split(' ').count(), 4, "{line:?}");
+    }
+}
+
+/// How long each part of a recovery took, as a person waited for it.
+struct Waited {
+    /// From the phrase to the first question.
+    to_the_first_question: Duration,
+    /// From the yes to the change.
+    to_the_change: Duration,
+    /// From the change to the end of the copy.
+    to_the_copy: Duration,
+}
+
+/// **One relay that does its worst costs a recovery time, within a bound,
+/// and nothing else** (decision 2026-10-17 (recovery), rules 14.1 to
+/// 14.8). It hands the phrase's channel, the list of devices and names,
+/// and each name, an entry every eight seconds, and always says that there
+/// is more; and it gives the new machine no leave. The other relay hands
+/// everything at once.
+///
+/// Each name comes back. While it waits the command says for which relay;
+/// it says before the yes, and after the copy, at which relay it could not
+/// read, what brings in the rest, and how the relay is taken out.
+#[test]
+#[ignore = "it waits out the reads at a relay that stalls: five minutes"]
+fn a_relay_that_stalls_costs_a_recovery_time_and_nothing_else() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let hostile = rt.block_on(async { stand_in_relay() });
+    let relay = relay_started();
+    let mut two = two_devices(&[&relay], None);
+    let aaa = and_a_name_before_it(&relay, &two);
+    // The change entry that the laptop keeps, as the phrase's channel holds
+    // it at a relay.
+    let kept = two
+        .laptop
+        .post("/api/v1/carry/phrase/look", json!({ "name": "lab" }));
+    let change = hex::decode(kept["entry"].as_str().unwrap()).unwrap();
+    let change = cordelia_crypto::entry::Entry::from_wire(&change).unwrap();
+    two.laptop.stop();
+    two.desktop.stop();
+    let (_, lab) = channel_of(&two.laptop, "lab");
+    let (_, _, personal, _) = signs_in_the_personal_channel(&two.laptop);
+    let personal = cordelia_crypto::derive::channel_id(&personal).unwrap();
+    for channel in [aaa, lab, personal] {
+        hostile.serves(channel, &entries_of(&two.laptop, &channel));
+    }
+    hostile.serves(change.channel, &[change]);
+    {
+        let mut script = hostile.script.lock().unwrap();
+        script.no_leave = true;
+        script.stalls = Some(Duration::from_secs(8));
+    }
+    let new = new_at_both(&relay, &hostile);
+    let named = format!("127.0.0.1:{}", hostile.port);
+
+    let mut at = new.at_terminal(&["recover", "--name", "new"]);
+    at.says("Type your recovery phrase, one word at a time")
+        .types(&two.words);
+    let began = std::time::Instant::now();
+    let waits = format!("Cordelia waits for {named} (");
+    at.says(&waits)
+        .says(" seconds so far, 30 at most.")
+        .says("Cordelia recovers from change 1.")
+        .says(&waits)
+        .says(" seconds so far, 120 at most.")
+        .says("Type `have`, `lost` or `hands`: ");
+    let to_the_first_question = began.elapsed();
+    answers_and_yes_from_the_first(&mut at, &["lost", "lost"]);
+    let began = std::time::Instant::now();
+    at.says(&waits)
+        .says(" KB sent, 0 of 2 read): ")
+        .says(" seconds so far, 120 at most.")
+        .says("The change is made (change 2)");
+    let to_the_change = began.elapsed();
+    let began = std::time::Instant::now();
+    at.says(
+        "The copy is done. Cordelia read 0 of 2 names to the end at every relay, and copied in 3 \
+         versions in 2 names.",
+    );
+    let waited = Waited {
+        to_the_first_question,
+        to_the_change,
+        to_the_copy: began.elapsed(),
+    };
+    at.hears_for(Duration::from_secs(3));
+    let said = at.said.clone();
+    drop(at);
+    println!("{said}");
+    println!(
+        "waited {:?} to the first question, {:?} from the yes to the change, {:?} for the copy",
+        waited.to_the_first_question, waited.to_the_change, waited.to_the_copy
+    );
+    // At most: 30 seconds for the phrase's channel and 120 for the list,
+    // and 120 for the names, each with one page in flight at its end.
+    let page = Duration::from_secs(20);
+    assert!(waited.to_the_first_question < Duration::from_secs(150) + 2 * page);
+    assert!(waited.to_the_change < Duration::from_secs(120) + page);
+    assert!(waited.to_the_copy < Duration::from_secs(10));
+
+    // Before the yes: at which relay, and what to do about it.
+    let before = &said[..said.find("Recover on this machine?").unwrap()];
+    assert!(
+        before.contains(&format!(
+            "Cordelia could not read the list of devices and names of change 1 to its end at \
+             {named} (it sends too little)."
+        )),
+        "{before}"
+    );
+    let taken_out = format!(
+        "{named} did not answer, or sent too little. If {named} stays so, take it out of \
+         `[[network.bootnodes]]` in the configuration of this machine. Then restart the node."
+    );
+    assert!(before.contains(&taken_out), "{before}");
+    // After the copy: the same relay, that something is possibly missing
+    // whatever the other says, and the command for each name.
+    let after = &said[said.find("The copy is done.").unwrap()..];
+    assert!(
+        after.contains(&format!(
+            "Cordelia could not read 2 names to the end at {named}: aaa, lab. Another relay says \
+             that it sent all that it has of them."
+        )),
+        "{after}"
+    );
+    assert!(after.contains(&taken_out), "{after}");
+    assert!(
+        after.contains("Something of those names is possibly missing here."),
+        "{after}"
+    );
+    for name in ["aaa", "lab"] {
+        let command = format!("    cordelia sync carry {name} --from \"");
+        assert!(after.contains(&command), "{after}");
+    }
+
+    // Both names are back, whole.
+    assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
+    assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
+    assert_eq!(
+        held_under(&new, "aaa"),
+        [("f.md".to_string(), Some("in aaa\n".to_string()))]
+    );
+}
+
+/// [`answers_and_yes`], where the first question was waited for already.
+fn answers_and_yes_from_the_first(at: &mut AtTerminal, answers: &[&str]) {
+    at.types(answers[0]);
+    for answer in &answers[1..] {
+        at.says("Type `have`, `lost` or `hands`: ").types(answer);
+    }
+    at.says("The change that the recovery phrase will sign")
+        .says("Recover on this machine?")
+        .says("Type yes to go on")
+        .types("yes");
+}
+
+/// **A relay that is connected and gives no leave keeps nothing from a
+/// recovery, nor from the carry after it** (decision 2026-10-17
+/// (recovery), rules 14.3 and 14.4). The look asks no relay for the new
+/// channels. And `cordelia sync carry lab --from laptop` goes by the other
+/// relay, and names this one, with how it is taken out.
+#[test]
+fn a_relay_that_gives_no_leave_keeps_nothing_from_a_recovery() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let hostile = rt.block_on(async { stand_in_relay() });
+    hostile.script.lock().unwrap().no_leave = true;
+    let relay = relay_started();
+    let mut two = two_devices_in_a_change(&relay);
+    two.laptop.stop();
+    two.desktop.stop();
+    let new = new_at_both(&relay, &hostile);
+    let named = format!("127.0.0.1:{}", hostile.port);
+
+    let mut at = recovers(&new, None, &two.words, &["hands", "lost"]);
+    at.says("The change is made (change 3)");
+    let copied = at.says_one_of(&["The copy is done.", "Cordelia copied in nothing."]);
+    at.hears_for(Duration::from_secs(3));
+    println!("{}", at.said);
+    assert_eq!(copied, 0, "{}", at.said);
+    drop(at);
+    assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
+    assert_eq!(text_of(&new, "a.md"), None);
+
+    // What the laptop wrote comes in by its own command.
+    let mut at = new.at_terminal(&["sync", "carry", "lab", "--from", "laptop"]);
+    let judged = at.says_one_of(&[
+        "Type yes to go on",
+        "Cordelia could not read the new channel of lab",
+    ]);
+    println!("{}", at.said);
+    assert_eq!(judged, 0, "{}", at.said);
+    at.types("yes")
+        .says("Type your recovery phrase, one word at a time")
+        .types(&two.words);
+    let (ok, said) = at.ends();
+    println!("{said}");
+    assert!(ok, "{said}");
+    assert!(said.contains("lab: 1 version copied in."), "{said}");
+    assert!(
+        said.contains(&format!(
+            "Cordelia could not read the new channel to its end at {named}. It goes by the other \
+             relays."
+        )),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("If {named} stays so, take it out of")),
+        "{said}"
+    );
+    assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
+}
+
+/// **What fills one name keeps a recovery from no other** (decision
+/// 2026-10-17 (recovery), rule 14.2). The laptop filled `aaa` with more
+/// than a relay hands in the time of the look. What the desktop wrote
+/// there, and in `lab`, comes back all the same, since each name has its
+/// turn.
+#[test]
+#[ignore = "it reads for the whole time of a look: four minutes"]
+fn a_name_that_a_stolen_device_fills_keeps_a_recovery_from_no_other() {
+    use cordelia_crypto::entry::{Entry, Inside, Value as Held};
+    let mut relay = relay_named("relay-one");
+    let mut two = two_devices_in_a_change(&relay);
+    let memory = syncs_name(&two.desktop, "aaa");
+    std::fs::write(memory.join("f.md"), "in aaa\n").unwrap();
+    let (own, aaa) = channel_of(&two.desktop, "aaa");
+    let desktop = raw_key(&two.desktop);
+    wait_for("the relay holds aaa", &[&relay, &two.desktop], 180, || {
+        (held_by(&relay, &aaa, &desktop) >= 1 && has_sent_everything(&two.desktop).is_some())
+            .then_some(())
+    });
+    two.laptop.stop();
+    two.desktop.stop();
+    relay.stop();
+    let (laptop, _, _, rev) = signs_in_the_personal_channel(&two.laptop);
+    let filler: Vec<_> = (0..90)
+        .map(|n| {
+            let inside = Inside {
+                name: format!("filler-{n}.md"),
+                value: Held::Text("x".repeat(50_000)),
+                chain: Some(Vec::new()),
+            };
+            let entry = Entry::seal(&own, &laptop, rev, &inside).unwrap();
+            entry.check().unwrap()
+        })
+        .collect();
+    relay_takes(&relay, &filler);
+    relay.start();
+    wait_for("relay healthy again", &[&relay], 30, || healthy(&relay));
+    let new = device_at("new", &[&relay]);
+    let mut at = recovers(&new, None, &two.words, &["hands", "lost"]);
+    at.says("The change is made (change 3)")
+        .says("The copy is done.");
+    at.hears_for(Duration::from_secs(3));
+    let said = at.said.clone();
+    println!("{said}");
+    drop(at);
+    assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
+    assert_eq!(
+        held_under(&new, "aaa"),
+        [("f.md".to_string(), Some("in aaa\n".to_string()))]
+    );
+    assert!(
+        said.contains(&format!(
+            "Cordelia could not read 1 name to the end at 127.0.0.1:{}: aaa.",
+            relay.p2p
+        )),
+        "{said}"
+    );
+    assert!(
+        said.contains("Something of that name is possibly missing here."),
+        "{said}"
+    );
+    // The one relay was sending as it should: it is not one to take out.
+    assert!(!said.contains("take it out of"), "{said}");
+}
+
+/// The stolen laptop filled `lab` with more than a relay hands in one read,
+/// and the desktop wrote `late.md` after that. With `beside_a_bad_relay`,
+/// another relay says that it holds `lab` and hands nothing of it.
+///
+/// The recovery says that something of `lab` is possibly missing, and the
+/// very command that copies it in; and that command does.
+fn what_stands_behind_a_filled_name_comes_in(beside_a_bad_relay: bool) {
+    use cordelia_crypto::entry::{Entry, Inside, Value as Held};
+    use cordelia_crypto::identity::NodeIdentity;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut relay = relay_named("relay-one");
+    let mut two = two_devices_in_a_change(&relay);
+    two.laptop.stop();
+    two.desktop.stop();
+    relay.stop();
+    let (own, lab) = channel_of(&two.desktop, "lab");
+    let (laptop, _, _, rev) = signs_in_the_personal_channel(&two.laptop);
+    let desktop = NodeIdentity::from_file(&two.desktop.data_dir().join("identity.key")).unwrap();
+    let sealed = |by: &NodeIdentity, file: &str, text: String| {
+        let inside = Inside {
+            name: file.into(),
+            value: Held::Text(text),
+            chain: Some(Vec::new()),
+        };
+        let entry = Entry::seal(&own, by, rev, &inside).unwrap();
+        entry.check().unwrap()
+    };
+    let mut planted: Vec<_> = (0..120)
+        .map(|n| sealed(&laptop, &format!("filler-{n}.md"), "x".repeat(50_000)))
+        .collect();
+    const LATE: &str = "the desktop's last words\n";
+    planted.push(sealed(&desktop, "late.md", LATE.into()));
+    relay_takes(&relay, &planted);
+    relay.start();
+    wait_for("relay healthy again", &[&relay], 30, || healthy(&relay));
+    let hostile = beside_a_bad_relay.then(|| {
+        let hostile = rt.block_on(async { stand_in_relay() });
+        hostile.serves(lab, &[]);
+        hostile
+    });
+    let new = match &hostile {
+        Some(hostile) => new_at_both(&relay, hostile),
+        None => device_at("new", &[&relay]),
+    };
+    let mut at = recovers(&new, None, &two.words, &["hands", "lost"]);
+    at.says("The change is made (change 3)")
+        .says("The copy is done.");
+    at.hears_for(Duration::from_secs(3));
+    let said = at.said.clone();
+    println!("{said}");
+    drop(at);
+    assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
+    assert_eq!(text_of(&new, "late.md"), None);
+    assert!(
+        said.contains(&format!(
+            "Cordelia could not read 1 name to the end at 127.0.0.1:{}: lab.",
+            relay.p2p
+        )),
+        "{said}"
+    );
+    assert!(
+        said.contains("Something of that name is possibly missing here."),
+        "{said}"
+    );
+    assert!(!said.contains("take it out of"), "{said}");
+    // The command, as it stands there.
+    let command = said
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("cordelia sync carry lab --from \"")
+        })
+        .unwrap_or_else(|| panic!("no command: {said}"));
+    let words = command.trim_end_matches('"');
+    assert_eq!(words, six_words(&key_of(&two.desktop)));
+
+    let mut at = new.at_terminal(&["sync", "carry", "lab", "--from", words]);
+    at.says("This is more than one read. Cordelia reads on from where it is.")
+        .says(&format!(
+            "127.0.0.1:{}: Cordelia read all that it has, ",
+            relay.p2p
+        ))
+        .says("Copy in 1 version where the new channel has nothing?")
+        .says("Type yes to go on")
+        .types("yes")
+        .says("Type your recovery phrase, one word at a time")
+        .types(&two.words);
+    let (ok, said) = at.ends();
+    println!("{said}");
+    assert!(ok, "{said}");
+    assert!(said.contains("lab: 1 version copied in."), "{said}");
+    assert!(!said.contains("take it out of"), "{said}");
+    assert_eq!(text_of(&new, "late.md").as_deref(), Some(LATE));
+    assert_eq!(text_of(&new, "filler-0.md"), None);
+}
+
+/// **What stands behind what a thief wrote is reached** (decision
+/// 2026-10-17 (recovery), rule 14.13), where the honest relay is the only
+/// one.
+#[test]
+#[ignore = "it reads for as long as a filled name takes: six minutes"]
+fn what_stands_behind_a_filled_name_comes_in_from_the_only_relay() {
+    what_stands_behind_a_filled_name_comes_in(false);
+}
+
+/// The same, beside a relay that says it sent all that it has of the name,
+/// and sent nothing.
+#[test]
+#[ignore = "it reads for as long as a filled name takes: six minutes"]
+fn what_stands_behind_a_filled_name_comes_in_beside_a_relay_that_hides_it() {
+    what_stands_behind_a_filled_name_comes_in(true);
+}
+
+/// **A relay that sends a little at a time holds nobody** (decision
+/// 2026-10-17 (recovery), rule 14.13): after one reading the person says
+/// whether `--from` reads on there. They do not, and what the other relay
+/// sent comes in.
+#[test]
+#[ignore = "it waits out a read at a relay that stalls: three minutes"]
+fn a_relay_that_sends_a_little_at_a_time_holds_no_carry_up() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let hostile = rt.block_on(async { stand_in_relay() });
+    let relay = relay_started();
+    let mut two = two_devices_in_a_change(&relay);
+    two.laptop.stop();
+    two.desktop.stop();
+    let new = new_at_both(&relay, &hostile);
+    let mut at = recovers(&new, None, &two.words, &["hands", "lost"]);
+    at.says("The copy is done.");
+    at.hears_for(Duration::from_secs(1));
+    drop(at);
+    let (_, lab) = channel_of(&two.laptop, "lab");
+    hostile.serves(lab, &entries_of(&two.laptop, &lab));
+    hostile.script.lock().unwrap().stalls = Some(Duration::from_secs(8));
+    let named = format!("127.0.0.1:{}", hostile.port);
+
+    let mut at = new.at_terminal(&["sync", "carry", "lab", "--from", "laptop"]);
+    at.says(&format!(
+        "{named} still has more. Cordelia can read on there for up to 2 minutes."
+    ))
+    .says("Type yes to read on, or anything else to go on without the rest: ")
+    .types("no")
+    .says("Copy in 1 version where the new channel has nothing?")
+    .says("Type yes to go on")
+    .types("yes")
+    .says("Type your recovery phrase, one word at a time")
+    .types(&two.words);
+    let (ok, said) = at.ends();
+    println!("{said}");
+    assert!(ok, "{said}");
+    assert!(said.contains("lab: 1 version copied in."), "{said}");
+    assert!(
+        said.contains(&format!("If {named} stays so, take it out of")),
+        "{said}"
+    );
+    assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
+}
+
+/// **Every name that a stolen device listed is said, before the yes and
+/// afterwards** (decision 2026-10-17 (recovery), rules 14.7 and 14.13).
+/// The laptop listed 30 names that stand before every other, and `letters`,
+/// which no other device lists. `cordelia sync carry --from laptop`, with no
+/// name, lists them all, and asks for no phrase.
+#[test]
+fn every_name_that_a_stolen_device_listed_can_be_seen() {
+    use cordelia_crypto::entry::{Entry, Inside, Value as Held};
+    let mut relay = relay_named("relay-one");
+    let mut two = two_devices_in_a_change(&relay);
+    two.laptop.stop();
+    two.desktop.stop();
+    relay.stop();
+    let (laptop, _, personal, rev) = signs_in_the_personal_channel(&two.laptop);
+    let mut names: Vec<String> = (0..30).map(|n| format!("a-{n:02}")).collect();
+    names.push("letters".into());
+    let words: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let inside = Inside {
+                name: cordelia_api::names::word_name(name),
+                value: Held::Text("on".into()),
+                chain: Some(Vec::new()),
+            };
+            let entry = Entry::seal(&personal, &laptop, rev, &inside).unwrap();
+            entry.check().unwrap()
+        })
+        .collect();
+    relay_takes(&relay, &words);
+    relay.start();
+    wait_for("relay healthy again", &[&relay], 30, || healthy(&relay));
+    let new = device_at("new", &[&relay]);
+    let mut at = recovers(&new, None, &two.words, &["hands", "lost"]);
+    at.says("The change is made (change 3)")
+        .says("The copy is done.");
+    at.hears_for(Duration::from_secs(1));
+    let said = at.said.clone();
+    println!("{said}");
+    drop(at);
+    let left_out = format!("list them: {}.", names.join(", "));
+    assert!(said.contains(&left_out), "{said}");
+
+    // With no device named it lists each one's: here the desktop's too.
+    let of_laptop = new
+        .at_terminal(&["sync", "carry", "--from", "laptop"])
+        .done();
+    println!("{of_laptop}");
+    assert!(
+        of_laptop.contains("\"laptop\" listed 31 names that this device does not have:"),
+        "{of_laptop}"
+    );
+    let lines: Vec<&str> = of_laptop.lines().map(str::trim_end).collect();
+    for name in &names {
+        assert!(lines.contains(&format!("  {name}").as_str()), "{of_laptop}");
+    }
+    assert!(
+        of_laptop.contains(
+            "\"laptop\" listed 1 name that this device lists too. Some of its files can still be \
+             missing:"
+        ),
+        "{of_laptop}"
+    );
+    assert!(!of_laptop.contains("\"desktop\""), "{of_laptop}");
+    let of_all = new.cli(&["sync", "carry", "--from"]);
+    assert!(
+        of_all.contains("\"desktop\" listed 1 name that this device lists too.")
+            && of_all.contains("\"laptop\" listed 31 names"),
+        "{of_all}"
+    );
+}
+
+/// **What a removed device lists in an earlier change takes no place on a new
+/// machine** (decision 2026-10-17 (recovery), rule 14.14). The desktop wrote
+/// `letters`, which the laptop does not sync, and was removed. Since then it
+/// lists 30 names more in the change it was in, where nothing is. The laptop
+/// is lost too. The relay and the new machine know few channels on a
+/// connection, so that a few names tell.
+///
+/// The person sees each name before the yes, and how many are not on the
+/// machine after it. The machine holds `lab` alone, sends what it carried,
+/// adds a device, and copies in what the desktop wrote in `letters`.
+#[test]
+fn names_that_a_removed_device_lists_take_no_place_on_a_new_machine() {
+    let mut relay = node("relay", "relay", None);
+    relay.proofs_on_a_connection(16);
+    relay.start();
+    wait_for("relay healthy", &[&relay], 30, || healthy(&relay));
+    let mut two = two_devices(&[&relay], None);
+    let letters = syncs_name(&two.desktop, "letters");
+    std::fs::write(letters.join("l.md"), "a letter\n").unwrap();
+    let (_, channel) = channel_of(&two.desktop, "letters");
+    let desktop = raw_key(&two.desktop);
+    wait_for(
+        "the relay holds letters",
+        &[&relay, &two.desktop],
+        180,
+        || (held_by(&relay, &channel, &desktop) == 1).then_some(()),
+    );
+    let signs = signs_in_the_personal_channel(&two.desktop);
+    two.desktop.stop();
+    let mut at = removes(&two.laptop, &key_of(&two.desktop), &[], &two.words);
+    at.says("The change is made (change 2).");
+    drop(at);
+    wait_for("the laptop sent all", &[&relay, &two.laptop], 180, || {
+        (person_of(&two.laptop)["change"] == 2)
+            .then_some(())
+            .and(has_sent_everything(&two.laptop))
+    });
+    two.laptop.stop();
+    relay.stop();
+    let mut names: Vec<String> = (0..30).map(|n| format!("a-{n:02}")).collect();
+    relay_takes(&relay, &words_that_list(&signs, &names));
+    relay.start();
+    wait_for("relay healthy again", &[&relay], 30, || healthy(&relay));
+
+    let mut new = node("new", "personal", Some(relay.p2p));
+    new.proofs_on_a_connection(16);
+    new.start();
+    wait_for("new machine healthy", &[&new], 30, || healthy(&new));
+    wait_for("it reaches its relay", &[&new, &relay], 60, || {
+        has_hot_peer(&new)
+    });
+    let mut at = recovers(&new, None, &two.words, &["lost"]);
+    at.says("The change is made (change 3)")
+        .says("The copy is done.");
+    let said = at.done();
+    println!("{said}");
+    names.push("letters".into());
+    let before_the_yes = format!(
+        "  31 names from earlier changes. This machine keeps those in which something comes back: \
+         {}",
+        names.join(", ")
+    );
+    let lines: Vec<&str> = said.lines().map(str::trim_end).collect();
+    assert!(lines.contains(&"  1 name: lab"), "{said}");
+    assert!(lines.contains(&before_the_yes.as_str()), "{said}");
+    assert!(
+        lines.contains(
+            &"  31 names are not on this machine. Only earlier changes list them, and nothing came \
+              back in them."
+        ),
+        "{said}"
+    );
+    // What the desktop wrote is said, in both names.
+    assert!(
+        said.contains("wrote 2 versions that are not copied in, in: lab, letters."),
+        "{said}"
+    );
+    assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
+    assert_eq!(names_held(&new), ["lab"]);
+
+    // Its passes are whole: it sends all, and adds a device.
+    wait_for("the machine sent all", &[&relay, &new], 180, || {
+        has_sent_everything(&new)
+    });
+    let phone = device_at("phone", &[&relay]);
+    adds(&new, &phone, "phone");
+
+    // What the desktop wrote is still to be had, and the name is held then.
+    let mut at = new.at_terminal(&["sync", "carry", "letters", "--from", &key_of(&two.desktop)]);
+    at.says("Copy in 1 version where the new channel has nothing?")
+        .says("Type yes to go on")
+        .types("yes")
+        .says("Type your recovery phrase, one word at a time")
+        .types(&two.words);
+    let (ok, said) = at.ends();
+    println!("{said}");
+    assert!(ok, "{said}");
+    assert!(said.contains("letters: 1 version copied in."), "{said}");
+    assert_eq!(names_held(&new), ["lab", "letters"]);
+}
+
+/// **However many names a stolen device lists, what the others list comes
+/// back** (decision 2026-10-17 (recovery), rule 14.15). The laptop is said to
+/// be lost, and lists 1,100 names in the change that is recovered from. `lab`
+/// stands after them all, and the desktop lists it too. It comes back, with
+/// what each wrote. The person is told after the copy how many names were
+/// left out. And the machine has room on a connection: it sends what it
+/// carried, and adds a device.
+#[test]
+#[ignore = "the first pass of a machine with 512 names takes minutes: about three"]
+fn a_lost_device_that_lists_many_names_takes_no_place_of_another() {
+    let mut relay = relay_named("relay-one");
+    let mut two = two_devices(&[&relay], None);
+    two.laptop.stop();
+    two.desktop.stop();
+    relay.stop();
+    let signs = signs_in_the_personal_channel(&two.laptop);
+    let many = more_names_than_there_is_room_for();
+    relay_takes(&relay, &words_that_list(&signs, &many));
+    relay.start();
+    wait_for("relay healthy again", &[&relay], 30, || healthy(&relay));
+    let new = device_at("new", &[&relay]);
+    let mut at = recovers(&new, None, &two.words, &["lost", "lost"]);
+    at.says("The copy is done.");
+    let said = at.done();
+    println!("{said}");
+    let (held, most) = (
+        names_held(&new),
+        cordelia_core::protocol::RECOVERY_MAX_NAMES,
+    );
+    assert!(held.contains(&"lab".to_string()), "{said}");
+    assert_eq!(held.len(), most);
+    assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
+    assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
+    let left_out = format!(
+        "  {} names were left out of this copy. To see the names of a removed device, run \
+         `cordelia sync carry --from <device>`.",
+        many.len() + 1 - most
+    );
+    let lines: Vec<&str> = said.lines().map(str::trim_end).collect();
+    assert!(lines.contains(&left_out.as_str()), "{said}");
+    // Its first pass proves and reads the channel of every name.
+    let ((_, lab), own) = (channel_of(&new, "lab"), raw_key(&new));
+    wait_for(
+        "the relay holds what it carried",
+        &[&relay, &new],
+        600,
+        || (held_by(&relay, &lab, &own) == 2).then_some(()),
+    );
+    let phone = device_at("phone", &[&relay]);
+    adds(&new, &phone, "phone");
+}
+
+/// **In earlier changes too** (decision 2026-10-17 (recovery), rule 14.15).
+/// The phone was removed by change 2, of which the desktop never heard. Since
+/// then the phone lists 1,100 names in change 1, the only one that lists the
+/// desktop's `zz-letters`. The laptop and the desktop are lost: what the
+/// desktop wrote there comes back, and the machine holds nothing of the
+/// phone's names.
+#[test]
+fn a_name_of_before_comes_back_beside_many_that_a_removed_device_lists() {
+    let mut relay = relay_named("relay-one");
+    let mut two = two_devices(&[&relay], None);
+    let mut phone = device_at("phone", &[&relay]);
+    adds(&two.laptop, &phone, "phone");
+    wait_for("the phone is a device", &[&relay, &phone], 120, || {
+        (person_of(&phone)["state"] == "applied").then_some(())
+    });
+    writes_letters(&relay, &two.desktop, "zz-letters");
+    two.desktop.stop();
+    phone.stop();
+    let signs = signs_in_the_personal_channel(&phone);
+    let mut at = removes(&two.laptop, &key_of(&phone), &["stays"], &two.words);
+    at.says("The change is made (change 2).");
+    drop(at);
+    wait_for("the laptop sent all", &[&relay, &two.laptop], 180, || {
+        (person_of(&two.laptop)["change"] == 2)
+            .then_some(())
+            .and(has_sent_everything(&two.laptop))
+    });
+    two.laptop.stop();
+    relay.stop();
+    let many = more_names_than_there_is_room_for();
+    relay_takes(&relay, &words_that_list(&signs, &many));
+    relay.start();
+    wait_for("relay healthy again", &[&relay], 30, || healthy(&relay));
+    let new = device_at("new", &[&relay]);
+    let mut at = recovers(&new, None, &two.words, &["lost", "lost"]);
+    at.says("The copy is done.");
+    let said = at.done();
+    println!("{said}");
+    assert_eq!(names_held(&new), ["lab", "zz-letters"]);
+    assert_eq!(
+        held_under(&new, "zz-letters"),
+        [("l.md".to_string(), Some("a letter\n".to_string()))]
+    );
+}
+
+/// `device` syncs `name`, which no other device does, and `relay` was sent
+/// the one file that it wrote there.
+fn writes_letters(relay: &Node, device: &Node, name: &str) {
+    let memory = syncs_name(device, name);
+    std::fs::write(memory.join("l.md"), "a letter\n").unwrap();
+    let (_, channel) = channel_of(device, name);
+    let own = raw_key(device);
+    wait_for("the relay holds the letter", &[relay, device], 180, || {
+        (held_by(relay, &channel, &own) == 1 && has_sent_everything(device).is_some()).then_some(())
+    });
+}
+
+/// **A name that only a device in someone else's hands lists is said**
+/// (decision 2026-10-17 (recovery), rule 14.15), also where it lists it in an
+/// earlier change alone. The desktop never heard of change 2, and alone lists
+/// `letters`, in change 1. The person sees it before the yes among the names
+/// that are left out, and after the copy how many those are. The command that
+/// is named lists it.
+#[test]
+fn a_name_that_only_a_device_in_other_hands_lists_is_said() {
+    let relay = relay_named("relay-one");
+    let mut two = two_devices(&[&relay], None);
+    writes_letters(&relay, &two.desktop, "letters");
+    two.desktop.stop();
+    let mut at = renews(&two.laptop, &["stays"], &two.words);
+    at.says("The change is made (change 2).");
+    drop(at);
+    wait_for("the laptop sent all", &[&relay, &two.laptop], 180, || {
+        (person_of(&two.laptop)["change"] == 2)
+            .then_some(())
+            .and(has_sent_everything(&two.laptop))
+    });
+    two.laptop.stop();
+    let new = device_at("new", &[&relay]);
+    let mut at = recovers(&new, None, &two.words, &["lost", "hands"]);
+    at.says("The copy is done.");
+    let said = at.done();
+    println!("{said}");
+    assert!(
+        said.contains(
+            "1 name is left out. Only devices that Cordelia copies in nothing from, or that do \
+             not count, list it: letters."
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains("  1 name was left out of this copy. To see the names of a removed device,"),
+        "{said}"
+    );
+    let listed = new.cli(&["sync", "carry", "--from"]);
+    assert!(
+        listed.lines().any(|line| line.trim_end() == "  letters"),
+        "{listed}"
+    );
+}
+
+/// **A relay that is away for a moment is not lost for the copy, and a
+/// command that is stopped does not stop a recovery** (decision 2026-10-17
+/// (recovery), rules 14.2 and 14.5). The one relay goes away as the person
+/// says yes, and the person presses Ctrl-C. Run again, the command waits for
+/// the recovery that is being made. The relay comes back, and so does
+/// everything.
+#[test]
+fn a_relay_that_is_away_and_a_command_that_is_stopped_cost_a_recovery_nothing() {
+    let mut relay = relay_named("relay-one");
+    let mut two = two_devices_in_a_change(&relay);
+    two.laptop.stop();
+    two.desktop.stop();
+    let mut new = device_at("new", &[&relay]);
+    let mut at = new.at_terminal(&["recover", "--name", "new"]);
+    at.says("Type your recovery phrase, one word at a time")
+        .types(&two.words);
+    for _ in 0..2 {
+        at.says("Type `have`, `lost` or `hands`: ").types("lost");
+    }
+    at.says("After a yes, Ctrl-C stops this command, but not the recovery.")
+        .says("Type yes to go on");
+    relay.stop();
+    at.types("yes")
+        .says("Cordelia reads what your devices wrote, at every relay. This takes up to 2 minutes");
+    let looks = |new: &Node| new.post("/api/v1/recover/look", json!({}));
+    wait_for("the node makes it", &[&new], 30, || {
+        (looks(&new)["making"] == true).then_some(())
+    });
+    // It ends as Ctrl-C ends it at a person's terminal. This one is not the
+    // command's own, so the command is sent a signal: the one that a test
+    // run in the background does not have it ignore.
+    let pid = at.pid().to_string();
+    let sent = std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status();
+    assert!(sent.unwrap().success());
+    let (ok, stopped) = at.ends();
+    assert!(!ok, "{stopped}");
+    let mut again = new.at_terminal(&["recover"]);
+    again.says("This machine makes a recovery now. An earlier `cordelia recover` began it");
+    relay.start();
+    again
+        .says("This machine has already recovered (change 3). Nothing more is made.")
+        .says("The copy is done. Cordelia read 1 name, and copied in 2 versions in 1 name.");
+    println!("{}", again.said);
+    drop(again);
+    assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
+    assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
+    let of_it = looks(&new);
+    assert_eq!(
+        (&of_it["recovered"], &of_it["cut_off"], &of_it["making"]),
+        (&json!(3), &json!(false), &json!(false)),
+        "{of_it}"
+    );
+    // Where the node went down before the copy had ended, that is said.
+    new.stop();
+    {
+        let conn = rusqlite::Connection::open(new.data_dir().join("cordelia.db")).unwrap();
+        cordelia_storage::meta::set(&conn, "person.look_pending", "1").unwrap();
+    }
+    new.start();
+    wait_for("the new machine is up again", &[&new], 30, || healthy(&new));
+    let after = new.at_terminal(&["recover"]).done();
+    assert!(
+        after.contains("The node stopped before it had copied in everything."),
+        "{after}"
+    );
+}
+
+/// **Where no relay answers in the two minutes after the yes, nothing is
+/// made** (decision 2026-10-17 (recovery), rule 14.5): the command names the
+/// relay that did not, and the machine follows no phrase. Once the relay is
+/// back the recovery is made.
+#[test]
+#[ignore = "it waits out the reads at a relay that is down: three minutes"]
+fn a_recovery_that_no_relay_answers_makes_nothing() {
+    let mut relay = relay_named("relay-one");
+    let mut two = two_devices_in_a_change(&relay);
+    two.laptop.stop();
+    two.desktop.stop();
+    let new = device_at("new", &[&relay]);
+    let mut at = new.at_terminal(&["recover", "--name", "new"]);
+    at.says("Type your recovery phrase, one word at a time")
+        .types(&two.words);
+    for _ in 0..2 {
+        at.says("Type `have`, `lost` or `hands`: ").types("lost");
+    }
+    at.says("Type yes to go on");
+    relay.stop();
+    at.types("yes");
+    let said = at.refused();
+    println!("{said}");
+    let refused = format!(
+        "no relay answered after your yes. This one did not: 127.0.0.1:{}.",
+        relay.p2p
+    );
+    assert!(said.contains(&refused), "{said}");
+    assert!(said.trim_end().ends_with("Nothing was made."), "{said}");
+    assert!(!said.contains("The change is made"), "{said}");
+    let looks = new.post("/api/v1/recover/look", json!({}));
+    assert_eq!(
+        (&looks["follows_a_phrase"], &looks["recovered"]),
+        (&json!(false), &json!(null)),
+        "{looks}"
+    );
+    relay.start();
+    wait_for("the machine reaches it again", &[&new], 120, || {
+        (relays_of(&new)[0]["state"] == "connected").then_some(())
+    });
+    let mut at = recovers(&new, None, &two.words, &["lost", "lost"]);
+    at.says("The change is made (change 3)")
+        .says("The copy is done.");
+    drop(at);
+    assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
+    assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
+}
+
+/// **What `--from` read is not lost where no relay is there after the
+/// phrase** (decision 2026-10-17 (recovery), rule 14.13): the command says so
+/// and asks, and takes it once a relay is back. The phrase is not typed
+/// again, and nothing that was left is read again.
+#[test]
+fn what_was_read_is_kept_where_no_relay_is_there_after_the_phrase() {
+    let mut relay = relay_named("relay-one");
+    let mut two = two_devices_in_a_change(&relay);
+    two.laptop.stop();
+    two.desktop.stop();
+    let new = device_at("new", &[&relay]);
+    let mut at = recovers(&new, None, &two.words, &["hands", "lost"]);
+    at.says("The copy is done.");
+    drop(at);
+    let connected = |is: bool| {
+        wait_for("the relay is there, or is not", &[&new], 120, || {
+            ((relays_of(&new)[0]["state"] == "connected") == is).then_some(())
+        });
+    };
+    let mut at = new.at_terminal(&["sync", "carry", "lab", "--from", "laptop"]);
+    at.says("Copy in 1 version where the new channel has nothing?")
+        .says("Type yes to go on")
+        .types("yes")
+        .says("Type your recovery phrase, one word at a time");
+    relay.stop();
+    connected(false);
+    at.types(&two.words)
+        .says("lab: nothing was copied in. Cordelia could not read the new channel at any relay.")
+        .says("Cordelia keeps what it showed you for an hour.")
+        .says("Type yes to go on");
+    assert_eq!(text_of(&new, "a.md"), None);
+    relay.start();
+    connected(true);
+    let (ok, said) = {
+        at.types("yes");
+        at.ends()
+    };
+    println!("{said}");
+    assert!(ok, "{said}");
+    assert!(said.contains("lab: 1 version copied in."), "{said}");
+    assert_eq!(
+        said.matches("Type your recovery phrase").count(),
+        1,
+        "{said}"
+    );
+    assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
+}
+
+/// **A name of many files is copied in, and the command says so** (decision
+/// 2026-10-17 (recovery), rule 14.5): the node signs a version for each, and
+/// answers meanwhile. Nothing after the change says that nothing was made.
+#[test]
+fn a_name_of_many_files_comes_back_and_the_command_says_so() {
+    use cordelia_crypto::entry::{Entry, Inside, Value as Held};
+    use cordelia_crypto::identity::NodeIdentity;
+    // More than are signed in the time that a request waits to be read. On
+    // four cores the command soon asks the one thread that would be busy.
+    const FILES: usize = 1_000;
+    let mut relay = relay_named("relay-one");
+    let mut two = two_devices_in_a_change(&relay);
+    two.laptop.stop();
+    two.desktop.stop();
+    relay.stop();
+    let (own, _) = channel_of(&two.desktop, "lab");
+    let (_, _, _, rev) = signs_in_the_personal_channel(&two.desktop);
+    let desktop = NodeIdentity::from_file(&two.desktop.data_dir().join("identity.key")).unwrap();
+    let files: Vec<_> = (0..FILES)
+        .map(|n| {
+            let inside = Inside {
+                name: format!("note-{n}.md"),
+                value: Held::Text(format!("note {n}\n")),
+                chain: Some(Vec::new()),
+            };
+            let entry = Entry::seal(&own, &desktop, rev, &inside).unwrap();
+            entry.check().unwrap()
+        })
+        .collect();
+    relay_takes(&relay, &files);
+    relay.start();
+    wait_for("relay healthy again", &[&relay], 30, || healthy(&relay));
+    let new = device_at("new", &[&relay]);
+    let mut at = recovers(&new, None, &two.words, &["lost", "lost"]);
+    at.says("The change is made (change 3)");
+    let began = std::time::Instant::now();
+    let ended = at.says_one_of(&["The copy is done.", "could not continue"]);
+    println!("the copy took {:?}\n{}", began.elapsed(), at.said);
+    assert_eq!(ended, 0, "{}", at.said);
+    assert!(!at.said.contains("Nothing was made"), "{}", at.said);
+    drop(at);
+    assert_eq!(
+        text_of(&new, &format!("note-{}.md", FILES - 1)),
+        Some(format!("note {}\n", FILES - 1))
+    );
+}
+
+/// **A stolen device takes no other out of a recovery by adding it again
+/// itself** (decision 2026-10-17 (recovery), rule 14.9). The desktop added
+/// the phone, and the laptop, which stands first in the change, signs a
+/// record of it too. The laptop is in someone else's hands: what the phone
+/// wrote comes back all the same, on the desktop's word, and the row of
+/// the phone names both.
+#[test]
+fn a_phone_that_a_stolen_device_added_too_comes_back() {
+    use cordelia_crypto::addition::Addition;
+    use cordelia_crypto::entry::{Entry, Inside, Value as Held};
+    use cordelia_crypto::statement::Device;
+    let mut relay = relay_named("relay-one");
+    let mut two = two_devices_in_a_change(&relay);
+    let mut phone = device_at("phone", &[&relay]);
+    adds(&two.desktop, &phone, "phone");
+    let memory = syncs_lab(&phone);
+    std::fs::write(memory.join("c.md"), "written on the phone\n").unwrap();
+    let phone_key = raw_key(&phone);
+    let (_, lab) = channel_of(&two.laptop, "lab");
+    let there = [&relay, &phone, &two.desktop];
+    wait_for("the relay has the phone's file", &there, 240, || {
+        (held_by(&relay, &lab, &phone_key) >= 1 && has_sent_everything(&phone).is_some())
+            .then_some(())
+    });
+    phone.stop();
+    two.desktop.stop();
+    two.laptop.stop();
+    relay.stop();
+    let (laptop, statement, personal, rev) = signs_in_the_personal_channel(&two.laptop);
+    let added = Device::new(phone_key, "phone").unwrap();
+    let now = chrono::Utc::now().timestamp() as u64;
+    let record = Addition::under(&statement, added, laptop.public_key(), now)
+        .unwrap()
+        .sign(&laptop)
+        .unwrap();
+    let inside = Inside {
+        name: cordelia_api::person::added_name(&phone_key).unwrap(),
+        value: Held::Other(record.to_bytes().unwrap()),
+        chain: Some(Vec::new()),
+    };
+    let entry = Entry::seal(&personal, &laptop, rev, &inside).unwrap();
+    relay_takes(&relay, &[entry.check().unwrap()]);
+    relay.start();
+    wait_for("relay healthy again", &[&relay], 30, || healthy(&relay));
+
+    let new = device_at("new", &[&relay]);
+    let mut at = recovers(&new, None, &two.words, &["hands", "lost", "lost"]);
+    at.says("The change is made (change 3)")
+        .says("The copy is done.");
+    at.hears_for(Duration::from_secs(3));
+    let said = at.said.clone();
+    println!("{said}");
+    drop(at);
+    assert_eq!(
+        text_of(&new, "c.md").as_deref(),
+        Some("written on the phone\n")
+    );
+    assert_eq!(text_of(&new, "a.md"), None);
+    assert!(said.contains("added it too, at "), "{said}");
+    assert!(
+        !said.contains("A device that is possibly in someone else's hands added it."),
+        "{said}"
     );
 }

@@ -32,6 +32,8 @@
 //!   `attention` and there is no level, the line and the bar draw as they
 //!   did before there was one ([`line`], [`bar`]).
 
+use crate::history_cmd::printable;
+
 /// A sync report older than this means the adapter has stopped cycling
 /// (it runs every `cordelia_sync::claude::CYCLE_SECS`).
 pub const STALE_REPORT_SECS: i64 = 60;
@@ -43,8 +45,10 @@ pub struct Facts {
     pub initialised: bool,
     /// The node answers on its local API.
     pub running: bool,
-    /// The node was not asked: its API address is not one that a command
-    /// asks. It is then not known to be stopped.
+    /// The node could not be asked: the one that runs has no socket, as
+    /// one of a version before it, or the socket is another user's
+    /// (decision 2026-12-23 (socket), rules 2 and 7). It is then not said
+    /// to be stopped.
     pub not_asked: bool,
     pub role: String,
     pub peers_hot: u64,
@@ -239,6 +243,10 @@ pub struct Devices {
     /// For each relay that holds the latest change and is out of reach:
     /// for how long it has been out of reach, in seconds.
     pub out_of_reach_secs: Vec<u64>,
+    /// How many relays are reached and have let no whole pass read
+    /// everything to its end for fifteen minutes, with nothing new from them
+    /// (decision 2026-10-19 §4, rule 15).
+    pub reads_short: usize,
     /// Whether a relay is reached: a connection to it is open, and it
     /// answered the latest show of the kept entry on it.
     pub one_reached: bool,
@@ -295,6 +303,35 @@ pub struct Devices {
     /// maker to reset it after the update (rule 13), by its name: a note
     /// (decision 2026-12-19 (one model), rule 2).
     pub reset_by_its_maker: Vec<String>,
+    /// What the node says of each shared channel that a reset pauses on this
+    /// device, until the person leaves it or stays (decision 2026-10-24
+    /// (removal), rule 26).
+    pub paused: Vec<SharedSays>,
+    /// What the node says of each reset that this device made and that no
+    /// relay stored, so that nobody else read it (rule 23).
+    pub reset_not_read: Vec<SharedSays>,
+}
+
+/// What the node says of a shared channel, for a hold that the person ends.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SharedSays {
+    /// What is so, and what to do.
+    pub says: String,
+    /// The same, short.
+    pub short: String,
+    /// The command that ends it, where there is one alone.
+    pub command: Option<String>,
+}
+
+impl SharedSays {
+    /// The hold `what` of it: amber, as the person ends it.
+    fn holds(&self, what: &'static str) -> Holds {
+        Holds {
+            command: self.command.clone(),
+            ..Holds::amber(what, repository_says(&self.says))
+        }
+        .said_short(repository_says(&self.short))
+    }
 }
 
 /// A shared channel the person made that waits for its reset after the
@@ -346,6 +383,8 @@ pub struct RepositoryLine {
 pub struct HeldShared {
     pub channel: String,
     pub devices: Vec<String>,
+    /// Whether sync is off here, so that this device resets none.
+    pub sync_off: bool,
 }
 
 // A device in a line of the status, as every line of it names one: by
@@ -438,6 +477,9 @@ pub struct Holds {
     pub acts: Acts,
     /// The command that ends it, where there is one.
     pub command: Option<String>,
+    /// What the line says of it where it is the summary, if that is shorter
+    /// than `says`.
+    pub short: Option<String>,
 }
 
 /// What the line says, without its first word "memory": what a tooltip
@@ -460,7 +502,11 @@ pub fn without_memory(says: &str) -> &str {
 pub fn removed_holds_shared_says(held: &HeldShared) -> String {
     format!(
         "shared: {}",
-        cordelia_api::shared_anew::not_clean_named_line(&held.channel, &held.devices)
+        cordelia_api::shared_anew::not_clean_named_line(
+            &held.channel,
+            &held.devices,
+            !held.sync_off
+        )
     )
 }
 
@@ -471,10 +517,21 @@ pub fn removed_holds_shared_says(held: &HeldShared) -> String {
 pub fn removed_holds_shared_summary(held: &HeldShared) -> String {
     let shown = cordelia_api::messages::cleaned(&held.channel);
     let word = cordelia_api::shared_routes::shell_word(&held.channel);
+    // With sync off it resets none, so turning it on comes first.
+    let (stops, resets) = match held.sync_off {
+        true => (
+            "Sync is off here. To stop that, run cordelia sync claude first.".to_string(),
+            "Sync is off here. Run cordelia sync claude first.".to_string(),
+        ),
+        false => (
+            format!("To stop that, run cordelia shared reset {word}."),
+            format!("To reset it, run cordelia shared reset {word}."),
+        ),
+    };
     match held.devices.first() {
         Some(first) => format!(
-            "shared: \"{shown}\": {}, which you removed, can still read new messages there. To \
-             stop that, run cordelia shared reset {word}.",
+            "shared: \"{shown}\": {}, which you removed, can still read new messages there. \
+             {stops}",
             named_few(
                 std::slice::from_ref(first),
                 held.devices.len(),
@@ -482,10 +539,9 @@ pub fn removed_holds_shared_summary(held: &HeldShared) -> String {
                 "devices"
             )
         ),
-        None => format!(
-            "shared: you did not reset \"{shown}\" after you removed a device. To reset it, run \
-             cordelia shared reset {word}."
-        ),
+        None => {
+            format!("shared: you did not reset \"{shown}\" after you removed a device. {resets}")
+        }
     }
 }
 
@@ -504,7 +560,14 @@ pub fn without_shared(says: &str) -> &str {
 /// removed device that holds a shared channel, and each of a reset after
 /// the update.
 pub fn is_shared(holds: &Holds) -> bool {
-    [SHARED_HOLD, RESET_WAITS_HOLD, RESET_BY_ITS_MAKER_HOLD].contains(&holds.what)
+    [
+        SHARED_HOLD,
+        RESET_WAITS_HOLD,
+        RESET_BY_ITS_MAKER_HOLD,
+        RESET_NOT_READ_HOLD,
+        PAUSED_HOLD,
+    ]
+    .contains(&holds.what)
 }
 
 /// The word of each amber of a repository this device follows (decision
@@ -546,6 +609,7 @@ impl Holds {
             says: says.into(),
             acts,
             command: None,
+            short: None,
         }
     }
 
@@ -567,6 +631,7 @@ impl Holds {
             says: says.into(),
             acts: Acts::Other(others),
             command: None,
+            short: None,
         }
     }
 
@@ -574,6 +639,14 @@ impl Holds {
     pub fn ended_by(self, command: impl Into<String>) -> Self {
         Self {
             command: Some(command.into()),
+            ..self
+        }
+    }
+
+    /// The same, with what the line says where it is the summary.
+    pub fn said_short(self, short: impl Into<String>) -> Self {
+        Self {
+            short: Some(short.into()),
             ..self
         }
     }
@@ -604,9 +677,8 @@ pub struct Shown {
     pub state: State,
     /// The gravest level that holds, or none.
     pub level: Option<Level>,
-    /// The first thing of that level, a shared channel's short
-    /// ([`removed_holds_shared_summary`]); with no level, what the state
-    /// says.
+    /// The first thing of that level, short where it has a short form
+    /// ([`Holds::short`]); with no level, what the state says.
     pub summary: String,
     /// Everything that holds and has a level, red first, each list in its
     /// order: what the person ends.
@@ -772,6 +844,18 @@ pub fn reset_by_its_maker_says(channel: &str) -> String {
 /// had no level before, and was said outside the model.
 pub const RESET_BY_ITS_MAKER_HOLD: &str = "shared_reset_by_its_maker";
 
+/// The word of the hold of a shared channel that a reset pauses (decision
+/// 2026-10-24 (removal), rule 26), on the line `Shared:`. Amber: the person's
+/// agents wait there until the person acts (decision 2026-10-10, property 16,
+/// as overturned on 23 December).
+pub const PAUSED_HOLD: &str = "shared_paused";
+
+/// The word of the hold of a reset that this device made and that no relay
+/// stored (decision 2026-10-24 (removal), rule 23), on the line `Shared:`.
+/// Amber: the other people still write where a removed device can read, until
+/// the person asks one of them to reset the channel (property 16, the same).
+pub const RESET_NOT_READ_HOLD: &str = "shared_reset_not_read";
+
 /// The command that resets the shared channel `channel`.
 fn reset_command(channel: &str) -> String {
     format!(
@@ -818,8 +902,10 @@ fn reset_command(channel: &str) -> String {
 ///    on, for seven days from when it was set aside (decision 2026-10-24
 ///    (removal), rule 11); and after them, a removed device that still
 ///    holds a shared channel the person has not made anew, for seven days
-///    from when this device applied that removal (decision 2026-10-10 §9):
-///    the one fact of a shared channel that sets a level;
+///    from when this device applied that removal (decision 2026-10-10 §9);
+///    and what waits for its person after a reset (property 16 there, as
+///    overturned on 23 December): each reset of this device's own that no
+///    relay stored, and each shared channel that a reset pauses;
 /// 5. a device added since the last change that nobody has cleared;
 /// 6. a device that has said it left; and each of the person's devices
 ///    that has no new key yet (decision 2026-12-16 (post-quantum seals),
@@ -847,7 +933,9 @@ fn reset_command(channel: &str) -> String {
 ///     five minutes: those of them that the seventh does not say;
 /// 11. a relay that holds the latest change and is out of reach, while
 ///     another is reached: the least of them, and one that can last for
-///     good, so it comes last and hides nothing (rule 11);
+///     good, so it comes last and hides nothing (rule 11); and after it, a
+///     relay that is reached and has let no read of everything end for
+///     fifteen minutes (rule 15);
 /// 12. pairs of the person's agents held, waiting for the person to read
 ///     their messages (decision 2026-10-25, rule 4): below every hold
 ///     about the person's devices and memory, so that it hides none of
@@ -1004,9 +1092,18 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
             for held in &d.removed_holds_shared {
                 out.push(
                     Holds::amber(SHARED_HOLD, removed_holds_shared_says(held))
-                        .ended_by(reset_command(&held.channel)),
+                        .ended_by(reset_command(&held.channel))
+                        .said_short(removed_holds_shared_summary(held)),
                 );
             }
+        }
+        // After a reset of the person's own that nobody else read, and then
+        // each shared channel that a reset pauses.
+        for says in &d.reset_not_read {
+            out.push(says.holds(RESET_NOT_READ_HOLD));
+        }
+        for says in &d.paused {
+            out.push(says.holds(PAUSED_HOLD));
         }
         // A shared channel the person made that waits for its reset after
         // the update (decision 2026-12-16 (post-quantum seals), rule 13):
@@ -1212,6 +1309,18 @@ fn folders_after(f: &Facts, out: &mut Vec<Holds>) {
             format!("memory: {} relays out of reach", several.len()),
         ),
     }
+    // And a relay that answers, and never to the end (rule 15).
+    match d.reads_short {
+        0 => {}
+        1 => amber(
+            "relay_reads_short",
+            "memory: a relay does not give this device everything".into(),
+        ),
+        n => amber(
+            "relay_reads_short",
+            format!("memory: {n} relays do not give this device everything"),
+        ),
+    }
 }
 
 /// What the facts take from the running node's status (`GET
@@ -1242,10 +1351,12 @@ pub fn running(f: &mut Facts, live: &serde_json::Value) {
 /// channels the person has not made anew, with since when; **each channel
 /// of `reset_waits` and `reset_by_its_maker`,** owed a reset after the
 /// update (decision 2026-12-16 (post-quantum seals), rule 13), with each
-/// device a channel waits for and whether it is the person's own; **and
-/// each line of `repositories` that is amber,** with its word, the joining
-/// record's ambers, by the person's ruling of 6 November (decision
-/// 2026-11-06 (joining), rule 6). Nothing else of the object is read here:
+/// device a channel waits for and whether it is the person's own; **what is
+/// said of each channel of `paused`, and of each reset of `reset_not_read`**
+/// (decision 2026-10-24 (removal), rules 26 and 23); **and each line of
+/// `repositories` that is amber,** with its word, the joining record's ambers,
+/// by the person's ruling of 6 November (decision 2026-11-06 (joining), rule
+/// 6). Nothing else of the object is read here:
 /// nothing else a shared channel holds, waits for or is refused sets a
 /// level or appears among the holds and notes. The line's count of
 /// messages unread by a person is read apart ([`unread_shared_says`]) and
@@ -1276,6 +1387,20 @@ pub fn shared(devices: &mut Devices, shared: &serde_json::Value, now: i64) {
     devices.reset_by_its_maker = list(&shared["reset_by_its_maker"])
         .filter_map(|waits| waits["channel"].as_str().map(str::to_string))
         .collect();
+    let said = |of: &serde_json::Value| -> Vec<SharedSays> {
+        list(of)
+            .filter_map(|one| {
+                let says = one["says"].as_str()?;
+                Some(SharedSays {
+                    says: says.to_string(),
+                    short: one["short"].as_str().unwrap_or(says).to_string(),
+                    command: one["command"].as_str().map(str::to_string),
+                })
+            })
+            .collect()
+    };
+    devices.paused = said(&shared["paused"]);
+    devices.reset_not_read = said(&shared["reset_not_read"]);
     devices.repository_ambers = list(&shared["repositories"])
         .flat_map(|repository| list(&repository["lines"]))
         .filter(|line| line["amber"] == true)
@@ -1336,6 +1461,7 @@ pub fn shared(devices: &mut Devices, shared: &serde_json::Value, now: i64) {
                 None => named.push(HeldShared {
                     channel: channel.to_string(),
                     devices: devices.clone(),
+                    sync_off: holds["sync_on"] == false,
                 }),
             }
         }
@@ -1356,15 +1482,10 @@ pub fn shown(f: &Facts) -> Shown {
     let (notes, holds): (Vec<Holds>, Vec<Holds>) = holds(f).into_iter().partition(Holds::is_note);
     let first = |level: Level| holds.iter().find(|holds| holds.level == Some(level));
     let gravest = first(Level::Red).or_else(|| first(Level::Amber));
-    // The hold of a shared channel is said short there: the first of
-    // them is of the first channel (decision 2026-11-11 (plain words)).
+    // A hold of a shared channel is said short there (decision 2026-11-11
+    // (plain words)).
     let summary = match gravest {
-        Some(holds) if is_shared(holds) => f
-            .devices
-            .removed_holds_shared
-            .first()
-            .map_or_else(|| holds.says.clone(), removed_holds_shared_summary),
-        Some(holds) => holds.says.clone(),
+        Some(holds) => holds.short.as_ref().unwrap_or(&holds.says).clone(),
         None => of_the_state,
     };
     Shown {
@@ -1597,7 +1718,10 @@ pub fn with_unread(summary: &str, unread: Option<&str>) -> String {
 /// mark that attention always had. **Amber has a mark of its own:**
 /// "sending" is drawn yellow, and amber must not look like it. With no
 /// level they go by the state, as they always did.
+/// The summary may hold a name that another person chose: it is shown as
+/// a name is printed, so the only escape in the line is its colour.
 pub fn line(state: State, level: Option<Level>, summary: &str, color: bool) -> String {
+    let summary = printable(summary);
     let (mark, code) = match (level, state) {
         (_, State::Uninitialised) => return String::new(),
         (Some(Level::Red), _) => ("▲", "31"),          // red
@@ -1614,6 +1738,14 @@ pub fn line(state: State, level: Option<Level>, summary: &str, color: bool) -> S
     }
 }
 
+/// A line as text in Pango's markup, each name in it as it is printed.
+fn in_markup(line: &str) -> String {
+    printable(line)
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 /// What a bar shows: an icon, a tooltip, and the state and the level as
 /// classes.
 ///
@@ -1626,6 +1758,10 @@ pub fn line(state: State, level: Option<Level>, summary: &str, color: bool) -> S
 /// the line is red. Amber is never `active`. The icons are Nerd Font
 /// glyphs: a level has its own, and with none the state has.
 /// Empty when there is nothing to show.
+///
+/// **The tooltip is markup,** as Waybar reads one by default: what is not
+/// valid it does not show at all, and a name may hold a `<` or a `&`. A
+/// bar that shows it as plain text shows `&lt;` there.
 pub fn bar(state: State, level: Option<Level>, summary: &str, details: &[String]) -> String {
     let icon = match (level, state) {
         (_, State::Uninitialised) => return String::new(),
@@ -1637,10 +1773,10 @@ pub fn bar(state: State, level: Option<Level>, summary: &str, details: &[String]
         (None, State::Attention) => "\u{f0026}", // alert
         (None, State::Off | State::Stopped) => "\u{f04b2}", // sleep
     };
-    let mut tooltip = format!("Cordelia: {summary}");
+    let mut tooltip = format!("Cordelia: {}", in_markup(summary));
     for line in details {
         tooltip.push('\n');
-        tooltip.push_str(line);
+        tooltip.push_str(&in_markup(line));
     }
     let class = match level {
         Some(Level::Red) => serde_json::json!([state.as_str(), "red", "active"]),
@@ -1770,7 +1906,7 @@ mod tests {
     ];
 
     /// Each thing of the amber list, alone, in the list's order.
-    const AMBER: [(Edit, &str, &str); 11] = [
+    const AMBER: [(Edit, &str, &str); 12] = [
         (
             &|f| {
                 f.peers_hot = 0;
@@ -1842,6 +1978,11 @@ mod tests {
             },
             "relay_out_of_reach",
             "memory: a relay out of reach for 7 minutes",
+        ),
+        (
+            &|f| f.devices.reads_short = 1,
+            "relay_reads_short",
+            "memory: a relay does not give this device everything",
         ),
     ];
 
@@ -1959,6 +2100,7 @@ mod tests {
             "relay_no_room",
             "names",
             "relay_out_of_reach",
+            "relay_reads_short",
         ];
         let red = [
             "stopped",
@@ -2009,13 +2151,14 @@ mod tests {
         assert_eq!(all_amber.level, Some(Level::Amber));
         assert_eq!(all_amber.summary, "memory: no relay for 6 minutes");
         // Names not yet listed are said before names not yet sent, and
-        // a relay out of reach after everything.
+        // the lines of a relay that is not well after everything.
         let says: Vec<&str> = all_amber.holds.iter().map(|h| h.says.as_str()).collect();
         assert_eq!(
-            says[says.len() - 2..],
+            says[says.len() - 3..],
             [
                 "memory: no device syncs 2 names yet",
-                "memory: a relay out of reach for 7 minutes"
+                "memory: a relay out of reach for 7 minutes",
+                "memory: a relay does not give this device everything"
             ]
         );
     }
@@ -2167,6 +2310,7 @@ mod tests {
                 f.devices.removed_holds_shared = vec![HeldShared {
                     channel: "ours".into(),
                     devices: vec![ALICE.into()],
+                    sync_off: false,
                 }];
                 f.devices.removed_holds_shared_secs = Some(60);
             }),
@@ -2203,6 +2347,19 @@ mod tests {
             Acts::Other(Vec::new()),
             Some("cordelia shared reset theirs"),
         ));
+        for command in [None, Some("cordelia shared move ours")] {
+            let paused = shared_says("x", command);
+            cases.push((
+                Box::new(move |f: &mut Facts| f.devices.paused = vec![paused.clone()]),
+                PAUSED_HOLD,
+                Acts::You,
+                command,
+            ));
+        }
+        cases.push(you(
+            |f| f.devices.reset_not_read = vec![shared_says("x", None)],
+            RESET_NOT_READ_HOLD,
+        ));
         cases.push(you(
             |f| f.devices.not_updated = vec!["phone".into()],
             "not_updated",
@@ -2220,6 +2377,10 @@ mod tests {
             "put_the_line",
             "made_anew_at_removal",
             "not_said",
+            "yes_needed",
+            "names_moved",
+            "names_dropped",
+            "offer_read",
         ] {
             cases.push((
                 Box::new(move |f: &mut Facts| {
@@ -2300,6 +2461,80 @@ mod tests {
             with(&|f| f.devices.added_not_cleared = 1).holds[0].command,
             None
         );
+    }
+
+    fn shared_says(says: &str, command: Option<&str>) -> SharedSays {
+        SharedSays {
+            says: says.into(),
+            short: format!("{says}, short"),
+            command: command.map(str::to_string),
+        }
+    }
+
+    /// A channel that a reset pauses, and a reset that nobody else read, set
+    /// the level: amber, with the command that ends it where there is one
+    /// (decision 2026-10-10, property 16, as overturned on 23 December; T16).
+    /// The line says each short, by its own words, also where a removed device
+    /// still holds another channel after its seven days: that is no hold any
+    /// more, and is not what the line says. A hold of the seven days comes
+    /// first. The plain status says each whole, on a line `Shared:`.
+    #[test]
+    fn a_channel_that_waits_for_its_person_after_a_reset_is_amber() {
+        let object = serde_json::json!({
+            "paused": [
+                { "channel": "review", "says": "p, long", "short": "p",
+                  "command": "cordelia shared move review" },
+                { "channel": "other", "says": "q, long", "short": "q", "command": null },
+            ],
+            "reset_not_read": [{ "says": "r, long", "short": "r" }],
+        });
+        let after = |removed_days: Option<u64>| {
+            let mut f = synced();
+            shared(&mut f.devices, &object, 0);
+            if let Some(days) = removed_days {
+                f.devices.removed_holds_shared = vec![HeldShared {
+                    channel: "ours".into(),
+                    devices: vec![ALICE.into()],
+                    sync_off: false,
+                }];
+                f.devices.removed_holds_shared_secs = Some(days * 86_400);
+            }
+            shown(&f)
+        };
+        for removed_days in [None, Some(8)] {
+            let all = after(removed_days);
+            assert_eq!(all.level, Some(Level::Amber));
+            assert_eq!(whats(&all), [RESET_NOT_READ_HOLD, PAUSED_HOLD, PAUSED_HOLD]);
+            assert!(all.notes.is_empty());
+            assert_eq!(all.summary, "shared: r");
+            let says: Vec<&str> = all.holds.iter().map(|one| one.says.as_str()).collect();
+            assert_eq!(
+                says,
+                ["shared: r, long", "shared: p, long", "shared: q, long"]
+            );
+            let commands: Vec<_> = all.holds.iter().map(|one| one.command.as_deref()).collect();
+            assert_eq!(commands, [None, Some("cordelia shared move review"), None]);
+            assert!(all.holds.iter().all(is_shared));
+            assert_eq!(
+                line(all.state, all.level, &all.summary, false),
+                "◆ shared: r"
+            );
+        }
+        let first = after(Some(6));
+        assert_eq!(whats(&first)[0], SHARED_HOLD);
+        assert!(
+            first.summary.starts_with("shared: \"ours\": "),
+            "{}",
+            first.summary
+        );
+        // Said by a node that gives no short form: whole.
+        let mut f = synced();
+        shared(
+            &mut f.devices,
+            &serde_json::json!({ "paused": [{ "says": "p" }] }),
+            0,
+        );
+        assert_eq!(shown(&f).summary, "shared: p");
     }
 
     /// A note sets no level and is not on the line or the bar (decision
@@ -2504,12 +2739,11 @@ mod tests {
 
     /// The warning is first among the amber memory lines (decision
     /// 2026-10-19 §2, rule 3): with the channel past the line, each of the
-    /// eleven lines that the overflow itself can cause is made to hold in
-    /// turn, and the line shown is the warning each time, with the other
-    /// line after it.
+    /// others is made to hold in turn, and the line shown is the warning
+    /// each time, with the other line after it.
     #[test]
     fn the_warning_is_shown_before_every_other_amber_memory_line() {
-        assert_eq!(AMBER.len(), 11);
+        assert_eq!(AMBER.len(), 12);
         let past = channel_of(12 * 1024 * 1024, 0, WORD);
         assert!(past.past_the_line());
         for (edit, what, says) in AMBER {
@@ -3741,6 +3975,42 @@ mod tests {
         assert_eq!(state(&f), (State::Offline, "relay: no peers".into()));
     }
 
+    /// The line and the bar show a name in what they say as it is printed
+    /// everywhere: only the colour acts on the terminal, and a line end in
+    /// a name makes no line of the tooltip.
+    #[test]
+    fn the_line_and_the_bar_show_a_name_as_it_is_printed() {
+        let says = "memory: a\u{1b}[8m\u{9b}\nb";
+        assert_eq!(
+            line(State::Synced, None, says, true),
+            "\x1b[32m● memory: a\\u{1b}[8m\\u{9b}\\nb\x1b[0m"
+        );
+        let bar = bar(State::Synced, None, says, &[says.to_string()]);
+        let bar: serde_json::Value = serde_json::from_str(&bar).unwrap();
+        assert_eq!(
+            bar["tooltip"],
+            "Cordelia: memory: a\\u{1b}[8m\\u{9b}\\nb\nmemory: a\\u{1b}[8m\\u{9b}\\nb"
+        );
+    }
+
+    /// The tooltip is markup, as Waybar takes one: a name that holds a
+    /// `<` or a `&` is text in it, and none can make it one that is not
+    /// valid, which Waybar does not show at all.
+    #[test]
+    fn a_name_is_text_in_the_tooltips_markup() {
+        let bar = bar(
+            State::Attention,
+            Some(Level::Red),
+            "memory: 1 conflict",
+            &["Conflict: R&D.md".into(), "phone <work> &lt;".into()],
+        );
+        let bar: serde_json::Value = serde_json::from_str(&bar).unwrap();
+        assert_eq!(
+            bar["tooltip"],
+            "Cordelia: memory: 1 conflict\nConflict: R&amp;D.md\nphone &lt;work&gt; &amp;lt;"
+        );
+    }
+
     #[test]
     fn lines_are_marked_and_optionally_coloured() {
         assert_eq!(
@@ -4320,12 +4590,43 @@ mod tests {
         );
     }
 
+    /// A relay that is reached and has let no read of everything end for
+    /// fifteen minutes is amber, after everything else (decision 2026-10-19 §4, rule
+    /// 15): with folders, as a relay out of reach is, and whether or not it
+    /// is the only relay. More than one is counted.
+    #[test]
+    fn a_relay_that_never_lets_a_read_end_is_amber_last_and_only_with_folders() {
+        let short = |f: &mut Facts| f.devices.reads_short = 2;
+        let shown = with(&short);
+        assert_eq!(shown.level, Some(Level::Amber));
+        assert_eq!(
+            shown.summary,
+            "memory: 2 relays do not give this device everything"
+        );
+        let places: [Edit; 3] = [
+            &|f| f.sync_enabled = false,
+            &|f| {
+                f.mapped = 0;
+                f.folders = 0;
+            },
+            &|f| f.report_age_secs = None,
+        ];
+        for (n, place) in places.iter().enumerate() {
+            let shown = with(&|f| {
+                short(f);
+                place(f);
+            });
+            assert!(!whats(&shown).contains(&"relay_reads_short"), "{n}");
+        }
+    }
+
     /// The two records of 2026-10-19 place their amber lines together: the
     /// personal channel past the line first among every amber line (names
     /// at the limit, §2, rule 3); a relay not known to hold the latest
-    /// change right after names carried, not yet sent; and a relay out of
-    /// reach last (a relay out of reach, rule 11). With everything amber at
-    /// once, each is where its record puts it, and the line says the first.
+    /// change right after names carried, not yet sent; and last a relay out
+    /// of reach, and one that never lets a read end (a relay out of reach,
+    /// rules 11 and 15). With everything amber at once, each is where its
+    /// record puts it, and the line says the first.
     #[test]
     fn the_lines_of_both_records_keep_their_places_together() {
         let past = channel_of(12 * 1024 * 1024, 0, WORD);
@@ -4340,7 +4641,8 @@ mod tests {
         assert_eq!(order[0], "channel_nearly_full", "{order:?}");
         assert_eq!(all.summary, NAMES_FILL);
         assert_eq!(at("relay_without_latest"), at("carried") + 1, "{order:?}");
-        assert_eq!(order.last(), Some(&"relay_out_of_reach"), "{order:?}");
+        let last = ["relay_out_of_reach", "relay_reads_short"];
+        assert_eq!(order[order.len() - 2..], last, "{order:?}");
         // Each of the relay's lines alone beside the warning: after it.
         for edit in [
             (&|f: &mut Facts| f.devices.not_known_to_hold = lacking_for(&[400])) as Edit,
@@ -4739,6 +5041,7 @@ mod tests {
                 f.devices.removed_holds_shared = vec![HeldShared {
                     channel: "review".into(),
                     devices: vec![device_named("tablet", "a b c d")],
+                    sync_off: false,
                 }];
                 f.devices.removed_holds_shared_secs = Some(days * day as u64);
             });

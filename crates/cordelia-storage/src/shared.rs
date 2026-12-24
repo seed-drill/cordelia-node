@@ -128,7 +128,7 @@ impl Came {
 }
 
 /// A row of the table of shared channels.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Channel {
     /// The row's own number, which the other tables are keyed by.
     pub id: i64,
@@ -151,6 +151,19 @@ pub struct Channel {
     pub read_asked: Option<i64>,
     /// When the last read again began.
     pub read_begun: Option<i64>,
+}
+
+// A card is not printed for debugging: its seed is the channel.
+impl std::fmt::Debug for Channel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Channel")
+            .field("id", &self.id)
+            .field("channel", &hex::encode(&self.channel[..4]))
+            .field("name", &self.name)
+            .field("came", &self.came)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
 }
 
 const CHANNEL_COLUMNS: &str = "id, channel, card, name, came, came_from, state, first_held,
@@ -271,6 +284,20 @@ pub fn ask_read_again(conn: &Connection, id: i64, now: i64) -> Result<(), Cordel
     Ok(())
 }
 
+/// [`ask_read_again`], to begin when the pass next reads the channel, however
+/// lately it was read so: for what a person asks.
+pub fn read_again_now(conn: &Connection, id: i64) -> Result<(), CordeliaError> {
+    conn.execute(
+        "UPDATE shared_channels
+         SET read_asked = COALESCE(read_asked, CAST(strftime('%s', 'now') AS INTEGER)),
+             read_begun = NULL
+         WHERE id = ?1",
+        [id],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
 /// The channels held whose read again is asked and may begin at `now`:
 /// none began one in the `again_secs` before (decision 2026-10-10 §6.3).
 pub fn read_again_due(
@@ -291,6 +318,27 @@ pub fn read_again_due(
         .collect::<Result<_, _>>()
         .map_err(storage)?;
     Ok(rows)
+}
+
+/// The channels held that were last read again from their start, or came to
+/// be held, `secs` before `now` or longer ago; and those said to have been
+/// so after `now`, where the clock was set back.
+pub fn read_long_ago(
+    conn: &Connection,
+    now: i64,
+    secs: i64,
+) -> Result<Vec<Channel>, CordeliaError> {
+    conn.prepare(&format!(
+        "SELECT {CHANNEL_COLUMNS} FROM shared_channels
+         WHERE state = 1 AND (COALESCE(read_begun, first_held) <= ?1 - ?2
+                              OR COALESCE(read_begun, first_held) > ?1)
+         ORDER BY id"
+    ))
+    .map_err(storage)?
+    .query_map(params![now, secs], channel_from_row)
+    .map_err(storage)?
+    .collect::<Result<_, _>>()
+    .map_err(storage)
 }
 
 /// The read again of the channel of row `id` begins at `now`.
@@ -333,17 +381,21 @@ pub fn drop_index_rows(conn: &Connection, id: i64) -> Result<(), CordeliaError> 
 }
 
 /// The seed of the channel of row `id` is forgotten (decision 2026-10-10
-/// §3.4, §6.3: a device that takes a drop forgets the channel's seed; a
-/// filing made later carries its card again, which [`hold`] writes): the
-/// card keeps its relays, and its seed is written over with zeros, under
-/// `secure_delete`. A card so written opens nothing of the channel.
+/// §3.4, §6.3, §7: a device that takes a drop, or has moved, forgets the
+/// channel's seed; a filing made later carries its card again, which
+/// [`hold`] writes): the card keeps its relays, and its seed is written
+/// over with zeros, under `secure_delete`. A card so written opens nothing
+/// of the channel. One written over already is not written again.
 pub fn forget_seed(conn: &Connection, id: i64) -> Result<(), CordeliaError> {
     let Some(row) = channel_of_row(conn, id)? else {
         return Ok(());
     };
-    let mut card = row.card;
+    let mut card = row.card.clone();
     let seed = card.len().min(cordelia_core::protocol::SHARED_SEED_BYTES);
     card[..seed].fill(0);
+    if card == row.card {
+        return Ok(());
+    }
     conn.execute(
         "UPDATE shared_channels SET card = ?2 WHERE id = ?1",
         params![id, card],
@@ -488,6 +540,17 @@ pub fn keys_held_in_order(
         .collect::<Result<_, _>>()
         .map_err(storage)?;
     Ok(rows)
+}
+
+/// The keys that the person knows of which the store holds an entry in the
+/// channel of row `id`: those with a name, and the person's own devices.
+pub fn known_held(conn: &Connection, id: i64) -> Result<Vec<[u8; 32]>, CordeliaError> {
+    conn.prepare("SELECT key FROM shared_keys WHERE channel = ?1 AND known AND bytes_stored > 0")
+        .map_err(storage)?
+        .query_map([id], |row| row.get(0))
+        .map_err(storage)?
+        .collect::<Result<_, _>>()
+        .map_err(storage)
 }
 
 /// The next place in the order of last writes and refusals.
@@ -1671,6 +1734,38 @@ pub fn held_back(
     Ok(from_sql(held))
 }
 
+/// How many messages of `of` in the channel of row `id` this device first
+/// held in the last 30 days, and shows no more at `now` (decision
+/// 2026-10-10 §11): their sender cleared them, or gave them a time long
+/// before they arrived. One that was over as it arrived was never shown,
+/// and is not counted, and nor is one that this device took out of its
+/// index itself. The rows of numbers that are no longer live are gone, so
+/// a message that 64 later ones put out is not counted either.
+pub fn received_and_gone(
+    conn: &Connection,
+    id: i64,
+    of: &[u8; 32],
+    now: i64,
+) -> Result<u64, CordeliaError> {
+    let kept = i64::from(AGENT_MESSAGE_KEPT_DAYS) * DAY_SECS;
+    let gone: i64 = conn
+        .query_row(
+            &format!(
+                "SELECT COUNT(DISTINCT f.id) FROM shared_first_held f
+                 WHERE f.channel = ?1 AND f.signer = ?2 AND f.taken_out = 0
+                   AND f.first_held > ?3 - ?4 AND f.sent > f.first_held - ?4
+                   AND NOT EXISTS (SELECT 1 FROM shared_index i
+                                   WHERE i.channel = f.channel AND i.id = f.id
+                                     AND ?3 < {expires})",
+                expires = expires_sql(),
+            ),
+            params![id, &of[..], now, kept],
+            |row| row.get(0),
+        )
+        .map_err(storage)?;
+    Ok(from_sql(gone))
+}
+
 /// The index of the shared channels' part of the hourly task (decision
 /// 2026-10-09 §7.1, as the messages record has it, for a shared channel):
 /// each index row whose 30 days are up, and each held at no live number,
@@ -1766,4 +1861,24 @@ fn to_sql(value: u64) -> i64 {
 
 fn from_sql(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A channel's row is printed for debugging without its card: the card
+    /// holds the seed, which is the channel.
+    #[test]
+    fn a_shared_channel_is_printed_without_its_card() {
+        let conn = crate::db::open_in_memory().unwrap();
+        let card = [0x9c; 65];
+        hold(&conn, &[7; 32], &card, "design", Came::Made, 1_800_000_000).unwrap();
+        let held = &channels(&conn).unwrap()[0];
+        assert_eq!(held.card, card);
+        let printed = format!("{held:?}");
+        assert!(printed.contains("design"), "{printed}");
+        assert!(!printed.contains("156, 156, 156"), "{printed}");
+        assert!(!printed.contains("9c9c9c"), "{printed}");
+    }
 }

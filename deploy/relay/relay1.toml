@@ -7,16 +7,13 @@
 entity_id = "relay1"
 
 [node]
-http_port = 9473
 p2p_port = 9474
 data_dir = "/data/cordelia"
 # The most this relay's database may hold. At the cap it takes no channel it
-# does not already hold, and makes room by dropping the newest. 1 GiB if unset.
+# does not already hold, and nothing that takes more room. It drops nothing for
+# that. Only a relay that starts with a lower cap drops its newest channels
+# until it is within it. 1 GiB if unset.
 # max_storage_bytes = 1073741824
-
-[api]
-# The local API stays on loopback; nothing but QUIC is exposed.
-bind_address = "127.0.0.1"
 
 [network]
 # On Fly, CORDELIA_LISTEN_ADDR overrides this with fly-global-services:9474

@@ -3,6 +3,8 @@
 
 use super::*;
 
+use cordelia_node::api_socket::{self, NotListening};
+
 /// The name of the file in a node's data directory that the node holds a
 /// lock on for as long as it runs.
 pub(crate) const NODE_LOCK: &str = "node.lock";
@@ -92,28 +94,50 @@ pub(crate) fn lock_data_dir(data_dir: &std::path::Path) -> anyhow::Result<Option
     let wait = std::time::Duration::from_millis(cordelia_core::protocol::NODE_LOCK_WAIT_MS);
     match lock_tried_within(&file, wait) {
         Lock::Held => Ok(Some(file)),
-        Lock::AnotherNode => anyhow::bail!(
-            "another node runs on the data directory {}, and a data directory is for one node \
-             only. Nothing was changed. Stop that node first, or give this node its own directory.",
-            data_dir.display()
-        ),
+        Lock::AnotherNode => {
+            anyhow::bail!("{}", another_node_says(data_dir, std::env::consts::OS))
+        }
         Lock::NotTaken(why) => Ok(goes_on_with_no_lock(data_dir, &why)),
     }
 }
 
-/// What a node says where the port of its local API cannot be bound, on
-/// the system named. **Where the port is taken, a node is probably
-/// running already, as the service:** the words say so, and name
-/// `cordelia status` and the command that restarts the service there.
-pub(crate) fn cannot_listen_says(listen_addr: &str, why: &std::io::Error, os: &str) -> String {
-    let says = format!("the node's API cannot listen at {listen_addr}: {why}");
-    match why.kind() {
-        std::io::ErrorKind::AddrInUse => format!(
-            "{says}\nA node probably runs already, as the service. Run cordelia status to see. \
-             To restart it:\n  {}",
-            restart_command(os)
+/// What a node says where another runs on its data directory `data_dir`,
+/// on the system named. It is most often the service, which a person who
+/// types `cordelia start` may not know of: the words name `cordelia
+/// status` and the command that restarts the service there.
+pub(crate) fn another_node_says(data_dir: &std::path::Path, os: &str) -> String {
+    format!(
+        "another node runs on the data directory {}, and a data directory is for one node only. \
+         Nothing was changed. That node is probably the service. Run cordelia status to see. To \
+         restart it:\n  {}\nOr give this node its own directory.",
+        data_dir.display(),
+        restart_command(os)
+    )
+}
+
+/// What a node says where it cannot listen on the socket of its local API
+/// in `data_dir` (decision 2026-12-23 (socket), rule 4), and so does not
+/// start.
+pub(crate) fn cannot_listen_says(data_dir: &std::path::Path, why: &NotListening) -> String {
+    let socket = api_socket::path_of(data_dir);
+    let socket = socket.display();
+    match why {
+        NotListening::AnotherNode => another_node_says(data_dir, std::env::consts::OS),
+        NotListening::AnotherUsers(user) => format!(
+            "The socket {socket} belongs to another user of this machine (user ID {user}), who \
+             started a node here. The node cannot tell if that node still runs. If it does not, \
+             remove {} and {socket}. Then start the node again.",
+            data_dir.join(NODE_LOCK).display()
         ),
-        _ => says,
+        NotListening::NotASocket => format!(
+            "The node needs the path {socket} for its socket, and something else is there. \
+             Cordelia did not make it, so it was left as it is. Move it away, then start the node \
+             again."
+        ),
+        NotListening::Refused(why) => format!(
+            "The node cannot make its socket at {socket}: {why}. The data directory must be yours \
+             to write in, on a disk that can hold a socket."
+        ),
     }
 }
 
@@ -188,31 +212,11 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
 
     let identity = NodeIdentity::from_file(&identity_path)?;
 
-    // Load bearer token
-    let token_path = config.token_path();
-    let bearer_token = std::fs::read_to_string(&token_path)
-        .map_err(|e| anyhow::anyhow!("Cannot read the node token: {e}"))?
-        .trim()
-        .to_string();
-
-    // The API listens only on this machine.
-    let bind_addr = &config.api.bind_address;
-    let Some(host) = api_host(bind_addr) else {
-        anyhow::bail!("{}", not_the_nodes_own(bind_addr));
-    };
-
-    let http_port = config.node.http_port;
-    let listen_addr = format!("{host}:{http_port}");
     let p2p_port = config.node.p2p_port;
 
-    // The port of the local API is bound before the database is opened,
-    // and so before anything is written (decision 2026-10-04 §10.1): a
-    // node that cannot bind, because another is running, changes
-    // nothing.
-    let api_listener = std::net::TcpListener::bind(&listen_addr)
-        .map_err(|e| anyhow::anyhow!(cannot_listen_says(&listen_addr, &e, std::env::consts::OS)))?;
-    // The metrics listener, where one is set, is bound here too (#105): a
-    // node that cannot listen where it was told to changes nothing.
+    // The metrics listener, where one is set, is bound before anything is
+    // written (#105): a node that cannot listen where it was told to
+    // changes nothing.
     let metrics_listener = metrics_addr
         .map(|addr| {
             std::net::TcpListener::bind(addr)
@@ -222,18 +226,24 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
 
     // A data directory is one node's (decision 2026-10-04 §10.1): the
     // lock on it is taken before the database is opened, and is held for
-    // as long as the process lives. A second node on the same directory,
-    // whatever port it was given, says so here and changes nothing.
-    let _one_node = lock_data_dir(&data_dir)?;
+    // as long as the process lives. A second node on the same directory
+    // says so here and changes nothing.
+    let one_node = lock_data_dir(&data_dir)?;
 
     // A data directory that others can read, write or enter is set to
     // its owner's alone, with the configuration file in it, and the log
-    // says so once. It is done here, after the port is bound and the lock
-    // is held: a node that does not start changes nothing.
+    // says so once. It is done here, with the lock held, and before the
+    // socket is made in it.
     #[cfg(unix)]
     if let Some(says) = keep_private(&data_dir, &config_file) {
         tracing::warn!("{says}");
     }
+
+    // The socket of the local API is made under the lock, and before the
+    // database is opened (decision 2026-12-23 (socket), rule 4): a node
+    // that cannot listen has changed nothing of its data.
+    let api_listener = api_socket::listen(&data_dir, one_node.is_some())
+        .map_err(|why| anyhow::anyhow!(cannot_listen_says(&data_dir, &why)))?;
 
     // Open database. One from a later version is refused (decision
     // 2026-10-04 §10.1), and so is one from before alpha.19 (decision
@@ -275,8 +285,7 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
         load: Default::default(),
         db: cordelia_core::lock::TimedLock::new(conn),
         identity: NodeIdentity::from_seed(*identity_arc.seed())?,
-        bearer_token,
-        home_dir: data_dir,
+        home_dir: data_dir.clone(),
         started_at: std::time::Instant::now(),
         sync_errors: std::sync::atomic::AtomicU64::new(0),
         peers_hot: std::sync::atomic::AtomicU64::new(0),
@@ -325,7 +334,8 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
     // Start the tokio/actix runtime with graceful shutdown
     let runtime = tokio::runtime::Runtime::new()?;
     let result = runtime.block_on(async {
-        tracing::info!(%listen_addr, p2p_port, "starting node");
+        let api = api_socket::path_of(&data_dir);
+        tracing::info!(api = %api.display(), p2p_port, "starting node");
 
         // ── P2P transport ──────────────────────────────────────────
         let p2p_bind = p2p_bind_addr(&config.network.listen_addr, p2p_port)?;
@@ -450,35 +460,18 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
         // ── HTTP API ───────────────────────────────────────────────
         // A personal node serves the local API of a device, and no node
         // the Channels API of the older kind (decision 2026-11-10 (older
-        // kind), rule 2).
+        // kind), rule 2). It is served on the socket that was made before
+        // the database was opened, to the node's own user alone, and on
+        // nothing else (decision 2026-12-23 (socket), rules 1 and 2).
         let serves_a_device = config.network.role == "personal";
         let metrics_state = state.clone();
-        let server = HttpServer::new(move || {
-            App::new()
-                .app_data(state.clone())
-                // Each take of the lock by a request of the local API is of
-                // its kind (decision 2026-10-22 §1.1, rule 4).
-                .wrap_fn(|request, service| {
-                    use actix_web::dev::Service;
-                    cordelia_core::lock::take_as(
-                        cordelia_core::load::Kind::Api,
-                        service.call(request),
-                    )
-                })
-                .configure(match serves_a_device {
-                    true => cordelia_api::configure_device_routes,
-                    false => cordelia_api::configure_routes,
-                })
-        })
-        // On the port that was bound before anything was written.
-        .listen(api_listener)?
-        // Only this node handles the signals that stop it, and it tells
-        // the server to stop (below), so that one deadline covers both.
-        .disable_signals()
-        // A request being answered when the server is told to stop has one
-        // stream timeout to finish; then its connection is closed.
-        .shutdown_timeout(cordelia_core::protocol::STREAM_TIMEOUT_SECS)
-        .run();
+        let server = api_socket::serve(api_listener, move |routes| {
+            routes.app_data(state.clone());
+            match serves_a_device {
+                true => cordelia_api::configure_device_routes(routes),
+                false => cordelia_api::configure_routes(routes),
+            }
+        })?;
 
         let server_handle = server.handle();
         let p2p_shutdown_tx = p2p_shutdown.0;
@@ -666,9 +659,7 @@ pub(crate) fn p2p_bind_addr(
     let host = host.trim_start_matches('[').trim_end_matches(']');
     (host, p2p_port)
         .to_socket_addrs()
-        .map_err(|e| {
-            anyhow::anyhow!("cannot cannot cannot resolve listen_addr host {host:?}: {e}")
-        })?
+        .map_err(|e| anyhow::anyhow!("cannot resolve listen_addr host {host:?}: {e}"))?
         .next()
         .ok_or_else(|| anyhow::anyhow!("listen_addr host {host:?} resolved to no address"))
 }
@@ -678,13 +669,15 @@ pub(crate) fn p2p_bind_addr(
 /// Set up local history as the configuration has it (decision 2026-09-30
 /// §4.5b). Turned off, what was kept is removed. Otherwise the records
 /// that were pending when the node last stopped are marked, and what is
-/// too old or over the size is dropped.
+/// over the size is dropped. What is too old goes once another node has
+/// agreed what time it is (decision 2026-12-23 (forgetting), rule 1; the
+/// sync loop).
 ///
 /// A store that cannot be prepared is still set: it keeps nothing, so the
 /// sync adapter makes no change that needs a text kept, and says why.
 pub(crate) fn start_history(state: &cordelia_api::state::AppState, config: &config::HistoryConfig) {
     use cordelia_storage::history::{Start, Store};
-    let now = chrono::Utc::now();
+    let now = cordelia_api::state::at_age(state.sync_control.by_age());
     let (store, interrupted, swept) = match Store::start(
         &state.home_dir,
         config.days,
@@ -852,11 +845,18 @@ pub(crate) async fn run_sync_loop(state: web::Data<cordelia_api::state::AppState
         std::time::Duration::from_secs(cordelia_core::protocol::HISTORY_SWEEP_INTERVAL_SECS),
     );
 
+    // Whether another node had agreed to a time at an earlier turn.
+    let mut agreed = false;
+
     loop {
         timer.next_turn(&state.sync_control).await;
         let state = state.clone();
         let adapter = adapter.clone();
-        let sweep = sweep.is_due(std::time::Instant::now());
+        // Once in every hour, and as soon as another node has agreed what
+        // time it is: nothing was too old before.
+        let by_age = state.sync_control.by_age();
+        let first = by_age.is_some() && !std::mem::replace(&mut agreed, by_age.is_some());
+        let sweep = sweep.is_due(std::time::Instant::now()) || first;
         // Each turn of the loop is counted as it begins and as it ends,
         // whether or not sync is on: a command that asks for a cycle
         // waits for one that began after it asked (decision 2026-10-04
@@ -874,7 +874,7 @@ pub(crate) async fn run_sync_loop(state: web::Data<cordelia_api::state::AppState
             // In its own turn, whether or not sync is on: history ages
             // either way.
             if sweep {
-                state.history.sweep(chrono::Utc::now());
+                state.history.sweep(by_age);
             }
             if !may_cycle(&state) {
                 return false;

@@ -53,9 +53,6 @@ pub const HANDSHAKE_MAGIC: u32 = 0xC0DE_11A1;
 
 // ── Ports ────────────────────────────────────────────────────────────
 
-/// Default HTTP API port (configuration.md §3).
-pub const HTTP_PORT: u16 = 9473;
-
 /// Default P2P QUIC port (configuration.md §3).
 pub const P2P_PORT: u16 = 9474;
 
@@ -188,6 +185,11 @@ pub const QUIC_LISTED_SEND_WINDOW: u64 = 2 * MAX_MESSAGE_BYTES as u64;
 /// relays a pass, a pull, the older kind's fetch, its repush and its push
 /// retries run at once.
 pub const QUIC_LISTED_MAX_BIDI_STREAMS: u32 = 64;
+
+/// MAX_EMPTY_STREAMS_IN_A_ROW, on a connection with a relay listed by key
+/// (rules 9 and 12). Derived: QUIC_LISTED_MAX_BIDI_STREAMS, as many
+/// streams as it may have open at once.
+pub const MAX_EMPTY_STREAMS_IN_A_ROW_LISTED: u32 = QUIC_LISTED_MAX_BIDI_STREAMS;
 
 /// TLS certificate validity in days (network-protocol.md §2.2).
 /// Primitive: 1 year; self-signed certs, identity is the public key.
@@ -677,6 +679,14 @@ pub const DEFAULT_MAX_PEERS_SHARE: u16 = 20;
 /// (network-protocol.md §4.1). A node says one: the role it is configured
 /// with. Primitive: 8, room for a node that one day says more than one.
 pub const MAX_HANDSHAKE_ROLES: u32 = 8;
+
+/// The longest frame of a handshake that a node reads, as it dials and as
+/// it accepts (decision 2026-10-22 (memory), rule 15): it comes before
+/// anything else is known of the peer, and what it holds is kept for as
+/// long as the connection lasts. Primitive: 1 KiB. A node's own is under
+/// 300 bytes, a refusal with its reason included, so a later version has
+/// room for three times what this one says.
+pub const MAX_HANDSHAKE_BYTES: u32 = 1024;
 
 /// The most addresses of one peer that a node may tell when it shares
 /// peers (network-protocol.md §4.3). A node tells one: where the peer
@@ -1314,12 +1324,13 @@ pub const HAND_OVER_NAME: &str = "hand-over";
 /// was handed long ago is not taken for what a person means now.
 pub const PAIR_KEY_TYPED_SECS: i64 = 60 * 60;
 
-/// The most keys typed at `cordelia accept` that are within their hour
-/// on a device at one time: eight (decision 2026-10-04 §16). A ninth is
-/// refused. Each is a pair channel that the device asks its relays for,
-/// for its hour, and a key with which a hand-over could be taken. A key
-/// whose hour has gone holds no place: it is kept only to say what
-/// became of it (TYPED_KEY_KEPT_SECS).
+/// The most keys typed at `cordelia accept --channel` that are within
+/// their hour on a device at one time: eight (decision 2026-10-10 §3.2).
+/// A ninth is refused. Each is a share pair channel that the device asks
+/// its relays for, for its hour. A key whose hour has gone holds no
+/// place: it is kept only to say what became of it (TYPED_KEY_KEPT_SECS).
+/// (`cordelia accept` without a channel keeps one key at a time: decision
+/// 2026-10-04 §16.)
 pub const MAX_TYPED_KEYS: usize = 8;
 
 /// How long a device keeps a key that was typed at `cordelia accept`, to
@@ -1511,6 +1522,8 @@ pub const MAX_KNOWN_HOLDERS: usize = 2048;
 /// carried (rule 7), and a record it signed then counts for nothing (rule
 /// 6). A handshake allows MAX_CLOCK_SKEW_SECS of skew at each end, so two
 /// nodes that one relay accepts are within twice that of each other.
+/// The time in the record of a device's addition is set against when this
+/// device first saw it by the same margin (decision 2026-10-04 §6).
 /// Derived: 2 x MAX_CLOCK_SKEW_SECS.
 pub const REMOVAL_TAKEN_MARGIN_SECS: u64 = 2 * MAX_CLOCK_SKEW_SECS;
 
@@ -1524,8 +1537,9 @@ pub const REMOVAL_TAKEN_MARGIN_SECS: u64 = 2 * MAX_CLOCK_SKEW_SECS;
 pub const MAX_FILE_ARRIVALS: usize = 1024;
 
 /// How long a device keeps the secret of a generation it left (decision
-/// 2026-10-04 §3): 90 days by its own clock, and then the secret is
-/// forgotten. It is for a carry that a person asks for.
+/// 2026-10-04 §3): 90 days, by a time that another node agreed to, and then
+/// the secret is forgotten (decision 2026-12-23 (forgetting), rules 1 and
+/// 2). It is for a carry that a person asks for.
 pub const LEFT_SECRET_KEPT_DAYS: u32 = 90;
 
 /// The first part of the name, in the personal channel, of a device's word
@@ -1584,6 +1598,14 @@ pub const LABEL_SESSION_VALUE: &[u8] = b"EXPORTER-cordelia v2 session";
 /// Derived: the most channels a relay asks one peer about in a pass,
 /// MAX_CHANNELS_ASKED_OF_A_PEER.
 pub const MAX_CHANNELS_PROVED_ON_A_CONNECTION: usize = MAX_CHANNELS_ASKED_OF_A_PEER;
+
+/// How much of a connection's places channels that a device no longer
+/// proves must hold before the device has it made again for a channel that
+/// is none of its own (decision 2026-10-17 §4): one in eight of them, which
+/// is 128 of 1,024. A key channel's read takes a place each, two a pass
+/// (KEM_KEYS_READ_PER_PASS), so a connection is made again for them once
+/// in 64 whole passes at most.
+pub const PLACES_LET_GO_SHARE: usize = 8;
 
 /// How many of the places that a relay remembers for one connection a
 /// read of a generation that was left keeps back, beyond those that the
@@ -1754,6 +1776,16 @@ pub const LARGE_MESSAGES_AT_ONCE: usize = 4;
 /// counted apart, each against a cap of its own.
 pub const MAX_ENTRY_CHANNEL_BYTES_AT_RELAY: u64 = MAX_CHANNEL_BYTES_AT_RELAY;
 
+/// The most entries that a relay holds of one channel from its secret: as
+/// many of the smallest as its room has place for. A device that reads a
+/// channel from its start notes what a relay hands of it, to say at the end
+/// what the relay lacks (decision 2026-10-04 §16), and notes no more than
+/// this.
+/// Derived: MAX_ENTRY_CHANNEL_BYTES_AT_RELAY by
+/// entry_cost(MIN_ENTRY_CONTENT_BYTES).
+pub const MAX_ENTRIES_OF_A_CHANNEL_AT_RELAY: usize =
+    (MAX_ENTRY_CHANNEL_BYTES_AT_RELAY / entry_cost(MIN_ENTRY_CONTENT_BYTES)) as usize;
+
 /// How many channels from their secrets one address may make a relay hold
 /// for the first time in an hour: 256 (decision 2026-10-04 §2.5).
 ///
@@ -1862,11 +1894,39 @@ pub const RELAY_LOG_KEPT_BYTES: i64 = 64 * 1024 * 1024;
 /// gone by since it last did.
 pub const DEVICE_DELETE_SWEEP_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
+/// How often a device reads each channel it holds again from its start, at
+/// each relay: once a week (decision 2026-10-04 §16; decision 2026-10-10
+/// §6.3). A device goes on from the place that a relay gives it, and does not
+/// send again what a relay said it stored. A relay that was in other hands for
+/// a while, or whose store was restored from a backup, can be wrong in both.
+/// Each such read ends with the device sending again what of its own the relay
+/// did not hand.
+///
+/// Chosen by its load (demand-model.md §2.3, §2.4): a person's own memory
+/// grows by some 36 to 72 MB in a year, and a device moves some 1.5 to 2 KB
+/// a second. Read again at two relays, a year's memory is at most 0.24 KB a
+/// second by the week, and 1.7 KB a second, as much as everything else, by
+/// the day.
+pub const CHANNEL_READ_AGAIN_SECS: u64 = 7 * 24 * 60 * 60;
+// Seldomer than whatever else has a channel read again.
+const _: () = assert!(CHANNEL_READ_AGAIN_SECS > DEVICE_DELETE_SWEEP_INTERVAL_SECS);
+const _: () = assert!(CHANNEL_READ_AGAIN_SECS > SHARED_READ_AGAIN_SECS);
+
 /// How often a relay passes the entries it took on to the relays it works
 /// with (decision 2026-10-04 §2.4, item 6).
 /// Derived: as often as it passes on items of the older kind,
 /// REPUSH_INTERVAL_SECS.
 pub const ENTRY_OFFER_INTERVAL_SECS: u64 = REPUSH_INTERVAL_SECS;
+
+/// The most bytes of entries that wait at a relay for its next offer to
+/// the relays it works with (decision 2026-10-22, memory across
+/// connections, rule 17). What it takes beyond that is not passed on: the
+/// other relays pull it. So an offer to one relay holds no more either.
+/// Derived: what one connection may push in a minute,
+/// PUSH_BYTES_PER_PEER_PER_MINUTE.
+pub const RELAY_OFFER_MAX_BYTES: usize = PUSH_BYTES_PER_PEER_PER_MINUTE as usize;
+// An entry of any size is passed on where nothing else waits.
+const _: () = assert!(MAX_ENTRY_WIRE_BYTES <= RELAY_OFFER_MAX_BYTES);
 
 /// How often a relay asks each relay it works with which channels from
 /// their secrets it holds, and pulls what it lacks (decision 2026-10-04
@@ -2024,6 +2084,16 @@ pub const LEAVING_SEND_WAIT_SECS: u64 = WAKE_WAIT_SECS;
 /// long a relay that answers at all has had to answer.
 pub const FIRST_FETCH_WAIT_SECS: u64 = WAKE_WAIT_SECS;
 
+/// How long a device reads one relay in one asking for the shares that wait
+/// for it, over every key that it asks for (decision 2026-10-10 §3.3). The
+/// relay is then passed over until the next asking, and what the others
+/// gave is judged.
+/// Derived: the wait of a device that wakes, WAKE_WAIT_SECS, which is how
+/// long a relay that answers at all has had to answer. A key that finds
+/// nothing is one round trip, so MEMBERS_ASKED_PER_PASS of them take some
+/// 10 s at a relay 300 ms away.
+pub const SHARES_ASK_MAX_SECS: u64 = WAKE_WAIT_SECS;
+
 /// What follows the statement's number in a device's word that it has
 /// applied a statement, once it has sent what it carried (decision
 /// 2026-10-04 §8). The word is the number alone until then. A device
@@ -2141,6 +2211,23 @@ const _: () = assert!(OUT_OF_REACH_SECS > 2 * WAKE_WAIT_SECS);
 const _: () = assert!(OUT_OF_REACH_SECS > BOOTNODE_RESOLVE_RETRY_SECS);
 const _: () = assert!(OUT_OF_REACH_SECS > BACKOFF_BASE_SECS);
 
+/// How long no whole pass has read every channel of the device's own to its
+/// end at a relay that answers, nor brought anything new from it, before the
+/// status says so: fifteen minutes (decision 2026-10-19 §4, rule 15). Also
+/// how long a read of a channel from its start keeps the weekly read of
+/// another from being begun at that relay (decision 2026-10-04 §16).
+/// Chosen: above the time that a full channel takes to read from its start,
+/// at what a relay hands a connection in a minute less what it keeps for the
+/// answer to a show and what the shared pass may take: some eleven minutes.
+/// So a device that reads its channels again (CHANNEL_READ_AGAIN_SECS) says
+/// nothing of a relay that is well.
+pub const RELAY_READS_SHORT_SECS: u64 = 15 * 60;
+const _: () = assert!(
+    RELAY_READS_SHORT_SECS
+        > 60 * MAX_ENTRY_CHANNEL_BYTES_AT_RELAY
+            / (PUSH_BYTES_PER_PEER_PER_MINUTE - SHOW_ANSWER_ROOM_BYTES - SHARED_BYTES_PER_MINUTE)
+);
+
 /// The room left below what a relay holds of one channel once the status
 /// warns that the personal channel nears it, in bytes as entries are
 /// counted: 4 MiB (decision 2026-10-19 §2, §6).
@@ -2149,8 +2236,8 @@ const _: () = assert!(OUT_OF_REACH_SECS > BACKOFF_BASE_SECS);
 /// days, so this is the budget a person has after the warning. It holds
 /// the entries that are written whatever the total (an `applied/` and a
 /// `left/` word for each of 64 devices, and 320 records of an addition:
-/// 640 KiB), a recovery's 1,024 names, a device that joins with as many
-/// folders mapped, and 716 words more for names added meanwhile.
+/// 640 KiB), a recovery's 512 names, a device that joins with as many
+/// folders mapped, and 1,740 words more for names added meanwhile.
 pub const PERSONAL_CHANNEL_HEADROOM_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Where the status turns amber for the personal channel, as this
@@ -2208,8 +2295,23 @@ pub const LOG_CUT_BYTES: u64 = 10 * 1024 * 1024;
 /// (decision 2026-10-04 §7.3): the fetch of the new channel, and then the
 /// name's channel in each generation that the device left. What was not
 /// read to its end by then is said, and the command can be run again.
+/// **It is each relay's own time** (decision 2026-10-17 (recovery), rule
+/// 14.1): the relays are read beside one another, and none waits for
+/// another.
 /// Derived: as long as the fetch before a change, CHANGE_FETCH_MAX_SECS.
 pub const CARRY_READ_MAX_SECS: u64 = CHANGE_FETCH_MAX_SECS;
+
+/// How much a relay hands of one channel in one turn of a carry's read
+/// (decision 2026-10-17 (recovery), rule 14.2): the turn ends with the
+/// page that reaches it, and the next channel has its turn. So what fills
+/// one channel takes one page of each round, and never the time of the
+/// others; and a channel of one short page is read to its end in one turn.
+/// It is counted as the allowance of a minute is, each entry's content and
+/// ENTRY_OVERHEAD_BYTES.
+/// Derived: half of what a page for a device holds, SMALL_PAGE_BYTES. A
+/// page that is not a channel's last holds about that, or more: it had no
+/// room for the next entry, of MAX_ENTRY_WIRE_BYTES at most.
+pub const CARRY_TURN_BYTES: usize = SMALL_PAGE_BYTES / 2;
 
 /// How long a channel that a carry is being made into holds back the
 /// first cycle of a folder that has just been mapped to its name, at
@@ -2248,6 +2350,27 @@ const _: () = assert!(RECOVERY_READ_ON_MAX_SECS > CARRY_READ_MAX_SECS);
 /// channel at its cap. Derived: as many readings as fit in
 /// RECOVERY_READ_ON_MAX_SECS.
 pub const RECOVERY_READ_ON_READS: u64 = RECOVERY_READ_ON_MAX_SECS / CARRY_READ_MAX_SECS;
+
+/// How much of the personal channel a relay has to hand in one reading for
+/// a recovery to read on there (decision 2026-10-17 (recovery), rule
+/// 14.6). One that hands less would not come to the end of a channel at its
+/// cap in RECOVERY_READ_ON_READS readings, by far: it stalls, or hands the
+/// same entries again, which count once.
+/// Derived: a quarter of what a relay that hands what it may hands in a
+/// reading, PUSH_BYTES_PER_PEER_PER_MINUTE in each of its two minutes.
+pub const RECOVERY_READ_ON_MIN_BYTES: u64 =
+    PUSH_BYTES_PER_PEER_PER_MINUTE * (CARRY_READ_MAX_SECS / 60) / 4;
+
+/// How long a recovery reads the phrase's own channel at the relays, at
+/// most (decision 2026-10-17 (recovery), rule 14.6). It holds the change
+/// entries of MAX_CHANGE_HEADS heads at most, a page each, and mostly one.
+/// Derived: the wait of a device that wakes, WAKE_WAIT_SECS, which is how
+/// long a relay that answers at all has had to answer.
+pub const RECOVERY_PHRASE_READ_SECS: u64 = WAKE_WAIT_SECS;
+
+// Checked at compile time: no reading of a command is longer than a carry
+// may read, which the command waits for.
+const _: () = assert!(RECOVERY_PHRASE_READ_SECS <= CARRY_READ_MAX_SECS);
 
 /// How many words of a key's fingerprint name a removed key at `cordelia
 /// sync carry --from` (decision 2026-10-04 §7.3): the first six, which is
@@ -2317,10 +2440,15 @@ pub const LOCAL_API_BODY_MAX_BYTES: usize = 2 * 1024 * 1024;
 /// word and the batch's signature.
 pub const CARRY_HANDED_MAX_BYTES: usize = LOCAL_API_BODY_MAX_BYTES / 4;
 
-/// The most names a recovery carries (decision 2026-10-04 §9): a device
-/// that is gone listed names too, and can have listed any number of its
-/// own. The names it leaves are named.
-pub const RECOVERY_MAX_NAMES: usize = 1_024;
+/// The most names a recovery carries (decision 2026-10-04 §9; decision
+/// 2026-10-17 (recovery), rule 14.15): a device that is gone listed names
+/// too, and can have listed any number of its own. The names it leaves are
+/// named.
+/// Derived: half of MAX_CHANNELS_PROVED_ON_A_CONNECTION. The new machine
+/// proves the channel of each name that it holds on each connection. The
+/// other half is for its other channels, and for what it reads of the
+/// generations that were left.
+pub const RECOVERY_MAX_NAMES: usize = MAX_CHANNELS_PROVED_ON_A_CONNECTION / 2;
 
 /// The most devices a recovery shows at its prompt, of the statement's
 /// and of those added since (decision 2026-10-04 §9). Beyond it the
@@ -2842,6 +2970,14 @@ pub const SHARED_READ_AGAIN_SECS: u64 = 24 * 60 * 60;
 /// quiet key is let go.
 pub const SHARED_OFFER_DELIVERED_SECS: u64 = AGENT_MESSAGE_KEPT_DAYS as u64 * 24 * 60 * 60;
 
+/// How long, at most, `cordelia shared reset` and the end of a removal wait
+/// for each relay that the device is connected to to answer the push of a
+/// reset's offer, or for one to store it (decision 2026-10-24 (removal),
+/// rule 23): the minute in which the share of what the shared pass pushes
+/// comes free, a pass, and five seconds for the answer. A push that no relay
+/// has answered by then is not said to be refused.
+pub const SHARED_OFFER_ANSWER_WAIT_SECS: u64 = 75;
+
 /// How many requests the shared pass makes of one relay in a minute, at
 /// most, on a counter of its own (decision 2026-10-10 §8.4). With the
 /// device's own, OWN_ENTRY_REQUESTS_PER_MINUTE, and its shows of a minute,
@@ -2953,6 +3089,20 @@ const _: () = assert!(
 /// channel line with a long `without`, and 64 devices with their labels.
 /// A larger file is not read, and the last list read stands.
 pub const MEMBERS_FILE_MAX_BYTES: usize = 16_384;
+
+/// The most bytes of the channel line that a reset prints for a list
+/// (decision 2026-11-06 (joining), rule 5): half of a list, so that the
+/// other half has room for the lines of its devices. Past it the line names
+/// no more of the keys left out, and the reset says how many it does not.
+pub const MEMBERS_LINE_MAX_BYTES: usize = MEMBERS_FILE_MAX_BYTES / 2;
+
+// Checked at compile time: the lines of as many devices as a list may name,
+// each a key of 70 characters, a space, the longest label and an end of
+// line, fit beside the longest channel line and its end of line.
+const _: () = assert!(
+    MEMBERS_LINE_MAX_BYTES + 1 + SHARED_MAX_KEYS * (70 + 1 + MEMBERS_LABEL_MAX_CHARS + 1)
+        <= MEMBERS_FILE_MAX_BYTES
+);
 
 /// The longest label a device's line may give (rule 1): 32 characters of
 /// `a-z`, `0-9`, `.`, `_` and `-`.
@@ -3305,11 +3455,6 @@ mod tests {
 
     // Ports (configuration.md §3)
     #[test]
-    fn test_http_port_configuration_3() {
-        assert_eq!(HTTP_PORT, 9473);
-    }
-
-    #[test]
     fn test_p2p_port_configuration_3() {
         assert_eq!(P2P_PORT, 9474);
     }
@@ -3340,6 +3485,10 @@ mod tests {
         assert_eq!(QUIC_MAX_BIDI_STREAMS, 8);
         assert_eq!(MAX_CONCURRENT_STREAMS, 8);
         assert_eq!(MAX_EMPTY_STREAMS_IN_A_ROW, QUIC_MAX_BIDI_STREAMS);
+        assert_eq!(
+            MAX_EMPTY_STREAMS_IN_A_ROW_LISTED,
+            QUIC_LISTED_MAX_BIDI_STREAMS
+        );
     }
 
     /// A peer may send two small messages on a connection before the
@@ -3677,6 +3826,7 @@ mod tests {
     #[test]
     fn test_the_lists_of_the_older_streams_are_bounded() {
         assert_eq!(MAX_HANDSHAKE_ROLES, 8);
+        assert_eq!(MAX_HANDSHAKE_BYTES, 1024);
         assert_eq!(MAX_SHARED_PEER_ADDRS, 8);
         assert_eq!(SHORTEST_CHANNEL_ID_LEN, 40);
         assert_eq!(MAX_LISTED_CHANNEL_IDS, 24_966);
@@ -4194,9 +4344,18 @@ mod tests {
         };
         // A part holds an entry of any size that a channel carries.
         const { assert!(CARRY_PART_MAX_BYTES >= MAX_ITEM_BYTES) };
-        assert_eq!(RECOVERY_MAX_NAMES, 1_024);
+        assert_eq!(RECOVERY_MAX_NAMES, 512);
         assert_eq!(RECOVERY_MAX_DEVICES_SHOWN, 256);
         assert_eq!(RECOVERY_MAX_LEFT_SECRETS, 9);
+        // A turn is half a page, so a channel of one page has one turn or
+        // two. The largest that a page counts as is a page of so many
+        // bytes in so many entries: a relay hands at least 17 turns in a
+        // reading.
+        assert_eq!(CARRY_TURN_BYTES, 64 * 1024);
+        let page =
+            (SMALL_PAGE_BYTES + ENTRY_PAGE_MAX_ENTRIES as usize * ENTRY_OVERHEAD_BYTES) as u64;
+        let read = (PUSH_BYTES_PER_PEER_PER_MINUTE - SHOW_ANSWER_ROOM_BYTES) * 2;
+        assert_eq!(read / page, 17);
         // A recovery shows every device that a reader may count, and
         // every record that it may keep as not counted beside them.
         const { assert!(RECOVERY_MAX_DEVICES_SHOWN >= MAX_COUNTED_DEVICES) };
@@ -4227,6 +4386,17 @@ mod tests {
         let per_round =
             CARRY_READ_MAX_SECS * (PUSH_BYTES_PER_PEER_PER_MINUTE - SHOW_ANSWER_ROOM_BYTES) / 60;
         assert!(RECOVERY_READ_ON_READS * per_round >= MAX_ENTRY_CHANNEL_BYTES_AT_RELAY);
+        // A relay is read on where it hands a quarter of that at least: one
+        // that hands less is far from the end of a channel at its cap.
+        assert_eq!(RECOVERY_READ_ON_MIN_BYTES, 1024 * 1024);
+        assert!(RECOVERY_READ_ON_MIN_BYTES < per_round / 3);
+        const {
+            assert!(
+                RECOVERY_READ_ON_READS * RECOVERY_READ_ON_MIN_BYTES
+                    < MAX_ENTRY_CHANNEL_BYTES_AT_RELAY / 3
+            )
+        };
+        assert_eq!(RECOVERY_PHRASE_READ_SECS, 30);
     }
 
     /// What the sync adapter goes by in a channel from its secret: how
@@ -4238,6 +4408,8 @@ mod tests {
     fn test_the_adapter_in_a_channel_from_its_secret_decision_2026_10_04_6_to_8() {
         assert_eq!(FIRST_FETCH_WAIT_SECS, 30);
         assert_eq!(FIRST_FETCH_WAIT_SECS, WAKE_WAIT_SECS);
+        assert_eq!(SHARES_ASK_MAX_SECS, 30);
+        assert_eq!(SHARES_ASK_MAX_SECS, WAKE_WAIT_SECS);
         assert_eq!(PERSONAL_APPLIED_SENT, " sent");
         // A statement's number is digits alone: what follows it in the
         // word is told from it.
@@ -4358,6 +4530,7 @@ mod tests {
     fn test_what_a_read_of_a_generation_that_was_left_keeps_back_decision_2026_10_04_16() {
         const MOST: usize = MAX_CHANNELS_PROVED_ON_A_CONNECTION;
         assert_eq!(LEFT_PROOFS_MARGIN_SHARE, 64);
+        assert_eq!(PLACES_LET_GO_SHARE, 8);
         assert_eq!(left_proofs_kept_back(0, MOST), 16);
         assert_eq!(left_proofs_kept_back(1, MOST), 17);
         assert_eq!(left_proofs_kept_back(30, MOST), 46);
@@ -4373,12 +4546,12 @@ mod tests {
         assert_eq!(left_proofs_kept_back(6, 16), 6);
         assert_eq!(left_proofs_kept_back(9, 16), 8);
         assert_eq!(left_proofs_kept_back(0, 16), 0);
-        // A recovery's look of 1,024 names in nine generations reads
-        // 9,216 channels: half a connection at a time, in 18 connections.
+        // A recovery's look of 512 names in nine generations reads 4,608
+        // channels: half a connection at a time, in nine connections.
         let read = RECOVERY_MAX_NAMES * RECOVERY_MAX_LEFT_SECRETS;
-        assert_eq!(read, 9_216);
+        assert_eq!(read, 4_608);
         let on_one = MOST - left_proofs_kept_back(RECOVERY_MAX_NAMES + 1, MOST);
-        assert_eq!(read.div_ceil(on_one), 18);
+        assert_eq!(read.div_ceil(on_one), 9);
     }
 
     /// The stream between relays that work together has a byte of its
@@ -4611,8 +4784,8 @@ mod tests {
     /// The line past which the status warns of the personal channel, and
     /// the room below the cap after it (decision 2026-10-19 §2, §6): 12
     /// MiB and 4 MiB, the headroom no less than what can arrive before a
-    /// person acts, 3,145,728 bytes with 32 devices that count (decision
-    /// 2026-12-16 (post-quantum seals), rule 15), and 819 words more.
+    /// person acts, 1,835,008 bytes with 32 devices that count (decision
+    /// 2026-12-16 (post-quantum seals), rule 15), and 1,843 words more.
     #[test]
     fn test_the_line_of_the_personal_channel_decision_2026_10_19_6() {
         assert_eq!(PERSONAL_CHANNEL_HEADROOM_BYTES, 4 * 1024 * 1024);
@@ -4628,10 +4801,10 @@ mod tests {
                 * entry_cost(2 * MIN_ENTRY_CONTENT_BYTES);
         assert_eq!(whatever, 512 * 1024);
         let before_a_read = 2 * RECOVERY_MAX_NAMES as u64 * word;
-        assert_eq!(whatever + before_a_read, 3_145_728);
+        assert_eq!(whatever + before_a_read, 1_835_008);
         assert_eq!(
             (PERSONAL_CHANNEL_HEADROOM_BYTES - whatever - before_a_read) / word,
-            819
+            1_843
         );
     }
 

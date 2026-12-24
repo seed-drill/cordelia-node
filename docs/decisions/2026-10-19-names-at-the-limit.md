@@ -73,7 +73,7 @@ D × N × 1,280 + D × 1,280 + (D − 1) × 1,536 ≤ 16,777,216
 
 A throwaway test against the relay's own store took 13,107 of the 16,448 entries that 64 devices write (each one's `applied/` word first, then 256 words each), and refused from the 51st device's 244th word on. A delete over a word it held was still taken.
 
-**Nothing bounds the names.** The record of 2026-10-04 bounds devices (64) and removed keys (256). Its request count is "sized for a device with 256 names" (§16), which is a sizing, not a bound. A recovery carries 1,024 names at most (`RECOVERY_MAX_NAMES`).
+**Nothing bounds the names.** The record of 2026-10-04 bounds devices (64) and removed keys (256). Its request count is "sized for a device with 256 names" (§16), which is a sizing, not a bound. A recovery carries 512 names at most (`RECOVERY_MAX_NAMES`).
 
 **How a cycle reads the personal channel, since #170.** `exchange_names` (`claude.rs:993` to `997`) first checks and opens, with the database's lock let go, each entry stored since the last read (`names::read_ahead`, `names.rs:411`). Under the lock it then reads the channel's rows once (`names::said_and_listed`, `names.rs:473`, through `words_kept`, `names.rs:357`), reusing what was found of each row that is stored as it was, to the byte. What is kept of a text is its name; a delete is checked and not opened (`names::find`, `names.rs:260`).
 
@@ -122,17 +122,17 @@ So at the cap's size the sync status answers well within the second that `cordel
 
    > <relay> had no room for what you sent at <time>: the relay is full, so no device can be added through it now.
 
-   The last is for a pair channel, which carries a hand-over. A refusal of the change entry, and a refusal for the address's allowance, are said as today. **The let-go read also shows a refusal for room** ("It had no room for it, the last time …", `let_go.rs:453`): it reads the same refusal, so it can give the time of another channel's refusal at that relay. It is left as it is: it says when the relay last refused, which is so.
+   The last is for a pair channel, which carries a hand-over. A refusal of the change entry, and a refusal for the address's allowance, are said as today. **The let-go read also shows a refusal for room** ("It had no room for it, the last time …", `let_go.rs:453`): it reads the same refusal, so it can give the time of another channel's refusal at that relay. It is left as it is: it says when the relay last refused, which is so. (Since 23 December 2026 a version that waits can be one that the relay lost, as the weekly read from the start finds, and the device keeps the two alike. So the line says how many wait to go there again, and apart from that when the relay last had no room.)
 7. **Nothing refuses a write.** A map, the sync cycle, joining, a carry, a recovery and a statement write as they do today.
 
 **Why 12 MiB.** One thing frees room at once: a removal, which leaves the removed device's words, every record of an addition and every `applied/` word behind in the old channel. Nothing else does in less than 90 days: a stopped name's room comes back 90 days after the last device stops, and a removal starts every other stopped name's 90 days again. So the 4 MiB between the line and the cap (`PERSONAL_CHANNEL_HEADROOM_BYTES`) is a budget: the room a person has after the warning, until a removal or until stopped names come back. It holds:
 
 - the entries that are written whatever the total: 64 `applied/` words and 64 `left/` words (163,840 bytes), and 320 records of an addition (491,520 bytes); 640 KiB in all. 320 is what a reader counts and keeps (`MAX_COUNTED_DEVICES` and `MAX_NOT_COUNTED_RECORDS`), not a proved bound;
-- a recovery's names on the new machine: 1,024 words (`RECOVERY_MAX_NAMES`), 1.25 MiB;
-- a device that joins with as many folders mapped, writing its words before it has read the channel: another 1.25 MiB;
-- 716 words more, for names added meanwhile.
+- a recovery's names on the new machine: 512 words (`RECOVERY_MAX_NAMES`), 640 KiB;
+- a device that joins with as many folders mapped, writing its words before it has read the channel: another 640 KiB;
+- 1,740 words more, for names added meanwhile.
 
-That is the cap less the line, 4,194,304 bytes; the first three come to 3,276,800. A person who goes on adding names after the warning uses the last 716 words first, and is told, in the third form, that a name added now may not reach the other devices. A lower line would warn people who are far from the cap: at 4 devices the warning already shows at 2,456 names each.
+That is the cap less the line, 4,194,304 bytes; the first three come to 1,966,080. A person who goes on adding names after the warning uses the last 1,740 words first, and is told, in the third form, that a name added now may not reach the other devices. A lower line would warn people who are far from the cap: at 4 devices the warning already shows at 2,456 names each.
 
 **What it costs.** A sum and a slot match in a pass that exists (about 1 ms at the cap's size, under the lock), two slot hashes for each key at each statement, a few fields in the cycle's report, a status line in four forms, one line of `cordelia devices` and a size beside each device past the line, and the channel kept with a refusal for room. Two constants. No row, no stream, no check on a write.
 
@@ -183,10 +183,10 @@ That is the cap less the line, 4,194,304 bytes; the first three come to 3,276,80
 
 ## 6. The constants
 
-- `PERSONAL_CHANNEL_HEADROOM_BYTES: u64 = 4 MiB`. Asserted in `protocol.rs` to be no less than `2 × MAX_COUNTED_DEVICES × entry_cost(MIN_ENTRY_CONTENT_BYTES) + (MAX_COUNTED_DEVICES + MAX_NOT_COUNTED_RECORDS) × entry_cost(2 × MIN_ENTRY_CONTENT_BYTES) + 2 × RECOVERY_MAX_NAMES × entry_cost(MIN_ENTRY_CONTENT_BYTES)`, which is 3,276,800; and that the longest word, a text or a delete, is a content of `MIN_ENTRY_CONTENT_BYTES`.
+- `PERSONAL_CHANNEL_HEADROOM_BYTES: u64 = 4 MiB`. Asserted in `protocol.rs` to be no less than `2 × MAX_COUNTED_DEVICES × entry_cost(MIN_ENTRY_CONTENT_BYTES) + (MAX_COUNTED_DEVICES + MAX_NOT_COUNTED_RECORDS) × entry_cost(2 × MIN_ENTRY_CONTENT_BYTES) + 2 × RECOVERY_MAX_NAMES × entry_cost(MIN_ENTRY_CONTENT_BYTES)`, which is 1,966,080; and that the longest word, a text or a delete, is a content of `MIN_ENTRY_CONTENT_BYTES`.
 - `PERSONAL_CHANNEL_WARN_BYTES: u64 = MAX_ENTRY_CHANNEL_BYTES_AT_RELAY − PERSONAL_CHANNEL_HEADROOM_BYTES`, that is 12 MiB.
 
-For `parameter-rationale.md` §12.10: "**PERSONAL_CHANNEL_WARN_BYTES = 12 MiB.** The status turns amber where the personal channel, as this device's store holds it, passes this (decision 2026-10-19). A relay holds 16 MiB of one channel, and refuses what would grow it past that. Nothing but a removal frees room in under 90 days, so the 4 MiB below the cap (`PERSONAL_CHANNEL_HEADROOM_BYTES`) is the budget left after the warning: the entries that are written whatever the total (640 KiB), a recovery's 1,024 names and a device that joins with as many folders mapped (1.25 MiB each), and 716 words for names added meanwhile. Nothing is refused at the line. What it costs: a sum in the read of the personal channel that each sync cycle makes, about 1 ms at the cap's size."
+For `parameter-rationale.md` §12.10: "**PERSONAL_CHANNEL_WARN_BYTES = 12 MiB.** The status turns amber where the personal channel, as this device's store holds it, passes this (decision 2026-10-19). A relay holds 16 MiB of one channel, and refuses what would grow it past that. Nothing but a removal frees room in under 90 days, so the 4 MiB below the cap (`PERSONAL_CHANNEL_HEADROOM_BYTES`) is the budget left after the warning: the entries that are written whatever the total (640 KiB), a recovery's 512 names and a device that joins with as many folders mapped (640 KiB each), and 1,740 words for names added meanwhile. Nothing is refused at the line. What it costs: a sum in the read of the personal channel that each sync cycle makes, about 1 ms at the cap's size."
 
 ## 7. Tests
 
@@ -207,7 +207,7 @@ Each fails on an assertion with its rule taken out. No timed test is a rule's gu
 - `crates/cordelia-api/src/look.rs`: `a_refusal_for_room_says_which_channel`. A refusal kept for the personal channel, for a name's channel and for a pair channel each gives its own words of rule 6; one for the change entry and one for the address's allowance give today's; where the personal channel and a name's are refused in one pass, the personal channel's is kept. Rule 6.
 - `crates/cordelia-node/tests/device_entries_e2e.rs`: `a_relays_refusal_for_room_is_said_as_what_it_is`. A device and a relay run as real processes, the relay with a `max_storage_bytes` that one entry fills. In one pass the relay refuses an entry of the personal channel, and `cordelia devices` shows the words of rule 6 for it; in a later pass, while the first waits to be offered again (so that pass does not offer it), it refuses an entry of a name's channel, and the words for that show. Neither says "a new channel". This tests a full relay; a channel at its cap is answered the same on the wire (`NoRoom`, §1), and 16 MiB is too large for a test of real processes, so the cap is tested in units only. Rule 6.
 - `crates/cordelia-node/src/person_cmd.rs`: `devices_shows_what_each_device_keeps_past_the_line`, and none below it. Rule 5.
-- `crates/cordelia-storage/src/relay.rs`: `the_headroom_holds_what_can_arrive`. A channel holding 9,831 words (12,583,680 bytes, the first count past the line) takes 64 `applied/` words, 64 `left/` words, 320 records of 512 bytes, 2,048 more words and then 716 words, and refuses the 717th. It holds the constants of §6 to the relay's own count.
+- `crates/cordelia-storage/src/relay.rs`: `the_headroom_holds_what_can_arrive`. A channel holding 9,831 words (12,583,680 bytes, the first count past the line) takes 32 `applied/` words, 32 `left/` words, 288 records of 512 bytes (with the 32 devices that count of decision 2026-12-16 (post-quantum seals), rule 15), 1,024 more words and then 1,842 words, and refuses the next. It holds the constants of §6 to the relay's own count.
 
 Rule 7 adds no code to any path that writes, so it has no test of its own: the tests of those paths stand.
 

@@ -28,7 +28,7 @@
 
 use rusqlite::Connection;
 
-use cordelia_core::protocol::entry_cost;
+use cordelia_core::protocol::{CHANNEL_READ_AGAIN_SECS, entry_cost};
 use cordelia_crypto::derive;
 use cordelia_crypto::entry::{CheckedEntry, Entry};
 use cordelia_crypto::identity::NodeIdentity;
@@ -122,7 +122,7 @@ pub fn usable(
         return Ok(Err(NotUsable::NotHeld));
     };
     // A channel moved from whose offer waits to be at each relay is used
-    // for that push alone (§7; [`to_send`]).
+    // too (§7; [`at_relay`]).
     if row.state != State::Held && !crate::shared_anew::delivering(conn, &row)? {
         return Ok(Err(NotUsable::NotHeld));
     }
@@ -139,33 +139,18 @@ pub fn usable(
 
 /// The shared channels that live at the relay whose node key is `relay`, in
 /// the order of their rows: each held whose card names that relay by its
-/// key. None where the device does not stand applied with sync on.
+/// key, and each moved from whose offer waits to be at each relay (§7). Of
+/// the second the pass pushes the offer alone ([`to_send`]), and takes the
+/// resets of others alone ([`crate::shared::taken_as_shared`]). None where
+/// the device does not stand applied with sync on.
 pub fn at_relay(conn: &Connection, relay: &[u8; 32]) -> Result<Vec<[u8; 32]>, PersonError> {
     if may_open(conn)?.is_err() {
         return Ok(Vec::new());
     }
     let mut at = Vec::new();
     for row in kept::channels(conn)? {
-        if row.state == State::Held && card_of(&row)?.relays().keys().contains(relay) {
-            at.push(row.channel);
-        }
-    }
-    Ok(at)
-}
-
-/// The shared channels moved from whose offer waits to be at the relay
-/// whose node key is `relay` (§7): the pass pushes the offer there, and
-/// asks nothing else of them. None where the device does not stand applied
-/// with sync on.
-pub fn delivering_at(conn: &Connection, relay: &[u8; 32]) -> Result<Vec<[u8; 32]>, PersonError> {
-    if may_open(conn)?.is_err() {
-        return Ok(Vec::new());
-    }
-    let mut at = Vec::new();
-    for row in kept::channels(conn)? {
-        if crate::shared_anew::delivering(conn, &row)?
-            && card_of(&row)?.relays().keys().contains(relay)
-        {
+        let used = row.state == State::Held || crate::shared_anew::delivering(conn, &row)?;
+        if used && card_of(&row)?.relays().keys().contains(relay) {
             at.push(row.channel);
         }
     }
@@ -183,16 +168,34 @@ pub fn held(conn: &Connection) -> Result<Vec<[u8; 32]>, PersonError> {
         .collect())
 }
 
-/// The reads again from the start that may begin at `now` begin (§6.3, at
-/// most once a day for each channel): each such channel's places go, at
-/// every relay. Returns the channels.
-pub fn begin_reads_again(conn: &Connection, now: i64) -> Result<Vec<[u8; 32]>, PersonError> {
+/// The reads again from the start that may begin at `now` begin (§6.3):
+/// those that were asked for, at most once a day for each channel, and that
+/// of each channel last read so a week ago or longer
+/// (CHANNEL_READ_AGAIN_SECS). Each such channel's places go, at every relay.
+/// Returns the channels.
+///
+/// **And each relay is asked again what it holds** of the device's own
+/// there: what it does not hand is pushed to it again. A relay that was in
+/// other hands for a while, or whose store was restored from a backup, may
+/// lack what it said that it stored.
+pub fn begin_reads_again(
+    conn: &Connection,
+    own: &[u8; 32],
+    now: i64,
+) -> Result<Vec<[u8; 32]>, PersonError> {
+    let a_week = i64::try_from(CHANNEL_READ_AGAIN_SECS).unwrap_or(i64::MAX);
     in_one(conn, || {
-        let due = crate::shared::read_again_due(conn, now)?;
+        let mut due = crate::shared::read_again_due(conn, now)?;
+        for row in kept::read_long_ago(conn, now, a_week)? {
+            if !due.contains(&row.channel) {
+                due.push(row.channel);
+            }
+        }
         for channel in &due {
             if let Some(row) = kept::channel(conn, channel)? {
                 crate::shared::read_again_begun(conn, channel, now)?;
                 rows::forget_places(conn, row.id)?;
+                rows::ask_again_what_is_held(conn, row.id, channel, own)?;
             }
         }
         Ok(due)
@@ -371,6 +374,27 @@ pub fn to_send(
     Ok(batch)
 }
 
+/// The revision of the offer of this device's own, or of the empty record in
+/// its place, that a relay had no room for, where `answers` says so of one of
+/// `batch`, pushed in the channel of `usable`. What is not taken so waits, and
+/// each later pass pushes it again. One that is over the address's allowance is
+/// not among them: that is of how many new channels an address may bring in an
+/// hour, and says nothing of the channel.
+pub fn offer_refused(
+    identity: &NodeIdentity,
+    usable: &Usable,
+    batch: &[CheckedEntry],
+    answers: &[Pushed],
+) -> Result<Option<u64>, PersonError> {
+    let own = identity.public_key();
+    let slot = slot_id(&derive::slot_key(&usable.secret)?, &anew_name(&own)?);
+    let refused = batch
+        .iter()
+        .zip(answers)
+        .find(|(entry, pushed)| entry.slot == slot && **pushed == Pushed::NoRoom);
+    Ok(refused.map(|(entry, _)| entry.rev))
+}
+
 /// Whether this device still sends `batch`, which [`to_send`] picked for
 /// the relay `relay` in the shared channel `channel`, as it would now: the
 /// door may use the channel there ([`usable`]); and the device writes
@@ -446,7 +470,7 @@ pub fn pushed(
         }
         // An offer at each relay of the old channel's card: its entries go
         // now (§7).
-        crate::shared_anew::deliveries(conn, &identity.public_key(), now)?;
+        crate::shared_anew::deliveries(conn, &identity.public_key(), None)?;
         Ok(refused)
     })
 }
@@ -923,15 +947,96 @@ mod tests {
         rows::keep_place(conn, id, &AT, &[5; 8], 9).unwrap();
         rows::keep_place(conn, id, &ELSEWHERE, &[6; 8], 4).unwrap();
         labels(&s, 0, &member(2).public_key(), Some("carol"), now);
-        assert_eq!(begin_reads_again(conn, now).unwrap(), [channel.id]);
+        assert_eq!(
+            begin_reads_again(conn, &s.key(0), now).unwrap(),
+            [channel.id]
+        );
         assert_eq!(rows::place(conn, id, &AT).unwrap(), None);
         assert_eq!(rows::place(conn, id, &ELSEWHERE).unwrap(), None);
         rows::keep_place(conn, id, &AT, &[5; 8], 9).unwrap();
         labels(&s, 0, &member(3).public_key(), Some("dave"), now + 1);
-        assert!(begin_reads_again(conn, now + DAY - 1).unwrap().is_empty());
+        assert!(
+            begin_reads_again(conn, &s.key(0), now + DAY - 1)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(rows::place(conn, id, &AT).unwrap(), Some(([5; 8], 9)));
-        assert_eq!(begin_reads_again(conn, now + DAY).unwrap(), [channel.id]);
+        assert_eq!(
+            begin_reads_again(conn, &s.key(0), now + DAY).unwrap(),
+            [channel.id]
+        );
         assert_eq!(rows::place(conn, id, &AT).unwrap(), None);
+    }
+
+    /// **Each week a shared channel is read again from its start with nobody
+    /// asking, and what a relay then does not hand of the device's own is
+    /// sent there again** (decision 2026-10-10 §6.3). A relay in other hands
+    /// says "stored" of a message and throws it away. A week after the device
+    /// came to hold the channel, it takes no relay's word for what it holds:
+    /// what the relay hands is not pushed to it, and what it lost is. An
+    /// answer of another kind stays.
+    #[test]
+    fn each_week_a_shared_channel_is_read_again_and_what_a_relay_lost_is_sent() {
+        let s = bob(1);
+        let now = s.now + 10;
+        let channel = holds(&s, 0, 1, "review", now);
+        let (conn, identity) = (&s[0].conn, &s[0].identity);
+        let own = s.key(0);
+        let id = row(&s, 0, &channel).id;
+        let most = Most {
+            entries: 100,
+            bytes: 1 << 20,
+        };
+        let mine: Vec<CheckedEntry> = (1..=3)
+            .map(|n| message(identity, &channel, n, "hello", now))
+            .collect();
+        for entry in &mine {
+            crate::take::take(conn, identity, entry, now).unwrap();
+        }
+        let here = usable(conn, &channel.id, &AT).unwrap().unwrap();
+        assert_eq!(
+            to_send(conn, identity, &here, &AT, most).unwrap(),
+            mine.clone()
+        );
+        let answers = [Pushed::Holds, Pushed::Holds, Pushed::DoesNotCheck];
+        pushed(conn, identity, &here, &AT, &mine, &answers, now).unwrap();
+        rows::keep_place(conn, id, &AT, &[5; 8], 9).unwrap();
+        assert!(
+            begin_reads_again(conn, &own, now + 7 * DAY - 1)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            to_send(conn, identity, &here, &AT, most)
+                .unwrap()
+                .is_empty()
+        );
+
+        let later = now + 7 * DAY;
+        assert_eq!(begin_reads_again(conn, &own, later).unwrap(), [channel.id]);
+        assert_eq!(rows::place(conn, id, &AT).unwrap(), None);
+        // It hands the first, from its start, and the second it lost.
+        let page = (&mine[..1], [5; 8], 1);
+        let asked = (NO_MARK, 0);
+        take_page(conn, identity, &here, &AT, asked, page, later)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            to_send(conn, identity, &here, &AT, most).unwrap(),
+            [mine[1].clone()]
+        );
+        // And again only a week after that.
+        assert!(
+            begin_reads_again(conn, &own, later + 7 * DAY - 1)
+                .unwrap()
+                .is_empty()
+        );
+        let next = later + 7 * DAY;
+        assert_eq!(begin_reads_again(conn, &own, next).unwrap(), [channel.id]);
+        // A clock set back a year makes it due at once, and once.
+        let back = now - 365 * DAY;
+        assert_eq!(begin_reads_again(conn, &own, back).unwrap(), [channel.id]);
+        assert!(begin_reads_again(conn, &own, back + 1).unwrap().is_empty());
     }
 
     /// The one entry a share pair channel's door pushes is a share that this
@@ -1244,6 +1349,13 @@ mod tests {
             entries: 100,
             bytes: 1 << 20,
         };
+        // The offers pause the channel, whatever they say: its person stays.
+        assert!(
+            to_send(conn, identity, &here, &AT, most)
+                .unwrap()
+                .is_empty()
+        );
+        crate::shared_anew::make_stay(conn, &channel.id, "review").unwrap();
         let batch = to_send(conn, identity, &here, &AT, most).unwrap();
         assert_eq!(batch, std::slice::from_ref(&own));
         pushed(conn, identity, &here, &AT, &batch, &[Pushed::Holds], now).unwrap();

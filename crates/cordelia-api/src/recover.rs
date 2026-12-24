@@ -50,10 +50,11 @@
 //!   that counts, and that the person still has or that is lost or
 //!   broken. **Nothing is taken from a device that may
 //!   be in someone else's hands, nor from a key that it added, nor from a
-//!   key that such a key added.** [`room`] says, before anything is
+//!   key that such a key added,** unless a device that is not in someone
+//!   else's hands added that key too ([`in_other_hands`]). [`room`] says, before anything is
 //!   asked, whether the answers could all be kept: a statement has room
 //!   for 256 removed keys.
-//! - [`names_in_order`] is the names that are carried, **at most 1,024,**
+//! - [`names_in_order`] is the names that are carried, **at most 512,**
 //!   in the order that §9 gives: those of the generation recovered from
 //!   that a device the person still has lists, then those that a device
 //!   which is lost or broken lists, then those of the generations before
@@ -84,7 +85,7 @@
 //! could not read, and, for each removed key, how much that key signed
 //! there that the new channels lack.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use actix_web::{HttpRequest, HttpResponse, web};
@@ -116,7 +117,7 @@ use crate::look::CarriedWordLook;
 use crate::names;
 use crate::person::{self, NotCounted, PersonError, in_one};
 use crate::state::{AppState, AtRelays};
-use crate::take::{self, Record, Taken};
+use crate::take;
 
 fn now() -> i64 {
     chrono::Utc::now().timestamp()
@@ -288,6 +289,14 @@ pub struct Row {
     /// says so: `None` for a device of the statement. For a key that the
     /// 64 kept out, the first of [`Row::no_room`].
     pub added_by: Option<([u8; 32], u64)>,
+    /// For a key that counts by the record of [`Row::added_by`]: each
+    /// other key that may add and that signed a record for it too, with
+    /// when that record says so and the label it gave, in the order of
+    /// their own rows (decision 2026-10-17 (recovery), rule 14.9). One
+    /// record counts, the first that is read, and a device that stands
+    /// early in the list can sign one for another's device: that takes no
+    /// device out of the look.
+    pub also_by: Vec<AddedAs>,
     /// Whether it counts under the statement: a device of the statement,
     /// or a key that a record which counts adds.
     pub counts: bool,
@@ -417,11 +426,6 @@ impl Generation {
     }
 }
 
-/// How often the entries of a personal channel are given again, at most,
-/// so that what a key signed before its record was read is taken: a
-/// chain of additions is two long.
-const GIVEN_AGAIN: usize = 4;
-
 /// Read the personal channel of the generation that is recovered from
 /// (decision 2026-10-04 §9, step 3), in the command's own process.
 /// `from` is the change entry that was found, `statement_key` the
@@ -433,7 +437,8 @@ const GIVEN_AGAIN: usize = 4;
 /// with the same functions, over a database of its own in memory: an
 /// entry is taken only where its signer counts, a record of an addition
 /// counts by the one rule for that, and a name is listed by a key that
-/// counts. The entries are given in an order that no device chooses by
+/// counts. The records are judged together, before any other entry is given
+/// ([`person::see_additions_at_once`]). The entries are given in an order that no device chooses by
 /// when it signs: by the place of their signer in the statement, and
 /// then by key.
 pub fn read_generation(
@@ -472,38 +477,40 @@ pub fn read_generation(
         let listed = statement.devices.iter().position(|one| one.key == *key);
         listed.unwrap_or(usize::MAX)
     };
-    let mut of_it: Vec<&CheckedEntry> = Vec::new();
-    for entry in handed.iter().filter(|entry| entry.channel == channel) {
-        if !of_it.iter().any(|held| held.id() == entry.id()) {
-            of_it.push(entry);
+    // Each entry once, by its ID, which is worked out once: a personal
+    // channel may hold thousands.
+    let mut held: HashSet<[u8; 32]> = HashSet::new();
+    let mut of_it: Vec<&CheckedEntry> = handed
+        .iter()
+        .filter(|entry| entry.channel == channel && held.insert(entry.id()))
+        .collect();
+    of_it.sort_by_key(|entry| (place(&entry.author), entry.author, entry.slot, entry.rev));
+    // The records of additions first, all of them together (decision
+    // 2026-10-17 (recovery), rule 14.7): who counts is known then, and each
+    // other entry is given to the one door once.
+    let mut records: Vec<SignedAddition> = Vec::new();
+    let mut others: Vec<&CheckedEntry> = Vec::new();
+    for entry in &of_it {
+        match take::record_to_read(entry, &personal, statement.number)? {
+            Some(record) => records.push(record),
+            None => others.push(entry),
         }
     }
-    // The records of additions that were read: of each entry that the
-    // one door took as such a record, at any giving, the key that it
-    // adds and the key that signed it. Its signer counted, and the
-    // record is its signer's own word, verifies, and is made under this
-    // statement.
-    let mut read_for: BTreeSet<([u8; 32], [u8; 32])> = BTreeSet::new();
-    of_it.sort_by_key(|entry| (place(&entry.author), entry.author, entry.slot, entry.rev));
-    for _ in 0..GIVEN_AGAIN {
-        let mut again = false;
-        for entry in &of_it {
-            if let Taken::Own {
-                record,
-                came_to_count,
-                came_to_add,
-                ..
-            } = take::take_to_read(&conn, &reader, entry, now)?
-            {
-                again |= came_to_count + came_to_add > 0;
-                if let Some(Record::Seen(_)) = record {
-                    read_for.extend(added_by(entry, &personal));
-                }
-            }
-        }
-        if !again {
-            break;
-        }
+    let seen = person::see_additions_at_once(&conn, &records, now)?;
+    // Of each record that was seen, the key that it adds and the key that
+    // signed it, with when it says so and the label it gave. Its signer
+    // counts, and the record is its signer's own word, verifies, and is
+    // made under this statement.
+    let mut read_for: BTreeMap<([u8; 32], [u8; 32]), (u64, String)> = BTreeMap::new();
+    for (record, _) in records.into_iter().zip(seen).filter(|(_, seen)| *seen) {
+        let added = record.addition;
+        read_for.insert(
+            (added.device.key, added.adder),
+            (added.at, added.device.label),
+        );
+    }
+    for entry in others {
+        take::take_to_read(&conn, &reader, entry, now)?;
     }
 
     let counting = person::who_counts(&conn)?;
@@ -524,8 +531,8 @@ pub fn read_generation(
     };
     let let_go: BTreeSet<[u8; 32]> = read_for
         .iter()
-        .filter(|(key, adder)| !is_kept(key, adder) && !statement.removes(key))
-        .map(|(key, _)| *key)
+        .filter(|((key, adder), _)| !is_kept(key, adder) && !statement.removes(key))
+        .map(|((key, _), _)| *key)
         .collect();
     let row_of = |record: &KeptAddition| -> Result<Row, PersonError> {
         let read = SignedAddition::from_bytes(&record.record)?.addition;
@@ -533,6 +540,7 @@ pub fn read_generation(
             key: record.key,
             label: read.device.label,
             added_by: Some((record.adder, read.at)),
+            also_by: Vec::new(),
             counts: record.counted && counting.counts(&record.key),
             signed: signed.get(&record.key).copied().unwrap_or(0),
             no_room: Vec::new(),
@@ -560,6 +568,7 @@ pub fn read_generation(
             key: device.key,
             label: device.label.clone(),
             added_by: None,
+            also_by: Vec::new(),
             counts: counting.counts(&device.key),
             signed: signed.get(&device.key).copied().unwrap_or(0),
             no_room: Vec::new(),
@@ -584,6 +593,22 @@ pub fn read_generation(
         }
     }
     rows.extend(counted.into_iter().map(|(row, _)| row));
+    // And each other device that may add and signed a record for such a
+    // key, in the order of their rows (decision 2026-10-17 (recovery), rule
+    // 14.9): of all the records read, whether or not one was kept, so that
+    // no device drops another's word by how many it signs.
+    let places: Vec<[u8; 32]> = rows.iter().map(|row| row.key).collect();
+    for row in &mut rows {
+        let Some((adder, _)) = row.added_by else {
+            continue;
+        };
+        let too = |by: &&[u8; 32]| **by != adder && counting.may_add(by);
+        for by in places.iter().filter(too) {
+            if let Some((at, label)) = read_for.get(&(row.key, *by)) {
+                row.also_by.push((*by, *at, label.clone()));
+            }
+        }
+    }
 
     // And then the records that do not count, in the order a reader keeps
     // them (decision 2026-10-17 §2.2): so each adder that may add has a
@@ -661,7 +686,7 @@ pub fn read_generation(
     // statement removes stays removed whatever a record says of it, and
     // is not counted. (A device of the statement always has a row.)
     let has_a_row = |key: &[u8; 32]| rows.iter().chain(&not_shown).any(|row| row.key == *key);
-    let read_keys: BTreeSet<[u8; 32]> = read_for.iter().map(|(key, _)| *key).collect();
+    let read_keys: BTreeSet<[u8; 32]> = read_for.keys().map(|(key, _)| *key).collect();
     let no_row = read_keys
         .iter()
         .filter(|key| !has_a_row(key) && !statement.removes(key))
@@ -677,8 +702,9 @@ pub fn read_generation(
     // a generation before are, and listed by no key: the look leaves it,
     // and the person is told that it did.
     let of_no_count = |key: &[u8; 32]| !counting.counts(key);
+    let listed: HashSet<String> = names.iter().map(|(name, _)| name.clone()).collect();
     for name in names_before(handed, secret, statement.number, of_no_count)? {
-        if !names.iter().any(|(listed, _)| *listed == name) {
+        if !listed.contains(&name) {
             names.push((name, Vec::new()));
         }
     }
@@ -712,40 +738,52 @@ pub fn read_generation(
     })
 }
 
-/// The key that `entry` holds a record of an addition for, and the key
-/// that signed that record (decision 2026-10-04 §6), where it is an
-/// entry of the personal channel whose secret is `personal`. `None`
-/// where it holds none. It checks nothing: it is asked of an entry that
-/// the one door took as a record.
-fn added_by(entry: &CheckedEntry, personal: &[u8; 32]) -> Option<([u8; 32], [u8; 32])> {
-    let inside = entry.open(personal).ok()?;
-    let Value::Other(bytes) = &inside.value else {
-        return None;
-    };
-    let added = SignedAddition::from_bytes(bytes).ok()?.addition;
-    Some((added.device.key, added.adder))
-}
-
 /// Whether nothing is taken from the device of the row at `at` because
 /// of whose hands it may be in (decision 2026-10-04 §9, step 3): a
-/// person said so of it, or of the device that added it, or of the
-/// device that added that one.
+/// person said so of it, or of **every** device that added it, or of every
+/// device that added each of those (decision 2026-10-17 (recovery), rule
+/// 14.9). What one of them signed is no word against a device that another
+/// added too: a key that a thief makes has a record of the thief's alone.
+///
+/// A device of which nothing is said yet is taken to be in the person's
+/// hands.
 pub fn in_other_hands(rows: &[Row], answers: &[Answer], at: usize) -> bool {
-    let said_of = |key: &[u8; 32]| {
-        let place = rows.iter().position(|row| row.key == *key)?;
-        Some((answers.get(place).copied()?, rows[place].added_by))
-    };
-    let mut key = rows[at].key;
-    // A chain of additions is two long: the device, its adder, and the
-    // adder of that.
-    for _ in 0..3 {
-        match said_of(&key) {
-            Some((Answer::OtherHands, _)) => return true,
-            Some((_, Some((adder, _)))) => key = adder,
-            _ => return false,
+    let place: HashMap<[u8; 32], usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(at, row)| (row.key, at))
+        .collect();
+    // Which rows are led to, from adder to added, by devices of which
+    // nobody said so, starting from those of the statement.
+    let said = |at: usize| answers.get(at) == Some(&Answer::OtherHands);
+    let mut led_to: Vec<bool> = rows
+        .iter()
+        .enumerate()
+        .map(|(at, row)| row.added_by.is_none() && !said(at))
+        .collect();
+    loop {
+        let reached: Vec<usize> = (0..rows.len())
+            .filter(|at| !led_to[*at] && !said(*at))
+            .filter(|at| {
+                let leads = |by: [u8; 32]| place.get(&by).is_none_or(|by| led_to[*by]);
+                rows[*at].adders().any(leads)
+            })
+            .collect();
+        if reached.is_empty() {
+            return !led_to[at];
         }
+        reached.into_iter().for_each(|at| led_to[at] = true);
     }
-    false
+}
+
+impl Row {
+    /// Every key that may add and that signed a record for the row's key:
+    /// none for a device of the statement.
+    pub fn adders(&self) -> impl Iterator<Item = [u8; 32]> + '_ {
+        let first = self.added_by.iter().map(|(adder, _)| *adder);
+        let others = self.also_by.iter().chain(&self.no_room);
+        first.chain(others.map(|(adder, ..)| *adder))
+    }
 }
 
 /// The adders of `row` that are shown, in the order of their rows, and
@@ -778,6 +816,18 @@ pub fn adders_shown<'a>(
 /// another reason:** its one adder's label is not shown where that adder
 /// may be in someone else's hands ([`in_other_hands`] of its row).
 pub fn label_shown<'a>(rows: &[Row], answers: &[Answer], row: &'a Row) -> &'a str {
+    // One that several devices added is shown by the word of the first of
+    // whom nobody said that it may be in someone else's hands.
+    let hands = |adder: &[u8; 32]| {
+        let place = rows.iter().position(|row| row.key == *adder);
+        place.is_some_and(|place| in_other_hands(rows, answers, place))
+    };
+    if let Some((first, _)) = row.added_by.filter(|_| !row.also_by.is_empty())
+        && hands(&first)
+        && let Some((_, _, label)) = row.also_by.iter().find(|(by, ..)| !hands(by))
+    {
+        return label;
+    }
     if row.no_room.is_empty() {
         let adders_hands = !row.counts
             && row.added_by.is_some_and(|(adder, _)| {
@@ -937,61 +987,126 @@ pub struct Names {
     /// The names that are carried, in their order: no more than the
     /// bound.
     pub carried: Vec<String>,
+    /// How many of them, the last ones, only a generation before lists: each
+    /// is held where the look brings something into it, and otherwise not
+    /// (decision 2026-10-17 (recovery), rule 14.14).
+    pub only_before: usize,
     /// The names that are left because the bound was reached.
     pub over_the_bound: Vec<String>,
-    /// The names of the generation recovered from that only a device
-    /// lists from which nothing is taken: one that may be in someone
-    /// else's hands, and a key that does not count.
+    /// The names that only a device lists from which nothing is taken: one
+    /// that may be in someone else's hands, in the generation recovered from
+    /// or in one before, and a key that does not count.
     pub only_other_hands: Vec<String>,
 }
 
+/// The names that one key lists in one personal channel, by the key.
+pub type ListOf = ([u8; 32], Vec<String>);
+
 /// The names that a recovery carries, in their order, and no more than
-/// `max` (decision 2026-10-04 §9, "It listed the names"): the names of
-/// the generation recovered from that a device the person still has
-/// lists; then those that a device which is lost or broken lists; then
-/// the names of the generations before, the newest first, as `before`
-/// gives them. Each name once, at its first place.
+/// `max` (decision 2026-10-04 §9, "It listed the names"; decision 2026-10-17
+/// (recovery), rule 14.15): the names of the generation recovered from, and
+/// then those that only the generations before list, as `before` gives them,
+/// the newest first. Of the latter, those that a device lists which the look
+/// takes from stand before those of a key that a statement removed. Each
+/// name once, at its first place.
+///
+/// **In each of the three, the devices take turns** ([`in_turns`]): each
+/// one's first name, then each one's second. A device that the person still
+/// has takes its turn before one that is lost or broken. So however many
+/// names one device lists, each other device's stand among the first.
 ///
 /// **A name that only a device lists from which nothing is taken is not
-/// carried,** and is named apart. The names beyond the bound are named
-/// too.
+/// carried,** and is named apart, whichever generation it lists it in. The
+/// names beyond the bound are named too. Those of the names carried that
+/// only a generation before lists are counted ([`Names::only_before`]).
 pub fn names_in_order(
     generation: &Generation,
     answers: &[Answer],
-    before: &[Vec<String>],
+    before: &[Vec<ListOf>],
     max: usize,
 ) -> Names {
-    let taken = takes(&generation.rows, answers);
-    let said = |key: &[u8; 32]| {
-        let place = generation.rows.iter().position(|row| row.key == *key)?;
-        taken.contains(key).then(|| answers[place])
-    };
-    let listed_by = |answer: Answer| {
-        let names = generation.names.iter();
-        names
-            .filter(move |(_, by)| by.iter().any(|key| said(key) == Some(answer)))
-            .map(|(name, _)| name.clone())
-    };
-    let mut ordered: Vec<String> = Vec::new();
-    let in_turn = listed_by(Answer::Have)
-        .chain(listed_by(Answer::Lost))
-        .chain(before.iter().flatten().cloned());
-    for name in in_turn {
-        if !ordered.contains(&name) {
-            ordered.push(name);
+    let rows = &generation.rows;
+    let taken = takes(rows, answers);
+    // The devices that the look takes from, in the order of their turns.
+    let mut devices: Vec<[u8; 32]> = Vec::new();
+    for answer in [Answer::Have, Answer::Lost] {
+        let said_so = rows
+            .iter()
+            .zip(answers)
+            .filter(|(_, said)| **said == answer);
+        let keys = said_so.map(|(row, _)| row.key);
+        devices.extend(keys.filter(|key| taken.contains(key)));
+    }
+    let mut lists: HashMap<[u8; 32], Vec<String>> = HashMap::new();
+    for (name, by) in &generation.names {
+        for key in by {
+            lists.entry(*key).or_default().push(name.clone());
         }
     }
-    let only_other_hands = generation
-        .names
-        .iter()
-        .filter(|(name, _)| !ordered.contains(name))
-        .map(|(name, _)| name.clone())
+    let mut ordered: Vec<String> = Vec::new();
+    let mut placed: HashSet<String> = HashSet::new();
+    let now: Vec<Vec<String>> = devices.iter().filter_map(|key| lists.remove(key)).collect();
+    in_turns(now, &mut ordered, &mut placed);
+    let listed_now = ordered.len();
+
+    // What each key listed before, the newest first, in the order in which
+    // the keys are met.
+    let mut keys: Vec<[u8; 32]> = Vec::new();
+    let mut lists: HashMap<[u8; 32], Vec<String>> = HashMap::new();
+    for (key, names) in before.iter().flatten() {
+        let list = lists.entry(*key).or_insert_with(|| {
+            keys.push(*key);
+            Vec::new()
+        });
+        list.extend(names.iter().cloned());
+    }
+    let then: Vec<Vec<String>> = devices.iter().filter_map(|key| lists.remove(key)).collect();
+    in_turns(then, &mut ordered, &mut placed);
+    let hands: HashSet<[u8; 32]> = (0..rows.len())
+        .filter(|at| in_other_hands(rows, answers, *at))
+        .map(|at| rows[at].key)
         .collect();
+    let of_hands: Vec<String> = keys
+        .iter()
+        .filter(|key| hands.contains(*key))
+        .filter_map(|key| lists.remove(key))
+        .flatten()
+        .collect();
+    let removed: Vec<Vec<String>> = keys.iter().filter_map(|key| lists.remove(key)).collect();
+    in_turns(removed, &mut ordered, &mut placed);
+
+    let mut only_other_hands: Vec<String> = Vec::new();
+    let listed = generation.names.iter().map(|(name, _)| name);
+    for name in listed.chain(&of_hands) {
+        if placed.insert(name.clone()) {
+            only_other_hands.push(name.clone());
+        }
+    }
     let over_the_bound = ordered.split_off(max.min(ordered.len()));
     Names {
+        only_before: ordered.len().saturating_sub(listed_now),
         carried: ordered,
         over_the_bound,
         only_other_hands,
+    }
+}
+
+/// Put the names of `lists` in `ordered`, each once, where `placed` has not
+/// got it: the first that each list still has, then the next of each, until
+/// every list is at its end.
+fn in_turns(lists: Vec<Vec<String>>, ordered: &mut Vec<String>, placed: &mut HashSet<String>) {
+    let mut lists: Vec<_> = lists.into_iter().map(IntoIterator::into_iter).collect();
+    loop {
+        let before = ordered.len();
+        for list in &mut lists {
+            if let Some(name) = list.find(|name| !placed.contains(name)) {
+                placed.insert(name.clone());
+                ordered.push(name);
+            }
+        }
+        if ordered.len() == before {
+            return;
+        }
     }
 }
 
@@ -1014,7 +1129,42 @@ pub fn names_before(
     of: impl Fn(&[u8; 32]) -> bool,
 ) -> Result<Vec<String>, PersonError> {
     let personal = Zeroizing::new(derive::personal_secret(secret)?);
-    let channel = derive::channel_id(&personal)?;
+    names_listed(handed, &personal, number, of)
+}
+
+/// [`names_before`], by the key that lists them: a name that several list
+/// is in the list of each.
+pub fn lists_before(
+    handed: &[CheckedEntry],
+    secret: &[u8; 32],
+    number: u64,
+    of: impl Fn(&[u8; 32]) -> bool,
+) -> Result<Vec<ListOf>, PersonError> {
+    let personal = Zeroizing::new(derive::personal_secret(secret)?);
+    let listed = listed_by_each(handed, &personal, number, of)?;
+    let names = |(key, names): ([u8; 32], BTreeSet<String>)| (key, names.into_iter().collect());
+    Ok(listed.into_iter().map(names).collect())
+}
+
+/// [`names_before`], of the personal channel whose secret is `personal`.
+pub(crate) fn names_listed(
+    handed: &[CheckedEntry],
+    personal: &[u8; 32],
+    number: u64,
+    of: impl Fn(&[u8; 32]) -> bool,
+) -> Result<Vec<String>, PersonError> {
+    let listed = listed_by_each(handed, personal, number, of)?;
+    let names: BTreeSet<String> = listed.into_values().flatten().collect();
+    Ok(names.into_iter().collect())
+}
+
+fn listed_by_each(
+    handed: &[CheckedEntry],
+    personal: &[u8; 32],
+    number: u64,
+    of: impl Fn(&[u8; 32]) -> bool,
+) -> Result<BTreeMap<[u8; 32], BTreeSet<String>>, PersonError> {
+    let channel = derive::channel_id(personal)?;
     let mut last: BTreeMap<([u8; 32], [u8; 32]), &CheckedEntry> = BTreeMap::new();
     for entry in handed {
         let read = entry.channel == channel && of(&entry.author) && band(entry.rev) <= number;
@@ -1026,18 +1176,19 @@ pub fn names_before(
             *held = entry;
         }
     }
-    let mut listed: BTreeSet<String> = BTreeSet::new();
+    let mut listed: BTreeMap<[u8; 32], BTreeSet<String>> = BTreeMap::new();
     for entry in last.values().filter(|entry| !entry.delete) {
-        let Ok(inside) = entry.open(&personal) else {
+        let Ok(inside) = entry.open(personal) else {
             continue;
         };
         if let Some(name) = inside.name.strip_prefix(PERSONAL_NAME_PREFIX)
             && names::is_a_name(name)
         {
-            listed.insert(name.to_string());
+            let by = listed.entry(entry.author).or_default();
+            by.insert(name.to_string());
         }
     }
-    Ok(listed.into_iter().collect())
+    Ok(listed)
 }
 
 // ── What the node does ───────────────────────────────────────────────
@@ -1053,18 +1204,41 @@ pub fn names_before(
 /// connection that a read is made on, what the command names a relay by
 /// where a device's carried word names it (decision 2026-10-19 §4, rule
 /// 10).
+///
+/// And whether a recovery is being made here now (`making`), and the number
+/// of the change that one made here (`recovered`), with whether its look was
+/// interrupted (`cut_off`; decision 2026-10-17 (recovery), rule 14.5): a
+/// command that is run again says so.
 pub async fn look(req: HttpRequest, state: web::Data<AppState>) -> Result<HttpResponse, ApiError> {
     commands::asked(&req, &state)?;
+    let making = state.own_channels.makes_any();
     let sessions = carrying::sessions(&state).await;
-    let follows = held_rows::person(&db(&state))?.is_some();
+    let (follows, recovered, pending) = {
+        let conn = db(&state);
+        (
+            held_rows::person(&conn)?.is_some(),
+            recovered(&conn)?,
+            meta::get(&conn, meta::PERSON_LOOK_PENDING)?.is_some(),
+        )
+    };
     let this_device = cordelia_crypto::bech32::encode_public_key(&state.identity.public_key())
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(HttpResponse::Ok().json(json!({
         "this_device": this_device,
         "follows_a_phrase": follows,
+        "making": making,
+        "recovered": recovered,
+        "cut_off": pending && state.own_channels.look().is_none(),
         "sessions": carrying::sessions_say(&sessions),
         "relays": set_up_say(&state.own_channels.relays_set_up_as()),
     })))
+}
+
+/// The number of the change that a recovery made on this machine, where one
+/// did, and the machine still follows that phrase.
+fn recovered(conn: &rusqlite::Connection) -> Result<Option<u64>, cordelia_core::CordeliaError> {
+    let number = meta::get(conn, meta::PERSON_RECOVERED)?;
+    Ok(number.and_then(|number| number.parse().ok()))
 }
 
 /// The relays that the device is set up with, as a command is told them:
@@ -1113,6 +1287,9 @@ pub struct MakeRequest {
     /// hands, each with the label that the person was shown it by.
     #[serde(default)]
     pub gone: Vec<KeyLabel>,
+    /// Those of `gone` that someone else may have, each with its label.
+    #[serde(default)]
+    pub hands: Vec<KeyLabel>,
     /// The devices of the change recovered from that another change the
     /// recovery read removed, of which the person was asked nothing
     /// (decision 2026-10-24 (removal), rule 22), each with its label.
@@ -1128,22 +1305,25 @@ pub struct MakeRequest {
     /// key (§9, step 3).
     #[serde(default)]
     pub not_shown: Vec<KeyLabel>,
+    /// How many of the word's names, the last ones, only a generation
+    /// before lists ([`Names::only_before`]). It is no part of the word: it
+    /// can only have the machine hold fewer names.
+    #[serde(default)]
+    pub only_before: usize,
+    /// How many names the person was shown that the look leaves out: beyond
+    /// the bound, or listed only by a device that nothing is taken from.
+    #[serde(default)]
+    pub left_out: usize,
     /// The word that the phrase gave for the look ([`Allows::Look`]),
     /// under this very change entry.
     pub word: Word,
-    /// The list of shared channels of each device the recovery showed, as
-    /// its own entry in the personal channel recovered from holds it: each
-    /// the key, in hex, and the list's value, in hex (decision 2026-10-10
-    /// §3.5).
+    /// The list of shared channels that this machine is to write: what
+    /// the recovery takes of the lists of the devices it showed, as one
+    /// list within a list's bounds ([`crate::lists::taken_at_a_recovery`],
+    /// decision 2026-10-10 §3.5; decision 2026-10-17 (recovery), rule
+    /// 14.5), its value in hex. None where it takes nothing.
     #[serde(default)]
-    pub shared_lists: Vec<SharedListHanded>,
-}
-
-/// A device's list of shared channels, as a command hands it.
-#[derive(Debug, Clone, Deserialize)]
-pub struct SharedListHanded {
-    pub key: String,
-    pub list: String,
+    pub shared_list: Option<String>,
 }
 
 /// What a recovery is to look at, as its word allows.
@@ -1151,6 +1331,11 @@ pub struct SharedListHanded {
 pub struct ToLook {
     pub names: Vec<String>,
     pub takes: Vec<[u8; 32]>,
+    /// What the look's end says beside what it found: how many names the
+    /// person was shown that it leaves out ([`Shown::left_out`]), and
+    /// whether the person still has a device.
+    pub left_out: usize,
+    pub still_have: bool,
 }
 
 /// What `word` allows a recovery to look at, where the phrase whose
@@ -1181,6 +1366,8 @@ fn to_look(state: &AppState, entry: &CheckedEntry, word: &Word) -> Result<ToLook
     Ok(ToLook {
         names,
         takes: takes.ok_or_else(|| not("it lists a device ID that is not valid"))?,
+        left_out: 0,
+        still_have: false,
     })
 }
 
@@ -1191,6 +1378,8 @@ fn to_look(state: &AppState, entry: &CheckedEntry, word: &Word) -> Result<ToLook
 pub struct Shown {
     /// The keys that the person said are gone.
     pub gone: Vec<([u8; 32], String)>,
+    /// Those of them that someone else may have.
+    pub hands: Vec<([u8; 32], String)>,
     /// The keys that another change the recovery read removed: the person
     /// was asked nothing of them.
     pub removed_apart: Vec<([u8; 32], String)>,
@@ -1198,6 +1387,11 @@ pub struct Shown {
     pub still_have: Vec<([u8; 32], String)>,
     /// The keys of the rows that could not be shown.
     pub not_shown: Vec<([u8; 32], String)>,
+    /// How many of the look's names, the last ones, only a generation
+    /// before lists ([`Names::only_before`]).
+    pub only_before: usize,
+    /// How many names the person was shown that the look leaves out.
+    pub left_out: usize,
 }
 
 /// The node's half of a recovery (decision 2026-10-04 §9, step 4, and
@@ -1212,6 +1406,13 @@ pub struct Shown {
 /// personal channel** ([`names::hold_for_a_carry`]), so that a recovery
 /// which follows this one finds them, whether or not this machine ever
 /// maps a folder.
+///
+/// **A name that only a generation before lists is not held yet** (decision
+/// 2026-10-17 (recovery), rule 14.14): the look has the machine hold it
+/// where it brings something into it ([`the_look`]). Whoever once held that
+/// generation's secret can list names there, a device that was removed
+/// among them, and each name that this machine holds takes a place on each
+/// of its connections.
 ///
 /// **A folder's first cycle in a name of the look waits for the look**
 /// (§7.3): this machine may map folders already, and what a folder
@@ -1233,7 +1434,11 @@ pub fn follow(
     word: &Word,
     shared_lists: &[([u8; 32], cordelia_crypto::acts::SharedList)],
 ) -> Result<(u64, ToLook), PersonError> {
-    let to_look = to_look(state, entry, word)?;
+    let to_look = ToLook {
+        left_out: shown.left_out,
+        still_have: !shown.still_have.is_empty(),
+        ..to_look(state, entry, word)?
+    };
     let at = now();
     let identity = &state.identity;
     let number = state.as_a_change(|conn| {
@@ -1278,13 +1483,15 @@ pub fn follow(
             // The folders that this machine maps, and then the names of
             // the look, each held and listed.
             names::hold_mapped(conn, identity, at)?;
-            for name in &to_look.names {
+            let listed = to_look.names.len().saturating_sub(shown.only_before);
+            for name in &to_look.names[..listed] {
                 names::hold_for_a_carry(conn, identity, name, at)?;
             }
             // What this machine carries, it carries by the look: until
             // that has ended it does not write that it has sent what it
             // carried (§8).
             meta::set(conn, meta::PERSON_LOOK_PENDING, "1")?;
+            meta::set(conn, meta::PERSON_RECOVERED, &applied.number.to_string())?;
             shared_recovered(conn, identity, shared_lists, shown, at)?;
             Ok(applied.number)
         });
@@ -1327,10 +1534,15 @@ pub(crate) fn shared_recovered(
     Ok(())
 }
 
-/// The channel of each of `names` that this device holds, in their order:
-/// `None` for one that it does not hold.
+/// The channel of each of `names` under the statement applied, in their
+/// order, whether this device holds the name yet or not: a folder can come
+/// to be mapped to one while the look goes on.
 fn channels_of(conn: &rusqlite::Connection, names: &[String]) -> Vec<Option<[u8; 32]>> {
-    let of = |name: &String| held_rows::channel_of_name(conn, name).ok().flatten();
+    let standing = crate::publish::Standing::of(conn).ok();
+    let of = |name: &String| {
+        let secret = derive::own_secret(&standing.as_ref()?.secret, name).ok()?;
+        derive::channel_id(&secret).ok()
+    };
     names.iter().map(of).collect()
 }
 
@@ -1348,17 +1560,24 @@ fn held_back(state: &AppState, channels: &[Option<[u8; 32]>]) {
 }
 
 /// What a recovery read of the channels of its names in the generations
-/// before, before its change entry was shown to any relay ([`read_before`]):
-/// for each name of the look, in its order, what each generation handed,
-/// or why the name could not be read.
+/// before, before its change entry was shown to any relay ([`read_before`]).
 pub struct ReadBefore {
-    names: Vec<Result<Vec<carrying::Generation>, String>>,
+    /// The generations that were read, each by its statement's number,
+    /// with its secret, in the order that each name was read in them. Two
+    /// can have one number: two changes made apart.
+    left: carrying::Secrets,
+    /// For each name of the look, in its order, what each of those
+    /// generations handed; or why no name could be read.
+    names: Result<Vec<Vec<carrying::Generation>>, String>,
 }
 
 impl ReadBefore {
     /// What was read of no name: a look from it takes nothing.
     pub fn nothing() -> Self {
-        Self { names: Vec::new() }
+        Self {
+            left: Vec::new(),
+            names: Ok(Vec::new()),
+        }
     }
 }
 
@@ -1376,8 +1595,12 @@ impl ReadBefore {
 /// The machine follows no phrase yet, so it shows nothing: the reads go
 /// through the door on the connections that the command read the phrase's
 /// channel on. All of them end by one deadline, `CARRY_READ_MAX_SECS` from
-/// now: the change waits for no longer. A name not read to its end by then
-/// is said to be so, and what was not read is not taken.
+/// now: the change waits for no longer. **Each relay has all of that time
+/// to itself, and at each the names have turns** (decision 2026-10-17
+/// (recovery), rules 14.1 and 14.2): neither a relay that answers slowly
+/// nor what fills one name takes the time of another name at another
+/// relay. A name not read to its end by then is said to be so, and what
+/// was not read is not taken.
 pub async fn read_before(
     state: &AppState,
     to_look: &ToLook,
@@ -1388,12 +1611,64 @@ pub async fn read_before(
         .map(|(number, secret)| (*number, Zeroizing::new(*secret)))
         .collect();
     let until = Instant::now() + Duration::from_secs(CARRY_READ_MAX_SECS);
-    let mut names = Vec::with_capacity(to_look.names.len());
-    for name in &to_look.names {
-        let read = carrying::read_generations(state, name, &left, until).await;
-        names.push(read.map_err(|e| e.to_string()));
+    let names = carrying::read_generations_of(state, &to_look.names, &left, until).await;
+    ReadBefore {
+        left,
+        names: names.map_err(|e| e.to_string()),
     }
-    ReadBefore { names }
+}
+
+impl ReadBefore {
+    /// The relays that were asked, each by its name, where none of them
+    /// answered for any channel. `None` where one did, and where nothing
+    /// was asked of any.
+    fn not_answered(&self) -> Option<Vec<String>> {
+        let names = self.names.as_ref().ok()?;
+        let said = || names.iter().flatten().flat_map(|of| &of.said);
+        if said().any(carrying::answered) {
+            return None;
+        }
+        let relays: BTreeSet<&str> = said().filter_map(|said| said["relay"].as_str()).collect();
+        let relays: Vec<String> = relays.into_iter().map(str::to_string).collect();
+        (!relays.is_empty()).then_some(relays)
+    }
+}
+
+/// [`read_before`], refused where no relay answers in all of its time
+/// (decision 2026-10-17 (recovery), rule 14.5). **Nothing is made yet
+/// then,** and nothing would be gained by it: a change that no relay has
+/// removes nobody, and each name would be brought in by a command of its
+/// own, with the phrase each time. Where the look has no name, a relay that
+/// is connected is waited for as long.
+async fn read_where_one_answers(
+    state: &AppState,
+    to_look: &ToLook,
+    left: &[(u64, [u8; 32])],
+) -> Result<ReadBefore, PersonError> {
+    let until = Instant::now() + Duration::from_secs(CARRY_READ_MAX_SECS);
+    let read = read_before(state, to_look, left).await;
+    let not_answered = match to_look.names.is_empty() {
+        true => carrying::none_connected_until(state, until).await,
+        false => read.not_answered(),
+    };
+    match not_answered {
+        None => Ok(read),
+        Some(relays) => Err(PersonError::NotCarried(no_relay_answered_says(&relays))),
+    }
+}
+
+/// What is said where no relay answered after a recovery's yes, with each
+/// that did not.
+fn no_relay_answered_says(relays: &[String]) -> String {
+    let (these, relays) = match relays {
+        [one] => ("This one", one.clone()),
+        all => ("These", all.join(", ")),
+    };
+    format!(
+        "no relay answered after your yes. {these} did not: {relays}. With no relay, this recovery \
+         brings back nothing, and stops no device of yours. Run `cordelia recover` again when a \
+         relay answers."
+    )
 }
 
 /// `POST /api/v1/recover/make`: the node's half of `cordelia recover`.
@@ -1410,6 +1685,10 @@ pub async fn make(
     body: web::Json<MakeRequest>,
 ) -> Result<HttpResponse, ApiError> {
     commands::asked(&req, &state)?;
+    // For as long as this is held, a command whose answer was lost is told
+    // that a recovery may still be made here (decision 2026-10-17
+    // (recovery), rule 14.5).
+    let _making = state.own_channels.makes_one();
     let bad = |what: &str| ApiError::BadRequest(format!("{what} is not 32 bytes in hex"));
     let entry = hex::decode(&body.entry)
         .ok()
@@ -1432,21 +1711,24 @@ pub async fn make(
     };
     let shown = Shown {
         gone: labelled(&body.gone)?,
+        hands: labelled(&body.hands)?,
         removed_apart: labelled(&body.removed_apart)?,
         still_have: labelled(&body.still_have)?,
         not_shown: labelled(&body.not_shown)?,
+        only_before: body.only_before,
+        left_out: body.left_out,
     };
     let mut shared_lists = Vec::new();
-    for handed in &body.shared_lists {
-        let key = carry::key_named(&handed.key).ok_or_else(|| bad("a device"))?;
-        let value = hex::decode(&handed.list)
-            .map_err(|_| ApiError::BadRequest("a list of shared channels is not in hex".into()))?;
+    if let Some(handed) = &body.shared_list {
+        let value = hex::decode(handed).map_err(|_| {
+            ApiError::BadRequest("the list of shared channels is not in hex".into())
+        })?;
         // A list that is no list is passed over, as any device passes it
-        // over (§3.4).
+        // over (§3.4). This machine is who writes it.
         if let Ok(list) =
             cordelia_crypto::acts::SharedList::from_value(&Value::Other(value), names::is_a_name)
         {
-            shared_lists.push((key, list));
+            shared_lists.push((state.identity.public_key(), list));
         }
     }
     // What the look may take is read before the change is shown: a word
@@ -1456,7 +1738,7 @@ pub async fn make(
         Ok(_) if person::held(&db(&state)).ok().flatten().is_some() => {
             Err(PersonError::FollowsAPhrase)
         }
-        Ok(looked) => Ok(read_before(&state, &looked, &left).await),
+        Ok(looked) => read_where_one_answers(&state, &looked, &left).await,
         Err(e) => Err(e),
     };
     let made = read.and_then(|read| {
@@ -1488,19 +1770,24 @@ pub async fn make(
         "names": to_look.names.len(),
         "read": 0,
     }));
-    // What the end of the look says of the shared channels, as before the
-    // yes (decision 2026-10-10 §3.5).
-    let shared_said =
-        crate::shared_anew::recovery_lines(&shared_lists, &shown.gone, &shown.still_have)
-            .map_err(commands::refused)?;
-    state.own_channels.set_shared_recovered(shared_said);
+    // What the end of the look says of what a device that someone else may
+    // have did in the shared channels (decision 2026-10-10 §3.5).
+    let hands: Vec<[u8; 32]> = shown.hands.iter().map(|(key, _)| *key).collect();
+    let shared = crate::shared_anew::shared_at_a_recovery(
+        &shared_lists,
+        &shown.gone,
+        &hands,
+        &shown.still_have,
+    )
+    .map_err(commands::refused)?;
+    state.own_channels.set_shared_recovered(shared.undone);
     state.own_channels.written();
     state.own_channels.ask_whole();
     state.sync_control.ask_cycle();
+    // On a thread of its own: it signs a version for each file that it
+    // brings in, and no request waits for that.
     let node = state.clone();
-    actix_web::rt::spawn(async move {
-        the_look(&node, number, &to_look, read).await;
-    });
+    tokio::task::spawn_blocking(move || the_look(&node, number, &to_look, read));
     Ok(HttpResponse::Ok().json(json!({ "change": number })))
 }
 
@@ -1514,24 +1801,12 @@ fn names_counted(names: usize) -> String {
 
 /// What the node's log says when the look of a recovery is over
 /// (decision 2026-10-04 §9, step 5), in numbers alone: no key, and no
-/// name of a file or of a folder.
-///
-/// - **Where the look ended:** the change, how many names it looked
-///   through, how many versions it carried and in how many names, how
-///   many reads did not reach their end, and how many names failed.
-/// - **Where the new channels could not be read whole:** that the look
-///   took nothing, and that it is not noted as ended. It is not: the
-///   machine's store still says that its look has not ended
-///   ([`the_look`]), and the line does not say otherwise.
+/// name of a file or of a folder. It says the change, how many names it
+/// looked through, how many versions it carried and in how many names, how
+/// many reads did not reach their end, and how many names failed.
 fn look_over_says(number: u64, found: &serde_json::Value) -> String {
     let count = |field: &str| found[field].as_u64().unwrap_or(0);
     let listed = |field: &str| found[field].as_array().map_or(0, Vec::len);
-    if found["new_not_read"] == true {
-        return format!(
-            "the look of the recovery (change {number}) took nothing: the new channels could \
-             not be read whole. It is not noted as ended"
-        );
-    }
     format!(
         "the look of the recovery (change {number}) has ended: {} looked through, {} carried \
          in {}, {} not to their end, {} failed",
@@ -1553,6 +1828,11 @@ fn look_over_says(number: u64, found: &serde_json::Value) -> String {
 /// and what it found once it has ended ([`the_look`]). `null` where this
 /// node has made no look since it started: one that was interrupted is
 /// not taken up again by itself.
+///
+/// And whether a recovery is being made here now (`making`): one that is
+/// not, on a node that follows no phrase, was not made. And how far the
+/// read that goes on for a command is, a relay each (`reading`; decision
+/// 2026-10-17 (recovery), rules 14.5 and 14.8).
 pub async fn progress(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -1561,6 +1841,15 @@ pub async fn progress(
     Ok(HttpResponse::Ok().json(json!({
         "look": state.own_channels.look(),
         "shared": state.own_channels.shared_recovered(),
+        "making": state.own_channels.makes_any(),
+        "reading": state
+            .own_channels
+            .reading()
+            .iter()
+            .map(|at| {
+                json!({ "relay": at.relay, "done": at.done, "of": at.of, "bytes": at.bytes })
+            })
+            .collect::<Vec<_>>(),
     })))
 }
 
@@ -1574,11 +1863,10 @@ const NOT_READ_BEFORE: &str = "Cordelia did not read it before it sent the chang
 
 /// The look of a recovery (decision 2026-10-04 §9, step 5), made once.
 ///
-/// **The change entry goes first:** the node is asked for a whole pass,
-/// which shows the entry to every relay before anything else is done
-/// there, and the look waits for it.
+/// **The change entry goes first:** nothing is sent to a relay in a
+/// channel of the machine's own before the entry was shown there (§4.6).
 ///
-/// Then, for each name of `to_look`, in its order: what `read` holds of
+/// For each name of `to_look`, in its order: what `read` holds of
 /// the name's channel, read at every relay in the generation recovered
 /// from and in each generation before it whose secret the machine was
 /// handed **before the change was shown** ([`read_before`]), and nothing
@@ -1589,15 +1877,19 @@ const NOT_READ_BEFORE: &str = "Cordelia did not read it before it sent the chang
 /// nor an entry at a higher revision. **From any other key it takes
 /// nothing.**
 ///
-/// **Where the new channels could not be fetched whole in that pass,
-/// nothing is taken** ([`carrying::fetched_whole`], §7.3): which of their
-/// slots hold nothing is not known. The look says so, reads nothing, and
-/// is not noted as ended: the machine never writes, under this
-/// statement, that it has sent what it carried.
+/// **It asks no relay for the new channels, and waits for none** (decision
+/// 2026-10-17 (recovery), rule 14.3). This machine made their secret a
+/// moment ago, and is the only device of the statement, so nobody else has
+/// written there. Two recoveries made at once make two secrets, and
+/// neither writes in the other's channels. A device added while the look
+/// goes on writes there by revision, as any two devices do. So a relay
+/// that gives this machine no leave keeps nothing from it.
 ///
 /// What it found is kept for the command, and given back: how many
 /// versions were carried; which relays and which names it could not read
-/// to their end; and, for each removed key, how many versions that key
+/// to their end; which names this machine does not hold, since only a
+/// generation before lists them and nothing came into them; and, for each
+/// removed key, how many versions that key
 /// signed in what was read that the new channels lack, with the names
 /// they are in.
 ///
@@ -1609,47 +1901,26 @@ const NOT_READ_BEFORE: &str = "Cordelia did not read it before it sent the chang
 /// **A folder's first cycle in a name waits until the look has read that
 /// name** ([`held_back`]): each name that is still to be read is held
 /// back afresh when the look begins a name, and let go once it is read.
-/// Where the look takes nothing, every name is let go at once.
-pub async fn the_look(
+///
+/// **It waits for nothing, and takes as long as what it brings in takes to
+/// sign:** it is run on a thread of its own, and lets go of the store every
+/// LOOK_HOLDS_FOR, so that the node answers meanwhile.
+pub fn the_look(
     state: &AppState,
     number: u64,
     to_look: &ToLook,
     read: ReadBefore,
 ) -> serde_json::Value {
     let channels = channels_of(&db(state), &to_look.names);
-    let first = Instant::now() + Duration::from_secs(CARRY_READ_MAX_SECS);
-    if !carrying::fetched_whole(state, first).await {
-        for channel in channels.iter().flatten() {
-            state.own_channels.carried(channel);
-        }
-        let found = json!({
-            "change": number,
-            "finished": true,
-            "new_not_read": true,
-            "names": to_look.names.len(),
-            "read": 0,
-            "carried": 0,
-            "carried_names": 0,
-        });
-        tracing::info!("{}", look_over_says(number, &found));
-        state.own_channels.set_look(found.clone());
-        return found;
-    }
-
     // Each generation read is judged where the machine knows it, now that
     // the statement is applied: by its statement's commitment.
     let (changes, removed) = {
         let conn = db(state);
-        let left = carrying::left_secrets(&conn).unwrap_or_default();
         let cuts = crate::cut::Cuts::read(&conn).ok();
-        let changes: BTreeMap<u64, Option<carry::Generation>> = left
+        let changes: Vec<Option<carry::Generation>> = read
+            .left
             .iter()
-            .map(|(number, secret)| {
-                let change = cuts
-                    .as_ref()
-                    .and_then(|cuts| cuts.generation_of(*number, secret));
-                (*number, change)
-            })
+            .map(|(number, secret)| cuts.as_ref()?.generation_of(*number, secret))
             .collect();
         let removed = person::held(&conn)
             .ok()
@@ -1658,7 +1929,13 @@ pub async fn the_look(
             .unwrap_or_default();
         (changes, removed)
     };
-    let mut read_before = read.names.into_iter();
+    let (read_names, why_not) = match read.names {
+        Ok(names) => (names, NOT_READ_BEFORE.to_string()),
+        Err(why) => (Vec::new(), why),
+    };
+    let mut read_names = read_names.into_iter();
+    // What is said of every channel at every relay.
+    let mut said: Vec<serde_json::Value> = Vec::new();
     let mut tally = Tally::default();
     let mut carried_names = 0usize;
     let mut not_read: Vec<serde_json::Value> = Vec::new();
@@ -1671,21 +1948,17 @@ pub async fn the_look(
         held_back(state, &channels[done..]);
         // What was read of it before the change was shown, and nothing
         // read since.
-        let mut read = match read_before.next() {
-            Some(Ok(read)) => read,
-            Some(Err(e)) => {
-                failed.push(format!("{name}: {e}"));
-                continue;
-            }
-            None => {
-                failed.push(format!("{name}: {NOT_READ_BEFORE}"));
-                continue;
-            }
+        let Some(mut read) = read_names.next() else {
+            failed.push(format!("{name}: {why_not}"));
+            continue;
         };
-        for generation in &mut read {
-            generation.change = changes.get(&generation.number).copied().flatten();
+        for (generation, change) in read.iter_mut().zip(&changes) {
+            generation.change = *change;
         }
         for generation in &read {
+            // Whether a relay handed all that it holds of it: what is
+            // missing at another is then only what that one alone holds.
+            let handed_by_one = generation.said.iter().any(|at| at["read"] == "whole");
             for relay in &generation.said {
                 let how = relay["read"].as_str().unwrap_or_default();
                 if !matches!(how, "whole" | NOT_HELD) {
@@ -1694,19 +1967,24 @@ pub async fn the_look(
                         "change": generation.number,
                         "relay": relay["relay"],
                         "read": how,
+                        "whole_at_another": handed_by_one,
                     }));
                 }
             }
             if generation.said.is_empty() {
                 not_read.push(json!({
                     "name": name, "change": generation.number, "relay": null,
-                    "read": "no relay was reached",
+                    "read": "no relay was reached", "whole_at_another": false,
                 }));
             }
+            said.extend(generation.said.iter().cloned());
         }
         let before = tally.carried;
         let brought = (|| -> Result<(), PersonError> {
-            let conn = db(state);
+            let mut store = Store::of(state);
+            // A name that only a generation before lists is held from the
+            // first version that comes in (rule 14.14).
+            let mut held = held_rows::channel_of_name(store.held(), name)?.is_some();
             for generation in &read {
                 let was = carry::read(
                     &generation.entries,
@@ -1720,15 +1998,21 @@ pub async fn the_look(
                 // word: a version that a removed key the person did not
                 // name signed, or wrote what it was written over, is left.
                 for version in &was.versions {
-                    let brought = carry::bring_by_word(
-                        &conn,
-                        &state.identity,
-                        name,
-                        version,
-                        Rule::Counts(generation.change),
-                        &to_look.takes,
-                        now(),
-                    )?;
+                    let rule = Rule::Counts(generation.change);
+                    let (conn, takes) = (store.held(), &to_look.takes);
+                    let brought = match held {
+                        true => carry::bring_by_word(
+                            conn,
+                            &state.identity,
+                            name,
+                            version,
+                            rule,
+                            takes,
+                            now(),
+                        )?,
+                        false => bring_holding(state, conn, name, version, rule, takes)?,
+                    };
+                    held |= brought == carry::Brought::Carried;
                     tally.count(&format!("{name}: {}", version.name), brought);
                 }
             }
@@ -1741,8 +2025,16 @@ pub async fn the_look(
             for key in removed.iter().filter(|key| signers.contains(*key)) {
                 let mut lacks = 0;
                 for version in carrying::newest_of(&read, &[*key])? {
-                    let would =
-                        carry::would_bring(&conn, &state.identity, name, &version, Rule::Above)?;
+                    let conn = store.held();
+                    // Of a name that is not held the new channel has nothing:
+                    // it lacks all but a delete, which is never taken.
+                    let would = match held {
+                        true => {
+                            carry::would_bring(conn, &state.identity, name, &version, Rule::Above)?
+                        }
+                        false if version.value == Value::Delete => carry::Brought::Delete,
+                        false => carry::Brought::Carried,
+                    };
                     lacks += usize::from(would == carry::Brought::Carried);
                 }
                 if lacks > 0 {
@@ -1770,6 +2062,15 @@ pub async fn the_look(
             "read": done + 1,
         }));
     }
+    let relays: BTreeSet<&str> = said.iter().filter_map(|at| at["relay"].as_str()).collect();
+    let short = carrying::fell_short(said.iter());
+    // The names that this machine does not hold: nothing came into them.
+    let not_held: Vec<&String> = {
+        let conn = db(state);
+        let holds = |name: &str| held_rows::channel_of_name(&conn, name).ok().flatten();
+        let names = to_look.names.iter();
+        names.filter(|name| holds(name).is_none()).collect()
+    };
     let labels = crate::look::removed_labels(&db(state)).unwrap_or_default();
     let label_of = |key: &[u8; 32]| -> String {
         let label = labels.iter().find(|(known, _)| known == key);
@@ -1783,6 +2084,20 @@ pub async fn the_look(
         .map(|key| carry::Removed {
             key: *key,
             label: label_of(key),
+        })
+        .collect();
+    // The devices that it takes from and that are removed now: what they
+    // wrote and it did not read comes in with `--from`.
+    let taken_from: Vec<serde_json::Value> = to_look
+        .takes
+        .iter()
+        .filter(|key| removed.contains(key))
+        .map(|key| {
+            json!({
+                "key": hex::encode(key),
+                "label": label_of(key),
+                "by_words": carry::words_tell(key, &all),
+            })
         })
         .collect();
     let lacking: Vec<serde_json::Value> = lacking
@@ -1808,7 +2123,13 @@ pub async fn the_look(
         "higher": tally.higher,
         "cut": tally.cut,
         "ties": tally.ties,
+        "not_held": not_held,
+        "left_out": to_look.left_out,
+        "still_have": to_look.still_have,
         "not_read": not_read,
+        "relays": relays.len(),
+        "short": short,
+        "taken_from": taken_from,
         "failed": failed,
         "lacking": lacking,
     });
@@ -1832,6 +2153,70 @@ pub async fn the_look(
     found
 }
 
+/// [`carry::bring_by_word`], of a name that this machine does not hold yet:
+/// where the version is carried, the machine holds and lists the name from
+/// then ([`names::hold_for_a_carry`]), in the same transaction. Where it is
+/// not, the machine holds the name no more than it did.
+fn bring_holding(
+    state: &AppState,
+    conn: &rusqlite::Connection,
+    name: &str,
+    version: &cordelia_crypto::version::Version,
+    rule: Rule,
+    takes: &[[u8; 32]],
+) -> Result<carry::Brought, PersonError> {
+    let mut left = None;
+    let brought = in_one(conn, || {
+        let (own, at) = (&state.identity, now());
+        names::hold_for_a_carry(conn, own, name, at)?;
+        let brought = carry::bring_by_word(conn, own, name, version, rule, takes, at)?;
+        if brought != carry::Brought::Carried {
+            left = Some(brought);
+            return Err(PersonError::NotCarried("undone".into()));
+        }
+        Ok(brought)
+    });
+    match left {
+        Some(left) => Ok(left),
+        None => brought,
+    }
+}
+
+/// How long the look holds the store at a time.
+const LOOK_HOLDS_FOR: Duration = Duration::from_millis(50);
+
+/// How long it lets go of it.
+const LOOK_LETS_GO_FOR: Duration = Duration::from_millis(2);
+
+/// The node's store, as the look holds it: for LOOK_HOLDS_FOR at a time.
+struct Store<'a> {
+    state: &'a AppState,
+    held: Option<(
+        cordelia_core::lock::TimedGuard<'a, rusqlite::Connection>,
+        Instant,
+    )>,
+}
+
+impl<'a> Store<'a> {
+    fn of(state: &'a AppState) -> Self {
+        Self { state, held: None }
+    }
+
+    /// The store, held: whoever waited for it had it in between, where it
+    /// was held for long enough.
+    fn held(&mut self) -> &rusqlite::Connection {
+        if let Some((_, since)) = &self.held
+            && since.elapsed() >= LOOK_HOLDS_FOR
+        {
+            self.held = None;
+            std::thread::sleep(LOOK_LETS_GO_FOR);
+        }
+        let state = self.state;
+        let (conn, _) = self.held.get_or_insert_with(|| (db(state), Instant::now()));
+        conn
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1839,22 +2224,22 @@ mod tests {
     use crate::several::{Kept, kept_entry};
 
     use cordelia_crypto::addition::Addition;
+    use cordelia_crypto::entry::Link;
     use cordelia_crypto::phrase::Phrase;
     use cordelia_crypto::statement::Device;
 
     use crate::change::{make_change, prepare_recovery, read_with};
     use crate::person::{added_name, applied_name, applied_word};
-    use crate::several::{Machine, Node, OTHER_WORDS, Several, WORDS, entry_by, identity_of, text};
+    use crate::several::{
+        Machine, Node, OTHER_WORDS, Several, WORDS, entry_by, identity_of, link, text,
+    };
 
     const LAB: &str = "lab";
 
     /// What the node's log says of the look of a recovery, in numbers
-    /// alone (decision 2026-10-04 §9, step 5). Where the look ended, the
-    /// line says so. Where the new channels could not be read whole, the
-    /// look took nothing and is not noted as ended: the line says that,
-    /// and does not say that the look has ended.
+    /// alone (decision 2026-10-04 §9, step 5).
     #[test]
-    fn test_the_log_says_that_a_look_has_ended_only_where_it_has() {
+    fn test_the_log_says_what_a_look_did_in_numbers() {
         let ended = json!({
             "change": 2, "finished": true, "names": 3, "read": 3, "carried": 5,
             "carried_names": 2, "not_read": [], "failed": [],
@@ -1864,17 +2249,6 @@ mod tests {
             "the look of the recovery (change 2) has ended: 3 names looked through, 5 versions \
              carried in 2 names, 0 reads not to their end, 0 names failed"
         );
-        let took_nothing = json!({
-            "change": 2, "finished": true, "new_not_read": true, "names": 3, "read": 0,
-            "carried": 0, "carried_names": 0,
-        });
-        let says = look_over_says(2, &took_nothing);
-        assert_eq!(
-            says,
-            "the look of the recovery (change 2) took nothing: the new channels could not be \
-             read whole. It is not noted as ended"
-        );
-        assert!(!says.contains("has ended"), "{says}");
     }
 
     fn phrase() -> Phrase {
@@ -2167,7 +2541,7 @@ mod tests {
 
         let answers = [Answer::Lost, Answer::Lost];
         let names = names_in_order(&read, &answers, &[], RECOVERY_MAX_NAMES);
-        assert_eq!(names.carried, ["desk", LAB]);
+        assert_eq!(names.carried, [LAB, "desk"]);
         assert_eq!(names.only_other_hands, ["theirs"]);
         assert!(names.over_the_bound.is_empty());
     }
@@ -2324,6 +2698,147 @@ mod tests {
                 (k(5), Some(k(2)), true),
             ]
         );
+        // The row says that device 1 added it too, by the label it gave.
+        let too: Vec<Vec<([u8; 32], &str)>> = read
+            .rows
+            .iter()
+            .map(|row| row.also_by.iter().map(|by| (by.0, by.2.as_str())).collect())
+            .collect();
+        let none = Vec::new;
+        assert_eq!(
+            too,
+            [
+                none(),
+                none(),
+                none(),
+                vec![(k(1), "device 3")],
+                none(),
+                none()
+            ]
+        );
+        // **A stolen device takes no other out of the look by adding it
+        // again itself** (decision 2026-10-17 (recovery), rule 14.9). Device
+        // 0 is in someone else's hands: device 3 is taken from, on device
+        // 1's word, and so is device 4, which 3 added.
+        use Answer::{Lost, OtherHands};
+        let thief = [OtherHands, Lost, Lost, Lost, Lost, Lost];
+        assert_eq!(takes(&read.rows, &thief), [k(1), k(2), k(3), k(4), k(5)]);
+        // Where device 1 may be too, every device that added it may be.
+        let both = [OtherHands, OtherHands, Lost, Lost, Lost, Lost];
+        assert_eq!(takes(&read.rows, &both), [k(2), k(5)]);
+        // And said of device 3 itself, it is what stands, for it and for
+        // what it added.
+        let itself = [Lost, Lost, Lost, OtherHands, Lost, Lost];
+        assert_eq!(takes(&read.rows, &itself), [k(0), k(1), k(2), k(5)]);
+        // Its label is that of the first of whom nobody said so.
+        let mut named = read.rows.clone();
+        named[3].also_by[0].2 = "tablet".into();
+        assert_eq!(label_shown(&named, &[Lost; 6], &named[3]), "device 3");
+        assert_eq!(label_shown(&named, &thief, &named[3]), "tablet");
+        // Two keys that added each other, and no device of the statement
+        // that added either: neither is led to.
+        let mut round = read.rows.clone();
+        (round[3].added_by, round[3].also_by) = (Some((k(4), 1)), Vec::new());
+        assert!(in_other_hands(&round, &[Lost; 6], 3));
+        assert!(in_other_hands(&round, &[Lost; 6], 4));
+    }
+
+    /// **What a device writes in the personal channel costs a recovery no
+    /// more than one look at each entry** (decision 2026-10-17 (recovery),
+    /// rule 14.7): eight times as many entries take about eight times as
+    /// long, and not sixty-four.
+    #[test]
+    fn test_a_full_personal_channel_is_worked_through_once() {
+        let s = Several::of_one_person(2);
+        let from = candidate(&s[0].latest());
+        let (_, for_phrase) = read_with(&phrase(), &from.entry).unwrap();
+        let statement_key = *phrase().statement_key().unwrap();
+        let personal = derive::personal_secret(&for_phrase.secret).unwrap();
+        let handed: Vec<CheckedEntry> = (0..4_000)
+            .map(|n| {
+                let name = names::word_name(&format!("name-{n:05}"));
+                entry_by(&s[1].identity, &personal, 1, &name, text("on"), &[])
+            })
+            .collect();
+        let takes = |handed: &[CheckedEntry]| {
+            let began = Instant::now();
+            let secret = &for_phrase.secret;
+            let read = read_generation(&from, &statement_key, secret, handed, now()).unwrap();
+            assert_eq!(read.names.len(), handed.len());
+            let answers = [Answer::Lost, Answer::OtherHands];
+            let names = names_in_order(&read, &answers, &[], RECOVERY_MAX_NAMES);
+            assert_eq!(names.only_other_hands.len(), handed.len());
+            began.elapsed()
+        };
+        let (few, many) = (takes(&handed[..500]), takes(&handed));
+        println!("500 took {few:?}, 4,000 took {many:?}");
+        assert!(many < few * 8 * 3, "500 took {few:?}, 4,000 took {many:?}");
+    }
+
+    /// **So do the records of additions that a device which counts signs**
+    /// (decision 2026-10-17 (recovery), rule 14.7): they are judged together,
+    /// once they have all been read. Eight times as many take no longer to
+    /// judge than one reading of each does: who counts is asked as often as
+    /// a key comes to count, and once more, and the order of keeping is
+    /// worked out once.
+    #[test]
+    fn test_the_records_of_a_device_that_counts_are_judged_once() {
+        use cordelia_crypto::addition::Addition;
+        use cordelia_crypto::statement::Device;
+        let s = Several::of_one_person(2);
+        let from = candidate(&s[0].latest());
+        let (_, for_phrase) = read_with(&phrase(), &from.entry).unwrap();
+        let statement_key = *phrase().statement_key().unwrap();
+        let personal = derive::personal_secret(&for_phrase.secret).unwrap();
+        let key = |n: u32| -> [u8; 32] {
+            let mut seed = [3; 32];
+            seed[..4].copy_from_slice(&n.to_be_bytes());
+            NodeIdentity::from_seed(seed).unwrap().public_key()
+        };
+        const RECORDS: u32 = 2_400;
+        let handed: Vec<CheckedEntry> = (0..RECORDS)
+            .map(|n| {
+                let device = Device::new(key(n), "made up").unwrap();
+                let adder = s.key(0);
+                let at = 1_760_000_000 + u64::from(n);
+                let record = Addition::under(&from.statement.statement, device, adder, at)
+                    .unwrap()
+                    .sign(&s[0].identity)
+                    .unwrap();
+                let name = person::added_name(&key(n)).unwrap();
+                let held = Value::Other(record.to_bytes().unwrap());
+                entry_by(&s[0].identity, &personal, 1, &name, held, &[])
+            })
+            .collect();
+        let takes = |handed: &[CheckedEntry]| {
+            let (judged, orders) = person::worked_out();
+            let began = Instant::now();
+            let secret = &for_phrase.secret;
+            let read = read_generation(&from, &statement_key, secret, handed, now()).unwrap();
+            let took = began.elapsed();
+            let after = person::worked_out();
+            // The one device of the change, which signed them, and as many
+            // more as count.
+            let counted = read.rows.iter().filter(|row| row.counts).count();
+            assert_eq!(counted, cordelia_core::protocol::MAX_COUNTED_DEVICES);
+            // Every record is accounted for: in a row, or counted as one of
+            // a key that has none.
+            let shown = read.rows.len() + read.not_shown.len() - 1;
+            assert_eq!(shown + read.no_row, handed.len());
+            (took, after.0 - judged, after.1 - orders)
+        };
+        let (few, many) = (takes(&handed[..300]), takes(&handed));
+        println!("300 took {few:?}, {RECORDS} took {many:?}");
+        let counted_since = cordelia_core::protocol::MAX_COUNTED_DEVICES - 1;
+        for (_, judged, orders) in [few, many] {
+            assert_eq!(judged, counted_since + 1);
+            // Once to keep what the bound allows, and once for the rows.
+            assert_eq!(orders, 2);
+        }
+        assert!(
+            many.0 < few.0 * 8 * 3,
+            "300 took {few:?}, {RECORDS} took {many:?}"
+        );
     }
 
     /// What the look takes from whom (decision 2026-10-04 §9, step 3):
@@ -2406,12 +2921,12 @@ mod tests {
     }
 
     /// The names that a recovery carries, in their order, and no more
-    /// than the bound (decision 2026-10-04 §9): those of the generation
-    /// recovered from that a device the person still has lists; then
-    /// those that a device which is lost or broken lists; then those of
-    /// the generations before, the newest first. A name that only a
-    /// device lists from which nothing is taken is left, and named; so
-    /// are the names beyond the bound.
+    /// than the bound (decision 2026-10-04 §9; decision 2026-10-17
+    /// (recovery), rule 14.15): those of the generation recovered from, a
+    /// device in its turn, one that the person still has first; then those
+    /// that only the generations before list. A name that only a device
+    /// lists from which nothing is taken is left, and named; so are the
+    /// names beyond the bound.
     #[test]
     fn test_a_recovery_carries_at_most_so_many_names_in_their_order() {
         use Answer::{Have, Lost, OtherHands};
@@ -2423,21 +2938,29 @@ mod tests {
         // 1 lists lab and desk; 3 lists tablet; 4 lists deep; 5 lists
         // phone.
         let answers = [Lost, Have, Have, Lost, OtherHands, Lost];
+        let list = |key: [u8; 32], names: &[&str]| -> ListOf {
+            (key, names.iter().map(|name| name.to_string()).collect())
+        };
         let before = vec![
-            vec!["older".to_string(), "lab".to_string()],
-            vec!["oldest".to_string(), "older".to_string()],
+            vec![list(s.key(0), &["lab", "older"])],
+            vec![list(s.key(0), &["older", "oldest"])],
         ];
+        // Device 1 has its first turn, then 0, 3 and 5.
         let all = names_in_order(&read, &answers, &before, RECOVERY_MAX_NAMES);
         assert_eq!(
             all.carried,
-            ["desk", "lab", "phone", "tablet", "older", "oldest"]
+            ["desk", "lab", "tablet", "phone", "older", "oldest"]
         );
         assert_eq!(all.only_other_hands, ["deep"]);
         assert!(all.over_the_bound.is_empty());
+        // The last two only a generation before lists: not `lab`, which this
+        // one lists too.
+        assert_eq!(all.only_before, 2);
         // The bound: what is beyond it is left, from the end.
         let four = names_in_order(&read, &answers, &before, 4);
-        assert_eq!(four.carried, ["desk", "lab", "phone", "tablet"]);
+        assert_eq!(four.carried, ["desk", "lab", "tablet", "phone"]);
         assert_eq!(four.over_the_bound, ["older", "oldest"]);
+        assert_eq!(four.only_before, 0);
         let none = names_in_order(&read, &answers, &before, 0);
         assert!(none.carried.is_empty());
         assert_eq!(none.over_the_bound.len(), 6);
@@ -2449,14 +2972,89 @@ mod tests {
         assert_eq!(left.carried, ["lab", "phone"]);
         assert_eq!(left.only_other_hands, ["deep", "desk", "tablet"]);
 
-        // The bound itself, with more names than it: 1,024 are carried.
+        // The bound itself, with more names than it: 512 are carried.
         let many: Vec<String> = (0..RECOVERY_MAX_NAMES + 10)
             .map(|n| format!("name-{n:05}"))
             .collect();
-        let most = names_in_order(&read, &answers, &[many], RECOVERY_MAX_NAMES);
+        let many = [vec![(s.key(0), many)]];
+        let most = names_in_order(&read, &answers, &many, RECOVERY_MAX_NAMES);
         assert_eq!(most.carried.len(), RECOVERY_MAX_NAMES);
         assert_eq!(most.over_the_bound.len(), 14);
-        assert_eq!(most.carried[..4], ["desk", "lab", "phone", "tablet"]);
+        assert_eq!(most.carried[..4], ["desk", "lab", "tablet", "phone"]);
+        assert_eq!(most.only_before, RECOVERY_MAX_NAMES - 4);
+    }
+
+    /// **However many names one device lists, each other device's stand among
+    /// the first** (decision 2026-10-17 (recovery), rule 14.15): in the
+    /// generation recovered from, and in those before. There, what a device
+    /// lists that the look takes from stands before what a removed key does.
+    /// And a name that only a device in someone else's hands lists is named
+    /// among those that are left, in whichever generation it lists it.
+    #[test]
+    fn test_no_device_takes_the_places_of_another_by_the_names_it_lists() {
+        use Answer::{Have, Lost, OtherHands};
+        let many = |of: &str| -> Vec<String> {
+            let names = 0..2 * RECOVERY_MAX_NAMES;
+            names.map(|n| format!("{of}-{n:05}")).collect()
+        };
+        let row = |n: u8| Row {
+            key: [n; 32],
+            label: String::new(),
+            added_by: None,
+            also_by: Vec::new(),
+            counts: true,
+            signed: 0,
+            no_room: Vec::new(),
+            record_let_go: false,
+            signed_a_record: false,
+        };
+        let names = |lists: &[ListOf]| -> Vec<(String, Vec<[u8; 32]>)> {
+            let lists = lists.iter();
+            lists
+                .flat_map(|(key, names)| names.iter().map(|name| (name.clone(), vec![*key])))
+                .collect()
+        };
+        let list = |n: u8, names: &[&str]| -> ListOf {
+            ([n; 32], names.iter().map(|name| name.to_string()).collect())
+        };
+        // Device 1 lists more names than there are places.
+        let generation = Generation {
+            rows: vec![row(1), row(2), row(3)],
+            names: names(&[
+                ([1; 32], many("a")),
+                list(2, &["lab", "zz"]),
+                list(3, &["zzz"]),
+            ]),
+            ..Default::default()
+        };
+        let ordered = |answers: &[Answer], before: &[Vec<ListOf>]| {
+            names_in_order(&generation, answers, before, RECOVERY_MAX_NAMES)
+        };
+        let now = ordered(&[Lost, Have, Lost], &[]);
+        assert_eq!(
+            now.carried[..5],
+            ["lab", "a-00000", "zzz", "zz", "a-00001"].map(String::from)
+        );
+        assert_eq!(now.carried.len(), RECOVERY_MAX_NAMES);
+        assert_eq!(now.over_the_bound.len(), RECOVERY_MAX_NAMES + 3);
+
+        // In the generations before: keys 8 and 9 were removed, and 8 lists
+        // more names than there are places.
+        let few = Generation {
+            names: names(&[list(2, &["lab"])]),
+            ..generation.clone()
+        };
+        let before = vec![
+            vec![list(1, &["b"]), ([8; 32], many("a")), list(9, &["y"])],
+            vec![list(1, &["c"]), list(2, &["lab", "z"]), list(3, &["x"])],
+        ];
+        let then = names_in_order(&few, &[Lost, Lost, OtherHands], &before, RECOVERY_MAX_NAMES);
+        assert_eq!(
+            then.carried[..7],
+            ["lab", "b", "z", "c", "a-00000", "y", "a-00001"].map(String::from)
+        );
+        assert_eq!(then.only_before, RECOVERY_MAX_NAMES - 1);
+        assert_eq!(then.only_other_hands, ["x"]);
     }
 
     /// The names of a generation before are read from its personal
@@ -2661,6 +3259,18 @@ mod tests {
         handed: &[CheckedEntry],
         answer: impl Fn(&Row, usize) -> Answer,
     ) -> Made {
+        makes_with(node, from, handed, answer, &[])
+    }
+
+    /// [`makes_as`], where the generations before list the names of
+    /// `before`.
+    fn makes_with(
+        node: &Node,
+        from: &Candidate,
+        handed: &[CheckedEntry],
+        answer: impl Fn(&Row, usize) -> Answer,
+        before: &[Vec<ListOf>],
+    ) -> Made {
         let phrase = phrase();
         let own = node.state.identity.public_key();
         let (_, for_phrase) = read_with(&phrase, &from.entry).unwrap();
@@ -2676,7 +3286,7 @@ mod tests {
             });
         }
         let answers = &answers[..];
-        let names = names_in_order(&read, answers, &[], RECOVERY_MAX_NAMES);
+        let names = names_in_order(&read, answers, before, RECOVERY_MAX_NAMES);
         let removed = gone(&read.rows, answers);
         let maker = Device::new(own, "new machine").unwrap();
         let entry = prepare_recovery(
@@ -2710,9 +3320,12 @@ mod tests {
             left,
             shown: Shown {
                 gone: labelled(|said| matches!(said, Answer::Lost | Answer::OtherHands)),
+                hands: labelled(|said| *said == Answer::OtherHands),
                 removed_apart: Vec::new(),
                 still_have: labelled(|said| *said == Answer::Have),
                 not_shown: not_shown.map(|row| (row.key, row.label.clone())).collect(),
+                only_before: names.only_before,
+                left_out: names.over_the_bound.len() + names.only_other_hands.len(),
             },
             word,
             names,
@@ -2926,13 +3539,12 @@ mod tests {
         );
         assert!(!says_sent(&node));
 
-        // The look. The change entry goes first: the node is asked for
-        // a whole pass, which shows it to every relay, and nothing more is
-        // read at a relay: the look brings from what was read before.
+        // The look. Nothing more is read at a relay, and no pass is waited
+        // for: the look brings from what was read before.
         node.asked.lock().unwrap().clear();
         node.did.lock().unwrap().clear();
-        let found = the_look(&node.state, number, &to_look, read).await;
-        assert_eq!(*node.did.lock().unwrap(), ["pass"]);
+        let found = the_look(&node.state, number, &to_look, read);
+        assert!(node.did.lock().unwrap().is_empty());
         assert_eq!(found["finished"], true, "{found}");
         assert_eq!((&found["names"], &found["read"]), (&json!(1), &json!(1)));
         // What device 0 signed, in the generation recovered from and in
@@ -3135,7 +3747,7 @@ mod tests {
         }
 
         // What the other device wrote comes back: its file in each name.
-        let found = the_look(&node.state, number, &to_look, read_before).await;
+        let found = the_look(&node.state, number, &to_look, read_before);
         assert_eq!(found["carried"], 2, "{found}");
         assert_eq!(node.text(LAB, "b.md").as_deref(), Some("of device 1"));
         assert_eq!(node.text("desk", "d.md").as_deref(), Some("on the desk"));
@@ -3359,7 +3971,7 @@ mod tests {
         }
         // The look takes what device 1 wrote, and nothing of the phone:
         // it says how much the phone signed that the new channels lack.
-        let found = the_look(&node.state, number, &to_look, read).await;
+        let found = the_look(&node.state, number, &to_look, read);
         assert_eq!(found["carried"], 2, "{found}");
         assert_eq!(node.text(LAB, "b.md").as_deref(), Some("of device 1"));
         assert_eq!(node.text(LAB, "p.md"), None);
@@ -4355,7 +4967,7 @@ mod tests {
             assert_eq!(seen.removed.len(), 1);
             assert_eq!(seen.removed[0].label, "device 0");
         }
-        let found = the_look(&node.state, number, &to_look, read).await;
+        let found = the_look(&node.state, number, &to_look, read);
         // Both names, from both devices: a.md, b.md and old.md in the
         // one, and d.md in the other.
         assert_eq!(found["carried"], 4, "{found}");
@@ -4390,7 +5002,7 @@ mod tests {
             &[Answer::Lost, Answer::Lost],
         );
         let (number, to_look, read) = recovered(&first, &made).await;
-        let found = the_look(&first.state, number, &to_look, read).await;
+        let found = the_look(&first.state, number, &to_look, read);
         assert_eq!(found["carried"], 4, "{found}");
 
         // What the first machine had sent when it was lost: its change
@@ -4436,7 +5048,7 @@ mod tests {
         let (number, to_look, read) = recovered(&second, &made).await;
         assert_eq!(number, 4);
         assert_eq!(to_look.takes, [first_key]);
-        let found = the_look(&second.state, number, &to_look, read).await;
+        let found = the_look(&second.state, number, &to_look, read);
         // What the first machine had sent is its carry of what device 0
         // wrote, and its chain names device 0, which a change read
         // removes: the look leaves it out (decision 2026-10-24 (removal),
@@ -4539,7 +5151,7 @@ mod tests {
         there.extend([late, over]);
         node.relay_holds(&lab, &there);
 
-        let found = the_look(&node.state, number, &to_look, read).await;
+        let found = the_look(&node.state, number, &to_look, read);
         assert_eq!(found["finished"], true, "{found}");
         assert_eq!(node.text(LAB, "late.md"), None, "{found}");
         assert_eq!(node.text(LAB, "a.md").as_deref(), Some("of device 0"));
@@ -4561,14 +5173,19 @@ mod tests {
         node.in_part
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let (number, to_look, read) = recovered(&node, &made).await;
-        let found = the_look(&node.state, number, &to_look, read).await;
+        let found = the_look(&node.state, number, &to_look, read);
         assert_eq!(found["carried"], 4, "{found}");
         // The relay holds `desk` in the generation recovered from, and
         // `lab` in that one and in the one before.
-        let not_read = |name: &str, change: u64| json!({ "name": name, "change": change, "relay": "relay", "read": "part" });
+        let not_read = |name: &str, change: u64| {
+            json!({
+                "name": name, "change": change, "relay": "relay", "read": "part",
+                "whole_at_another": false,
+            })
+        };
         assert_eq!(
             found["not_read"],
-            json!([not_read("desk", 2), not_read(LAB, 2), not_read(LAB, 1)])
+            json!([not_read(LAB, 2), not_read(LAB, 1), not_read("desk", 2)])
         );
 
         // A machine with no network reaches no relay.
@@ -4579,10 +5196,12 @@ mod tests {
             relay: Default::default(),
             asked: Default::default(),
             did: Default::default(),
+            slow: Default::default(),
             in_part: Default::default(),
             per_read: Default::default(),
             short_passes: Default::default(),
             not_connected: Default::default(),
+            away_for: Default::default(),
             no_room: Default::default(),
             remade: Default::default(),
             remake_takes: Default::default(),
@@ -4593,7 +5212,7 @@ mod tests {
         };
         let made = makes(&alone, &from, &gone.at_the_relay[1].1, &answers);
         let (number, to_look, read) = recovered(&alone, &made).await;
-        let found = the_look(&alone.state, number, &to_look, read).await;
+        let found = the_look(&alone.state, number, &to_look, read);
         assert_eq!(found["carried"], 0);
         let missed = found["not_read"].as_array().unwrap();
         assert_eq!(missed.len(), 4, "{found}");
@@ -4604,6 +5223,154 @@ mod tests {
         );
     }
 
+    /// **A name that only a generation before lists is held only where the
+    /// look brings something into it** (decision 2026-10-17 (recovery), rule
+    /// 14.14). Of five such names, one holds a file of a device that is lost,
+    /// and one a delete of it: each is held and listed. One holds what a
+    /// device in other hands wrote, one what the lost device wrote over a text
+    /// of that one, which the cut leaves out, and one nothing: none of them is
+    /// held, those that are not are counted for the person, and what was left
+    /// is said with the device that wrote it. A name that the generation
+    /// recovered from lists is held whatever came into it.
+    ///
+    /// Where no relay showed a name, that is said of it, held or not.
+    #[actix_web::test]
+    async fn test_a_name_of_before_is_held_only_where_something_comes_in() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let gone = two_gone();
+        let from = candidate(&gone.s[0].latest());
+        let (_, for_phrase) = read_with(&phrase(), &from.entry).unwrap();
+        let first = for_phrase.earlier[0].secret;
+        let wrote = |n: usize, name: &str, value: Value, chain: &[Link]| {
+            let secret = derive::own_secret(&first, name).unwrap();
+            let entry = entry_by(&gone.s[n].identity, &secret, 1, "f.md", value, chain);
+            (secret, vec![entry])
+        };
+        let of_theirs = link("of device 1", gone.s.key(1));
+        let there = [
+            wrote(0, "found", text("of device 0"), &[]),
+            wrote(0, "over", text("over it"), &[of_theirs]),
+            wrote(0, "undone", Value::Delete, &[]),
+            wrote(1, "theirs", text("of device 1"), &[]),
+        ];
+        let before = ["found", "over", "planted", "theirs", "undone"].map(String::from);
+        let makes = |node: &Node| {
+            let answers = [Answer::Lost, Answer::OtherHands];
+            let handed = &gone.at_the_relay[1].1;
+            let before = [vec![(gone.s.key(0), before.to_vec())]];
+            makes_with(node, &from, handed, |_, at| answers[at], &before)
+        };
+        let held = |node: &Node| -> Vec<String> {
+            let names = held_rows::names(&db(&node.state)).unwrap();
+            names.into_iter().map(|held| held.name).collect()
+        };
+        let node = new_machine(9, &gone);
+        for (secret, entries) in &there {
+            node.relay_holds(secret, entries);
+        }
+        let made = makes(&node);
+        assert_eq!(made.names.carried[..1], [LAB]);
+        assert_eq!(made.names.carried[1..], before);
+        assert_eq!(made.names.only_before, 5);
+        let (number, to_look, read) = recovered(&node, &made).await;
+        assert_eq!(held(&node), [LAB], "none of them before the look");
+        // A folder that is mapped to one while the look goes on waits for it,
+        // as for a name that is held.
+        let waits = |node: &Node| node.state.own_channels.carried_into(Instant::now()).len();
+        assert_eq!(waits(&node), 6);
+        let found = the_look(&node.state, number, &to_look, read);
+        assert_eq!(held(&node), ["found", LAB, "undone"], "{found}");
+        assert_eq!(waits(&node), 0);
+        assert_eq!(node.text("found", "f.md").as_deref(), Some("of device 0"));
+        let not_held = json!(["over", "planted", "theirs"]);
+        assert_eq!(found["not_held"], not_held, "{found}");
+        assert_eq!(found["not_read"], json!([]));
+        // What is not held is not listed, and what is held is.
+        let listed: Vec<String> = names::listed(&db(&node.state))
+            .unwrap()
+            .into_iter()
+            .map(|listed| listed.name)
+            .collect();
+        assert_eq!(listed, ["found", LAB, "undone"]);
+        // What is left is said, with who wrote it.
+        let lacks = |n: usize| {
+            let key = hex::encode(gone.s.key(n));
+            let lacking = found["lacking"].as_array().unwrap();
+            let of = lacking.iter().find(|of| of["key"] == key.as_str());
+            of.map(|of| of["names"].clone()).unwrap_or_default()
+        };
+        assert_eq!(lacks(0), json!(["over"]), "{found}");
+        assert_eq!(lacks(1), json!([LAB, "theirs"]), "{found}");
+
+        // No relay shows any: none is held, and each is said to be not
+        // read.
+        let node = new_machine(10, &gone);
+        node.not_connected.store(true, SeqCst);
+        node.away_for.store(1_000, SeqCst);
+        let (number, to_look, read) = recovered(&node, &makes(&node)).await;
+        let found = the_look(&node.state, number, &to_look, read);
+        assert_eq!(held(&node), [LAB]);
+        assert_eq!(found["not_held"], json!(before), "{found}");
+        let not_read: BTreeSet<&str> = found["not_read"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|missed| missed["name"].as_str())
+            .collect();
+        assert_eq!(
+            not_read.into_iter().collect::<Vec<_>>(),
+            ["found", LAB, "over", "planted", "theirs", "undone"]
+        );
+    }
+
+    /// **Where no relay answers after the yes, nothing is made** (decision
+    /// 2026-10-17 (recovery), rule 14.5): it is refused with each relay
+    /// named. One that says that it holds none of a name has answered. Where
+    /// there is no name to look for, one that is connected has.
+    #[actix_web::test]
+    async fn test_a_recovery_that_no_relay_answers_is_refused() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let gone = two_gone();
+        let from = candidate(&gone.s[0].latest());
+        let node = new_machine(9, &gone);
+        let answers = [Answer::Lost, Answer::Lost];
+        let made = makes(&node, &from, &gone.at_the_relay[1].1, &answers);
+        let looked = to_look(&node.state, &made.entry, &made.word).unwrap();
+        let reads = |looked: ToLook| {
+            let (node, left) = (&node, &made.left);
+            async move {
+                let read = read_where_one_answers(&node.state, &looked, left).await;
+                read.map(|_| ()).map_err(|e| e.to_string())
+            }
+        };
+        // It is away, and was not connected lately: it is asked once.
+        node.not_connected.store(true, SeqCst);
+        node.away_for.store(1_000, SeqCst);
+        let refused = reads(looked.clone()).await.unwrap_err();
+        assert_eq!(
+            refused,
+            "no relay answered after your yes. This one did not: relay. With no relay, this \
+             recovery brings back nothing, and stops no device of yours. Run `cordelia recover` \
+             again when a relay answers."
+        );
+        assert!(person::held(&db(&node.state)).unwrap().is_none());
+        node.away_for.store(0, SeqCst);
+        reads(looked.clone()).await.unwrap();
+        // It holds none of any name: that is an answer.
+        node.relay.lock().unwrap().clear();
+        reads(looked.clone()).await.unwrap();
+        // With no name nothing is read: a relay that is connected will do.
+        let no_name = ToLook {
+            names: Vec::new(),
+            ..looked
+        };
+        let soon = Instant::now() + Duration::from_secs(1);
+        let none = carrying::none_connected_until(&node.state, soon).await;
+        assert_eq!(none, Some(vec!["relay".to_string()]));
+        node.not_connected.store(false, SeqCst);
+        reads(no_name).await.unwrap();
+    }
+
     /// **A folder's first cycle in a name of the look waits until the
     /// look has read that name** (decision 2026-10-04 §7.3, §9): a machine
     /// that recovers may map folders already, and what a folder publishes
@@ -4611,8 +5378,7 @@ mod tests {
     /// the statement is applied, for each name of the look and for no
     /// other. While the look reads a name, that name and each one after
     /// it are held back afresh, so that a look which takes long holds
-    /// them for as long; a name that was read is let go. And where the
-    /// look takes nothing, every name is let go at once.
+    /// them for as long; a name that was read is let go.
     #[actix_web::test]
     async fn test_a_folders_first_cycle_waits_until_the_look_has_read_its_name() {
         use cordelia_core::protocol::CARRY_FIRST_MAX_SECS;
@@ -4636,7 +5402,7 @@ mod tests {
         node.state.own_channels.set_up_with(1);
         let made = makes(&node, &from, &gone.at_the_relay[1].1, &answers);
         let (number, to_look, read) = recovered(&node, &made).await;
-        assert_eq!(to_look.names, ["desk", LAB]);
+        assert_eq!(to_look.names, [LAB, "desk"]);
         let (desk, lab) = (channel(&node, "desk"), channel(&node, LAB));
         // From the moment the statement is applied, neither name's
         // folder has its first cycle. A name that is not of the look
@@ -4656,9 +5422,9 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(1100)).await;
         assert!(held_back(&node, Instant::now() + nearly).is_empty());
 
-        let found = the_look(&node.state, number, &to_look, read).await;
+        let found = the_look(&node.state, number, &to_look, read);
         assert_eq!(found["carried"], 4, "{found}");
-        // The look read `desk` in two generations, and then `lab` in two,
+        // The look read `lab` in two generations, and then `desk` in two,
         // before the statement was applied, when no name was held (the
         // third read of slice 8, its third finding).
         let at_reads = node.held_back_at_reads.lock().unwrap().clone();
@@ -4666,19 +5432,6 @@ mod tests {
         // Once the look has ended, each folder has its first cycle.
         assert!(cycles(&node, &desk) && cycles(&node, &lab));
         assert!(held_back(&node, Instant::now()).is_empty());
-
-        // Where the look takes nothing, every name is let go at once.
-        let node = new_machine(10, &gone);
-        node.state.own_channels.set_up_with(1);
-        let made = makes(&node, &from, &gone.at_the_relay[1].1, &answers);
-        let (number, to_look, read) = recovered(&node, &made).await;
-        let (desk, lab) = (channel(&node, "desk"), channel(&node, LAB));
-        assert!(!cycles(&node, &desk) && !cycles(&node, &lab));
-        node.not_connected
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let found = the_look(&node.state, number, &to_look, read).await;
-        assert_eq!(found["new_not_read"], true, "{found}");
-        assert!(cycles(&node, &desk) && cycles(&node, &lab));
 
         // A recovery that is refused holds nothing back: here on a
         // machine that follows the phrase already, and holds the names.
@@ -4711,7 +5464,7 @@ mod tests {
         node.maps_a_folder("desk");
         let made = makes(&node, &from, &gone.at_the_relay[1].1, &answers);
         let (number, to_look, read) = recovered(&node, &made).await;
-        let found = the_look(&node.state, number, &to_look, read).await;
+        let found = the_look(&node.state, number, &to_look, read);
         assert_eq!(found["carried"], 4, "{found}");
         {
             let db = db(&node.state);
@@ -4726,49 +5479,46 @@ mod tests {
         node.state.own_channels.set_up_with(1);
         node.maps_a_folder("desk");
         let made = makes(&node, &from, &gone.at_the_relay[1].1, &answers);
-        let (number, to_look, read) = recovered(&node, &made).await;
-        node.not_connected
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let found = the_look(&node.state, number, &to_look, read).await;
+        let (number, to_look, _) = recovered(&node, &made).await;
+        let nothing = ReadBefore::nothing();
+        let found = the_look(&node.state, number, &to_look, nothing);
         assert_eq!(found["carried"], 0, "{found}");
         assert!(names::brought_in(&db(&node.state)).unwrap().is_empty());
         assert!(!unmaps_desk(&node));
     }
 
-    /// Where the new channels could not be fetched whole before the look
-    /// (decision 2026-10-04 §7.3, §9), the look takes nothing: it reads
-    /// nothing of what was left, says that the new channels could not be
-    /// read, and is not noted as ended, so that the machine never writes,
-    /// under this statement, that it has sent what it carried.
+    /// **The look asks no relay for the new channels, and waits for none**
+    /// (decision 2026-10-17 (recovery), rule 14.3): this machine made their
+    /// secret, and nobody else has written there. Where no relay gives the
+    /// machine leave, or none is reached any more, everything that was read
+    /// before the change comes in all the same, and the look is noted as
+    /// ended.
     #[actix_web::test]
-    async fn test_the_look_takes_nothing_where_the_new_channels_could_not_be_fetched() {
+    async fn test_the_look_takes_what_was_read_where_no_relay_gives_leave() {
+        use std::sync::atomic::Ordering::SeqCst;
         let gone = two_gone();
         let from = candidate(&gone.s[0].latest());
         let node = new_machine(9, &gone);
         let answers = [Answer::Lost, Answer::Lost];
         let made = makes(&node, &from, &gone.at_the_relay[1].1, &answers);
         let (number, to_look, read) = recovered(&node, &made).await;
-        let before = node.stored();
-        node.not_connected
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        node.short_passes.store(usize::MAX, SeqCst);
+        node.not_connected.store(true, SeqCst);
         node.asked.lock().unwrap().clear();
-        let found = the_look(&node.state, number, &to_look, read).await;
-        assert_eq!(found["new_not_read"], true, "{found}");
+        let began = Instant::now();
+        let found = the_look(&node.state, number, &to_look, read);
+        assert!(began.elapsed() < Duration::from_secs(5));
         assert_eq!(
             (&found["finished"], &found["carried"]),
-            (&json!(true), &json!(0))
+            (&json!(true), &json!(4)),
+            "{found}"
         );
         assert_eq!(node.state.own_channels.look(), Some(found.clone()));
         assert!(node.asked.lock().unwrap().is_empty());
-        assert_eq!(node.stored(), before);
-        assert_eq!(node.text(LAB, "a.md"), None);
-        // The look is not noted as ended.
+        assert!(node.text(LAB, "a.md").is_some());
         let conn = db(&node.state);
-        assert!(
-            meta::get(&conn, meta::PERSON_LOOK_PENDING)
-                .unwrap()
-                .is_some()
-        );
+        let pending = meta::get(&conn, meta::PERSON_LOOK_PENDING).unwrap();
+        assert!(pending.is_none());
     }
 
     /// **A statement made on a remaining device while a recovery is made

@@ -1,7 +1,7 @@
 # Decision: a relay out of reach
 
 **Date**: 2026-10-19
-**Status**: Accepted, and built on 2026-10-21. Its quoted lines amended by decision 2026-11-11 (plain words). It amends the records of 2026-10-04 and of relays, as section 12 lists; the record of 2026-10-24, the words of a change, amends its §3, §5 and rule 11. Where the build differs from what was first written here, the text says what was built.
+**Status**: Accepted, and built on 2026-10-21. Its quoted lines amended by decision 2026-11-11 (plain words). It amends the records of 2026-10-04 and of relays, as section 12 lists; the record of 2026-10-24, the words of a change, amends its §3, §5 and rule 11. Rule 15 was added on 23 December 2026, and is built. Where the build differs from what was first written here, the text says what was built.
 **Cited as**: "decision 2026-10-19 §4, rule 7". The numbers do not change. A number that is not used stays unused.
 
 Words used throughout:
@@ -511,6 +511,19 @@ When the node starts, or reaches a relay after having reached none, or wakes fro
 - `cordelia remove-device --help`, `cordelia renew --help` and `cordelia settle --help` say H1 in place of "Keep this machine on until the command says you can close it." (`settle` says nothing of it today.)
 - `cordelia recover --help` adds H2.
 
+### Rule 15. A relay whose reads never end does not show as well
+
+Added 23 December 2026. A relay can be reached, hold the latest change, and never let a read of its channels end: it hands pages that are no pages, hands without end, or does not answer. Rules 11 and 12 say nothing of it.
+
+- **A pass reads a relay short** where it is a whole pass, the relay is connected, and not every channel of the device's own was read to its end there. The messages channel never makes a pass short (decision 2026-10-09 §2.1).
+- **Once its passes have been short for fifteen minutes with nothing new from it** (`RELAY_READS_SHORT_SECS`), by the node's own clock, the status and `cordelia devices` say so, with since when, while the relay is reached. It is counted from the first of them, whatever became of the connection between two. A pass that reads the relay whole ends it.
+- **So does a pass that brought something new of a channel that it did not read to its end:** an entry that the device did not hold, in any channel but the messages channel. A relay signs no entry, so what is new came from a device. A device that first reads a large memory is so for many passes, at a relay that is well. News in a channel that is read to its end hides no fault in another.
+- **The count starts again after a sleep, and where the last short pass was fifteen minutes ago or longer.** A device that comes back after a night away, or asleep, counts nothing of the evening before.
+- **The line:** "memory: a relay does not give this device everything" (or "memory: <n> relays do not give this device everything"), amber, after the line of a relay out of reach and under its conditions, but for one: it is said of the only relay too.
+- **Its words:** "<relay> has not given this device everything since <when>. It is slow, or something is wrong with it. This device goes on with your other relays, if you have more than one. If you run this relay, look at its log". The device cannot tell a slow relay from one at fault.
+- **It changes nothing else:** no class of section 1, no wait after a change, and nothing that a device sends, takes or believes.
+- **Its cost.** A relay that ends its reads and leaves something out is not said. Fifteen minutes is above what a full channel takes, some eleven beside a busy shared pass, so the weekly read again (decision 2026-10-04 §16) says nothing of a relay that is well.
+
 ## 5. Every sentence that changes, word for word
 
 **Placeholders.**
@@ -716,6 +729,8 @@ In `crates/cordelia-core/src/protocol.rs`, each with its line for `docs/specs/pa
 - `STATUS_AMBER_WAIT_SECS` (§12.10): "a relay that is not known to hold the latest change, connected or not, counted from the later of the change of the kept entry, the node's start and a sleep, and not from a wake after no connection", in place of "a relay that is connected and does not hold the latest change". And: "It is the time a relay takes to be out of reach (`OUT_OF_REACH_SECS`)."
 - `REMOVAL_NOT_APPLIED_SHOWN_DAYS` (§12.10): "A relay not known to hold the latest change is shown for as long (decision 2026-10-19, rule 11)."
 
+- **`RELAY_READS_SHORT_SECS: u64 = 900`** (rule 15, added 23 December 2026). `protocol.rs` checks that a full channel is read in less, at what a relay hands a connection in a minute less the shared pass's quarter.
+
 **Not a protocol constant:** the exit status 3. It is the command's, beside `STAYS_COMMAND` in `person_cmd.rs`, as `NOT_AT_EVERY_RELAY_STATUS`. `recover_cmd.rs` uses the same.
 
 **Checks at compile time:**
@@ -851,7 +866,7 @@ Each test fails on an assertion if its rule is taken out.
 
 - `recover.rs`, `a_recovery_reads_the_carried_word_of_the_one_device`: the four cases of rule 10.
 - `recover_cmd.rs`, `r0_to_r3_word_for_word`, with both endings of R2.
-- `recover_cmd.rs`, `a_recovery_whose_look_stays_pending_ends_at_3` (finding 6). The look reports that the new channels were not read whole, so the look stays pending. One relay is out of reach. The wait ends with status 3.
+- `recover_cmd.rs`, `a_recovery_whose_word_is_not_written_ends_at_3` (finding 6). Neither `sent` nor the carried word is written. One relay is out of reach. The wait ends with status 3. (The look asks no relay for leave: decision 2026-10-17 (recovery), rule 14.3.)
 - **Real processes,** `recover_e2e.rs`, `a_recovery_says_before_its_yes_where_what_was_carried_is_at_a_relay_it_did_not_reach` (ignored).
   - A laptop with relays A and B carries. B is down, and the laptop writes the carried word naming A.
   - A new machine set up with B alone sees R2 with the second ending before its yes.

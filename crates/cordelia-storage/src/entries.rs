@@ -108,14 +108,24 @@ fn stored(conn: &Connection, entry: &CheckedEntry, now: i64) -> Result<Outcome, 
     // entry's place is the next in this node's order, and the next in its
     // channel's own: one above the highest that the channel has, the row
     // that it replaces among them.
+    //
+    // What a sweep took of that author's in that slot stands as the entry
+    // that the store held there (decision 2026-10-04 §2.3, "What a sweep
+    // keeps"): what is below it is older, and so is what is at it and no
+    // delete. The delete itself may come back, as it may come back to a
+    // store that never swept it.
     let changed = conn
         .execute(
             "INSERT INTO entries (channel_id, slot, author, rev, is_delete, content,
                                   author_sig, channel_sig, seq, stored_at, channel_place)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-                     (SELECT value + 1 FROM counters WHERE name = 'entry_seq'), ?9,
-                     (SELECT COALESCE(MAX(channel_place), 0) + 1 FROM entries
-                      WHERE channel_id = ?1))
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                    (SELECT value + 1 FROM counters WHERE name = 'entry_seq'), ?9,
+                    (SELECT COALESCE(MAX(channel_place), 0) + 1 FROM entries
+                     WHERE channel_id = ?1)
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM swept_revisions
+                 WHERE channel_id = ?1 AND slot = ?2 AND author = ?3
+                   AND (?4 < rev OR (?4 = rev AND NOT ?5)))
              ON CONFLICT(channel_id, slot, author, head) DO UPDATE SET
                  rev = excluded.rev, is_delete = excluded.is_delete,
                  content = excluded.content, author_sig = excluded.author_sig,
@@ -146,10 +156,11 @@ fn stored(conn: &Connection, entry: &CheckedEntry, now: i64) -> Result<Outcome, 
     }
 
     // It was not stored: the store holds one from that author in that
-    // slot, at this revision or at a higher one. Which, is read from the
-    // row that the statement left, and that no other writer has changed
-    // since: the statement took the database for writing.
-    let held: i64 = conn
+    // slot, at this revision or at a higher one, or a sweep took one above
+    // it. Which, is read from the row that the statement left, and that no
+    // other writer has changed since: the statement took the database for
+    // writing.
+    let held: Option<i64> = conn
         .query_row(
             "SELECT rev FROM entries
              WHERE channel_id = ?1 AND slot = ?2 AND author = ?3 AND head = x''",
@@ -160,8 +171,9 @@ fn stored(conn: &Connection, entry: &CheckedEntry, now: i64) -> Result<Outcome, 
             ],
             |row| row.get(0),
         )
+        .optional()
         .map_err(storage)?;
-    Ok(if held == rev {
+    Ok(if held == Some(rev) {
         Outcome::AlreadyHeld
     } else {
         Outcome::OlderThanHeld
@@ -342,6 +354,52 @@ pub fn highest_place(conn: &Connection, channel: &[u8; 32]) -> Result<i64, Corde
     .map_err(storage)
 }
 
+/// What says which entry one is, with nothing of its content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Named {
+    /// Its place in the store's own order.
+    pub seq: i64,
+    pub slot: [u8; 32],
+    pub rev: u64,
+    pub delete: bool,
+    /// The highest revision of an entry that another signed in that slot,
+    /// where the store holds one.
+    pub anothers: Option<u64>,
+}
+
+/// Every entry of a channel that `author` signed, in the store's own order:
+/// what a device goes through once it has read the channel at a relay from
+/// its start (decision 2026-10-04 §16). No content is read, and nothing is
+/// checked: the whole channel is gone through under one hold of the lock.
+pub fn named_by(
+    conn: &Connection,
+    channel: &[u8; 32],
+    author: &[u8; 32],
+) -> Result<Vec<Named>, CordeliaError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT seq, slot, rev, is_delete, (
+                 SELECT MAX(others.rev) FROM entries AS others
+                 WHERE others.channel_id = held.channel_id AND others.slot = held.slot
+                   AND others.author != held.author)
+             FROM entries AS held
+             WHERE channel_id = ?1 AND author = ?2 ORDER BY seq",
+        )
+        .map_err(storage)?;
+    let rows = stmt
+        .query_map(params![channel.as_slice(), author.as_slice()], |row| {
+            Ok(Named {
+                seq: row.get(0)?,
+                slot: row.get(1)?,
+                rev: row.get::<_, i64>(2)?.max(0) as u64,
+                delete: row.get(3)?,
+                anothers: row.get::<_, Option<i64>>(4)?.map(|rev| rev.max(0) as u64),
+            })
+        })
+        .map_err(storage)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(storage)
+}
+
 /// The entry that has the highest place of a channel takes the place
 /// `place`, where that is above its own. Returns whether it did.
 ///
@@ -471,6 +529,15 @@ pub fn remove_slot(
 /// `by` or before, in seconds: what a device's sweep of old deletes takes
 /// of a slot (decision 2026-10-04 §16). An entry that is no delete stays,
 /// and so does a delete that the store took since. Returns how many went.
+///
+/// **What goes is kept, in a row for each author** (decision 2026-10-04
+/// §2.3, "What a sweep keeps"): the slot, the author and the highest
+/// revision of its that went. The store then takes no entry of that author
+/// in that slot below it, nor one at it that is no delete ([`store`]). A
+/// file made again starts above it ([`swept_up_to`]). Each row is of the
+/// generation applied until the device leaves it
+/// ([`crate::person::apply_secret`]), and goes with that generation's
+/// secret.
 pub fn remove_deletes_stored(
     conn: &Connection,
     channel: &[u8; 32],
@@ -478,11 +545,90 @@ pub fn remove_deletes_stored(
     by: i64,
 ) -> Result<usize, CordeliaError> {
     conn.execute(
+        "INSERT INTO swept_revisions (channel_id, slot, author, rev)
+         SELECT channel_id, slot, author, MAX(rev) FROM entries
+         WHERE channel_id = ?1 AND slot = ?2 AND is_delete = 1 AND stored_at <= ?3
+         GROUP BY author
+         ON CONFLICT (channel_id, slot, author) DO UPDATE SET
+             rev = MAX(swept_revisions.rev, excluded.rev), left_at = NULL",
+        params![channel.as_slice(), slot.as_slice(), by],
+    )
+    .map_err(storage)?;
+    conn.execute(
         "DELETE FROM entries
          WHERE channel_id = ?1 AND slot = ?2 AND is_delete = 1 AND stored_at <= ?3",
         params![channel.as_slice(), slot.as_slice(), by],
     )
     .map_err(storage)
+}
+
+/// The highest revision of `author`'s that a sweep took from one slot of
+/// a channel, where it took one (decision 2026-10-04 §2.3, "What a sweep
+/// keeps").
+pub fn swept_rev(
+    conn: &Connection,
+    channel: &[u8; 32],
+    slot: &[u8; 32],
+    author: &[u8; 32],
+) -> Result<Option<u64>, CordeliaError> {
+    conn.prepare_cached(
+        "SELECT rev FROM swept_revisions
+         WHERE channel_id = ?1 AND slot = ?2 AND author = ?3",
+    )
+    .map_err(storage)?
+    .query_row(
+        params![channel.as_slice(), slot.as_slice(), author.as_slice()],
+        |row| row.get::<_, i64>(0),
+    )
+    .optional()
+    .map(|rev| rev.map(|rev| u64::try_from(rev).unwrap_or(0)))
+    .map_err(storage)
+}
+
+/// The highest revision that a sweep took from one slot of a channel, of
+/// any author: the next revision written there is above it (decision
+/// 2026-10-04 §2.3, "What a sweep keeps"). A file made again starts so
+/// above the delete that went, and above every older text of it that a
+/// device which was off may still hold.
+pub fn swept_up_to(
+    conn: &Connection,
+    channel: &[u8; 32],
+    slot: &[u8; 32],
+) -> Result<Option<u64>, CordeliaError> {
+    conn.query_row(
+        "SELECT MAX(rev) FROM swept_revisions WHERE channel_id = ?1 AND slot = ?2",
+        params![channel.as_slice(), slot.as_slice()],
+        |row| row.get::<_, Option<i64>>(0),
+    )
+    .map(|rev| rev.map(|rev| u64::try_from(rev).unwrap_or(0)))
+    .map_err(storage)
+}
+
+/// Whether the store would refuse `entry` for a revision that a sweep
+/// took ([`swept_rev`]): below it, or at it and no delete ([`store`]).
+/// What a carry reads of a generation that the device left is judged by
+/// it, as an entry at the door is.
+pub fn refused_as_swept(conn: &Connection, entry: &CheckedEntry) -> Result<bool, CordeliaError> {
+    Ok(swept_rev(conn, &entry.channel, &entry.slot, &entry.author)?
+        .is_some_and(|swept| entry.rev < swept || (entry.rev == swept && !entry.delete)))
+}
+
+/// Forget what the sweeps kept of each generation that the device left at
+/// `by` or before: its secret goes then too, and nothing reads that
+/// generation any more ([`crate::person::forget_left_secrets`]).
+pub fn forget_swept_left(conn: &Connection, by: i64) -> Result<usize, CordeliaError> {
+    conn.execute(
+        "DELETE FROM swept_revisions WHERE left_at IS NOT NULL AND left_at <= ?1",
+        params![by],
+    )
+    .map_err(storage)
+}
+
+/// Forget everything the sweeps kept: the device leaves the phrase it
+/// followed ([`crate::person::forget_secrets`]).
+pub fn forget_all_swept(conn: &Connection) -> Result<usize, CordeliaError> {
+    conn.execute("DELETE FROM swept_revisions", [])
+        .map_err(storage)
 }
 
 /// The bytes that a channel holds here: each entry counted at its
@@ -1492,6 +1638,103 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    /// What a sweep takes is kept, for each author, at its highest
+    /// revision (decision 2026-10-04 §2.3, "What a sweep keeps"). The store
+    /// then takes no entry of that author in that slot below it, nor one
+    /// at it that is no delete. It takes the delete itself back, one above
+    /// it, and another author's. Nothing is kept of a delete that did not
+    /// go, of a text, or of another slot. The rows go with the generation
+    /// they are of: 90 days after the device leaves it, or when it leaves
+    /// the phrase.
+    #[test]
+    fn test_what_a_sweep_takes_is_kept_and_nothing_below_it_is_stored_again() {
+        let conn = db::open_in_memory().unwrap();
+        let delete = |n: u8, rev: u64, name: &str| made(&SECRET, n, rev, name, Value::Delete);
+        let first = text(1, 1, "gone.md", "a first text");
+        let later = text(1, 2, "gone.md", "a later text");
+        let deleted = delete(1, 3, "gone.md");
+        let beside = delete(2, 2, "gone.md");
+        let young = delete(3, 1, "gone.md");
+        for entry in [&first, &later, &deleted, &beside] {
+            assert_eq!(store(&conn, entry, NOW).unwrap(), Outcome::Stored);
+        }
+        assert_eq!(store(&conn, &young, NOW + 100).unwrap(), Outcome::Stored);
+        let gone = slot("gone.md");
+        assert_eq!(swept_up_to(&conn, &channel(), &gone).unwrap(), None);
+        // The sweep takes the two old deletes, and not the young one.
+        assert_eq!(
+            remove_deletes_stored(&conn, &channel(), &gone, NOW).unwrap(),
+            2
+        );
+        assert_eq!(ids(&conn), [young.id()]);
+        let kept = |n: u8| swept_rev(&conn, &channel(), &gone, &device(n).public_key()).unwrap();
+        assert_eq!((kept(1), kept(2), kept(3)), (Some(3), Some(2), None));
+        assert_eq!(swept_up_to(&conn, &channel(), &gone).unwrap(), Some(3));
+        assert_eq!(
+            swept_up_to(&conn, &channel(), &slot("other.md")).unwrap(),
+            None
+        );
+
+        // Each older revision of those authors is refused, and so is a
+        // text at the revision that went. The young delete's author is
+        // not held back.
+        let at_it = text(1, 3, "gone.md", "a text at the delete's revision");
+        for entry in [&first, &later, &at_it] {
+            assert!(refused_as_swept(&conn, entry).unwrap());
+            assert_eq!(
+                store(&conn, entry, NOW + 200).unwrap(),
+                Outcome::OlderThanHeld
+            );
+        }
+        assert_eq!(ids(&conn), [young.id()]);
+        // The deletes themselves come back, as to a store that never
+        // swept them, and are held for 90 days more.
+        for entry in [&deleted, &beside] {
+            assert!(!refused_as_swept(&conn, entry).unwrap());
+            assert_eq!(store(&conn, entry, NOW + 200).unwrap(), Outcome::Stored);
+        }
+        assert_eq!(ids(&conn), [young.id(), deleted.id(), beside.id()]);
+        let above = text(1, 4, "gone.md", "made again");
+        let by_another = text(4, 1, "gone.md", "by a device that never wrote it");
+        assert!(!refused_as_swept(&conn, &above).unwrap());
+        assert_eq!(store(&conn, &above, NOW + 200).unwrap(), Outcome::Stored);
+        assert_eq!(
+            store(&conn, &by_another, NOW + 200).unwrap(),
+            Outcome::Stored
+        );
+        // A second sweep keeps the higher revision.
+        let again = delete(1, 5, "gone.md");
+        assert_eq!(store(&conn, &again, NOW + 300).unwrap(), Outcome::Stored);
+        remove_deletes_stored(&conn, &channel(), &gone, NOW + 300).unwrap();
+        assert_eq!((kept(1), kept(3)), (Some(5), Some(1)));
+        assert_eq!(
+            store(&conn, &above, NOW + 400).unwrap(),
+            Outcome::OlderThanHeld
+        );
+
+        // The device leaves the generation: the rows stay with its secret
+        // for 90 days, and go with it, when nothing reads it any more.
+        const DAY: i64 = 24 * 60 * 60;
+        let left = NOW + 1000;
+        crate::person::apply_secret(&conn, 2, &[0x22; 32], left).unwrap();
+        crate::person::forget_left_secrets(&conn, left + 90 * DAY - 1).unwrap();
+        assert_eq!((kept(1), kept(2), kept(3)), (Some(5), Some(2), Some(1)));
+        crate::person::forget_left_secrets(&conn, left + 90 * DAY).unwrap();
+        assert_eq!((kept(1), kept(2), kept(3)), (None, None, None));
+        assert_eq!(store(&conn, &first, left).unwrap(), Outcome::Stored);
+
+        // A row of the generation applied is not forgotten with those it
+        // left; and every row goes where the device leaves the phrase.
+        let newer = delete(5, 1, "gone.md");
+        assert_eq!(store(&conn, &newer, left).unwrap(), Outcome::Stored);
+        remove_deletes_stored(&conn, &channel(), &gone, left).unwrap();
+        assert_eq!(kept(5), Some(1));
+        crate::person::forget_left_secrets(&conn, left + 9000 * DAY).unwrap();
+        assert_eq!(kept(5), Some(1));
+        crate::person::forget_secrets(&conn).unwrap();
+        assert_eq!(swept_up_to(&conn, &channel(), &gone).unwrap(), None);
     }
 
     #[test]

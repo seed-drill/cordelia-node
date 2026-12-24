@@ -350,19 +350,7 @@ fn syncs_notes_as(n: &Node, name: &str) -> PathBuf {
 /// Ask a node's local API for something that it may refuse: the status
 /// of its answer, and what it says.
 fn asks(n: &Node, path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .proxy(None)
-        .http_status_as_error(false)
-        .build()
-        .into();
-    let mut answer = agent
-        .post(format!("http://127.0.0.1:{}{path}", n.http))
-        .header("Authorization", &format!("Bearer {}", n.token()))
-        .send_json(&body)
-        .unwrap_or_else(|e| panic!("{}: POST {path} failed: {e}", n.name));
-    let status = answer.status().as_u16();
-    let said = answer.body_mut().read_json();
-    (status, said.unwrap_or(serde_json::Value::Null))
+    n.post_told(path, &body)
 }
 
 /// Publish the text `text` under `key` in the name `name`, through the

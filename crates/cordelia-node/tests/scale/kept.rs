@@ -84,6 +84,14 @@ impl Constants {
     }
 }
 
+/// What a log calls the node whose key is shown as `key`: the first eight
+/// characters after `cordelia_pk1` (`NodeId`'s `Display`).
+pub fn log_name(key: &str) -> &str {
+    key.strip_prefix("cordelia_pk1")
+        .and_then(|key| key.get(..8))
+        .unwrap_or(key)
+}
+
 /// One node, as the report reads it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KeptNode {
@@ -93,7 +101,8 @@ pub struct KeptNode {
     pub key_hex: String,
     pub settings: Settings,
     /// The lines of its log that name one of the run's relays as a peer
-    /// (`peer=<its key in hex>`, once the log's colours are taken out), as
+    /// (`peer=<the start of its key>`, once the log's colours are taken
+    /// out), as
     /// the log wrote them: what the report reads of a device's
     /// connections to the relays (bar 11).
     pub log: Vec<String>,
@@ -220,10 +229,10 @@ impl Kept {
     /// What `run` holds for its report, as it is now.
     pub fn of(run: &Run, commit: String, built_with: &str, ticks_a_second: f64) -> Kept {
         let fleet = &run.fleet;
-        let relay_hex: Vec<String> = fleet
+        let relay_names: Vec<String> = fleet
             .relays
             .iter()
-            .map(|i| format!("peer={}", fleet.made[*i].key_hex))
+            .map(|i| format!("peer={}", log_name(&fleet.made[*i].key)))
             .collect();
         let made = fleet
             .made
@@ -240,7 +249,7 @@ impl Kept {
                         .lines()
                         .filter(|l| {
                             let text = crate::report::strip_ansi(l);
-                            relay_hex.iter().any(|h| text.contains(h.as_str()))
+                            relay_names.iter().any(|name| text.contains(name.as_str()))
                         })
                         .map(str::to_string)
                         .collect(),

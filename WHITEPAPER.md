@@ -23,8 +23,8 @@ keys. Each device has its own key. A person's devices hold one secret between
 them, from which every channel of that person's memory is derived, and the
 person keeps a recovery phrase of twelve words: it removes a device that is
 lost, and brings memory back to a new machine. Every secret sent to a device
-is sealed with X25519 and ML-KEM-768 together, so a copy recorded today stays
-shut to a quantum computer later (§4). A
+is sealed with X25519 and ML-KEM-768 together, so a copy recorded today should
+stay shut to a quantum computer later (§4). A
 project's memory follows the project, matched by its git remote, not by where it
 sits on disk. When two devices edit the same memory, both versions are kept.
 The design is in three decision records:
@@ -110,7 +110,8 @@ or recovered.
 
 A Cordelia node runs on each device. It holds the device's key and the
 person secret, stores encrypted entries in SQLite, talks QUIC to relays, and
-serves a local API on loopback to the command line and the sync adapter.
+serves a local API to the command line, on a Unix socket in its data
+directory that answers its own user alone.
 
 ### 3.1 Devices, the person secret and the recovery phrase
 
@@ -302,26 +303,43 @@ key they do not hold. Two roles matter in v1:
   rebuilt, or drops a channel, while a device still holds it.
 - **A device that is off for a long time.** While any other device of the
   person's is on, the relays keep every channel. The device keeps the files
-  it has, and gets what changed when it comes back, with three exceptions:
+  it has, and gets what changed when it comes back, with three exceptions.
+  The first two hold as below for files deleted after every device of the
+  person's runs a version that keeps what it swept (§2.3 of the record of
+  2026-10-04, what a sweep keeps):
   - a file that another device deleted more than 90 days before it comes
-    back is not deleted there. It never hears of the delete, keeps the
-    file, and the file can come back to the others from it, at an edit
-    there or where it sends all it holds again (decision record of
-    2026-09-30, §4.4). A file that it wrote itself is deleted, as its own
-    entry stays at the relays beside the delete, so the delete is not
-    swept. That holds until the person renews or removes a device: the
-    new channels hold no entry of its beside the delete, and it carries
-    its text into them when it comes back (§7.3 of the record of
-    2026-10-04);
+    back is not deleted there. It never hears of the delete, and keeps the
+    file. The file comes back to the others from it at an edit there
+    (decision record of 2026-09-30, §4.4), and with no edit at the next
+    renew or removal, as it carries its text into the new channels (§7.3
+    of the record of 2026-10-04). Where it sends all it holds again, a
+    device that swept the delete refuses the old text, as it keeps the
+    delete's revision. A relay keeps no such row: it takes the old text,
+    and so does a new device or a recovery that reads it there. A device
+    added since carries it into the new channels at the next renew or
+    removal. A file that it wrote itself is deleted, as its own entry stays
+    at the relays beside the delete, so the delete is not swept. That holds
+    until the person renews or removes a device: the new channels hold no
+    entry of its beside the delete, and it carries its text into them when
+    it comes back;
   - a file deleted and then made again under its old name, once its delete
-    was swept, starts again at revision 1 (§2.3 of the record of
-    2026-10-04, its limits). The device that was off still holds the old
-    text at a higher revision. It refuses the new one, and can send the old
-    text back to the others;
+    was swept, starts above the delete's revision. The device that was off
+    takes the new text, and the old text is kept beside it as a conflict
+    file on every device. Two cases go the other way. After a renew or a
+    removal in between, the new text starts again at revision 1 in the new
+    channels, and the device that was off carries its old text into them.
+    A file made again on a device added since the sweep is below the old
+    text, as that device keeps no row. The device that was off keeps the
+    old text, and carries it at the next renew or removal. In both the old
+    text takes the name, and the new text is then the conflict file;
   - a message is shown for 30 days from when it was sent, or less where its
     sender has sent 64 more since, as each device writes in a ring of 64.
     So a device back after that does not show it. A device with sync off
     proves, pulls and pushes nothing of the messages channel.
+
+  A file that the device itself deleted while it was away is deleted on the
+  others once it is back, however long that was: a device drops an old delete
+  of its own only once some relay was sent it (§2.3 of the record of 2026-10-04).
 
   Where every device of the person's is off for more than 90 days, the
   relays drop the person's channels. Each device still holds its own copy,
@@ -440,21 +458,22 @@ removed key among the keys removed, and a commitment to a new person secret.
   into the new channels: every entry there is signed by a device that the
   statement lists, or by one added since. A device that knows of the removal
   takes nothing it sends from then on, and a key it added after its removal
-  is removed too. What it wrote before is kept where a remaining device had
+  is removed too, where that key counted as a device. One that never counted
+  gets no secret. What it wrote before is kept where a remaining device had
   taken it. What it wrote after the removal was made (by the time in the
   change entry, less ten minutes), or under a change made apart from it, a
   device that took it before it knew leaves out at the removal, with
   anything written over it: those go from the folders into local history,
-  whichever device carried them there. A chain names only a text's hash
-  and its signer, so where it cannot show that nothing of a removed key's
-  stood behind a version, the version is left out too: every version of
-  the index (`MEMORY.md`) that another device wrote, and a version of a
-  busy file whose chain is full (100 links), each taken after the cut time
-  and before the device knew, with every version stored after it in that
-  file, the device's own included. An honest device's version comes back
-  from that device's own carry; the device's own edits stored after it
-  come back only by hand, from local history. What it had sent to a relay, and no remaining device
-  had taken, stays at the relay unless a person asks for it:
+  whichever device carried them there. A chain names only a text's hash and
+  its signer, so where it cannot show that nothing of a removed key's stood
+  behind a version, the version is left out too: every version of the index
+  (`MEMORY.md`) that another device wrote, and a version of a busy file
+  whose chain is full (100 links), each taken after the cut time and before
+  the device knew, with every version stored after it in that file, the
+  device's own included. An honest device's version comes back from that
+  device's own carry; the device's own edits stored after it come back only
+  by hand, from local history. What it had sent to a relay, and no remaining
+  device had taken, stays at the relay unless a person asks for it:
   `cordelia sync carry <name> --from <device>`, at a terminal, says what it
   found, asks a yes, and then asks for the phrase.
 - **A removal can always be made, sent and seen.** The change entry replaces
@@ -501,15 +520,25 @@ It takes the latest statement there; shows every device, and asks of each a
 typed answer: `have` (the person still has it), `lost` (it is lost or
 broken) or `hands` (it may be in someone else's hands). It shows the
 statement that the phrase will sign and asks a yes; makes the next statement,
-with the new machine as the only device; and carries every name that the
-personal channel lists, from the relays' copies, in one look. Nothing is
-taken from a device that may be in someone else's hands: what it wrote comes
-in only by `cordelia sync carry <name> --from <device>`, with the phrase.
+with the new machine as the only device; and carries the names that the
+personal channel lists, 512 at most, from the relays' copies, in one look.
+It says which names it left out. Nothing is taken from a device that may be
+in someone else's hands: what it wrote comes in only by `cordelia sync carry
+<name> --from <device>`, with the phrase.
 
 The command asks for the phrase first, since it reads at the relays with it,
 and forgets it once it has signed. The look is made by the node, and the
 command waits for it in a process that never held the phrase. A look that is
-interrupted is not taken up again by itself.
+interrupted is not taken up again by itself. It reads for two minutes, so that
+the change waits no longer. What it had no time for it names, and `cordelia sync
+carry <name> --from <device>` reads that to its end: the node keeps what it read,
+and takes from that what the person was shown and said yes to.
+
+A recovery is made beside a thief who holds one of the devices, and beside a
+relay that answers slowly or not at all. Each relay is read by itself, for a
+bounded time, and at each the names have turns: what one relay does, or what
+fills one name, costs time and no other name. The command names each relay
+at which it could not read everything, and what brings in the rest.
 
 Every other device stops when it hears, and each one that the person still
 has is added again by hand, with the two commands. A relay is a cache, not a
@@ -518,20 +547,27 @@ last device of the person's was on, and no longer.
 
 ## 4. Security model
 
-**What relays, and Seed Drill as a relay operator, can see:** channel IDs,
-and all of a person's change at once when a device is removed; the public
-keys of the devices that connect and author entries; slots and revisions,
-and so which entries are revisions of the same slot; which entries are
-deletes; sizes by class, and timing; which connection proved which channel;
-each pair of devices that meet when one is added; each time a recovery
-phrase is used; the ID of the phrase's channel, which stays the same for
-a person for as long as the phrase does and which each of their devices
-presents; and each change entry's lineage: how a person's statements follow
-each other, when two were made apart, and when each was made.
+**What relays, and Seed Drill as a relay operator, can see:** channel IDs, and
+all of a person's change at once when a device is removed; the public keys of
+the devices that connect and author entries; the network address that each
+device connects from; slots and revisions, and so which entries are revisions of
+the same slot; which entries are deletes; sizes by class, and timing; which
+connection proved which channel; each pair of devices that meet when one is
+added; each time a recovery phrase is used; the ID of the phrase's channel,
+which stays the same for a person for as long as the phrase does and which each
+of their devices presents; and each change entry's lineage: how a person's
+statements follow each other, when two were made apart, and when each was made.
+**So a relay can tell which device keys belong to one person,** since each
+writes under its own key in the person's channels, and when each joins or stops.
 
 **What they cannot see:** content, file names, project names, the labels of
-devices, the list of a person's devices, or any key. No relay holds a key in
-any form.
+devices, or any secret key. No relay holds a secret key in any form. A relay
+that a shared channel does not live at is asked nothing that names a member
+of it: a device asks for another person's key, or for a share, only at the
+relays that the channel or its repository's list names. (One exception: a
+device that is to receive a channel by hand does not know its relays yet. It
+asks each of its own, for a channel whose ID only the two devices can work
+out.)
 
 **Against a quantum computer.** Whoever records Cordelia's traffic, or copies
 a relay's store, may hope to open it once a quantum computer can solve
@@ -603,7 +639,9 @@ memory files are plaintext, as they are without Cordelia, and the node's data
 directory holds the device key, the person secret, and the local history of
 what sync replaced, in the clear (files readable only by the user). Every
 device of a person's can read every name of that person's, whether or not it
-maps it, so a stolen disk yields every name. Another program that runs as the
+maps it, so a stolen disk yields every name. Another user of the machine
+reaches nothing: the node answers its own user alone, and a command sends
+nothing to a process of another user's. Another program that runs as the
 same user, an agent with a shell among them, can run every command that asks
 only a yes. What it cannot do is anything that asks for the recovery phrase.
 
@@ -619,7 +657,7 @@ only a yes. What it cannot do is anything that asks for the recovery phrase.
 | Two removals made apart, or an old statement shown again | A statement names every statement it was made after, and its change entry says so in the clear. A relay of this version keeps every change made apart, and one that is behind pushes none out; a relay of `v0.2.0-alpha.17` or earlier keeps one, and a removed device can push a removal out of it with a head of the other branch numbered above it, until it takes this version. Each device follows a change that lists it and that no key it knows to be removed can open, moving to it with no phrase; one for which there is none is closed until a change made with the phrase joins them. No statement brings a removed key back. |
 | A recording kept until a quantum computer can break X25519 | Every seal to a device is X25519 and ML-KEM-768 together, and relay connections negotiate X25519MLKEM768. What was sealed before `v0.2.0-alpha.24` stays open to it: `renew`, and a reset of each shared channel, put the secrets under hybrid seals from then on. |
 | Malicious file names | Only plain names are written, only inside the memory folder. |
-| Burst writes, floods | One size for every entry (64 KB), checked at every hop. Limits for a connection and for its address; a peer that keeps going over is cut off. A storage cap at relays that keeps what was there first. |
+| Burst writes, floods | A bound on every entry (64 KB), checked at every hop. Limits for a connection and for its address; a peer that keeps going over is cut off. A storage cap at relays that keeps what was there first. |
 
 **Non-goals for v1.** Hiding that communication happens (traffic metadata is
 visible to relays); protecting a device that is itself compromised; resisting a
@@ -637,7 +675,7 @@ no hosted plaintext of any kind.
 
 ## 6. Status and roadmap
 
-**Status (November 2026):** v1 is built and tested, including end-to-end tests
+**Status (December 2026):** v1 is built and tested, including end-to-end tests
 with real processes over QUIC through a relay. Two relays are running, and
 alpha pre-releases are published.
 
@@ -683,7 +721,9 @@ the repository names the channel and each device in it, and a merged pull
 request is the whole join. Each device that follows the repository reads
 that file from its own clone, never from the network. A member's device
 hands the channel to each device the file names, and a named device takes
-it, with no one asked.
+it, with no one asked. The file cannot reach any other channel: a device
+hands over and takes only the one that its person said yes to in that
+clone.
 
 **Not in this version:** replacing a recovery phrase; a passphrase that locks
 a device's own store; adding a device by a code that the new device shows;
@@ -751,13 +791,18 @@ settlement layer is chosen), is in [`docs/vision.md`](docs/vision.md).
 | New channels from one address | 256 an hour | `NEW_ENTRY_CHANNELS_PER_ADDRESS_PER_HOUR` |
 | A relay keeps a channel after its last use | 90 days | `ENTRY_CHANNEL_UNUSED_DAYS` |
 | A relay tells its operator that it refused entries for room | at most once an hour | `RELAY_NO_ROOM_WARN_INTERVAL_SECS` |
-| A relay, and a device, keep a delete | 90 days from when they stored it | `KEYED_TOMBSTONE_RETENTION_DAYS` |
+| A relay, and a device, keep a delete | 90 days from when they stored it, and a device its own until some relay was sent it | `KEYED_TOMBSTONE_RETENTION_DAYS` |
 | A device keeps the secret of a generation it left | 90 days | `LEFT_SECRET_KEPT_DAYS` |
 | Devices a change lists | 32 (a statement of the old layout, still read, lists up to 64) | `MAX_CHANGE_DEVICES`, `MAX_STATEMENT_DEVICES` |
 | Statements one phrase makes, and keys it removes | 256 each | `MAX_STATEMENT_NUMBER`, `MAX_STATEMENT_REMOVED` |
 | A key typed at `accept` opens for | 1 hour | `PAIR_KEY_TYPED_SECS` |
 | Adapter cycle | 5 s | `cordelia-sync` `CYCLE_SECS` |
 | Local history kept | 30 days, and the newest 256 MB | `HISTORY_DAYS`, `HISTORY_MAX_BYTES` (`[history]`) |
+
+What goes by age, on a device and on a relay, goes by a time that another
+node agreed to at a handshake. So one clock that is wrong deletes nothing
+early, until a node with the same wrong time connects, such as a relay on
+the same machine.
 
 Protocol constants live in `crates/cordelia-core/src/protocol.rs`, with
 their reasons in `docs/specs/parameter-rationale.md`; the adapter's live in

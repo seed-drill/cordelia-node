@@ -624,7 +624,7 @@ fn a_configuration_the_harness_writes_dials_only_its_relays() {
             name,
             child: None,
             dir: tmp,
-            http: settings.http,
+            http: 0,
             p2p: settings.p2p,
             bin: None,
         }
@@ -632,7 +632,6 @@ fn a_configuration_the_harness_writes_dials_only_its_relays() {
     let relay = |r: usize| Settings {
         name: format!("relay{}", r + 1),
         role: Role::Relay,
-        http: 22000 + r as u16,
         p2p: relays[r].port(),
         listen: IpAddr::V4(configs::RELAY_ADDRESS),
         relays: vec![(relays[1 - r], keys[1 - r].to_string())],
@@ -672,7 +671,6 @@ fn a_configuration_the_harness_writes_dials_only_its_relays() {
     let device = Settings {
         name: "p000-d0".into(),
         role: Role::Device,
-        http: 23000,
         p2p: 23001,
         listen: IpAddr::V4(population::person_address(0)),
         relays: relays
@@ -1010,12 +1008,12 @@ fn a_carry_ends_only_where_each_device_holds_what_the_others_carried() {
 // ── Every read of a node is bounded ─────────────────────────────────
 
 /// A node that accepts a request and never answers holds up a read of the
-/// harness for no more than the agent's bound (5 s), so no wait of a run
+/// harness for no more than its bound (5 s), so no wait of a run
 /// hangs.
 #[test]
 fn a_read_of_a_node_that_never_answers_ends_within_its_bound() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let dir = tempfile::tempdir().unwrap();
+    let listener = cordelia_node::api_socket::listen(dir.path(), true).unwrap();
     std::thread::spawn(move || {
         let mut held = Vec::new();
         for stream in listener.incoming().flatten() {
@@ -1024,13 +1022,8 @@ fn a_read_of_a_node_that_never_answers_ends_within_its_bound() {
     });
     let (done, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let read = fleet::get_text(&fleet::agent(), port, "token", "/api/v1/status");
-        let posted = fleet::post_json(
-            port,
-            "token",
-            "/api/v1/devices/list",
-            &serde_json::json!({}),
-        );
+        let read = fleet::get_text(dir.path(), "/api/v1/status");
+        let posted = fleet::post_json(dir.path(), "/api/v1/devices/list", &serde_json::json!({}));
         let _ = done.send((read, posted));
     });
     let (read, posted) = ended

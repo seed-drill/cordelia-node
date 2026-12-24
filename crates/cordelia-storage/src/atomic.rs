@@ -5,6 +5,8 @@
 
 use std::path::Path;
 
+use cordelia_core::flush::{self, flush};
+
 /// Write `text` to `dir/name` atomically: temporary file, then rename. The
 /// rename replaces a symlink at `name` rather than writing through it.
 /// Returns `false`, with nothing written under `name`, if `unchanged` says
@@ -22,6 +24,11 @@ use std::path::Path;
 /// `flushed` is run between the flush and that last look. Nothing is done
 /// there but by a test, which does what an agent may do while a text is
 /// flushed.
+///
+/// **The file keeps the mode of the one it replaces** (decision 2026-12-23
+/// (forgetting), rule 5): one that a person closed to others stays closed.
+/// One that is new here is its owner's alone, and so is the temporary file
+/// until it takes its name.
 ///
 /// The folder is never made here. A sync cycle makes it once, before any
 /// file, where it was not there when it was listed and a file is to
@@ -41,10 +48,16 @@ pub fn write_atomic(
     let _ = std::fs::remove_file(&tmp);
     let mut made = std::fs::OpenOptions::new();
     made.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut made, 0o600);
     let written = made
         .open(&tmp)
         .and_then(|mut file| {
             std::io::Write::write_all(&mut file, text.as_bytes())?;
+            #[cfg(unix)]
+            if let Some(mode) = mode_of(&dir.join(name)) {
+                file.set_permissions(mode)?;
+            }
             flush(&file)
         })
         .and_then(|()| {
@@ -65,33 +78,22 @@ pub fn write_atomic(
     written
 }
 
+/// The mode of the file at `path`, where there is one: of who may read and
+/// write it, and nothing else. A link has none of its own.
+#[cfg(unix)]
+fn mode_of(path: &Path) -> Option<std::fs::Permissions> {
+    use std::os::unix::fs::PermissionsExt;
+    let is = std::fs::symlink_metadata(path).ok()?;
+    is.is_file()
+        .then(|| PermissionsExt::from_mode(is.permissions().mode() & 0o777))
+}
+
 /// Flush the names in a folder to the disk. The file is already in place,
 /// so where this cannot be done there is nothing more to do.
 fn flush_names(dir: &Path) {
-    if let Err(error) = std::fs::File::open(dir).and_then(|dir| dir.sync_all()) {
+    if let Err(error) = flush::flush_names(dir) {
         tracing::debug!(folder = %dir.display(), %error, "could not flush a folder's names");
     }
-}
-
-/// Flush a file's contents to the disk. A volume that has no flush (some
-/// network volumes and some removable ones) is written as it was before a
-/// flush was asked for.
-pub(crate) fn flush(file: &std::fs::File) -> std::io::Result<()> {
-    match file.sync_all() {
-        Err(e) if has_no_flush(&e) => Ok(()),
-        done => done,
-    }
-}
-
-/// Whether a flush failed because the volume has none, as against a flush
-/// that was tried and failed (a full disk, a fault of the disk).
-fn has_no_flush(e: &std::io::Error) -> bool {
-    use std::io::ErrorKind::{InvalidInput, Unsupported};
-    // On a Mac a flush is a request of its own, which a volume without it
-    // answers with one of two codes that have no kind of their own there:
-    // ENOTSUP (45) and ENOTTY (25).
-    let on_a_mac = cfg!(target_vendor = "apple") && matches!(e.raw_os_error(), Some(45 | 25));
-    on_a_mac || matches!(e.kind(), InvalidInput | Unsupported)
 }
 
 /// The name of the temporary file that `name` is written through: hidden,
@@ -107,30 +109,31 @@ pub fn temporary_name(name: &str) -> String {
 mod tests {
     use super::*;
 
-    /// A flush that fails because the volume has none is no failure, and
-    /// one that was tried and failed is.
+    /// A write keeps the mode of the file it replaces, and makes a new one
+    /// for its owner alone (decision 2026-12-23 (forgetting), rule 5).
+    #[cfg(unix)]
     #[test]
-    fn test_a_volume_with_no_flush_is_told_from_a_flush_that_failed() {
-        let failed = std::io::Error::from_raw_os_error;
-        // EINVAL, and whatever the system calls unsupported: no flush
-        // here.
-        assert!(has_no_flush(&failed(22)));
-        assert!(has_no_flush(&std::io::Error::from(
-            std::io::ErrorKind::Unsupported
-        )));
-        if cfg!(target_os = "linux") {
-            // ENOSYS and EOPNOTSUPP.
-            assert!(has_no_flush(&failed(38)));
-            assert!(has_no_flush(&failed(95)));
+    fn a_write_keeps_the_mode_of_the_file_it_replaces() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let write = |text: &str| {
+            assert!(write_atomic(dir.path(), "notes.md", text, &|| {}, &|| true).unwrap());
+            let is = std::fs::metadata(dir.path().join("notes.md")).unwrap();
+            is.permissions().mode() & 0o777
+        };
+        assert_eq!(write("new"), 0o600);
+        for mode in [0o600, 0o644, 0o640] {
+            let set: std::fs::Permissions = PermissionsExt::from_mode(mode);
+            std::fs::set_permissions(dir.path().join("notes.md"), set).unwrap();
+            assert_eq!(write("again"), mode, "{mode:o}");
         }
-        // EIO, ENOSPC and EACCES: a flush that failed.
-        assert!(!has_no_flush(&failed(5)));
-        assert!(!has_no_flush(&failed(28)));
-        assert!(!has_no_flush(&failed(13)));
-        // ENOTSUP and ENOTTY as a Mac numbers them.
-        if cfg!(target_vendor = "apple") {
-            assert!(has_no_flush(&failed(45)));
-            assert!(has_no_flush(&failed(25)));
-        }
+        // A link is replaced by a file, which takes no mode from where the
+        // link led.
+        let outside = dir.path().join("outside");
+        std::fs::write(&outside, "outside").unwrap();
+        std::fs::remove_file(dir.path().join("notes.md")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.path().join("notes.md")).unwrap();
+        assert_eq!(write("over a link"), 0o600);
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "outside");
     }
 }

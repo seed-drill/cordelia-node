@@ -353,6 +353,28 @@ impl Machine {
             .collect()
     }
 
+    /// The relay whose node key is `relay` was sent everything that this
+    /// device holds, in every channel: what it carried, and what came since.
+    pub(crate) fn is_sent_all(&self, relay: &[u8; 32]) {
+        use cordelia_storage::at_relays as places;
+        let last = "SELECT channel_id, MAX(seq) FROM entries GROUP BY channel_id";
+        let mut stmt = self.conn.prepare(last).unwrap();
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+        for row in rows.unwrap() {
+            let (channel, last): ([u8; 32], i64) = row.unwrap();
+            places::sent(&self.conn, relay, &channel, last).unwrap();
+            places::carried(&self.conn, relay, &channel, last).unwrap();
+        }
+    }
+
+    /// The device's sweep of old deletes at `now`, once a relay that no
+    /// test names was sent everything it holds: a delete of its own that no relay
+    /// was sent stays ([`crate::swept`]).
+    pub(crate) fn sweeps(&self, now: i64) -> crate::swept::Swept {
+        self.is_sent_all(&[0xa3; 32]);
+        crate::swept::sweep_deletes(&self.conn, &self.key(), now).unwrap()
+    }
+
     /// The ID of the slot of `file` in the name `name`, in the generation
     /// applied.
     pub(crate) fn slot_of(&self, name: &str, file: &str) -> [u8; 32] {
@@ -681,6 +703,46 @@ impl Several {
     }
 }
 
+/// The device `by` signs the record of a key of its own, that key the
+/// record of a second, and the second a record for each of `more` keys,
+/// under the change that the devices of `on` follow; each of those is given
+/// every record at `now`. The first two count there. A chain is two long at
+/// most, so none of the others does. The keys are those of the devices
+/// numbered from `from`. Returns the two that count, and the others.
+pub(crate) fn signs_many(
+    by: &NodeIdentity,
+    from: u16,
+    more: u16,
+    on: &[&Connection],
+    now: i64,
+) -> (Vec<[u8; 32]>, Vec<[u8; 32]>) {
+    use crate::person::{AdditionSeen, NotCounted, see_addition};
+    use cordelia_crypto::addition::Addition;
+    let statement = held(on[0]).unwrap().unwrap().statement.statement;
+    let record = |adder: &NodeIdentity, n: u16| {
+        Addition::under(&statement, listed_as(n), adder.public_key(), now as u64)
+            .unwrap()
+            .sign(adder)
+            .unwrap()
+    };
+    let (first, second) = (identity_of(from), identity_of(from + 1));
+    let counted = [record(by, from), record(&first, from + 1)];
+    let others: Vec<_> = (from + 2..from + 2 + more)
+        .map(|n| record(&second, n))
+        .collect();
+    let not_counted = AdditionSeen::NotCounted(NotCounted::MayNotAdd);
+    for conn in on {
+        for one in &counted {
+            assert_eq!(see_addition(conn, one, now).unwrap(), AdditionSeen::Counted);
+        }
+        for one in &others {
+            assert_eq!(see_addition(conn, one, now).unwrap(), not_counted);
+        }
+    }
+    let others = others.iter().map(|one| one.addition.device.key).collect();
+    (vec![first.public_key(), second.public_key()], others)
+}
+
 /// A node's state over the database and the key of `machine`, with no
 /// network: what a handler is given.
 pub(crate) fn state_of(machine: Machine) -> crate::state::AppState {
@@ -688,7 +750,6 @@ pub(crate) fn state_of(machine: Machine) -> crate::state::AppState {
         load: Default::default(),
         db: cordelia_core::lock::TimedLock::new(machine.conn),
         identity: machine.identity,
-        bearer_token: "t".into(),
         home_dir: std::env::temp_dir().join("cordelia-several-test-no-such-directory"),
         started_at: std::time::Instant::now(),
         sync_errors: Default::default(),
@@ -736,7 +797,7 @@ pub(crate) struct Node {
     pub(crate) did: Arc<Mutex<Vec<&'static str>>>,
     /// Whether the relay hands a channel in part, and not to its end.
     pub(crate) in_part: Arc<std::sync::atomic::AtomicBool>,
-    /// How many entries the relay hands in one read, where a test says:
+    /// How many entries the relay hands in one turn, where a test says:
     /// all that follow the place asked from, where it is 0. Each entry
     /// it holds of a channel is a place, counted from 1, under
     /// [`RELAY_MARK`].
@@ -746,6 +807,8 @@ pub(crate) struct Node {
     pub(crate) short_passes: Arc<std::sync::atomic::AtomicUsize>,
     /// Whether the relay is not connected: it has no session.
     pub(crate) not_connected: Arc<std::sync::atomic::AtomicBool>,
+    /// For how many reads through the door the relay is not reached.
+    pub(crate) away_for: Arc<std::sync::atomic::AtomicUsize>,
     /// How many of the next reads through the door find that the
     /// connection has no room left for a proof.
     pub(crate) no_room: Arc<std::sync::atomic::AtomicUsize>,
@@ -771,6 +834,73 @@ pub(crate) struct Node {
     /// Held by each round of such a read while it reads: a test that
     /// holds it holds the round there.
     pub(crate) own_round_waits: Arc<tokio::sync::Mutex<()>>,
+    /// A second relay, called `slow`, that is connected and gives no
+    /// leave: none, until a test sets one.
+    pub(crate) slow: Arc<Mutex<Option<Slow>>>,
+}
+
+/// How the second relay of a test answers a read through the door
+/// (decision 2026-10-17 (recovery), rule 14.1).
+#[derive(Clone)]
+pub(crate) enum Slow {
+    /// No answer comes.
+    NeverAnswers,
+    /// It hands one entry at each turn, after so long, and always says
+    /// that there is more.
+    Stalls(std::time::Duration, Vec<u8>),
+    /// It holds these entries of every channel, and hands one at each turn,
+    /// after so long, from the place it is asked from, to their end.
+    Hands(std::time::Duration, Vec<Vec<u8>>),
+    /// It is away for so many askings, and then hands these entries, of
+    /// every channel, at once.
+    Away(Arc<std::sync::atomic::AtomicUsize>, Vec<Vec<u8>>),
+}
+
+/// Answer a turn at the second relay, as `slow` says.
+async fn a_slow_turn(
+    slow: Slow,
+    from: HashMap<String, LeftPlace>,
+    answer: tokio::sync::oneshot::Sender<Vec<LeftAt>>,
+) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let place = from.get("slow").copied().unwrap_or(LeftPlace::START).next;
+    let read = |entries: Vec<Vec<u8>>, whole: bool, next: u64| LeftRead::Read {
+        entries,
+        whole,
+        reached: LeftPlace {
+            mark: RELAY_MARK,
+            next,
+        },
+    };
+    let read = match slow {
+        Slow::NeverAnswers => return std::future::pending::<()>().await,
+        Slow::Stalls(long, entry) => {
+            tokio::time::sleep(long).await;
+            read(vec![entry], false, place + 1)
+        }
+        Slow::Hands(long, entries) => {
+            tokio::time::sleep(long).await;
+            let one = entries.iter().skip(place as usize).take(1).cloned();
+            let whole = place as usize + 1 >= entries.len();
+            read(one.collect(), whole, place + 1)
+        }
+        Slow::Away(askings, entries) => {
+            let away = askings.fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1));
+            match away {
+                Ok(_) => LeftRead::NotReached,
+                Err(_) => {
+                    let next = entries.len() as u64;
+                    read(entries, true, next)
+                }
+            }
+        }
+    };
+    let _ = answer.send(vec![LeftAt {
+        relay: "slow".into(),
+        read,
+        key: None,
+        out_of_time: false,
+    }]);
 }
 
 /// A relay at which a read of a channel of the device's own is made, in
@@ -845,8 +975,9 @@ impl Node {
                 let ends_short = short
                     .fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1))
                     .is_ok();
-                if ends_short {
-                    passes.own_channels.whole_pass_was_short(pass);
+                match ends_short {
+                    true => passes.own_channels.whole_pass_was_short(pass),
+                    false => passes.own_channels.whole_pass_read_all_at(pass, "relay"),
                 }
                 passes.own_channels.whole_pass_ended(pass);
             }
@@ -859,6 +990,8 @@ impl Node {
         let at_most = Arc::clone(&per_read);
         let not_connected: Arc<std::sync::atomic::AtomicBool> = Default::default();
         let away = Arc::clone(&not_connected);
+        let away_for: Arc<std::sync::atomic::AtomicUsize> = Default::default();
+        let not_reached = Arc::clone(&away_for);
         let no_room: Arc<std::sync::atomic::AtomicUsize> = Default::default();
         let full = Arc::clone(&no_room);
         let remade: Arc<std::sync::atomic::AtomicUsize> = Default::default();
@@ -868,6 +1001,8 @@ impl Node {
         let held_back_at_reads: Arc<Mutex<Vec<std::collections::BTreeSet<[u8; 32]>>>> =
             Default::default();
         let held_back = Arc::clone(&held_back_at_reads);
+        let slow: Arc<Mutex<Option<Slow>>> = Default::default();
+        let second = Arc::clone(&slow);
         tokio::spawn(async move {
             use std::sync::atomic::Ordering::SeqCst;
             // How many askings for the sessions are still answered with
@@ -883,7 +1018,32 @@ impl Node {
                             (false, _) => Some(session_after(made - 1)),
                         };
                         not_there_for = not_there_for.saturating_sub(1);
-                        let _ = answer.send(vec![("relay".to_string(), session)]);
+                        let mut sessions = vec![("relay".to_string(), session)];
+                        if second.lock().unwrap().is_some() {
+                            sessions.push(("slow".to_string(), Some([9; 32])));
+                        }
+                        let _ = answer.send(sessions);
+                    }
+                    DoorAsk::Read {
+                        only: Some(only),
+                        from,
+                        answer,
+                        ..
+                    } if only == ["slow"] => {
+                        let slow = second.lock().unwrap().clone().unwrap();
+                        tokio::spawn(a_slow_turn(slow, from, answer));
+                    }
+                    DoorAsk::Read { answer, .. }
+                        if not_reached
+                            .fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1))
+                            .is_ok() =>
+                    {
+                        let _ = answer.send(vec![LeftAt {
+                            relay: "relay".into(),
+                            read: LeftRead::NotReached,
+                            key: None,
+                            out_of_time: false,
+                        }]);
                     }
                     DoorAsk::Remake { answer, .. } => {
                         order.lock().unwrap().push("remake");
@@ -904,6 +1064,7 @@ impl Node {
                             relay: "relay".into(),
                             read: LeftRead::NoRoom,
                             key: None,
+                            out_of_time: false,
                         }]);
                     }
                     // Proofs that were made over another session than
@@ -923,6 +1084,7 @@ impl Node {
                             relay: "relay".into(),
                             read: LeftRead::Changed,
                             key: None,
+                            out_of_time: false,
                         }]);
                     }
                     DoorAsk::Read {
@@ -970,6 +1132,7 @@ impl Node {
                             relay: "relay".into(),
                             read,
                             key: None,
+                            out_of_time: false,
                         }]);
                     }
                 }
@@ -1025,6 +1188,7 @@ impl Node {
             per_read,
             short_passes,
             not_connected,
+            away_for,
             no_room,
             remade,
             remake_takes,
@@ -1032,6 +1196,7 @@ impl Node {
             own_relays,
             own_rounds,
             own_round_waits,
+            slow,
         }
     }
 
@@ -1140,8 +1305,15 @@ fn own_round(state: &AppState, relays: &Mutex<Vec<OwnRelay>>, read: &ReadId) -> 
             mark: RELAY_MARK,
             next: end as u64,
         };
-        crate::at_relays::take_page(&conn, &state.identity, &taken, Places::Own, wall_clock())
-            .unwrap();
+        crate::at_relays::take_page(
+            &conn,
+            &state.identity,
+            &taken,
+            Places::Own,
+            wall_clock(),
+            None,
+        )
+        .unwrap();
         let counted = page
             .iter()
             .map(|entry| {

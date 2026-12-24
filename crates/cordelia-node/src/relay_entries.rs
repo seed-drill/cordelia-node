@@ -120,7 +120,9 @@
 //! pulls what it lacks ([`RelayEntries::pull_from`]). An entry that it
 //! takes, from anyone, is passed on to the listed relays that are
 //! connected, but for the one it came from ([`RelayEntries::pass_on`]).
-//! Nothing is tried again: what did not arrive is pulled. **But a head**
+//! Nothing is tried again: what did not arrive is pulled. One offer at a
+//! time is on its way to a relay, and what waits for the next is bounded
+//! (decision 2026-10-22 (memory), rule 17). **But a head**
 //! (decision 2026-10-24 (removal), rule 17): an entry with a lineage that
 //! the relay keeps, beside another or alone, is offered at each offer to
 //! each relay it works with that has not answered for it, connected or not
@@ -146,8 +148,8 @@ use cordelia_core::protocol::{
     FRAME_LENGTH_BYTES, LINEAGE_HASH_BYTES, MAX_CHANGE_HEADS, MAX_CHANNELS_PROVED_ON_A_CONNECTION,
     MAX_ITEM_BYTES, MAX_SLOTS_SHOWN_ON_A_CONNECTION, MIN_ENTRY_CONTENT_BYTES,
     RELAY_CHANNEL_PAGES_PER_PASS, RELAY_CHANNELS_PAGE_MAX, RELAY_CHECKPOINT_LOG_PAGES,
-    RELAY_ENTRY_PULL_PAGES, RELAY_NO_ROOM_WARN_INTERVAL_SECS, SESSION_VALUE_BYTES,
-    SMALL_PAGE_BYTES, SMALL_WINDOWS_PULL_ENTRIES, entry_cost,
+    RELAY_ENTRY_PULL_PAGES, RELAY_NO_ROOM_WARN_INTERVAL_SECS, RELAY_OFFER_MAX_BYTES,
+    SESSION_VALUE_BYTES, SMALL_PAGE_BYTES, SMALL_WINDOWS_PULL_ENTRIES, entry_cost,
 };
 use cordelia_crypto::change_entry::{self, Lineage};
 use cordelia_crypto::entry::{CheckedEntry, Entry};
@@ -162,7 +164,7 @@ use cordelia_node::outbound;
 use cordelia_storage::relay::{self, Asker, Mark, Proof, Refused, Room, Shown, Taken, Uses};
 use rusqlite::Connection;
 
-use crate::p2p::{OverLimit, Rates, RelayAddrs};
+use crate::p2p::{OverLimit, Rates};
 
 /// The most a page can be counted at: every byte a page may take as it
 /// travels, and what each of the most entries it may hold takes beyond
@@ -510,6 +512,74 @@ struct TakenEntry {
     from: Option<NodeId>,
 }
 
+/// The entries that wait for the next offer, and the bytes of them: at most
+/// RELAY_OFFER_MAX_BYTES (decision 2026-10-22 (memory), rule 17).
+#[derive(Default)]
+struct TakenEntries {
+    entries: Vec<TakenEntry>,
+    bytes: usize,
+}
+
+impl TakenEntries {
+    /// `entry` waits for the next offer, where there is room for it. One
+    /// that finds none is left to the pull.
+    fn add(&mut self, entry: TakenEntry) {
+        let bytes = self.bytes.saturating_add(entry.bytes.len());
+        if bytes <= RELAY_OFFER_MAX_BYTES {
+            self.bytes = bytes;
+            self.entries.push(entry);
+        }
+    }
+}
+
+/// What an offer to a listed relay is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Offered {
+    /// The heads that wait for it (decision 2026-10-24 (removal), rule 17).
+    Heads,
+    /// The other entries that this relay took since its last offer.
+    Entries,
+}
+
+/// The offers on their way, each by the relay it goes to and what it is of.
+type OnTheirWay = Arc<Mutex<HashSet<(NodeId, Offered)>>>;
+
+/// An offer to a listed relay. **While it lives, no other of its kind is
+/// made to that relay** (decision 2026-10-22 (memory), rule 17): so a relay
+/// that answers slowly has this one hold no more for it than one offer of
+/// each. The heads have an offer of their own, so that no head waits behind
+/// other entries.
+struct Offer {
+    to: NodeId,
+    of: Offered,
+    messages: Vec<RelayPush>,
+    on_their_way: OnTheirWay,
+}
+
+impl Offer {
+    /// `None` where an offer of that kind is on its way to `to`.
+    fn begin(
+        on_their_way: &OnTheirWay,
+        to: &NodeId,
+        of: Offered,
+        messages: Vec<RelayPush>,
+    ) -> Option<Self> {
+        let begun = lock(&**on_their_way).insert((to.clone(), of));
+        begun.then(|| Self {
+            to: to.clone(),
+            of,
+            messages,
+            on_their_way: on_their_way.clone(),
+        })
+    }
+}
+
+impl Drop for Offer {
+    fn drop(&mut self) {
+        lock(&*self.on_their_way).remove(&(self.to.clone(), self.of));
+    }
+}
+
 /// A head that this relay keeps, waiting to be offered to the relays it
 /// works with until each has answered for it (decision 2026-10-24
 /// (removal), rule 17). Not the entry: its place and ID, by which it is
@@ -538,14 +608,11 @@ type HeadAt = ([[u8; 32]; 3], [u8; 32]);
 /// it, and when it was last used.
 type ChannelTimes = HashMap<[u8; 32], (i64, i64)>;
 
-/// The heads that wait to be offered, and the relays an offer of them is
-/// on its way to (decision 2026-10-24 (removal), rule 17).
+/// The heads that wait to be offered (decision 2026-10-24 (removal), rule
+/// 17).
 #[derive(Default)]
 struct WaitingHeads {
     heads: Vec<WaitingHead>,
-    /// The relays an offer is on its way to: none more is made to them
-    /// until it ends.
-    offered: HashSet<NodeId>,
 }
 
 impl WaitingHeads {
@@ -585,12 +652,8 @@ impl WaitingHeads {
         }
     }
 
-    /// The heads to offer `relay` now: each that waits for it, where no
-    /// offer is on its way to it.
+    /// The heads that wait for `relay`.
     fn to_offer(&self, relay: &NodeId) -> Vec<HeadAt> {
-        if self.offered.contains(relay) {
-            return Vec::new();
-        }
         self.heads
             .iter()
             .filter(|head| head.to.contains(relay))
@@ -610,12 +673,6 @@ impl WaitingHeads {
     /// The heads named `ids` are kept here no more: they wait for nobody.
     fn gone(&mut self, ids: &[[u8; 32]]) {
         self.heads.retain(|head| !ids.contains(&head.id));
-    }
-
-    /// The offer on its way to `relay` ended, answered or not: what it
-    /// was not answered for is offered again at the next offer.
-    fn ended(&mut self, relay: &NodeId) {
-        self.offered.remove(relay);
     }
 }
 
@@ -757,10 +814,12 @@ pub struct RelayEntries {
     /// Its room for this kind of channel: its cap, and what each address
     /// made it take lately (decision 2026-10-04 §2.5).
     room: Mutex<Room>,
-    /// The relays that the operator configured.
-    relays: RelayAddrs,
+    /// The keys of the relays that the operator lists, in order.
+    listed: Vec<NodeId>,
     /// The entries it took, waiting to be passed on to the listed relays.
-    taken: Mutex<Vec<TakenEntry>>,
+    taken: Mutex<TakenEntries>,
+    /// The offers on their way to the listed relays.
+    on_their_way: OnTheirWay,
     /// The heads it keeps, offered at each offer to each listed relay
     /// until that relay has answered for them (decision 2026-10-24
     /// (removal), rule 17). Shared with the offers on their way.
@@ -838,13 +897,26 @@ pub fn kept_by(role: crate::p2p::Role) -> bool {
 }
 
 impl RelayEntries {
-    /// For a relay that may hold `max_bytes` of this kind of channel, and
-    /// works with `relays`.
-    pub fn new(max_bytes: u64, relays: RelayAddrs, ask_again: Duration) -> Self {
+    /// For a relay that may hold `max_bytes` of this kind of channel, and is
+    /// set up with `relays`. Those with a key are the ones it lists, whether
+    /// or not their names resolve now: a name says where a relay is dialled,
+    /// and its key says which it is.
+    pub fn new(
+        max_bytes: u64,
+        relays: &[cordelia_network::bootstrap::Relay],
+        ask_again: Duration,
+    ) -> Self {
+        let mut listed: Vec<NodeId> = relays
+            .iter()
+            .filter_map(|relay| relay.key.map(NodeId))
+            .collect();
+        listed.sort_by_key(|relay| relay.0);
+        listed.dedup();
         Self {
             room: Mutex::new(Room::new(max_bytes)),
-            relays,
+            listed,
             taken: Mutex::default(),
+            on_their_way: Arc::default(),
             heads: Arc::default(),
             places: Mutex::default(),
             pulling: Mutex::default(),
@@ -874,17 +946,8 @@ impl RelayEntries {
 
     /// The keys of the relays that the operator lists: each configured
     /// relay that has one.
-    pub fn listed(&self) -> Vec<NodeId> {
-        let Ok(relays) = self.relays.read() else {
-            return Vec::new();
-        };
-        let mut listed: Vec<NodeId> = relays
-            .iter()
-            .filter_map(|relay| relay.key.map(NodeId))
-            .collect();
-        listed.sort_by_key(|relay| relay.0);
-        listed.dedup();
-        listed
+    pub fn listed(&self) -> &[NodeId] {
+        &self.listed
     }
 
     /// Whether `peer` is a relay that the operator lists (decision
@@ -894,9 +957,7 @@ impl RelayEntries {
     /// A relay that is configured with no key is not listed, whatever
     /// address a peer comes from and whatever it says of itself.
     pub fn lists(&self, peer: &NodeId) -> bool {
-        self.relays
-            .read()
-            .is_ok_and(|relays| relays.iter().any(|relay| relay.key == Some(peer.0)))
+        self.listed.contains(peer)
     }
 
     // ── What is done when the relay starts, and each hour ──────────────
@@ -917,9 +978,16 @@ impl RelayEntries {
 
     /// Drop each channel that nobody has used for 90 days (decision
     /// 2026-10-04 §2.5), and forget each address that has made the relay
-    /// take no channel within the hour.
-    pub fn sweep(&self, db: &TimedLock<Connection>) {
-        self.sweep_at(db, unix_now());
+    /// take no channel within the hour. `by_age` is the time that what goes
+    /// by age goes by ([`cordelia_api::state::SyncControl::by_age`],
+    /// decision 2026-12-23 (forgetting), rule 1): with none, no other node
+    /// has agreed to this relay's clock, and nothing goes. So a relay whose
+    /// clock is ahead drops no channel, until a node with the same wrong
+    /// time connects.
+    pub fn sweep(&self, db: &TimedLock<Connection>, by_age: Option<i64>) {
+        if let Some(now) = by_age {
+            self.sweep_at(db, now);
+        }
     }
 
     /// [`Self::sweep`], at `now`, this relay's time in seconds. The uses
@@ -1058,7 +1126,7 @@ impl RelayEntries {
     /// Drop each slot in which every entry is a delete that the relay has
     /// held for 90 days (decision 2026-10-04 §2.3, §7.3): the channel's
     /// count of its room follows, and a channel of which nothing is left
-    /// is held no more.
+    /// is held no more. `by_age` is as for [`Self::sweep`].
     ///
     /// **Its places in such a channel are kept** (decision 2026-12-22
     /// (what a relay keeps), rule 3). A relay it works with may hold the
@@ -1075,8 +1143,10 @@ impl RelayEntries {
     /// A delete that it stored after the relay did is not 90 days old
     /// there yet, and nor is one kept for a folder that has not taken it:
     /// such a delete is sent, and stored here for 90 days more.
-    pub fn sweep_deletes(&self, db: &TimedLock<Connection>) {
-        self.sweep_deletes_at(db, unix_now());
+    pub fn sweep_deletes(&self, db: &TimedLock<Connection>, by_age: Option<i64>) {
+        if let Some(now) = by_age {
+            self.sweep_deletes_at(db, now);
+        }
     }
 
     /// [`Self::sweep_deletes`], at `now`, this relay's time in seconds.
@@ -1620,21 +1690,22 @@ impl RelayEntries {
     /// beside another or alone, is offered at each offer to each relay it
     /// works with, but the one it came from, until that relay has answered
     /// for it: connected or not when this relay took it. Any other entry is
-    /// passed on once, to the relays connected then, as before: what did
-    /// not arrive is pulled.
+    /// passed on once, to the relays connected then, within
+    /// RELAY_OFFER_MAX_BYTES for one offer: what did not arrive is pulled.
     fn took<'a>(&self, entries: impl Iterator<Item = &'a CheckedEntry>, from: Option<&NodeId>) {
         let listed = self.listed();
         if listed.is_empty() {
             return;
         }
         let to: HashSet<NodeId> = listed
-            .into_iter()
-            .filter(|relay| Some(relay) != from)
+            .iter()
+            .filter(|relay| Some(*relay) != from)
+            .cloned()
             .collect();
         for entry in entries {
             match change_entry::lineage(&entry.content).ok().flatten() {
                 Some(lineage) => lock(&*self.heads).took(entry, &lineage, to.clone()),
-                None => lock(&self.taken).push(TakenEntry {
+                None => lock(&self.taken).add(TakenEntry {
                     bytes: entry.to_wire(),
                     channel: entry.channel,
                     from: from.cloned(),
@@ -1750,7 +1821,12 @@ impl RelayEntries {
             }
         }
         let kept = lock(&self.places).get(relay, &told.channel);
-        let in_this_holding = kept.filter(|kept| kept.mark == told.mark);
+        // A place above the highest that the other relay tells of is no
+        // place in its holding (`relay::pull`): its store was restored from
+        // a backup, or another answered in its place for a while. The
+        // channel is pulled from its start.
+        let in_this_holding =
+            kept.filter(|kept| kept.mark == told.mark && kept.after <= told.places);
         // Pulled to the end of what is there: nothing is lacked.
         if in_this_holding.is_some_and(|kept| kept.after >= told.places) {
             return None;
@@ -1865,18 +1941,22 @@ impl RelayEntries {
         }
     }
 
-    /// The entries that wait to be passed on, as the messages for each of
-    /// `relays`: every entry but those that came from that relay, each
+    /// The offers to make to `relays` now. Of the entries that wait to be
+    /// passed on: every entry but those that came from that relay, each
     /// with the two times of its channel as this relay holds it, a small
     /// page's worth to a message. Nothing waits afterwards of what was
     /// passed on once.
     ///
-    /// **And each head that waits for a relay of them** (decision
+    /// **And of each head that waits for a relay of them** (decision
     /// 2026-10-24 (removal), rule 17), read from the store: a head the
-    /// relay no longer keeps waits no more, and is offered to nobody. A
-    /// relay that heads are offered to is offered none more until that
-    /// offer ends ([`Self::heads_answered`], [`Self::offer_ended`]): what
-    /// it did not answer for is offered again at the next offer.
+    /// relay no longer keeps waits no more, and is offered to nobody. What
+    /// the relay did not answer for ([`Self::heads_answered`]) is offered
+    /// again at the next offer.
+    ///
+    /// **One offer of each kind at a time to each relay** (decision
+    /// 2026-10-22 (memory), rule 17): while one of entries is on its way,
+    /// what is taken is not kept for that relay, which pulls what it lacks.
+    /// Heads wait.
     ///
     /// A small page, not a full one (decision 2026-10-22 (memory), rule
     /// 12): a push crosses the other relay's receive windows, which this
@@ -1884,21 +1964,27 @@ impl RelayEntries {
     /// address than the one it is configured at has every peer's windows
     /// at its end, at which a message of 896 KiB fails the stream timeout
     /// past a round trip of about 0.33 s.
-    fn to_pass_on(
-        &self,
-        db: &TimedLock<Connection>,
-        relays: &[NodeId],
-    ) -> Vec<(NodeId, Vec<RelayPush>)> {
-        let taken = std::mem::take(&mut *lock(&self.taken));
+    fn to_pass_on(&self, db: &TimedLock<Connection>, relays: &[NodeId]) -> Vec<Offer> {
+        let mut taken = std::mem::take(&mut *lock(&self.taken)).entries;
+        // The relays that an offer of each kind may go to now.
+        let free = |of: Offered| -> Vec<&NodeId> {
+            let on_their_way = lock(&*self.on_their_way);
+            let free = |relay: &&NodeId| !on_their_way.contains(&((*relay).clone(), of));
+            relays.iter().filter(free).collect()
+        };
+        let to = free(Offered::Entries);
+        if to.is_empty() {
+            taken.clear();
+        }
         let offers: Vec<(NodeId, Vec<HeadAt>)> = {
+            let free = free(Offered::Heads);
             let heads = lock(&*self.heads);
-            relays
-                .iter()
+            free.into_iter()
                 .map(|relay| (relay.clone(), heads.to_offer(relay)))
                 .filter(|(_, heads)| !heads.is_empty())
                 .collect()
         };
-        if (taken.is_empty() && offers.is_empty()) || relays.is_empty() {
+        if taken.is_empty() && offers.is_empty() {
             return Vec::new();
         }
         // Each head that is offered, as it is kept: at most a page of them
@@ -1985,59 +2071,33 @@ impl RelayEntries {
                 })
                 .collect()
         };
-        let passed: Vec<(NodeId, Vec<RelayPush>)> = relays
-            .iter()
-            .filter_map(|relay| {
-                let heads = offers
-                    .iter()
-                    .find(|(to, _)| to == relay)
-                    .map(|(_, heads)| heads.as_slice())
-                    .unwrap_or_default();
-                let entries = taken
-                    .iter()
-                    .filter(|taken| taken.from.as_ref() != Some(relay))
-                    .map(|taken| (&taken.bytes, taken.channel))
-                    .chain(
-                        heads
-                            .iter()
-                            .filter_map(|(place, id)| kept.get(id).map(|bytes| (bytes, place[0]))),
-                    );
-                let mut messages: Vec<RelayPush> = Vec::new();
-                let mut bytes = 0;
-                for (entry, channel) in entries {
-                    let Some((held_since, used_at)) = times.get(&channel) else {
-                        continue;
-                    };
-                    let full = messages.last().is_none_or(|message| {
-                        message.entries.len() >= ENTRY_PAGE_MAX_ENTRIES as usize
-                            || bytes + entry.len() > SMALL_PAGE_BYTES
-                    });
-                    if full {
-                        messages.push(RelayPush {
-                            entries: Vec::new(),
-                        });
-                        bytes = 0;
-                    }
-                    bytes += entry.len();
-                    if let Some(message) = messages.last_mut() {
-                        message.entries.push(RelayEntry {
-                            entry: entry.clone(),
-                            held_since: *held_since,
-                            used_at: *used_at,
-                        });
-                    }
-                }
-                (!messages.is_empty()).then(|| (relay.clone(), messages))
-            })
-            .collect();
-        // An offer of heads is on its way to each relay that has one.
-        let mut heads = lock(&*self.heads);
-        for (relay, _) in offers {
-            if passed.iter().any(|(to, _)| *to == relay) {
-                heads.offered.insert(relay);
-            }
+        // The heads first: none waits behind other entries.
+        let mut begun: Vec<Offer> = Vec::new();
+        for (relay, heads) in offers {
+            let heads = heads
+                .iter()
+                .filter_map(|(place, id)| kept.get(id).map(|bytes| (bytes, place[0])));
+            let messages = in_messages(heads, &times);
+            begun.extend(self.offer(&relay, Offered::Heads, messages));
         }
-        passed
+        for relay in to {
+            let entries = taken
+                .iter()
+                .filter(|taken| taken.from.as_ref() != Some(relay))
+                .map(|taken| (&taken.bytes, taken.channel));
+            let messages = in_messages(entries, &times);
+            begun.extend(self.offer(relay, Offered::Entries, messages));
+        }
+        begun
+    }
+
+    /// The offer of `messages` to `relay`, where there is anything in it and
+    /// none of its kind is on its way there.
+    fn offer(&self, relay: &NodeId, of: Offered, messages: Vec<RelayPush>) -> Option<Offer> {
+        if messages.is_empty() {
+            return None;
+        }
+        Offer::begin(&self.on_their_way, relay, of, messages)
     }
 
     /// `relay` answered for each entry of `message`, which was passed on
@@ -2052,12 +2112,42 @@ impl RelayEntries {
             .collect();
         lock(heads).answered(relay, &ids);
     }
+}
 
-    /// The offer on its way to `relay` ended: what it did not answer for
-    /// is offered again at the next offer.
-    fn offer_ended(heads: &Mutex<WaitingHeads>, relay: &NodeId) {
-        lock(heads).ended(relay);
+/// `entries`, each with its channel, as the messages they are passed on in:
+/// a small page's worth to a message, and each entry with the two times of
+/// its channel in `times`. An entry of a channel that is not there, dropped
+/// since, is left out.
+fn in_messages<'a>(
+    entries: impl Iterator<Item = (&'a Vec<u8>, [u8; 32])>,
+    times: &ChannelTimes,
+) -> Vec<RelayPush> {
+    let mut messages: Vec<RelayPush> = Vec::new();
+    let mut bytes = 0;
+    for (entry, channel) in entries {
+        let Some((held_since, used_at)) = times.get(&channel) else {
+            continue;
+        };
+        let full = messages.last().is_none_or(|message| {
+            message.entries.len() >= ENTRY_PAGE_MAX_ENTRIES as usize
+                || bytes + entry.len() > SMALL_PAGE_BYTES
+        });
+        if full {
+            messages.push(RelayPush {
+                entries: Vec::new(),
+            });
+            bytes = 0;
+        }
+        bytes += entry.len();
+        if let Some(message) = messages.last_mut() {
+            message.entries.push(RelayEntry {
+                entry: entry.clone(),
+                held_since: *held_since,
+                used_at: *used_at,
+            });
+        }
     }
+    messages
 }
 
 /// A relay that the operator lists, as this relay asks it: one request on
@@ -2370,28 +2460,31 @@ impl RelayEntries {
     /// is not tried again, but for a head: it pulls what it lacks. A head
     /// is offered again at the next offer until the relay has answered for
     /// it (decision 2026-10-24 (removal), rule 17).
+    ///
+    /// Each offer has a task of its own, which sends its messages one after
+    /// another. It ends with the first that is not answered as it should
+    /// be, and with the task, however that ends ([`Offer`]).
     pub fn pass_on(&self, db: &TimedLock<Connection>, relays: Vec<(NodeId, quinn::Connection)>) {
         let _relays = taking(Kind::Relays);
         let keys: Vec<NodeId> = relays.iter().map(|(relay, _)| relay.clone()).collect();
-        for (relay, messages) in self.to_pass_on(db, &keys) {
-            let Some((_, conn)) = relays.iter().find(|(key, _)| *key == relay) else {
-                Self::offer_ended(&self.heads, &relay);
+        for mut offer in self.to_pass_on(db, &keys) {
+            let Some((_, conn)) = relays.iter().find(|(key, _)| *key == offer.to) else {
                 continue;
             };
             let conn = conn.clone();
             let heads = self.heads.clone();
             tokio::spawn(async move {
+                let messages = std::mem::take(&mut offer.messages);
+                let relay = &offer.to;
                 for message in messages {
                     let entries = message.entries.len();
-                    let answered = outbound::ask(
-                        &conn,
-                        Protocol::RelayEntries,
-                        &WireMessage::RelayPush(message.clone()),
-                    )
-                    .await;
+                    let request = WireMessage::RelayPush(message);
+                    let answered = outbound::ask(&conn, Protocol::RelayEntries, &request).await;
                     match answered {
                         Ok(WireMessage::EntryPushed(pushed)) if pushed.answers.len() == entries => {
-                            Self::heads_answered(&heads, &relay, &message);
+                            if let WireMessage::RelayPush(message) = &request {
+                                Self::heads_answered(&heads, relay, message);
+                            }
                             let stored = pushed
                                 .answers
                                 .iter()
@@ -2409,7 +2502,6 @@ impl RelayEntries {
                         }
                     }
                 }
-                Self::offer_ended(&heads, &relay);
             });
         }
     }
@@ -2561,10 +2653,10 @@ pub fn listed_and_connected(
 ) -> Vec<(NodeId, quinn::Connection)> {
     entries
         .listed()
-        .into_iter()
+        .iter()
         .filter_map(|relay| {
-            let conn = conn_mgr.get_connection(&relay)?.clone();
-            Some((relay, conn))
+            let conn = conn_mgr.get_connection(relay)?.clone();
+            Some((relay.clone(), conn))
         })
         .collect()
 }
@@ -2617,7 +2709,7 @@ mod tests {
     use cordelia_crypto::entry::{Entry, Inside, Value};
     use cordelia_crypto::identity::NodeIdentity;
     use cordelia_crypto::proof;
-    use cordelia_network::bootstrap::RelayAddr;
+    use cordelia_network::bootstrap::Relay as SetUp;
     use cordelia_network::messages::EntryRefused;
 
     const NOW: i64 = 1_800_000_000;
@@ -2700,25 +2792,19 @@ mod tests {
     /// numbered `listed` by key, and one relay more by its address alone:
     /// the one at address 200.
     fn relay_of(max_bytes: u64, listed: &[u8]) -> Relay {
-        let mut relays: Vec<RelayAddr> = listed
+        let mut relays: Vec<SetUp> = listed
             .iter()
-            .map(|n| RelayAddr {
+            .map(|n| SetUp {
                 host: format!("relay{n}.example:9474"),
-                addr: std::net::SocketAddr::new(address(*n), 9474),
                 key: Some(peer(*n).0),
             })
             .collect();
-        relays.push(RelayAddr {
+        relays.push(SetUp {
             host: "keyless.example:9474".into(),
-            addr: std::net::SocketAddr::new(address(200), 9474),
             key: None,
         });
         Relay {
-            entries: RelayEntries::new(
-                max_bytes,
-                Arc::new(std::sync::RwLock::new(relays)),
-                Duration::from_secs(600),
-            ),
+            entries: RelayEntries::new(max_bytes, &relays, Duration::from_secs(600)),
             db: TimedLock::new(cordelia_storage::db::open_in_memory().unwrap()),
             rates: Mutex::new(Rates::default()),
         }
@@ -5832,6 +5918,18 @@ mod tests {
         ]
     }
 
+    impl Relay {
+        /// What the relay offers `relays` now, as the messages for each. The
+        /// offers end as they are read.
+        fn passes_on(&self, relays: &[NodeId]) -> Vec<(NodeId, Vec<RelayPush>)> {
+            self.entries
+                .to_pass_on(&self.db, relays)
+                .into_iter()
+                .map(|offer| (offer.to.clone(), offer.messages.clone()))
+                .collect()
+        }
+    }
+
     /// The messages that wait for the relay numbered `n`, as the entries
     /// in them: each as its bytes, with the two times it is passed on
     /// with.
@@ -5855,7 +5953,7 @@ mod tests {
             held_since,
             used_at,
         };
-        assert!(at.entries.to_pass_on(&at.db, &both).is_empty());
+        assert!(at.passes_on(&both).is_empty());
 
         // From a device: pushed, and shown. To both relays.
         let (one, two) = (small(1, 1, 5), small(2, 1, 5));
@@ -5865,7 +5963,7 @@ mod tests {
         // an older one, and one that is refused.
         pushed(at.push(1, vec![one.to_wire(), small(1, 1, 4).to_wire(), vec![1]]));
         assert_eq!(shown(at.show(1, two.to_wire())), ShowAnswer::Held);
-        let waiting = at.entries.to_pass_on(&at.db, &both);
+        let waiting = at.passes_on(&both);
         for n in [8, 9] {
             assert_eq!(
                 waiting_for(&waiting, n),
@@ -5874,7 +5972,7 @@ mod tests {
             );
         }
         // Once: nothing waits afterwards.
-        assert!(at.entries.to_pass_on(&at.db, &both).is_empty());
+        assert!(at.passes_on(&both).is_empty());
 
         // From a relay it works with, with that relay's word for the two
         // times: to the other, with the times as this relay holds them
@@ -5894,7 +5992,7 @@ mod tests {
         // And one that the same relay pushes on the stream of entries.
         let four = small(4, 1, 5);
         pushed(at.push(8, vec![four.to_wire()]));
-        let waiting = at.entries.to_pass_on(&at.db, &both);
+        let waiting = at.passes_on(&both);
         assert!(waiting_for(&waiting, 8).is_empty());
         assert_eq!(
             waiting_for(&waiting, 9),
@@ -5907,18 +6005,18 @@ mod tests {
         // Only to the relays that are connected. What waited while none
         // was is not kept: it is pulled.
         pushed(at.push(1, vec![small(5, 1, 5).to_wire()]));
-        let waiting = at.entries.to_pass_on(&at.db, &both[1..]);
+        let waiting = at.passes_on(&both[1..]);
         assert!(waiting_for(&waiting, 8).is_empty());
         assert_eq!(waiting_for(&waiting, 9).len(), 1);
         pushed(at.push(1, vec![small(6, 1, 5).to_wire()]));
-        assert!(at.entries.to_pass_on(&at.db, &[]).is_empty());
-        assert!(at.entries.to_pass_on(&at.db, &both).is_empty());
+        assert!(at.passes_on(&[]).is_empty());
+        assert!(at.passes_on(&both).is_empty());
 
         // An entry of a channel that was dropped since is passed on to
         // nobody.
         pushed(at.push(1, vec![small(7, 1, 5).to_wire()]));
         relay::make_room(&lock(&at.db), 0).unwrap();
-        assert!(at.entries.to_pass_on(&at.db, &both).is_empty());
+        assert!(at.passes_on(&both).is_empty());
 
         // A small page's worth to a message: 150 small entries are two,
         // and 20 of the largest are twenty, one each.
@@ -5928,12 +6026,12 @@ mod tests {
                 .collect();
             pushed(at.push(8, entries));
         }
-        let waiting = at.entries.to_pass_on(&at.db, &both);
+        let waiting = at.passes_on(&both);
         let sizes: Vec<usize> = waiting_for(&waiting, 9).iter().map(Vec::len).collect();
         assert_eq!(sizes, [100, 50]);
         pushed(at.push(8, (1..=13).map(|d| largest(11, d).to_wire()).collect()));
         pushed(at.push(8, (14..=20).map(|d| largest(11, d).to_wire()).collect()));
-        let waiting = at.entries.to_pass_on(&at.db, &both);
+        let waiting = at.passes_on(&both);
         let sizes: Vec<usize> = waiting_for(&waiting, 9).iter().map(Vec::len).collect();
         assert_eq!(
             sizes, [1; 20],
@@ -5950,7 +6048,7 @@ mod tests {
         // pass on.
         let alone = relay();
         pushed(alone.push(1, vec![one.to_wire()]));
-        assert!(lock(&alone.entries.taken).is_empty());
+        assert!(lock(&alone.entries.taken).entries.is_empty());
     }
 
     /// A relay that is asked by this relay, in this process: each request
@@ -6108,7 +6206,7 @@ mod tests {
 
         // What it pulled waits to be passed on to the relays it works
         // with, and not back to the one it came from.
-        let waiting = this.entries.to_pass_on(&this.db, &[peer(8)]);
+        let waiting = this.passes_on(&[peer(8)]);
         assert!(waiting.is_empty());
 
         // The other relay drops a channel and takes it again, with one
@@ -6146,6 +6244,39 @@ mod tests {
         assert!(link.pulls().is_empty());
         assert_eq!(lock(&this.entries.places).total(), 4);
         assert_eq!(this.held(5).unwrap().bytes, 2 * SMALL);
+    }
+
+    /// A relay whose place in a channel is above the highest that the relay
+    /// it works with tells of asks for the channel from its start (decision
+    /// 2026-10-04 §2.4, items 3 and 6): that relay's store was restored from
+    /// a backup, or another answered in its place for a while. It would
+    /// otherwise be taken to lack nothing until the count passed its place.
+    #[tokio::test]
+    async fn a_relay_whose_place_is_past_the_others_last_pulls_from_the_start() {
+        // Each lists the other: this one is number 9 there.
+        let other = relay_of(u64::MAX, &[9]);
+        let this = relay_of(u64::MAX, &[8]);
+        let link = Link::to(&other);
+        other.hold(&small(1, 1, 5), now());
+        this.entries.pull_from(&link, peer(8), &this.db).await;
+        let mark = other.held(1).unwrap().mark;
+        assert_eq!(link.pulls(), [(channel(1), mark, 0)]);
+        // At its last place there is nothing to ask for.
+        this.entries.pull_from(&link, peer(8), &this.db).await;
+        assert!(link.pulls().is_empty());
+
+        let past = Place {
+            mark,
+            after: 9,
+            not_before: None,
+        };
+        lock(&this.entries.places).keep(&peer(8), channel(1), past);
+        other.hold(&small(1, 2, 5), now());
+        this.entries.pull_from(&link, peer(8), &this.db).await;
+        assert_eq!(link.pulls(), [(channel(1), mark, 0)]);
+        assert_eq!(this.held(1).unwrap().bytes, 2 * SMALL);
+        let place = lock(&this.entries.places).get(&peer(8), &channel(1));
+        assert_eq!(place.map(|place| place.after), Some(2));
     }
 
     /// A relay that pulls from a relay it works with is handed what
@@ -7889,47 +8020,43 @@ mod tests {
         let text = small(2, 1, 5);
         pushed(at.push(1, vec![text.to_wire()]));
 
-        // Relay 9 alone is connected: offered both heads and the text.
+        // Relay 9 alone is connected: offered both heads and the text, in an
+        // offer of each.
         let first = at.entries.to_pass_on(&at.db, &[peer(9)]);
-        assert_eq!(heads_in(&first, 9).len(), 3);
+        let of: Vec<Offered> = first.iter().map(|offer| offer.of).collect();
+        assert_eq!(of, [Offered::Heads, Offered::Entries]);
+        let heads: Vec<(NodeId, Vec<RelayPush>)> = vec![(peer(9), first[0].messages.clone())];
+        assert_eq!(heads_in(&heads, 9), both);
         // While that offer is on its way, nothing more is offered to it.
-        assert!(at.entries.to_pass_on(&at.db, &[peer(9)]).is_empty());
+        assert!(at.passes_on(&[peer(9)]).is_empty());
         // The offer ends unanswered: both heads are offered again, and the
         // text is not.
-        RelayEntries::offer_ended(&at.entries.heads, &peer(9));
-        let again = at.entries.to_pass_on(&at.db, &[peer(9)]);
+        drop(first);
+        let again = at.passes_on(&[peer(9)]);
         assert_eq!(heads_in(&again, 9), both);
         // Answered: offered to it no more.
         for message in &again[0].1 {
             RelayEntries::heads_answered(&at.entries.heads, &peer(9), message);
         }
-        RelayEntries::offer_ended(&at.entries.heads, &peer(9));
-        assert!(at.entries.to_pass_on(&at.db, &[peer(9)]).is_empty());
+        assert!(at.passes_on(&[peer(9)]).is_empty());
 
         // Relay 8, not connected when the relay took them, is offered the
         // laptop's change when it is: not the desktop's, which came from
         // it.
-        let to_8 = at.entries.to_pass_on(&at.db, &[peer(8), peer(9)]);
+        let to_8 = at.passes_on(&[peer(8), peer(9)]);
         assert_eq!(heads_in(&to_8, 8), [laptop.id()]);
         assert!(heads_in(&to_8, 9).is_empty());
-        RelayEntries::offer_ended(&at.entries.heads, &peer(8));
 
         // A settlement replaces both: they wait no more, and it does.
         let settles = change(1, 1, 4, 0x04, &[0x01, 0x02, 0x13, 0x23]);
         pushed(at.push(1, vec![settles.to_wire()]));
-        let after = at.entries.to_pass_on(&at.db, &[peer(8), peer(9)]);
+        let after = at.passes_on(&[peer(8), peer(9)]);
         assert_eq!(heads_in(&after, 8), [settles.id()]);
         assert_eq!(heads_in(&after, 9), [settles.id()]);
-        RelayEntries::offer_ended(&at.entries.heads, &peer(8));
-        RelayEntries::offer_ended(&at.entries.heads, &peer(9));
 
         // A head of a channel the relay dropped waits no more.
         relay::make_room(&lock(&at.db), 0).unwrap();
-        assert!(
-            at.entries
-                .to_pass_on(&at.db, &[peer(8), peer(9)])
-                .is_empty()
-        );
+        assert!(at.passes_on(&[peer(8), peer(9)]).is_empty());
         assert!(lock(&*at.entries.heads).heads.is_empty());
     }
 
@@ -7956,7 +8083,7 @@ mod tests {
         }
         let mut offered: Vec<[u8; 32]> = Vec::new();
         for _ in 0..heads.len() {
-            let passed = at.entries.to_pass_on(&at.db, &[peer(9)]);
+            let passed = at.passes_on(&[peer(9)]);
             if passed.is_empty() {
                 break;
             }
@@ -7979,7 +8106,6 @@ mod tests {
                 );
                 RelayEntries::heads_answered(&at.entries.heads, &peer(9), message);
             }
-            RelayEntries::offer_ended(&at.entries.heads, &peer(9));
         }
         let ids: Vec<[u8; 32]> = heads.iter().map(|head| head.id()).collect();
         assert_eq!(
@@ -8000,24 +8126,187 @@ mod tests {
         let at = relay_of(u64::MAX, &[9]);
         let (laptop, desktop) = made_apart(1);
         pushed(at.push(1, vec![laptop.to_wire()]));
-        let first = at.entries.to_pass_on(&at.db, &[peer(9)]);
+        let first = at.passes_on(&[peer(9)]);
         for message in &first[0].1 {
             RelayEntries::heads_answered(&at.entries.heads, &peer(9), message);
         }
-        RelayEntries::offer_ended(&at.entries.heads, &peer(9));
-        assert!(at.entries.to_pass_on(&at.db, &[peer(9)]).is_empty());
+        assert!(at.passes_on(&[peer(9)]).is_empty());
 
         // The device's address has been handed all it may be.
         lock(&at.rates).answered(&peer(2), address(2), MINUTE);
         assert_eq!(at.fetch_room(2), 0);
         assert!(matches!(at.show(2, desktop.to_wire()), Answer::NotNow));
         // It was stored, and waits for relay 9.
-        let offered: Vec<[u8; 32]> = waiting_for(&at.entries.to_pass_on(&at.db, &[peer(9)]), 9)
+        let offered: Vec<[u8; 32]> = waiting_for(&at.passes_on(&[peer(9)]), 9)
             .iter()
             .flatten()
             .map(|passed| Entry::from_wire(&passed.entry).unwrap().id())
             .collect();
         assert_eq!(offered, [desktop.id()]);
+    }
+
+    /// The IDs of the entries in `offer`, in order.
+    fn offered_in(offer: &Offer) -> Vec<[u8; 32]> {
+        let entries = offer.messages.iter().flat_map(|message| &message.entries);
+        entries
+            .map(|passed| Entry::from_wire(&passed.entry).unwrap().id())
+            .collect()
+    }
+
+    /// Decision 2026-10-22 (memory), rule 17. One offer of entries at a time
+    /// is on its way to a relay. What is taken meanwhile is not kept for it,
+    /// and goes to the other relay as before. A head has an offer of its
+    /// own, and goes at once. **And nothing is lost to the relay that was
+    /// slow:** one pull brings what it was not offered, an entry that was
+    /// written again meanwhile as it is now.
+    #[tokio::test]
+    async fn a_relay_is_offered_nothing_more_while_an_offer_is_on_its_way_and_pulls_the_rest() {
+        let at = relay_of(u64::MAX, &[8, 9]);
+        let both = [peer(8), peer(9)];
+        let takes = |entry: &CheckedEntry| {
+            assert_eq!(
+                pushed(at.push(1, vec![entry.to_wire()])),
+                [PushAnswer::Stored]
+            );
+        };
+        let to = |offers: &[Offer]| -> Vec<(NodeId, Vec<[u8; 32]>)> {
+            let of = |offer: &Offer| (offer.to.clone(), offered_in(offer));
+            offers.iter().map(of).collect()
+        };
+        let first = small(1, 1, 5);
+        takes(&first);
+        let mut slow = at.entries.to_pass_on(&at.db, &both);
+        assert_eq!(
+            to(&slow),
+            [(peer(8), vec![first.id()]), (peer(9), vec![first.id()])]
+        );
+        // Relay 8 answered. Relay 9 is slow: the offer to it stays.
+        slow.retain(|offer| offer.to == peer(9));
+
+        let (second, again) = (small(2, 1, 5), small(2, 1, 6));
+        for entry in [&second, &again] {
+            takes(entry);
+            assert_eq!(
+                to(&at.entries.to_pass_on(&at.db, &both)),
+                [(peer(8), vec![entry.id()])]
+            );
+        }
+        // A head does not wait behind that offer.
+        let (laptop, _) = made_apart(3);
+        takes(&laptop);
+        let heads = at.entries.to_pass_on(&at.db, &[peer(9)]);
+        assert_eq!(to(&heads), [(peer(9), vec![laptop.id()])]);
+        assert_eq!(heads[0].of, Offered::Heads);
+
+        // The offer ends: what is taken from then on is offered, and
+        // nothing of what was taken meanwhile.
+        drop(slow);
+        let third = small(4, 1, 5);
+        takes(&third);
+        assert_eq!(
+            to(&at.entries.to_pass_on(&at.db, &[peer(9)])),
+            [(peer(9), vec![third.id()])]
+        );
+
+        // Relay 9 took the first alone. One pull brings it the rest.
+        let slow_one = relay_of(u64::MAX, &[8]);
+        pushed(slow_one.push(8, vec![first.to_wire()]));
+        let link = Link::to(&at);
+        slow_one
+            .entries
+            .pull_from(&link, peer(8), &slow_one.db)
+            .await;
+        let holds = |entry: &CheckedEntry| {
+            let place = (&entry.channel, &entry.slot, &entry.author);
+            relay::kept_entry(&lock(&slow_one.db), place, &entry.id())
+                .unwrap()
+                .is_some()
+        };
+        for entry in [&first, &again, &laptop, &third] {
+            assert!(holds(entry));
+        }
+        assert!(!holds(&second), "what was written over is not handed");
+    }
+
+    /// Decision 2026-10-22 (memory), rule 17. What waits for the next offer,
+    /// and so what one offer holds, is within RELAY_OFFER_MAX_BYTES, however
+    /// much the relay takes between two offers. The other relays pull the
+    /// rest.
+    #[test]
+    fn what_waits_for_an_offer_is_bounded() {
+        let at = relay_of(u64::MAX, &[9]);
+        let entry = largest(1, 5);
+        at.hold(&entry, NOW);
+        let bytes = entry.to_wire().len();
+        let fit = RELAY_OFFER_MAX_BYTES / bytes;
+        at.entries.took(std::iter::repeat_n(&entry, 3 * fit), None);
+        assert_eq!(lock(&at.entries.taken).bytes, fit * bytes);
+        let offers = at.entries.to_pass_on(&at.db, &[peer(9)]);
+        assert_eq!(offered_in(&offers[0]).len(), fit);
+        // The next offer has the whole room again.
+        drop(offers);
+        at.entries.took(std::iter::repeat_n(&entry, 2), None);
+        assert_eq!(
+            offered_in(&at.entries.to_pass_on(&at.db, &[peer(9)])[0]).len(),
+            2
+        );
+    }
+
+    /// Decision 2026-10-22 (memory), rule 17, on a connection as the node
+    /// makes it. A relay that answers nothing is sent the first message of
+    /// the first offer, and nothing more at the offers after it. The offer
+    /// ends with its connection, and the relay is offered what is taken
+    /// then.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_relay_that_does_not_answer_is_sent_one_message() {
+        let run = async {
+            let mut seed = [0xee; 32];
+            seed[0] = 8;
+            let other = NodeIdentity::from_seed(seed).unwrap();
+            assert_eq!(NodeId(other.public_key()), peer(8));
+            let end = |of: &NodeIdentity| {
+                transport::create_endpoint(of, "127.0.0.1:0".parse().unwrap()).unwrap()
+            };
+            let there = end(&other);
+            let listed = transport::listed_configs(&other).unwrap();
+            there.set_server_config(Some((*listed.server).clone()));
+            let here = end(&NodeIdentity::generate().unwrap());
+            let to = there.local_addr().unwrap();
+            let connected = async || {
+                let accepting = async { there.accept().await.unwrap().await.unwrap() };
+                let dialling = async { here.connect(to, "cordelia").unwrap().await.unwrap() };
+                tokio::join!(accepting, dialling)
+            };
+            let at = relay_of(u64::MAX, &[8]);
+            let entry = largest(1, 5);
+            at.hold(&entry, now());
+            let offers = |conn: &quinn::Connection| {
+                at.entries.took(std::iter::repeat_n(&entry, 5), None);
+                at.entries.pass_on(&at.db, vec![(peer(8), conn.clone())]);
+            };
+
+            let (theirs, ours) = connected().await;
+            for _ in 0..6 {
+                offers(&ours);
+            }
+            let held = theirs.accept_bi().await.unwrap();
+            let more = tokio::time::timeout(Duration::from_secs(1), theirs.accept_bi()).await;
+            assert!(more.is_err(), "a second message is on its way");
+            assert_eq!(lock(&*at.entries.on_their_way).len(), 1);
+            assert!(lock(&at.entries.taken).entries.is_empty());
+
+            // The connection ends, and the offer with it.
+            theirs.close(0u32.into(), b"");
+            drop(held);
+            while !lock(&*at.entries.on_their_way).is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let (theirs, ours) = connected().await;
+            offers(&ours);
+            theirs.accept_bi().await.unwrap();
+        };
+        let ended = tokio::time::timeout(Duration::from_secs(60), run).await;
+        ended.expect("it ends within a minute");
     }
 
     /// Rule 16 where the relay keeps eight heads (the review of slice 6,

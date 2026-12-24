@@ -317,6 +317,12 @@ pub fn apply_secret(
             "UPDATE person_secrets SET left_at = ?1 WHERE left_at IS NULL",
             params![now],
         )?;
+        // What the sweeps kept is of the generation left, and goes with
+        // its secret (decision 2026-10-04 §2.3, "What a sweep keeps").
+        conn.execute(
+            "UPDATE swept_revisions SET left_at = ?1 WHERE left_at IS NULL",
+            params![now],
+        )?;
         conn.execute(
             "INSERT INTO person_secrets (number, secret, left_at) VALUES (?1, ?2, NULL)",
             params![i64::try_from(number).unwrap_or(i64::MAX), secret.as_slice()],
@@ -360,8 +366,11 @@ pub fn keep_left_secret(
 
 /// Forget each secret that the device left 90 days ago or longer, by its
 /// own clock: `now` is that clock, in seconds. The secret it has applied
-/// is never forgotten here. Returns how many were forgotten.
+/// is never forgotten here. Returns how many were forgotten. What the
+/// sweeps kept of those generations goes with them (decision 2026-10-04
+/// §2.3, "What a sweep keeps").
 pub fn forget_left_secrets(conn: &Connection, now: i64) -> Result<usize, CordeliaError> {
+    crate::entries::forget_swept_left(conn, now.saturating_sub(KEPT_SECS))?;
     conn.execute(
         "DELETE FROM person_secrets WHERE left_at IS NOT NULL AND left_at + ?1 <= ?2",
         params![KEPT_SECS, now],
@@ -373,6 +382,7 @@ pub fn forget_left_secrets(conn: &Connection, now: i64) -> Result<usize, Cordeli
 /// leaves the phrase it followed, and starts afresh under another
 /// (decision 2026-10-04 §4.2, §5.1). Returns how many were forgotten.
 pub fn forget_secrets(conn: &Connection) -> Result<usize, CordeliaError> {
+    crate::entries::forget_all_swept(conn)?;
     conn.execute("DELETE FROM person_secrets", [])
         .map_err(storage)
 }
@@ -979,6 +989,18 @@ pub fn removed_keys(conn: &Connection) -> Result<Vec<[u8; 32]>, CordeliaError> {
         .prepare("SELECT key FROM person_removed_keys ORDER BY key ASC")
         .map_err(storage)?;
     let rows = stmt.query_map([], |row| row.get(0)).map_err(storage)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(storage)
+}
+
+/// Every key the device keeps as removed, in order of key, with when it
+/// came to know that it was.
+pub fn removed_keys_seen(conn: &Connection) -> Result<Vec<([u8; 32], i64)>, CordeliaError> {
+    let mut stmt = conn
+        .prepare("SELECT key, seen_at FROM person_removed_keys ORDER BY key ASC")
+        .map_err(storage)?;
+    let rows = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(storage)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(storage)
 }
 

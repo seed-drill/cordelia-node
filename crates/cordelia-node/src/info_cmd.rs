@@ -6,7 +6,7 @@ use super::*;
 pub(crate) fn cmd_peers(config_path: &str, json: bool) -> anyhow::Result<()> {
     let resp = api_get(config_path, "/api/v1/peers")?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&resp)?);
+        println!("{}", out::json(&resp)?);
         return Ok(());
     }
     let peers = resp["peers"].as_array().cloned().unwrap_or_default();
@@ -51,7 +51,9 @@ pub(crate) fn cmd_peers(config_path: &str, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One line saying where a configured relay stands.
+/// One line saying where a configured relay stands. Whatever answered at
+/// its address may have chosen words in the reason: it is one line all the
+/// same (decision 2026-10-04 §16).
 pub(crate) fn relay_line(r: &serde_json::Value) -> String {
     let host = r["host"].as_str().unwrap_or("-");
     let ago = |k: &str| r[k].as_u64().map(format_uptime);
@@ -63,7 +65,7 @@ pub(crate) fn relay_line(r: &serde_json::Value) -> String {
         line.push_str(&format!(", last tried {t} ago"));
     }
     if let Some(why) = r["error"].as_str() {
-        line.push_str(&format!(" ({why})"));
+        line.push_str(&format!(" ({})", history_cmd::printable(why)));
     }
     line
 }
@@ -201,7 +203,7 @@ pub(crate) fn cmd_stats(config_path: &str, json: bool) -> anyhow::Result<()> {
                 "content_bytes_stored": held.content_bytes,
             });
         }
-        println!("{}", serde_json::to_string_pretty(&out)?);
+        println!("{}", out::json(&out)?);
         return Ok(());
     }
 

@@ -79,7 +79,7 @@
 //! to a relay by a rule of its own (§7.3). What it kept of each relay for
 //! a channel that it left goes with the channel.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Connection;
 use zeroize::{Zeroize, Zeroizing};
@@ -190,16 +190,10 @@ pub enum PersonError {
     NotAllRead,
 
     #[error(
-        "sync is on here, and this device is alone under a recovery phrase. Run `cordelia sync \
-         off` first. Then it takes two acts to send its folders to other devices."
+        "sync is on here, and this device is alone under a recovery phrase. To join other devices, \
+         run `cordelia sync off` first. Then run this again."
     )]
     SyncIsOn,
-
-    #[error(
-        "you typed 8 device IDs at `cordelia accept` on this device in the last hour, and this \
-         device refuses a ninth. Each device ID keeps its place for one hour after you type it."
-    )]
-    TooManyTypedKeys,
 
     #[error("this device does not have the name {0}")]
     NameNotHeld(String),
@@ -251,6 +245,15 @@ pub enum PersonError {
          Then add it again from one of your devices."
     )]
     TwinInBothLists(String),
+
+    /// Decision 2026-10-24 (removal), rule 6: the name that the person gave
+    /// the key as another person's.
+    #[error(
+        "you gave that device ID the name {0:?} in your shared channels. So it is another \
+         person's device, and is not added as yours. If it is yours, take the name away first. \
+         Run `cordelia label <device ID> --none`. Then add it."
+    )]
+    AnotherPersons(String),
 
     #[error(
         "this device cannot add a device. It was added after the last change, by a device that \
@@ -679,6 +682,22 @@ pub(crate) fn know_removed(
 /// the last change). Its cost: a device the removed one added honestly
 /// comes back under a new key. Done from the moment the device knows, and
 /// again whenever what it knows grows. Says whether anything changed.
+///
+/// **It removes real devices, and passes over two kinds of key** (the
+/// person's ruling of 23 December). No record of either counts, so neither
+/// is handed the secret of the next change.
+///
+/// - A key that never counted here: no record made it a device, and it is
+///   as any key this device was never told of.
+/// - A key that a label in force names as another person's, where a device
+///   that still counts made the label ([`crate::lists::anothers`]). It is
+///   read again on each pass, as records are counted for nothing: a label
+///   by a device that the removed one added, at any depth, comes to name
+///   nobody.
+///
+/// What such a key wrote and added is cut with its adder's all the same,
+/// for as long as its record is kept: until the carry that leaves the
+/// change ([`passed_over`]).
 pub(crate) fn judge_records_by_their_cut(
     conn: &Connection,
     own: &[u8; 32],
@@ -691,13 +710,12 @@ pub(crate) fn judge_records_by_their_cut(
     let generation = (link.number, link.hash);
     let mut changed = false;
     let mut kept_anew: Vec<[u8; 32]> = Vec::new();
-    // A key and its twin are one key ([`Holder`]): each spare below spares
-    // the twin of the key it names too.
-    let twin = |key: &[u8; 32]| {
-        let mut twin = *key;
-        twin[31] ^= 0x80;
-        twin
-    };
+    // Each key that counts by a record here before any is judged.
+    let counted: BTreeSet<[u8; 32]> = held_rows::additions(conn)?
+        .iter()
+        .filter(|record| record.counted)
+        .map(|record| record.key)
+        .collect();
     loop {
         let cuts = crate::cut::Cuts::read(conn)?;
         // The devices that count, those the statement lists among them: a
@@ -710,26 +728,20 @@ pub(crate) fn judge_records_by_their_cut(
             &held_rows::additions(conn)?,
         )?
         .devices_held();
+        // Lists that cannot be read name nobody: a removal is known all the
+        // same, and removes what it would with no label.
+        let anothers: Holders = crate::lists::anothers(conn)
+            .unwrap_or_default()
+            .iter()
+            .map(|one| one.key)
+            .collect();
         let mut again = false;
         for record in held_rows::additions(conn)? {
             if !cuts.cuts_an_addition(&record.adder, &generation) {
                 continue;
             }
-            // A key that a removal of the adder lists as a device is the
-            // person's by the phrase: it holds the secret by that change,
-            // and not by the record alone.
-            if cuts.listed_toward_a_removal(&record.adder, &record.key)
-                || cuts.listed_toward_a_removal(&record.adder, &twin(&record.key))
-            {
-                continue;
-            }
-            // Nor is a key that the person, at the terminal of a recovery
-            // made here, said is a device they still have: shown with the
-            // phrase, it is theirs by their answer, and is added again by
-            // the record of 2026-10-04, section 9, step 6.
-            if held_rows::is_kept_by_answer(conn, &record.key)?
-                || held_rows::is_kept_by_answer(conn, &twin(&record.key))?
-            {
+            // A key that the person kept is not removed.
+            if kept_by_the_person(conn, &cuts, &record)? {
                 continue;
             }
             // Nor, on this device, its own key: rule 6 is against keys
@@ -750,7 +762,13 @@ pub(crate) fn judge_records_by_their_cut(
                 held_rows::uncount_addition(conn, record.seen)?;
                 again = true;
             }
-            if held_rows::keep_removed_added_by(conn, &record.key, &record.adder, now)? {
+            if !counted.contains(&record.key) || anothers.holds(&record.key) {
+                continue;
+            }
+            // Kept with the removed key that it goes back to: one passed
+            // over between them is known by its record alone.
+            let by = cuts.removed_adder(&record.adder);
+            if held_rows::keep_removed_added_by(conn, &record.key, &by, now)? {
                 kept_anew.push(record.key);
                 again = true;
             }
@@ -764,6 +782,73 @@ pub(crate) fn judge_records_by_their_cut(
             return Ok(changed);
         }
         changed = true;
+    }
+}
+
+/// Whether the person kept the key that `record` adds, though a removed
+/// device signed it (decision 2026-10-24 (removal), rule 6). A key and its
+/// twin are one key ([`Holder`]), and each spares the other.
+fn kept_by_the_person(
+    conn: &Connection,
+    cuts: &crate::cut::Cuts,
+    record: &KeptAddition,
+) -> Result<bool, PersonError> {
+    let mut twin = record.key;
+    twin[31] ^= 0x80;
+    for key in [&record.key, &twin] {
+        // A key that a removal of the adder lists as a device is the
+        // person's by the phrase: it holds the secret by that change, and
+        // not by the record alone. So is a key that the person, at the
+        // terminal of a recovery made here, said is a device they still
+        // have: shown with the phrase, it is theirs by their answer, and is
+        // added again by the record of 2026-10-04, section 9, step 6.
+        if cuts.listed_toward_a_removal(&record.adder, key)
+            || held_rows::is_kept_by_answer(conn, key)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Each key that a removed device's record adds and that rule 6 passes over
+/// (decision 2026-10-24 (removal), rules 6 and 7), with its adder: it is no
+/// removed key, and what it wrote and added is cut with its adder's. It may
+/// have counted on another device, whose edit over its late text this
+/// device took. `cuts` are those of the removed keys. A key is found from
+/// the records kept of the change followed, so it is cut at the carry that
+/// leaves that change, and the records go with it. One that counts, by a
+/// device that stays, or that the person kept is none, nor is the twin of
+/// one that counts.
+pub(crate) fn passed_over(
+    conn: &Connection,
+    cuts: &crate::cut::Cuts,
+) -> Result<BTreeMap<[u8; 32], [u8; 32]>, PersonError> {
+    let mut passed: BTreeMap<[u8; 32], [u8; 32]> = BTreeMap::new();
+    let kept = held_rows::additions(conn)?;
+    if !kept.iter().any(|one| cuts.of_key(&one.adder).is_some()) {
+        return Ok(passed);
+    }
+    let Some(held) = held(conn)? else {
+        return Ok(passed);
+    };
+    let devices = counting(conn, &held.statement.statement, &kept)?.devices_held();
+    loop {
+        let mut found = false;
+        for one in &kept {
+            let known = |key: &[u8; 32]| cuts.of_key(key).is_some() || passed.contains_key(key);
+            if known(&one.adder)
+                && !known(&one.key)
+                && !devices.holds(&one.key)
+                && !kept_by_the_person(conn, cuts, one)?
+            {
+                passed.insert(one.key, one.adder);
+                found = true;
+            }
+        }
+        if !found {
+            return Ok(passed);
+        }
     }
 }
 
@@ -1001,6 +1086,9 @@ pub enum NotCounted {
 /// by was signed by a device added since, and no number of records by
 /// another device takes that from the key.
 ///
+/// [`see_additions_at_once`] goes by the same rules for many records: a
+/// change to them here is made there too.
+///
 /// What is returned is what the record was when it was seen. A caller that
 /// asks how many keys came to count with it reads [`who_counts`] before
 /// and after.
@@ -1050,6 +1138,120 @@ pub fn see_addition(
         keep_to_the_bound(conn, statement)?;
         Ok(seen)
     })
+}
+
+/// [`see_addition`] of many records, for a reader that keeps none yet and is
+/// handed all of them at once: a recovery's look at the generation it
+/// recovers from (decision 2026-10-17 (recovery), rule 14.7). **They are
+/// judged together, once they have all been read,** and not each time one is
+/// added: a device that counts can sign as many as a channel holds.
+///
+/// What the reader keeps then is what it would keep had it seen them one
+/// after another, in their order: who counts goes by the first record in the
+/// order that would count as things stand, and the bound of 256 by the order
+/// of keeping, which does not turn on when a record was seen.
+///
+/// Says of each whether it is a record that is seen at all: it verifies, is
+/// made under the statement applied, and is signed by a key that counts.
+pub(crate) fn see_additions_at_once(
+    conn: &Connection,
+    records: &[SignedAddition],
+    now: i64,
+) -> Result<Vec<bool>, PersonError> {
+    in_one(conn, || {
+        let held = held(conn)?.ok_or(PersonError::FollowsNoPhrase)?;
+        if held.state != State::Applied {
+            return Err(PersonError::Stopped(held.state));
+        }
+        let statement = &held.statement.statement;
+        let link = statement.link()?;
+        let mut kept = held_rows::additions(conn)?;
+        let had = kept.len();
+        let mut once: BTreeSet<Vec<u8>> = kept.iter().map(|row| row.record.clone()).collect();
+        let mut stands = Vec::with_capacity(records.len());
+        for record in records {
+            let added = &record.addition;
+            let is_one = added.under == link && record.verify().is_ok();
+            stands.push(is_one);
+            let bytes = record.to_bytes()?;
+            if is_one && once.insert(bytes.clone()) {
+                kept.push(KeptAddition {
+                    seen: i64::MAX,
+                    record: bytes,
+                    key: added.device.key,
+                    adder: added.adder,
+                    counted: false,
+                    seen_at: now,
+                });
+            }
+        }
+        // Which count: the first in the order that would, and then again
+        // from the first, since each that counts may let another. One that
+        // does not for another reason than its signer never comes to.
+        let mut open: Vec<usize> = (0..kept.len()).filter(|n| !kept[*n].counted).collect();
+        let counting = loop {
+            #[cfg(test)]
+            tests::JUDGED_AT_ONCE.with(|judged| judged.set(judged.get() + 1));
+            let counting = counting(conn, statement, &kept)?;
+            let mut counts = None;
+            open.retain(|n| {
+                if counts.is_some() {
+                    return true;
+                }
+                match counting.judge(&kept[*n].key, &kept[*n].adder) {
+                    AdditionSeen::Counted => {
+                        counts = Some(*n);
+                        false
+                    }
+                    seen => seen == AdditionSeen::NotCounted(NotCounted::MayNotAdd),
+                }
+            });
+            match counts {
+                Some(n) => kept[n].counted = true,
+                None => break counting,
+            }
+        };
+        for (stands, record) in stands.iter_mut().zip(records) {
+            *stands &= counting.counts(&record.addition.adder);
+        }
+        let anew: Vec<&KeptAddition> = kept[had..]
+            .iter()
+            .filter(|row| counting.counts(&row.adder))
+            .collect();
+        // To the bound, in the order of keeping, which is worked out once.
+        let all: Vec<KeptAddition> = kept[..had]
+            .iter()
+            .chain(anew.iter().copied())
+            .cloned()
+            .collect();
+        let order = in_the_order_of_keeping(statement, &counting, &all);
+        let first: BTreeSet<&[u8]> = order
+            .iter()
+            .take(MAX_NOT_COUNTED_RECORDS)
+            .map(|row| row.record.as_slice())
+            .collect();
+        for row in anew {
+            if row.counted || first.contains(row.record.as_slice()) {
+                held_rows::keep_addition(
+                    conn,
+                    &row.record,
+                    &row.key,
+                    &row.adder,
+                    row.counted,
+                    now,
+                )?;
+            }
+        }
+        Ok(stands)
+    })
+}
+
+/// How many times this thread has asked who counts of records that were
+/// judged together, and has worked out the order of keeping.
+#[cfg(test)]
+pub(crate) fn worked_out() -> (usize, usize) {
+    let judged = tests::JUDGED_AT_ONCE.with(std::cell::Cell::get);
+    (judged, tests::ORDERS_WORKED_OUT.with(std::cell::Cell::get))
 }
 
 /// Keep the records that are not counted, under `statement`, to their
@@ -2517,7 +2719,7 @@ pub fn apply_made(
 /// What the command that makes a phrase hands the node (decision
 /// 2026-10-04 §5, §5.2): never the words, and nothing that signs or
 /// seals.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FirstMade {
     /// The change entry of statement 1: the statement, the new secret
     /// sealed to the one device it lists, and the part for the phrase.
@@ -2525,6 +2727,15 @@ pub struct FirstMade {
     /// The statement key, which every device that follows the phrase is
     /// given, and which opens the statement in each change entry.
     pub statement_key: [u8; 32],
+}
+
+// The statement key is not printed for debugging.
+impl std::fmt::Debug for FirstMade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FirstMade")
+            .field("entry", &self.entry)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Make the first statement of `phrase` for the device whose key is
@@ -3060,9 +3271,6 @@ fn come_to(
     // The look of a recovery was of the statement that is left: under
     // this one the device carried what it holds, in this transaction.
     meta::remove(conn, meta::PERSON_LOOK_PENDING)?;
-    // A name that a device lists in the generation it has come to, or
-    // that it left 90 days ago, is noted no more.
-    held_rows::forget_names_before(conn, Some(now))?;
     Ok(applied)
 }
 
@@ -3670,12 +3878,19 @@ impl Drop for Begun<'_> {
 }
 
 #[cfg(test)]
+mod removal_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[allow(unused_imports)]
     use crate::several::{Kept, kept_entry};
 
     thread_local! {
+        /// How many times this thread has asked who counts of records that
+        /// were judged together.
+        pub(super) static JUDGED_AT_ONCE: std::cell::Cell<usize> =
+            const { std::cell::Cell::new(0) };
         /// How many times this thread has worked out the order of keeping.
         pub(super) static ORDERS_WORKED_OUT: std::cell::Cell<usize> =
             const { std::cell::Cell::new(0) };
@@ -8336,6 +8551,29 @@ mod tests {
             Err(PersonError::FollowsAPhrase)
         ));
         assert_eq!(everything(&conn), before);
+    }
+
+    /// What the command hands the node is printed for debugging without the
+    /// statement key: a line of a log would give whoever reads it each
+    /// statement of the phrase.
+    #[test]
+    fn what_a_first_statement_hands_over_is_printed_without_its_key() {
+        let made = first_entry(
+            &phrase(),
+            &key(0),
+            &crate::several::kem_of(&key(0)),
+            "laptop",
+        )
+        .unwrap();
+        for printed in [format!("{made:?}"), format!("{made:#?}")] {
+            let close = |text: &str| text.split_whitespace().collect::<String>();
+            let printed = close(&printed);
+            assert!(printed.starts_with("FirstMade{entry:"), "{printed}");
+            assert!(printed.ends_with("..}"), "{printed}");
+            let key = made.statement_key.map(|byte| byte.to_string()).join(",");
+            assert!(!printed.contains(&key), "{printed}");
+            assert!(!printed.contains(&hex::encode(made.statement_key)));
+        }
     }
 
     /// A first statement is followed only where it is one: number 1,

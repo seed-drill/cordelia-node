@@ -16,8 +16,8 @@ use actix_web::{HttpRequest, HttpResponse, web};
 
 use cordelia_storage::{meta, sync_state};
 
-use crate::auth;
 use crate::error::ApiError;
+use crate::held;
 use crate::state::{AppState, SyncControl};
 use crate::types::*;
 
@@ -432,7 +432,7 @@ pub async fn claude(
     state: web::Data<AppState>,
     body: web::Json<SyncClaudeRequest>,
 ) -> Result<HttpResponse, ApiError> {
-    auth::check_bearer(&req, &state)?;
+    held::refuse_while_held(&req, &state)?;
     let home = home_dir().ok();
     {
         let db = state
@@ -874,7 +874,7 @@ pub async fn map(
     state: web::Data<AppState>,
     body: web::Json<SyncMapRequest>,
 ) -> Result<HttpResponse, ApiError> {
-    auth::check_bearer(&req, &state)?;
+    held::refuse_while_held(&req, &state)?;
     let home_dir = home_dir()?;
     let lock = || {
         state
@@ -1206,7 +1206,7 @@ pub async fn unmap(
     state: web::Data<AppState>,
     body: web::Json<SyncUnmapRequest>,
 ) -> Result<HttpResponse, ApiError> {
-    auth::check_bearer(&req, &state)?;
+    held::refuse_while_held(&req, &state)?;
     Ok(HttpResponse::Ok().json(unmapped(&state, &body).await?))
 }
 
@@ -1434,7 +1434,7 @@ pub async fn sync_status(
     req: HttpRequest,
     state: web::Data<AppState>,
 ) -> Result<HttpResponse, ApiError> {
-    auth::check_bearer(&req, &state)?;
+    held::refuse_while_held(&req, &state)?;
     Ok(HttpResponse::Ok().json(status(&state)?))
 }
 
@@ -2962,6 +2962,7 @@ mod tests {
                 }),
                 another_form: 0,
                 refuses: None,
+                read_short_since: None,
                 reach: Default::default(),
                 key: None,
             }],
@@ -2985,9 +2986,9 @@ mod tests {
         assert_eq!(
             *why,
             "lab is not removed from this device. When this device read its relays just now, \
-             none of them had 1 of its versions.\n  relay-one: read to its end. It had no room \
-             for it, the last time 2 minutes ago.\n  relay-two: not reached.\nThis device \
-             continues to send it. You can remove lab from this device when a relay has it. To \
+             none of them had 1 of its versions.\n  relay-one: read to its end. That version \
+             waits to go there again. The relay last had no room 2 minutes ago.\n  relay-two: \
+             not reached.\nThis device continues to send it. You can remove lab from this device when a relay has it. To \
              remove it from this device now, with it, run `cordelia sync unmap lab` at a \
              terminal."
         );
@@ -3005,11 +3006,11 @@ mod tests {
             crate::let_go::not_held_says(
                 "lab",
                 3,
-                &["  relay-one: read in part. It had no room for 2 of them.".into()]
+                &["  relay-one: read in part. 2 of them wait to go there again.".into()]
             ),
             "lab is not removed from this device. When this device read its relays just now, \
-             none of them had 3 of its versions.\n  relay-one: read in part. It had no room for \
-             2 of them.\nThis device continues to send them. You can remove lab from this device \
+             none of them had 3 of its versions.\n  relay-one: read in part. 2 of them wait to \
+             go there again.\nThis device continues to send them. You can remove lab from this device \
              when a relay has them. To remove it from this device now, with them, run `cordelia \
              sync unmap lab` at a terminal."
         );
@@ -3216,7 +3217,7 @@ mod tests {
         let refused = lets_go(&node, "lab").await;
         assert!(
             matches!(&refused, Err(ApiError::Conflict(why)) if why.contains(
-                "  relay-one: read to its end. It had no room for it."
+                "  relay-one: read to its end. That version waits to go there again."
             )),
             "{refused:?}"
         );

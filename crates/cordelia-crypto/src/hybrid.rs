@@ -133,7 +133,8 @@ impl Purpose {
 
     /// A new seed sealed to a key that stays, when a shared channel is made
     /// anew: the old channel's ID and the new one's, as today
-    /// (`shared.rs`).
+    /// (`shared.rs`). It does not name the offer's maker
+    /// ([`crate::shared::seal_info`]).
     pub fn anew(old_channel: &[u8; 32], new_channel: &[u8; 32]) -> Self {
         let purpose = crate::shared::seal_info(old_channel, new_channel);
         debug_assert!(purpose.starts_with(LABEL_ANEW_SEAL));
@@ -1044,9 +1045,10 @@ pub(crate) mod tests {
 
         // An offer: the new seed, to each key that stays.
         let offer = Offer::make(9, &[1; 32], &card, &[key(8), key(9)], kem_keys()).unwrap();
-        for (seal, n) in offer.seals.iter().zip([8u16, 9]) {
+        for n in [8u16, 9] {
+            let seal = offer.seals.iter().find(|seal| seal.key == key(n));
             holds(
-                &seal.sealed,
+                &seal.unwrap().sealed,
                 n,
                 &Purpose::anew(&[1; 32], &channel),
                 &card.to_bytes()[..32],

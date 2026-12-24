@@ -11,6 +11,7 @@ use ring::hkdf::{self, KeyType};
 #[cfg(any(test, feature = "testing"))]
 use ring::rand::{SecureRandom, SystemRandom};
 use x25519_dalek::{PublicKey, StaticSecret};
+use zeroize::Zeroizing;
 
 use crate::CryptoError;
 
@@ -118,7 +119,7 @@ pub fn hkdf_sha256_wiped(
     key_material: &[u8],
     salt: &[u8],
     info: &[u8],
-) -> Result<zeroize::Zeroizing<[u8; 32]>, CryptoError> {
+) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
     hkdf_sha256_parts_wiped(key_material, salt, &[info])
 }
 
@@ -130,7 +131,7 @@ pub(crate) fn hkdf_sha256_parts_wiped<const N: usize>(
     key_material: &[u8],
     salt: &[u8],
     info: &[&[u8]],
-) -> Result<zeroize::Zeroizing<[u8; N]>, CryptoError> {
+) -> Result<Zeroizing<[u8; N]>, CryptoError> {
     let effective_salt = if salt.is_empty() {
         &[0u8; 32][..]
     } else {
@@ -141,7 +142,7 @@ pub(crate) fn hkdf_sha256_parts_wiped<const N: usize>(
     let okm_material = prk
         .expand(info, OutputLen(N))
         .map_err(|_| CryptoError::KeyDerivationFailed("HKDF expand failed".into()))?;
-    let mut okm = zeroize::Zeroizing::new([0u8; N]);
+    let mut okm = Zeroizing::new([0u8; N]);
     okm_material
         .fill(&mut *okm)
         .map_err(|_| CryptoError::KeyDerivationFailed("HKDF fill failed".into()))?;
@@ -253,17 +254,19 @@ fn ecies_seal_for(
 pub fn ecies_decrypt(
     recipient_sk: &[u8; 32],
     envelope: &EciesEnvelope,
-) -> Result<Vec<u8>, CryptoError> {
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     ecies_decrypt_for(recipient_sk, envelope, HKDF_INFO)
 }
 
 /// [`ecies_decrypt`] for one purpose: opens an envelope that was sealed
-/// under `info` ([`ecies_encrypt_for`]), and no other.
+/// under `info` ([`ecies_encrypt_for`]), and no other. What it opens to,
+/// a person secret in a change of an old layout, is overwritten when it is
+/// dropped, and there is one copy of it (decision 2026-10-04 §16).
 pub fn ecies_decrypt_for(
     recipient_sk: &[u8; 32],
     envelope: &EciesEnvelope,
     info: &[u8],
-) -> Result<Vec<u8>, CryptoError> {
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     let secret = StaticSecret::from(*recipient_sk);
     let eph_pk = PublicKey::from(envelope.ephemeral_pk);
 
@@ -277,23 +280,24 @@ pub fn ecies_decrypt_for(
         ));
     }
 
-    let wrapping_key = hkdf_sha256(shared.as_bytes(), &[], info)?;
+    let wrapping_key = hkdf_sha256_wiped(shared.as_bytes(), &[], info)?;
 
-    let unbound =
-        UnboundKey::new(&AES_256_GCM, &wrapping_key).map_err(|_| CryptoError::DecryptionFailed)?;
+    let unbound = UnboundKey::new(&AES_256_GCM, &wrapping_key[..])
+        .map_err(|_| CryptoError::DecryptionFailed)?;
     let key = LessSafeKey::new(unbound);
     let nonce = Nonce::try_assume_unique_for_key(&envelope.iv)
         .map_err(|_| CryptoError::DecryptionFailed)?;
 
-    let mut in_out = Vec::with_capacity(envelope.ciphertext.len() + TAG_LEN);
+    let mut in_out = Zeroizing::new(Vec::with_capacity(envelope.ciphertext.len() + TAG_LEN));
     in_out.extend_from_slice(&envelope.ciphertext);
     in_out.extend_from_slice(&envelope.auth_tag);
 
-    let plaintext = key
+    let opened = key
         .open_in_place(nonce, Aad::empty(), &mut in_out)
-        .map_err(|_| CryptoError::DecryptionFailed)?;
-
-    Ok(plaintext.to_vec())
+        .map_err(|_| CryptoError::DecryptionFailed)?
+        .len();
+    in_out.truncate(opened);
+    Ok(in_out)
 }
 
 #[cfg(test)]
@@ -357,8 +361,8 @@ mod tests {
             let secret = ephemeral.diffie_hellman(&PublicKey::from(recipient_pk));
             let real = sealed_under(secret.as_bytes(), PublicKey::from(&ephemeral).to_bytes());
             assert_eq!(
-                ecies_decrypt(&recipient_sk, &real).unwrap(),
-                b"made by hand"
+                ecies_decrypt(&recipient_sk, &real).unwrap()[..],
+                b"made by hand"[..]
             );
         }
     }
@@ -462,7 +466,7 @@ mod tests {
 
         // Round-trip
         let decrypted = ecies_decrypt(&recipient_sk, &envelope).unwrap();
-        assert_eq!(decrypted, plaintext);
+        assert_eq!(decrypted[..], plaintext[..]);
     }
 
     /// An envelope sealed for one purpose opens for that purpose, and for
@@ -476,7 +480,10 @@ mod tests {
 
         let sealed = ecies_encrypt_for(&pk, &secret, purpose).unwrap();
         assert_eq!(sealed.to_bytes().len(), 92);
-        assert_eq!(ecies_decrypt_for(&sk, &sealed, purpose).unwrap(), secret);
+        assert_eq!(
+            ecies_decrypt_for(&sk, &sealed, purpose).unwrap()[..],
+            secret[..]
+        );
         for other in [
             &b"one purpose, with a number 4"[..],
             b"one purpose",
@@ -498,17 +505,17 @@ mod tests {
 
         // A general envelope is no envelope for a purpose.
         let general = ecies_encrypt(&pk, &secret).unwrap();
-        assert_eq!(ecies_decrypt(&sk, &general).unwrap(), secret);
+        assert_eq!(ecies_decrypt(&sk, &general).unwrap()[..], secret[..]);
         assert!(ecies_decrypt_for(&sk, &general, purpose).is_err());
         // It is sealed under the key-wrap info, as it always was: the two
         // ways of sealing and of opening are one under that info.
         assert_eq!(HKDF_INFO, b"cordelia-key-wrap-v1");
         assert_eq!(
-            ecies_decrypt_for(&sk, &general, b"cordelia-key-wrap-v1").unwrap(),
-            secret
+            ecies_decrypt_for(&sk, &general, b"cordelia-key-wrap-v1").unwrap()[..],
+            secret[..]
         );
         let under_it = ecies_encrypt_for(&pk, &secret, b"cordelia-key-wrap-v1").unwrap();
-        assert_eq!(ecies_decrypt(&sk, &under_it).unwrap(), secret);
+        assert_eq!(ecies_decrypt(&sk, &under_it).unwrap()[..], secret[..]);
 
         // The same checks as the general one: a key of small order seals
         // nothing.
@@ -531,7 +538,7 @@ mod tests {
 
         let recovered = EciesEnvelope::from_bytes(&bytes, 32).unwrap();
         let decrypted = ecies_decrypt(&sk, &recovered).unwrap();
-        assert_eq!(decrypted, psk);
+        assert_eq!(decrypted[..], psk[..]);
     }
 
     #[test]
@@ -544,7 +551,7 @@ mod tests {
         let plaintext = b"cordelia PSK material";
         let envelope = ecies_encrypt(&pk, plaintext).unwrap();
         let decrypted = ecies_decrypt(&sk, &envelope).unwrap();
-        assert_eq!(decrypted, plaintext);
+        assert_eq!(decrypted[..], plaintext[..]);
     }
 
     #[test]
@@ -632,7 +639,7 @@ mod tests {
             let plaintext = vec![0xAA; size];
             let envelope = ecies_encrypt(&pk, &plaintext).unwrap();
             let decrypted = ecies_decrypt(&sk, &envelope).unwrap();
-            assert_eq!(decrypted, plaintext, "failed for size {size}");
+            assert_eq!(decrypted[..], plaintext[..], "failed for size {size}");
         }
     }
 

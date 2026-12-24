@@ -20,21 +20,10 @@ fn look(node: &Node) -> Value {
     node.post("/api/v1/devices/list", json!({}))
 }
 
-/// Ask the node's API as a program that holds its token does, with no
-/// command and no terminal: the status of the answer, and what it says.
+/// Ask the node's API as a program of the same user can, with no command
+/// and no terminal: the status of the answer, and what it says.
 fn asks(node: &Node, path: &str, body: Value) -> (u16, String) {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .proxy(None)
-        .http_status_as_error(false)
-        .build()
-        .into();
-    let mut answer = agent
-        .post(format!("http://127.0.0.1:{}{path}", node.http))
-        .header("Authorization", &format!("Bearer {}", node.token()))
-        .send_json(&body)
-        .unwrap();
-    let status = answer.status().as_u16();
-    let said: Value = answer.body_mut().read_json().unwrap_or(Value::Null);
+    let (status, said) = node.post_told(path, &body);
     let message = said["error"]["message"].as_str().map(str::to_string);
     (status, message.unwrap_or_else(|| said.to_string()))
 }
@@ -479,8 +468,7 @@ fn a_device_is_added_by_two_commands_and_each_device_shows_it_until_it_is_cleare
     // with the words of the key that was typed, and its yes.
     let mut at = desktop.at_terminal(&["accept", &laptop_key]);
     at.says(&format!(
-        "This device, and the 0 folders that it maps, will join the devices of the device ({}). \
-         This device will send what is in those folders to them.",
+        "This device will join the devices of the device ({}).",
         words_of(&laptop_key)
     ));
     at.says("Type yes to go on").types("n");
@@ -691,8 +679,8 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
     }
 
     // The routes behind the commands refuse what the commands refuse,
-    // whoever asks: a program that holds the node's token gets no
-    // further than a person does.
+    // whoever asks: a program of the same user gets no further than a
+    // person does.
     for (path, body) in [
         ("/api/v1/change/prepare", json!({})),
         ("/api/v1/change/prepare", json!({ "settle": true })),
@@ -769,14 +757,6 @@ fn a_command_without_a_terminal_refuses_and_a_phrase_typed_back_wrongly_makes_no
         assert_eq!(status, refused_as, "{body}: {said}");
     }
     assert_eq!(holds(&laptop), before);
-    // Without the node's token nothing is asked at all.
-    let unasked = direct()
-        .post(format!(
-            "http://127.0.0.1:{}/api/v1/devices/list",
-            laptop.http
-        ))
-        .send_json(json!({}));
-    assert!(unasked.is_err());
 
     // Anything but an Enter before the words, `cordelia recover` typed
     // there by mistake among it: no word is shown, and nothing is made.
@@ -1076,10 +1056,10 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
             words_of(&desktop_key)
         ));
         // The tablet was added by the device that is being removed: it is
-        // removed with it, with no question, in one line.
+        // removed with it, with no question, and named with its device ID.
+        at.says("It added one device since the last change, which goes with it:");
         at.says(&format!(
-            "These devices are removed with it, because the device that you remove added them \
-             after the last change: ({}) \"tablet\".",
+            "({}) \"tablet\": {tablet_key}",
             words_of(&tablet_key)
         ));
         // The lists, from the bytes that will be signed.
@@ -1147,15 +1127,13 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
     at.says("That is not a word from the list. Type word 1 again.\r\n   1. ")
         .types(&words);
     at.says("The change is made (change 2).");
+    at.says("Do not make it again on another device, even if this command stops now.");
+    // What the person can do at once is said before the wait.
+    at.says("Take the access of the removed device away in each repository that it could push to.");
     at.says(
-        "Do not make it again on another device, even if this command stops now. Two changes \
-         made separately must be settled with the recovery phrase.",
+        "This command waits until every relay has the change, and then says what is left to do. \
+         Let it run to its end. If you stop it, the node goes on. The times are in UTC.",
     );
-    at.says(
-        "You can close this machine when every relay has the change. What this device copied \
-         over must also be at a relay that it reaches.",
-    );
-    at.says("Until the wait ends, each line below starts with its time, in UTC.");
     let said = at.done();
     println!("{said}");
     assert!(
@@ -1598,6 +1576,117 @@ fn a_renewal_lists_who_stays_and_a_record_that_arrives_after_the_prompt_restarts
     assert_eq!(look(&laptop)["removed"][0]["key"], tablet_key.as_str());
 }
 
+/// A person types the key of the wrong device at `cordelia accept`, and
+/// then the right one (decision 2026-10-04 §16). The second command names
+/// the first key and says that it gives way. After a "no", it says that the
+/// first still stands. After a yes, the first command, still open, says
+/// that another took its place. The wrong device hands this one what it
+/// needs to join, within the hour, and nothing moves: the device joins the
+/// right one.
+#[test]
+fn the_right_key_typed_after_a_wrong_one_takes_its_place() {
+    let relay = relay_started();
+    let laptop = device_started("laptop", &relay);
+    let desktop = device_started("desktop", &relay);
+    let other = device_started("other", &relay);
+    let all = [&relay, &laptop, &desktop, &other];
+    makes_a_phrase(&laptop, "laptop");
+    makes_a_phrase(&other, "other");
+
+    let mut first = desktop.at_terminal(&["accept", &key_of(&other)]);
+    first.says("Type yes to go on").types("yes");
+    first.says("This device asks the relays for what the device (");
+    let mut at = desktop.at_terminal(&["accept", &key_of(&laptop)]);
+    at.says("Type yes to go on").types("no");
+    let said = at.done();
+    let stands = format!(
+        "This device still waits for the device ({}), until ",
+        words_of(&key_of(&other))
+    );
+    assert!(said.contains(&stands), "{said}");
+    // Keys are read in the order of the second they were typed in: were the
+    // wrong one still read, it would be read first.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let mut at = desktop.at_terminal(&["accept", &key_of(&laptop)]);
+    at.says(&format!(
+        "You typed the device ({}) here before. After your yes, this device waits for the device \
+         ({}) in its place.",
+        words_of(&key_of(&other)),
+        words_of(&key_of(&laptop))
+    ));
+    at.says("Type yes to go on").types("yes");
+    at.says("This device asks the relays for what the device (");
+    let said = first.refused();
+    let gave_way = format!(
+        "Another device ID was typed here since, and it took the place of this one. This device \
+         now waits for the device ({}).",
+        words_of(&key_of(&laptop))
+    );
+    assert!(said.contains(&gave_way), "{said}");
+    assert!(!said.contains("Type it again"), "{said}");
+
+    // The wrong device sends first, and its hand-over is at the relay.
+    let mut wrong = other.at_terminal(&["add-device", &key_of(&desktop), "--name", "desktop"]);
+    wrong.says("Type yes to go on").types("yes");
+    wrong.done();
+    wait_for(
+        "the wrong device's relay has what it sent",
+        &all,
+        60,
+        || {
+            let seen = look(&other);
+            (seen["waiting"][0]["waits"] == 0).then_some(())
+        },
+    );
+    let mut right = laptop.at_terminal(&["add-device", &key_of(&desktop), "--name", "desktop"]);
+    right.says("Type yes to go on").types("yes");
+    right.done();
+    let became = became_of_the_key(&desktop, &key_of(&laptop), at.done());
+    assert!(became.contains("This device joined"), "{became}");
+    let seen = look(&desktop);
+    let devices: Vec<&str> = seen["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|device| text(device, "key"))
+        .collect();
+    assert!(devices.contains(&key_of(&laptop).as_str()), "{seen}");
+    assert!(!devices.contains(&key_of(&other).as_str()), "{seen}");
+}
+
+/// The wrong device's hand-over is taken while the prompt for the right key
+/// is open (decision 2026-10-04 §16). The yes is refused, since the device
+/// stands elsewhere now, and the command says which device this one joined
+/// and what to do about it.
+#[test]
+fn a_yes_after_a_wrong_key_was_taken_says_which_device_was_joined() {
+    let relay = relay_started();
+    let desktop = device_started("desktop", &relay);
+    let other = device_started("other", &relay);
+    let all = [&relay, &desktop, &other];
+    makes_a_phrase(&other, "other");
+
+    let mut first = desktop.at_terminal(&["accept", &key_of(&other)]);
+    first.says("Type yes to go on").types("yes");
+    first.says("This device asks the relays for what the device (");
+    let mut at = desktop.at_terminal(&["accept", &key_of(&relay)]);
+    at.says("Type yes to go on");
+    let mut adds = other.at_terminal(&["add-device", &key_of(&desktop), "--name", "desktop"]);
+    adds.says("Type yes to go on").types("yes");
+    adds.done();
+    wait_for("the desktop joined by the first key", &all, 120, || {
+        (text(&look(&desktop), "state") == "applied").then_some(())
+    });
+    at.types("yes");
+    let said = at.refused();
+    let joined = format!(
+        "This device joined the device ({}), whose device ID was typed here before. If that is \
+         not a device of yours, run `cordelia init --new-key` here.",
+        words_of(&key_of(&other))
+    );
+    assert!(said.contains(&joined), "{said}");
+}
+
 /// A statement that arrives between the prompt and the phrase: nothing
 /// is made, and the command asks again, with what the device holds then.
 /// And a device that is one of several takes nothing that is handed over
@@ -1749,6 +1838,87 @@ fn a_change_that_arrives_between_the_prompt_and_the_phrase_has_the_command_ask_a
     assert_eq!(now, before);
 }
 
+/// A key file that is not whole, as a power cut could leave it on a version
+/// before, stops each command that reads it, and each says what happened
+/// and what to do (decision 2026-10-04 §16). What it says works: with the
+/// file removed, `cordelia init` makes a new device ID; `cordelia init
+/// --new-key` has the device forget what it was under the ID that is gone;
+/// and another device adds it again.
+#[test]
+fn a_device_whose_key_file_is_not_whole_says_so_and_is_added_again() {
+    let relay = relay_started();
+    let laptop = device_started("laptop", &relay);
+    let mut desktop = device_started("desktop", &relay);
+    makes_a_phrase(&laptop, "laptop");
+    wait_for(
+        "the relay holds the first change",
+        &[&relay, &laptop],
+        60,
+        || relay_holds_latest(&laptop),
+    );
+    adds(&laptop, &desktop, "desktop");
+    let before = key_of(&desktop);
+
+    desktop.stop();
+    let key_file = desktop.data_dir().join("identity.key");
+    let whole = std::fs::read(&key_file).unwrap();
+    for bytes in [0, 16] {
+        std::fs::write(&key_file, &whole[..bytes]).unwrap();
+        for args in [&["init"][..], &["init", "--force"], &["id"], &["start"]] {
+            let said = desktop.refused(args);
+            for says in [
+                format!(
+                    "this device's ID is not whole in the file {}.",
+                    key_file.display()
+                ),
+                format!("The file has {bytes} bytes, and a whole one has 32."),
+                "If you have none, remove the file, and run `cordelia init`.".to_string(),
+                "start the node, run `cordelia init --new-key`, and then add it again.".to_string(),
+            ] {
+                assert!(said.contains(&says), "cordelia {args:?}: {says:?}\n{said}");
+            }
+        }
+        assert_eq!(std::fs::read(&key_file).unwrap(), whole[..bytes]);
+    }
+
+    std::fs::remove_file(&key_file).unwrap();
+    desktop.cli(&["init"]);
+    desktop.start();
+    wait_for("the desktop's node answers", &[&desktop], 60, || {
+        healthy(&desktop)
+    });
+    assert_ne!(key_of(&desktop), before);
+    wait_for(
+        "the desktop reaches its relay",
+        &[&relay, &desktop],
+        60,
+        || has_hot_peer(&desktop),
+    );
+    let mut at = desktop.at_terminal(&["init", "--new-key"]);
+    at.says("Type yes to go on").types("yes");
+    let said = at.done();
+    assert!(said.contains("This device has a new device ID:"), "{said}");
+    desktop.stop();
+    desktop.start();
+    wait_for(
+        "the desktop reaches its relay",
+        &[&relay, &desktop],
+        60,
+        || has_hot_peer(&desktop),
+    );
+    let (_, accepted) = adds(&laptop, &desktop, "desktop again");
+    println!("{accepted}");
+    // Each device counts the other: it is one of the person's devices
+    // again, under its new device ID.
+    let all = [&relay, &laptop, &desktop];
+    wait_for("the laptop hears from the desktop", &all, 90, || {
+        let seen = look(&laptop);
+        let added = seen["added"].as_array()?;
+        let again = added.iter().find(|one| one["key"] == key_of(&desktop))?;
+        (again["counted"] == true && again["applied"] == 1).then_some(())
+    });
+}
+
 // ── Leaving: cordelia phrase on one of several, cordelia init --new-key ──
 
 /// A device that is one of several and makes a phrase of its own leaves
@@ -1854,15 +2024,15 @@ fn a_device_that_leaves_says_so_and_a_new_key_starts_it_afresh() {
     let said = desktop.at_terminal(&["accept", &laptop_key]).refused();
     assert!(
         said.contains(
-            "sync is on here, and this device is alone under a recovery phrase. Run `cordelia \
-             sync off` first. Then it takes two acts to send its folders to other devices."
+            "sync is on here, and this device is alone under a recovery phrase. To join other \
+             devices, run `cordelia sync off` first. Then run this again."
         ),
         "{said}"
     );
     assert_eq!(text(&look(&desktop), "among"), "alone");
     desktop.cli(&["sync", "off"]);
     let mut at = desktop.at_terminal(&["accept", &laptop_key]);
-    at.says("The recovery phrase that this device is under stops working here");
+    at.says("This device leaves its own recovery phrase, which then stops working here.");
     at.says("Type yes to go on").types("yes");
     let said = at.done();
     assert!(
@@ -2153,8 +2323,9 @@ fn no_word_of_the_phrase_reaches_the_node_its_log_or_its_files_at_a_removal() {
 
     // The removal, with everything that the command sends the node
     // passed on by this test, and kept.
-    let through = PassesOn::to(laptop.http);
-    let mut at = laptop.at_terminal_through(through.port, &["remove-device", &key_of(&desktop)]);
+    let through = PassesOn::to(&laptop);
+    let mut at =
+        laptop.at_terminal_through(&through.data_dir, &["remove-device", &key_of(&desktop)]);
     at.says("Make this change?")
         .says("Type yes to go on")
         .types("yes");
@@ -3133,7 +3304,7 @@ fn a_word_typed_back_that_is_not_the_word_shown_is_said_and_the_third_stops_the_
     };
 
     // The third miss, at a third word: the command stops.
-    let mut at = laptop.at_terminal_through(through.port, &["phrase", "--name", "laptop"]);
+    let mut at = laptop.at_terminal_through(&through.data_dir, &["phrase", "--name", "laptop"]);
     at.says("press Enter to see your new recovery phrase")
         .types("");
     let (mut at, words) = makes_a_phrase_to_the_typing_back(at);
@@ -3169,7 +3340,7 @@ fn a_word_typed_back_that_is_not_the_word_shown_is_said_and_the_third_stops_the_
     assert_eq!(text(&look(&laptop), "state"), "no_phrase");
 
     // Two misses, and then each word as it was shown: the phrase.
-    let mut at = laptop.at_terminal_through(through.port, &["phrase", "--name", "laptop"]);
+    let mut at = laptop.at_terminal_through(&through.data_dir, &["phrase", "--name", "laptop"]);
     at.says("press Enter to see your new recovery phrase")
         .types("");
     let (mut at, words) = makes_a_phrase_to_the_typing_back(at);
@@ -3946,13 +4117,10 @@ fn a_chain_of_two_is_removed_with_the_device_that_added_it() {
 
     let mut at = laptop.at_terminal(&["remove-device", &desktop_key]);
     at.says("The device to remove:");
-    // The tablet and the phone go with it, in one line, with no question.
-    at.says(
-        "These devices are removed with it, because the device that you remove added them \
-             after the last change:",
-    )
-    .says("tablet")
-    .says("phone");
+    // The tablet and the phone go with it, with no question.
+    at.says("It added these devices since the last change, which go with it:")
+        .says("tablet")
+        .says("phone");
     at.says("was signed before this machine was added. So it does not list this machine.")
         .says("Type list to list this machine and go on.")
         .types("list");
@@ -4121,8 +4289,9 @@ fn guarded(pid: u32) -> (bool, String) {
     (owner(&pid.to_string()) != owner("self"), core.join(" "))
 }
 
-/// A process that makes or reads a recovery phrase cannot be dumped or
-/// traced, from before it reads anything, and the wait that follows a
+/// On Linux, a process that makes or reads a recovery phrase cannot be
+/// dumped or traced, from before it reads anything (what the guard holds
+/// on macOS is not read back here). On each system, the wait that follows a
 /// change runs in a new image of the program, which never held the phrase
 /// (decision 2026-10-04 §16). Read back from the system: the flag and the
 /// size of a core file, for `cordelia phrase` and `cordelia renew`, and
@@ -4196,7 +4365,7 @@ fn a_process_that_holds_the_phrase_cannot_be_dumped_and_the_wait_is_in_another_i
             assert!(unguarded, "the image that waits");
         }
     }
-    at.says("You can close this machine when every relay has the change");
+    at.says("This command waits until every relay has the change");
     let said = at.done();
     assert!(
         said.contains("has sent all that it has. You can close this machine"),
@@ -4223,7 +4392,7 @@ fn no_word_of_a_new_phrase_reaches_the_node() {
     wait_for("the laptop is up", &[&laptop], 30, || healthy(&laptop));
 
     let through = Answers::in_the_place_of(&laptop, |_, _| {});
-    let mut at = laptop.at_terminal_through(through.port, &["phrase", "--name", "laptop"]);
+    let mut at = laptop.at_terminal_through(&through.data_dir, &["phrase", "--name", "laptop"]);
     at.says("press Enter to see your new recovery phrase")
         .types("");
     at.says("Press Enter when you have");
@@ -4325,7 +4494,7 @@ fn no_word_of_a_new_phrase_reaches_the_node() {
 /// reading of the key file, never the node's word (decision 2026-10-04
 /// §16). Whatever answers at the node's address names a key of its own
 /// as this device, with a record of an addition for it, which the node
-/// itself signed: any program that holds the node's token can have it
+/// itself signed: any program of the same user can have it
 /// sign one. `cordelia renew` refuses before it asks anything, and the
 /// phrase is never asked for; `cordelia phrase` shows no word; and
 /// `cordelia add-device` asks no yes and prints no key to type.
@@ -4353,10 +4522,10 @@ fn a_command_refuses_what_names_another_key_as_this_device() {
     // and through it the record is among what a change asks about.
     let passes_on = Answers::in_the_place_of(&laptop, |_, _| {});
     let said = laptop
-        .at_terminal_through(passes_on.port, &["devices"])
+        .at_terminal_through(&passes_on.data_dir, &["devices"])
         .done();
     assert!(said.contains("Added since the last change:"), "{said}");
-    let mut at = laptop.at_terminal_through(passes_on.port, &["renew"]);
+    let mut at = laptop.at_terminal_through(&passes_on.data_dir, &["renew"]);
     at.says("added since the last change")
         .says("Type stays or removed");
     drop(at);
@@ -4366,7 +4535,7 @@ fn a_command_refuses_what_names_another_key_as_this_device() {
     let soon = std::time::Duration::from_secs(60);
     let refusal = "does not name this device (";
     let said = laptop
-        .at_terminal_through(stand_in.port, &["renew"])
+        .at_terminal_through(&stand_in.data_dir, &["renew"])
         .refused_within(soon);
     assert!(said.contains(refusal), "{said}");
     // It says how the node is restarted on this system, and names no
@@ -4389,7 +4558,7 @@ fn a_command_refuses_what_names_another_key_as_this_device() {
     }
 
     let said = laptop
-        .at_terminal_through(stand_in.port, &["phrase", "--name", "laptop"])
+        .at_terminal_through(&stand_in.data_dir, &["phrase", "--name", "laptop"])
         .refused_within(soon);
     assert!(said.contains(refusal), "{said}");
     assert!(!said.contains("shown once"), "{said}");
@@ -4401,14 +4570,17 @@ fn a_command_refuses_what_names_another_key_as_this_device() {
     knows_the_kem_key_of(&laptop, &other);
     let other = cordelia_crypto::bech32::encode_public_key(&other.public_key()).unwrap();
     let said = laptop
-        .at_terminal_through(stand_in.port, &["add-device", &other, "--name", "desktop"])
+        .at_terminal_through(
+            &stand_in.data_dir,
+            &["add-device", &other, "--name", "desktop"],
+        )
         .refused_within(soon);
     assert!(said.contains(refusal), "{said}");
     assert!(!said.contains("Type yes to go on"), "{said}");
     assert!(!said.contains("cordelia accept"), "{said}");
     // And `cordelia devices`, which only shows.
     let said = laptop
-        .at_terminal_through(stand_in.port, &["devices"])
+        .at_terminal_through(&stand_in.data_dir, &["devices"])
         .refused_within(soon);
     assert!(said.contains(refusal), "{said}");
 
@@ -4422,7 +4594,7 @@ fn a_command_refuses_what_names_another_key_as_this_device() {
         }
     });
     let mut at = laptop.at_terminal_through(
-        at_the_add.port,
+        &at_the_add.data_dir,
         &["add-device", &other, "--name", "desktop"],
     );
     at.says("Type yes to go on").types("yes");
@@ -4458,7 +4630,7 @@ fn a_command_whose_answer_was_lost_asks_the_node_again_before_it_says_anything()
         |_, _| {},
         |path| (path == "/api/v1/phrase/make").then_some(false),
     );
-    let mut at = laptop.at_terminal_through(never.port, &["phrase", "--name", "laptop"]);
+    let mut at = laptop.at_terminal_through(&never.data_dir, &["phrase", "--name", "laptop"]);
     at.says("press Enter to see your new recovery phrase")
         .types("");
     at.says("Press Enter when you have");
@@ -4496,7 +4668,7 @@ fn a_command_whose_answer_was_lost_asks_the_node_again_before_it_says_anything()
         |_, _| {},
         |path| (path == "/api/v1/phrase/make").then_some(true),
     );
-    let mut at = laptop.at_terminal_through(after.port, &["phrase", "--name", "laptop"]);
+    let mut at = laptop.at_terminal_through(&after.data_dir, &["phrase", "--name", "laptop"]);
     at.says("press Enter to see your new recovery phrase")
         .types("");
     at.says("Press Enter when you have");
@@ -4531,7 +4703,7 @@ fn a_command_whose_answer_was_lost_asks_the_node_again_before_it_says_anything()
         |_, _| {},
         |path| (path == "/api/v1/change/make").then_some(true),
     );
-    let mut at = laptop.at_terminal_through(after.port, &["renew"]);
+    let mut at = laptop.at_terminal_through(&after.data_dir, &["renew"]);
     at.says("Make this change?")
         .says("Type yes to go on")
         .types("yes");
@@ -4549,7 +4721,7 @@ fn a_command_whose_answer_was_lost_asks_the_node_again_before_it_says_anything()
         |_, _| {},
         |path| (path == "/api/v1/change/make").then_some(false),
     );
-    let mut at = laptop.at_terminal_through(never.port, &["renew"]);
+    let mut at = laptop.at_terminal_through(&never.data_dir, &["renew"]);
     at.says("Make this change?")
         .says("Type yes to go on")
         .types("yes");
@@ -4608,7 +4780,7 @@ fn a_command_that_changes_anything_refuses_a_node_whose_version_it_cannot_learn(
     for args in changes {
         let before = silent.asked().len();
         let said = laptop
-            .at_terminal_through(silent.port, args)
+            .at_terminal_through(&silent.data_dir, args)
             .refused_within(soon);
         assert!(
             said.contains("Cordelia could not find the version of the running node."),
@@ -4631,10 +4803,12 @@ fn a_command_that_changes_anything_refuses_a_node_whose_version_it_cannot_learn(
     assert_eq!(settings["mappings"], json!([]), "{settings}");
 
     // What only shows is answered, and turning sync off is sent.
-    let said = laptop.at_terminal_through(silent.port, &["devices"]).done();
+    let said = laptop
+        .at_terminal_through(&silent.data_dir, &["devices"])
+        .done();
     assert!(said.contains("This device: "), "{said}");
     let said = laptop
-        .at_terminal_through(silent.port, &["sync", "off"])
+        .at_terminal_through(&silent.data_dir, &["sync", "off"])
         .done();
     assert!(said.contains("Sync is off."), "{said}");
     let settings = laptop.post("/api/v1/sync/status", json!({}));
@@ -4669,7 +4843,7 @@ fn a_command_of_a_phrase_shows_no_word_where_the_node_is_held_up() {
     for args in of_a_phrase {
         let before = held.asked().len();
         let said = laptop
-            .at_terminal_through(held.port, args)
+            .at_terminal_through(&held.data_dir, args)
             .refused_within(soon);
         assert!(said.contains(why), "{args:?}: {said}");
         assert!(
@@ -4753,7 +4927,7 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
     for args in changes.iter().copied().chain([&["settle"][..]]) {
         let before = another.asked().len();
         let said = laptop
-            .at_terminal_through(another.port, args)
+            .at_terminal_through(&another.data_dir, args)
             .refused_within(soon);
         assert!(said.contains(note), "{args:?}: {said}");
         assert!(
@@ -4794,7 +4968,7 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
     for args in no_more {
         let before = another.asked().len();
         let said = laptop
-            .at_terminal_through(another.port, args)
+            .at_terminal_through(&another.data_dir, args)
             .refused_within(soon);
         assert!(
             said.contains("Only mapped folders sync"),
@@ -4815,7 +4989,7 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
     ];
     for args in shows {
         let (ended, said) = laptop
-            .at_terminal_through(another.port, args)
+            .at_terminal_through(&another.data_dir, args)
             .ends_within(soon);
         assert!(said.contains(note), "{args:?}: {said}");
         assert!(
@@ -4829,14 +5003,14 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
         }
     }
     let said = laptop
-        .at_terminal_through(another.port, &["devices"])
+        .at_terminal_through(&another.data_dir, &["devices"])
         .done();
     assert!(said.contains("This device: "), "{said}");
 
     // Turning sync off is sent to any node.
     let before = another.asked().len();
     let said = laptop
-        .at_terminal_through(another.port, &["sync", "off"])
+        .at_terminal_through(&another.data_dir, &["sync", "off"])
         .done();
     assert!(said.contains(note), "{said}");
     assert!(said.contains("Sync is off."), "{said}");
@@ -4867,7 +5041,7 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
     // nothing of what the node answers.
     let same = Answers::in_the_place_of(&laptop, |_, _| {});
     let said = laptop
-        .at_terminal_through(same.port, &["sync", "claude", "--mapped-only"])
+        .at_terminal_through(&same.data_dir, &["sync", "claude", "--mapped-only"])
         .done();
     assert!(
         said.contains("Only mapped folders sync. There is no other scope."),
@@ -4892,9 +5066,9 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
     let notes = home.join("notes");
     std::fs::create_dir_all(&notes).unwrap();
     laptop.cli(&["sync", "map", notes.to_str().unwrap(), "notes"]);
-    let status_through = |port: u16| -> Value {
+    let status_through = |of: &Answers| -> Value {
         let said = laptop
-            .at_terminal_through(port, &["status", "--json"])
+            .at_terminal_through(&of.data_dir, &["status", "--json"])
             .done();
         let from = said.find('{').unwrap_or_else(|| panic!("{said}"));
         serde_json::from_str(&said[from..]).unwrap_or_else(|e| panic!("{e}: {said}"))
@@ -4905,9 +5079,9 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
             .collect()
     };
     wait_for("a cycle has reported the folder", &[&laptop], 60, || {
-        (status_through(same.port)["sync"]["folders"] == 1).then_some(())
+        (status_through(&same)["sync"]["folders"] == 1).then_some(())
     });
-    assert_eq!(whats(&status_through(same.port)), ["no_phrase"]);
+    assert_eq!(whats(&status_through(&same)), ["no_phrase"]);
     // A status asks the node what it holds of its person, and asks for
     // no count of what the device has sent to no relay: the node works
     // that out only where a request asks for it (decision 2026-10-04
@@ -4926,7 +5100,7 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
     for sent in &by_a_status {
         assert!(sent.get("sent_to_no_relay").is_none(), "{by_a_status:?}");
     }
-    let beside_another = status_through(another.port);
+    let beside_another = status_through(&another);
     assert_eq!(whats(&beside_another), ["no_phrase", "other_version"]);
     assert_eq!(beside_another["level"], "red", "{beside_another}");
     assert_eq!(beside_another["node_version"], "0.0.0-another");
@@ -4954,7 +5128,7 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
     ] {
         let before = no_state.asked().len();
         let said = laptop
-            .at_terminal_through(no_state.port, args)
+            .at_terminal_through(&no_state.data_dir, args)
             .refused_within(soon);
         assert!(
             said.contains("does not say the state of this device"),
@@ -4987,8 +5161,8 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
 ///
 /// - **Where the directory has no lock file,** as one where a node from
 ///   before the lock runs, or its lock could not be asked (a folder in its
-///   place), the lock tells nothing, and the port of the command's
-///   configuration is asked: a node of another version there
+///   place), the lock tells nothing, and the node on the directory's
+///   socket is asked: a node of another version there
 ///   (here a stand-in that says it is) refuses `cordelia stats`, `cordelia
 ///   channels` and `cordelia init --force`, and the database stays at
 ///   alpha.19's schema, byte for byte.
@@ -5023,9 +5197,11 @@ fn a_command_that_opens_the_database_asks_the_data_directorys_lock() {
     let as_alpha_19_left_it = || {
         let _ = std::fs::remove_dir_all(&beside);
         std::fs::create_dir(&beside).unwrap();
-        for file in ["identity.key", "node-token"] {
-            std::fs::copy(laptop.data_dir().join(file), beside.join(file)).unwrap();
-        }
+        let key = "identity.key";
+        std::fs::copy(laptop.data_dir().join(key), beside.join(key)).unwrap();
+        // The node of another version answers on the directory's socket.
+        let socket = cordelia_node::api_socket::API_SOCKET;
+        std::os::unix::fs::symlink(another.data_dir.join(socket), beside.join(socket)).unwrap();
         let db = rusqlite::Connection::open(beside.join("cordelia.db")).unwrap();
         cordelia_storage::schema::init_db_as_alpha_19(&db).unwrap();
         drop(db);
@@ -5041,12 +5217,8 @@ fn a_command_that_opens_the_database_asks_the_data_directorys_lock() {
             .unwrap()
     };
     const { assert!(ALPHA_19_VERSION < SCHEMA_VERSION) };
-    let port = another.port.to_string();
     let directory = beside.to_str().unwrap();
-    let through = [
-        ("CORDELIA_DATA_DIR", directory),
-        ("CORDELIA_HTTP_PORT", port.as_str()),
-    ];
+    let through = [("CORDELIA_DATA_DIR", directory)];
 
     let opens: [&[&str]; 4] = [
         &["stats"],
@@ -5055,8 +5227,8 @@ fn a_command_that_opens_the_database_asks_the_data_directorys_lock() {
         &["init", "--force"],
     ];
     let note = "The running node is version 0.0.0-another and this command is version";
-    // The directory has no lock file, as one where a node from before the
-    // lock runs: the lock tells nothing, so the port is asked, and the
+    // The directory has no lock file, as where a node could take no lock:
+    // the lock tells nothing, so the node is asked, and the
     // node of another version that answers there refuses each command.
     // Nothing is opened, and nothing is stepped.
     as_alpha_19_left_it();
@@ -5246,20 +5418,20 @@ fn changes_made_while_passes_are_in_flight_leave_nothing_of_a_channel_left() {
     // change to be prepared has the node make one, and waits for it.
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let passes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let (url, token) = (
-        format!("http://127.0.0.1:{}/api/v1/change/prepare", laptop.http),
-        laptop.token(),
-    );
+    let data_dir = laptop.data_dir();
     let asking = {
         let (stop, passes) = (stop.clone(), passes.clone());
         std::thread::spawn(move || {
             use std::sync::atomic::Ordering;
             while !stop.load(Ordering::SeqCst) {
-                let asked = direct()
-                    .post(&url)
-                    .header("Authorization", &format!("Bearer {token}"))
-                    .send_json(json!({ "settle": false }));
-                if asked.is_ok() {
+                let asked = cordelia_node::api_socket::ask(
+                    &data_dir,
+                    "POST",
+                    "/api/v1/change/prepare",
+                    Some(&json!({ "settle": false })),
+                    None,
+                );
+                if asked.is_ok_and(|answer| answer.is_success()) {
                     passes.fetch_add(1, Ordering::SeqCst);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(150));
@@ -5856,6 +6028,9 @@ fn a_relay_that_holds_the_change_and_cannot_be_reached_ends_at_end_two() {
     let mut laptop = laptop;
     laptop.stop();
     laptop.start();
+    wait_for("the laptop's node is back", &[&a, &laptop], 30, || {
+        healthy(&laptop)
+    });
     let d5 = format!(
         "  {name_b}: cannot be reached from here, and has the latest change to your devices (as it \
          said at "
@@ -6059,7 +6234,7 @@ fn the_wait_ends_with_3_on_an_error_and_where_another_change_was_applied() {
         (&other_version, "0.0.1-another"),
         (&unreadable, "what this command cannot read"),
     ] {
-        let at = laptop.at_terminal_through(through.port, &["change-made", "1"]);
+        let at = laptop.at_terminal_through(&through.data_dir, &["change-made", "1"]);
         let (status, said) = at.ends_with_status_within(std::time::Duration::from_secs(60));
         assert_eq!(status, Some(3), "{said}");
         assert!(

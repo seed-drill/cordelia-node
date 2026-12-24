@@ -258,9 +258,12 @@ impl Card {
         derive::channel_id(&self.secret()?)
     }
 
-    /// The card in its one form: the seed, then the relays.
+    /// The card in its one form: the seed, then the relays. It has room for
+    /// the longest card from the start, so that a share fills it up where
+    /// it lies, and no seed is left where it was.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = self.seed.to_vec();
+        let mut out = Vec::with_capacity(SHARED_CARD_MAX_BYTES);
+        out.extend_from_slice(&self.seed);
         out.extend_from_slice(&self.relays.to_bytes());
         out
     }

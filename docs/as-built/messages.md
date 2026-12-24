@@ -19,7 +19,8 @@ command acts as the agent of the folder it runs in
 
 What is printed is put before an agent, so a body sits inside a frame and
 control characters in names, labels and subjects are cleaned or shown as
-escapes.
+escapes. A `<` in a line of `msg summary` is printed `&lt;`, so a subject
+closes no tag of what the agent's hook puts round it.
 
 **How it travels.** Your devices share a **messages channel**, from your
 person secret. Each device has a ring of 64 slots in it (`msg/<its key>/0`
@@ -49,7 +50,7 @@ counts on every device of yours.
 - The usual hold is **`[messages] hold`**, from 1 to 64, and **50** where it is not set. The configuration is refused outside that range. It holds for shared channels as for your own agents (decision 2026-10-25, rule 4). The constant `AGENT_MESSAGE_PAIR_HOLD_DEFAULT` is in `crates/cordelia-core/src/protocol.rs`.
 - **To end a hold,** run `cordelia msg log` at a terminal. It lists the messages you have not read, on any device, and asks whether to mark them read by you. Yes writes your read to the messages channel.
 - **`cordelia msg allow <a> <b> <n>|any [--for <time>]`** (or `<a> --all`) sets another bound for one pair, at a terminal, after a yes. `n` is 1 to 64, or `any` (no hold; the hourly limits still apply). `--for` is from 1 minute to 7 days; 8 hours where none is given. The latest bound you set, on any device, decides; it ends by itself. `cordelia status` says each bound. A removal clears them all (`bounds.rs`, `allow`, `in_force`).
-- Anything that holds the node's token can set a bound through the API. Only the command asks you first.
+- Any program that runs as you can set a bound through the API. Only the command asks you first.
 
 ## Shared channels with other people
 
@@ -59,10 +60,12 @@ key may write and read. It carries only messages, never memory. Code:
 `crates/cordelia-api/src/sharing.rs`, `shared.rs` and `shared_sender.rs`.
 
 - `shared new <name>` makes one. Your list of shared channels is written in your personal channel, so every device of yours holds it (at most 16).
-- `share <name> <key>` hands it to another person's device. Before the yes, it shows six words of that key, which the other person reads you by another way. The share is one entry in a pair channel, kept two hours.
+- `share <name> <key>` hands it to another person's device. Before the yes, it shows six words of that key, which the other person reads you by another way. The share is one entry in a pair channel, kept two hours. The other device must use the channel's relays: its ML-KEM key is asked for there and at no other relay.
 - On the other side, `accept <key> --channel <name>` takes it and files it on every device of theirs. `label <key> <label>` names a key you know, so its messages show by that label.
 - `subscribe <name>` in a folder shows that folder's agent a count of what waits and lets it write with `msg send --channel <name>`. A message here has no recipient; it is written in the device's own ring.
+- After a drop or a move, a device writes zeros over the channel's seed and forgets the seal in each offer that it read there (`crates/cordelia-api/src/forgetting.rs`, function `what_opens`).
 - `shared rename`, `drop`, `list`, `anew` (make a new channel and choose who stays), `move`, `stay`, `seen`.
+- `shared move` moves to a channel, not to an offer. Offers into one channel are one move, whoever wrote them, and the question before the yes names each device that says it reset the channel. It lists as staying every device that any of those offers is for. Offers into two channels need `--to` with the words of one, or its full ID (`move_plan` in `crates/cordelia-api/src/shared_anew.rs`; decision 2026-10-10 §7, amended 23 December).
 - After the update from alpha.23, each shared channel held then is reset once, by the person who made it, or made it anew: a device of theirs on a hybrid change resets it, at a whole pass once the lists are worked out, with no key asked about, once every key that stays has an ML-KEM key; until then it is amber, naming who has not updated, and the first time it finds that so, the device reads those keys at each pass for an hour, as for a typed key, then every ten minutes. The other people in it reset nothing: they move to its offer with `shared move`, and their status says, with no level, who resets it (`reset_after_the_switch` in `crates/cordelia-api/src/shared_anew.rs`; decision 2026-12-16 (post-quantum seals), rule 13).
 
 A device stores an entry only of a channel it holds, in one of the 65
@@ -80,4 +83,4 @@ with `#`. At most 48 devices; at most 16 KiB.
 - `cordelia subscribe` with no name, in a clone, follows the repository. The node reads the list as **your own git last fetched it** at the default branch, never the working tree, and fetches nothing itself.
 - If you hold the channel the list names, the folder's agent is subscribed. If you do not and your key is on the list, a member's device hands you the channel once it reads the list. If your key is not on the list, add it with a pull request, then run `subscribe` again.
 - `subscribe --new` makes the channel and prints the lines to add to the file in a pull request.
-- The node reads each followed list every 10 minutes (`[members] read_interval_secs` may lower it), and a read only counts if the commit comes after the last one read. At each read a member's device hands the channel to the next four keys on the list. `status` shows each repository's state (`crates/cordelia-api/src/members_read.rs`; decision 2026-11-06 (joining), rules 1 to 4).
+- The node reads each followed list every 10 minutes (`[members] read_interval_secs` may lower it), and a read only counts if the commit comes after the last one read. At each read a member's device hands the channel to the next four keys on the list. A list hands over and takes only the channel that the person's yes in that clone named, or the one they moved to from it. A list that names any other counts for nothing, and the status asks for the yes in amber. `status` shows each repository's state (`crates/cordelia-api/src/members_read.rs`; decision 2026-11-06 (joining), rules 1 to 4, and 2.8).

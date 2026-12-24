@@ -1,8 +1,8 @@
 # Decision: four changes to recovery and carrying
 
 **Date**: 2026-10-17
-**Status**: Built. Its quoted lines amended by decision 2026-11-11 (plain words). It changes [`2026-10-04-a-persons-devices.md`](2026-10-04-a-persons-devices.md) in sections 6, 9 and 16, and that record now says what this one decides.
-**Cited as**: code comments cite the sections of this record ("decision 2026-10-17 §3.2"), and the numbered properties ("§1, property 5"). The numbers do not change. A number that is not used stays unused.
+**Status**: Built. Its quoted lines amended by decision 2026-11-11 (plain words). Section 14 added on 23 December 2026, and built: what a thief, or one relay, can cost a recovery and a carry. It amends sections 3.2 and 11 here, and sections 7.3 and 9 of the record of 2026-10-04, section 3.5 of that of 2026-10-10 and section 9 of that of 2026-10-24 (removal). This record changes [`2026-10-04-a-persons-devices.md`](2026-10-04-a-persons-devices.md) in sections 6, 9 and 16, and that record now says what this one decides.
+**Cited as**: code comments cite the sections of this record ("decision 2026-10-17 §3.2"), the numbered properties ("§1, property 5"), and the rules of section 14 ("decision 2026-10-17 (recovery), rule 14.2"). The numbers do not change. A number that is not used stays unused.
 
 Words used throughout:
 
@@ -160,9 +160,9 @@ The other lines of a recovery, of `cordelia devices` and of the prompt of the ne
 1. The first round is the read of today: from the start, for `CARRY_READ_MAX_SECS` at most. As today, a relay whose connection changed is read again within it, alone and from the start, over the connection there is then: `CARRY_PROOFS_MADE_AGAIN` times at most, each one of its readings. One that holds none of the channel then is said to hold none.
 2. The node says, of each relay that it read in part, the place it reached there: the mark of the relay's holding and the next place, as a pull keeps them (`at_relays.mark`, `at_relays.place`).
 3. The command asks again, of those relays only, from those places, and of each relay whose connection changed at every reading of the first round. Where a relay says in a later round that its connection changed, it handed nothing: the command asks for the sessions again, and **asks that relay in the next round,** from the place it had, over the connection there is then. No relay is read again within a round after the first. A relay that answers under another mark than the place was asked under has dropped and taken the channel again since: it is read from the start there, and what was read before is kept.
-4. It stops at a relay that has handed the channel to its end or holds none of it, and at a relay that has been asked in `RECOVERY_READ_ON_READS` rounds (five). **Each relay has its own count:** a round asked of a relay is one of its readings, whether it hands part of the channel or says that its connection changed, so what one relay does never costs another a reading. The bound is counted in readings and not in seconds since the first round: what a reading takes beyond its `CARRY_READ_MAX_SECS` (a page in flight at its end, the handing of what it read to the command) then never costs the fifth reading, which a channel at its cap needs. There are five rounds at most, each one reading at every relay asked but the first, which is up to two readings longer where a connection changed in it: so the reading is five readings of two minutes, or seven where a connection changed in the first round, and what each takes beyond that. **The end is what `read_left` says it is:** a page that holds nothing, or that leaves the place where it was. A relay that stalls so is read to its end, as today. **A relay that is not reached in a round is not asked again:** it stays as it was, and a relay that is down does not hold the read for 615 seconds. A relay that handed part of the channel and then answers that it holds none of it is read in part; one that handed nothing and then answers so holds none of it.
+4. It stops at a relay that has handed the channel to its end or holds none of it, at a relay that handed too little in its last reading (rule 14.6), and at a relay that has been asked in `RECOVERY_READ_ON_READS` rounds (five). **Each relay has its own count:** a round asked of a relay is one of its readings, whether it hands part of the channel or says that its connection changed, so what one relay does never costs another a reading. The bound is counted in readings and not in seconds since the first round: what a reading takes beyond its `CARRY_READ_MAX_SECS` (a page in flight at its end, the handing of what it read to the command) then never costs the fifth reading, which a channel at its cap needs. There are five rounds at most, each one reading at every relay asked but the first, which is up to two readings longer where a connection changed in it: so the reading is five readings of two minutes, or seven where a connection changed in the first round, and what each takes beyond that. **The end is what `read_left` says it is:** a page that holds nothing, or that leaves the place where it was. A relay that stalls so is read to its end, as today. **A relay that is not reached in a round is not asked again:** it stays as it was, and a relay that is down does not hold the read for 615 seconds. A relay that handed part of the channel and then answers that it holds none of it is read in part; one that handed nothing and then answers so holds none of it.
 
-The personal channels of the generations before, which are read for names, are read once each, as today (section 11).
+The personal channels of the generations before, which are read for names, are read once, all of them in one reading (rule 14.6).
 
 **The phrase's own channel (step 1) is read in one round, as today.** It holds one entry, so a relay that hands anything of it hands it whole. A relay that holds none of it says so, and is not said. A relay that could not be read to its end (it was not reached, or its read ended before the entry was handed) is said as today while the command reads, and again before the yes, whether or not a change was found elsewhere: it may hold a later change than the one recovered from.
 
@@ -317,7 +317,7 @@ Where the read takes more than one round, a line is said after each on standard 
 ```
 lab is not let go: no relay that this device is set up with held 3 of its versions when it
 was read just now.
-  relay-one: read to its end. It had no room for 3 of them, the last time 2 minutes ago.
+  relay-one: read to its end. 3 of them wait to go there again. The relay last had no room 2 minutes ago.
   relay-two: not reached.
 This device goes on sending them, and lab can be let go once a relay holds them. To let it go
 now, with them, run `cordelia sync unmap lab` at a terminal.
@@ -387,7 +387,7 @@ On a device that has stopped (4.4) the same word is asked, and the prompt says t
 laptop$ cordelia sync unmap lab
 lab is not let go: no relay that this device is set up with held 3 of its versions when it
 was read just now.
-  relay-one: read to its end. It had no room for 3 of them, the last time 2 minutes ago.
+  relay-one: read to its end. 3 of them wait to go there again. The relay last had no room 2 minutes ago.
   relay-two: not reached.
 This device goes on sending them, and lab can be let go once a relay holds them.
 
@@ -499,7 +499,7 @@ Each device, for itself. `POST /api/v1/sync/unmap` gains the ID of a read, the w
 ## 8. What it costs
 
 - **Time.** A recovery whose personal channel holds more than one read takes up to about ten minutes more at step 3. In ordinary use the channel is read in the first round, and nothing changes. `cordelia sync unmap <name>`, for a carried name, waits for a read of one channel, usually a second or two, and 615 seconds at most.
-- **The phrase is held longer.** A recovery holds the phrase in its process while it reads, as it does today. A longer read is longer in memory, in a process that cannot be dumped (the record of 2026-10-04, section 16).
+- **The phrase is held longer.** A recovery holds the phrase in its process while it reads, as it does today. A longer read is longer in memory, in a guarded process (the record of 2026-10-04, section 16).
 - **Bytes.** A recovery's read of a channel at its cap is 16 MiB from each relay, once. The read before a carried name is let go is the name's channel, from the start, once from each relay, and less where every version is found early.
 - **Work.** A reader works out the order of 2.2 each time it keeps a record: at most 256 records and 64 adders, parsed from their rows.
 - **Rows.** One key of `node_meta`. Nothing else is stored. A read before a let-go is held in memory for ten minutes.
@@ -596,8 +596,9 @@ The slices that built this record, and their order, are in the pull request that
 
 ## 11. What is put off, and why
 
-- **Reading on the personal channels of the generations before,** which are read for names. There can be eight of them, and ten minutes each is too long for a second source. A name that is missing there is said before the yes, and comes in by `cordelia sync carry <name>`.
-- **Reading on in the look of a recovery, and in `cordelia sync carry`.** Each name is read for two minutes. A name read in part is said, and `cordelia sync carry <name>` reads it again. A name's channel is read from the start each time, so a name of more than about 4 MiB stays in part; that is a name near its cap, and is put off with a carry from a place.
+- **Reading on the personal channels of the generations before,** which are read for names. There can be eight of them, and ten minutes each is too long for a second source. A name that is missing there is said before the yes, and comes in by `cordelia sync carry <name> --from <device>`.
+- **Reading on past the two minutes of the look of a recovery.** The change waits for the look, and a device that is gone writes on until the change is shown (section 14, "Turned down"). `cordelia sync carry <name> --from <device>` reads the name to its end afterwards (rule 14.13).
+- **Reading on in `cordelia sync carry` without `--from`.** It reads for two minutes a name, and says what it did not read to its end. It brings in what devices that count wrote, and each of them still holds that: it comes in when that device is on again. Of one that is gone, `--from` reads it all, once the device is removed. The command says both.
 - **A share of the personal channel at a relay for each signer.** It would keep a place at the relay for an honest record after a device that counts has filled the channel (section 7). It is a change to every relay, and this record changes none.
 - **A mark of which entry a carry made.** It would let the prompt of 5.3 count apart the versions written here. It is a step of the schema, for a count the person can do without: the prompt says that any written here go for good.
 - **The notes of what was sent** (4.2): what is offered again, what `cordelia devices` says is still to send, and when a device writes that it has sent what it carried. They keep counting what a relay refused as not checking, and what it holds in another form, as sent. Nothing that lets go of a version rests on them now but on a device that has stopped, where the word is asked. A device that writes that it has sent what it carried when a relay holds another form is worth a review of its own.
@@ -624,3 +625,129 @@ Where I am least sure, said plainly.
 ## 13. Questions for the person
 
 The questions put to the person are settled as this record's rules have them: the floor of three (2.2), no row for a key that a key the 64 kept out added (2.3), no phrase for `discard` (5.4), and one relay that holds a version (4.2, item 6).
+
+## 14. What a thief, or one relay, can cost a recovery (added 23 December 2026)
+
+Recovery is what a person has left when every device is lost or stolen. So it is made while a thief holds a device that still counts, and one of the person's relays may answer slowly, wrongly or not at all. **Neither may keep it from being made, or from bringing back what another relay holds.** What each can cost is time, within the bounds of rule 14.12, and the person is told what it is.
+
+Nothing on the wire changes, and no relay needs a change. No step of the schema. One mark more is kept on a machine that recovered: the number of the change that the recovery made (rule 14.5).
+
+### The rules
+
+**Rule 14.1. Each relay is read by itself, beside the others.** A reading of a command (a recovery's, or a carry's) gives each relay its own time, `CARRY_READ_MAX_SECS` at most. What one relay does takes no time, and no entry, from another. Where no answer comes from one, that relay alone is not read.
+
+
+**Rule 14.2. At each relay, what is read has turns.** Every channel that a reading is for (each name of a look, in each generation) is read for one turn, and then the next, the newest generation of every name first. A turn ends with the page that brings it to `CARRY_TURN_BYTES`, counted as a relay's allowance for a minute counts it: each entry's content and 1 KB. A channel goes on at its next turn from the place it reached, until it is at its end or the time is over. A short channel is read to its end in one turn.
+
+- So what fills one name does not keep the read from the others. A relay hands a channel in the order it took the entries, so what an honest device wrote before a thief filled a name comes before the filling.
+- **A relay that is away for a moment is asked again.** A channel that it did not answer for goes back into its turns there, and is asked for again after two seconds, until the time is over. So a connection that drops, a relay that starts again and a machine that slept for a moment lose nothing. A relay that has not been connected for ten minutes is asked once, and not waited for. Nor is one, before the yes, that was not connected as the command made its proofs: the command says that it is not reached, and nothing is made yet.
+- **Its limit is the time.** In two minutes a relay hands at least 17 turns, and at most some 60, by how full its pages are. Where more names than that are longer than a page, or the names come to more than about 4 MiB together, the look ends with some of them read in part, and one that had no turn is not read. Each is said, with the command that reads it to its end (rules 14.8 and 14.13).
+
+**Rule 14.3. The look of a recovery asks nothing of the new channels.** It takes what was read before the change was shown, and waits for no relay to give the machine leave. This machine made the new secret a moment before, and is the only device of the statement, so nobody else has written there.
+
+- **Two recoveries at once** make two secrets, and neither writes in the other's channels. The two changes are made apart, and a change made on a device that holds both joins them (decision 2026-10-24 (removal), rule 21).
+- **A device added while the look goes on** writes in the new channels by revision, as any two devices do. The look brings a version by the same rule.
+- What a look takes from a relay that gives no leave is what it takes from any: entries of a generation that was left, each signed by a key that the person answered for. A relay can hold one back. It cannot make one.
+
+**Rule 14.4. A later carry goes by the relays that gave it the new channel.** `cordelia sync carry`, with `--from` or `--phrase` or neither, judges what it brings against the new channel as the relays hold it. One relay that handed that channel to its end is enough. Once one has, each other relay that is connected has `FIRST_FETCH_WAIT_SECS` more. One that still did not hand it (it gives no leave, stalls, or refuses) is as a relay that is out of reach: it holds no carry up. With `--from` it is named before the yes, since a newer version may be there.
+
+- Where no relay handed it, nothing is taken, as before, and each relay that did not is named.
+- **Its limit:** a relay that hides what it holds is believed, as before. A carry then takes a slot for empty that is not. The version it brings keeps its revision, and the two are judged by revision once the device reads the other. What a person's devices wrote since the change stands over it, since every revision of a later change is above every one of an earlier. Of two versions from before the change, the one at the higher revision stands. With `--from` that can be the removed device's, which is why its yes says that the device may have changed what it wrote.
+
+**Rule 14.5. What a recovery hands its node is bounded, and is checked before the phrase signs.** Of the lists of shared channels it hands one, which is what it takes of them all by the rules of the record of 2026-10-10, section 3.4, within the bounds of one list. Every other part has a bound of its own. Where what it hands would come to more than half of what one request holds, the command refuses before its yes.
+
+- **What the end of the look says of the shared channels** is what the recovery brought back, and what undoes each act. What the devices still had did there, and which channels were past a bound, is said before the yes alone.
+- **A recovery that the node refused is never said to be one that it may still make.** Where the answer is lost, the command asks the node. While the node makes a recovery it is waited for. Where the node makes none and keeps none, nothing was made, and the command says so.
+- **Where no relay answers in the two minutes after the yes, nothing is made.** The command names the relays that did not answer, and says to run it again when one does. A change that no relay has removes nobody yet, so making it would stop no device. The copy is made once, so with nothing read each name would then need a command of its own, and the phrase each time. A relay that hands nothing, but says that it holds none of a name, has answered.
+- **After the change is made nothing says that nothing was made.** A node that does not answer then is busy, or starts again: it is asked again for a minute. The copy signs a version for each file that it brings in, so it runs on a thread of its own, and lets go of the store every 50 ms.
+- **After the yes, Ctrl-C stops the command and not the recovery,** and the question says so. `cordelia recover`, run again, waits for a recovery that is being made. On a machine that has recovered it says "This machine has already recovered (change N)", what the copy brought back where the node still knows it, and how what is missing is brought in. That is also what a person reads after a power cut. The machine keeps the number of that change for as long as it follows the phrase.
+
+**Rule 14.6. Before the yes a relay is waited for only where it helps.**
+
+- The phrase's own channel holds the change entries of a few heads. It is read for `RECOVERY_PHRASE_READ_SECS`, 30 seconds.
+- The list of devices and names is read on (3.2) only at a relay that did not take all of its last reading's time to hand less than `RECOVERY_READ_ON_MIN_BYTES`, 1 MiB. An entry that a relay hands twice in one reading counts once. One that hands less in two minutes stalls, and is said to be read in part.
+- The lists of the changes before are read in one reading of two minutes, in turns, and not at a relay at which the list of the change recovered from could not be read to its end. Where that is every relay, each is asked.
+- **Its cost:** on a line that carries less than 1 MiB in two minutes, a list larger than that is read in part. The command says so before its yes.
+
+**Rule 14.7. What a device wrote does not stand between a person and what they say yes to.** The change stands last, directly above its yes, as at every command that signs one (decision 2026-10-04, section 5). Everything that a device chose the length of (the shared channels, then the names) stands before what Cordelia says for itself: from whom it takes, what it could not read, and what stops. So it is after the copy too.
+
+- **Every name is said,** up to 1,024 in a line: twice what a recovery copies over (rule 14.15), so that names which it leaves out are said too. A name that is said nowhere is one that nobody can ask for, and any device can list names that stand before the others. What is beyond the 1,024 is counted, and `cordelia sync carry --from <device>` lists all of them (rule 14.13).
+- **The entries of the list of devices and names are each looked at once.** The records of additions are judged together, once they have all been read, and not each time one is added. So what a device filled that list with costs seconds (rule 14.12), and the command says what it does meanwhile.
+
+**Rule 14.8. A person is told which relay did not answer, and what to run.**
+
+- While the node reads, the command says every ten seconds for which relay it waits, how much that relay has sent, of how many channels it has sent all, and how long it waits at most.
+- Before the yes, and after the look, it names each relay at which something was not read.
+- **After the look it says that something of each such name is possibly missing, whatever another relay says that it sent.** A relay that says it sent all it has is believed in nothing here: it may have less, or hide some. With it stands the very command that brings in the rest, by each removed device that the look took from: `cordelia sync carry <name> --from <device>`. It never names `cordelia sync carry <name>` alone: after a recovery the new machine alone counts, and that command brings in nothing.
+- **How a relay is taken out** (from `[[network.bootnodes]]` in the configuration, and then a restart) is said only of one that did not answer, or that sent less than `RECOVERY_READ_ON_MIN_BYTES` in all of its time. A relay that was sending as it should when the time was over is not one to take out. And it is never said where it would leave no relay: what there is to read is there.
+
+**Rule 14.9. A device is in someone else's hands by who added it only where every device that added it is.** Of two records for one key, the first that is read counts, and a device that stands early in the statement can sign one for a phone that another device added. The recovery keeps, for each such key, every device that may add and that signed a record for it, and shows each. Nothing is taken from the key where every one of them was answered `hands`, or was itself added only by such.
+
+- A key that a thief makes has a record of the thief's alone, and nothing is taken from it, as before.
+- The row is shown by the label of the first adder that was not answered `hands`.
+
+**Rule 14.10. Of two changes made apart, the work sent under the one that was not picked comes back too.** The part for the phrase of each holds its secret. The recovery hands the node both, with those before them, within `RECOVERY_MAX_LEFT_SECRETS`, the newest first. The look reads each name there, and takes only what the keys answered for signed, as in any generation before. `cordelia sync carry --from` reaches it afterwards, for as long as the machine holds the secret.
+
+- A device that only the change not picked lists is not asked about, and nothing is taken from it, as before. It is added again by hand.
+- **Its limit:** nine secrets in all. Where the two parted long ago, the oldest generations are not read.
+
+**Rule 14.11. A limit, stated: swap and hibernation.** The process that holds the phrase cannot be dumped or traced, and overwrites it. Nothing keeps its pages out of swap, or out of the image that a machine writes when it hibernates. Whoever later has the disk, where it is not encrypted, may find the phrase there. The pages are not locked: a lock would cover some of the copies that a run makes and not others, and would not cover hibernation at all. An encrypted disk or encrypted swap is what covers both. Rule 14.6 makes the time shorter in which it can happen.
+
+**Rule 14.12. What it can cost in time.** Each reading ends with one page in flight, which adds seconds, and 30 at most. The two rows of this machine's own work turn on how fast it is.
+
+| Part | Both relays answer | One stalls | One does its worst, and a thief filled the list |
+|---|---|---|---|
+| The phrase's own channel | a moment | 30 s | 30 s |
+| The list of devices and names | a moment | 2 min | 10 min, in five readings |
+| Working through that list | a moment | a moment | seconds |
+| The lists of the changes before | a moment | not asked there | 2 min |
+| What the devices wrote, after the yes | seconds | 2 min | 2 min |
+| Copying it in | seconds | seconds | seconds |
+
+Of this machine's own work, measured in a release build: 12,000 records of additions, about as many as the list holds, take 2.6 seconds. The copy signs a version for each file: 3,000 files take 21 seconds, and the node answers meanwhile.
+
+So a person waits for four and a half minutes where one relay stalls (measured, with real processes: 152 seconds to the first question, 120 from the yes to the change, and a second for the copy). They wait for about a quarter of an hour at most, and a few minutes more where a relay holds the last page of each reading back. There is a line every ten seconds. Before the yes Ctrl-C stops it, and nothing is made.
+
+**Rule 14.13. `cordelia sync carry <name> --from <device>` reads a name to its end.** It is what brings in what a recovery could not read, so it does not stop where the recovery did.
+
+- It reads in readings of two minutes, each at every relay that has more, on from the place reached there, as 3.2 does for the list. It goes on by itself for as long as a relay sends `RECOVERY_READ_ON_MIN_BYTES` in a reading that it had not sent before. After each it says how far each relay is.
+- **Where the relays that have more send less than that, and after every `RECOVERY_READ_ON_READS` readings whatever they send, the person says whether it reads on.** So a slow line is waited for as long as they like, and neither a relay that sends a little at a time nor a device that writes on holds anybody. Anything but `yes` goes on with what was read, and what was not is said.
+- **The word is given after the reading, for what the person was shown.** The node keeps what it read, in memory, for an hour after it was last asked for, the last three such readings, and takes from that. Nothing of the generations that were left is read again after the yes: a word of ten minutes covers a reading of any length, and what comes to a relay meanwhile does not come in unseen. Only the new channel is read again, since what comes in is judged against it. Where no relay is there for that, nothing is taken, the reading stays, and the command asks whether to try again.
+- **With no name it lists the names** that the device listed, in each generation that this device left: `cordelia sync carry --from <device>`, and of every removed device where none is named. Each is on a line of its own, first those that this device does not have, and there is no bound to how many. Of a name that this device lists too it says that files can still be missing: a copy that was cut off lists every name before it brings anything in. It asks for no phrase, and takes nothing.
+- **Its cost:** it takes time, about a minute for each 2 MiB at a relay, and most where a device filled the name in several changes. A relay that stalls makes a reading take all of its two minutes. Ctrl-C stops it, and nothing is copied in.
+
+**Rule 14.14. A name that only earlier changes list is held only where the copy brought something into it.** The lists of names of earlier changes are read as before, and the copy still looks into each name that they give, within the bound of rule 14.15.
+
+- **Why.** Anyone who once held a change's secret can write in its personal channel, and so list names there: a device that was removed among them. The new machine held and listed each such name, though nothing was in it. Each name that a machine holds takes a place on each of its connections, and time in each pass. That room is for the names that something came back in.
+- **When it is held.** From the first version that the copy carries into it, in the same transaction, a delete among them. A name that the change recovered from lists is held as before, and so is a name with a folder here.
+- **The person is told, before and after.** Before the yes, the names that only earlier changes list are on a line of their own, each by its name. After the copy one line says how many are not on this machine. What the copy could not take is said as for any name: what a removed device wrote there and nobody carried, with the command that brings it in; and a name that a relay did not hand to its end, with the relay and the command.
+- **Its cost.** Such a name is not in the new list of names. A later recovery finds it only while it still has the earlier change's secret, which is for eight changes (`MAX_EARLIER_SECRETS`), and while a relay holds the channel, which is for 90 days after its last use. Where the copy was cut off, a name that it had not come to is not held either: `cordelia recover` says how to list the names of the removed devices.
+
+**Rule 14.15. A recovery copies over 512 names at most, and every device has its share of them.**
+
+- **Why 512.** It is half of the places that a connection has for channels (`MAX_CHANNELS_PROVED_ON_A_CONNECTION`). The new machine needs one for each name that it holds. The other half is for its other channels, and for what it reads of earlier changes.
+- **The devices take turns** (`names_in_order`): the first name of each, then the second of each, and so on. A device that the person still has takes its turn before one that is lost or broken. So a stolen device that lists more names than there is room for does not push out what another lists.
+- **The change recovered from comes first, and then earlier changes.** Of those, a name that a device lists which the copy takes from stands before one that only a removed device lists. There too the devices take turns.
+- **A name that only a device in someone else's hands lists is said to be left out,** also where it lists it in an earlier change only.
+- **After the copy it is said again** how many names were left out, and how the names of a removed device are listed. Where the person still has a device, one line says that its names come back when it is added again: no command lists those.
+- **Its cost.** A person with more than 512 names gets the others by `cordelia sync carry <name> --from <device>`, a name at a time, or from a device that they still have.
+
+### Turned down
+
+- **To hold no name before something came into it, whoever lists it.** A name with nothing in it can be a person's own: the machine would forget that they sync it.
+- **To pass over the lists of a removed device.** What an honest device listed before it was lost and removed is then found by nobody.
+- **An end for every relay once one has handed all.** It would make the wait short beside a relay that stalls. But a relay that hands little, and says at once that it is all, would then cut short what an honest one hands. A person would lose what only that one holds.
+- **A least pace for each relay in the node.** A relay that does its worst keeps just above it, and an honest one on a slow line falls below. Rule 14.6 asks it only where the reading would go on for minutes more.
+- **A longer time for the look.** The change waits for it, and the thief reads on until the change is shown.
+- **`--from` with the read again under the word.** The second read can end elsewhere than the first, and takes as long.
+- **A reading of `--from` that ends once one relay says that it sent all.** What that relay hides is what the person is looking for.
+- **Handing the lists in batches.** Every list but the one that comes of them is of no use to the node.
+
+### Tests
+
+- `crates/cordelia-node/tests/recover_e2e.rs`: `lists_that_a_stolen_device_plants_do_not_stop_a_recovery` (14.5); `a_relay_that_stalls_costs_a_recovery_time_and_nothing_else` (14.1, 14.6, 14.8, ignored for its length); `a_relay_that_gives_no_leave_keeps_nothing_from_a_recovery` (14.3, 14.4); `a_name_that_a_stolen_device_fills_keeps_a_recovery_from_no_other` (14.2, ignored for its length); `a_phone_that_a_stolen_device_added_too_comes_back` (14.9); `two_changes_made_apart_are_found_and_settled_at_a_recovery` (14.10); `a_relay_that_is_away_and_a_command_that_is_stopped_cost_a_recovery_nothing` (14.2, 14.5); `a_name_of_many_files_comes_back_and_the_command_says_so` (14.5); `every_name_that_a_stolen_device_listed_can_be_seen` (14.7, 14.13); `what_was_read_is_kept_where_no_relay_is_there_after_the_phrase` (14.13); `a_recovery_that_no_relay_answers_makes_nothing` (14.5, ignored for its length); `what_stands_behind_a_filled_name_comes_in_from_the_only_relay` and `what_stands_behind_a_filled_name_comes_in_beside_a_relay_that_hides_it` (14.8, 14.13, both ignored for their length); `a_relay_that_sends_a_little_at_a_time_holds_no_carry_up` (14.13, ignored for its length); `names_that_a_removed_device_lists_take_no_place_on_a_new_machine` (14.14); `a_lost_device_that_lists_many_names_takes_no_place_of_another` (ignored for its length), `a_name_of_before_comes_back_beside_many_that_a_removed_device_lists` and `a_name_that_only_a_device_in_other_hands_lists_is_said` (14.15). The first of them all also asserts what stands between the change and the yes (14.7).
+- `crates/cordelia-api/src/carrying.rs`: `test_a_relay_that_stalls_takes_nothing_from_another`, `test_what_fills_one_channel_does_not_keep_a_read_from_the_others`, `test_a_relay_that_gives_no_leave_holds_no_carry_up`, `test_an_entry_handed_twice_counts_once`, `test_a_relay_that_is_away_for_a_moment_is_asked_again` (14.2), `test_a_relay_that_was_sending_as_it_should_does_not_fall_short` (14.8), `test_what_from_takes_is_what_was_shown` (14.13).
+- `crates/cordelia-node/tests/device_entries_e2e.rs`: `a_turn_of_short_entries_is_one_page` (14.2).
+- `crates/cordelia-api/src/kept_reading.rs`: `test_a_reading_goes_on_from_the_place_reached`, `test_a_reading_is_followed_by_another_where_a_relay_sends_as_it_should`, `test_the_last_few_readings_are_kept`, `test_what_was_handed_stays_read_in_part` (14.13).
+- `crates/cordelia-api/src/recover.rs`: `test_the_look_takes_what_was_read_where_no_relay_gives_leave`, `test_a_recovery_that_no_relay_answers_is_refused` (14.5), `test_a_full_personal_channel_is_worked_through_once` and `test_the_records_of_a_device_that_counts_are_judged_once` (14.7), the end of `test_a_recovery_shows_each_device_under_the_one_that_added_it` (14.9), `test_a_name_of_before_is_held_only_where_something_comes_in` (14.14), and `test_no_device_takes_the_places_of_another_by_the_names_it_lists` (14.15).
+- `crates/cordelia-node/src/recover_cmd.rs`: `test_the_largest_recovery_fits_one_request`, `test_what_became_of_a_recovery_is_asked_where_its_answer_was_lost`, `test_a_relay_that_hands_too_little_is_not_read_on`, `test_every_name_is_said_before_what_cordelia_says_for_itself`, `test_a_node_that_does_not_answer_after_the_change_is_asked_again`, `test_a_recovery_reads_the_change_that_was_not_picked_too`, `test_what_the_look_found_is_said_at_its_end`, `test_the_names_of_earlier_changes_are_told_apart` (14.14, 14.15).

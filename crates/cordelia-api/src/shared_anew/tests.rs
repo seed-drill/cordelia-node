@@ -9,8 +9,22 @@ use crate::shared::Read;
 use crate::shared::tests::{
     FULL, Shared, acts, anew, anew_of, bob, fill_to, holds, labels, member, out, row, stores,
 };
+use crate::sharing::sender_form;
 use cordelia_crypto::acts::{Label, Subscription};
 use cordelia_crypto::shared::{Anew, Offer, Seal};
+
+mod by_itself;
+mod not_read;
+mod one_move;
+mod pause_stays;
+mod removed_names;
+
+/// `lines`, less where each new channel line goes, and who reads the keys in
+/// it: a removal says those at its end in words of its own.
+fn but_where_to_put_it(lines: Vec<String>) -> Vec<String> {
+    let of_a_line = |line: &String| line.ends_with(" request:") || line == LINE_IS_READ;
+    lines.into_iter().filter(|line| !of_a_line(line)).collect()
+}
 
 /// The relay of these tests' channels, known by its key.
 const AT: [u8; 32] = [3; 32];
@@ -51,6 +65,16 @@ fn offer_by(
 
 use cordelia_crypto::entry::CheckedEntry;
 
+mod what_others_see;
+
+/// `keys` in the order of their bytes, as an offer and a channel line have
+/// them.
+fn sorted(keys: &[[u8; 32]]) -> Vec<[u8; 32]> {
+    let mut keys = keys.to_vec();
+    keys.sort_unstable();
+    keys
+}
+
 /// Each member of `members` writes its empty anew record in `channel`, and
 /// device `n` stores it: the device then shows each key.
 pub(crate) fn written_by(
@@ -63,6 +87,17 @@ pub(crate) fn written_by(
     for member in members {
         stores(s, n, &anew(member, channel, 1), now);
     }
+}
+
+/// The anew record that device `n` wrote in `channel`, as it holds it.
+fn offer_written(s: &Several, n: usize, channel: &Shared) -> CheckedEntry {
+    let own = s.key(n);
+    let slot = slot_id(
+        &derive::slot_key(&channel.secret).unwrap(),
+        &anew_name(&own).unwrap(),
+    );
+    let stored = entries::author_entry(&s[n].conn, &channel.id, &slot, &own).unwrap();
+    stored.unwrap().entry.check().unwrap()
 }
 
 /// What device `n` makes of each offer in `channel`, by maker.
@@ -349,7 +384,7 @@ fn a_move_lists_your_own_devices_as_following() {
     assert!(plan.asks.contains("No agent of yours subscribes to it."));
     assert!(
         plan.asks
-            .contains("Offers from devices that this device shows: 1. Faults among them: 0."),
+            .contains("Offers that this device read: 1. Faults among them: 0."),
         "{}",
         plan.asks
     );
@@ -599,7 +634,7 @@ fn a_removal_makes_each_shared_channel_anew_without_the_removed_key() {
     assert!(is_not_clean(conn, &channel.id).unwrap(), "rule 23");
     let said = anew_at_removal(conn, &s[0].identity, &relays(), now).unwrap();
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].starts_with("\"review\" is reset without the device that you removed"));
+    assert!(said[0].starts_with("\"review\" is reset. It is channel "));
     assert!(!is_not_clean(conn, &channel.id).unwrap());
     assert!(
         st(rows::not_clean_of(conn, &channel.id)).unwrap().is_none(),
@@ -637,7 +672,13 @@ fn a_removal_makes_each_shared_channel_anew_without_the_removed_key() {
     };
     let batch = crate::shared_pass::to_send(conn, &s[0].identity, &usable, &AT, most).unwrap();
     assert_eq!(batch.len(), 1, "the offer alone");
-    assert_eq!(batch[0].rev, offer.rev);
+    let made = st(rows::made_of_channel(conn, &channel.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (batch[0].rev, offer.new_channel),
+        (made.rev, made.new_channel)
+    );
     let answers = vec![crate::at_relays::Pushed::Holds];
     crate::shared_pass::pushed(conn, &s[0].identity, &usable, &AT, &batch, &answers, now).unwrap();
     out(&s, 0, now);
@@ -719,7 +760,7 @@ fn a_channel_not_yet_clean_is_written_in_by_nobody() {
     let seen = crate::look::look(conn, identity, &Default::default(), now).unwrap();
     let tablet =
         crate::look::named_device("device 2", &cordelia_crypto::fingerprint::shown(&s.key(2)));
-    let line = not_clean_named_line("review", std::slice::from_ref(&tablet));
+    let line = not_clean_named_line("review", std::slice::from_ref(&tablet), true);
     assert_eq!(
         line,
         format!(
@@ -839,30 +880,40 @@ fn a_recovery_takes_and_names_the_acts_of_a_device_in_someone_elses_hands() {
     assert_eq!(lists.len(), 2);
     let gone = vec![(s.key(0), "laptop".to_string())];
     let have = vec![(s.key(1), "desktop".to_string())];
-    let lines = recovery_lines(&lists, &gone, &have).unwrap();
-    let all = lines.join("\n");
+    let hands = [s.key(0)];
+    let said = shared_at_a_recovery(&lists, &gone, &hands, &have).unwrap();
+    // Before the yes, what comes back, once, and nothing of how to undo it.
+    let brings = said.brings.join("\n");
+    assert_eq!(said.brings[0], "  1 shared channel: \"review\"");
+    let alices = encode_public_key(&alice.public_key()).unwrap();
+    for named in [
+        "  github.com/owner/repo subscribed to \"review\"".to_string(),
+        format!("named \"alice\": {alices}"),
+    ] {
+        assert!(brings.contains(&named), "{named}: {brings}");
+    }
+    assert!(!brings.contains("undo it"), "{brings}");
+    // At the end, each act of the device in someone else's hands, with what
+    // undoes it.
+    assert_eq!(said.undone[0], HANDS_DID);
+    let undone = said.undone.join("\n");
     for named in [
         "\"review\" filed (channel",
-        "github.com/owner/repo subscribed to \"review\"",
-        "named \"alice\"",
         "undo it with cordelia shared drop review",
         "undo it with cordelia unsubscribe review --agent github.com/owner/repo",
         "--none, or cordelia label",
     ] {
-        assert!(all.contains(named), "{named}: {all}");
+        assert!(undone.contains(named), "{named}: {undone}");
     }
-    assert!(
-        all.contains("Each thing counts again when you add its device again"),
-        "{all}"
-    );
-    assert!(all.contains("\"desk\" filed"), "{all}");
-    // Passed over, it is neither brought back nor named with its undoing.
-    assert!(
-        !lines
-            .iter()
-            .any(|line| line.contains("\"desk\" filed") && line.contains("undo it with")),
-        "{all}"
-    );
+    // Passed over, the desktop's is neither brought back nor named with its
+    // undoing.
+    assert_eq!(said.waits[0], HAVE_DID);
+    assert!(said.waits[1].contains("\"desk\" filed"), "{:?}", said.waits);
+    assert!(!brings.contains("desk") && !undone.contains("desk"));
+    // Where the laptop is lost, what it did is the person's own.
+    let lost = shared_at_a_recovery(&lists, &gone, &[], &have).unwrap();
+    assert_eq!((&lost.brings, &lost.waits), (&said.brings, &said.waits));
+    assert!(lost.undone.is_empty(), "{:?}", lost.undone);
     // The new machine takes the laptop's acts, and not the desktop's.
     let (written, _) = lists::recovered(&lists, |key| (*key == s.key(0)).then_some(Maker::Removed));
     let filed: Vec<String> = lists::acts_of(&written)
@@ -890,10 +941,10 @@ fn a_recovery_takes_and_names_the_acts_of_a_device_in_someone_elses_hands() {
     assert_eq!(names, ["desk", "review"]);
 }
 
-/// Another person's device pauses after an offer that seals to its person
-/// and leaves out a key, until its person moves or stays (decision
-/// 2026-10-24, rule 26): its own entries wait, and a stay ends the pause on
-/// this device; an offer that leaves Bob out changes nothing.
+/// Another person's device pauses after an offer, until its person moves or
+/// stays (decision 2026-10-24, rule 26): its own entries wait, and a stay
+/// ends the pause on this device. So it does after one that leaves Bob out:
+/// he is told whom to ask for the new channel.
 #[test]
 fn another_persons_offer_pauses_this_device_until_it_moves_or_stays() {
     let s = bob(1);
@@ -903,18 +954,18 @@ fn another_persons_offer_pauses_this_device_until_it_moves_or_stays() {
     written_by(&s, 0, &channel, &[&alice, &carol], now);
     let conn = &s[0].conn;
     let identity = &s[0].identity;
-    // Without Bob: nothing pauses.
-    stores(
-        &s,
-        0,
-        &offer_by(&carol, &channel, 20, &[carol.public_key()], now, 2),
-        now,
-    );
-    assert!(
-        pause_of(conn, identity, &row(&s, 0, &channel))
-            .unwrap()
-            .is_none()
-    );
+    // Without Bob, in another channel.
+    let notes = holds(&s, 0, 8, "notes", now);
+    let without = offer_by(&carol, &notes, 20, &[carol.public_key()], now, 2);
+    stores(&s, 0, &without, now);
+    assert!(!writes_there(conn, identity, &row(&s, 0, &notes)).unwrap());
+    let asks = stay_plan(conn, identity, "notes", None)
+        .unwrap()
+        .unwrap()
+        .asks;
+    assert!(asks.contains(ASK_FOR_IT), "{asks}");
+    make_stay(conn, &notes.id, "notes").unwrap();
+    assert!(writes_there(conn, identity, &row(&s, 0, &notes)).unwrap());
     // Sealed to Bob, without Carol: paused.
     stores(
         &s,
@@ -932,7 +983,7 @@ fn another_persons_offer_pauses_this_device_until_it_moves_or_stays() {
     let pause = pause_of(conn, identity, &row(&s, 0, &channel))
         .unwrap()
         .unwrap();
-    assert_eq!(pause.offer.maker, alice.public_key());
+    assert_eq!(pause.by, [(alice.public_key(), now as u64)]);
     assert_eq!(pause.left_out, vec![carol.public_key()]);
     assert!(!writes_there(conn, identity, &row(&s, 0, &channel)).unwrap());
     // The lines of §5.4 say it was made anew and Bob has not moved.
@@ -1362,13 +1413,14 @@ fn a_move_never_takes_a_device_into_a_channel_that_a_removed_key_reads() {
         now,
     );
     assert_eq!(refusal_word(refused), "no_offer");
-    // And a command that writes there does not tell Bob to move to it.
+    // And a command that writes there does not tell Bob to move to it. It
+    // says that the channel was reset, which pauses it.
     let held = crate::person::held(&s[0].conn).unwrap().unwrap();
     let said = after_who_wrote(&s[0].conn, &held, &s.key(0), &new.id, "review").unwrap();
+    assert!(!said[0].contains("shared move"), "{said:?}");
+    let ways = "This device cannot move to the new channel.";
     assert!(
-        !said
-            .iter()
-            .any(|line| line.contains(" reset this channel on ")),
+        said[0].contains(" reset this channel on ") && said[0].contains(ways),
         "{said:?}"
     );
     // An offer that seals to no removed key is one to move to.
@@ -1660,8 +1712,8 @@ fn a_removal_says_how_many_keys_the_cap_and_the_rows_let_go_left_out() {
     let besides = "Also left out: 1 device past the 48 that stay, and up to 3 devices no longer \
                    known on this device.";
     assert!(said[0].ends_with(besides), "{said:?}");
-    let at_the_end = made_at_the_last_removal(conn, Some(0)).unwrap();
-    assert_eq!(at_the_end, said);
+    let at_the_end = made_at_the_last_removal(conn, &s.key(0), Some(0), &[]).unwrap();
+    assert_eq!(but_where_to_put_it(at_the_end), but_where_to_put_it(said));
     let offer = st(rows::offer_from(conn, &channel.id, &s.key(0)))
         .unwrap()
         .unwrap();
@@ -1697,7 +1749,9 @@ fn a_removal_leaves_out_a_key_with_no_kem_key_before_it_counts_the_48() {
     assert!(!said[0].contains("past the 48"), "{said:?}");
     let named = said
         .iter()
-        .find(|line| line.contains("is not updated, so the new channel is not for"))
+        .find(|line| {
+            line.contains("So the new channel is not for it. Update it, or give it those relays.")
+        })
         .unwrap_or_else(|| panic!("{said:?}"));
     assert!(
         named.contains(&six_words(&stranger.public_key())),
@@ -1829,56 +1883,6 @@ fn a_notice_of_a_channel_not_clean_is_named_again_at_a_later_removal() {
     s.pass(0, 1);
     assert!(is_not_clean(&s[1].conn, &channel.id).unwrap());
     assert!(named(&s).is_some(), "named again at the second removal");
-}
-
-/// An older revision of an offer is ignored (decision 2026-10-10 §7): the
-/// reader keeps the offer at revision 3, and one read after it at revision
-/// 2 changes nothing.
-#[test]
-fn an_older_revision_of_an_offer_is_ignored() {
-    let s = bob(1);
-    let now = s.now + 10;
-    let channel = holds(&s, 0, 7, "review", now);
-    let conn = &s[0].conn;
-    let alice = member(1);
-    let offer = |seed: u8| {
-        Anew::Offer(
-            Offer::make(
-                now as u64,
-                &channel.id,
-                &new_card(seed),
-                &[s.key(0)],
-                &crate::several::kem_for(&[s.key(0)]),
-            )
-            .unwrap(),
-        )
-    };
-    let held = row(&s, 0, &channel);
-    read(
-        conn,
-        &s.key(0),
-        &held,
-        &alice.public_key(),
-        3,
-        &offer(20),
-        now,
-    )
-    .unwrap();
-    read(
-        conn,
-        &s.key(0),
-        &held,
-        &alice.public_key(),
-        2,
-        &offer(21),
-        now,
-    )
-    .unwrap();
-    let kept = st(rows::offer_from(conn, &channel.id, &alice.public_key()))
-        .unwrap()
-        .unwrap();
-    assert_eq!(kept.rev, 3);
-    assert_eq!(kept.new_channel, new_card(20).channel_id().unwrap());
 }
 
 /// The machine of a recovery makes a channel anew only once it has read
@@ -2484,15 +2488,25 @@ fn a_paused_device_shows_nothing_of_a_key_its_offer_leaves_out() {
             .count(),
         2
     );
-    // A later offer pauses it again; Bob moves to it.
+    // A later offer of hers into another channel pauses it again; Bob moves
+    // to that one.
     stores(&s, 0, &without_carol(22, 3), now + 2);
     assert_eq!(
         shown_signers(&s, 0, &channel, now + 2),
         vec![alice.public_key()]
     );
     let (conn, identity) = (&s[0].conn, &s[0].identity);
-    let plan = move_plan(conn, identity, &relays(), "review", None, None, now + 2).unwrap();
-    make_move(conn, identity, &plan.what, now + 2).unwrap();
+    let to = channel_words(&new_card(22).channel_id().unwrap());
+    let plan = move_plan(
+        conn,
+        identity,
+        &relays(),
+        "review",
+        None,
+        Some(&to),
+        now + 2,
+    );
+    make_move(conn, identity, &plan.unwrap().what, now + 2).unwrap();
     assert_eq!(row(&s, 0, &channel).state, State::Moved);
     assert_eq!(
         shown_signers(&s, 0, &channel, now + 2),
@@ -2637,6 +2651,8 @@ fn a_paused_device_hides_what_every_offer_that_pauses_it_leaves_out() {
     want.sort();
     assert_eq!(seen, want);
 }
+
+mod reset_held;
 
 // ── The review of #282 ───────────────────────────────────────────────
 
@@ -2861,6 +2877,15 @@ pub(crate) fn card_at_line_at(seed: u8) -> Card {
     Card::from_bytes(&bytes).unwrap()
 }
 
+/// The channel of the card made from `seed`, at [`line_at`].
+pub(crate) fn at_line_at(seed: u8) -> Shared {
+    let card = card_at_line_at(seed);
+    Shared {
+        secret: card.secret().unwrap(),
+        id: card.channel_id().unwrap(),
+    }
+}
+
 /// `key` with its top bit flipped: another key to Ed25519, the same to
 /// X25519.
 fn twin(key: [u8; 32]) -> [u8; 32] {
@@ -2872,24 +2897,21 @@ fn twin(key: [u8; 32]) -> [u8; 32] {
 /// Device `n` files the channel of the card made from `seed`, at
 /// [`line_at`], as `name`.
 pub(crate) fn holds_at_line_at(s: &Several, n: usize, seed: u8, name: &str, now: i64) -> Shared {
-    let card = card_at_line_at(seed);
+    let channel = at_line_at(seed);
     let filing = Filing {
-        channel: card.channel_id().unwrap(),
-        card: card.clone(),
+        channel: channel.id,
+        card: card_at_line_at(seed),
         name: name.into(),
         came: Came::Made,
     };
     acts(s, n, Do::File(filing), now);
-    Shared {
-        secret: card.secret().unwrap(),
-        id: card.channel_id().unwrap(),
-    }
+    channel
 }
 
 /// Device `n` follows `repository`, whose list read at `at` has the
 /// channel line of `channel` with `without`, and a line for each of
-/// `devices`.
-pub(crate) fn follows_a_list(
+/// `devices`, and whose yes named no channel.
+pub(crate) fn follows_a_list_with_no_yes(
     s: &Several,
     n: usize,
     repository: &str,
@@ -2917,6 +2939,31 @@ pub(crate) fn follows_a_list(
         from_clone: true,
     };
     follows::read_done(conn, repository, &read, list.as_bytes(), None).unwrap();
+}
+
+/// [`follows_a_list_with_no_yes`], where the yes named `channel`, or the
+/// channel that the person moved from to it since.
+pub(crate) fn follows_a_list(
+    s: &Several,
+    n: usize,
+    repository: &str,
+    channel: &[u8; 32],
+    without: &[[u8; 32]],
+    devices: &[[u8; 32]],
+    at: i64,
+) {
+    follows_a_list_with_no_yes(s, n, repository, channel, without, devices, at);
+    let conn = &s[n].conn;
+    let own = sharing::filed(conn)
+        .unwrap()
+        .into_iter()
+        .map(|filing| filing.channel)
+        .find(|filed| {
+            let back = crate::following::back_along_moves(conn, filed).unwrap();
+            back.contains(channel)
+        })
+        .unwrap_or(*channel);
+    follows::set_channel(conn, repository, &own).unwrap();
 }
 
 /// Device `n` makes the channel `name` anew with `shared anew`, keeping the
@@ -3031,7 +3078,7 @@ fn shared_anew_names_the_listed_keys_it_left_out_and_carries_the_current_ones() 
         ChannelLine {
             channel: new.id,
             relays: vec![line_at()],
-            without: vec![erin, carol.public_key()],
+            without: sorted(&[erin, carol.public_key()]),
         }
     );
     assert_eq!(read.to_line().unwrap(), line);
@@ -3073,7 +3120,7 @@ fn shared_anew_where_no_list_names_the_channel_names_every_key_left_out() {
     let (said, left) = anew_keeping(&s, 0, "review", &[alice.public_key()], now);
     let (line, read) = line_in(&said);
     assert_eq!(left.len(), 2);
-    assert_eq!(read.without, left, "{line}");
+    assert_eq!(read.without, sorted(&left), "{line}");
     assert_eq!(read.channel, filed_as(&s, 0, "review").id);
     assert_eq!(
         kept_of(&s, 0, &channel).line.as_deref(),
@@ -3083,8 +3130,8 @@ fn shared_anew_where_no_list_names_the_channel_names_every_key_left_out() {
 
 /// A twin counts as its key (rule 5): the current line names Carol's twin
 /// after `without`, and `shared anew` leaves Carol out again, so the new
-/// line names her once; it names Alice's twin, and Alice stays, so the new
-/// line does not name her at all.
+/// line names her once, by the key left out now; it names Alice's twin, and
+/// Alice stays, so the new line does not name her at all.
 #[test]
 fn a_twin_is_named_once() {
     let s = bob(1);
@@ -3108,7 +3155,7 @@ fn a_twin_is_named_once() {
     let (said, left) = anew_keeping(&s, 0, "review", &[alice_key], now);
     assert_eq!(left, [carol_key]);
     let (line, read) = line_in(&said);
-    assert_eq!(read.without, [twin(carol_key)], "{line}");
+    assert_eq!(read.without, [carol_key], "{line}");
     assert_eq!(kept_of(&s, 0, &channel).left_out, [carol_key]);
 }
 
@@ -3147,10 +3194,11 @@ fn a_key_and_its_twin_left_out_are_kept_once() {
     stores(&s, 0, &anew(&alice, &new, 1), now);
 
     let (said, left) = anew_keeping(&s, 0, "review", &[alice.public_key()], now);
-    assert_eq!(left, [carol, twin(carol)], "both are asked about");
+    let both = sorted(&[carol, twin(carol)]);
+    assert_eq!(left, both, "both are asked about");
     let (line, read) = line_in(&said);
-    assert_eq!(read.without, [carol], "{line}");
-    assert_eq!(kept_of(&s, 0, &new).left_out, [carol]);
+    assert_eq!(read.without, both[..1], "{line}");
+    assert_eq!(kept_of(&s, 0, &new).left_out, both[..1]);
 }
 
 /// A removal's making anew names the removed device after `without` (rule
@@ -3226,11 +3274,407 @@ fn a_removal_names_the_device_it_removed_after_without() {
         assert_eq!(kept.line.as_deref(), Some(line.as_str()));
         assert_eq!(kept.left_out, named);
     }
-    let mut at_the_end = made_at_the_last_removal(conn, Some(0)).unwrap();
-    let mut said = said;
+    // The end of the removal says where each line goes: in the list of the
+    // repository that this device follows, by its name, or in one that names
+    // the channel. Who reads the keys in a line is said once.
+    let at_the_end = made_at_the_last_removal(conn, &s.key(0), Some(0), &[]).unwrap();
+    let of = |repository: &str| {
+        format!(
+            "Put this in place of its channel line in .cordelia/members of {repository}, in a pull \
+             request:"
+        )
+    };
+    for put in [
+        of("example.org/team/project"),
+        of("example.org/team/notes"),
+        "If the list of a repository names \"design\", put this in place of its channel line, in a \
+         pull request:"
+            .to_string(),
+    ] {
+        assert_eq!(
+            at_the_end.iter().filter(|line| **line == put).count(),
+            1,
+            "{at_the_end:?}"
+        );
+    }
+    let read_by = at_the_end.iter().filter(|line| *line == LINE_IS_READ);
+    assert_eq!(read_by.count(), 1, "{at_the_end:?}");
+    let (mut at_the_end, mut said) = (but_where_to_put_it(at_the_end), but_where_to_put_it(said));
     at_the_end.sort();
     said.sort();
     assert_eq!(at_the_end, said);
+}
+
+/// Who stays at a removal is not decided by a list whose yes did not name
+/// the channel (decision 2026-11-06 (joining), rule 2.8; decision
+/// 2026-10-24, rule 24). A list this device follows names `review`, shared
+/// by hand, and Carol's key, but no yes there named `review`: the removal's
+/// reset keeps Alice, whom Bob labelled, and not Carol.
+#[test]
+fn a_removal_keeps_no_key_of_a_list_whose_yes_did_not_name_the_channel() {
+    let mut s = bob(3);
+    let now = s.now + 10;
+    let review = holds_at_line_at(&s, 0, 7, "review", now);
+    labels(&s, 0, &member(1).public_key(), Some("alice"), now);
+    s.meet(&[0, 1, 2]);
+    for n in 0..3 {
+        crate::lists::follow(&s[n].conn, &s[n].identity, now).unwrap();
+        out(&s, n, now);
+    }
+    let (alice, carol) = (member(1), member(2).public_key());
+    written_by(&s, 0, &review, &[&alice, &member(2)], now);
+    follows_a_list_with_no_yes(
+        &s,
+        0,
+        "example.org/team/other",
+        &review.id,
+        &[],
+        &[s.key(0), s.key(1), carol],
+        now,
+    );
+
+    s.change(0, &[0, 1], &[2]);
+    let now = s.now + 20;
+    let conn = &s[0].conn;
+    anew_at_removal(conn, &s[0].identity, &line_relays(), now).unwrap();
+    let offer = st(rows::offer_from(conn, &review.id, &s.key(0)))
+        .unwrap()
+        .unwrap();
+    let mut kept = offer.sealed_to.clone();
+    kept.sort();
+    let mut expected = vec![s.key(0), s.key(1), alice.public_key()];
+    expected.sort();
+    assert_eq!(kept, expected);
+}
+
+/// Who stays at a removal, and what a list hands over, never come from what
+/// the removed device wrote (decision 2026-10-24, rule 24; decision
+/// 2026-11-06 (joining), rule 2.8). Bob shares `review` by hand, with Alice
+/// labelled, and follows a list, with Mallory on it, whose own channel is
+/// `team/project`. An hour before he removes his tablet, it files `review`
+/// again, as one moved to from `team/project`. The laptop held `review`
+/// before that, so the list has nothing to do with it, though the list
+/// names it before the removal, and though Bob renames it, which files it
+/// again by a device that counts. The removal's reset keeps Alice, and not
+/// Mallory. A list that names the new channel counts for nothing.
+#[test]
+fn a_filing_of_a_device_removed_later_ties_no_channel_to_a_list() {
+    use crate::members_read::Done;
+    use crate::members_read::tests::{READ, REPOSITORY, commit, follows_at, list_of, reads};
+    let needs_a_yes = |done: Done| matches!(done, Done::NotRead(not) if not.word == "yes_needed");
+    for (named_before, renamed) in [(false, false), (true, false), (false, true)] {
+        let mut s = bob(3);
+        let now = s.now + 10;
+        let review = holds_at_line_at(&s, 0, 7, "review", now);
+        let team = holds_at_line_at(&s, 0, 8, "team/project", now);
+        let (alice, mallory) = (member(1), member(2).public_key());
+        labels(&s, 0, &alice.public_key(), Some("alice"), now);
+        s.meet(&[0, 1, 2]);
+        for n in 0..3 {
+            crate::lists::follow(&s[n].conn, &s[n].identity, now).unwrap();
+            out(&s, n, now);
+        }
+        written_by(&s, 0, &review, &[&alice], now);
+        let devices = [
+            (s.key(0), "bob-laptop"),
+            (mallory, "mallory"),
+            (member(3).public_key(), "dave"),
+        ];
+        let list = |channel: &[u8; 32]| list_of(Some((channel, &[])), &devices);
+        follows_at(&s, &list(&team.id), &commit('a'), now);
+
+        let mut name = "review";
+        let as_moved = |name: &str| Filing {
+            channel: review.id,
+            card: card_at_line_at(7),
+            name: name.into(),
+            came: Came::Moved(team.id),
+        };
+        acts(&s, 2, Do::File(as_moved(name)), now + 60);
+        s.pass(2, 0);
+        crate::lists::follow(&s[0].conn, &s[0].identity, now + 60).unwrap();
+        let in_force = sharing::filed(&s[0].conn).unwrap();
+        assert!(in_force.contains(&as_moved(name)), "{in_force:?}");
+        if named_before {
+            let read = reads(&s, &list(&review.id), &commit('b'), now + 70);
+            assert!(needs_a_yes(read));
+        }
+        if renamed {
+            name = "chat";
+            acts(&s, 0, Do::File(as_moved(name)), now + 80);
+        }
+
+        s.now += 3_600;
+        s.change(0, &[0, 1], &[2]);
+        let now = s.now + 20;
+        let conn = &s[0].conn;
+        anew_at_removal(conn, &s[0].identity, &line_relays(), now).unwrap();
+        let kept = |channel: &Shared| {
+            let offer = st(rows::offer_from(conn, &channel.id, &s.key(0))).unwrap();
+            offer.unwrap().sealed_to
+        };
+        assert!(kept(&review).contains(&alice.public_key()));
+        assert!(
+            !kept(&review).contains(&mallory),
+            "{named_before} {renamed}"
+        );
+        assert!(kept(&team).contains(&mallory), "her list's own channel");
+        let own = follows::follow_of(conn, REPOSITORY).unwrap().unwrap();
+        assert_eq!(own.channel, Some(filed_as(&s, 0, "team/project").id));
+
+        let new = filed_as(&s, 0, name);
+        assert_ne!(new.id, review.id);
+        let read = reads(&s, &list(&new.id), &commit('c'), now + READ);
+        assert!(needs_a_yes(read));
+        let shares = follows::shares_by_node(conn).unwrap();
+        assert!(shares.iter().all(|share| share.channel != new.id));
+    }
+}
+
+/// A channel that a device moved the person to is no list's once that
+/// device counts no more (decision 2026-11-06 (joining), rule 2.8; decision
+/// 2026-10-24, rule 24). Bob shares `review` by hand, with Alice labelled,
+/// and follows a list, with Mallory on it, whose own channel is
+/// `team/project`. His tablet drops both, and files a new channel as
+/// `review`, moved to from `team/project`: every device first hears of that
+/// one so. An hour later he removes the tablet. The removal's reset keeps
+/// Alice, and not Mallory, though it was another of his devices that reset
+/// the channel in between. Where that list names the new channel, it counts
+/// for nothing, and says why in amber. Bob's laptop makes the removal, or
+/// his desktop does. So it is too where a fourth device moved him, and the
+/// removal of the tablet neither removes that one nor lists it.
+#[test]
+fn a_channel_that_a_device_removed_later_moved_you_to_follows_no_list() {
+    use crate::members_read::Done;
+    use crate::members_read::tests::{READ, REPOSITORY, commit, follows_at, list_of, reads};
+    for (removes, reset_between, mover) in
+        [(0, false, 2), (1, false, 2), (0, true, 2), (0, true, 3)]
+    {
+        let mut s = bob(4);
+        let now = s.now + 10;
+        let review = holds_at_line_at(&s, 0, 7, "review", now);
+        let team = holds_at_line_at(&s, 0, 8, "team/project", now);
+        let (alice, mallory) = (member(1), member(2).public_key());
+        labels(&s, 0, &alice.public_key(), Some("alice"), now);
+        s.meet(&[0, 1, 2, 3]);
+        for n in 0..4 {
+            crate::lists::follow(&s[n].conn, &s[n].identity, now).unwrap();
+            out(&s, n, now);
+        }
+        let devices = [(s.key(0), "bob-laptop"), (mallory, "mallory")];
+        let list = |channel: &[u8; 32]| list_of(Some((channel, &[])), &devices);
+        follows_at(&s, &list(&team.id), &commit('a'), now);
+
+        acts(&s, mover, Do::Drop(review.id), now + 60);
+        let to = Filing {
+            channel: at_line_at(9).id,
+            card: card_at_line_at(9),
+            name: "review".into(),
+            came: Came::Moved(team.id),
+        };
+        acts(&s, mover, Do::Move { from: team.id, to }, now + 61);
+        for n in 0..2 {
+            s.pass(mover, n);
+            crate::lists::follow(&s[n].conn, &s[n].identity, now + 62).unwrap();
+            written_by(&s, n, &at_line_at(9), &[&alice], now + 63);
+        }
+        let own = |s: &Several| follows::follow_of(&s[0].conn, REPOSITORY).unwrap().unwrap();
+        assert_eq!(own(&s).channel, Some(at_line_at(9).id));
+        assert_eq!(own(&s).moved_by, [s.key(mover)]);
+        if reset_between {
+            anew_keeping(&s, 0, "review", &[alice.public_key()], now + 64);
+            written_by(&s, 0, &filed_as(&s, 0, "review"), &[&alice], now + 65);
+            assert_eq!(own(&s).moved_by, [s.key(mover), s.key(0)]);
+            s.pass(0, 1);
+            crate::lists::follow(&s[1].conn, &s[1].identity, now + 66).unwrap();
+        }
+        let before = filed_as(&s, removes, "review");
+        let line = crate::following::ties_a_removal_ends(&s[0].conn).unwrap();
+        assert_eq!(line[0].0, s.key(mover));
+        assert_eq!(
+            line[0].1,
+            format!(
+                "The removed device had moved you to \"review\". So the list of {REPOSITORY} does \
+                 not decide who stays there. To share it with that list again, first put the new \
+                 channel line in the list. Then run cordelia subscribe in your clone at \
+                 /home/bob/Work/project."
+            )
+        );
+
+        s.now += 3_600;
+        s.change(removes, &[0, 1], &[2]);
+        let now = s.now + 20;
+        let (conn, identity) = (&s[removes].conn, &s[removes].identity);
+        anew_at_removal(conn, identity, &line_relays(), now).unwrap();
+        let offer = st(rows::offer_from(conn, &before.id, &s.key(removes))).unwrap();
+        let kept = offer.unwrap().sealed_to;
+        assert!(kept.contains(&alice.public_key()));
+        assert!(
+            !kept.contains(&mallory),
+            "{removes} {reset_between} {mover}"
+        );
+        if removes == 1 {
+            s.pass(1, 0);
+            crate::lists::follow(&s[0].conn, &s[0].identity, now).unwrap();
+        }
+        assert_eq!(own(&s).channel, None, "{removes} {reset_between} {mover}");
+
+        let new = filed_as(&s, 0, "review");
+        assert_ne!(new.id, before.id);
+        let why = "Your yes here ended, because a device that is no longer yours had moved your \
+                   devices to another channel since.";
+        for (channel, word) in [(&before, "names_moved"), (&new, "yes_needed")] {
+            let read = reads(&s, &list(&channel.id), &commit('c'), now + READ);
+            match read {
+                Done::NotRead(not) => {
+                    assert_eq!(not.word, word);
+                    assert!(not.why.contains(why), "{}", not.why);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(follows::shares_by_node(&s[0].conn).unwrap().is_empty());
+    }
+}
+
+/// A person who replaces a device that reset a list's channel keeps the
+/// devices of that list by a yes before the removal (decision 2026-11-06
+/// (joining), rule 2.8), as the removal says where the list names the
+/// channel now. Without that yes the removal's reset keeps neither Alice nor
+/// Dave, whom no device of Bob's labelled.
+#[test]
+fn a_yes_before_the_removal_keeps_the_devices_of_the_list() {
+    use crate::members_read::tests::{REPOSITORY, commit, follows_at, list_of};
+    for yes_first in [false, true] {
+        let mut s = bob(2);
+        let now = s.now + 10;
+        let old = holds_at_line_at(&s, 0, 7, "team/project", now);
+        s.meet(&[0, 1]);
+        crate::lists::follow(&s[1].conn, &s[1].identity, now).unwrap();
+        let (alice, dave) = (member(1), member(2));
+        let devices = [
+            (s.key(0), "bob-laptop"),
+            (alice.public_key(), "alice"),
+            (dave.public_key(), "dave"),
+        ];
+        let list = |channel: &[u8; 32]| list_of(Some((channel, &[])), &devices);
+        follows_at(&s, &list(&old.id), &commit('a'), now);
+        anew_keeping(&s, 1, "team/project", &[], now + 1);
+        s.pass(1, 0);
+        crate::lists::follow(&s[0].conn, &s[0].identity, now + 2).unwrap();
+        let new = filed_as(&s, 0, "team/project");
+        written_by(&s, 0, &new, &[&alice, &dave], now + 3);
+        let conn = &s[0].conn;
+        let read = follows::LastRead {
+            commit: commit('b'),
+            at: now + 4,
+            from_clone: true,
+        };
+        follows::read_done(conn, REPOSITORY, &read, list(&new.id).as_bytes(), None).unwrap();
+        let ends = || crate::following::ties_a_removal_ends(&s[0].conn).unwrap();
+        assert_eq!(
+            ends(),
+            [(
+                s.key(1),
+                format!(
+                    "The removed device had moved you to \"team/project\". So the list of \
+                     {REPOSITORY} does not decide who stays there. To keep the devices of that \
+                     list, stop. Run cordelia subscribe in your clone at /home/bob/Work/project, \
+                     then run this again."
+                )
+            )]
+        );
+        if yes_first {
+            follows_at(&s, &list(&new.id), &commit('b'), now + 5);
+            assert!(ends().is_empty());
+        }
+        s.now += 3_600;
+        s.change(0, &[0], &[1]);
+        let (conn, identity) = (&s[0].conn, &s[0].identity);
+        anew_at_removal(conn, identity, &line_relays(), s.now + 20).unwrap();
+        let offer = st(rows::offer_from(conn, &new.id, &s.key(0))).unwrap();
+        let mut kept = offer.unwrap().sealed_to;
+        kept.sort();
+        let mut expected = vec![s.key(0)];
+        if yes_first {
+            expected.extend([alice.public_key(), dave.public_key()]);
+        }
+        expected.sort();
+        assert_eq!(kept, expected, "{yes_first}");
+    }
+}
+
+/// A device that comes to know of a removal ends each tie that the removed
+/// device's move made, in that act (decision 2026-11-06 (joining), rule
+/// 2.8): so no reset goes by a list before the lists are read again. It
+/// keeps which devices moved it, to say why. A tie that only a device that
+/// counts moved is as it was.
+#[test]
+fn a_removal_ends_the_ties_that_a_removed_device_moved() {
+    let s = bob(3);
+    let conn = &s[0].conn;
+    let (desktop, tablet) = (s.key(1), s.key(2));
+    let moved = [
+        ("a/b/c", 1, vec![desktop, tablet]),
+        ("a/b/d", 3, vec![desktop]),
+    ];
+    for (repository, n, by) in &moved {
+        follows::follow(conn, repository, "origin", "/work", s.now).unwrap();
+        follows::set_channel(conn, repository, &[*n; 32]).unwrap();
+        follows::moved(conn, Some(&[*n; 32]), &[n + 1; 32], by).unwrap();
+    }
+    cordelia_storage::person::keep_removed(conn, &[tablet], s.now + 1).unwrap();
+    removal_applied(conn, &[tablet], s.now + 1).unwrap();
+    let own: Vec<_> = follows::follows(conn)
+        .unwrap()
+        .into_iter()
+        .map(|follow| (follow.channel, follow.moved_by))
+        .collect();
+    assert_eq!(
+        own,
+        [
+            (None, vec![desktop, tablet]),
+            (Some([4; 32]), vec![desktop])
+        ]
+    );
+}
+
+/// A move that this device works out only once it has applied the removal of
+/// the device that made it takes no follow on (decision 2026-11-06
+/// (joining), rule 2.8). The laptop had the tablet's list before, and hears
+/// of the removal from the desktop, whose list still has the move. It holds
+/// the channel moved to, which is no list's.
+#[test]
+fn a_move_worked_out_after_its_device_was_removed_ties_no_list() {
+    use crate::members_read::tests::{REPOSITORY, commit, follows_at, list_of};
+    let mut s = bob(3);
+    let now = s.now + 10;
+    let team = holds_at_line_at(&s, 0, 8, "team/project", now);
+    s.meet(&[0, 1, 2]);
+    for n in 0..3 {
+        crate::lists::follow(&s[n].conn, &s[n].identity, now).unwrap();
+        out(&s, n, now);
+    }
+    let list = list_of(Some((&team.id, &[])), &[(s.key(0), "bob-laptop")]);
+    follows_at(&s, &list, &commit('a'), now);
+    let to = Filing {
+        channel: at_line_at(9).id,
+        card: card_at_line_at(9),
+        name: "team/project".into(),
+        came: Came::Moved(team.id),
+    };
+    acts(&s, 2, Do::Move { from: team.id, to }, now + 60);
+    s.pass(2, 0);
+    s.pass(2, 1);
+    crate::lists::follow(&s[1].conn, &s[1].identity, now + 61).unwrap();
+    let own = |s: &Several| follows::follow_of(&s[0].conn, REPOSITORY).unwrap().unwrap();
+    assert_eq!(own(&s).channel, Some(team.id), "not worked out yet");
+    s.now += 3_600;
+    s.change(1, &[0, 1], &[2]);
+    s.meet(&[0, 1]);
+    crate::lists::follow(&s[0].conn, &s[0].identity, s.now + 1).unwrap();
+    assert_eq!(filed_as(&s, 0, "team/project").id, at_line_at(9).id);
+    assert_eq!(own(&s).channel, None);
 }
 
 /// After a recovery, a channel made anew in the background keeps its new
@@ -3341,7 +3785,8 @@ fn a_second_making_anew_before_the_removals_line_is_merged_names_the_removed_dev
     let (said, left) = anew_keeping(&s, 0, "review", &[alice.public_key()], now);
     assert_eq!(left, [carol.public_key()]);
     let (line, read) = line_in(&said);
-    assert_eq!(read.without, [tablet, carol.public_key()], "{line}");
+    let both = sorted(&[tablet, carol.public_key()]);
+    assert_eq!(read.without, both, "{line}");
     assert_eq!(kept_of(&s, 0, &c2).left_out, [tablet, carol.public_key()]);
 }
 
@@ -3434,21 +3879,23 @@ fn a_chain_of_makings_anew_carries_the_keys_left_out_along_it() {
 
     let (said, left) = anew_keeping(&s, 0, "review", &[dave.public_key()], now);
     assert_eq!(left, [erin.public_key()]);
-    assert_eq!(line_in(&said).1.without, [frank, erin.public_key()]);
+    let both = sorted(&[frank, erin.public_key()]);
+    assert_eq!(line_in(&said).1.without, both);
     for _ in 0..2 {
         let (said, left) = anew_keeping(&s, 0, "review", &[dave.public_key()], now);
         assert!(left.is_empty(), "{left:?}");
         let (line, read) = line_in(&said);
-        assert_eq!(read.without, [frank, erin.public_key()], "{line}");
+        assert_eq!(read.without, both, "{line}");
     }
 }
 
-/// A line longer than a list holds is cut, and says so (the review of slice
+/// A line too long for a list is cut, and says so (the review of slice
 /// 6, low 1): with 250 keys left out and no list (as many as a channel's
 /// 16 MiB holds the anew records of, at 64 KiB each), the line names as many as
-/// fit in 16 KiB, and says how many it does not.
+/// fit in half of a list, the first of those left out, and says how many it
+/// does not.
 #[test]
-fn a_line_longer_than_a_list_is_cut_and_says_so() {
+fn a_line_too_long_for_a_list_is_cut_and_says_so() {
     let s = bob(1);
     let now = s.now + 10;
     let channel = holds_at_line_at(&s, 0, 7, "review", now);
@@ -3459,15 +3906,19 @@ fn a_line_longer_than_a_list_is_cut_and_says_so() {
     let (said, left) = anew_keeping(&s, 0, "review", &[], now);
     assert_eq!(left.len(), 250);
     let (line, read) = line_in(&said);
-    assert!(line.len() <= MEMBERS_FILE_MAX_BYTES, "{}", line.len());
-    assert!(line.len() + 71 > MEMBERS_FILE_MAX_BYTES, "as many as fit");
+    assert!(line.len() <= MEMBERS_LINE_MAX_BYTES, "{}", line.len());
+    assert!(line.len() + 71 > MEMBERS_LINE_MAX_BYTES, "as many as fit");
     let cut = 250 - read.without.len();
     assert!(cut > 0);
-    assert_eq!(read.without, left[..read.without.len()]);
+    assert_eq!(read.without, sorted(&left[..read.without.len()]));
     let at = said.iter().position(|said| *said == line).unwrap();
+    assert_eq!(said[at + 1], LINE_IS_READ);
     assert_eq!(
-        said[at + 1],
-        format!("The line is cut. It does not name {cut} devices that the reset leaves out.")
+        said[at + 2],
+        format!(
+            "The line is cut. It does not name {cut} devices that the reset leaves out. If the \
+             list names one of them, delete its line."
+        )
     );
     let kept = kept_of(&s, 0, &channel);
     assert_eq!((kept.cut, kept.left_out.len()), (cut as u64, 250));
@@ -3715,7 +4166,7 @@ fn a_removal_keeps_own_devices_and_keys_labelled_by_a_device_that_counts() {
     anew_at_removal(&s[0].conn, &s[0].identity, &relays(), now).unwrap();
     assert_eq!(
         sealed_to(&s, 0, &channel),
-        vec![s.key(0), s.key(1), alice.public_key()]
+        sorted(&[s.key(0), s.key(1), alice.public_key()])
     );
 }
 
@@ -3767,7 +4218,7 @@ fn a_removal_keeps_the_keys_a_repositorys_list_names() {
     anew_at_removal(&s[0].conn, &s[0].identity, &line_relays(), now).unwrap();
     assert_eq!(
         sealed_to(&s, 0, &channel),
-        vec![s.key(0), s.key(1), alice.public_key(), dave.public_key()]
+        sorted(&[s.key(0), s.key(1), alice.public_key(), dave.public_key()])
     );
 }
 
@@ -3808,7 +4259,7 @@ fn a_device_that_does_not_follow_keeps_what_a_channel_shared_by_hand_keeps() {
     anew_at_removal(&s[0].conn, &s[0].identity, &line_relays(), now).unwrap();
     assert_eq!(
         sealed_to(&s, 0, &channel),
-        vec![s.key(0), s.key(1), alice.public_key()]
+        sorted(&[s.key(0), s.key(1), alice.public_key()])
     );
 }
 
@@ -3846,7 +4297,7 @@ fn a_recovery_makes_a_channel_anew_with_what_a_removal_keeps() {
     assert_eq!(make_owed(conn, &s[0].identity, now, &|_| true).unwrap(), 1);
     assert_eq!(
         sealed_to(&s, 0, &channel),
-        vec![s.key(0), dave.public_key()]
+        sorted(&[s.key(0), dave.public_key()])
     );
 }
 
@@ -4733,9 +5184,11 @@ fn a_device_seals_nothing_to_a_key_with_no_kem_key() {
     assert_eq!(
         line,
         format!(
-            "The device ({}) is not updated. Nothing was done. Update and start it. Then try \
-             again.",
-            six_words(&alice.public_key())
+            "This device did not find the device ({}) at {}. \"review\" lives only there. \
+             Nothing was done. Update that device. Make sure that its configuration has that \
+             relay, and start it. Then try again.",
+            six_words(&alice.public_key()),
+            relay_shown(&relays(), &AT)
         )
     );
     assert_eq!(s[0].everything(), before);
@@ -4833,7 +5286,9 @@ fn a_device_seals_nothing_to_a_key_with_no_kem_key() {
     let said = anew_at_removal(&s[0].conn, &s[0].identity, &relays(), s.now).unwrap();
     let named = said
         .iter()
-        .find(|line| line.contains("is not updated, so the new channel is not for"))
+        .find(|line| {
+            line.contains("So the new channel is not for it. Update it, or give it those relays.")
+        })
         .unwrap_or_else(|| panic!("{said:?}"));
     assert!(named.contains(&six_words(&carol.public_key())), "{named}");
     assert!(!named.contains(&six_words(&alice.public_key())), "{named}");
@@ -4881,7 +5336,6 @@ async fn the_listing_of_a_reset_says_which_devices_are_updated() {
     let listing = || {
         test::TestRequest::post()
             .uri("/api/v1/shared/anew")
-            .insert_header(("Authorization", "Bearer t"))
             .set_json(serde_json::json!({ "name": "review" }))
             .to_request()
     };
@@ -5064,6 +5518,36 @@ fn only_the_maker_resets_a_shared_channel_after_the_switch() {
     assert_eq!(shared["reset_by_its_maker"], serde_json::json!([]));
 }
 
+/// The reset that a device makes on its own after the switch waits while a
+/// list that names the channel waits for the person's yes (decision
+/// 2026-11-06 (joining), rule 2.8; decision 2026-12-16 (post-quantum
+/// seals), rule 13): without the yes it would keep only the keys the person
+/// labelled. Once they say yes, it keeps the keys the list names.
+#[test]
+fn a_reset_after_the_switch_waits_for_the_yes_to_the_list() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let ours = made_new(&s, 0, "ours", now);
+    let alice = member(1);
+    written_by(&s, 0, &ours, &[&alice], now);
+    owes_the_switch(&s, 0, &ours);
+    let repository = "example.org/team/project";
+    let listed = [s.key(0), alice.public_key()];
+    follows_a_list_with_no_yes(&s, 0, repository, &ours.id, &[], &listed, now);
+    let (conn, identity) = (&s[0].conn, &s[0].identity);
+    let resets = || reset_after_the_switch(conn, identity, now, &|_: &Channel| true).unwrap();
+    assert!(after_the_switch_on(&s, 0).is_empty());
+    assert_eq!(resets(), 0);
+    assert_eq!(filed_as(&s, 0, "ours").id, ours.id, "not reset");
+
+    follows::set_channel(conn, repository, &ours.id).unwrap();
+    assert_eq!(resets(), 1);
+    let offer = st(rows::offer_from(conn, &ours.id, &s.key(0)))
+        .unwrap()
+        .unwrap();
+    assert!(offer.sealed_to.contains(&alice.public_key()));
+}
+
 /// The person who made a shared channel resets it after the switch only
 /// once every key that stays has an ML-KEM key (decision 2026-12-16
 /// (post-quantum seals), rules 9 and 13): until then it waits, and the
@@ -5196,6 +5680,7 @@ fn a_reset_that_waits_says_which_devices_are_the_persons_own() {
 #[test]
 fn a_reset_that_waits_reads_its_keys_at_each_pass_for_an_hour() {
     use cordelia_core::protocol::{KEM_KEY_READ_AGAIN_SECS, PAIR_KEY_TYPED_SECS};
+    use std::collections::HashMap;
     let s = bob(1);
     let now = s.now + 10;
     let ours = made_new(&s, 0, "ours", now);
@@ -5209,16 +5694,19 @@ fn a_reset_that_waits_reads_its_keys_at_each_pass_for_an_hour() {
     let node_asks = |at: i64| cordelia_storage::kem_keys::ask(conn, &key, false, at).unwrap();
     node_asks(now - 1);
     crate::kem::not_found(conn, &key, now - 1).unwrap();
-    assert!(crate::kem::wanted(conn, now).unwrap().is_empty());
+    // What the node reads at the channel's relay.
+    let wanted =
+        |at: i64| crate::kem::wanted_at(conn, identity, &HashMap::new(), Some(&AT), at).unwrap();
+    assert!(wanted(now).is_empty());
 
     let all = |_: &Channel| true;
     assert_eq!(
         reset_after_the_switch(conn, identity, now, &all).unwrap(),
         0
     );
-    assert_eq!(crate::kem::wanted(conn, now + 1).unwrap(), [key]);
+    assert_eq!(wanted(now + 1), [key]);
     crate::kem::not_found(conn, &key, now + 60).unwrap();
-    assert_eq!(crate::kem::wanted(conn, now + 61).unwrap(), [key]);
+    assert_eq!(wanted(now + 61), [key]);
 
     // After the hour, every ten minutes: the reset, waiting still, asks no
     // more.
@@ -5229,11 +5717,8 @@ fn a_reset_that_waits_reads_its_keys_at_each_pass_for_an_hour() {
         0
     );
     crate::kem::not_found(conn, &key, later).unwrap();
-    assert!(crate::kem::wanted(conn, later + 1).unwrap().is_empty());
-    assert_eq!(
-        crate::kem::wanted(conn, later + KEM_KEY_READ_AGAIN_SECS).unwrap(),
-        [key]
-    );
+    assert!(wanted(later + 1).is_empty());
+    assert_eq!(wanted(later + KEM_KEY_READ_AGAIN_SECS), [key]);
 
     // His key is read: the reset is made.
     crate::several::known(&dave);
@@ -5853,4 +6338,615 @@ fn a_mark_set_under_a_move_is_not_cleared_by_a_later_rename() {
     follows(&mut s, 0, 1, now + 2);
     assert_eq!(row(&s, 1, &new).name, "design", "the laptop's act");
     assert!(is_not_clean(&s[1].conn, &new.id).unwrap(), "kept");
+}
+
+// ── Another person's key that a removed device added (decision
+// 2026-10-24 (removal), rule 6, the person's ruling of 23 December) ───
+
+/// The record of `key` that `adder` signs under the change device 0
+/// follows.
+fn adds_the_key(
+    s: &Several,
+    adder: &NodeIdentity,
+    key: [u8; 32],
+) -> cordelia_crypto::addition::SignedAddition {
+    let statement = s[0].held().statement.statement;
+    let device = cordelia_crypto::statement::Device::new(key, "tv").unwrap();
+    cordelia_crypto::addition::Addition::under(&statement, device, adder.public_key(), s.now as u64)
+        .unwrap()
+        .sign(adder)
+        .unwrap()
+}
+
+/// What device `n` knows to be removed, in order.
+fn known_removed(s: &Several, n: usize) -> Vec<[u8; 32]> {
+    cordelia_storage::person::removed_keys(&s[n].conn).unwrap()
+}
+
+/// Whether the secret of the change that device 0 follows opens for
+/// `identity`.
+fn opens_the_change(s: &Several, identity: &NodeIdentity) -> bool {
+    use cordelia_crypto::change_entry::{DeviceSecret, open_for_device};
+    let following = s[0].held().following;
+    open_for_device(
+        &s[0].latest(),
+        &following.phrase_key,
+        &following.phrase_channel,
+        &following.statement_key,
+        identity,
+        crate::person::stands_on(&s[0].conn).unwrap(),
+    )
+    .is_ok_and(|opened| matches!(opened.secret, DeviceSecret::Opened(_)))
+}
+
+fn in_order(mut keys: Vec<[u8; 32]>) -> Vec<[u8; 32]> {
+    keys.sort_unstable();
+    keys
+}
+
+/// **A removed device does not take another person with it.** The person
+/// named Alice's key in shared channels. The tablet signs a record that
+/// adds it as a device, which counts, and the laptop removes the tablet. On
+/// each device that took the record, Alice is no removed key: the person
+/// shares with her, names her and resets a channel that she stays in as
+/// before. She is no device either: she is in neither list of the change,
+/// and its secret opens for no key of hers.
+#[test]
+fn another_persons_key_that_a_removed_device_added_is_passed_over() {
+    let mut s = bob(3);
+    s.change(0, &[0, 1, 2], &[]);
+    s.meet(&[0, 1, 2]);
+    let now = s.now + 10;
+    let alice = member(1);
+    let key = alice.public_key();
+    let channel = holds(&s, 0, 7, "review", now);
+    labels(&s, 0, &key, Some("alice"), now);
+    s.meet(&[0, 1, 2]);
+    for n in 0..3 {
+        crate::lists::follow(&s[n].conn, &s[n].identity, now).unwrap();
+        out(&s, n, now);
+    }
+    written_by(&s, 0, &channel, &[&alice], now);
+    assert_eq!(share_word(&s, 0, "review", now), "ok");
+    let record = adds_the_key(&s, &crate::several::identity_of(2), key);
+    for n in 0..2 {
+        let seen = crate::person::see_addition(&s[n].conn, &record, now).unwrap();
+        assert_eq!(seen, crate::person::AdditionSeen::Counted);
+    }
+
+    s.change(0, &[0, 1], &[2]);
+    s.pass(0, 1);
+    let made = s[0].held().statement.statement;
+    assert!(!made.lists(&key) && !made.removes(&key));
+    assert!(opens_the_change(&s, &crate::several::identity_of(1)));
+    assert!(!opens_the_change(&s, &alice));
+    for n in 0..2 {
+        assert_eq!(known_removed(&s, n), [s.key(2)], "{n}");
+        assert!(!s[n].counts(&key));
+    }
+    let now = s.now + 20;
+    anew_at_removal(&s[0].conn, &s[0].identity, &relays(), now).unwrap();
+    let offer = st(rows::offer_from(&s[0].conn, &channel.id, &s.key(0)))
+        .unwrap()
+        .unwrap();
+    assert!(offer.sealed_to.contains(&key));
+    s.pass(0, 1);
+    crate::lists::follow(&s[1].conn, &s[1].identity, now).unwrap();
+    out(&s, 1, now);
+    let typed = encode_public_key(&key).unwrap();
+    for n in 0..2 {
+        assert_ne!(share_word(&s, n, "review", now), "removed_key", "{n}");
+        let on = &s[n];
+        let plan = sharing::label_plan(&on.conn, &on.identity, &typed, Some("alice k"), now);
+        assert!(plan.is_ok(), "{n}");
+    }
+}
+
+/// **A name that a removed device, or one it added, gave says nothing.** The
+/// tablet adds a second device of its holder's, which adds a third, and
+/// each is named as another person's by one of the three. The change
+/// removes the tablet alone, as one made where nobody took the records
+/// does: the laptop removes the two with it all the same. So it does where
+/// the phone, a device of the last change that the same change removes,
+/// named them.
+#[test]
+fn a_name_that_a_removed_device_gave_spares_no_key() {
+    for by_the_phone in [false, true] {
+        let mut s = bob(3);
+        s.machines.push(crate::several::Machine::new(5));
+        s.add(0, 3);
+        s.change(0, &[0, 1, 2, 3], &[]);
+        s.meet(&[0, 1, 2, 3]);
+        for n in [3, 4] {
+            s.machines.push(crate::several::Machine::new(n));
+        }
+        let (phone, second, third) = (3, 4, 5);
+        s.add(2, second);
+        s.add(second, third);
+        let now = s.now + 10;
+        let (key_2, key_3) = (s.key(second), s.key(third));
+        match by_the_phone {
+            true => {
+                labels(&s, phone, &key_2, Some("alice"), now);
+                labels(&s, phone, &key_3, Some("carol"), now);
+            }
+            false => {
+                labels(&s, 2, &key_2, Some("alice"), now);
+                labels(&s, third, &key_2, Some("alice"), now + 1);
+                labels(&s, second, &key_3, Some("carol"), now + 1);
+            }
+        }
+        s.now = now + 5;
+        s.meet(&[0, 1, 2, 3, 4, 5]);
+        crate::lists::follow(&s[0].conn, &s[0].identity, s.now).unwrap();
+        out(&s, 0, s.now);
+        let named: Vec<[u8; 32]> = crate::lists::anothers(&s[0].conn)
+            .unwrap()
+            .iter()
+            .map(|one| one.key)
+            .collect();
+        assert_eq!(in_order(named), in_order(vec![key_2, key_3]));
+        assert!(s[0].counts(&key_2) && s[0].counts(&key_3));
+
+        let mut gone = vec![s.key(2), key_2, key_3];
+        match by_the_phone {
+            true => {
+                s.change(0, &[0, 1], &[2, phone]);
+                gone.push(s.key(phone));
+            }
+            false => {
+                s.change(0, &[0, 1, phone], &[2]);
+            }
+        }
+        assert_eq!(known_removed(&s, 0), in_order(gone), "{by_the_phone}");
+        for lost in [second, third] {
+            assert!(!opens_the_change(&s, &s[lost].identity));
+        }
+    }
+}
+
+/// **What a key passed over did as a device is cut with its adder.** A
+/// person is misled, and names as Alice's a key (3) that the tablet's
+/// holder has too. The tablet adds it, and it counts: it writes a file, the
+/// desktop edits it, and it adds a device more (4). The laptop removes the
+/// tablet. The key is passed over, as the person named it, and holds no
+/// secret of the new change. What it wrote before the laptop knew is not
+/// carried, though the desktop wrote over it (rule 7), and the device it
+/// added is removed.
+#[test]
+fn what_a_key_passed_over_wrote_and_added_as_a_device_is_cut() {
+    let mut s = bob(3);
+    s.change(0, &[0, 1, 2], &[]);
+    s.meet(&[0, 1, 2]);
+    for n in [3, 4] {
+        s.machines.push(crate::several::Machine::new(n));
+    }
+    labels(&s, 0, &s.key(3), Some("alice"), s.now + 1);
+    s.now += 2;
+    s.add(2, 3);
+    s.add(3, 4);
+    s.meet(&[0, 1, 2, 3, 4]);
+    s.hold(&[0, 1, 2, 3, 4], "notes");
+    s.write(0, "notes", "a.md", "by the laptop");
+    s.write(3, "notes", "k.md", "by the key");
+    s.pass(3, 1);
+    s.write(1, "notes", "k.md", "by the key, and the desktop");
+    s.pass(1, 0);
+    assert_eq!(
+        s[0].text("notes", "k.md").as_deref(),
+        Some("by the key, and the desktop")
+    );
+    assert!(s[0].counts(&s.key(3)) && s[0].counts(&s.key(4)));
+
+    s.change(0, &[0, 1], &[2]);
+    assert_eq!(known_removed(&s, 0), in_order(vec![s.key(2), s.key(4)]));
+    assert!(!s[0].counts(&s.key(3)));
+    assert!(!opens_the_change(&s, &s[3].identity));
+    assert_eq!(s[0].text("notes", "k.md"), None);
+    assert_eq!(s[0].text("notes", "a.md").as_deref(), Some("by the laptop"));
+    // Under the new change nothing more is cut: the device that it added is
+    // known with the tablet, which the change removes.
+    let now = crate::cut::CutNow::read(&s[0].conn, s.now).unwrap();
+    assert!(!now.any());
+}
+
+/// A key that the person named as another person's is not added as a device
+/// until the name is taken away: a removal would pass over it.
+#[test]
+fn a_key_named_as_another_persons_is_not_added_as_a_device() {
+    let s = bob(2);
+    let now = s.now + 10;
+    let on = &s[0];
+    let new = crate::several::identity_of(9);
+    crate::several::knows_kem_of(&on.conn, &new);
+    for typed in [new.public_key(), Twin::of(&new).key] {
+        labels(&s, 0, &typed, Some("alice"), now);
+        let key = new.public_key();
+        let would = crate::adding::would_add(&on.conn, &on.identity, &key, "watch");
+        let Err(refused @ crate::person::PersonError::AnotherPersons(_)) = would else {
+            panic!("{would:?}");
+        };
+        let said = refused.to_string();
+        assert!(
+            said.contains("\"alice\"") && said.contains("--none"),
+            "{said}"
+        );
+        let added = crate::adding::add_device(&on.conn, &on.identity, &key, "watch", now);
+        assert!(matches!(
+            added,
+            Err(crate::person::PersonError::AnotherPersons(_))
+        ));
+        assert!(!on.counts(&key));
+        labels(&s, 0, &typed, None, now + 1);
+        assert!(crate::adding::would_add(&on.conn, &on.identity, &key, "watch").is_ok());
+    }
+    crate::adding::add_device(&on.conn, &on.identity, &new.public_key(), "watch", now).unwrap();
+    assert!(on.counts(&new.public_key()));
+}
+
+/// A key passed over leaves nothing behind that a later removal reads. The
+/// person took its name away, added it as their own device, and it was
+/// stolen and removed: on a device that hears late, what it added is
+/// removed, and its late text is cut, as any device's is.
+#[test]
+fn a_key_passed_over_and_later_a_device_is_removed_as_any() {
+    let mut s = bob(3);
+    s.change(0, &[0, 1, 2], &[]);
+    s.meet(&[0, 1, 2]);
+    s.machines.extend([3, 4].map(crate::several::Machine::new));
+    labels(&s, 0, &s.key(3), Some("alice"), s.now + 1);
+    s.now += 2;
+    s.add(2, 3);
+    s.meet(&[0, 1, 2]);
+    crate::lists::follow(&s[1].conn, &s[1].identity, s.now).unwrap();
+    out(&s, 1, s.now);
+    s.change(0, &[0, 1], &[2]);
+    s.pass(0, 1);
+    for n in 0..2 {
+        assert_eq!(known_removed(&s, n), [s.key(2)], "{n}");
+    }
+
+    labels(&s, 0, &s.key(3), None, s.now + 1);
+    s.now += 2;
+    s.add(0, 3);
+    s.meet(&[0, 1, 3]);
+    s.hold(&[0, 1, 3], "notes");
+    s.change(0, &[0, 1, 3], &[]);
+    s.pass(0, 1);
+    s.pass(0, 3);
+    s.now += 10_000;
+    s.change(0, &[0, 1], &[3]);
+    s.write(3, "notes", "late.md", "late, by the stolen device");
+    s.add(3, 4);
+    s.pass(3, 1);
+    assert!(s[1].counts(&s.key(4)) && s[1].text("notes", "late.md").is_some());
+    s.pass(0, 1);
+    let gone = in_order(vec![s.key(2), s.key(3), s.key(4)]);
+    assert_eq!(known_removed(&s, 1), gone);
+    assert_eq!(s[1].text("notes", "late.md"), None);
+}
+
+/// **A removal names who it keeps in each shared channel, before its yes.**
+/// The person shared "review" with a friend, whom they named, and "plans"
+/// with nobody. The friend writes in both, as the removed device gave them
+/// the other's seed: they are named in both, with the device whose label
+/// keeps them, so that the person can see it. So they are where the tablet
+/// added them as a device besides.
+#[test]
+fn a_removal_names_who_it_keeps_in_each_channel() {
+    for as_a_device in [false, true] {
+        let mut s = bob(3);
+        s.change(0, &[0, 1, 2], &[]);
+        s.meet(&[0, 1, 2]);
+        let now = s.now + 10;
+        let (friend, stranger) = (member(1), member(2));
+        let key = friend.public_key();
+        let review = holds(&s, 0, 7, "review", now);
+        let plans = holds(&s, 0, 8, "plans", now);
+        holds(&s, 0, 9, "alone", now);
+        labels(&s, 0, &key, Some("alice"), now);
+        written_by(&s, 0, &review, &[&friend, &stranger], now);
+        written_by(&s, 0, &plans, &[&friend], now);
+        if as_a_device {
+            let record = adds_the_key(&s, &crate::several::identity_of(2), key);
+            crate::person::see_addition(&s[0].conn, &record, now).unwrap();
+            assert!(s[0].counts(&key));
+        }
+        let (.., kept) = at_a_removal(&s[0].conn, &s.key(0), &relays()).unwrap();
+        let stays = StaysThere {
+            key,
+            shown: format!("({}) \"alice\"", crate::sharing::six_words(&key)),
+            by: Some(s.key(0)),
+            unnamed: false,
+        };
+        let mut found: Vec<(String, usize)> = Vec::new();
+        for on in kept {
+            assert_eq!((on.by_the_list, on.movers.len()), (None, 0));
+            let stay = on.by_labels;
+            assert!(stay.iter().all(|one| *one == stays), "{stay:?}");
+            found.push((on.name, stay.len()));
+        }
+        found.sort();
+        let named = |name: &str, n: usize| (name.to_string(), n);
+        assert_eq!(
+            found,
+            [named("alone", 0), named("plans", 1), named("review", 1)],
+            "{as_a_device}"
+        );
+    }
+}
+
+/// Who a removal names in a channel of a repository is who its reset keeps
+/// (decision 2026-10-24, rule 24): each key that the list names, with the
+/// name the person gave it, or the one that the list does. One that the
+/// person named, and that the tablet added as a device, is among them, as
+/// kept by its label alone. A key of the list that the tablet added, and
+/// that has no name from the person, is not: the removal removes it.
+#[test]
+fn a_removal_names_who_a_repositorys_list_keeps() {
+    let mut s = bob(3);
+    s.change(0, &[0, 1, 2], &[]);
+    s.meet(&[0, 1, 2]);
+    let now = s.now + 10;
+    let [alice, colleague, added] = [1, 2, 3].map(member);
+    let keys = [&alice, &colleague, &added].map(|one| one.public_key());
+    let review = holds_at_line_at(&s, 0, 7, "review", now);
+    labels(&s, 0, &keys[0], Some("alice"), now);
+    written_by(&s, 0, &review, &[&alice, &colleague, &added], now);
+    let listed = [s.key(0), s.key(1), s.key(2), keys[0], keys[1], keys[2]];
+    let repository = "example.org/team/project";
+    follows_a_list(&s, 0, repository, &review.id, &[], &listed, now);
+    for key in [keys[0], keys[2]] {
+        let record = adds_the_key(&s, &crate::several::identity_of(2), key);
+        crate::person::see_addition(&s[0].conn, &record, now).unwrap();
+        assert!(s[0].counts(&key));
+    }
+    let (.., kept) = at_a_removal(&s[0].conn, &s.key(0), &line_relays()).unwrap();
+    let mut named = kept[0].by_the_list.clone().unwrap();
+    named.sort_by_key(|one| one.by.is_none());
+    let six = crate::sharing::six_words;
+    let stays = [
+        StaysThere {
+            key: keys[0],
+            shown: format!("({}) \"alice\"", six(&keys[0])),
+            by: Some(s.key(0)),
+            unnamed: false,
+        },
+        StaysThere {
+            key: keys[1],
+            shown: format!(
+                "({}) with no name from you, \"d4\" in the repository's list",
+                six(&keys[1])
+            ),
+            by: None,
+            unnamed: true,
+        },
+    ];
+    assert_eq!((kept.len(), &named[..]), (1, &stays[..]));
+
+    s.change(0, &[0, 1], &[2]);
+    let conn = &s[0].conn;
+    anew_at_removal(conn, &s[0].identity, &line_relays(), s.now + 20).unwrap();
+    let offer = st(rows::offer_from(conn, &review.id, &s.key(0)))
+        .unwrap()
+        .unwrap();
+    assert!(offer.sealed_to.contains(&keys[0]) && offer.sealed_to.contains(&keys[1]));
+    assert!(!offer.sealed_to.contains(&keys[2]));
+}
+
+/// **A removal names who its reset keeps, by the list or by the labels**
+/// (decision 2026-10-24 (removal), rule 24; decision 2026-11-06 (joining),
+/// rule 2.8). Bob's desktop reset the channel of a list, and so moved him to
+/// the new one. The list names Alice and Dave; Bob labelled Alice, and
+/// Carol, who writes there and is not on the list. The node hands over both
+/// answers and who moved him. Where the tablet goes, the list decides:
+/// Alice and Dave stay. Where the desktop goes, it decides no longer, and
+/// the labels do: Alice and Carol stay. The reset keeps those very devices.
+#[test]
+fn a_removal_names_who_its_reset_keeps_by_the_list_or_the_labels() {
+    use crate::members_read::tests::{REPOSITORY, commit, follows_at, list_of};
+    let (desktop, tablet) = (1, 2);
+    for goes in [desktop, tablet] {
+        let mut s = bob(3);
+        let now = s.now + 10;
+        let old = holds_at_line_at(&s, 0, 7, "team/project", now);
+        let [alice, carol, dave] = [1, 2, 3].map(member);
+        let keys = [&alice, &carol, &dave].map(|one| one.public_key());
+        labels(&s, 0, &keys[0], Some("alice"), now);
+        labels(&s, 0, &keys[1], Some("carol"), now);
+        s.meet(&[0, 1, 2]);
+        for n in 1..3 {
+            crate::lists::follow(&s[n].conn, &s[n].identity, now).unwrap();
+            out(&s, n, now);
+        }
+        let devices = [
+            (s.key(0), "bob-laptop"),
+            (keys[0], "alice"),
+            (keys[2], "dave"),
+        ];
+        let list = |channel: &[u8; 32]| list_of(Some((channel, &[])), &devices);
+        follows_at(&s, &list(&old.id), &commit('a'), now);
+        anew_keeping(&s, desktop, "team/project", &[], now + 1);
+        s.pass(desktop, 0);
+        crate::lists::follow(&s[0].conn, &s[0].identity, now + 2).unwrap();
+        let new = filed_as(&s, 0, "team/project");
+        written_by(&s, 0, &new, &[&alice, &carol, &dave], now + 3);
+        let conn = &s[0].conn;
+        let read = follows::LastRead {
+            commit: commit('b'),
+            at: now + 4,
+            from_clone: true,
+        };
+        follows::read_done(conn, REPOSITORY, &read, list(&new.id).as_bytes(), None).unwrap();
+
+        let (.., kept) = at_a_removal(conn, &s.key(0), &line_relays()).unwrap();
+        let [on] = &kept[..] else { panic!("{kept:?}") };
+        assert_eq!(on.name, "team/project");
+        assert_eq!(on.movers, [s.key(desktop)]);
+        let sorted = |stay: &[StaysThere]| {
+            let mut keys: Vec<[u8; 32]> = stay.iter().map(|one| one.key).collect();
+            keys.sort_unstable();
+            keys
+        };
+        let of = |mut keys: Vec<[u8; 32]>| {
+            keys.sort_unstable();
+            keys
+        };
+        let by_the_list = on.by_the_list.as_deref().unwrap();
+        assert_eq!(sorted(by_the_list), of(vec![keys[0], keys[2]]));
+        assert!(by_the_list.iter().all(|one| one.by.is_none()));
+        assert_eq!(sorted(&on.by_labels), of(vec![keys[0], keys[1]]));
+        let laptop = s.key(0);
+        assert!(on.by_labels.iter().all(|one| one.by == Some(laptop)));
+        let named = match goes == desktop {
+            true => sorted(&on.by_labels),
+            false => sorted(by_the_list),
+        };
+
+        s.now += 3_600;
+        let stay = desktop + tablet - goes;
+        s.change(0, &[0, stay], &[goes]);
+        let (conn, identity) = (&s[0].conn, &s[0].identity);
+        anew_at_removal(conn, identity, &line_relays(), s.now + 20).unwrap();
+        let offer = st(rows::offer_from(conn, &new.id, &laptop)).unwrap();
+        let sealed_to = offer.unwrap().sealed_to;
+        let own = [laptop, s.key(stay)];
+        let others = sealed_to.into_iter().filter(|key| !own.contains(key));
+        assert_eq!(of(others.collect()), named, "{goes} goes");
+    }
+}
+
+/// **A person can say, before the removal, that a key is a friend's**
+/// (decision 2026-10-24 (removal), rule 6): the tablet added a friend's key
+/// as a device, once it had named it itself in the place of the person's
+/// name, or where the friend had no name. The person names the key on the
+/// laptop, and removes the tablet: the friend is removed on neither device.
+/// A key that this device added, or that the last change lists, is no
+/// friend's: it is refused, as before.
+#[test]
+fn a_key_that_another_device_added_can_be_named_before_the_removal() {
+    for renamed in [false, true] {
+        let mut s = bob(3);
+        s.change(0, &[0, 1, 2], &[]);
+        s.meet(&[0, 1, 2]);
+        let hears = |s: &mut Several, who: &[usize]| {
+            s.meet(who);
+            for n in who {
+                crate::lists::follow(&s[*n].conn, &s[*n].identity, s.now).unwrap();
+                out(s, *n, s.now);
+            }
+        };
+        let key = member(1).public_key();
+        if renamed {
+            labels(&s, 0, &key, Some("alice"), s.now + 1);
+            s.now += 10;
+            hears(&mut s, &[0, 1, 2]);
+            labels(&s, 2, &key, Some("alice"), s.now + 1);
+            s.now += 10;
+        }
+        hears(&mut s, &[0, 1, 2]);
+        let record = adds_the_key(&s, &crate::several::identity_of(2), key);
+        for n in 0..2 {
+            crate::person::see_addition(&s[n].conn, &record, s.now).unwrap();
+            assert!(s[n].counts(&key));
+        }
+
+        s.now += 10;
+        let typed = encode_public_key(&key).unwrap();
+        let on = &s[0];
+        let plan = sharing::label_plan(&on.conn, &on.identity, &typed, Some("alice"), s.now);
+        let Ok(Ok(plan)) = plan else {
+            panic!("{plan:?}");
+        };
+        let said = "\"device 2\" added this device ID as one of yours, and gave it the name \
+                    \"tv\". That name can be false. Compare the device ID with the one that the \
+                    person reads to you. If you name it here, you say that it is another \
+                    person's device.";
+        assert!(plan.asks.contains(said), "{}", plan.asks);
+        sharing::make_label(&on.conn, &on.identity, &plan.what, s.now).unwrap();
+        // Its own devices stay its own: one that the change lists, and one
+        // that this device added.
+        let nine = crate::several::identity_of(9);
+        crate::several::knows_kem_of(&on.conn, &nine);
+        let new = nine.public_key();
+        crate::adding::add_device(&on.conn, &on.identity, &new, "watch", s.now).unwrap();
+        for own in [s.key(1), new] {
+            let typed = encode_public_key(&own).unwrap();
+            let refused = sharing::label_plan(&on.conn, &on.identity, &typed, Some("bob"), s.now);
+            let Err(Failed::Refused(refused)) = refused else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(refused.word, "own_device");
+        }
+
+        hears(&mut s, &[0, 1]);
+        s.change(0, &[0, 1], &[2]);
+        s.pass(0, 1);
+        for n in 0..2 {
+            assert_eq!(known_removed(&s, n), [s.key(2)], "{renamed} {n}");
+            assert!(!s[n].counts(&key));
+        }
+    }
+}
+
+/// **A thief's key that the person was misled into naming as a friend's**
+/// (decision 2026-10-24 (removal), rule 6, "What is still open"). The
+/// tablet's holder has a key of their own, which writes in "plans", and the
+/// tablet adds it under a name that it chose. The person takes it for
+/// Alice's, and names it so on the laptop.
+/// The removal passes over it, and it gets no secret of the person's. It
+/// stays in the channel where it wrote, and the removal names it there
+/// before its yes, with its device ID. Once its name is taken away it stays
+/// in none.
+#[test]
+fn a_thiefs_key_named_as_a_friends_is_shown_where_it_stays() {
+    let mut s = bob(3);
+    s.change(0, &[0, 1, 2], &[]);
+    s.meet(&[0, 1, 2]);
+    let now = s.now + 10;
+    let thiefs = member(1);
+    let key = thiefs.public_key();
+    let review = holds(&s, 0, 7, "review", now);
+    let plans = holds(&s, 0, 8, "plans", now);
+    written_by(&s, 0, &plans, &[&thiefs], now);
+    let record = adds_the_key(&s, &crate::several::identity_of(2), key);
+    crate::person::see_addition(&s[0].conn, &record, now).unwrap();
+    let who_stays = |s: &Several| -> Vec<(String, Vec<[u8; 32]>)> {
+        let (.., kept) = at_a_removal(&s[0].conn, &s.key(0), &relays()).unwrap();
+        let ids = |on: &KeptIn| on.by_labels.iter().map(|one| one.key).collect();
+        assert!(kept.iter().all(|on| on.by_the_list.is_none()));
+        let mut kept: Vec<_> = kept.iter().map(|on| (on.name.clone(), ids(on))).collect();
+        kept.sort();
+        kept
+    };
+    let nobody = |name: &str| (name.to_string(), Vec::new());
+    assert_eq!(who_stays(&s), [nobody("plans"), nobody("review")]);
+
+    let typed = encode_public_key(&key).unwrap();
+    let on = &s[0];
+    let plan = sharing::label_plan(&on.conn, &on.identity, &typed, Some("alice"), now);
+    let plan = plan.unwrap().unwrap();
+    sharing::make_label(&on.conn, &on.identity, &plan.what, now).unwrap();
+    let stays = [("plans".to_string(), vec![key]), nobody("review")];
+    assert_eq!(who_stays(&s), stays);
+
+    s.change(0, &[0, 1], &[2]);
+    assert_eq!(known_removed(&s, 0), [s.key(2)]);
+    assert!(!opens_the_change(&s, &thiefs));
+    let now = s.now + 20;
+    let on = &s[0];
+    anew_at_removal(&on.conn, &on.identity, &relays(), now).unwrap();
+    let sealed_to_it = |channel: &Shared| {
+        let offer = st(rows::offer_from(&s[0].conn, &channel.id, &s.key(0)));
+        offer.unwrap().unwrap().sealed_to.contains(&key)
+    };
+    assert!(sealed_to_it(&plans) && !sealed_to_it(&review));
+    let new = filed_as(&s, 0, "plans");
+    written_by(&s, 0, &new, &[&thiefs], now);
+    assert_eq!(who_stays(&s), stays);
+
+    let plan = sharing::label_plan(&on.conn, &on.identity, &typed, None, now);
+    let plan = plan.unwrap().unwrap();
+    sharing::make_label(&on.conn, &on.identity, &plan.what, now).unwrap();
+    assert_eq!(who_stays(&s), [nobody("plans"), nobody("review")]);
 }

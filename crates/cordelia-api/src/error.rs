@@ -8,9 +8,6 @@ pub enum ApiError {
     #[error("bad request: {0}")]
     BadRequest(String),
 
-    #[error("unauthorized")]
-    Unauthorized,
-
     #[error("not authorized: {0}")]
     Forbidden(String),
 
@@ -53,12 +50,6 @@ impl ResponseError for ApiError {
             Self::BadRequest(_) => (
                 actix_web::http::StatusCode::BAD_REQUEST,
                 "bad_request",
-                None,
-                None,
-            ),
-            Self::Unauthorized => (
-                actix_web::http::StatusCode::UNAUTHORIZED,
-                "unauthorized",
                 None,
                 None,
             ),

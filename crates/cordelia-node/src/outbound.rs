@@ -31,7 +31,10 @@ pub async fn open(
 ) -> Result<(quinn::SendStream, quinn::RecvStream), String> {
     match tokio::time::timeout(codec::STREAM_TIMEOUT, conn.open_bi()).await {
         Ok(Ok(stream)) => Ok(stream),
-        Ok(Err(e)) => Err(format!("open_bi failed: {e}")),
+        Ok(Err(e)) => Err(format!(
+            "open_bi failed: {}",
+            cordelia_network::connection::what_ended(&e)
+        )),
         Err(_) => Err("open_bi timed out".into()),
     }
 }
@@ -100,6 +103,31 @@ where
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+
+    /// A stream that cannot be opened, because the peer closed the
+    /// connection, says so and says nothing that the peer wrote (decision
+    /// 2026-10-22 (memory), rule 15).
+    #[tokio::test]
+    async fn a_stream_that_is_not_opened_repeats_no_words_of_the_peer() {
+        use cordelia_network::transport::create_endpoint;
+        let end = || {
+            let identity = cordelia_crypto::identity::NodeIdentity::generate().unwrap();
+            create_endpoint(&identity, "127.0.0.1:0".parse().unwrap()).unwrap()
+        };
+        let (here, peer) = (end(), end());
+        let at = peer.local_addr().unwrap();
+        let closes = tokio::spawn(async move {
+            let conn = peer.accept().await.unwrap().await.unwrap();
+            conn.close(3u32.into(), b"words-of-a-peer");
+            peer.wait_idle().await;
+        });
+        let conn = here.connect(at, "cordelia").unwrap().await.unwrap();
+        conn.closed().await;
+        let error = super::open(&conn).await.err().unwrap();
+        assert!(error.contains("closed by peer: code 3"), "{error}");
+        assert!(!error.contains("words"), "{error}");
+        closes.await.unwrap();
+    }
 
     /// What opens a stream to a peer, or writes a frame on one: the
     /// codec's writes and quinn's open. A call of any of them outside this

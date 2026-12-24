@@ -98,6 +98,11 @@ pub enum CryptoError {
     #[error("identity error: {0}")]
     IdentityError(String),
 
+    /// The device's key file could not be made, or is not whole: said as a
+    /// person reads it.
+    #[error("{0}")]
+    KeyFile(String),
+
     #[error("signing error: {0}")]
     SigningError(String),
 
@@ -185,7 +190,7 @@ mod tests {
         // Recipient decrypts PSK
         let recipient_xsk = recipient.x25519_private_key();
         let recovered_psk_vec = ecies_decrypt(&recipient_xsk, &received).unwrap();
-        let recovered_psk: [u8; 32] = recovered_psk_vec.try_into().unwrap();
+        let recovered_psk: [u8; 32] = recovered_psk_vec[..].try_into().unwrap();
         assert_eq!(recovered_psk, psk);
 
         // Both sides can now encrypt/decrypt items with the shared PSK
@@ -193,6 +198,6 @@ mod tests {
         let aad = b"test_channel_abc";
         let ciphertext = item_encrypt(&psk, plaintext, aad).unwrap();
         let decrypted = item_decrypt(&recovered_psk, &ciphertext, aad).unwrap();
-        assert_eq!(decrypted, plaintext);
+        assert_eq!(decrypted[..], plaintext[..]);
     }
 }

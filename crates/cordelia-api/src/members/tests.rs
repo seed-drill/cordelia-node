@@ -196,10 +196,12 @@ fn a_channel_line_cut_short_never_parses() {
 #[test]
 fn a_channel_line_printed_is_read_as_it_was() {
     for without in [&[][..], &[9][..], &[9, 10, 11][..]] {
+        let mut without: Vec<[u8; 32]> = without.iter().map(|n| key(*n).1).collect();
+        without.sort_unstable();
         let printed = ChannelLine {
             channel: hex::decode(ID).unwrap().try_into().unwrap(),
             relays: vec![key(1).1, key(2).1],
-            without: without.iter().map(|n| key(*n).1).collect(),
+            without,
         };
         let read_back = read(printed.to_line().unwrap().as_bytes())
             .unwrap()
@@ -293,12 +295,17 @@ fn a_line_that_read_would_refuse_is_not_printed() {
         line(vec![key(1).1, key(1).1], vec![]).to_line(),
         Err(KEY_TWICE)
     );
-    // A key after `without` twice, or with its twin, is printed once.
+    // A key after `without` twice, or with its twin, is printed once, and
+    // they are printed in the order of their bytes, whatever order is given.
     let mut doubled = vec![key(9).1, key(10).1, key(9).1];
     doubled.push(twin(10).1);
     let printed = line(vec![key(1).1], doubled).to_line().unwrap();
     let read_back = read(printed.as_bytes()).unwrap().channel.unwrap();
-    assert_eq!(read_back.without, vec![key(9).1, key(10).1]);
+    let mut in_order = vec![key(9).1, key(10).1];
+    in_order.sort_unstable();
+    assert_eq!(read_back.without, in_order);
+    let turned = line(vec![key(1).1], vec![key(10).1, key(9).1]);
+    assert_eq!(turned.to_line().unwrap(), printed);
 }
 
 /// The checks the first tests did not reach: another spelling of a key, a

@@ -17,8 +17,16 @@
 //! used ([`key_of`]): a key of another signer or form is no key. **A device
 //! seals nothing to a key whose ML-KEM key it does not hold, and never
 //! falls back** (rule 9): where it lacks one, a command asks for it and
-//! waits a minute ([`ask`]), and then refuses in the words of
+//! waits a minute ([`waited_for`]), and then refuses in the words of
 //! [`no_new_key`].
+//!
+//! **Whoever knows a key works out its key channel's ID,** so a read of it
+//! names that key to the relay that is asked. Another person's key is
+//! asked for only at the relays that its channel names ([`wanted_at`],
+//! rule 7): a relay that no channel with that person lives at is told
+//! nothing of them.
+
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::Connection;
 
@@ -32,6 +40,7 @@ use cordelia_crypto::key_channel;
 use cordelia_crypto::slots::slot_id;
 use cordelia_storage::entries;
 use cordelia_storage::kem_keys as rows;
+use cordelia_storage::shared::{self as shared_rows, State};
 
 use crate::person::{PersonError, in_one};
 use crate::publish::Standing;
@@ -102,18 +111,104 @@ pub fn found(
 
 /// A command typed `key` at `now` and waits for its ML-KEM key (rule 9),
 /// or a reset after the switch first waits for it (rule 13): the node
-/// reads its key channel at each relay from its next pass, for an hour.
+/// reads its key channel from its next pass, for an hour, at each relay
+/// where it may ([`wanted_at`]).
 pub fn ask(conn: &Connection, key: &[u8; 32], now: i64) -> Result<(), PersonError> {
     Ok(rows::ask(conn, key, true, now)?)
 }
 
-/// The keys whose key channels the node reads at a relay at `now`
+/// The relays at which a key that a command was typed may be asked for
+/// (rule 7), since no channel and no list may name it yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskAt {
+    /// Each of the device's: `add-device`, whose key comes to be a device
+    /// of the person's own.
+    EachRelay,
+    /// Those of these keys: `share`, whose key is another person's. They
+    /// are the relays of the channel that it hands over.
+    These(Vec<[u8; 32]>),
+}
+
+/// The keys whose key channels the node reads at `now` at one relay
 /// (`KEM_KEYS_READ_PER_PASS` at most), and the place to say of each that
-/// its read found none ([`not_found`]). A key that nothing has asked for
-/// in `KEM_KEY_WANTED_SECS` is forgotten first: it is wanted no more.
-pub fn wanted(conn: &Connection, now: i64) -> Result<Vec<[u8; 32]>, PersonError> {
+/// its read found none ([`not_found`]). `relay` is that relay's key, where
+/// the device's configuration knows it by its key; and `typed` where each
+/// key that a command was typed may be asked for. A key that nothing has
+/// asked for in `KEM_KEY_WANTED_SECS` is forgotten first: it is wanted no
+/// more.
+///
+/// **A key is asked for only where its channel lives** (rule 7; decision
+/// 2026-10-10 §8.4 and §10): one that a shared channel shows, at the
+/// relays of its card; and one that a repository's list names, at those of
+/// its channel line. The person's own devices are asked for at each relay,
+/// which carries the person's own channels.
+///
+/// The cost: a device that is at none of its channel's relays is not
+/// found, though another relay of this device's has its key. It could not
+/// use the channel either.
+pub fn wanted_at(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    typed: &HashMap<[u8; 32], AskAt>,
+    relay: Option<&[u8; 32]>,
+    now: i64,
+) -> Result<Vec<[u8; 32]>, PersonError> {
     rows::forget_unasked(conn, now)?;
-    Ok(rows::wanted(conn, now, KEM_KEYS_READ_PER_PASS)?)
+    let mut wanted = rows::wanted(conn, now, usize::MAX)?;
+    if wanted.is_empty() {
+        return Ok(wanted);
+    }
+    let may_ask = askable_at(conn, identity, typed, relay)?;
+    // Before the bound: a key asked for elsewhere takes no place here.
+    wanted.retain(|key| may_ask.contains(key));
+    wanted.truncate(KEM_KEYS_READ_PER_PASS);
+    Ok(wanted)
+}
+
+/// Each key that may be asked for at `relay`, as [`wanted_at`] says.
+fn askable_at(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    typed: &HashMap<[u8; 32], AskAt>,
+    relay: Option<&[u8; 32]>,
+) -> Result<HashSet<[u8; 32]>, PersonError> {
+    let mut may_ask: HashSet<[u8; 32]> = typed
+        .iter()
+        .filter(|(_, at)| match at {
+            AskAt::EachRelay => true,
+            AskAt::These(relays) => relay.is_some_and(|relay| relays.contains(relay)),
+        })
+        .map(|(key, _)| *key)
+        .collect();
+    if crate::person::held(conn)?.is_some() {
+        may_ask.extend(crate::person::who_counts(conn)?.known());
+    }
+    // A card and a channel line name a relay by its key alone.
+    let Some(relay) = relay else {
+        return Ok(may_ask);
+    };
+    let own = identity.public_key();
+    for row in shared_rows::channels(conn)? {
+        if matches!(row.state, State::Held | State::NotInForce)
+            && crate::shared_anew::card_of(&row)?
+                .relays()
+                .keys()
+                .contains(relay)
+        {
+            may_ask.extend(shared_rows::keys(conn, row.id)?.iter().map(|key| key.key));
+            may_ask.extend(crate::shared_anew::not_moved_yet(conn, &own, &row.channel)?);
+        }
+    }
+    for follow in cordelia_storage::follows::follows(conn)? {
+        let list = follow.list.as_deref().unwrap_or_default();
+        if let Ok(list) = crate::members::read(list)
+            && let Some(line) = &list.channel
+            && line.relays.contains(relay)
+        {
+            may_ask.extend(list.devices.iter().map(|device| device.key));
+        }
+    }
+    Ok(may_ask)
 }
 
 /// The key channel of `key` was read at `now`, and held no key of it.
@@ -123,24 +218,28 @@ pub fn not_found(conn: &Connection, key: &[u8; 32], now: i64) -> Result<(), Pers
 
 /// Wait for the ML-KEM key of `key`, typed at a command (decision
 /// 2026-12-16 (post-quantum seals), rule 9): where this device holds none,
-/// it asks for it, has the node read the key's key channel at each relay
-/// from its next pass, and waits for it, up to `KEM_KEY_WAIT_SECS`. Says
-/// whether it holds it then. A node with no network has nobody to ask, and
-/// does not wait.
+/// it asks for it, has the node read the key's key channel at the relays of
+/// `at` from its next pass, and waits for it, up to `KEM_KEY_WAIT_SECS`.
+/// Says whether it holds it then. A node with no network has nobody to ask,
+/// and does not wait.
 pub async fn waited_for(
     state: &crate::state::AppState,
     key: &[u8; 32],
+    at: AskAt,
 ) -> Result<bool, PersonError> {
+    let now = chrono::Utc::now().timestamp();
+    state.own_channels.kem_typed(*key, at, now);
     Ok(waited_for_each(state, std::slice::from_ref(key))
         .await?
         .is_empty())
 }
 
-/// [`waited_for`], of each of `keys` at once: it asks for each key whose
-/// ML-KEM key this device holds none of, and waits once, up to
-/// `KEM_KEY_WAIT_SECS`, until it holds them all (decision 2026-12-19 (one
-/// model), rule 3). Returns each of `keys` it holds none of then, in their
-/// order.
+/// [`waited_for`], of each of `keys` at once, each a device of the person's
+/// or a key that a shared channel shows, asked for where [`wanted_at`] says:
+/// it asks for each key whose ML-KEM key this device holds none of, and
+/// waits once, up to `KEM_KEY_WAIT_SECS`, until it holds them all (decision
+/// 2026-12-19 (one model), rule 3). Returns each of `keys` it holds none of
+/// then, in their order.
 pub async fn waited_for_each(
     state: &crate::state::AppState,
     keys: &[[u8; 32]],
@@ -262,12 +361,20 @@ pub fn at_a_whole_pass(
             }
         }
 
-        // Each key a shared channel shows, for an offer.
-        for row in cordelia_storage::shared::channels(conn)? {
-            for key in crate::shared::shown_keys(conn, &row.channel)? {
-                if key != own && rows::signed(conn, &key)?.is_none() {
-                    rows::ask(conn, &key, false, now)?;
-                }
+        // Each key a shared channel shows, and each that the person named,
+        // which can be in one and not have written there yet, for an offer.
+        let channels = cordelia_storage::shared::channels(conn)?;
+        let mut may_stay = Vec::new();
+        for row in &channels {
+            may_stay.extend(crate::shared::shown_keys(conn, &row.channel)?);
+        }
+        if !channels.is_empty() {
+            let named = crate::lists::anothers(conn)?;
+            may_stay.extend(named.into_iter().map(|one| one.key));
+        }
+        for key in may_stay {
+            if key != own && rows::signed(conn, &key)?.is_none() {
+                rows::ask(conn, &key, false, now)?;
             }
         }
 
