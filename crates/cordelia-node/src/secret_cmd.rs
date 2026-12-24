@@ -1,6 +1,383 @@
 //! `cordelia secret`: how an agent uses a secret by its name, and does not
 //! see its value by accident (decision 2026-12-22 (secrets)).
+//!
+//! A secret is a name, and a reference to a value in a vault. The node keeps
+//! both, and never the value. This process reads the value, through the
+//! vault's own program ([`bao`]), and only for as long as one command runs.
+//!
+//! **No command prints a value.** There is none that reveals one, and no
+//! error says what was read ([`refusal`]). The types that hold one have no
+//! `Debug` ([`answer::SecretValue`]).
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use cordelia_api::look::when;
+use cordelia_core::config::{self, Config, VaultSettings};
+use cordelia_core::secrets::VaultName;
+
+use crate::terminal::{Guarded, Terminal, cannot_be_dumped};
 
 mod answer;
 mod bao;
+mod login;
 mod refusal;
+mod signals;
+
+use answer::Looked;
+use bao::{Places, Vault};
+use login::{Has, Login};
+use refusal::{HOW_A_LOGIN_IS_MADE, Refusal};
+use signals::{Program, Signals};
+
+/// This device, as a command of secrets sees it: its configuration, read
+/// again by each command, and the places in its data directory.
+struct Device {
+    config_file: PathBuf,
+    config: Config,
+    places: Places,
+}
+
+impl Device {
+    fn of(config_path: &str) -> anyhow::Result<Self> {
+        let config_file = config::expand_tilde(config_path);
+        let mut config = Config::load(&config_file)?;
+        config.apply_env_overrides();
+        let places = Places::of(&config.data_dir())?;
+        Ok(Self {
+            config_file,
+            config,
+            places,
+        })
+    }
+
+    /// Refuse where secrets are off on this device (rule 10).
+    fn is_on(&self) -> Result<(), Refusal> {
+        match self.config.secrets.enabled {
+            true => Ok(()),
+            false => Err(Refusal::Off(self.config_file.clone())),
+        }
+    }
+
+    /// The settings of the vault `name`. **Only the configuration names a
+    /// vault's address** (rule 2).
+    fn settings(&self, name: &VaultName) -> Result<VaultSettings, Refusal> {
+        let vaults = &self.config.secrets.vaults;
+        let vault = vaults
+            .get(name.as_str())
+            .ok_or_else(|| Refusal::NoSuchVault {
+                vault: name.clone(),
+                config: self.config_file.clone(),
+            })?;
+        vault.checked().map_err(|why| Refusal::BadSettings {
+            vault: name.clone(),
+            why,
+        })
+    }
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+// ── login and logout (rule 2) ─────────────────────────────────────
+
+/// The hook that tells an agent the names at the start of a session (rule
+/// 6): what `secret login` shows for a person to add.
+const SESSION_HOOK: &str = r#"  "SessionStart": [{ "hooks": [{ "type": "command", "command": "~/.cordelia/bin/cordelia secret names --session" }] }]"#;
+
+/// `cordelia secret login <vault>`: at a terminal only. The person says yes
+/// to where the login goes, `bao` asks for the token, and the person says
+/// yes to what the vault says of it.
+pub fn login(config_path: &str, vault: &str) -> anyhow::Result<()> {
+    let at = Terminal::at()?;
+    let device = Device::of(config_path)?;
+    device.is_on()?;
+    let name = VaultName::of(vault)?;
+    cannot_be_dumped(Guarded::Secret)?;
+    let settings = device.settings(&name)?;
+    let bao = match settings.bao {
+        Some(bao) => bao,
+        None => login::found_on_the_path(std::env::var_os("PATH"))
+            .ok_or_else(|| Refusal::BaoNotFound(name.clone()))?,
+    };
+    let vault = Vault {
+        name: name.clone(),
+        address: settings.address,
+        namespace: settings.namespace,
+        ca_cert: settings.ca_cert,
+        bao,
+    };
+    if !login::is_a_program(&vault.bao) {
+        return Err(vault.not_run().into());
+    }
+    let ca_cert = login::hash_of_ca(&name, vault.ca_cert.as_deref())?;
+    // A login that has not ended is not written over: nobody would end it
+    // at the vault then. One that ended, or whose files do not agree, goes
+    // once the person says yes. A link is somebody else's, and is refused.
+    match login::has(&device.places, &name) {
+        Has::Login(login) if login.ends > now() => {
+            return Err(Refusal::LoggedInAlready(name).into());
+        }
+        Has::ALink(file) => return Err(Refusal::ALink { vault: name, file }.into()),
+        Has::None | Has::NotAgreeing(_) | Has::Login(_) => {}
+    }
+    device.places.with_an_empty_home()?;
+    if !at.yes(&login_goes_to(&vault))? {
+        anyhow::bail!(NO_LOGIN_MADE);
+    }
+    login::forget(&device.places, &name).map_err(Refusal::NotTakenAway)?;
+
+    let making = Arc::new(Making {
+        places: device.places,
+        name,
+        bao: Program::default(),
+        turn: Mutex::new(()),
+        kept: AtomicBool::new(false),
+    });
+    let signals = signals::catch()?;
+    let watched = Arc::clone(&making);
+    std::thread::spawn(move || watched.is_stopped_by(&signals));
+    let _let_go = LetGo(&making);
+    let login = making.makes(&at, &vault, ca_cert)?;
+    println!("{}", logged_in_says(&making.name, &login, now()));
+    Ok(())
+}
+
+/// A login that is being made. **Its files are taken away on every way out
+/// but one:** the person's last yes, after which it is kept.
+struct Making {
+    places: Places,
+    name: VaultName,
+    /// `bao login`, while it runs.
+    bao: Program,
+    /// Had while `bao` runs, and while the login is written: a signal that
+    /// comes then waits, so that no file is written after they are taken
+    /// away.
+    turn: Mutex<()>,
+    kept: AtomicBool,
+}
+
+impl Making {
+    /// `bao login`, what the vault says of the token, and the yes to it.
+    fn makes(
+        &self,
+        at: &Terminal,
+        vault: &Vault,
+        ca_cert: Option<[u8; 32]>,
+    ) -> anyhow::Result<Login> {
+        {
+            let _turn = self.has_the_turn();
+            // The terminal is `bao`'s for this: it asks for the token, shows
+            // nothing of it, and writes it to the vault's own token file.
+            let mut command = vault.command(&self.places, &["login", "-no-print"])?;
+            let mut child = self.bao.starts(&mut command).map_err(|_| vault.not_run())?;
+            if !self.bao.ends(&mut child)?.success() {
+                return Err(Refusal::LoginNotMade(self.name.clone()).into());
+            }
+        }
+        let asked = now();
+        let looked = vault.looks_up(&self.places)?;
+        let login = Login::of(vault, ca_cert, &looked, asked)?;
+        if !at.yes(&the_vault_says(&self.name, &looked, &login, asked))? {
+            anyhow::bail!(not_kept_says(&login));
+        }
+        let _turn = self.has_the_turn();
+        login.keep(&self.places, &self.name)?;
+        self.kept.store(true, Ordering::SeqCst);
+        Ok(login)
+    }
+
+    fn has_the_turn(&self) -> MutexGuard<'_, ()> {
+        self.turn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn is_let_go(&self) {
+        if !self.kept.load(Ordering::SeqCst)
+            && let Err(still_there) = login::forget(&self.places, &self.name)
+        {
+            eprintln!("{}", Refusal::NotTakenAway(still_there));
+        }
+    }
+
+    /// Wait for a signal, and end the command by it: `bao` gets it, and
+    /// nothing is left of a login that nobody said yes to.
+    fn is_stopped_by(&self, signals: &Signals) {
+        if let Some(signal) = signals.next() {
+            self.bao.takes(signal);
+            let _turn = self.has_the_turn();
+            self.is_let_go();
+            std::process::exit(signals::exit_code(signal.number));
+        }
+    }
+}
+
+/// Takes the files of a login away when it is dropped, unless it is kept.
+struct LetGo<'a>(&'a Making);
+
+impl Drop for LetGo<'_> {
+    fn drop(&mut self) {
+        self.0.is_let_go();
+    }
+}
+
+/// What a person says the first yes to: where the login goes.
+fn login_goes_to(vault: &Vault) -> String {
+    let Vault {
+        name,
+        address,
+        namespace,
+        ca_cert,
+        bao,
+    } = vault;
+    format!(
+        "Log in to the vault {name}. The login goes to this address, and to no other:\n  \
+         Address:    {address}\n  Namespace:  {}\n  CA file:    {}\n  Program:    {}\nThe program \
+         asks for a token. Make one for this device alone, with a policy that reads only what it \
+         needs:\n  {HOW_A_LOGIN_IS_MADE}",
+        namespace.as_deref().unwrap_or("none"),
+        match ca_cert {
+            Some(ca_cert) => ca_cert.display().to_string(),
+            None => "none (the system's own)".into(),
+        },
+        bao.display(),
+    )
+}
+
+/// What a command says where the first yes was none.
+const NO_LOGIN_MADE: &str = "Nothing was done, and no login was made.";
+
+/// What a person says the second yes to: what the vault says of the token.
+fn the_vault_says(name: &VaultName, looked: &Looked, login: &Login, now: i64) -> String {
+    let mut says = format!(
+        "The vault {name} says this of the token:\n  Policies:  {}\n  Ends:      {}",
+        looked.policies.join(", "),
+        when(login.ends, now)
+    );
+    if looked.period.is_some() {
+        says.push_str(
+            "\n! This token is periodic. Whoever has it can renew it for ever, a thief among \
+             them. Make one with explicit_max_ttl in its place.",
+        );
+    } else if looked.explicit_max_ttl == 0 {
+        says.push_str(
+            "\n! This token has no explicit_max_ttl. Whoever has it can renew it, as long as \
+             the vault allows.",
+        );
+    }
+    if !looked.orphan {
+        says.push_str(
+            "\n! This token is not an orphan. It ends with the login that made it, and that can \
+             be sooner.",
+        );
+    }
+    says.push_str("\nThis device keeps the login in a file. Any program that you run can read it.");
+    says
+}
+
+/// How a login that this device does not have is ended at the vault: by its
+/// accessor, with a login that may.
+fn end_by_accessor(accessor: &str) -> String {
+    format!(
+        "Somebody who may can end it at the vault now, from any machine:\n  bao token revoke \
+         -accessor {accessor}"
+    )
+}
+
+/// What a command says where the second yes was none.
+fn not_kept_says(login: &Login) -> String {
+    format!(
+        "Cordelia did not keep the login. The token still works at the vault until it ends. {}",
+        end_by_accessor(&login.accessor)
+    )
+}
+
+/// What is said once a login is kept, with the two next steps.
+fn logged_in_says(name: &VaultName, login: &Login, now: i64) -> String {
+    format!(
+        "This device is logged in to the vault {name}, until {}.\nTo add a secret, run this \
+         command:\n  cordelia secret add <name> --vault {name} --path <path> --field \
+         <field>\nTo tell your agents the names of your secrets, add this hook to \
+         ~/.claude/settings.json, beside any that you have:\n{SESSION_HOOK}",
+        when(login.ends, now)
+    )
+}
+
+/// `cordelia secret logout <vault>`: end the login at the vault, and take
+/// its files away. It works with secrets off (rule 10), and for a vault that
+/// the configuration no longer has.
+///
+/// It goes by the login's own file, where that is the token's: so the token
+/// goes to the address that the person said yes to, whatever the
+/// configuration says now. Where anything does not agree, nothing is sent.
+/// Either way the files go, and where the login lives on, this says so.
+pub fn logout(config_path: &str, vault: &str) -> anyhow::Result<()> {
+    let device = Device::of(config_path)?;
+    let name = VaultName::of(vault)?;
+    cannot_be_dumped(Guarded::Secret)?;
+    let settings = device.settings(&name).ok();
+    let (login, ended) = match login::has(&device.places, &name) {
+        Has::None => return Err(Refusal::NotLoggedIn(name).into()),
+        Has::ALink(_) => (None, Ends::NotAsked),
+        Has::NotAgreeing(login) => (login, Ends::NotAsked),
+        Has::Login(login) => {
+            let ended = match login::to_end_at(&name, &login, settings.as_ref()) {
+                None => Ends::NotAsked,
+                Some(vault) => match vault.revokes(&device.places) {
+                    Ok(()) => Ends::Now,
+                    Err(Refusal::EndedAtTheVault(_)) => Ends::Before,
+                    Err(why) => Ends::NotEnded(why),
+                },
+            };
+            (Some(login), ended)
+        }
+    };
+    login::forget(&device.places, &name).map_err(Refusal::NotTakenAway)?;
+    println!("{}", logged_out_says(&name, login.as_ref(), &ended, now()));
+    Ok(())
+}
+
+/// What became of a login at its vault, at a `logout`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Ends {
+    /// The vault ended it.
+    Now,
+    /// The vault did not take it any more.
+    Before,
+    /// The vault was asked, and did not end it.
+    NotEnded(Refusal),
+    /// The vault was not asked: the login's files, or the settings, are not
+    /// what the login was made with.
+    NotAsked,
+}
+
+fn logged_out_says(name: &VaultName, login: Option<&Login>, ended: &Ends, now: i64) -> String {
+    let removed = format!("This device removed its login to the vault {name}.");
+    let why = match ended {
+        Ends::Now => {
+            return format!("{removed} The vault ended it, so nobody can use it again.");
+        }
+        Ends::Before => {
+            return format!("{removed} The vault did not take it any more: it had ended.");
+        }
+        Ends::NotEnded(Refusal::OutOfReach { address, .. }) => {
+            format!("The vault did not answer at {address}, so the login still works there.")
+        }
+        Ends::NotEnded(_) => "The vault did not end it, so the login can still work there.".into(),
+        Ends::NotAsked => "Its files or the vault's settings changed since you logged in. So \
+                           Cordelia sent nothing, and the login can still work at the vault."
+            .into(),
+    };
+    match login {
+        Some(login) => format!(
+            "{removed} {why} It ends by itself: {}. {}",
+            when(login.ends, now),
+            end_by_accessor(&login.accessor)
+        ),
+        None => format!(
+            "{removed} {why} Cordelia does not know its accessor. Whoever runs the vault can \
+             find it there, and end it."
+        ),
+    }
+}

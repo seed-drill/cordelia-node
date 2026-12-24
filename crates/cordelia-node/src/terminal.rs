@@ -283,8 +283,9 @@ fn say_unbuffered(_shown: &str) -> anyhow::Result<()> {
 }
 
 /// Guard this process against dumps and traces (decision 2026-10-04 §16),
-/// for as long as it runs this program: it is to hold a recovery phrase,
-/// and what comes from one.
+/// for as long as it runs this program: it is to hold `what`, a recovery
+/// phrase and what comes from one, or a secret (decision 2026-12-22
+/// (secrets), rule 4).
 ///
 /// - On Linux its dumpable flag is cleared: it leaves no core file, and
 ///   no other process of the same user can attach to it or read its
@@ -296,14 +297,15 @@ fn say_unbuffered(_shown: &str) -> anyhow::Result<()> {
 ///
 /// The tests read the guard back on Linux alone.
 ///
-/// A process that could not be guarded reads no phrase: this fails, and
+/// A process that could not be guarded reads neither: this fails, and
 /// the command ends before anything is read.
 #[cfg(unix)]
-pub fn cannot_be_dumped() -> anyhow::Result<()> {
-    let not = |what: &str, e: std::io::Error| {
+pub fn cannot_be_dumped(what: Guarded) -> anyhow::Result<()> {
+    let what = what.says();
+    let not = |done: &str, e: std::io::Error| {
         anyhow::anyhow!(
-            "could not {what} ({e}). Cordelia reads a recovery phrase only in a guarded \
-             process. Nothing was read."
+            "could not {done} ({e}). Cordelia reads {what} only in a guarded process. Nothing \
+             was read."
         )
     };
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -332,8 +334,24 @@ pub fn cannot_be_dumped() -> anyhow::Result<()> {
 }
 
 #[cfg(not(unix))]
-pub fn cannot_be_dumped() -> anyhow::Result<()> {
-    anyhow::bail!("a recovery phrase is read at the terminal of a Unix system");
+pub fn cannot_be_dumped(what: Guarded) -> anyhow::Result<()> {
+    anyhow::bail!("{} is read only on a Unix system", what.says());
+}
+
+/// What a guarded process is to hold ([`cannot_be_dumped`]).
+#[derive(Debug, Clone, Copy)]
+pub enum Guarded {
+    Phrase,
+    Secret,
+}
+
+impl Guarded {
+    fn says(self) -> &'static str {
+        match self {
+            Self::Phrase => "a recovery phrase",
+            Self::Secret => "a secret",
+        }
+    }
 }
 
 /// The key that Ctrl-C is, and the one that Ctrl-\ is, where the
@@ -608,7 +626,7 @@ impl Terminal {
         if !out::is_a_terminal() {
             anyhow::bail!(NOT_TO_A_TERMINAL);
         }
-        cannot_be_dumped()?;
+        cannot_be_dumped(Guarded::Phrase)?;
         Ok(at)
     }
 

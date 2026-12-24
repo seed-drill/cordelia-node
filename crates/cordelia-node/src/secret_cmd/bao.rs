@@ -175,6 +175,7 @@ impl Vault {
             code => Err(match why_not(&ended.err) {
                 Why::PathRefused | Why::NoSuchMount => Refusal::PathRefused(at.clone()),
                 Why::NothingThere => Refusal::NothingThere(at.clone()),
+                Why::LoginOrMount => Refusal::LoginOrMountRefused(at.clone()),
                 why => self.refusal(why, code),
             }),
         }
@@ -226,14 +227,16 @@ impl Vault {
             },
             Why::Sealed => Refusal::Sealed(vault),
             Why::LoginEnded => Refusal::EndedAtTheVault(vault),
-            Why::PathRefused | Why::NoSuchMount | Why::NothingThere | Why::NotKnown => {
-                Refusal::Failed {
-                    vault,
-                    address: self.address.clone(),
-                    bao: self.bao.clone(),
-                    code,
-                }
-            }
+            Why::PathRefused
+            | Why::NoSuchMount
+            | Why::LoginOrMount
+            | Why::NothingThere
+            | Why::NotKnown => Refusal::Failed {
+                vault,
+                address: self.address.clone(),
+                bao: self.bao.clone(),
+                code,
+            },
         }
     }
 
@@ -266,8 +269,13 @@ enum Why {
     Certificate,
     SentElsewhere,
     Sealed,
-    /// The vault took the token for none of its own.
+    /// The vault took the token for none of its own, at a route that every
+    /// login reaches: `secret login` keeps none that does not.
     LoginEnded,
+    /// The vault refused at the lookup of the mount, with no words that say
+    /// why. OpenBao 2.7.4 does so for a login that has ended. Another
+    /// version may do so for a mount that is not there, so both are said.
+    LoginOrMount,
     /// The login's policy does not reach the path.
     PathRefused,
     /// The mount is not there, or the login reaches nothing in it.
@@ -289,10 +297,11 @@ fn why_not(err: &[u8]) -> Why {
     if said("Code: 503.") && said("Vault is sealed") {
         Why::Sealed
     } else if said("Code: 403.") && said("preflight capability check returned 403") {
-        // An ended token gets "permission denied" at the same lookup.
         Why::NoSuchMount
-    } else if said("Code: 403.") && (at_the_mount || at_the_token) {
+    } else if said("Code: 403.") && at_the_token {
         Why::LoginEnded
+    } else if said("Code: 403.") && at_the_mount {
+        Why::LoginOrMount
     } else if said("Code: 403.") {
         Why::PathRefused
     } else if err.starts_with(b"No value found at ") {
@@ -712,9 +721,15 @@ pub(super) mod tests {
                 api("GET", mount, 403, preflight),
                 Refusal::PathRefused(at.clone()),
             ),
+            // An ended login, by 2.7.4; and words that no version is known
+            // to say there. Neither is said as if it were sure.
             (
                 api("GET", mount, 403, "* permission denied"),
-                Refusal::EndedAtTheVault(name.clone()),
+                Refusal::LoginOrMountRefused(at.clone()),
+            ),
+            (
+                api("GET", mount, 403, "* no such mount, or so it seems"),
+                Refusal::LoginOrMountRefused(at.clone()),
             ),
             (
                 api("GET", mount, 503, "* Vault is sealed"),

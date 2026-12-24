@@ -5386,10 +5386,8 @@ mod tests {
         // name, a mount and a field of one segment, and four segments of
         // path.
         const {
-            assert!(
-                SECRET_VAULT_NAME_MAX_BYTES + 6 * (SECRET_SEGMENT_MAX_BYTES + 1) + 1
-                    <= SECRET_REFERENCE_MAX_BYTES
-            );
+            let each_newline = SECRET_SEGMENT_MAX_BYTES + 1;
+            assert!(SECRET_VAULT_NAME_MAX_BYTES + 6 * each_newline < SECRET_REFERENCE_MAX_BYTES);
             // A value fits in the answer that holds it, with each byte
             // written as two (a line end is), and room beside it.
             assert!(3 * SECRET_VALUE_MAX_BYTES <= SECRET_ANSWER_MAX_BYTES);

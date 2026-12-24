@@ -488,6 +488,20 @@ pub(crate) enum Commands {
         /// The ids of the versions, each restored by itself in this order
         ids: Vec<String>,
     },
+    /// Secrets that your agents use by name: a trial, off by default
+    ///
+    /// A secret is a name for a value in a vault of yours, an OpenBao
+    /// server. An agent gives the name, and Cordelia gives the value to the
+    /// program that needs it. Cordelia keeps the name and where the value
+    /// is, and never the value.
+    ///
+    /// To turn secrets on, put `enabled = true` under `[secrets]` in the
+    /// configuration, name your vault there, and restart the node. Then log
+    /// in to the vault.
+    Secret {
+        #[command(subcommand)]
+        what: SecretCommand,
+    },
     /// Messages between your agents on your devices
     ///
     /// An agent sends another agent of yours a short request, and reads
@@ -639,6 +653,42 @@ pub(crate) enum MsgCommand {
         /// given)
         #[arg(long = "for", value_name = "TIME")]
         for_time: Option<String>,
+    },
+}
+
+/// `cordelia secret` (decision 2026-12-22 (secrets)).
+#[derive(clap::Subcommand)]
+pub(crate) enum SecretCommand {
+    /// Log in to a vault that your configuration names
+    ///
+    /// Run it in a terminal. It shows where the login goes and asks for a
+    /// yes. Then the vault's own program, `bao`, asks for a token. Cordelia
+    /// keeps the token in a file of its own, and uses it at that address
+    /// only.
+    ///
+    /// Make a token for this device alone, as an orphan, with a life and
+    /// with a policy that reads only the paths its secrets need:
+    ///
+    /// bao write auth/token/create-orphan policies=<policy> ttl=<life>
+    /// explicit_max_ttl=<most>
+    ///
+    /// Cordelia never renews a token, so `ttl` is its life, and
+    /// `explicit_max_ttl` is the most that anybody can make of it. Without
+    /// `policies`, a token can do all that its maker can. Do not make a
+    /// periodic token: a thief who renews one has it for ever. Do not use a
+    /// child of your own login: it ends when that login ends.
+    Login {
+        /// The vault's name, from `[secrets.vaults.<vault>]`
+        vault: String,
+    },
+    /// End this device's login to a vault, and remove it
+    ///
+    /// It ends the login at the vault and removes its files here. Where the
+    /// vault does not answer, it removes the files and says how to end the
+    /// login there. It works with secrets off too.
+    Logout {
+        /// The vault's name
+        vault: String,
     },
 }
 

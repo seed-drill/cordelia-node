@@ -473,7 +473,12 @@ impl VaultConfig {
     pub fn checked(&self) -> Result<VaultSettings, NotASetting> {
         let address = self.address.as_deref().ok_or(NotASetting::NoAddress)?;
         if !is_a_vaults_address(address) {
-            return Err(NotASetting::Address);
+            let host = address.strip_prefix("http://").unwrap_or_default();
+            let host = host.split_once(':').map_or(host, |(host, _)| host);
+            return Err(match host {
+                "localhost" => NotASetting::Localhost,
+                _ => NotASetting::Address,
+            });
         }
         if let Some(namespace) = &self.namespace
             && !crate::secrets::are_segments(namespace)
@@ -507,6 +512,8 @@ impl VaultConfig {
 pub enum NotASetting {
     NoAddress,
     Address,
+    /// `http://localhost`: a name, and not an address of this machine.
+    Localhost,
     Namespace,
     CaCert,
     Bao,
@@ -521,6 +528,10 @@ impl std::fmt::Display for NotASetting {
             Self::Address => {
                 "Its address must be https://, a host and a port, with nothing after them. It can \
                  be http:// only for an address of this machine, such as http://127.0.0.1:8200."
+            }
+            Self::Localhost => {
+                "Its address has the name localhost, which can lead to another machine. Write \
+                 http://127.0.0.1:<port> in its place."
             }
             Self::Namespace => {
                 "Its namespace has characters that Cordelia does not take. It is made of parts \
@@ -1457,6 +1468,11 @@ p2p_port = 8080
             checked("address = \"http://vault.example.org\"\n"),
             Err(NotASetting::Address)
         );
+        for localhost in ["http://localhost", "http://localhost:8200"] {
+            let refused = checked(&format!("address = \"{localhost}\"\n")).unwrap_err();
+            assert_eq!(refused, NotASetting::Localhost);
+            assert!(refused.to_string().contains("http://127.0.0.1:<port>"));
+        }
         for namespace in ["", "/", "a/", "../a", "a b", "a\\nb"] {
             assert_eq!(
                 with(&format!("namespace = \"{namespace}\"\n")),

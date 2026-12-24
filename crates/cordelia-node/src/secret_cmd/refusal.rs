@@ -48,9 +48,13 @@ pub enum Refusal {
         vault: VaultName,
         what: &'static str,
     },
-    /// The login's two files are not as `secret login` wrote them, or one
-    /// of them is a link (rule 2).
+    /// The login's two files are not as `secret login` wrote them (rule 2).
     LoginNotAsWritten(VaultName),
+    /// One of the login's two files is a link, or no file (rule 2).
+    ALink { vault: VaultName, file: PathBuf },
+    /// This device has a login to the vault that has not ended: `secret
+    /// login` makes no other beside it.
+    LoggedInAlready(VaultName),
     /// The token is a root token.
     RootToken(VaultName),
     /// The token is a batch token, or has no accessor.
@@ -73,6 +77,10 @@ pub enum Refusal {
     EndedAtTheVault(VaultName),
     /// The vault refused the path, or has no such mount.
     PathRefused(Reference),
+    /// The vault refused before it came to the path, and did not say which
+    /// of two reasons it had: the login has ended, or it reaches no such
+    /// mount.
+    LoginOrMountRefused(Reference),
     /// There is nothing at the path.
     NothingThere(Reference),
     /// The value at the path has no such field.
@@ -89,6 +97,8 @@ pub enum Refusal {
     HomeNotEmpty(PathBuf),
     /// The folder of the logins could not be made or read.
     NoFolder(PathBuf),
+    /// A file of a login could not be taken away.
+    NotTakenAway(PathBuf),
     /// What `bao` answered is not what it answers.
     NotUnderstood { vault: VaultName, bao: PathBuf },
     /// `bao` failed in a way that has no words here.
@@ -150,9 +160,9 @@ impl fmt::Display for Refusal {
             Self::BaoNotRun { vault, bao } => write!(
                 f,
                 "Cordelia could not run the program {}. It reads the vault {vault}. Install \
-                 OpenBao there, or log in again with the program that you have:\n  cordelia \
-                 secret login {vault}",
-                bao.display()
+                 OpenBao there. Or log in again with the program that you have:\n{}",
+                bao.display(),
+                Again(vault)
             ),
             Self::NotLoggedIn(vault) => write!(
                 f,
@@ -167,13 +177,27 @@ impl fmt::Display for Refusal {
             Self::Changed { vault, what } => write!(
                 f,
                 "The {what} of the vault {vault} changed since you logged in. Cordelia sent \
-                 nothing there. If you made this change, log in again:\n  cordelia secret login \
-                 {vault}"
+                 nothing there. If you made this change, log in again:\n{}",
+                Again(vault)
             ),
             Self::LoginNotAsWritten(vault) => write!(
                 f,
                 "The login files of the vault {vault} are not as Cordelia wrote them. Cordelia \
-                 sent nothing. Log in again:\n  cordelia secret login {vault}"
+                 sent nothing. A person can log in again at a terminal:\n  cordelia secret login \
+                 {vault}"
+            ),
+            Self::ALink { vault, file } => write!(
+                f,
+                "The path {} is a link, or is not a file. Cordelia did not make it so, and sent \
+                 nothing. A person can take it away and log in again:\n{}",
+                file.display(),
+                Again(vault)
+            ),
+            Self::LoggedInAlready(vault) => write!(
+                f,
+                "This device is logged in to the vault {vault} already. End that login first, so \
+                 that it does not stay at the vault. Then log in again:\n{}",
+                Again(vault)
             ),
             Self::RootToken(vault) => write!(
                 f,
@@ -207,13 +231,15 @@ impl fmt::Display for Refusal {
                 f,
                 "This device does not trust the certificate of the vault {vault}. If the vault \
                  has its own CA, set ca_cert in [secrets.vaults.{vault}] to the CA's file. Then \
-                 run cordelia secret login {vault}."
+                 log in again:\n{}",
+                Again(vault)
             ),
             Self::SentElsewhere { vault, address } => write!(
                 f,
                 "The vault {vault} did not answer at {address} itself. It may have named another \
                  address, and Cordelia does not take a login there. Set the address of the \
-                 server that answers. Then run cordelia secret login {vault}."
+                 server that answers. Then log in again:\n{}",
+                Again(vault)
             ),
             Self::Sealed(vault) => write!(
                 f,
@@ -232,20 +258,30 @@ impl fmt::Display for Refusal {
             Self::EndedAtTheVault(vault) => write!(
                 f,
                 "The vault {vault} no longer takes this device's login. It ended, or somebody \
-                 ended it there. A person can log in again at a terminal:\n  cordelia secret \
-                 login {vault}"
+                 ended it there. A person can log in again at a terminal:\n{}",
+                Again(vault)
+            ),
+            Self::LoginOrMountRefused(at) => write!(
+                f,
+                "The vault {} refused (403), and did not say which of two reasons it has. The \
+                 login may have ended there. Then a person can log in again at a terminal:\n{}\n\
+                 Or the login's policy does not reach the mount {}. It must allow the path, with \
+                 data/ in it:\n{}",
+                at.vault(),
+                Again(at.vault()),
+                at.mount(),
+                Policy(at)
             ),
             Self::PathRefused(at) => write!(
                 f,
                 "The vault {} refused {}/{}, or has no mount {}. The policy of this device's \
-                 login must allow the path, with data/ in it:\n  path \"{}/data/{}\" {{ \
-                 capabilities = [\"read\"] }}\nThen run the same command again.",
+                 login must allow the path, with data/ in it:\n{}\nThen run the same command \
+                 again.",
                 at.vault(),
                 at.mount(),
                 at.path(),
                 at.mount(),
-                at.mount(),
-                at.path()
+                Policy(at)
             ),
             Self::NothingThere(at) => write!(
                 f,
@@ -324,6 +360,12 @@ impl fmt::Display for Refusal {
                  you can write to. Then run the same command again.",
                 folder.display()
             ),
+            Self::NotTakenAway(file) => write!(
+                f,
+                "Cordelia could not remove {}. It can be a login to a vault. Remove it yourself. \
+                 Then run the same command again.",
+                file.display()
+            ),
             Self::NotUnderstood { vault, bao } => write!(
                 f,
                 "Cordelia did not understand what {} answered for the vault {vault}. Check that \
@@ -349,5 +391,34 @@ impl fmt::Display for Refusal {
                 )
             }
         }
+    }
+}
+
+/// The two commands that end a login that is there and make another: `secret
+/// login` makes none beside one that has not ended.
+struct Again<'a>(&'a VaultName);
+
+impl fmt::Display for Again<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let vault = self.0;
+        write!(
+            f,
+            "  cordelia secret logout {vault}\n  cordelia secret login {vault}"
+        )
+    }
+}
+
+/// The line of a policy that lets a login read the path of a reference. A
+/// KV version 2 mount has its values under `data/` (rule 6).
+struct Policy<'a>(&'a Reference);
+
+impl fmt::Display for Policy<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "  path \"{}/data/{}\" {{ capabilities = [\"read\"] }}",
+            self.0.mount(),
+            self.0.path()
+        )
     }
 }
