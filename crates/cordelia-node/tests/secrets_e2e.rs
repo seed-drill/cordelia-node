@@ -1556,15 +1556,12 @@ fn a_run_passes_its_signals_on_to_its_program() {
     assert_eq!(output.status.code(), Some(137));
 }
 
-/// An interrupt that is typed at the terminal reaches the program once: the
-/// terminal sends it to both, and the run does not send it again. A second
-/// is, for many programs, the order to leave their work undone.
-#[test]
-fn an_interrupt_that_is_typed_reaches_the_program_once() {
+/// What a run of `script` shows at a terminal of its own where Ctrl-C is
+/// typed once the script has said that it is ready, and its exit code.
+fn interrupted_at_a_terminal(device: &Node, script: &str) -> (String, Option<i32>) {
     use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
     use std::io::{Read, Write};
     use std::os::unix::process::CommandExt;
-    let (device, _vault) = a_device_with_a_secret();
     let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
     grantpt(&ours).unwrap();
     unlockpt(&ours).unwrap();
@@ -1574,8 +1571,6 @@ fn an_interrupt_that_is_typed_reaches_the_program_once() {
         .write(true)
         .open(theirs.to_str().unwrap())
         .unwrap();
-    let script = "trap 'echo interrupted' INT; echo ready; i=0; while [ $i -lt 40 ]; do \
-                  /bin/sleep 0.05; i=$((i+1)); done; echo done";
     let mut command = device.command_for(&[], &run_of(script));
     command
         .stdin(end.try_clone().unwrap())
@@ -1604,9 +1599,39 @@ fn an_interrupt_that_is_typed_reaches_the_program_once() {
             typed = true;
         }
     }
-    assert_eq!(child.wait().unwrap().code(), Some(0), "{said}");
+    (said, child.wait().unwrap().code())
+}
+
+/// Says each interrupt that it gets, for two seconds.
+const SAYS_INTERRUPTS: &str = "trap 'echo interrupted' INT; echo ready; i=0; while [ $i -lt 40 ]; \
+                               do /bin/sleep 0.05; i=$((i+1)); done; echo done";
+
+/// An interrupt that is typed at the terminal reaches the program, by the
+/// terminal, and the run goes on until the program ends (rule 4).
+#[test]
+fn an_interrupt_that_is_typed_reaches_the_program() {
+    let (device, _vault) = a_device_with_a_secret();
+    let (said, code) = interrupted_at_a_terminal(&device, SAYS_INTERRUPTS);
+    assert_eq!(code, Some(0), "{said}");
     assert_eq!(said.matches("interrupted").count(), 1, "{said}");
     assert!(said.contains("done"), "{said}");
+}
+
+/// **A run does not send on an interrupt that was typed** (rule 4): the
+/// terminal sent it to the program already, and a second is, for many
+/// programs, the order to leave their work undone. Two that come at once are
+/// one to a shell, so this is seen of a program that the terminal does not
+/// reach, in a session of its own: it gets none.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_interrupt_that_is_typed_is_not_sent_a_second_time() {
+    let (device, _vault) = a_device_with_a_secret();
+    let apart = format!("exec setsid /bin/sh -c \"{SAYS_INTERRUPTS}\"").replace("$i", "\\$i");
+    let apart = apart.replace("$((", "\\$((");
+    let (said, code) = interrupted_at_a_terminal(&device, &apart);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("done"), "{said}");
+    assert!(!said.contains("interrupted"), "{said}");
 }
 
 /// A run ends when its program ends, with all that the program wrote: it

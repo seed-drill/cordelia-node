@@ -9,7 +9,7 @@
 
 > **v1 status.** **The schema is one baseline and the steps after it**
 > ([decision record of 2026-11-10 (older kind)](../decisions/2026-11-10-removing-the-older-kind.md),
-> rule 5; `crates/cordelia-storage/src/schema.rs`). Its version is 39.
+> rule 5; `crates/cordelia-storage/src/schema.rs`). Its version is 41.
 >
 > - **The baseline is alpha.19's schema, exactly,** at step 33
 >   (`crates/cordelia-storage/src/baseline.sql`, made from alpha.19's own
@@ -56,6 +56,13 @@
 >   read again from its start (the
 >   [decision record of 2026-10-24 (removal)](../decisions/2026-10-24-removal-fails-safe.md),
 >   rule 26).
+> - **Step 41 keeps the names of this device's secrets** (`secrets`): each
+>   name with the bytes of its entry (one form byte, then the vault, mount,
+>   path and field, each ending in a newline), when it was added and last ran
+>   here, and whether its value was too short to be looked for in a
+>   program's output. It holds no value (the
+>   [decision record of 2026-12-22](../decisions/2026-12-22-secrets.md),
+>   rule 1 and section 10).
 > - **A new database** runs the baseline, in one transaction that reads the
 >   version again, and then every step after it. **A database at step 33**,
 >   as alpha.19 left it, or at a later one, runs the steps after its own.

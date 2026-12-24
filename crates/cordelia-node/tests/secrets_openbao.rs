@@ -282,6 +282,11 @@ fn a_secret_goes_from_openbao_to_a_program_and_to_nobody_else() {
     assert!(home_is_empty(&device));
     let kept = std::fs::read_to_string(device.data_dir().join("secrets/work.token")).unwrap();
     assert_eq!(kept, token);
+    for file in ["work.token", "work.login"] {
+        use std::os::unix::fs::PermissionsExt;
+        let found = std::fs::metadata(device.data_dir().join("secrets").join(file)).unwrap();
+        assert_eq!(found.permissions().mode() & 0o777, 0o600, "{file}");
+    }
     device.start();
     wait_for("healthy", &[&device], 30, || healthy(&device));
 
@@ -667,6 +672,11 @@ impl Drop for CorePattern {
 fn a_program_that_crashes_under_a_run_leaves_no_core_dump() {
     let Some(bao) = bao() else { return };
     if !is_thrown_away() {
+        assert!(
+            !in_ci(),
+            "CI runs this on a machine that is not thrown away after: nothing would see to the \
+             claim"
+        );
         eprintln!("this machine is not thrown away after: this test did not run");
         return;
     }

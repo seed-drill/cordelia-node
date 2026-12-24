@@ -325,9 +325,11 @@ const NO_LOGIN_MADE: &str = "Nothing was done, and no login was made.";
 /// What a person says the second yes to: what the vault says of the token.
 fn the_vault_says(name: &VaultName, looked: &Looked, login: &Login, now: i64) -> String {
     let mut says = format!(
-        "The vault {name} says this of the token:\n  Policies:  {}\n  Ends:      {}",
+        "The vault {name} says this of the token:\n  Policies:  {}\n  Ends:      {}\n  Accessor:  \
+         {}\nIf you lose this device, the accessor names the login to end at the vault.",
         looked.policies.join(", "),
-        when(login.ends, now)
+        when(login.ends, now),
+        login.accessor
     );
     if looked.period.is_some() {
         says.push_str(

@@ -72,13 +72,28 @@ impl Environment {
 
 /// Have the process that `command` starts take `environment` for its own.
 /// The environment has to be there until the process has started.
+///
+/// It rests on one thing of the library's: a `Command` that sets no variable
+/// leaves `environ` as it finds it, and starts the program with that. A test
+/// holds it to that, since the program would have none of the secrets.
 fn gives(command: &mut Command, environment: &Environment) {
+    // An address, and no pointer, so that the closure can be another
+    // thread's: nothing here reads through it.
     let list = environment.list.as_ptr() as usize;
-    // SAFETY: this runs in the new process, between its fork and the
-    // program, where little may be called. It calls nothing: it writes one
-    // address, of a list that this process made whole before the fork, and
-    // that the new one has its own copy of. `command` sets no variable
-    // itself, so the library leaves what is written here.
+    // SAFETY: what is given to `pre_exec` runs in the new process between
+    // its fork and the program, where another thread of this one may have
+    // held any lock as it was forked. So nothing there may allocate, free,
+    // lock or panic. Each step of it:
+    // - `environ_at` gives the address of a variable of the C library's. On
+    //   Linux that is known when the program is linked. On a Mac it is one
+    //   call, which returns an address and does nothing else.
+    // - The write is of one word, to that variable. The new process has one
+    //   thread, so nothing else reads or writes it.
+    // - `Ok(())` allocates nothing.
+    // What the word points to was made whole before the fork: the list ends
+    // in a null, each entry of it ends in a zero byte, and the new process
+    // has its own copy of all of it. `runs` drops `environment` only once
+    // `spawn` has returned, by when the program has started or has not.
     unsafe {
         command.pre_exec(move || {
             *environ_at() = list as *const *const libc::c_char;
@@ -87,6 +102,7 @@ fn gives(command: &mut Command, environment: &Environment) {
     }
 }
 
+/// Where the C library keeps the variables of this process.
 #[cfg(not(target_vendor = "apple"))]
 unsafe fn environ_at() -> *mut *const *const libc::c_char {
     unsafe extern "C" {

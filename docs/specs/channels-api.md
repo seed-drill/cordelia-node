@@ -18,8 +18,9 @@
 >
 > - **A personal node** serves four routes under `/api/v1/channels/`, for
 >   the names the device holds: `publish`, `entries`, `delete-key` and
->   `identity` (§3.16); and the routes of shared channels, under
->   `/api/v1/shared/` (§3.19).
+>   `identity` (§3.16); the routes of shared channels, under
+>   `/api/v1/shared/` (§3.19); and those of secrets, under
+>   `/api/v1/secrets/` (§3.20).
 > - **A relay or a bootnode** serves, under `/api/v1/channels/`, `identity`
 >   alone (§3.14), with `GET /api/v1/status`, `GET /api/v1/metrics` (§3.15)
 >   and `GET /api/v1/metrics/load` (§3.15a). It counts the channels it holds
@@ -825,6 +826,23 @@ never held, comes in only under **a word that the phrase signed:**
   typed; `words`, its six; `label`, the name the person gave that key in
   shared channels, empty where none (decision 2026-11-11 (plain words));
   `typed_at`; and `until`, when the device stops asking for its share.
+
+### 3.20 Secrets
+
+The routes of `cordelia secret` ([decision record of
+2026-12-22](../decisions/2026-12-22-secrets.md)), each a `POST` on a personal
+node. **None takes a value or has one to give:** a request with a field that
+the route does not name is refused. With secrets off (`[secrets] enabled`),
+`list` and `remove` answer, and the rest refuse with 409.
+
+| Route | Takes | Answers |
+|---|---|---|
+| `/api/v1/secrets/list` | `{}` | `secrets`: each with `name`, `set_at`, `ran_at`, `short`, and `at` (`vault`, `mount`, `path`, `field`), `newer` or `damaged`; `passed_over`; and `on` |
+| `/api/v1/secrets/references` | `names` | `secrets`: what `list` says of each, in the order asked, and `null` for one that is not there |
+| `/api/v1/secrets/add` | `name`, `to` (as `at`), `over` (what the person was shown there, where there was one), `short` | `{}`; 409 where the device has 128, where `over` is not what is there now, or where the name is of a newer form |
+| `/api/v1/secrets/remove` | `name` | `{}`; 404 where there is none; 409 for a newer form |
+| `/api/v1/secrets/ran` | `names`: each with `name` and `short` | `{}`, for all of them or none; 404 where one is not there |
+| `/api/v1/secrets/names` | `{}` | `names`, 20 at most, those that ran last first; and `more` |
 
 ---
 

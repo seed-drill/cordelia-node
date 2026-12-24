@@ -190,6 +190,30 @@ the SHA-256 of its `cordelia-linux-amd64`, worked out from the binary
 downloaded and checked against the release's published `.sha256`, in one
 commit.
 
+`CORDELIA_TEST_BAO` names OpenBao's program, `bao`, for the tests in
+`secrets_openbao.rs` (decision 2026-12-22 (secrets)). Each starts OpenBao's
+dev server on this machine's loopback, with invented names and values, and
+stops it at its end. CI downloads the version that `ci.yml` names in
+`OPENBAO_VERSION`, and checks it against `OPENBAO_SHA256` beside it. Where
+the variable is not set, each test says so and passes without running, but
+in CI it fails. To run them here, on Linux:
+
+```bash
+v=2.7.4
+sha=07da74902ea02b35acf06dd5e446e02fd8dd982f82ca06a0ae6c4e27a38d0cd4
+d=$(mktemp -d)
+f=openbao_${v}_linux_amd64.tar.gz
+curl -fsSL -o $d/$f https://github.com/openbao/openbao/releases/download/v$v/$f
+echo "$sha  $d/$f" | sha256sum -c - && tar -xzf $d/$f -C $d bao
+CORDELIA_TEST_BAO=$d/bao cargo test -p cordelia-node --test secrets_openbao
+```
+
+One of them, `a_program_that_crashes_under_a_run_leaves_no_core_dump`, sets
+where the kernel of the whole machine sends a core dump. So it runs on
+GitHub's own machines alone, which are thrown away after, and says so
+anywhere else. `secrets_e2e.rs` needs no OpenBao: a program of the test's own
+stands in its place.
+
 ```bash
 cargo test -p cordelia-node --test person_e2e
 cargo test -p cordelia-node --test memory_e2e

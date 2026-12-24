@@ -288,6 +288,25 @@ A listener of the node's counts, apart from the API (#105). **Off where `listen`
 
 An address that is not an IP address and a port is refused when the node starts, and so is one that cannot be bound: the node changes nothing, and says why. It names where the address was set: `[metrics] listen`, or `CORDELIA_METRICS_LISTEN`.
 
+### 2.15 `[secrets]`
+
+Secrets that an agent uses by name (decision 2026-12-22 (secrets)): a trial. **Off where `enabled` is not `true`,** and a configuration that sets nothing of it is not written with it.
+
+| Parameter | Type | Default | Valid Values | Phase | Description | Source |
+|-----------|------|---------|--------------|-------|-------------|--------|
+| `enabled` | boolean | `false` | `true` or `false` | 1 | Turns secrets on for this device. The node reads it when it starts, and each command reads it each time. Off, `cordelia secret list`, `rm` and `logout` work, and every other `secret` command refuses. | rule 10 |
+
+Each vault is a table of its own, `[secrets.vaults.<vault>]`. Its name has 1 to 32 characters: small letters, digits and `-`, with a letter first. The commands read it, and the node does not. A setting that cannot be used is refused by the command that needs it, and stops no node.
+
+| Parameter | Type | Default | Valid Values | Phase | Description | Source |
+|-----------|------|---------|--------------|-------|-------------|--------|
+| `address` | string | none: required | `https://` and a host, or `http://` and a loopback address, each with a port or without | 1 | Where the vault answers. Nothing may follow the port. `localhost` is a name, and not a loopback address: write `127.0.0.1`. | rule 2 |
+| `namespace` | string | not set | Parts of letters, digits, `_`, `.` and `-`, with `/` between them | 1 | The vault's namespace. | rule 2 |
+| `ca_cert` | string | not set: the system's roots | The full path of a file | 1 | The certificates that the vault's own is checked by. | rule 2 |
+| `bao` | string | not set: found on the PATH at `cordelia secret login` | The full path of a program | 1 | OpenBao's program, which reads the vault. | rules 2 and 3 |
+
+A login is bound to all four. Where any of them changes, a run refuses until the person logs out and in again.
+
 ## 3. Example Configuration
 
 A complete annotated `config.toml` with all sections and default values:
