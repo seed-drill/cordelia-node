@@ -5195,7 +5195,6 @@ mod tests {
             sync: None,
             not_asked: None,
             holds_the_lock: false,
-            slow: false,
             person: Some(person.clone()),
         };
         let shown = indicator::shown(&facts);
@@ -5696,7 +5695,6 @@ mod tests {
                 sync: None,
                 not_asked: None,
                 holds_the_lock: false,
-                slow: false,
                 person: Some(person.clone()),
             };
             let person = (role == "personal").then_some(&person);
@@ -5771,7 +5769,6 @@ mod tests {
             sync: None,
             not_asked: None,
             holds_the_lock: false,
-            slow: false,
             person: Some(told.clone()),
         };
         assert_eq!(

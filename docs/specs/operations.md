@@ -496,7 +496,7 @@ JSON output (`--json`):
 > `-v` shows the rest: this device's key, storage and settings, and its
 > peers. `cordelia status --json` gives everything as
 > data, with a `state` of `synced`, `syncing`, `offline`, `attention`, `off`,
-> `stopped` or `uninitialised`. **The status has one level** beside its state
+> `busy`, `stopped` or `uninitialised`. **The status has one level** beside its state
 > (decision 2026-10-04 §8, §10.1): red, amber or none. The command works it
 > out (`crates/cordelia-node/src/indicator.rs`), and a panel draws it. Red
 > is what a person should act on now, and amber what a person should know
@@ -507,8 +507,8 @@ JSON output (`--json`):
 > line says of it (`says`).
 >
 > - **Before any level:** a device that is not set up, a node that is
->   stopped or was not asked, and a relay or a bootnode have states of their
->   own and no level.
+>   stopped, was not asked or did not answer in time, and a relay or a
+>   bootnode have states of their own and no level.
 > - **Red,** in this order. Whatever sync is set to: this device has stopped
 >   (it was removed, or is in no list of the last change, or is closed: no
 >   change that lists it is clear of a removed device, which the line says

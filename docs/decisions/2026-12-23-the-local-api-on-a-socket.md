@@ -53,6 +53,13 @@ A node leaves its socket where it is when it stops. A socket that nobody listens
 - An old command beside a new node cannot be taught anything. It finds nothing at its port, and says that the node is not reached and how to start it.
 - **To go back needs a copy of the data directory made before the update,** with the node stopped. The release that brings this record also steps the database, and an earlier version refuses a database that a later one has stepped, and changes nothing in it (decision 2026-10-04 §10.1). Stop the node, put the copy back in the place of the data directory, and start the version before. The copy holds the token's file, which that version does not start without. Where `[api] token_path` named a file elsewhere, that file is still there: the update leaves each where it is, and no later version reads one. A device with no copy has no way back. A relay has one: it can start with an empty database (`deploy/relay/README.md` §6).
 
+**Rule 8. A node that is only slow is not said to be stopped** (24 December 2026, issue #433). It took the connection, so it runs, and no whole answer came in time. Each output of `cordelia status` says the same of it, and none of them says to start it or to restart it:
+- The plain status says that it runs, and did not answer in time. `--line` and `--waybar` say `memory: the node is busy`, with no level.
+- `--json` has the state `busy` and `slow: true`. Its `running` is null, as wherever the node did not say. **A reader goes by `state`.** With `running: true` and no `node_version`, a panel made before this rule would take the node for one of an earlier version, and tell its person to restart it. The install script would restart it at once, and not wait for its answer.
+- Where the connection ends before a whole answer came, the data directory's lock says which it is: held, the node is busy, and otherwise it is stopped.
+- A node that says its status, and not in time whether sync is on, is `busy` too, with `running: true`. Sync is not said to be off.
+- **The cost:** a node that hangs, and still takes connections, is said to be busy for as long as it hangs. Which version it is, is not known meanwhile, and is not said.
+
 ## 2. Why the token goes
 
 The token was a file in the data directory, mode 0600. It told the node that whoever asked could read that file.
@@ -91,6 +98,6 @@ For any other program of the same user the token was a promise that it did not k
 
 ## 5. The tests
 
-- `crates/cordelia-node/tests/api_socket_e2e.rs`: no command connects to the port that the API had; a node listens on no TCP port; a command beside a node of an earlier version says to restart it, and `status --json` says that it runs; the update from the version before, and the way back; the socket's mode; a socket left by a crash; a data directory with a long path; the settings that are gone.
+- `crates/cordelia-node/tests/api_socket_e2e.rs`: no command connects to the port that the API had; a node listens on no TCP port; a command beside a node of an earlier version says to restart it, and `status --json` says that it runs; every output of the status says the same of a slow node, which is not called another version; the update from the version before, and the way back; the socket's mode; a socket left by a crash; a data directory with a long path; the settings that are gone.
 - `crates/cordelia-node/src/api_socket.rs`: another user is refused by each side, with nothing sent and no body read, by the function that a node serves its API with; the system says that a socket of root's is root's; a file, a link or another user's socket in the socket's place.
-- `scripts/test-install.sh`: the install script restarts a node of an earlier version, which the new command cannot ask.
+- `scripts/test-install.sh`: the install script restarts a node of an earlier version, which the new command cannot ask, and waits for one that is busy.

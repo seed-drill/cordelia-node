@@ -5,7 +5,8 @@
 //!   and a node listens on no TCP port.
 //! - A command beside a node of an earlier version, which has no socket,
 //!   says to restart it, and `cordelia status --json` says that it runs.
-//! - A command beside a node that is slow to answer says that it runs.
+//! - A command beside a node that is slow to answer says that it runs, and
+//!   each output of the status says the same of it.
 //! - The socket after a crash, in a data directory with a long path, and
 //!   with the settings of the port still in the configuration.
 
@@ -235,6 +236,202 @@ fn a_node_that_does_not_answer_in_time_is_said_to_run() {
     drop((socket, lock));
     let status = n.cli(&["status"]);
     assert!(status.contains("Running:   no. Start it with"), "{status}");
+}
+
+/// What a stand-in for a node does with a request on its socket.
+#[derive(Clone, Copy)]
+enum Does {
+    /// It answers nothing, for as long as anybody waits.
+    Nothing,
+    /// It closes the connection.
+    Closes,
+    /// It answers with this status and this body, after this long.
+    Answers(u16, &'static str, Duration),
+}
+
+/// What a stand-in does with a request, by the request's first line.
+type ByAsked = fn(&str) -> Does;
+
+/// Listen on `n`'s socket as its node would, with the lock held, and do
+/// what `does` says of each request.
+fn stands_in(n: &Node, does: ByAsked) -> std::fs::File {
+    use std::io::{Read, Write};
+    let lock = std::fs::File::create(n.data_dir().join("node.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let socket = cordelia_node::api_socket::listen(&n.data_dir(), true).unwrap();
+    std::thread::spawn(move || {
+        for mut stream in socket.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut request = [0u8; 4096];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                match does(request.lines().next().unwrap_or_default()) {
+                    // Longer than any command here waits.
+                    Does::Nothing => std::thread::sleep(Duration::from_secs(60)),
+                    Does::Closes => {}
+                    Does::Answers(status, body, after) => {
+                        std::thread::sleep(after);
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n\
+                             content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                    }
+                }
+            });
+        }
+    });
+    lock
+}
+
+/// What each output of the status says of `n`'s node: the plain one,
+/// `--json`, `--line` and `--waybar`.
+fn outputs_of(n: &Node) -> (String, serde_json::Value, String, serde_json::Value) {
+    let read = |args: &[&str]| serde_json::from_str(&n.cli(args)).unwrap();
+    (
+        n.cli(&["status"]),
+        read(&["status", "--json"]),
+        n.cli(&["status", "--line"]),
+        read(&["status", "--waybar"]),
+    )
+}
+
+/// Each output of the status says that `n`'s node is busy, and none that
+/// it stopped, or is to be started, or restarted, or is another version
+/// (decision 2026-12-23 (socket), rule 8).
+fn every_output_says_busy(n: &Node, case: &str) {
+    let (plain, json, line, bar) = outputs_of(n);
+    let says = "Running:   yes, but it did not answer in time. It can be busy.\n";
+    assert!(plain.contains(says), "{case}: {plain}");
+    assert_eq!(json["state"], "busy", "{case}: {json}");
+    assert_eq!(json["slow"], true, "{case}: {json}");
+    // It did not say, so it is not said for it.
+    let said = json.as_object().unwrap();
+    assert_eq!(said["running"], serde_json::Value::Null, "{case}: {json}");
+    assert_eq!(said["level"], serde_json::Value::Null, "{case}: {json}");
+    assert_eq!(json["summary"], "memory: the node is busy", "{case}");
+    assert_eq!(json["holds"], serde_json::json!([]), "{case}: {json}");
+    for lacks in ["node_version", "not_asked", "sync", "peers"] {
+        assert!(!said.contains_key(lacks), "{case}: {lacks}: {json}");
+    }
+    assert!(
+        line.contains("◐ memory: the node is busy"),
+        "{case}: {line}"
+    );
+    assert_eq!(
+        bar["tooltip"], "Cordelia: memory: the node is busy",
+        "{case}"
+    );
+    // The state alone: no level, and not `active`.
+    assert_eq!(bar["class"], "busy", "{case}: {bar}");
+    for text in [plain, json.to_string(), line, bar.to_string()] {
+        for never in [
+            "stopped",
+            "tart it",
+            "restart",
+            "another version",
+            "sync off",
+        ] {
+            assert!(!text.contains(never), "{case}: {never}: {text}");
+        }
+    }
+}
+
+/// Each output of the status says the same of a node that is only slow,
+/// and of one whose answer is lost or is no status, while it holds its
+/// lock; and of one that no longer runs, that it stopped. A node that is
+/// busy with the question of its sync alone is not said to have sync off.
+#[test]
+fn every_output_of_the_status_says_the_same_of_a_slow_node() {
+    const OF_THIS_VERSION: &str = concat!(
+        r#"{"status":"running","held":null,"version":""#,
+        env!("CARGO_PKG_VERSION"),
+        r#"","uptime_secs":60,"peers_hot":1,"peers_warm":0,"outbox_waiting":0}"#
+    );
+    let cases: [(&str, ByAsked); 3] = [
+        ("answers nothing", |_| Does::Nothing),
+        ("closes the connection", |_| Does::Closes),
+        ("answers with an error", |_| {
+            Does::Answers(500, "{}", Duration::ZERO)
+        }),
+    ];
+    for (case, does) in cases {
+        let n = node("laptop", "personal", None);
+        let lock = stands_in(&n, does);
+        every_output_says_busy(&n, case);
+        drop(lock);
+    }
+
+    // It says its status, and nothing of its sync in time.
+    let n = node("laptop", "personal", None);
+    let _lock = stands_in(&n, |asked| match asked.starts_with("GET /api/v1/status ") {
+        true => Does::Answers(200, OF_THIS_VERSION, Duration::ZERO),
+        false => Does::Nothing,
+    });
+    let (plain, json, line, bar) = outputs_of(&n);
+    assert!(plain.contains("Running:   yes, up 1m 00s\n"), "{plain}");
+    assert!(plain.contains("Memory:    the node is busy\n"), "{plain}");
+    assert_eq!(json["state"], "busy", "{json}");
+    assert_eq!(json["slow"], true, "{json}");
+    assert_eq!(json["running"], true, "{json}");
+    assert_eq!(json["level"], serde_json::Value::Null, "{json}");
+    assert!(line.contains("◐ memory: the node is busy"), "{line}");
+    assert_eq!(bar["class"], "busy", "{bar}");
+    for text in [plain, json.to_string(), line, bar.to_string()] {
+        assert!(!text.contains("sync off"), "{text}");
+    }
+
+    // Nobody listens on the socket, which is there, or was never made.
+    let left = node("laptop", "personal", None);
+    drop(cordelia_node::api_socket::listen(&left.data_dir(), true).unwrap());
+    let never = node("laptop", "personal", None);
+    for n in [left, never] {
+        let (plain, json, line, bar) = outputs_of(&n);
+        assert!(plain.contains("Running:   no. Start it with"), "{plain}");
+        assert_eq!(json["state"], "stopped", "{json}");
+        assert_eq!(json["running"], false, "{json}");
+        assert!(json.as_object().unwrap().get("slow").is_none(), "{json}");
+        assert!(line.contains("○ memory: node stopped"), "{line}");
+        assert_eq!(bar["class"], "stopped", "{bar}");
+    }
+}
+
+/// A node of another version that is only slow is not called another
+/// version: what it would have said came too late to be read. Where it
+/// says the same in time, the outputs do call it one.
+#[test]
+fn a_slow_node_of_another_version_is_not_called_another_version() {
+    /// A node of another version, with sync on and a folder mapped.
+    fn another(asked: &str, after: Duration) -> Does {
+        let answer = match asked.split(' ').nth(1).unwrap_or_default() {
+            "/api/v1/status" => {
+                r#"{"status":"running","held":null,"version":"0.0.0-another","uptime_secs":60,
+                    "peers_hot":1,"peers_warm":0,"outbox_waiting":0}"#
+            }
+            "/api/v1/sync/status" => {
+                r#"{"enabled":true,"stands":"applied","mappings":[{"name":"notes","folder":"/n"}],
+                    "report":{"at":"2026-12-24T00:00:00Z","folders":[]}}"#
+            }
+            _ => "{}",
+        };
+        Does::Answers(200, answer, after)
+    }
+    let n = node("laptop", "personal", None);
+    let lock = stands_in(&n, |asked| another(asked, Duration::from_secs(3)));
+    every_output_says_busy(&n, "of another version");
+    drop(lock);
+
+    let n = node("laptop", "personal", None);
+    let _lock = stands_in(&n, |asked| another(asked, Duration::ZERO));
+    let (plain, json, _, bar) = outputs_of(&n);
+    assert!(plain.contains("0.0.0-another"), "{plain}");
+    assert_eq!(json["node_version"], "0.0.0-another", "{json}");
+    assert_eq!(json["running"], true, "{json}");
+    assert!(json["slow"].is_null(), "{json}");
+    let what = |hold: &serde_json::Value| hold["what"] == "other_version";
+    assert!(json["holds"].as_array().unwrap().iter().any(what), "{json}");
+    assert!(bar.to_string().contains("another version"), "{bar}");
 }
 
 /// The update of a machine whose node is of the version before, and back

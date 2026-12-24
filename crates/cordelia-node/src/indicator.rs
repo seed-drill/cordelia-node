@@ -21,8 +21,9 @@
 //! - **The state is worked out as it was** ([`derive`]), whatever the
 //!   level, for a panel that draws from it alone.
 //! - **Before any level:** a device that is not set up, a node that is
-//!   stopped or was not asked, and a relay or a bootnode are states of
-//!   their own, with no level. A level is for a personal node that runs.
+//!   stopped, was not asked or did not answer in time, and a relay or a
+//!   bootnode are states of their own, with no level. A level is for a
+//!   personal node that runs.
 //! - **What is about folders needs sync on, something mapped and a
 //!   report. What is about a person's devices holds wherever this device
 //!   follows a phrase,** with sync on or off, and with or without a folder
@@ -50,6 +51,12 @@ pub struct Facts {
     /// (decision 2026-12-23 (socket), rules 2 and 7). It is then not said
     /// to be stopped.
     pub not_asked: bool,
+    /// The node took the connection, and no whole answer came in time: to
+    /// the question of its status, and `running` is then false, or to that
+    /// of its sync. Nothing is known then of what was asked, so nothing is
+    /// said of it: not that the node stopped, nor that sync is off
+    /// (decision 2026-12-23 (socket), rule 8).
+    pub slow: bool,
     pub role: String,
     pub peers_hot: u64,
     /// What was written here and a relay has not been sent yet: how many
@@ -1510,6 +1517,9 @@ pub enum State {
     /// The node runs but syncs nothing: `cordelia sync claude` is off, or
     /// no folder is mapped.
     Off,
+    /// The node runs, and did not answer in time. It has no level, and no
+    /// command ends it (decision 2026-12-23 (socket), rule 8).
+    Busy,
     /// Set up, but the node is not running.
     Stopped,
     /// `cordelia init` has not run: nothing to show.
@@ -1525,11 +1535,15 @@ impl State {
             State::Offline => "offline",
             State::Attention => "attention",
             State::Off => "off",
+            State::Busy => "busy",
             State::Stopped => "stopped",
             State::Uninitialised => "uninitialised",
         }
     }
 }
+
+/// What the line says of a node that did not answer in time.
+const BUSY_SAYS: &str = "memory: the node is busy";
 
 /// The state and a short summary ("memory synced", "memory: 1 conflict"):
 /// the state as a panel that draws from it alone has always been given
@@ -1546,7 +1560,10 @@ pub fn derive(f: &Facts) -> (State, String) {
         );
     }
     if !f.running {
-        return (Stopped, "memory: node stopped".into());
+        return match f.slow {
+            true => (Busy, BUSY_SAYS.into()),
+            false => (Stopped, "memory: node stopped".into()),
+        };
     }
     if f.role != "personal" {
         return match f.peers_hot {
@@ -1595,6 +1612,10 @@ pub fn derive(f: &Facts) -> (State, String) {
 /// stopped, by what it says of its folders ([`derive`]).
 fn of_its_folders(f: &Facts) -> (State, String) {
     use State::*;
+    // It did not say whether sync is on.
+    if f.slow {
+        return (Busy, BUSY_SAYS.into());
+    }
     if !f.sync_enabled {
         return (Off, "memory sync off".into());
     }
@@ -1727,7 +1748,7 @@ pub fn line(state: State, level: Option<Level>, summary: &str, color: bool) -> S
         (Some(Level::Red), _) => ("▲", "31"),          // red
         (Some(Level::Amber), _) => (AMBER_MARK, "33"), // yellow, and its own mark
         (None, State::Synced) => ("●", "32"),          // green
-        (None, State::Syncing) => ("◐", "33"),         // yellow
+        (None, State::Syncing | State::Busy) => ("◐", "33"), // yellow
         (None, State::Attention) => ("▲", "31"),       // red
         (None, State::Offline | State::Off | State::Stopped) => ("○", "2"), // dim
     };
@@ -1765,11 +1786,11 @@ fn in_markup(line: &str) -> String {
 pub fn bar(state: State, level: Option<Level>, summary: &str, details: &[String]) -> String {
     let icon = match (level, state) {
         (_, State::Uninitialised) => return String::new(),
-        (Some(Level::Red), _) => "\u{f0026}",    // alert
-        (Some(Level::Amber), _) => "\u{f002a}",  // alert, in outline
-        (None, State::Synced) => "\u{f09d1}",    // brain
-        (None, State::Syncing) => "\u{f04e6}",   // sync
-        (None, State::Offline) => "\u{f0164}",   // cloud off
+        (Some(Level::Red), _) => "\u{f0026}",   // alert
+        (Some(Level::Amber), _) => "\u{f002a}", // alert, in outline
+        (None, State::Synced) => "\u{f09d1}",   // brain
+        (None, State::Syncing | State::Busy) => "\u{f04e6}", // sync
+        (None, State::Offline) => "\u{f0164}",  // cloud off
         (None, State::Attention) => "\u{f0026}", // alert
         (None, State::Off | State::Stopped) => "\u{f04b2}", // sleep
     };
@@ -2908,7 +2929,7 @@ mod tests {
                 edit(f);
             }
         };
-        let cases: [(Edit, State, &str); 5] = [
+        let cases: [(Edit, State, &str); 6] = [
             (
                 &|f| f.initialised = false,
                 State::Uninitialised,
@@ -2918,6 +2939,14 @@ mod tests {
                 &|f| f.running = false,
                 State::Stopped,
                 "memory: node stopped",
+            ),
+            (
+                &|f| {
+                    f.running = false;
+                    f.slow = true;
+                },
+                State::Busy,
+                "memory: the node is busy",
             ),
             (
                 &|f| {
@@ -3747,6 +3776,24 @@ mod tests {
         });
         assert_eq!(not_asked, State::Attention);
         assert!(summary.contains("not asked"), "{summary}");
+        // Nor is one that did not answer in time, whether it was asked for
+        // its status, or for its sync: that is not said to be off.
+        let busy = (State::Busy, "memory: the node is busy".into());
+        assert_eq!(
+            with(&|f| {
+                f.running = false;
+                f.slow = true;
+            }),
+            busy
+        );
+        assert_eq!(
+            with(&|f| {
+                f.sync_enabled = false;
+                f.stands = String::new();
+                f.slow = true;
+            }),
+            busy
+        );
         let not_set_up = with(&|f| {
             f.initialised = false;
             f.not_asked = true;
@@ -4067,12 +4114,13 @@ mod tests {
             State::Offline,
             State::Attention,
             State::Off,
+            State::Busy,
             State::Stopped,
         ]
         .into_iter()
         .map(|state| line(state, None, "x", false))
         .collect();
-        assert_eq!(marks, ["● x", "◐ x", "○ x", "▲ x", "○ x", "○ x"]);
+        assert_eq!(marks, ["● x", "◐ x", "○ x", "▲ x", "○ x", "◐ x", "○ x"]);
     }
 
     #[test]
@@ -4128,6 +4176,7 @@ mod tests {
             State::Syncing,
             State::Offline,
             State::Off,
+            State::Busy,
             State::Stopped,
         ] {
             assert_eq!(of(state, None)["class"], state.as_str());
