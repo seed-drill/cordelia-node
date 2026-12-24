@@ -42,7 +42,11 @@ jobs:
   tests:
     name: tests on a Mac
     runs-on: macos-latest
-    timeout-minutes: 90
+    # The tests alone took 7 minutes on a Mac with more cores (24
+    # December 2026). On 3 cores, with the build, about an hour at most is
+    # expected. One test that hangs is stopped after 45 minutes (the profile
+    # ci-macos in .config/nextest.toml), and the rest goes on.
+    timeout-minutes: 180
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
@@ -77,7 +81,7 @@ jobs:
       # two files of real-process tests. Each test runs, whatever fails.
       - name: Tests
         run: >-
-          cargo nextest run --locked --profile ci --workspace --lib --bins
+          cargo nextest run --locked --profile ci-macos --workspace --lib --bins
           --test api_socket_e2e --test first_start_e2e
 
   mac-in-time:
