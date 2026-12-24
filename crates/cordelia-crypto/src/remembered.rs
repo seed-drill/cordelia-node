@@ -26,8 +26,9 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use cordelia_core::protocol::{
-    CHANNEL_IDS_REMEMBERED, KEYS_REMEMBERED, LABEL_REMEMBERED_CHANNEL, LABEL_REMEMBERED_KEY,
-    LABEL_REMEMBERED_SIGNATURE, SIGNATURES_REMEMBERED,
+    CHANNEL_IDS_REMEMBERED, ENTRY_IDS_REMEMBERED, KEYS_REMEMBERED, LABEL_REMEMBERED_CHANNEL,
+    LABEL_REMEMBERED_ENTRY, LABEL_REMEMBERED_KEY, LABEL_REMEMBERED_SIGNATURE,
+    SIGNATURES_REMEMBERED,
 };
 
 use crate::{CryptoError, sha256_parts};
@@ -78,6 +79,10 @@ static KEYS: LazyLock<Remembered<[u8; 32]>> =
 /// The IDs of channels, each by a hash of the channel's secret.
 static CHANNEL_IDS: LazyLock<Remembered<[u8; 32]>> =
     LazyLock::new(|| Remembered::at_most(CHANNEL_IDS_REMEMBERED));
+
+/// The IDs of entries, each by a hash of the entry but for its content.
+static ENTRY_IDS: LazyLock<Remembered<[u8; 32]>> =
+    LazyLock::new(|| Remembered::at_most(ENTRY_IDS_REMEMBERED));
 
 /// What a signature is remembered by: SHA-256 of its label, the key, the
 /// length of the message, the message and the signature. All but the message
@@ -159,6 +164,17 @@ pub(crate) fn channel_id(
     let id = work_out()?;
     CHANNEL_IDS.keep(of, id);
     Ok(id)
+}
+
+/// The ID of the entry whose parts but its content are `outside`, where it
+/// is remembered ([`crate::entry::Entry::id_by_its_outside`]).
+pub(crate) fn entry_id(outside: &[u8]) -> Option<[u8; 32]> {
+    ENTRY_IDS.get(&sha256_parts(&[LABEL_REMEMBERED_ENTRY, outside]))
+}
+
+/// Keep `id` as that of the entry whose parts but its content are `outside`.
+pub(crate) fn keep_entry_id(outside: &[u8], id: [u8; 32]) {
+    ENTRY_IDS.keep(sha256_parts(&[LABEL_REMEMBERED_ENTRY, outside]), id);
 }
 
 #[cfg(test)]
@@ -271,5 +287,6 @@ mod tests {
         assert_eq!(SIGNATURES.most, SIGNATURES_REMEMBERED);
         assert_eq!(KEYS.most, KEYS_REMEMBERED);
         assert_eq!(CHANNEL_IDS.most, CHANNEL_IDS_REMEMBERED);
+        assert_eq!(ENTRY_IDS.most, ENTRY_IDS_REMEMBERED);
     }
 }

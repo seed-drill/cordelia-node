@@ -220,8 +220,21 @@ pub fn set_aside_ids(conn: &Connection) -> Result<Vec<[u8; 32]>, PersonError> {
 /// What the change entry of the change this device follows is named by:
 /// what a leave to use a connection was given for. `None` where the device
 /// follows no phrase. The entry is not checked: only its name is asked.
+///
+/// **The row is read each time,** in whatever transaction the caller is, so
+/// what it says is what the database says then: after a change is applied,
+/// where it is undone, and in the transaction that writes it. Of the row, the
+/// content alone is not read again: the name of an entry with this channel,
+/// slot, author, revision and both these signatures is remembered
+/// ([`Entry::id_by_its_outside`]). A device stores no change entry that did
+/// not pass its check (`held_rows::keep_followed`).
 pub fn kept_id(conn: &Connection) -> Result<Option<[u8; 32]>, PersonError> {
-    Ok(held_rows::followed_entry(conn)?.map(|entry| entry.id()))
+    let Some(outside) = held_rows::followed_outside(conn)? else {
+        return Ok(None);
+    };
+    Ok(Entry::id_by_its_outside(&outside, || {
+        held_rows::followed_entry(conn)
+    })?)
 }
 
 /// Where a device stands, the change it follows and each head it sets
@@ -1898,6 +1911,110 @@ mod tests {
     }
 
     // ── Where a device stands, and what it shows ─────────────────────
+
+    thread_local! {
+        /// The statements that ran while [`traced`] was the connection's.
+        static RAN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn traced(sql: &str) {
+        RAN.with(|ran| ran.borrow_mut().push(sql.into()));
+    }
+
+    /// What the kept change entry is named by is what the database says at
+    /// each asking, though the hash of its content is remembered: after each
+    /// way that the change moves, and in the midst of it. It is held against
+    /// the hash of the entry as it is stored, worked out anew: with no
+    /// phrase; with one made here; with a change made here; with one taken
+    /// from another device; in the transaction that writes it, and in a
+    /// savepoint; once either is undone, and once it is committed; and with
+    /// none kept any more.
+    #[test]
+    fn the_kept_entry_is_named_by_what_the_database_says_at_each_asking() {
+        let named = |conn: &Connection| {
+            let stored = held_rows::followed_entry(conn).unwrap();
+            let stored = stored.map(|entry| entry.id());
+            // Twice: the second goes by what was remembered.
+            for _ in 0..2 {
+                assert_eq!(kept_id(conn).unwrap(), stored);
+            }
+            stored
+        };
+        assert_eq!(named(&Several::new(1)[0].conn), None);
+        let mut s = Several::of_one_person(2);
+        let first = named(&s[0].conn);
+        assert_eq!(named(&s[1].conn), first);
+        // A change made on the one device, and taken by the other.
+        let change = s.change(0, &[0, 1], &[]);
+        assert_eq!(named(&s[0].conn), Some(change.id()));
+        assert_eq!(named(&s[1].conn), first);
+        s.pass(0, 1);
+        assert_eq!(named(&s[1].conn), Some(change.id()));
+
+        // Another entry is written in the place of it, and the writing is
+        // undone, or not.
+        let conn = &s[1].conn;
+        let mut other = Several::new(1);
+        other.make_phrase(0);
+        let another = other[0].latest();
+        for (begin, end, stays) in [
+            ("BEGIN IMMEDIATE", "ROLLBACK", false),
+            ("SAVEPOINT one", "ROLLBACK TO one; RELEASE one", false),
+            ("BEGIN IMMEDIATE", "COMMIT", true),
+        ] {
+            assert_eq!(named(conn), Some(change.id()));
+            conn.execute_batch(begin).unwrap();
+            assert_eq!(named(conn), Some(change.id()), "{begin}");
+            held_rows::keep_followed(conn, &another).unwrap();
+            assert_eq!(named(conn), Some(another.id()), "{begin}");
+            conn.execute_batch(end).unwrap();
+            let kept = if stays { &another } else { &change };
+            assert_eq!(named(conn), Some(kept.id()), "{end}");
+        }
+        held_rows::drop_change_entries(conn).unwrap();
+        assert_eq!(named(conn), None);
+    }
+
+    /// The same of an entry that another connection writes, which no count
+    /// on this one would show.
+    #[test]
+    fn the_kept_entry_is_named_by_what_another_connection_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || cordelia_storage::db::open(&dir.path().join("cordelia.db")).unwrap();
+        let (here, there) = (open(), open());
+        assert_eq!(kept_id(&here).unwrap(), None);
+        for _ in 0..3 {
+            let mut one = Several::new(1);
+            one.make_phrase(0);
+            let entry = one[0].latest();
+            held_rows::keep_followed(&there, &entry).unwrap();
+            assert_eq!(kept_id(&here).unwrap(), Some(entry.id()));
+        }
+        held_rows::drop_change_entries(&there).unwrap();
+        assert_eq!(kept_id(&here).unwrap(), None);
+    }
+
+    /// Asked again, the name reads the row and not its content: the content
+    /// is long, and a device asks at each request that it makes.
+    #[test]
+    fn the_kept_entry_named_again_reads_no_content() {
+        let mut s = Several::of_one_person(2);
+        s.change(0, &[0, 1], &[]);
+        let on = &mut s.machines[0];
+        let named = kept_id(&on.conn).unwrap();
+        // Under `cargo test` other tests of this process fill the same
+        // memory, which is small: not in three in a row.
+        let reads = (0..3).map(|_| {
+            RAN.with(|ran| ran.borrow_mut().clear());
+            on.conn.trace(Some(traced));
+            assert_eq!(kept_id(&on.conn).unwrap(), named);
+            on.conn.trace(None);
+            RAN.with(|ran| ran.borrow().clone())
+        });
+        let reads: Vec<Vec<String>> = reads.collect();
+        assert!(reads.iter().all(|ran| ran[0].contains("length(content)")));
+        assert!(reads.iter().any(|ran| ran.len() == 1), "{reads:?}");
+    }
 
     /// A device shows the latest change entry it keeps. One that follows
     /// no phrase has nothing to show, and no channel. In a fork it shows

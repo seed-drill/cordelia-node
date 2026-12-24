@@ -4238,10 +4238,18 @@ runs
 - A usable public key, with its X25519 form, by a SHA-256 of the key.
 - A channel's ID, by a SHA-256 of the channel's secret. A secret is 32 bytes
   that nobody can guess, so its hash gives nothing of it.
+- The ID of a change entry that the device keeps, by a SHA-256 of every part
+  of the entry but its content, both its signatures among them. A device asks
+  it at each request, and the content is long. The row is read each time, in
+  whatever transaction the asker is: so a change applied, undone or written
+  just now is what the row says, and only the hash of the content is not
+  worked out again. A device stores a change entry only once both its
+  signatures hold, and nobody can make one signature that holds over two
+  contents. So one such row is one entry.
 
 Each kind is hashed under a label of its own (`cordelia remembered
-signature`, `cordelia remembered key`, `cordelia remembered channel`), so
-that no two kinds are ever one hash.
+signature`, `cordelia remembered key`, `cordelia remembered channel`,
+`cordelia remembered entry`), so that no two kinds are ever one hash.
 
 **What it never hides.** It says only what the same bytes would say again.
 Whether a signer is removed, counts or holds a channel is asked by each
@@ -4255,16 +4263,17 @@ check, and the memory below. Whoever can hand a node a signed entry could
 tell, by the time of an answer, whether the node had checked those same
 bytes before. That says no more than whether it was handed them.
 
-### SIGNATURES_REMEMBERED = 14,336, KEYS_REMEMBERED = 3,584, CHANNEL_IDS_REMEMBERED = 896
+### SIGNATURES_REMEMBERED = 14,336, KEYS_REMEMBERED = 3,584, CHANNEL_IDS_REMEMBERED = 896, ENTRY_IDS_REMEMBERED = 14
 
 **Rationale:** each is a bound of memory, and none changes an answer.
 Where there is no room for one more, all are dropped, and what is asked
 again is checked again: the simplest rule, whose cost is one check of each
 that is still in use.
 
-**Derivation:** seven eighths of 2^14, of 2^12 and of 2^10, which is as full
-as the standard library lets a table of so many places become: about 540 KB
-(33 bytes a place), 270 KB and 70 KB (65 each). So all of it adds 0.9 MB at
+**Derivation:** seven eighths of 2^14, of 2^12, of 2^10 and of 2^4, which is as
+full as the standard library lets a table of so many places become: about 540
+KB (33 bytes a place), 270 KB, 70 KB and 1 KB (65 each). A device keeps eight
+change entries at the most. So all of it adds 0.9 MB at
 the most. Every key of every shared channel a device
 can hold is 16 × 48 = 768, so the keys of all of them fit more than four
 times, beside the device's own channels, whose IDs are keys too. An entry
