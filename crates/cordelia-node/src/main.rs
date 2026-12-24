@@ -253,6 +253,7 @@ fn main() -> Result<(), Said> {
                 }
             }
             SecretCommand::Rm { name } => secret_cmd::rm(&cli.config, &name),
+            SecretCommand::Clear { file } => secret_cmd::clear(&cli.config, &file),
         },
         Some(Commands::Msg { what }) => match what {
             // Read before the command line was parsed: here only where
@@ -499,6 +500,57 @@ mod tests {
             state(json!({ "waiting": true })),
             "waits for its channel from a relay"
         );
+    }
+
+    /// A file that a secret stops is said with whose value it is, what to do,
+    /// and the command that lets it go (decision 2026-12-22 (secrets), rule 7).
+    /// The level says that there is one, by the same report.
+    #[test]
+    fn a_file_that_a_secret_stops_is_said_with_the_way_out() {
+        use serde_json::json;
+        let folder = json!({
+            "folder": "/data/-work", "mapped": true,
+            "holds_a_secret": [
+                { "file": "a.md", "whose": "github-token", "took_too_long": false },
+                { "file": "b c.md", "whose": "login/work", "took_too_long": true },
+                { "file": "d.md", "whose": "later/kind", "took_too_long": false },
+                { "file": "e.md", "whose": "pin", "took_too_long": false, "forgotten": true },
+            ],
+        });
+        let lines = super::stopped_by_secrets(&folder);
+        assert_eq!(
+            lines[0],
+            "not synced (it has the value of the secret github-token in it): \
+             /data/-work/memory/a.md\n    Write the name in the place of the value. The file \
+             syncs then.\n    If this is not the secret, run cordelia secret clear \
+             /data/-work/memory/a.md"
+        );
+        assert_eq!(
+            lines[1],
+            "not synced (the check for secrets took too long): /data/-work/memory/b c.md\n    \
+             Most of that time was for the login to the vault work. Split the file into smaller \
+             ones.\n    Or run cordelia secret clear '/data/-work/memory/b c.md'\n    Then \
+             Cordelia does not look for that secret in this file."
+        );
+        assert!(
+            lines[2].contains("the value of the secret later/kind"),
+            "{}",
+            lines[2]
+        );
+        assert!(
+            lines[3].contains("Use the secret pin with cordelia secret run once more."),
+            "{}",
+            lines[3]
+        );
+        assert!(
+            lines[3].ends_with("run cordelia secret clear /data/-work/memory/e.md"),
+            "{}",
+            lines[3]
+        );
+        assert_eq!(super::stopped_by_secrets(&json!({})), [""; 0]);
+        let mut facts = super::indicator::Facts::default();
+        super::folder_facts(&mut facts, &json!({ "folders": [folder] }));
+        assert_eq!(facts.holds_a_secret, lines);
     }
 
     /// A part of a node, for these tests: it runs until it is told to stop,
@@ -4632,6 +4684,10 @@ mod tests {
                 "fn found_row_as_stored(",
                 "fn map_would_sync_another(",
                 "fn print_sync_scope(",
+                "fn stopped_by_secrets(",
+                "fn stopped_says(",
+                "fn forgotten_says(",
+                "fn checking_says(",
                 "fn folder_state(",
             ],
         ),
@@ -4935,6 +4991,11 @@ mod tests {
                 "fn points_elsewhere(",
                 "fn added_says(",
                 "fn removed_says(",
+                "const LOGIN_NOT_KNOWN_YET",
+                "const NOT_CLEARED",
+                "fn not_stopped_says(",
+                "fn clears_says(",
+                "fn cleared_says(",
                 "fn list_lines(",
                 "fn not_read_says(",
                 "fn gives_says(",
@@ -4953,7 +5014,20 @@ mod tests {
                 "const NEEDS_A_NEWER_VERSION:",
                 "const NO_SUCH_SECRET:",
                 "const TOO_MANY:",
+                "const NOT_A_ROW:",
+                "fn other_key_says(",
             ],
+        ),
+        // The leak check (the same, rule 7).
+        (
+            "cordelia-api/src/leaks.rs",
+            include_str!("../../cordelia-api/src/leaks.rs"),
+            &["fn message_says(", "fn entry_says("],
+        ),
+        (
+            "cordelia-storage/src/leaks.rs",
+            include_str!("../../cordelia-storage/src/leaks.rs"),
+            &["impl fmt::Display for Whose {"],
         ),
     ];
 
@@ -5451,6 +5525,7 @@ mod tests {
             Box::new(|f| f.no_report_secs = Some(600)),
             Box::new(|f| f.conflicts = vec!["notes.md".into()]),
             Box::new(|f| f.too_large = vec!["big.md".into()]),
+            Box::new(|f| f.holds_a_secret = vec!["notes.md".into()]),
             Box::new(move |f| f.channel = Some(filled(mib, mib, 12 * mib, "laptop"))),
             Box::new(move |f| f.channel = Some(filled(mib, mib, 12 * mib, ""))),
             Box::new(move |f| f.channel = Some(filled(mib, 12 * mib, mib, "laptop"))),

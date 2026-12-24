@@ -317,6 +317,9 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
     // its sync loop and its first pass are started (decision 2026-10-24
     // (removal), rule 12; decision 2026-11-10 (older kind), rule 9).
     let held = open_held.is_some();
+    if personal && !held {
+        open_leaks(&state, &data_dir, config.secrets.enabled);
+    }
     match open_held {
         Some(why) => state.held.hold(why),
         None if personal => judge_kept_at_start(&state),
@@ -821,6 +824,31 @@ pub(crate) fn messages_at_start(state: &cordelia_api::state::AppState) {
     }
 }
 
+/// Have the leak check know, from before the first cycle, what is kept of the
+/// values that ran here, and the files that it stops (decision 2026-12-22
+/// (secrets), rule 7). With no key, no run gives it a value, and none starts:
+/// the log says why there is none.
+fn open_leaks(state: &cordelia_api::state::AppState, data_dir: &std::path::Path, on: bool) {
+    let key = secret_cmd::key_at_start(data_dir, on).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "secrets: the key of the leak check could not be read or made");
+        None
+    });
+    let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err(e) = state.secrets.leaks.open(&db, key) {
+        tracing::error!(error = %e, "secrets: could not read what the leak check knows");
+    }
+}
+
+/// Forget what the leak check knows of values that ran here long ago
+/// (decision 2026-12-22 (secrets), rule 7;
+/// [`cordelia_api::leaks::Leaks::sweep`]).
+fn sweep_leaks(state: &cordelia_api::state::AppState, by_age: Option<i64>) {
+    let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err(e) = state.secrets.leaks.sweep(&db, by_age) {
+        tracing::warn!(error = %e, "secrets: could not forget the values that ran here long ago");
+    }
+}
+
 /// Whether the node may run a cycle now (decision 2026-10-04 §10.1): a
 /// node that is held up, by a database from a later version or from
 /// before alpha.19, runs none for as long as it runs.
@@ -882,6 +910,9 @@ pub(crate) async fn run_sync_loop(state: web::Data<cordelia_api::state::AppState
             }
             if !may_cycle(&state) {
                 return false;
+            }
+            if sweep {
+                sweep_leaks(&state, by_age);
             }
             let (dir, generation) = match state.db.lock() {
                 Ok(db) => (

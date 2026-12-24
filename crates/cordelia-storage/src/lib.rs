@@ -13,6 +13,7 @@ pub mod follows;
 pub mod history;
 pub mod index_lines;
 pub mod kem_keys;
+pub mod leaks;
 pub mod messages;
 pub mod meta;
 pub mod person;

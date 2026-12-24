@@ -23,6 +23,7 @@ use cordelia_core::protocol::{
     STREAM_TIMEOUT_SECS,
 };
 use cordelia_core::secrets::{Reference, SecretName, VaultName};
+use cordelia_storage::leaks::Whose;
 use serde_json::{Value, json};
 
 use crate::history_cmd::printable;
@@ -35,6 +36,7 @@ mod clean;
 mod login;
 mod places;
 mod refusal;
+mod rows;
 mod run;
 mod signals;
 
@@ -44,6 +46,7 @@ use clean::Forms;
 use login::{Has, Login};
 use places::Places;
 use refusal::{HOW_A_LOGIN_IS_MADE, Puts, Refusal};
+pub use rows::key_at_start;
 use signals::{NotStarted, Program, Signal, Signals};
 
 /// This device, as a command of secrets sees it: its configuration, read
@@ -229,8 +232,24 @@ pub fn login(config_path: &str, vault: &str) -> anyhow::Result<()> {
         anyhow::bail!("{why}\n{}", not_kept_says(&login));
     }
     println!("{}", logged_in_says(&name, &login, now()));
+    if knows_a_login(config_path, &device, &logged_in).is_err() {
+        println!("{LOGIN_NOT_KNOWN_YET}");
+    }
     Ok(())
 }
+
+/// Have the node's leak check know the login's token (rule 7). Each run does
+/// so again, and starts nothing where it cannot: so a login that is made with
+/// no node running is a login all the same.
+fn knows_a_login(config_path: &str, device: &Device, login: &LoggedIn) -> anyhow::Result<()> {
+    let mut rows = rows::Given::none(&device.places)?;
+    rows.has(&Whose::Login(login.vault.name.clone()), login.token.bytes());
+    asks(config_path, "known", serde_json::to_value(rows.all())?).map(|_| ())
+}
+
+const LOGIN_NOT_KNOWN_YET: &str = "\
+The check for secrets does not know this login yet, because the node is not running or needs a \
+restart. It does from the first cordelia secret run or add.";
 
 /// What a login takes the place of, where files of an earlier one are there:
 /// its accessor, where the files say it.
@@ -578,8 +597,9 @@ pub struct Adds {
 /// `cordelia secret add <name>`: at a terminal. It reads the value once, as
 /// a run would, so that a slip in a path shows here and not later in an
 /// agent's run. It says how long the value is, and keeps nothing of it but
-/// whether it is too short to be looked for. Where the value cannot be read
-/// it says why, and adds nothing.
+/// whether it is too short to be looked for, and the row that the leak check
+/// knows it by (rule 7). Where the value cannot be read it says why, and adds
+/// nothing.
 pub fn add(config_path: &str, adds: &Adds) -> anyhow::Result<()> {
     let at = Terminal::at()?;
     let device = Device::of(config_path)?;
@@ -594,12 +614,15 @@ pub fn add(config_path: &str, adds: &Adds) -> anyhow::Result<()> {
         Some(Kept::Reference(over)) => Some(over),
         Some(Kept::Damaged | Kept::None) | None => None,
     };
-    let (short, found) = {
+    let (short, found, rows) = {
         let vault = device.bound(to.vault())?;
+        let mut rows = rows::Given::none(&device.places)?;
         let value = vault
             .read(&to)
             .map_err(|why| anyhow::anyhow!("{why}\n{NOTHING_ADDED}"))?;
-        (value.is_short(), found_says(&value, &to))
+        rows.has(&Whose::Login(to.vault().clone()), vault.token.bytes());
+        let is_looked_for = rows.has(&Whose::Secret(name.clone()), value.bytes());
+        (!is_looked_for, found_says(&value, &to), rows)
     };
     println!("{found}");
     if let Some(over) = &over
@@ -612,7 +635,7 @@ pub fn add(config_path: &str, adds: &Adds) -> anyhow::Result<()> {
         "add",
         json!({
             "name": name.as_str(), "to": Parts::of(&to), "over": over.as_ref().map(Parts::of),
-            "short": short,
+            "short": short, "rows": rows.all(),
         }),
     )?;
     println!("{}", added_says(&name));
@@ -763,6 +786,91 @@ fn list_lines(answer: &Value, now: i64, written_down: bool) -> Vec<String> {
     lines
 }
 
+// ── clear (rule 7) ────────────────────────────────────────────────
+
+/// `cordelia secret clear <file>`: at a terminal, a person lets a memory file
+/// go that a secret's value stops. It works with secrets off (rule 10).
+pub fn clear(config_path: &str, file: &Path) -> anyhow::Result<()> {
+    let at = Terminal::at()?;
+    refuse_another_version(config_path)?;
+    let answer = asks(config_path, "stopped", json!({}))?;
+    let stopped: Vec<&Value> = answer["files"].as_array().into_iter().flatten().collect();
+    let path_of = |one: &Value| PathBuf::from(one["file"].as_str().unwrap_or_default());
+    let typed = std::path::absolute(file)?;
+    // By its path, or by where that leads: a home directory can be a link.
+    let leads_to = |path: &Path| std::fs::canonicalize(path).ok();
+    let one = stopped
+        .iter()
+        .find(|one| path_of(one) == typed)
+        .or_else(|| {
+            let typed = leads_to(&typed)?;
+            stopped
+                .iter()
+                .find(|one| leads_to(&path_of(one)).is_some_and(|path| path == typed))
+        });
+    let Some(one) = one else {
+        let others: Vec<PathBuf> = stopped.iter().map(|one| path_of(one)).collect();
+        anyhow::bail!(not_stopped_says(&typed, &others));
+    };
+    let path = path_of(one);
+    let kept = one["whose"].as_str().unwrap_or_default();
+    let whose = Whose::read(kept).ok_or_else(|| anyhow::anyhow!(NODE_NOT_UNDERSTOOD))?;
+    let took_too_long = one["took_too_long"] == true;
+    if !at.yes(&clears_says(&path, &whose, took_too_long))? {
+        anyhow::bail!(NOT_CLEARED);
+    }
+    asks(
+        config_path,
+        "clear",
+        json!({ "file": one["file"], "whose": kept }),
+    )?;
+    println!("{}", cleared_says(&path, &whose));
+    Ok(())
+}
+
+const NOT_CLEARED: &str = "Nothing was changed. The file still does not sync.";
+
+/// What is said of a file that no secret stops, with those that one does.
+fn not_stopped_says(typed: &Path, others: &[PathBuf]) -> String {
+    let mut says = format!(
+        "No secret stops the file {}, so nothing was changed.",
+        printable(&typed.display().to_string())
+    );
+    if !others.is_empty() {
+        says.push_str(" A secret stops these files:");
+    }
+    for other in others {
+        says.push_str(&format!("\n  {}", printable(&other.display().to_string())));
+    }
+    says
+}
+
+/// What a person says yes to where a file is let go.
+fn clears_says(path: &Path, whose: &Whose, took_too_long: bool) -> String {
+    let path = printable(&path.display().to_string());
+    let why = match took_too_long {
+        false => format!("The file has the value of {whose} in it, so Cordelia does not sync it"),
+        true => {
+            format!("The check of the file for {whose} took too long, so Cordelia does not sync it")
+        }
+    };
+    format!(
+        "{why}:\n  {path}\nIf you say yes, the file goes to every device of yours as it is. \
+         Cordelia does not look for this value in this file again. If this is the secret, answer \
+         no, and write its name in the place of the value."
+    )
+}
+
+fn cleared_says(path: &Path, whose: &Whose) -> String {
+    format!(
+        "The file syncs again in a few seconds, unless another secret stops it:\n  {}\nWhen \
+         {whose} gets a new value, Cordelia looks for that one in this file too.",
+        printable(&path.display().to_string())
+    )
+}
+
+// ── names and run (rules 4 to 6) ──────────────────────────────────
+
 /// `cordelia secret names --session`: the one line that a session starts
 /// with, where there are names (rule 6), so that an agent knows what it may
 /// use. It prints names alone, and never a value.
@@ -824,9 +932,9 @@ fn session_says(answer: &Value) -> Option<String> {
 ///
 /// **Nothing starts unless every step before it went well:** each name is
 /// known, each vault is the one that its login was made with, each value was
-/// read, and the node noted what runs. From slice 2 that note carries what
-/// the leak check knows a value by, and a run that cannot give it starts
-/// nothing.
+/// read, and the node noted what runs, with the row that its leak check knows
+/// each value by (rule 7), and each vault's login. So a value is known before
+/// any program can write it into a memory file.
 pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::Result<i32> {
     cannot_be_dumped(Guarded::Secret)?;
     let device = Device::of(config_path)?;
@@ -835,7 +943,6 @@ pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::R
     // Before anything is read or said of a program that is not here.
     run::is_there(&program[0])?;
     refuse_another_version(config_path)?;
-
     let names: Vec<SecretName> = given
         .iter()
         .map(|(_, name)| name.clone())
@@ -851,12 +958,19 @@ pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::R
             Kept::Damaged => return Err(Refusal::Damaged(name.clone()).into()),
         });
     }
-    let (values, addresses) = values_of(&device, &names, &references)?;
+    let (values, addresses, mut rows) = values_of(&device, &names, &references)?;
     let ran: Vec<Value> = values
         .iter()
-        .map(|(name, value)| json!({ "name": name.as_str(), "short": value.is_short() }))
+        .map(|(name, value)| {
+            let is_looked_for = rows.has(&Whose::Secret((*name).clone()), value.bytes());
+            json!({ "name": name.as_str(), "short": !is_looked_for })
+        })
         .collect();
-    asks(config_path, "ran", json!({ "names": ran }))?;
+    asks(
+        config_path,
+        "ran",
+        json!({ "names": ran, "rows": rows.all() }),
+    )?;
 
     // A login that is not in this user's usual place can be one that somebody
     // else made: then the line says where the value came from.
@@ -881,18 +995,20 @@ pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::R
     Ok(run::exit_code(ended))
 }
 
-/// What was read for a run: the value of each name, and the address of each
-/// vault that it came from.
+/// What was read for a run: the value of each name, the address of each vault
+/// that it came from, and the row of each vault's login.
 type Values<'a> = (
     BTreeMap<&'a SecretName, SecretValue>,
     BTreeMap<&'a VaultName, String>,
+    rows::Given,
 );
 
 /// The value of each of `names`, by the reference that it has, and the address
 /// of each vault that was read.
 ///
 /// **The logins end here** (rule 4): their tokens are overwritten before the
-/// program starts, so a run that lasts for hours has none in its hands.
+/// program starts, so a run that lasts for hours has none in its hands. What is
+/// left of each is the row that the leak check knows it by (rule 7).
 fn values_of<'a>(
     device: &Device,
     names: &'a [SecretName],
@@ -906,6 +1022,11 @@ fn values_of<'a>(
             logins.insert(reference.vault(), device.bound(reference.vault())?);
         }
     }
+    // Before any value is read: without the check's key nothing starts.
+    let mut rows = rows::Given::none(&device.places)?;
+    for (vault, login) in &logins {
+        rows.has(&Whose::Login((*vault).clone()), login.token.bytes());
+    }
     let mut values = BTreeMap::new();
     for (name, reference) in names.iter().zip(references) {
         let value = logins[reference.vault()]
@@ -917,7 +1038,7 @@ fn values_of<'a>(
         .into_iter()
         .map(|(vault, login)| (vault, login.vault.address))
         .collect();
-    Ok((values, addresses))
+    Ok((values, addresses, rows))
 }
 
 /// The variables that a run was asked for, each with the name of a secret.
@@ -1027,6 +1148,7 @@ mod tests {
         drop(places.locked(&vault.name).unwrap());
         let login = login::Login::of(&vault, &looked, now()).unwrap();
         login.keep(&places, &vault.name, &token).unwrap();
+        rows::key_at_start(places.folder().parent().unwrap(), true).unwrap();
         let path = |path: &std::path::Path| path.display().to_string();
         let settings = config::VaultConfig {
             address: Some(vault.address.clone()),
@@ -1047,11 +1169,14 @@ mod tests {
             [(); 2].map(|()| Reference::of("work", "secret", "team/github", "token").unwrap());
         let ended = || TOKENS_ENDED.with(std::cell::Cell::get);
         let before = ended();
-        let (values, addresses) = values_of(&device, &names, &references).unwrap();
+        let (values, addresses, rows) = values_of(&device, &names, &references).unwrap();
         assert_eq!(ended(), before + 1, "one vault, one token");
         assert_eq!(values.len(), 2);
         assert_eq!(values[&names[0]].bytes(), b"invented-value-0001");
         assert_eq!(addresses[&vault.name], vault.address);
+        let rows = rows.all().rows;
+        let whose: Vec<&str> = rows.iter().map(|row| row.whose.as_str()).collect();
+        assert_eq!(whose, ["login/work"], "what is left of the login");
     }
 
     /// Where the kernel hands each dump to a socket, no limit of a run's keeps

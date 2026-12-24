@@ -137,6 +137,9 @@ pub enum Refusal {
     NoFolder(PathBuf),
     /// A file of a login could not be taken away.
     NotTakenAway(PathBuf),
+    /// This device has no key for the leak check (rule 7), so the node could
+    /// look for no value.
+    NoCheckKey,
     /// What `bao` answered is not what it answers.
     NotUnderstood { vault: VaultName, bao: PathBuf },
     /// `bao` failed in a way that has no words here.
@@ -569,6 +572,13 @@ impl fmt::Display for Refusal {
                 "Cordelia could not make or read {}. It must be yours, on a disk that has room \
                  and that you can write to. Then run the same command again.",
                 folder.display()
+            ),
+            Self::NoCheckKey => write!(
+                f,
+                "This device cannot check your memory files for secrets yet, so nothing was done. \
+                 The node makes what the check needs when it starts with secrets on. Restart the \
+                 node:\n{}\nThen run the same command again.",
+                cordelia_api::commands::restart_says(std::env::consts::OS)
             ),
             Self::NotTakenAway(file) => write!(
                 f,

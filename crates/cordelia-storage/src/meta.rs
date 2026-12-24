@@ -35,6 +35,10 @@ pub const SYNC_CLAUDE_MAPPINGS: &str = "sync.claude.mappings";
 /// (`crate::usage`). Never leaves the node.
 pub const USAGE_SIGHTING_SECRET: &str = "usage.sighting_secret";
 
+/// What tells the key that the leak check's rows were made with from any
+/// other, in hex (decision 2026-12-22 (secrets), rule 7).
+pub const SECRET_CHECK_KEY: &str = "secret.check_key";
+
 /// RFC 3339 time of the last sync cycle that sent or received a memory.
 pub const SYNC_CLAUDE_LAST_CHANGE: &str = "sync.claude.last_change";
 

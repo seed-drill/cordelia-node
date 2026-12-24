@@ -67,6 +67,7 @@ pub mod held;
 pub mod history;
 pub mod kem;
 mod kept_reading;
+pub mod leaks;
 pub mod leaving;
 pub mod let_go;
 pub mod lists;
@@ -175,6 +176,9 @@ pub fn configure_device_routes(cfg: &mut web::ServiceConfig) {
             .route("/add", web::post().to(secrets::add))
             .route("/remove", web::post().to(secrets::remove))
             .route("/ran", web::post().to(secrets::ran))
+            .route("/known", web::post().to(secrets::know))
+            .route("/stopped", web::post().to(secrets::stopped))
+            .route("/clear", web::post().to(secrets::clear))
             .route("/names", web::post().to(secrets::names)),
     );
     // Making, sharing and taking a shared channel (decision 2026-10-10

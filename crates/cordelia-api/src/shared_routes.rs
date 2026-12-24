@@ -35,6 +35,7 @@ use cordelia_storage::shared_messages as rows;
 
 use crate::at_relays::{Stands, stands};
 use crate::error::ApiError;
+use crate::leaks;
 use crate::lists::Do;
 use crate::messages::{agent_of, cleaned, is_an_id};
 use crate::person::{PersonError, in_one, who_counts};
@@ -993,6 +994,15 @@ pub async fn send(
     body: web::Json<SendRequest>,
 ) -> Result<HttpResponse, ApiError> {
     crate::commands::asked(&req, &state)?;
+    // Before the lock is taken, as in the person's own channel (decision
+    // 2026-12-22 (secrets), rule 7).
+    let texts = [Some(&body.body), body.link.as_ref()];
+    let texts = texts.into_iter().flatten().map(|text| text.clone().into());
+    if let Some((whose, why)) = leaks::holds_a_value(&state, texts.collect()).await? {
+        let says = leaks::message_says(&whose, why);
+        let word = leaks::HOLDS_A_SECRET;
+        return Ok(crate::messages::refused_with(word, &says, json!({})));
+    }
     let at = SendAt {
         now: state.sync_control.now(),
         no_place: state.own_channels.no_place(),

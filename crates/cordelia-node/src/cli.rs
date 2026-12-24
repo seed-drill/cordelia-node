@@ -722,6 +722,31 @@ pub(crate) enum SecretCommand {
         /// The name, as `cordelia secret list` shows it
         name: String,
     },
+    /// Let a memory file sync that a secret stops
+    ///
+    /// Run it in a terminal. Cordelia does not sync a memory file that has
+    /// the value of a secret in it which this device used in the last 30
+    /// days. The file stays as it is here, and your other devices keep its
+    /// last version. `cordelia sync status` names each such file.
+    ///
+    /// Write the secret's name in the place of the value, and the file syncs
+    /// again. Where the text only looks like the secret, this command lets
+    /// the file go: Cordelia does not look for that value in it again, until
+    /// the secret gets a new value. For a value of fewer than 24 bytes, that
+    /// holds until the node restarts.
+    ///
+    /// Cordelia finds the value also in base64, in hex, URL encoded, in JSON,
+    /// and with other spaces at the start of its lines. It does not find a
+    /// value that was cut or changed, one line of a value of several lines,
+    /// or most encodings inside another one. It does not find a value that did
+    /// not run on this device. A file with a very long check does not sync
+    /// either: split it into smaller files.
+    ///
+    /// It works with secrets off too.
+    Clear {
+        /// The path of the file, as `cordelia sync status` shows it
+        file: std::path::PathBuf,
+    },
     /// Run a program with secrets in its environment, by their names
     ///
     /// cordelia secret run --env GH_TOKEN=github-token -- gh pr list

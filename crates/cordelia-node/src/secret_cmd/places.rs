@@ -66,6 +66,22 @@ impl Places {
         home_of_this_user().is_some_and(|home| self.0 == home.join(".cordelia/secrets"))
     }
 
+    /// The key of the leak check (rule 7).
+    pub fn check_key(&self) -> PathBuf {
+        self.0.join("check.key")
+    }
+
+    /// Make the folder where it is not there yet, and see that it is this
+    /// user's alone.
+    pub fn made(&self) -> Result<(), Refusal> {
+        match std::fs::DirBuilder::new().mode(0o700).create(&self.0) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+                Err(Refusal::NoFolder(self.0.clone()))
+            }
+            _ => self.checked(),
+        }
+    }
+
     /// See that the folder is this user's alone, where it is there. Nothing in
     /// it is read before this has said so.
     pub fn checked(&self) -> Result<(), Refusal> {
@@ -102,12 +118,7 @@ impl Places {
     ///
     /// The folder is made here, where it is not there yet.
     pub fn locked(&self, vault: &VaultName) -> Result<File, Refusal> {
-        match std::fs::DirBuilder::new().mode(0o700).create(&self.0) {
-            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
-                return Err(Refusal::NoFolder(self.0.clone()));
-            }
-            _ => self.checked()?,
-        }
+        self.made()?;
         let path = self.0.join(format!("{vault}.lock"));
         let file = OpenOptions::new()
             .read(true)

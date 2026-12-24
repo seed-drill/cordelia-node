@@ -48,6 +48,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use cordelia_api::at_relays::{self, Stands};
+use cordelia_api::leaks;
 use cordelia_api::names as said_names;
 use cordelia_api::person::{self, PersonError};
 use cordelia_api::publish::{self, OtherSource, PlannedAgainst, Published, Write};
@@ -126,6 +127,11 @@ pub struct FolderReport {
     /// that did fit.
     #[serde(default)]
     pub too_large: Vec<String>,
+    /// Files present but not synced because each holds the value of a secret
+    /// (decision 2026-12-22 (secrets), rule 7). They are left as they are on
+    /// this device, and the other devices keep the last version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holds_a_secret: Vec<HoldsASecret>,
     /// When this device last received a memory under this name, and last
     /// sent one (RFC 3339).
     pub last_pulled_at: Option<String>,
@@ -146,6 +152,20 @@ pub struct FolderReport {
     /// cycle stopped there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
+}
+
+/// A file that is not synced because of a secret.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct HoldsASecret {
+    pub file: String,
+    /// Whose value it is ([`leaks::Whose::kept`]).
+    pub whose: String,
+    /// Whether the check of the file took too long, and most of that for this
+    /// value: whether the file holds it is not known then.
+    pub took_too_long: bool,
+    /// Whether the value is known no more: the file held it when it was last
+    /// checked, and stays here until the secret runs again.
+    pub forgotten: bool,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -2478,6 +2498,10 @@ fn apply(
             chain: agreed.chain.clone(),
         })
     });
+    let file = leaks::File {
+        folder: folder.to_string(),
+        name: key.to_string(),
+    };
     // A publish that is refused for what the entry is (its name has no
     // revision left, say) is this file's failure. Any other is the
     // folder's. `at` is the revision that a history record of what the
@@ -2487,6 +2511,7 @@ fn apply(
         let published = publish_over(ctx, &db, key, Some(text), at, other_source.as_ref())?;
         if published.is_some() {
             written_here(&db, folder, key, text);
+            state.secrets.leaks.published(&file);
         }
         Ok(published)
     };
@@ -2502,6 +2527,7 @@ fn apply(
             && let Some(text) = text
         {
             written_here(&db, folder, key, text);
+            state.secrets.leaks.published(&file);
         }
         if ctx.lines
             && published.is_some()
@@ -2535,10 +2561,31 @@ fn apply(
     // written to history, and removed again, in each.
     let fits = |text: &str| publish::fits(key, &Value::Text(text.to_string()));
 
+    // Whether a secret's value stops the text (decision 2026-12-22 (secrets),
+    // rule 7): the file is then left as it is, and the other devices keep its
+    // last version. It is asked with no lock held, since a check can take a
+    // second, and before anything is kept for the publish. A text that is
+    // unchanged since the last cycle is not checked again.
+    let holds_a_secret = |text: &str, report: &mut FolderReport| -> Result<bool, Failure> {
+        let Some(refused) = state.secrets.leaks.file(&state.db, &file, text)? else {
+            return Ok(false);
+        };
+        report.holds_a_secret.push(HoldsASecret {
+            file: key.to_string(),
+            whose: refused.whose.kept(),
+            took_too_long: refused.why == leaks::Why::TookTooLong,
+            forgotten: refused.hash.is_none(),
+        });
+        Ok(true)
+    };
+
     match action {
         Action::Publish(text) => {
             if !fits(&text) {
                 too_large(report);
+                return Ok(false);
+            }
+            if holds_a_secret(&text, report)? {
                 return Ok(false);
             }
             // The channel's version is kept in history first. A publish
@@ -2686,6 +2733,9 @@ fn apply(
         Action::Merge(text) => {
             if !fits(&text) {
                 too_large(report);
+                return Ok(false);
+            }
+            if holds_a_secret(&text, report)? {
                 return Ok(false);
             }
             // The file as it is here is kept in history first, in a record
@@ -2858,6 +2908,7 @@ mod tests {
 
     mod index_lines;
     mod personal_reads;
+    mod secrets;
 
     /// The name that a test's folder syncs.
     const NAME: &str = "x";
