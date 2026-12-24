@@ -190,7 +190,8 @@ fn channel_from_row(row: &rusqlite::Row) -> rusqlite::Result<Channel> {
 
 /// The device holds the channel `channel` of `card`, filed under `name`,
 /// as `came`, at `now`: a row made, or one it had made held again, with
-/// the name and card of the filing. When it first held it stays.
+/// the name and card of the filing. When it first held it stays. One held so
+/// already is not written: each whole fetch follows the lists again.
 pub fn hold(
     conn: &Connection,
     channel: &[u8; 32],
@@ -205,7 +206,9 @@ pub fn hold(
          VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)
          ON CONFLICT(channel) DO UPDATE SET
              card = excluded.card, name = excluded.name, came = excluded.came,
-             came_from = excluded.came_from, state = 1, left_at = NULL",
+             came_from = excluded.came_from, state = 1, left_at = NULL
+         WHERE card != excluded.card OR name != excluded.name OR came != excluded.came
+            OR came_from IS NOT excluded.came_from OR state != 1 OR left_at IS NOT NULL",
         params![
             &channel[..],
             card,
@@ -1886,5 +1889,30 @@ mod tests {
         assert!(printed.contains("design"), "{printed}");
         assert!(!printed.contains("156, 156, 156"), "{printed}");
         assert!(!printed.contains("9c9c9c"), "{printed}");
+    }
+
+    /// A channel held already as it is filed is not written: each whole fetch
+    /// follows the lists again. Another name, card or way it came is, and so
+    /// is one that was dropped.
+    #[test]
+    fn a_channel_held_as_it_is_filed_is_not_written_again() {
+        let conn = crate::db::open_in_memory().unwrap();
+        let writes = |card: u8, name: &str, came: Came, now: i64| {
+            let before = conn.total_changes();
+            let id = hold(&conn, &[7; 32], &[card; 65], name, came, now).unwrap();
+            (id, conn.total_changes() - before)
+        };
+        let from = Came::Moved([6; 32]);
+        assert_eq!(writes(1, "design", Came::Made, 100), (1, 1));
+        assert_eq!(writes(1, "design", Came::Made, 200), (1, 0));
+        assert_eq!(writes(1, "review", Came::Made, 300), (1, 1));
+        assert_eq!(writes(2, "review", Came::Made, 400), (1, 1));
+        assert_eq!(writes(2, "review", from, 500), (1, 1));
+        assert_eq!(writes(2, "review", from, 600), (1, 0));
+        set_state(&conn, 1, State::Dropped, 700).unwrap();
+        assert_eq!(writes(2, "review", from, 800), (1, 1));
+        let held = &channels(&conn).unwrap()[0];
+        assert_eq!((held.state, held.left_at), (State::Held, None));
+        assert_eq!((held.name.as_str(), held.first_held), ("review", 100));
     }
 }

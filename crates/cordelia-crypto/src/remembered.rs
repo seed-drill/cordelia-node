@@ -30,7 +30,7 @@ use cordelia_core::protocol::{
     LABEL_REMEMBERED_SIGNATURE, SIGNATURES_REMEMBERED,
 };
 
-use crate::CryptoError;
+use crate::{CryptoError, sha256_parts};
 
 /// At most `most` results, each by the hash of what was asked.
 struct Remembered<V> {
@@ -84,25 +84,13 @@ static CHANNEL_IDS: LazyLock<Remembered<[u8; 32]>> =
 /// have one length each, so no two askings are the same bytes.
 fn asking(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> [u8; 32] {
     let length = (message.len() as u64).to_be_bytes();
-    sha256(&[
+    sha256_parts(&[
         LABEL_REMEMBERED_SIGNATURE,
         public_key,
         &length,
         message,
         signature,
     ])
-}
-
-/// SHA-256 of `parts`, one after another.
-fn sha256(parts: &[&[u8]]) -> [u8; 32] {
-    use ring::digest::{Context, SHA256};
-    let mut hash = Context::new(&SHA256);
-    for part in parts {
-        hash.update(part);
-    }
-    let mut of = [0; 32];
-    of.copy_from_slice(hash.finish().as_ref());
-    of
 }
 
 /// Whether `signature` is `public_key`'s over `message`: as remembered, or
@@ -148,7 +136,7 @@ fn form_in(
     public_key: &[u8; 32],
     work_out: impl FnOnce() -> Option<[u8; 32]>,
 ) -> Option<[u8; 32]> {
-    let of = sha256(&[LABEL_REMEMBERED_KEY, public_key]);
+    let of = sha256_parts(&[LABEL_REMEMBERED_KEY, public_key]);
     if let Some(form) = keys.get(&of) {
         return Some(form);
     }
@@ -164,7 +152,7 @@ pub(crate) fn channel_id(
     secret: &[u8; 32],
     work_out: impl FnOnce() -> Result<[u8; 32], CryptoError>,
 ) -> Result<[u8; 32], CryptoError> {
-    let of = sha256(&[LABEL_REMEMBERED_CHANNEL, secret]);
+    let of = sha256_parts(&[LABEL_REMEMBERED_CHANNEL, secret]);
     if let Some(id) = CHANNEL_IDS.get(&of) {
         return Ok(id);
     }

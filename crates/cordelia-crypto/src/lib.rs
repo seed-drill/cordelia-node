@@ -83,7 +83,7 @@ pub use ecies::{EciesEnvelope, ecies_decrypt, hkdf_sha256, hkdf_sha256_of};
 pub use identity::{NodeIdentity, x25519_from_ed25519_seed};
 
 use ring::rand::{SecureRandom, SystemRandom};
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha512};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CryptoError {
@@ -126,13 +126,23 @@ pub fn generate_psk() -> Result<[u8; 32], CryptoError> {
     Ok(psk)
 }
 
-/// SHA-256 hash, returned as raw bytes.
+/// SHA-256 hash, returned as raw bytes. By ring, which uses the processor's
+/// own instructions for it on each platform. The sha2 crate, as it is built
+/// here, hashes in plain code on Apple's processors, and a device hashes its
+/// change entry at each request.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(data);
-    let result = hasher.finalize();
+    sha256_parts(&[data])
+}
+
+/// SHA-256 of `parts`, one after another.
+pub(crate) fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
+    use ring::digest::{Context, SHA256};
+    let mut hash = Context::new(&SHA256);
+    for part in parts {
+        hash.update(part);
+    }
     let mut out = [0u8; 32];
-    out.copy_from_slice(&result);
+    out.copy_from_slice(hash.finish().as_ref());
     out
 }
 

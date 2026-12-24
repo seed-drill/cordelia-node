@@ -500,8 +500,13 @@ fn a_share_waits_for_one_key_at_a_time_and_goes_after_two_hours() {
     let to_send = shares_to_push(conn, identity, &AT).unwrap();
     assert_eq!(to_send.len(), 9);
     assert!(to_send.iter().all(|(_, _, entry)| entry.delete));
+    // One that the relay answered at an earlier revision still waits, and
+    // one that it answered at this one does not.
     let (key, channel, entry) = &to_send[0];
+    share_pushed(conn, key, channel, &AT, entry.rev - 1).unwrap();
+    assert_eq!(shares_to_push(conn, identity, &AT).unwrap(), to_send);
     share_pushed(conn, key, channel, &AT, entry.rev).unwrap();
+    assert_eq!(shares_to_push(conn, identity, &AT).unwrap(), to_send[1..]);
     drop_old_shares(conn, identity, later).unwrap();
     assert_eq!(rows::shares(conn).unwrap().len(), 8);
     // Where no relay ever took it, it goes when none keeps the share either.

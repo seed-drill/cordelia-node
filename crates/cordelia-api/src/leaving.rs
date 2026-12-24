@@ -377,12 +377,24 @@ pub fn waits_at(
     identity: &NodeIdentity,
     relay: &[u8; 32],
 ) -> Result<usize, PersonError> {
+    let channels = crate::at_relays::channels(conn, identity)?;
+    waits_of(conn, identity, relay, &channels)
+}
+
+/// [`waits_at`], of `channels`, this device's own: worked out once by whoever
+/// asks of several relays.
+pub(crate) fn waits_of(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    relay: &[u8; 32],
+    channels: &[Own],
+) -> Result<usize, PersonError> {
     let mut waiting = 0;
-    for channel in crate::at_relays::channels(conn, identity)? {
+    for channel in channels {
         if channel.kind == Kind::Messages {
             continue;
         }
-        let waits = waits_in(conn, identity, relay, &channel)?;
+        let waits = waits_in(conn, identity, relay, channel)?;
         let refused = !kept_rows::waiting_refused(conn, relay, &channel.id)?.is_empty();
         waiting += usize::from(waits || refused);
     }

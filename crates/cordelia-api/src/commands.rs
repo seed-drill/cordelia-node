@@ -340,10 +340,14 @@ fn waiting(state: &AppState) -> Result<Vec<serde_json::Value>, ApiError> {
     let relays = relays_reached(state);
     let named = relays_named(state);
     let conn = db(state);
+    let own = match relays.is_empty() {
+        true => Vec::new(),
+        false => crate::at_relays::channels(&conn, &state.identity).map_err(refused)?,
+    };
     relays
         .iter()
         .map(|(address, key)| {
-            let waits = leaving::waits_at(&conn, &state.identity, key).map_err(refused)?;
+            let waits = leaving::waits_of(&conn, &state.identity, key, &own).map_err(refused)?;
             let names = names_of(&named, key);
             let name = match names[..] {
                 [one] => Some(one),
@@ -434,9 +438,12 @@ fn relays_reached_since(state: &AppState, now: i64) -> Vec<([u8; 32], i64)> {
 pub fn channels_waiting(state: &AppState) -> u64 {
     let relays = relays_reached(state);
     let conn = db(state);
+    let Ok(own) = crate::at_relays::channels(&conn, &state.identity) else {
+        return 0;
+    };
     relays
         .iter()
-        .filter_map(|(_, key)| leaving::waits_at(&conn, &state.identity, key).ok())
+        .filter_map(|(_, key)| leaving::waits_of(&conn, &state.identity, key, &own).ok())
         .max()
         .unwrap_or(0) as u64
 }
