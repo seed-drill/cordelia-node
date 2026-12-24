@@ -3,9 +3,9 @@
 //!
 //! A device at rest reads the same entries, lists and statements again and
 //! again, and each carries signatures by the same keys. Whether a signature
-//! holds, and what a key's X25519 form is, follow from their bytes alone.
-//! So one check of the same bytes is enough, for as long as the program
-//! runs.
+//! holds, what a key's X25519 form is, and which ID a channel's secret
+//! gives, follow from their bytes alone. So one check of the same bytes is
+//! enough, for as long as the program runs.
 //!
 //! - **It is below every caller.** A caller asks as it did before, and is
 //!   answered as it was before. What is right about a signer (whether it is
@@ -14,15 +14,25 @@
 //!   is asked, and takes no room.
 //! - **It is in memory alone, and bounded.** Where it is full, all of it is
 //!   dropped, and what is asked again is checked again.
-//! - **It holds no secret and no message:** a SHA-256 of what was signed,
-//!   and public keys.
+//! - **It holds no secret and no message:** a SHA-256 of what was asked, and
+//!   what is public. For a channel's ID that is a hash of its secret, which
+//!   is 32 bytes that nobody can guess.
+//! - **Each kind is hashed under a label of its own,** so that no two kinds
+//!   are ever one hash.
+//! - **Nothing of it is logged or shown:** it has no `Debug`, and nothing
+//!   outside this module can read it.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
-use cordelia_core::protocol::{KEYS_REMEMBERED, SIGNATURES_REMEMBERED};
+use cordelia_core::protocol::{
+    CHANNEL_IDS_REMEMBERED, KEYS_REMEMBERED, LABEL_REMEMBERED_CHANNEL, LABEL_REMEMBERED_KEY,
+    LABEL_REMEMBERED_SIGNATURE, SIGNATURES_REMEMBERED,
+};
 
-/// At most `most` results, each by its 32 bytes.
+use crate::CryptoError;
+
+/// At most `most` results, each by the hash of what was asked.
 struct Remembered<V> {
     most: usize,
     held: Mutex<HashMap<[u8; 32], V>>,
@@ -65,16 +75,31 @@ static SIGNATURES: LazyLock<Remembered<()>> =
 static KEYS: LazyLock<Remembered<[u8; 32]>> =
     LazyLock::new(|| Remembered::at_most(KEYS_REMEMBERED));
 
-/// What a signature is remembered by: SHA-256 of the key, the length of
-/// the message, the message and the signature. The key, the length and the
-/// signature have one length each, so no two askings are the same bytes.
+/// The IDs of channels, each by a hash of the channel's secret.
+static CHANNEL_IDS: LazyLock<Remembered<[u8; 32]>> =
+    LazyLock::new(|| Remembered::at_most(CHANNEL_IDS_REMEMBERED));
+
+/// What a signature is remembered by: SHA-256 of its label, the key, the
+/// length of the message, the message and the signature. All but the message
+/// have one length each, so no two askings are the same bytes.
 fn asking(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> [u8; 32] {
+    let length = (message.len() as u64).to_be_bytes();
+    sha256(&[
+        LABEL_REMEMBERED_SIGNATURE,
+        public_key,
+        &length,
+        message,
+        signature,
+    ])
+}
+
+/// SHA-256 of `parts`, one after another.
+fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     use ring::digest::{Context, SHA256};
     let mut hash = Context::new(&SHA256);
-    hash.update(public_key);
-    hash.update(&(message.len() as u64).to_be_bytes());
-    hash.update(message);
-    hash.update(signature);
+    for part in parts {
+        hash.update(part);
+    }
     let mut of = [0; 32];
     of.copy_from_slice(hash.finish().as_ref());
     of
@@ -123,12 +148,29 @@ fn form_in(
     public_key: &[u8; 32],
     work_out: impl FnOnce() -> Option<[u8; 32]>,
 ) -> Option<[u8; 32]> {
-    if let Some(form) = keys.get(public_key) {
+    let of = sha256(&[LABEL_REMEMBERED_KEY, public_key]);
+    if let Some(form) = keys.get(&of) {
         return Some(form);
     }
     let form = work_out()?;
-    keys.keep(*public_key, form);
+    keys.keep(of, form);
     Some(form)
+}
+
+/// The ID of the channel whose secret is `secret`: as remembered, or as
+/// `work_out` gives now for that secret. Of the secret, a hash alone is
+/// kept.
+pub(crate) fn channel_id(
+    secret: &[u8; 32],
+    work_out: impl FnOnce() -> Result<[u8; 32], CryptoError>,
+) -> Result<[u8; 32], CryptoError> {
+    let of = sha256(&[LABEL_REMEMBERED_CHANNEL, secret]);
+    if let Some(id) = CHANNEL_IDS.get(&of) {
+        return Ok(id);
+    }
+    let id = work_out()?;
+    CHANNEL_IDS.keep(of, id);
+    Ok(id)
 }
 
 #[cfg(test)]
@@ -240,5 +282,6 @@ mod tests {
         }
         assert_eq!(SIGNATURES.most, SIGNATURES_REMEMBERED);
         assert_eq!(KEYS.most, KEYS_REMEMBERED);
+        assert_eq!(CHANNEL_IDS.most, CHANNEL_IDS_REMEMBERED);
     }
 }

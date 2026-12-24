@@ -4206,37 +4206,45 @@ beside a try (microseconds).
 A device at rest reads the same entries, lists and statements again at each
 pass, each cycle and each answer, and each carries signatures by the same
 keys. Whether a signature holds follows from the key, the message and the
-signature alone, and a key's X25519 form from the key alone. So a check
-that passed is remembered while the program runs
+signature alone, a key's X25519 form from the key alone, and a channel's ID
+from its secret alone. So a check that passed is remembered while the program
+runs
 (`cordelia-crypto/src/remembered.rs`), below every caller:
 
 - A signature that held, by a SHA-256 of the key, the length of the message,
   the message and the signature. One byte changed is another asking, and is
   checked.
-- A usable public key, with its X25519 form.
+- A usable public key, with its X25519 form, by a SHA-256 of the key.
+- A channel's ID, by a SHA-256 of the channel's secret. A secret is 32 bytes
+  that nobody can guess, so its hash gives nothing of it.
+
+Each kind is hashed under a label of its own (`cordelia remembered
+signature`, `cordelia remembered key`, `cordelia remembered channel`), so
+that no two kinds are ever one hash.
 
 **What it never hides.** It says only what the same bytes would say again.
 Whether a signer is removed, counts or holds a channel is asked by each
 caller anew, of the database, as before. A check that fails is never kept.
 
 **What it holds:** hashes and public keys, in memory alone. No secret, and
-no message.
+no message. Nothing of it is logged or shown.
 
 **Its cost:** a hash of the message for each check, about a hundredth of a
 check, and the memory below. Whoever can hand a node a signed entry could
 tell, by the time of an answer, whether the node had checked those same
 bytes before. That says no more than whether it was handed them.
 
-### SIGNATURES_REMEMBERED = 14,336, KEYS_REMEMBERED = 3,584
+### SIGNATURES_REMEMBERED = 14,336, KEYS_REMEMBERED = 3,584, CHANNEL_IDS_REMEMBERED = 896
 
-**Rationale:** both are bounds of memory, and neither changes an answer.
+**Rationale:** each is a bound of memory, and none changes an answer.
 Where there is no room for one more, all are dropped, and what is asked
 again is checked again: the simplest rule, whose cost is one check of each
 that is still in use.
 
-**Derivation:** seven eighths of 2^14 and of 2^12, which is as full as the
-standard library lets a table of so many places become: about 540 KB (33
-bytes a place) and 270 KB (65). Every key of every shared channel a device
+**Derivation:** seven eighths of 2^14, of 2^12 and of 2^10, which is as full
+as the standard library lets a table of so many places become: about 540 KB
+(33 bytes a place), 270 KB and 70 KB (65 each). So all of it adds 0.9 MB at
+the most. Every key of every shared channel a device
 can hold is 16 × 48 = 768, so the keys of all of them fit more than four
 times, beside the device's own channels, whose IDs are keys too. An entry
 has two signatures, so 7,168 entries fit.
@@ -4245,6 +4253,23 @@ has two signatures, so 7,168 entries fit.
 some of it again each time: its processor time rises towards what it was.
 **If you raise it:** each step doubles the memory, for a device that holds
 more than that.
+
+### STATEMENTS_KEPT_PREPARED = 128
+
+**Rationale:** SQLite works a statement's text out into a program before it
+runs it, and for a read of one row that is most of its time. After the checks
+above were remembered, it was 60 % of an answer to a status. So each read of
+the store keeps its statement on the connection, by its text
+(`cordelia-storage/src/db.rs`, `Prepared`). A text holds no value: values are
+parameters, and are cleared before the statement is kept. SQLite works a kept
+statement out again by itself where the schema changes.
+
+**Derivation:** chosen: more than a device's passes, its cycle and its answers
+use together, so that none of them pushes another's out.
+
+**If you lower it:** the statement used longest ago goes, and is worked out
+again at its next use. **If you raise it:** some kilobytes for each statement
+that is in use, and nothing for the rest.
 
 ---
 
