@@ -8,16 +8,19 @@ name: macOS
 #
 #   gh workflow run macos.yml --ref <branch>
 #
-# How to read a run. Look at the job "the result", which says one of three
-# things in its log and on the run's page:
+# How to read a run:
 #
-#   - "Every test passed on a Mac."
-#   - "NOT TESTED: GitHub had no Mac free." GitHub cancelled the job "tests on
-#     a Mac" after about 15 minutes, and no step of it ran. Nothing is wrong
-#     with Cordelia, and nothing is known of it either. The run is not red.
-#     Run it again by hand, or wait for the next night.
-#   - "A test failed on a Mac, or the tests did not end." The run is red. The
-#     log of "tests on a Mac" names each test that failed, at its end.
+#   - Green: every test passed on a Mac.
+#   - Red: a test failed on a Mac, or the tests did not end. The log of the job
+#     "tests on a Mac" names each test that failed, at its end.
+#   - Grey, "cancelled": GitHub had no Mac free, and NOTHING WAS TESTED. The
+#     job "a Mac in time" says so, and cancelled the run. Nothing is known to
+#     be wrong. Run it again by hand, or wait for the next night.
+#
+# Why a job cancels the run: GitHub gives up on a machine after 15 minutes. It
+# then ends the job as cancelled with no step run, and the run as red, though
+# no test failed. `continue-on-error` does not change that (tried on 24
+# December 2026). A run that is cancelled before then is not red.
 on:
   schedule:
     - cron: '30 4 * * *'
@@ -43,11 +46,6 @@ jobs:
     name: tests on a Mac
     runs-on: macos-latest
     timeout-minutes: 90
-    # A run whose job got no machine ends red, though no test failed. So this
-    # job turns no run red, and the job below does where a test failed.
-    continue-on-error: true
-    outputs:
-      passed: ${{ steps.passed.outputs.passed }}
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
@@ -85,38 +83,44 @@ jobs:
           cargo nextest run --locked --profile ci --workspace --lib --bins
           --test api_socket_e2e --test first_start_e2e
 
-      # The last step: said only where every step before it passed.
-      - name: Every test passed
-        id: passed
-        run: echo "passed=yes" >> "$GITHUB_OUTPUT"
-
-  result:
-    name: the result
-    needs: tests
-    if: ${{ !cancelled() }}
+  mac-in-time:
+    name: a Mac in time
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    # To read whether a step of the job above ran.
+    timeout-minutes: 20
+    # To read whether the job above has a machine, and to cancel this run. No
+    # code of the repository runs in this job.
     permissions:
-      actions: read
+      actions: write
     steps:
-      - name: Passed, failed, or no Mac was free
+      - name: Cancel the run where no Mac comes in 13 minutes
         env:
-          PASSED: ${{ needs.tests.outputs.passed }}
           GH_TOKEN: ${{ github.token }}
-          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs
+          RUN: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
         run: |
-          say() { echo "::$1::$2"; echo "$2" >> "$GITHUB_STEP_SUMMARY"; }
-          if [ "$PASSED" = yes ]; then
-            say notice "Every test passed on a Mac."
+          began=$(gh api "$RUN/attempts/$ATTEMPT" --jq .run_started_at)
+          until=$(( $(date -d "$began" +%s) + 13 * 60 ))
+          while :; do
+            # Empty where GitHub did not answer: it is asked again.
+            status=$(gh api "$RUN/attempts/$ATTEMPT/jobs" \
+              --jq '.jobs[] | select(.name == "tests on a Mac") | .status') || status=
+            echo "$(date -u +%T) tests on a Mac: ${status:-not known}"
+            case "$status" in
+              in_progress | completed)
+                echo "GitHub gave the tests a Mac."
+                exit 0 ;;
+            esac
+            [ "$(date +%s)" -lt "$until" ] || break
+            sleep 20
+          done
+          # Only a job that is known to wait is given up.
+          if [ "$status" != queued ]; then
+            echo "Whether the tests have a Mac is not known. The run goes on."
             exit 0
           fi
-          # The job as GitHub has it: how many of its steps ran. A line that
-          # is empty, or is anything but 0, is no proof that no Mac was free.
-          ran=$(gh api "$JOBS" --jq '.jobs[] | select(.name == "tests on a Mac") | .steps | length')
-          if [ "$ran" = 0 ]; then
-            say warning "NOT TESTED: GitHub had no Mac free. No step of \"tests on a Mac\" ran. Run this again by hand, or wait for the next night."
-            exit 0
-          fi
-          say error "A test failed on a Mac, or the tests did not end. The log of \"tests on a Mac\" says which."
-          exit 1
+          says="NOTHING WAS TESTED: GitHub had no Mac free, so this run is cancelled. No test failed. Run it again by hand, or wait for the next night."
+          echo "::warning::$says"
+          echo "$says" >> "$GITHUB_STEP_SUMMARY"
+          gh api -X POST "$RUN/cancel"
+          # The cancel ends this job too.
+          sleep 300
