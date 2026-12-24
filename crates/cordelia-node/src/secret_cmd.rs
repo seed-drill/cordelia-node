@@ -268,26 +268,27 @@ fn core_pattern() -> Option<String> {
 /// Whether the dump of a program that has a secret is written down whatever
 /// its core-file limit is: where the pattern begins with `@`, the kernel
 /// hands each dump to a socket and asks for no limit (Linux 6.16 and later,
-/// `fs/coredump.c`). systemd listens there from its version 262, and keeps
-/// the program's variables with the dump. A pattern that pipes to a program,
-/// or that names a file, is held to the limit that a run sets.
+/// `fs/coredump.c`). systemd listens there from its version 262. At the limit
+/// that a run sets it keeps no dump (`coredump-submit.c`), but it writes the
+/// program's variables to the journal, the value among them. A pattern that
+/// pipes to a program, or that names a file, is held to the limit whole.
 fn crashes_are_written_down(core_pattern: Option<&str>) -> bool {
     core_pattern.is_some_and(|pattern| pattern.starts_with('@'))
 }
 
 /// What `secret login` says of it, once, before the first yes.
 const CRASHES_ARE_WRITTEN_DOWN: &str = "\
-! If a program crashes, this system writes its memory and its variables to disk. For a program \
-that has a secret, the value is among them, and Cordelia cannot stop that. With systemd, they go \
-to the journal and to /var/lib/systemd/coredump. To stop it, run this once on this machine:\n  \
+! If a program crashes, this system writes the program's variables to its journal. For a program \
+that has a secret, the value is among them, and Cordelia cannot stop that. To stop it, run this \
+once on this machine:\n  \
 sudo systemctl disable --now systemd-coredumpd.service\nCrashes are then kept the way they were \
 before, and Cordelia keeps a program with a secret out. Until then, cordelia secret list shows a \
 line about it.\n";
 
 /// The line of `secret list` about it.
 const CRASHES_IN_THE_LIST: &str = "\
-! If a program with a secret crashes, this system writes the value to disk. To stop it, run this \
-once: sudo systemctl disable --now systemd-coredumpd.service";
+! If a program with a secret crashes, this system writes the value to its journal. To stop it, \
+run this once: sudo systemctl disable --now systemd-coredumpd.service";
 
 /// A login that is being made, as a signal finds it.
 #[derive(Default)]
@@ -827,21 +828,7 @@ pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::R
             Kept::Damaged => return Err(Refusal::Damaged(name.clone()).into()),
         });
     }
-    // Every binding first: nothing is read of one vault where another's
-    // settings changed.
-    let mut vaults: BTreeMap<&VaultName, LoggedIn> = BTreeMap::new();
-    for reference in &references {
-        if !vaults.contains_key(reference.vault()) {
-            vaults.insert(reference.vault(), device.bound(reference.vault())?);
-        }
-    }
-    let mut values: BTreeMap<&SecretName, SecretValue> = BTreeMap::new();
-    for (name, reference) in names.iter().zip(&references) {
-        let value = vaults[reference.vault()]
-            .read(reference)
-            .map_err(|why| anyhow::anyhow!("{}\n{why}", not_read_says(name)))?;
-        values.insert(name, value);
-    }
+    let (values, addresses) = values_of(&device, &names, &references)?;
     let ran: Vec<Value> = values
         .iter()
         .map(|(name, value)| json!({ "name": name.as_str(), "short": value.is_short() }))
@@ -855,7 +842,7 @@ pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::R
         .iter()
         .zip(references.iter().map(Reference::vault))
         .map(|(name, vault)| {
-            let address = says_where.then(|| vaults[vault].vault.address.as_str());
+            let address = says_where.then(|| addresses[vault].as_str());
             (name, vault, address)
         })
         .collect();
@@ -869,6 +856,45 @@ pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::R
         .collect();
     let ended = run::runs(program, given, forms)?;
     Ok(run::exit_code(ended))
+}
+
+/// What was read for a run: the value of each name, and the address of each
+/// vault that it came from.
+type Values<'a> = (
+    BTreeMap<&'a SecretName, SecretValue>,
+    BTreeMap<&'a VaultName, String>,
+);
+
+/// The value of each of `names`, by the reference that it has, and the address
+/// of each vault that was read.
+///
+/// **The logins end here** (rule 4): their tokens are overwritten before the
+/// program starts, so a run that lasts for hours has none in its hands.
+fn values_of<'a>(
+    device: &Device,
+    names: &'a [SecretName],
+    references: &'a [Reference],
+) -> anyhow::Result<Values<'a>> {
+    // Every binding first: nothing is read of one vault where another's
+    // settings changed.
+    let mut logins: BTreeMap<&VaultName, LoggedIn> = BTreeMap::new();
+    for reference in references {
+        if !logins.contains_key(reference.vault()) {
+            logins.insert(reference.vault(), device.bound(reference.vault())?);
+        }
+    }
+    let mut values = BTreeMap::new();
+    for (name, reference) in names.iter().zip(references) {
+        let value = logins[reference.vault()]
+            .read(reference)
+            .map_err(|why| anyhow::anyhow!("{}\n{why}", not_read_says(name)))?;
+        values.insert(name, value);
+    }
+    let addresses = logins
+        .into_iter()
+        .map(|(vault, login)| (vault, login.vault.address))
+        .collect();
+    Ok((values, addresses))
 }
 
 /// The variables that a run was asked for, each with the name of a secret.
@@ -958,9 +984,59 @@ mod tests {
         assert!(!line.contains('\n'));
     }
 
+    /// **A run's logins end before its program starts** (rule 4): each token is
+    /// overwritten once the values are read, and what comes back has none.
+    #[test]
+    fn a_runs_tokens_are_overwritten_once_its_values_are_read() {
+        use super::bao::tests::{READ, StandIn, TOKENS_ENDED};
+        let stand_in = StandIn::answering(READ, "", 0);
+        let LoggedIn { vault, token } = stand_in.logged_in();
+        let looked = answer::Looked {
+            kind: "service".into(),
+            policies: vec!["reader".into()],
+            accessor: "invented".into(),
+            orphan: true,
+            ttl: 3600,
+            explicit_max_ttl: 0,
+            period: None,
+        };
+        let places = stand_in.places();
+        drop(places.locked(&vault.name).unwrap());
+        let login = login::Login::of(&vault, &looked, now()).unwrap();
+        login.keep(&places, &vault.name, &token).unwrap();
+        let path = |path: &std::path::Path| path.display().to_string();
+        let settings = config::VaultConfig {
+            address: Some(vault.address.clone()),
+            namespace: vault.namespace.clone(),
+            ca_cert: vault.ca_cert.as_ref().map(|ca| path(&ca.file)),
+            bao: Some(path(&vault.bao)),
+        };
+        let mut config = Config::default();
+        config.secrets.vaults.insert("work".into(), settings);
+        let device = Device {
+            config_file: "/a/config.toml".into(),
+            config,
+            places,
+        };
+
+        let names = ["one", "two"].map(name);
+        let references =
+            [(); 2].map(|()| Reference::of("work", "secret", "team/github", "token").unwrap());
+        let ended = || TOKENS_ENDED.with(std::cell::Cell::get);
+        let before = ended();
+        let (values, addresses) = values_of(&device, &names, &references).unwrap();
+        assert_eq!(ended(), before + 1, "one vault, one token");
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[&names[0]].bytes(), b"invented-value-0001");
+        assert_eq!(addresses[&vault.name], vault.address);
+    }
+
     /// Where the kernel hands each dump to a socket, no limit of a run's keeps
     /// a value out of it: a login says so, and how to stop it, and the list
-    /// has one line of it. For any other pattern neither says anything.
+    /// has one line of it. For any other pattern neither says anything. The
+    /// pattern is the whole machine's, so that the two do say it is tested on a
+    /// machine that is thrown away after, and there alone: by
+    /// `a_program_that_crashes_under_a_run_leaves_no_core_dump`.
     #[test]
     fn a_system_that_writes_down_each_crash_is_warned_of() {
         for (pattern, written) in [
@@ -988,7 +1064,9 @@ mod tests {
         let stops = "sudo systemctl disable --now systemd-coredumpd.service";
         assert!(CRASHES_IN_THE_LIST.contains(stops) && !CRASHES_IN_THE_LIST.contains('\n'));
         assert!(CRASHES_ARE_WRITTEN_DOWN.contains(stops));
-        assert!(CRASHES_ARE_WRITTEN_DOWN.contains("/var/lib/systemd/coredump"));
+        for words in [CRASHES_ARE_WRITTEN_DOWN, CRASHES_IN_THE_LIST] {
+            assert!(words.contains("to its journal."), "{words}");
+        }
     }
 
     /// A run's line names each secret, its vault and the program, and stays

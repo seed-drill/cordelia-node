@@ -47,6 +47,15 @@ impl Token {
     }
 }
 
+/// Its bytes are overwritten here. A test counts it, since nobody can read the
+/// memory of a run to see.
+#[cfg(test)]
+impl Drop for Token {
+    fn drop(&mut self) {
+        tests::TOKENS_ENDED.with(|ended| ended.set(ended.get() + 1));
+    }
+}
+
 /// A token is not shown, wherever something that has one is printed.
 impl std::fmt::Debug for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -536,6 +545,11 @@ fn run_within(mut command: Command, limit: Duration, most: usize) -> Result<Ende
 pub(super) mod tests {
     use super::super::places::Places;
     use super::*;
+
+    thread_local! {
+        /// How many tokens this thread has overwritten.
+        pub static TOKENS_ENDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     /// The token that a login has here.
     pub fn token(bytes: &[u8]) -> Token {

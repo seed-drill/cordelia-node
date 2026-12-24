@@ -290,8 +290,50 @@ mod tests {
         turn
     }
 
-    /// Each is caught once, in its order, and says which it is; and one that a program sent is not taken for a key that was
-    /// typed. One that is ignored stays ignored.
+    /// A shell script that a test runs, and the lines that it says. It is ended
+    /// with the test, so one that waits for ever leaves nothing behind.
+    struct Script {
+        child: Child,
+        lines: std::sync::mpsc::Receiver<String>,
+    }
+
+    impl Script {
+        fn of(script: &str) -> Command {
+            let mut command = Command::new("/bin/sh");
+            command
+                .args(["-c", script])
+                .stdout(std::process::Stdio::piped());
+            command
+        }
+
+        fn started(mut child: Child) -> Self {
+            use std::io::{BufRead, BufReader};
+            let (says, lines) = std::sync::mpsc::channel();
+            let out = BufReader::new(child.stdout.take().unwrap());
+            std::thread::spawn(move || {
+                for line in out.lines().map_while(Result::ok) {
+                    let _ = says.send(line);
+                }
+            });
+            Self { child, lines }
+        }
+
+        /// The next line that it says, within ten seconds.
+        fn says(&self) -> String {
+            let limit = std::time::Duration::from_secs(10);
+            self.lines.recv_timeout(limit).expect("it says nothing")
+        }
+    }
+
+    impl Drop for Script {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// Each is caught once, in its order, and says which it is; and one that a
+    /// program sent is not taken for a key that was typed. One that is ignored stays ignored.
     #[test]
     fn a_signal_is_read_and_one_that_was_ignored_stays_so() {
         let _turn = a_turn();
@@ -316,25 +358,18 @@ mod tests {
     /// One that was typed is not sent twice.
     #[test]
     fn a_signal_goes_to_the_program_while_it_runs() {
-        use std::io::{BufRead, BufReader};
         let _turn = a_turn();
         let sent = |number| Signal {
             number,
             typed: false,
         };
         let program = Program::default();
-        let mut command = Command::new("/bin/sh");
-        command
-            .args([
-                "-c",
-                "trap 'echo int' INT; trap 'echo hup' HUP; trap 'echo term; exit 7' TERM; echo \
-                 ready; while :; do /bin/sleep 0.05; done",
-            ])
-            .stdout(std::process::Stdio::piped());
-        let mut child = program.starts(&mut command).unwrap();
-        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        let mut says = || lines.next().unwrap().unwrap();
-        assert_eq!(says(), "ready");
+        let mut command = Script::of(
+            "trap 'echo int' INT; trap 'echo hup' HUP; trap 'echo term; exit 7' TERM; echo ready; \
+             while :; do /bin/sleep 0.05; done",
+        );
+        let mut script = Script::started(program.starts(&mut command).unwrap());
+        assert_eq!(script.says(), "ready");
         let typed = Signal {
             number: libc::SIGINT,
             typed: true,
@@ -342,12 +377,12 @@ mod tests {
         assert_eq!(program.takes(typed), Taken::ByTheProgram);
         assert_eq!(program.takes(sent(libc::SIGHUP)), Taken::ByTheProgram);
         // The one that was typed was not sent: this is the first it says.
-        assert_eq!(says(), "hup");
+        assert_eq!(script.says(), "hup");
         assert_eq!(program.takes(sent(libc::SIGINT)), Taken::ByTheProgram);
-        assert_eq!(says(), "int");
+        assert_eq!(script.says(), "int");
         assert_eq!(program.takes(sent(libc::SIGTERM)), Taken::ByTheProgram);
-        assert_eq!(says(), "term");
-        assert_eq!(program.ends(&mut child).unwrap().code(), Some(7));
+        assert_eq!(script.says(), "term");
+        assert_eq!(program.ends(&mut script.child).unwrap().code(), Some(7));
         assert_eq!(program.takes(sent(libc::SIGTERM)), Taken::ByNone);
         let not_there = &mut Command::new("/no/such/program");
         let program = Program::default();
@@ -379,20 +414,14 @@ mod tests {
     /// is held here at its middle, where the lock is.
     #[test]
     fn an_interrupt_typed_while_the_program_starts_is_sent_on() {
-        use std::io::{BufRead, BufReader};
         let _turn = a_turn();
         let program = Program::default();
         let mut stands = program.stands();
-        let mut child = Command::new("/bin/sh")
-            .args([
-                "-c",
-                "trap 'echo int; exit 3' INT; echo ready; while :; do /bin/sleep 0.05; done",
-            ])
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        assert_eq!(lines.next().unwrap().unwrap(), "ready");
+        let mut command = Script::of(
+            "trap 'echo int; exit 3' INT; echo ready; while :; do /bin/sleep 0.05; done",
+        );
+        let mut script = Script::started(command.spawn().unwrap());
+        assert_eq!(script.says(), "ready");
         std::thread::scope(|scope| {
             let (asks, asked) = std::sync::mpsc::channel();
             let program = &program;
@@ -407,12 +436,12 @@ mod tests {
             // It has found the lock taken by now, and waits for it.
             std::thread::sleep(std::time::Duration::from_millis(300));
             assert!(!taken.is_finished());
-            *stands = Stands::Runs(child.id());
+            *stands = Stands::Runs(script.child.id());
             drop(stands);
             assert_eq!(taken.join().unwrap(), Taken::ByTheProgram);
         });
-        assert_eq!(lines.next().unwrap().unwrap(), "int");
-        assert_eq!(child.wait().unwrap().code(), Some(3));
+        assert_eq!(script.says(), "int");
+        assert_eq!(script.child.wait().unwrap().code(), Some(3));
     }
 
     /// **Nothing is sent to a program's number once the system may give it to

@@ -774,7 +774,7 @@ fn a_program_that_crashes_under_a_run_leaves_no_core_dump() {
     assert!(device.cli(&["secret", "list"]).contains(stops));
     device.cli(&["secret", "logout", "work"]);
     let mut at = device.at_terminal(&["secret", "login", "work"]);
-    at.says("/var/lib/systemd/coredump").says(stops);
+    at.says("variables to its journal").says(stops);
     at.says("Type yes to go on").types("no");
     at.refused();
 }
