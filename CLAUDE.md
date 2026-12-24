@@ -65,6 +65,7 @@ Comments cite a record by its date and section or rule: `decision 2026-10-04 §4
 - `2026-12-22-what-a-relay-keeps.md` (what a relay keeps): what a relay keeps and for how long, R1's retention period, and the warning at the cap.
 - `2026-12-23-the-local-api-on-a-socket.md` (socket): the local API is a Unix socket in the data directory, for the node's own user alone; no port, no address and no token.
 - `2026-12-23-what-a-device-forgets.md` (forgetting): what a device deletes, when, and by whose time.
+- `2026-12-24-a-copy-before-a-step.md` (a copy before a step): the node keeps one copy of its database for 7 days before an upgrade changes it. Accepted, not built.
 
 The design today is 2026-10-04 with 2026-09-30, and the later records that add to them. Each record's Status line says what is built and what it amends. `2026-11-05` is accepted but not built.
 
