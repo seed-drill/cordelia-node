@@ -197,15 +197,23 @@ fn signals_as_for_a_person() {
 
 /// A device that is set up, and not started, with a stand-in for its vault.
 fn a_device() -> (Node, StandIn) {
+    a_device_of(None)
+}
+
+/// [`a_device`], with the relay at this port, where it has one.
+fn a_device_of(relay: Option<u16>) -> (Node, StandIn) {
     signals_as_for_a_person();
-    let (device, vault) = (node("laptop", "personal", None), StandIn::new());
+    let (device, vault) = (node("laptop", "personal", relay), StandIn::new());
     configured(&device, &on_with(&vault, ""));
     (device, vault)
 }
 
 /// [`a_device`], started and logged in to its vault.
 fn a_device_that_runs() -> (Node, StandIn) {
-    let (mut device, vault) = a_device();
+    runs(a_device())
+}
+
+fn runs((mut device, vault): (Node, StandIn)) -> (Node, StandIn) {
     logs_in(&device);
     device.start();
     wait_for("healthy", &[&device], 30, || healthy(&device));
@@ -238,14 +246,15 @@ fn of_the_login(device: &Node, end: &str) -> PathBuf {
     device.data_dir().join(format!("secrets/work.{end}"))
 }
 
-/// The files of a login that are there.
+/// The files of a login that are there. The lock is none, and nor is the key
+/// of the leak check, which the node makes.
 fn login_files(device: &Node) -> Vec<String> {
     let Ok(all) = std::fs::read_dir(device.data_dir().join("secrets")) else {
         return Vec::new();
     };
     let mut names: Vec<String> = all
         .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name != "work.lock")
+        .filter(|name| name != "work.lock" && name != "check.key")
         .collect();
     names.sort();
     names
@@ -1421,7 +1430,10 @@ fn a_session_starts_with_the_names_and_how_to_use_one() {
 
 /// A device that runs, with a secret `github-token` of the value [`VALUE`].
 fn a_device_with_a_secret() -> (Node, StandIn) {
-    let (device, vault) = a_device_that_runs();
+    with_a_secret(a_device_that_runs())
+}
+
+fn with_a_secret((device, vault): (Node, StandIn)) -> (Node, StandIn) {
     vault.has("secret/github", serde_json::json!({ "token": VALUE }));
     adds(&device, "github-token", "github");
     vault.calls();
@@ -2369,4 +2381,200 @@ fn a_run_says_again_whether_a_value_is_too_short_to_hide() {
     let output = device.command(&run_of("echo $T"));
     assert_eq!(out_of(&output).0, "[secret github-token]\n");
     assert!(!marked());
+}
+
+// ── the leak check (rule 7) ────────────────────────────────────────
+
+/// A value that is long enough for its row to be on disk.
+const LONG: &str = "invented-value-that-is-longer-0002";
+
+/// [`a_device_with_a_secret`] that has the secret `long-token` too, of the
+/// value [`LONG`], and whose folder `notes` syncs under the name `lab` through
+/// `relay`. The memory folder of `notes`.
+fn a_device_that_syncs(relay: &Node) -> (Node, StandIn, PathBuf) {
+    let (device, vault) = with_a_secret(runs(a_device_of(Some(relay.p2p))));
+    vault.has("secret/long", serde_json::json!({ "token": LONG }));
+    adds(&device, "long-token", "long");
+    makes_a_phrase(&device, "laptop");
+    let notes = device.home().join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let memory = claude_folder(&device.home(), &notes);
+    let claude = device.home().join(".claude").display().to_string();
+    device.cli(&["sync", "claude", "--dir", &claude]);
+    device.cli(&["sync", "map", notes.to_str().unwrap(), "lab"]);
+    (device, vault, memory)
+}
+
+/// The memory files that the device published under `lab`, in order.
+fn published(device: &Node) -> Vec<String> {
+    let asked = serde_json::json!({ "channel": "lab" });
+    let answer = device.post("/api/v1/channels/entries", asked);
+    let each = answer["entries"].as_array().into_iter().flatten();
+    each.map(|entry| entry["key"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// **A value that ran on a device reaches no other by a memory file or a
+/// message** (decision 2026-12-22 (secrets), rule 7; S3). A program that a run
+/// started writes its values into memory files, one in base64: neither file is
+/// published, and `cordelia sync status` says whose value stops each. So it is
+/// after a restart, also for the value that is too short for the disk. The
+/// files lose nothing. A message with the value in it is not sent. And a
+/// person at a terminal lets a file go.
+#[test]
+fn a_value_that_ran_stays_out_of_memory_and_messages() {
+    let relay = relay_started();
+    let (mut device, _vault, memory) = a_device_that_syncs(&relay);
+    let at = memory.display();
+    let script = format!(
+        "printf 'the token is %s\\n' \"$T\" > '{at}/short.md'
+         printf 'user:%s' \"$L\" | base64 > '{at}/long.md'
+         echo ordinary > '{at}/ordinary.md'"
+    );
+    let output = device.command(&[
+        "secret",
+        "run",
+        "--env",
+        "T=github-token",
+        "--env",
+        "L=long-token",
+        "--",
+        "/bin/sh",
+        "-c",
+        &script,
+    ]);
+    assert!(output.status.success(), "{:?}", out_of(&output));
+    let holds = format!("the token is {VALUE}\n");
+    let stopped = |device: &Node| {
+        let said = device.cli(&["sync", "status"]);
+        let says = |file: &str, name: &str| {
+            let line = said.lines().find(|line| line.contains(&format!("/{file}")));
+            line.is_some_and(|line| {
+                line.contains(&format!("(it has the value of the secret {name} in it)"))
+            })
+        };
+        (says("short.md", "github-token") && says("long.md", "long-token")).then_some(said)
+    };
+    let said = wait_for("both files are stopped", &[&device], 60, || {
+        stopped(&device)
+    });
+    assert!(said.contains("run cordelia secret clear "), "{said}");
+    assert!(!said.contains(VALUE) && !said.contains(LONG), "{said}");
+    wait_for("the rest syncs", &[&device], 60, || {
+        (published(&device) == ["ordinary.md"]).then_some(())
+    });
+    let line = device.cli(&["status", "--line"]);
+    assert!(line.contains("memory: a secret stops 2 files"), "{line}");
+
+    // Nor by a message.
+    let mut send = device
+        .command_for(&[], &["msg", "send", "--to", "lab"])
+        .current_dir(device.home().join("notes"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    let mut input = send.stdin.take().unwrap();
+    input.write_all(format!("use {LONG}").as_bytes()).unwrap();
+    drop(input);
+    let sent = send.wait_with_output().unwrap();
+    let (out, err) = out_of(&sent);
+    assert!(!sent.status.success());
+    assert!(
+        format!("{out}{err}").contains("This message has the value of the secret long-token in it"),
+        "{out}{err}"
+    );
+
+    // The value under 24 bytes is known no more, and its file still stopped.
+    device.stop();
+    device.start();
+    wait_for("healthy", &[&device], 30, || healthy(&device));
+    let edited = format!("{holds}an edit\n");
+    std::fs::write(memory.join("short.md"), &edited).unwrap();
+    std::fs::write(memory.join("more.md"), "ordinary too\n").unwrap();
+    wait_for("the rest syncs", &[&device], 60, || {
+        (published(&device) == ["more.md", "ordinary.md"]).then_some(())
+    });
+    let said = device.cli(&["sync", "status"]);
+    assert!(
+        said.contains("(it had the value of the secret github-token in it)"),
+        "{said}"
+    );
+    let kept = std::fs::read_to_string(memory.join("short.md")).unwrap();
+    assert_eq!(kept, edited, "nothing of it is lost");
+
+    // A person lets a file go, at a terminal and by its path.
+    let file = memory.join("long.md").display().to_string();
+    let not = device.refused(&["secret", "clear", &file]);
+    assert!(not.contains("terminal"), "{not}");
+    let other = device
+        .at_terminal(&["secret", "clear", "ordinary.md"])
+        .refused();
+    assert!(other.contains("No secret stops the file"), "{other}");
+    assert!(
+        other.contains("short.md") && other.contains("long.md"),
+        "{other}"
+    );
+    let mut at = device.at_terminal(&["secret", "clear", &file]);
+    at.says("the value of the secret long-token in it")
+        .types("no");
+    assert!(at.refused().contains("Nothing was changed."));
+    assert_eq!(published(&device), ["more.md", "ordinary.md"]);
+    let mut at = device.at_terminal(&["secret", "clear", &file]);
+    at.says("Type yes to go on").types("yes");
+    assert!(at.done().contains("The file syncs again"));
+    wait_for("the file that was let go syncs", &[&device], 60, || {
+        (published(&device) == ["long.md", "more.md", "ordinary.md"]).then_some(())
+    });
+
+    // The values are in the memory files alone.
+    device.stop();
+    for value in [VALUE, LONG] {
+        let found = files_containing(device.dir.path(), value);
+        let found: Vec<_> = found.iter().filter(|at| !at.starts_with(&memory)).collect();
+        assert!(found.is_empty(), "{value}: {found:?}");
+    }
+}
+
+/// **A run that cannot give its rows starts nothing** (rules 4 and 7): with no
+/// key of the check, and with another key than the node has. An `add` adds
+/// nothing. A node that starts makes a key, and all is well again.
+#[test]
+fn a_run_that_cannot_give_its_rows_starts_nothing() {
+    let (mut device, vault) = a_device_with_a_secret();
+    let key = device.data_dir().join("secrets/check.key");
+    assert_eq!(mode(&key), 0o600);
+    let mark = device.dir.path().join("started");
+    let start = format!("echo started > '{}'", mark.display());
+    let was = std::fs::read(&key).unwrap();
+    let add = [
+        "secret", "add", "new", "--vault", "work", "--path", "github", "--field", "token",
+    ];
+    let refused = |says: &str| {
+        for said in [
+            device.refused(&run_of(&start)),
+            device.at_terminal(&add).refused(),
+        ] {
+            assert!(said.contains(says), "{said}");
+            assert!(said.contains("Restart the node:"), "{said}");
+        }
+        assert!(!mark.exists());
+        assert!(!device.cli(&["secret", "list"]).contains("new\n"));
+    };
+    std::fs::remove_file(&key).unwrap();
+    refused("This device cannot check your memory files for secrets yet");
+    assert_eq!(vault.calls(), [""; 0], "nothing was asked of the vault");
+    std::fs::write(&key, [7; 32]).unwrap();
+    refused("This device's check for secrets changed since the node started");
+    std::fs::write(&key, was).unwrap();
+    device.cli(&run_of("true"));
+
+    std::fs::remove_file(&key).unwrap();
+    device.stop();
+    device.start();
+    wait_for("healthy", &[&device], 30, || healthy(&device));
+    device.cli(&run_of(&start));
+    assert!(mark.exists());
 }

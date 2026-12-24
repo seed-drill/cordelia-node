@@ -253,6 +253,7 @@ fn main() -> Result<(), Said> {
                 }
             }
             SecretCommand::Rm { name } => secret_cmd::rm(&cli.config, &name),
+            SecretCommand::Clear { file } => secret_cmd::clear(&cli.config, &file),
         },
         Some(Commands::Msg { what }) => match what {
             // Read before the command line was parsed: here only where
@@ -513,6 +514,7 @@ mod tests {
                 { "file": "a.md", "whose": "github-token", "took_too_long": false },
                 { "file": "b c.md", "whose": "login/work", "took_too_long": true },
                 { "file": "d.md", "whose": "later/kind", "took_too_long": false },
+                { "file": "e.md", "whose": "pin", "took_too_long": false, "forgotten": true },
             ],
         });
         let lines = super::stopped_by_secrets(&folder);
@@ -534,6 +536,16 @@ mod tests {
             lines[2].contains("the value of the secret later/kind"),
             "{}",
             lines[2]
+        );
+        assert!(
+            lines[3].contains("Use the secret pin with cordelia secret run once more."),
+            "{}",
+            lines[3]
+        );
+        assert!(
+            lines[3].ends_with("run cordelia secret clear /data/-work/memory/e.md"),
+            "{}",
+            lines[3]
         );
         assert_eq!(super::stopped_by_secrets(&json!({})), [""; 0]);
         let mut facts = super::indicator::Facts::default();
@@ -4674,6 +4686,7 @@ mod tests {
                 "fn print_sync_scope(",
                 "fn stopped_by_secrets(",
                 "fn stopped_says(",
+                "fn forgotten_says(",
                 "fn checking_says(",
                 "fn folder_state(",
             ],
@@ -4978,6 +4991,11 @@ mod tests {
                 "fn points_elsewhere(",
                 "fn added_says(",
                 "fn removed_says(",
+                "const LOGIN_NOT_KNOWN_YET",
+                "const NOT_CLEARED",
+                "fn not_stopped_says(",
+                "fn clears_says(",
+                "fn cleared_says(",
                 "fn list_lines(",
                 "fn not_read_says(",
                 "fn gives_says(",
@@ -4996,6 +5014,8 @@ mod tests {
                 "const NEEDS_A_NEWER_VERSION:",
                 "const NO_SUCH_SECRET:",
                 "const TOO_MANY:",
+                "const NOT_A_ROW:",
+                "fn other_key_says(",
             ],
         ),
         // The leak check (the same, rule 7).

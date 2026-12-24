@@ -1510,7 +1510,10 @@ pub(crate) fn stopped_by_secrets(folder: &serde_json::Value) -> Vec<String> {
                 Some(whose) => whose.to_string(),
                 None => format!("the secret {}", history_cmd::printable(kept)),
             };
-            stopped_says(&path, &whose, one["took_too_long"].as_bool() == Some(true))
+            match one["forgotten"] == true {
+                true => forgotten_says(&path, &whose),
+                false => stopped_says(&path, &whose, one["took_too_long"] == true),
+            }
         })
         .collect()
 }
@@ -1531,6 +1534,19 @@ fn stopped_says(path: &str, whose: &str, took_too_long: bool) -> String {
              Cordelia does not look for that secret in this file."
         ),
     }
+}
+
+/// What the status says of a file that a value stopped which the node has
+/// forgotten since, by a restart: it cannot see whether the value is out of it.
+fn forgotten_says(path: &str, whose: &str) -> String {
+    format!(
+        "not synced (it had the value of {whose} in it): {}\n    The node cannot check the file \
+         again, because it does not know the value any more.\n    Use {whose} with cordelia \
+         secret run once more. If the value is not in the file any more, it syncs then.\n    Or \
+         run cordelia secret clear {}",
+        short_path(path),
+        shell_arg(path)
+    )
 }
 
 /// What the status says while a check takes long enough to notice.

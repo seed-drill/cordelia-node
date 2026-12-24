@@ -107,7 +107,9 @@ fn a_stopped_file_is_let_go_or_deleted() {
     {
         let db = p.st.db.lock().unwrap();
         let path = p.mem.join("go.md").display().to_string();
-        assert!(p.st.secrets.leaks.clear(&db, &path).unwrap().is_some());
+        let whose = Whose::read("github-token").unwrap();
+        let cleared = p.st.secrets.leaks.clear(&db, &path, &whose).unwrap();
+        assert!(cleared.is_some());
     }
     std::fs::remove_file(p.mem.join("gone.md")).unwrap();
     let after = p.cycle();

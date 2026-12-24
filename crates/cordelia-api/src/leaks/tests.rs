@@ -75,9 +75,18 @@ impl Node {
         refused.map(|refused| refused.whose.kept())
     }
 
+    /// A person lets the file go, whatever stops it.
     fn clears(&self, name: &str) -> bool {
+        let stops = self.leaks.stopped().into_iter();
+        let mut stops = stops.filter(|(file, _)| file.name == name);
         let conn = self.db.lock().unwrap();
-        self.leaks.clear(&conn, &self.path(name)).unwrap().is_some()
+        stops.next().is_some_and(|(_, refused)| {
+            let path = self.path(name);
+            let another = whose("another");
+            assert_eq!(self.leaks.clear(&conn, &path, &another).unwrap(), None);
+            let cleared = self.leaks.clear(&conn, &path, &refused.whose);
+            cleared.unwrap() == Some(refused)
+        })
     }
 
     fn sweeps(&self, by_age: Option<i64>) {
@@ -172,6 +181,64 @@ fn a_stopped_file_stays_stopped_across_a_restart() {
     let stopped = node.leaks.stopped();
     let stopped: Vec<&str> = stopped.iter().map(|(file, _)| file.name.as_str()).collect();
     assert_eq!(stopped, ["other.md"]);
+}
+
+/// A forgotten value goes on to stop its file though an older value of the same
+/// secret is on disk: that one says nothing of it. The secret runs again, and
+/// the file is checked again, unchanged as it is.
+#[test]
+fn an_older_value_on_disk_does_not_let_a_forgotten_one_pass() {
+    let node = Node::new();
+    node.ran("pin", TOKEN);
+    node.ran("pin", PIN);
+    assert_eq!(node.stops("a.md", PIN).as_deref(), Some("pin"));
+    node.starts();
+    let forgotten = |node: &Node| node.leaks.stopped()[0].1.hash.is_none();
+    for text in [PIN, "an edit that nobody can judge", PIN] {
+        assert_eq!(node.stops("a.md", text).as_deref(), Some("pin"));
+        assert!(forgotten(&node));
+    }
+    node.ran("pin", PIN);
+    assert_eq!(node.stops("a.md", PIN).as_deref(), Some("pin"));
+    assert!(!forgotten(&node));
+}
+
+/// With another key every row is forgotten, and what they stopped stays so
+/// until the secret runs again.
+#[test]
+fn what_is_stopped_stays_so_under_another_key() {
+    let node = Node::new();
+    node.ran("one", TOKEN);
+    assert_eq!(node.stops("a.md", TOKEN).as_deref(), Some("one"));
+    let key = key_of(8);
+    {
+        let conn = node.db.lock().unwrap();
+        node.leaks.open(&conn, Some(key_of(8))).unwrap();
+    }
+    assert_eq!(node.stops("a.md", "it is gone").as_deref(), Some("one"));
+    {
+        let conn = node.db.lock().unwrap();
+        let rows = [(whose("one"), Row::of(&key, TOKEN.as_bytes()).unwrap())];
+        let given = node.leaks.given(&conn, &key.id(), &rows, NOW).unwrap();
+        assert_eq!(given, Given::Taken);
+    }
+    assert_eq!(node.stops("a.md", TOKEN).as_deref(), Some("one"));
+    assert_eq!(node.stops("a.md", "it is gone"), None);
+}
+
+/// Newer values of a secret push out first those that stop no file.
+#[test]
+fn a_value_that_stops_a_file_is_pushed_out_last() {
+    let node = Node::new();
+    let value = |n: i64| format!("an-invented-value-number-{n:02}");
+    node.ran_at("one", &value(0), NOW);
+    assert_eq!(node.stops("a.md", &value(0)).as_deref(), Some("one"));
+    for n in 1..12 {
+        node.ran_at("one", &value(n), NOW + n);
+    }
+    assert_eq!(node.stops("a.md", &value(0)).as_deref(), Some("one"));
+    assert_eq!(node.stops("b.md", &value(4)), None, "pushed out");
+    assert_eq!(node.stops("a.md", "it is gone"), None);
 }
 
 /// **A person lets a file go,** and the value that stopped it is not looked
@@ -308,27 +375,55 @@ fn rows_of_another_key_are_not_taken() {
 }
 
 /// An unchanged text is not checked again, until a value is added: seen by
-/// what is remembered of it, since a check says nothing of itself.
+/// when the last check ended.
 #[test]
 fn an_unchanged_text_is_not_checked_again() {
     let node = Node::new();
     node.ran("one", TOKEN);
-    let file = node.at("a.md");
+    let checked = || node.leaks.inner().checked_at;
+    for (name, text, stops) in [("a.md", TOKEN, Some("one")), ("b.md", "ordinary", None)] {
+        let before = checked();
+        assert_eq!(node.stops(name, text).as_deref(), stops);
+        let once = checked();
+        assert_ne!(once, before);
+        assert_eq!(node.stops(name, text).as_deref(), stops);
+        assert_eq!(checked(), once, "{name}");
+    }
+    let once = checked();
+    // The same value again adds nothing.
+    node.ran("one", TOKEN);
     assert_eq!(node.stops("a.md", TOKEN).as_deref(), Some("one"));
-    // Were it checked again, it would pass: no value is known now.
-    node.leaks.inner().known.clear();
-    assert_eq!(node.stops("a.md", TOKEN).as_deref(), Some("one"));
-    let looked = |leaks: &Leaks| leaks.inner().looked.get(&file).map(|looked| looked.change);
-    assert_eq!(looked(&node.leaks), Some(1));
+    assert_eq!(checked(), once);
     node.ran("two", LATER);
     assert_eq!(node.stops("a.md", TOKEN).as_deref(), Some("one"));
-    assert_eq!(
-        looked(&node.leaks),
-        Some(2),
-        "checked again with the new value"
-    );
-    node.leaks.published(&file);
-    assert_eq!(looked(&node.leaks), None);
+    assert_ne!(checked(), once, "checked again with the new value");
+    node.leaks.published(&node.at("a.md"));
+    assert!(!node.leaks.inner().looked.contains_key(&node.at("a.md")));
+}
+
+/// A value that is added while a file is checked for those before it is looked
+/// for too: the file does not pass by a check that began without it.
+#[test]
+fn a_value_that_is_added_during_a_check_is_looked_for() {
+    let node = Node::new();
+    node.ran("site", "https://an-invented-user@errors.example.com");
+    // Not so many that the check ends by its cap.
+    let page: String = (0..900)
+        .map(|n| format!("- a link to a page of https://{n:06}.example.com\n"))
+        .collect();
+    assert_eq!(node.stops("before.md", &page), None);
+    let text = format!("{page}{TOKEN}\n");
+    let last = node.leaks.inner().checked_at;
+    std::thread::scope(|scope| {
+        let stops = scope.spawn(|| node.stops("a.md", &text));
+        while node.leaks.inner().checking.is_none() {
+            assert_eq!(node.leaks.inner().checked_at, last, "the check was missed");
+            std::thread::yield_now();
+        }
+        node.ran("github", TOKEN);
+        assert_eq!(node.leaks.inner().checked_at, last, "the check still ran");
+        assert_eq!(stops.join().unwrap().as_deref(), Some("github"));
+    });
 }
 
 /// A text that takes too long is stopped as one that holds a value is, for

@@ -163,6 +163,9 @@ pub struct HoldsASecret {
     /// Whether the check of the file took too long, and most of that for this
     /// value: whether the file holds it is not known then.
     pub took_too_long: bool,
+    /// Whether the value is known no more: the file held it when it was last
+    /// checked, and stays here until the secret runs again.
+    pub forgotten: bool,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -2571,6 +2574,7 @@ fn apply(
             file: key.to_string(),
             whose: refused.whose.kept(),
             took_too_long: refused.why == leaks::Why::TookTooLong,
+            forgotten: refused.hash.is_none(),
         });
         Ok(true)
     };

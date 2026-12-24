@@ -253,12 +253,14 @@ fn runs(device: &Node, script: &str) -> (String, String, Option<i32>) {
     )
 }
 
+/// The files of a login that are there. The lock is none, and nor is the key
+/// of the leak check, which the node makes.
 fn login_files(device: &Node) -> Vec<String> {
     let secrets = device.data_dir().join("secrets");
     let mut names: Vec<String> = std::fs::read_dir(secrets)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name != "work.lock")
+        .filter(|name| name != "work.lock" && name != "check.key")
         .collect();
     names.sort();
     names

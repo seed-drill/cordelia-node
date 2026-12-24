@@ -208,6 +208,58 @@ fn a_value_is_found_after_a_word_that_could_be_more_of_it() {
     }
 }
 
+/// **The check finds each form that the cleaning of a run's output finds**
+/// (`secret_forms`, rule 5), but one line of a value of several, which has no
+/// row. Two of the cleaning's forms of base64 are only that part of a longer
+/// text's which the value alone decides: the longer text is what stands in a
+/// memory file, and is found.
+#[test]
+fn each_form_that_a_run_cleans_is_found() {
+    use cordelia_core::secret_forms::{lines, plain, wrapped as wrapped_forms};
+    let values = [TOKEN, URL, WORDS, KEY.trim(), "8 bytes!"];
+    let rows = rows(&values);
+    let key = key();
+    let check = Check::of(&key, &rows);
+    for (at, value) in values.iter().enumerate() {
+        let is_found = |form: &[u8]| check.look(&[form]) == Found::Value(at);
+        let bytes = value.as_bytes();
+        let lines = lines(bytes);
+        let (mut found, mut within) = (0, 0);
+        for form in plain(bytes) {
+            let shown = String::from_utf8_lossy(&form).into_owned();
+            // The cleaning tries each set of plain characters with each way to
+            // write a space. No tool writes a space and a `+` both as `+`:
+            // nobody could read that back.
+            let is_no_tools = value.contains(' ')
+                && value.contains('+')
+                && !shown.contains(' ')
+                && !shown.contains("%20")
+                && !shown.contains("%2B")
+                && !shown.contains("%2b");
+            assert!(
+                is_found(&form) || lines.contains(&form) || is_no_tools,
+                "{shown}"
+            );
+            found += 1;
+        }
+        let longer: Vec<String> = (0..3)
+            .flat_map(|before| {
+                let text = format!("{}{value}, and more", &"abc"[..before]);
+                [STANDARD, URL_SAFE].map(|alphabet| base64(text.as_bytes(), alphabet, true))
+            })
+            .collect();
+        for form in wrapped_forms(bytes) {
+            let shown = std::str::from_utf8(&form).unwrap();
+            if !is_found(&form) {
+                let whole = longer.iter().find(|text| text.contains(shown));
+                assert!(is_found(whole.unwrap().as_bytes()), "{shown}");
+                within += 1;
+            }
+        }
+        assert!(found >= 48 && within <= 6, "{value:?}: {found}, {within}");
+    }
+}
+
 /// A value of 8 bytes has a row, and one of 7 has none, whatever space is
 /// around it. A value is looked for less that space.
 #[test]

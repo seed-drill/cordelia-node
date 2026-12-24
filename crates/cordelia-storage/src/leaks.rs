@@ -163,8 +163,9 @@ pub enum Why {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
     pub whose: Whose,
-    /// The hash of the value's row. `None` where it is not known: the value
-    /// is too short for a row on disk, and the node restarted since.
+    /// The hash of the value's row. `None` where the row is known no more: the
+    /// value is too short for a row on disk and the node restarted since, or
+    /// the check has another key now, or newer values pushed it out.
     pub hash: Option<[u8; 32]>,
     pub why: Why,
 }
@@ -212,6 +213,17 @@ pub fn refuse(
             on_disk(row).then_some(row.hash),
             why as i64
         ],
+    )
+    .map(|_| ())
+    .map_err(storage)
+}
+
+/// The row of `hash` is known no more, or none is where `hash` is `None`: a
+/// file that it stops stays stopped, for the value of that secret.
+pub fn forget_what_stops(conn: &Connection, hash: Option<&[u8; 32]>) -> Result<(), CordeliaError> {
+    conn.execute(
+        "UPDATE secret_refused SET hash = NULL WHERE ?1 IS NULL OR hash = ?1",
+        params![hash],
     )
     .map(|_| ())
     .map_err(storage)

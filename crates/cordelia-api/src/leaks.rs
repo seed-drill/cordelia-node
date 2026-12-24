@@ -20,13 +20,14 @@
 //! **A memory file that is stopped loses nothing.** It stays in its folder as
 //! it is, and the other devices keep its last version. The node remembers it
 //! across a restart, and it passes once a version of it was checked with that
-//! value's row known. Or a person lets it go ([`Leaks::clear`]).
+//! value's row known. Where the row was forgotten, that is once the secret ran
+//! again. Or a person lets the file go ([`Leaks::clear`]).
 //!
 //! What a device writes again that was sealed before is not checked, on
 //! purpose: a carry, a message sent again, and a line of the index that is
 //! put back. A check there could stop a removal's carry from finishing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -39,11 +40,12 @@ use cordelia_core::lock::TimedLock;
 use cordelia_core::protocol::{
     MAX_ENTRY_NAME_AND_VALUE_BYTES, SECRET_ROW_DAYS, SECRET_ROWS_PER_NAME,
 };
-use cordelia_crypto::leak::{Check, CheckKey, Found, Row};
+use cordelia_crypto::leak::{Check, CheckKey, Found};
 use cordelia_crypto::sha256;
-use cordelia_storage::leaks::{self as kept, Known, on_disk};
+use cordelia_storage::leaks::{self as kept, Known};
 use cordelia_storage::meta;
 
+pub use cordelia_crypto::leak::Row;
 pub use cordelia_storage::leaks::{File, Refused, Whose, Why};
 
 use crate::error::ApiError;
@@ -62,6 +64,8 @@ struct Inner {
     /// a row, and none is known.
     key: Option<Arc<CheckKey>>,
     known: Vec<Known>,
+    /// Whose values ran since this node started.
+    ran: BTreeSet<Whose>,
     /// How many times what is looked for changed: a value was added, or a
     /// person let a file go. What a text came to before is asked again after.
     change: u64,
@@ -114,6 +118,7 @@ impl Leaks {
                 known = kept::rows(conn)?;
             } else {
                 kept::forget_all(conn)?;
+                kept::forget_what_stops(conn, None)?;
                 meta::set(conn, meta::SECRET_CHECK_KEY, &id)?;
             }
         }
@@ -134,7 +139,9 @@ impl Leaks {
     /// they were made with.
     ///
     /// Each secret keeps `SECRET_ROWS_PER_NAME` values: a new one pushes out
-    /// the one of the same secret that ran longest ago, and never another's.
+    /// the one of the same secret that ran longest ago, and never another's. One
+    /// that stops a file goes last, since without it nobody knows whether the
+    /// file still has it.
     pub fn given(
         &self,
         conn: &Connection,
@@ -154,18 +161,28 @@ impl Leaks {
                 ran_at: now,
             };
             kept::keep(conn, &known)?;
+            // What a forgotten value of it stops is checked again.
+            if inner.ran.insert(whose.clone()) {
+                inner.change += 1;
+            }
             let ran_before = |one: &&mut Known| of_it(one) && one.row == *row;
             if let Some(before) = inner.known.iter_mut().find(ran_before) {
                 before.ran_at = now;
                 continue;
             }
             while inner.known.iter().filter(|one| of_it(one)).count() >= SECRET_ROWS_PER_NAME {
+                let stops = inner.stops();
                 let ours = (0..inner.known.len()).filter(|at| of_it(&inner.known[*at]));
-                let Some(oldest) = ours.min_by_key(|at| inner.known[*at].ran_at) else {
+                let last = |at: &usize| {
+                    let one = &inner.known[*at];
+                    (stops.contains(&one.row.hash), one.ran_at)
+                };
+                let Some(oldest) = ours.min_by_key(last) else {
                     break;
                 };
                 let gone = inner.known.remove(oldest);
                 kept::forget(conn, &gone.whose, &gone.row)?;
+                inner.forget_what_stops(conn, &gone.row.hash)?;
             }
             inner.known.push(known);
             inner.change += 1;
@@ -223,7 +240,7 @@ impl Leaks {
         text: &str,
         hash: [u8; 32],
     ) -> Result<Option<Option<Refused>>, CordeliaError> {
-        let (key, known, change, before) = {
+        let (key, known, change, before, passes) = {
             let mut inner = self.inner();
             if let Some(looked) = inner.looked.get(file)
                 && (looked.text, looked.change) == (hash, inner.change)
@@ -235,11 +252,13 @@ impl Leaks {
                 None => Vec::new(),
             };
             let before = inner.stopped.get(file).cloned();
+            // It passes only where the value that stopped it is looked for.
+            let passes = before.as_ref().is_none_or(|before| inner.is_known(before));
             if known.is_empty() && before.is_none() {
                 return Ok(Some(None));
             }
             inner.checking = Some((file.clone(), Instant::now()));
-            (inner.key.clone(), known, inner.change, before)
+            (inner.key.clone(), known, inner.change, before, passes)
         };
         let texts = [file.name.as_bytes(), text.as_bytes()];
         let found = key.and_then(|key| looks(&key, &known, &texts));
@@ -255,8 +274,7 @@ impl Leaks {
                 hash: Some(known.row.hash),
                 why: *why,
             }),
-            // It passes only where the value that stopped it was looked for.
-            None => before.clone().filter(|before| !is_known(before, &known)),
+            None => before.clone().filter(|_| !passes),
         };
         // Whoever changes what is looked for has the database's lock.
         let conn = (came_to != before).then(|| db.lock().unwrap_or_else(|e| e.into_inner()));
@@ -292,17 +310,24 @@ impl Leaks {
 
     /// A person lets the file at `path` go: it is checked again, and the value
     /// that stopped it is not looked for in it any more. What stopped it, or
-    /// `None` where nothing did.
+    /// `None` where no value of `whose` did: what stops it now is not what the
+    /// person was shown.
     ///
     /// That holds until the secret has another value. For a value whose row
     /// is not on disk, it holds until the node restarts.
-    pub fn clear(&self, conn: &Connection, path: &str) -> Result<Option<Refused>, CordeliaError> {
+    pub fn clear(
+        &self,
+        conn: &Connection,
+        path: &str,
+        whose: &Whose,
+    ) -> Result<Option<Refused>, CordeliaError> {
         let mut inner = self.inner();
         let is_it = |file: &&File| file.path() == Path::new(path);
         let Some(file) = inner.stopped.keys().find(is_it).cloned() else {
             return Ok(None);
         };
-        let Some(refused) = inner.stopped.get(&file).cloned() else {
+        let stops = inner.stopped.get(&file).filter(|one| one.whose == *whose);
+        let Some(refused) = stops.cloned() else {
             return Ok(None);
         };
         let of_it = |known: &&Known| Some(known.row.hash) == refused.hash;
@@ -370,7 +395,7 @@ impl Leaks {
             return Ok(());
         };
         let before = now - i64::from(SECRET_ROW_DAYS) * 24 * 60 * 60;
-        let stops: HashSet<[u8; 32]> = inner.stopped.values().filter_map(|r| r.hash).collect();
+        let stops = inner.stops();
         let is_old = |one: &Known| one.ran_at < before && !stops.contains(&one.row.hash);
         for old in kept::rows(conn)?.iter().filter(|one| is_old(one)) {
             kept::forget(conn, &old.whose, &old.row)?;
@@ -386,6 +411,34 @@ impl Inner {
         self.known
             .iter()
             .filter(|known| !self.cleared.contains(&(file.clone(), known.row.hash)))
+    }
+
+    /// Whether the value that stopped a file is known: by its row, or, where
+    /// that was forgotten, since the secret ran again. An older value of the
+    /// secret that is still on disk says nothing of a forgotten one.
+    fn is_known(&self, stopped: &Refused) -> bool {
+        match stopped.hash {
+            Some(hash) => self.known.iter().any(|one| one.row.hash == hash),
+            None => self.ran.contains(&stopped.whose),
+        }
+    }
+
+    /// The hash of each row that stops a file.
+    fn stops(&self) -> HashSet<[u8; 32]> {
+        self.stopped.values().filter_map(|r| r.hash).collect()
+    }
+
+    /// The row of `hash` is known no more: what it stops waits for the secret
+    /// to run again.
+    fn forget_what_stops(
+        &mut self,
+        conn: &Connection,
+        hash: &[u8; 32],
+    ) -> Result<(), CordeliaError> {
+        for refused in self.stopped.values_mut() {
+            refused.hash = refused.hash.filter(|stops| stops != hash);
+        }
+        kept::forget_what_stops(conn, Some(hash))
     }
 
     /// Forget what a person let go of each row that is known no more.
@@ -452,17 +505,6 @@ fn looks(key: &CheckKey, known: &[Known], texts: &[&[u8]]) -> Option<(Known, Why
         Found::Value(at) => Some((known[at].clone(), Why::Holds)),
         Found::TooMuch(at) => Some((known[at].clone(), Why::TookTooLong)),
     }
-}
-
-/// Whether the value that stopped a file is among `known`.
-///
-/// After a restart, the row of a value that is too short for the disk has no
-/// hash. It is known again once that secret ran with such a value.
-fn is_known(stopped: &Refused, known: &[Known]) -> bool {
-    known.iter().any(|one| match stopped.hash {
-        Some(hash) => one.row.hash == hash,
-        None => one.whose == stopped.whose && !on_disk(&one.row),
-    })
 }
 
 #[cfg(test)]
