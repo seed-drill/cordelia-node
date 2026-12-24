@@ -701,6 +701,7 @@ dependencies = [
  "hex",
  "libc",
  "quinn",
+ "ring",
  "rusqlite",
  "rustix",
  "serde",

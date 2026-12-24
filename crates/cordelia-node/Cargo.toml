@@ -23,7 +23,12 @@ actix-web = { workspace = true }
 actix-server = { workspace = true }
 rusqlite = { workspace = true, features = ["hooks"] }
 clap = { workspace = true }
-serde_json = { workspace = true }
+# What `bao` answers has a secret's value in it: `raw_value` finds where
+# the value stands, and copies nothing (decision 2026-12-22 (secrets)).
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
+# The binding of a vault's login: an HMAC, and a hash of its CA file.
+ring = { workspace = true }
 hex = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -38,9 +43,10 @@ zeroize = { workspace = true }
 # is typed, and the machine's name for a device's label. And the free room
 # on a volume, before a copy of the database is begun there, and the
 # connection to the local API's socket (`fs` and `net`: features of the
-# same crate, which add none to the build).
+# same crate, which add none to the build). And what a program that is given
+# a secret writes, read as it comes (`event` and `pipe`).
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["termios", "stdio", "system", "process", "fs", "net"] }
+rustix = { version = "1", features = ["termios", "stdio", "system", "process", "fs", "net", "event", "pipe"] }
 # Whose process is at the other end of the local API's socket (decision
 # 2026-12-23 (socket), rule 2); and, on macOS, a process that holds a
 # recovery phrase denies that it be attached to.

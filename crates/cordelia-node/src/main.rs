@@ -40,6 +40,7 @@ mod p2p;
 mod person_cmd;
 mod recover_cmd;
 mod relay_entries;
+mod secret_cmd;
 mod shared_cmd;
 mod start_cmd;
 mod status_cmd;
