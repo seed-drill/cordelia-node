@@ -1,5 +1,6 @@
-//! The three signals that ask a command to stop, caught: an interrupt, a
-//! terminate and a hang-up (decision 2026-12-22 (secrets), rule 4).
+//! The signals that would end a command, caught: an interrupt, a quit, a
+//! terminate, a hang-up, the two that are for a program's own use, and the
+//! alarm (decision 2026-12-22 (secrets), rule 4).
 //!
 //! A run passes them on to its program, and a login that is asked to stop
 //! takes its files away first. Each needs a signal to be a thing that is
@@ -16,8 +17,18 @@ use std::process::{Child, Command, ExitStatus};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-/// The signals that are caught.
-const CAUGHT: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+/// The signals that are caught: each that a program sends another, and that
+/// ends one that does not catch it. A run that ended by one would leave its
+/// program running, with a value and with nothing to read what it writes.
+const CAUGHT: [libc::c_int; 7] = [
+    libc::SIGINT,
+    libc::SIGQUIT,
+    libc::SIGTERM,
+    libc::SIGHUP,
+    libc::SIGUSR1,
+    libc::SIGUSR2,
+    libc::SIGALRM,
+];
 
 /// Where the handler writes: the pipe's one end, for the life of the
 /// process once [`catch`] has made it.
@@ -31,17 +42,17 @@ const BY_THE_SYSTEM: u8 = 0x80;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Signal {
     pub number: i32,
-    /// An interrupt that was typed at the terminal. **The terminal sends
-    /// that to every program in its foreground,** so to the one that a run
-    /// started too. Many programs take a second interrupt as the order to
-    /// stop at once and leave their work undone, so it is not sent twice.
+    /// An interrupt or a quit that was typed at the terminal. **The terminal
+    /// sends that to every program in its foreground,** so to the one that a
+    /// run started too. Many programs take a second interrupt as the order
+    /// to stop at once and leave their work undone, so it is not sent twice.
     pub typed: bool,
 }
 
 /// The signals that come, in their order.
 pub struct Signals(OwnedFd);
 
-/// Catch the three signals from here on. Once for a process.
+/// Catch the signals from here on. Once for a process.
 pub fn catch() -> io::Result<Signals> {
     let (reads, writes) = std::io::pipe()?;
     // A handler never waits: were the pipe full, thousands of signals wait
@@ -127,7 +138,7 @@ impl Signals {
         let by_the_system = byte[0] & BY_THE_SYSTEM != 0;
         Some(Signal {
             number,
-            typed: number == libc::SIGINT
+            typed: matches!(number, libc::SIGINT | libc::SIGQUIT)
                 && by_the_system
                 && (cfg!(target_os = "linux") || in_the_foreground()),
         })
@@ -165,37 +176,58 @@ pub enum Taken {
     ByNone,
 }
 
+/// Why a program was not started ([`Program::starts`]).
+#[derive(Debug)]
+pub enum NotStarted {
+    /// The system did not start it.
+    Because(io::Error),
+    /// A signal came first, which no program took ([`Taken::ByNone`]).
+    Stopped,
+}
+
 impl Program {
-    /// Start the program that `command` is.
-    pub fn starts(&self, command: &mut Command) -> io::Result<Child> {
+    /// Start the program that `command` is, unless a signal has come that
+    /// ends the command itself: whoever took that signal ends this process,
+    /// and a program that was started meanwhile would run on without it.
+    pub fn starts(&self, command: &mut Command) -> Result<Child, NotStarted> {
         let mut stands = self.stands();
-        let child = command.spawn()?;
+        if *stands != Stands::NotStarted {
+            return Err(NotStarted::Stopped);
+        }
+        let child = command.spawn().map_err(NotStarted::Because)?;
         *stands = Stands::Runs(child.id());
         Ok(child)
     }
 
-    /// Wait until `child`, which this started, has ended. The system keeps
-    /// its number for it until it is waited for, and nothing is sent to that
-    /// number after: so no signal reaches a program that was given the same
-    /// number since.
+    /// Wait until `child`, which this started, has ended.
     pub fn ends(&self, child: &mut Child) -> io::Result<ExitStatus> {
         use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
-        if let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
+        let pid = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
+        let has_ended = || {
             let ended = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
-            while matches!(
-                waitid(WaitId::Pid(pid), ended),
-                Err(rustix::io::Errno::INTR)
-            ) {}
-        }
+            while let Some(pid) = pid
+                && let Err(rustix::io::Errno::INTR) = waitid(WaitId::Pid(pid), ended)
+            {}
+        };
+        self.ends_by(has_ended, || child.wait())
+    }
+
+    /// [`Self::ends`], by its two steps. `has_ended` waits until the program
+    /// has ended, and leaves it its number. `lets_go` frees the number, which
+    /// the system may then give to another program. **Between them nothing
+    /// more is sent to it:** so no signal reaches that other one.
+    fn ends_by<T>(&self, has_ended: impl FnOnce(), lets_go: impl FnOnce() -> T) -> T {
+        has_ended();
         *self.stands() = Stands::Ended;
-        child.wait()
+        lets_go()
     }
 
     /// Pass `signal` on, where the program runs. One that was typed is there
     /// already, unless the program was being started as it came: then it may
-    /// have missed it, and has it from here.
+    /// have missed it, and has it from here. Where none runs, none is started
+    /// after this either.
     pub fn takes(&self, signal: Signal) -> Taken {
-        let (stands, was_starting) = match self.0.try_lock() {
+        let (mut stands, was_starting) = match self.0.try_lock() {
             Ok(stands) => (stands, false),
             Err(_) => (self.stands(), true),
         };
@@ -206,7 +238,10 @@ impl Program {
                 }
                 Taken::ByTheProgram
             }
-            Stands::NotStarted | Stands::Ended => Taken::ByNone,
+            Stands::NotStarted | Stands::Ended => {
+                *stands = Stands::Ended;
+                Taken::ByNone
+            }
         }
     }
 
@@ -255,8 +290,7 @@ mod tests {
         turn
     }
 
-    /// Each of the three is caught once, in its order, and says which it
-    /// is; and one that a program sent is not taken for a key that was
+    /// Each is caught once, in its order, and says which it is; and one that a program sent is not taken for a key that was
     /// typed. One that is ignored stays ignored.
     #[test]
     fn a_signal_is_read_and_one_that_was_ignored_stays_so() {
@@ -265,11 +299,11 @@ mod tests {
         // SAFETY: it sets what the process does with a signal, and no more.
         unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
         let signals = catch().unwrap();
-        for number in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+        for number in CAUGHT {
             // SAFETY: a signal to this process, which catches or ignores it.
             unsafe { libc::raise(number) };
         }
-        for number in [libc::SIGTERM, libc::SIGINT, libc::SIGTERM] {
+        for number in CAUGHT.into_iter().filter(|n| *n != libc::SIGHUP) {
             let typed = false;
             assert_eq!(signals.next(), Some(Signal { number, typed }));
         }
@@ -278,8 +312,8 @@ mod tests {
         unsafe { libc::signal(libc::SIGHUP, libc::SIG_DFL) };
     }
 
-    /// A signal goes to the program while it runs, and to none before it
-    /// starts and after it ended. One that was typed is not sent twice.
+    /// A signal goes to the program while it runs, and to none after it ended.
+    /// One that was typed is not sent twice.
     #[test]
     fn a_signal_goes_to_the_program_while_it_runs() {
         use std::io::{BufRead, BufReader};
@@ -289,7 +323,6 @@ mod tests {
             typed: false,
         };
         let program = Program::default();
-        assert_eq!(program.takes(sent(libc::SIGTERM)), Taken::ByNone);
         let mut command = Command::new("/bin/sh");
         command
             .args([
@@ -318,7 +351,92 @@ mod tests {
         assert_eq!(program.takes(sent(libc::SIGTERM)), Taken::ByNone);
         let not_there = &mut Command::new("/no/such/program");
         let program = Program::default();
-        assert!(program.starts(not_there).is_err());
+        let why = program.starts(not_there).unwrap_err();
+        assert!(matches!(why, NotStarted::Because(_)), "{why:?}");
         assert_eq!(program.takes(sent(libc::SIGTERM)), Taken::ByNone);
+    }
+
+    /// **A signal that comes before the program starts keeps it from
+    /// starting:** it ends the command, and a program that was started in
+    /// that moment would run on, with a value and with nobody to read it.
+    #[test]
+    fn a_program_is_not_started_once_a_signal_has_come() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("started");
+        let program = Program::default();
+        let signal = Signal {
+            number: libc::SIGTERM,
+            typed: false,
+        };
+        assert_eq!(program.takes(signal), Taken::ByNone);
+        let started = program.starts(Command::new("/usr/bin/touch").arg(&mark));
+        assert!(matches!(started, Err(NotStarted::Stopped)), "{started:?}");
+        assert!(!mark.exists());
+    }
+
+    /// **An interrupt that is typed while the program starts is sent on:**
+    /// the terminal may have sent it before the program was there. The start
+    /// is held here at its middle, where the lock is.
+    #[test]
+    fn an_interrupt_typed_while_the_program_starts_is_sent_on() {
+        use std::io::{BufRead, BufReader};
+        let _turn = a_turn();
+        let program = Program::default();
+        let mut stands = program.stands();
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "trap 'echo int; exit 3' INT; echo ready; while :; do /bin/sleep 0.05; done",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert_eq!(lines.next().unwrap().unwrap(), "ready");
+        std::thread::scope(|scope| {
+            let (asks, asked) = std::sync::mpsc::channel();
+            let program = &program;
+            let taken = scope.spawn(move || {
+                asks.send(()).unwrap();
+                program.takes(Signal {
+                    number: libc::SIGINT,
+                    typed: true,
+                })
+            });
+            asked.recv().unwrap();
+            // It has found the lock taken by now, and waits for it.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(!taken.is_finished());
+            *stands = Stands::Runs(child.id());
+            drop(stands);
+            assert_eq!(taken.join().unwrap(), Taken::ByTheProgram);
+        });
+        assert_eq!(lines.next().unwrap().unwrap(), "int");
+        assert_eq!(child.wait().unwrap().code(), Some(3));
+    }
+
+    /// **Nothing is sent to a program's number once the system may give it to
+    /// another:** a program that ended is marked so before its number is
+    /// freed, and not before it has ended.
+    #[test]
+    fn nothing_is_sent_to_a_number_that_was_freed() {
+        let program = Program::default();
+        let mut child = program
+            .starts(Command::new("/bin/sleep").arg("600"))
+            .unwrap();
+        let signal = Signal {
+            number: libc::SIGTERM,
+            typed: false,
+        };
+        let ended = program.ends_by(
+            || assert_eq!(program.takes(signal), Taken::ByTheProgram),
+            || {
+                // Its number is still its own here, and is not after.
+                assert_eq!(program.takes(signal), Taken::ByNone);
+                child.wait()
+            },
+        );
+        assert_eq!(ended.unwrap().code(), None, "the first signal ended it");
+        assert_eq!(program.takes(signal), Taken::ByNone);
     }
 }

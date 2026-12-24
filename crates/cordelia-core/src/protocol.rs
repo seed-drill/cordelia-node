@@ -3489,6 +3489,13 @@ pub const SECRET_CLEAN_MIN_BYTES: usize = 8;
 /// value is hidden with it.
 pub const SECRET_CLEAN_LINE_MIN_BYTES: usize = 16;
 
+/// The fewest characters of a wrapped base64 or hex of a value that a run
+/// holds back where a read ends at a line's end (rule 5). Fewer are written,
+/// and the search goes on from them: many an ordinary line ends in a
+/// character that such a form begins with, and "port 8080" would show as
+/// "port 808" for as long as the program is quiet.
+pub const SECRET_CLEAN_WRAP_HELD_MIN_BYTES: usize = 4;
+
 /// The most names in the line that a session starts with (rule 6).
 pub const SECRET_SESSION_NAMES_MAX: usize = 20;
 
@@ -5388,6 +5395,7 @@ mod tests {
         assert_eq!(SECRET_BAO_TIMEOUT_SECS, 10);
         assert_eq!(SECRET_CLEAN_MIN_BYTES, 8);
         assert_eq!(SECRET_CLEAN_LINE_MIN_BYTES, 16);
+        assert_eq!(SECRET_CLEAN_WRAP_HELD_MIN_BYTES, 4);
         assert_eq!(SECRET_SESSION_NAMES_MAX, 20);
         // The parts of the usual reference fit with room to spare: a vault's
         // name, a mount and a field of one segment, and four segments of

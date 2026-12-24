@@ -39,7 +39,7 @@ use bao::{Places, Vault};
 use clean::Forms;
 use login::{Has, Login};
 use refusal::{HOW_A_LOGIN_IS_MADE, Refusal};
-use signals::{Program, Signals};
+use signals::{NotStarted, Program, Signals};
 
 /// This device, as a command of secrets sees it: its configuration, read
 /// again by each command, and the places in its data directory.
@@ -198,6 +198,9 @@ pub fn login(config_path: &str, vault: &str) -> anyhow::Result<()> {
         Has::None | Has::NotAgreeing(_) | Has::Login(_) => {}
     }
     device.places.with_an_empty_home()?;
+    if crashes_are_written_down(core_pattern().as_deref()) {
+        println!("{CRASHES_ARE_WRITTEN_DOWN}");
+    }
     if !at.yes(&login_goes_to(&vault))? {
         anyhow::bail!(NO_LOGIN_MADE);
     }
@@ -218,6 +221,36 @@ pub fn login(config_path: &str, vault: &str) -> anyhow::Result<()> {
     println!("{}", logged_in_says(&making.name, &login, now()));
     Ok(())
 }
+
+/// Where the kernel of this machine sends the dump of a program that
+/// crashes, on Linux.
+fn core_pattern() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/core_pattern").ok()
+}
+
+/// Whether the dump of a program that has a secret is written down whatever
+/// its core-file limit is: where the pattern begins with `@`, the kernel
+/// hands each dump to a socket and asks for no limit (Linux 6.16 and later,
+/// `fs/coredump.c`). systemd listens there from its version 262, and keeps
+/// the program's variables with the dump. A pattern that pipes to a program,
+/// or that names a file, is held to the limit that a run sets.
+fn crashes_are_written_down(core_pattern: Option<&str>) -> bool {
+    core_pattern.is_some_and(|pattern| pattern.starts_with('@'))
+}
+
+/// What `secret login` says of it, once, before the first yes.
+const CRASHES_ARE_WRITTEN_DOWN: &str = "\
+! If a program crashes, this system writes its memory and its variables to disk. For a program \
+that has a secret, the value is among them, and Cordelia cannot stop that. With systemd, they go \
+to the journal and to /var/lib/systemd/coredump. To stop it, run this once on this machine:\n  \
+sudo systemctl disable --now systemd-coredumpd.service\nCrashes are then kept the way they were \
+before, and Cordelia keeps a program with a secret out. Until then, cordelia secret list shows a \
+line about it.\n";
+
+/// The line of `secret list` about it.
+const CRASHES_IN_THE_LIST: &str = "\
+! If a program with a secret crashes, this system writes the value to disk. To stop it, run this \
+once: sudo systemctl disable --now systemd-coredumpd.service";
 
 /// A login that is being made. **Its files are taken away on every way out
 /// but one:** the person's last yes, after which it is kept.
@@ -246,7 +279,11 @@ impl Making {
             // The terminal is `bao`'s for this: it asks for the token, shows
             // nothing of it, and writes it to the vault's own token file.
             let mut command = vault.command(&self.places, &["login", "-no-print"])?;
-            let mut child = self.bao.starts(&mut command).map_err(|_| vault.not_run())?;
+            let started = self.bao.starts(&mut command);
+            let mut child = started.map_err(|not| match not {
+                NotStarted::Because(_) => anyhow::Error::from(vault.not_run()),
+                NotStarted::Stopped => anyhow::anyhow!(NO_LOGIN_MADE),
+            })?;
             if !self.bao.ends(&mut child)?.success() {
                 return Err(Refusal::LoginNotMade(self.name.clone()).into());
             }
@@ -532,7 +569,7 @@ fn found_says(long: usize, short: bool) -> String {
 fn short_says() -> String {
     format!(
         "It is too short to hide where a program prints it: fewer than \
-         {SECRET_CLEAN_MIN_BYTES} bytes, without a line end."
+         {SECRET_CLEAN_MIN_BYTES} bytes, without the space around it."
     )
 }
 
@@ -585,14 +622,16 @@ fn removed_says(name: &SecretName) -> String {
 pub fn list(config_path: &str) -> anyhow::Result<()> {
     note_another_version(config_path);
     let answer = asks(config_path, "list", json!({}))?;
-    for line in list_lines(&answer, now()) {
+    let written_down = crashes_are_written_down(core_pattern().as_deref());
+    for line in list_lines(&answer, now(), written_down) {
         println!("{line}");
     }
     Ok(())
 }
 
-/// The lines of `secret list`, from what the node answered.
-fn list_lines(answer: &Value, now: i64) -> Vec<String> {
+/// The lines of `secret list`, from what the node answered, and whether this
+/// system writes down a crash ([`crashes_are_written_down`]).
+fn list_lines(answer: &Value, now: i64, written_down: bool) -> Vec<String> {
     let mut lines = Vec::new();
     if answer["on"] == false {
         lines.push("Secrets are off on this device, so no program gets one.".into());
@@ -604,6 +643,8 @@ fn list_lines(answer: &Value, now: i64) -> Vec<String> {
              add <name> --vault <vault> --path <path> --field <field>"
                 .into(),
         );
+    } else if written_down {
+        lines.push(CRASHES_IN_THE_LIST.into());
     }
     for secret in secrets {
         lines.push(secret["name"].as_str().unwrap_or_default().into());
@@ -824,6 +865,39 @@ mod tests {
         let line = says(bad).unwrap();
         assert!(line.contains("values: a. To give"), "{line}");
         assert!(!line.contains('\n'));
+    }
+
+    /// Where the kernel hands each dump to a socket, no limit of a run's keeps
+    /// a value out of it: a login says so, and how to stop it, and the list
+    /// has one line of it. For any other pattern neither says anything.
+    #[test]
+    fn a_system_that_writes_down_each_crash_is_warned_of() {
+        for (pattern, written) in [
+            (Some("@@/run/systemd/coredumpd/kernel\n"), true),
+            (Some("@/run/a.sock\n"), true),
+            (Some("|/usr/lib/systemd/systemd-coredump %P %u\n"), false),
+            (Some("core\n"), false),
+            (Some("/var/crash/core.%p\n"), false),
+            (Some(""), false),
+            (None, false),
+        ] {
+            assert_eq!(crashes_are_written_down(pattern), written, "{pattern:?}");
+        }
+        let one = json!({ "on": true, "passed_over": 0, "secrets": [
+            { "name": "a", "set_at": 0, "short": false,
+              "at": { "vault": "work", "mount": "m", "path": "p", "field": "f" } },
+        ]});
+        let none = json!({ "on": true, "passed_over": 0, "secrets": [] });
+        let about = |answer: &Value, written_down| {
+            let lines = list_lines(answer, 0, written_down);
+            lines.iter().filter(|line| line.contains("crashes")).count()
+        };
+        assert_eq!((about(&one, true), about(&one, false)), (1, 0));
+        assert_eq!(about(&none, true), 0, "there is no value to write");
+        let stops = "sudo systemctl disable --now systemd-coredumpd.service";
+        assert!(CRASHES_IN_THE_LIST.contains(stops) && !CRASHES_IN_THE_LIST.contains('\n'));
+        assert!(CRASHES_ARE_WRITTEN_DOWN.contains(stops));
+        assert!(CRASHES_ARE_WRITTEN_DOWN.contains("/var/lib/systemd/coredump"));
     }
 
     /// A run's line names each secret, its vault and the program, and stays

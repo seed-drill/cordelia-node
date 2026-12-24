@@ -37,21 +37,18 @@ impl SecretValue {
         self.0.len()
     }
 
-    /// The value less one line end at its end, if it has one: what a
-    /// program prints of it, and what its forms are made from (rule 5). A
-    /// line end is `\n`, or `\r\n`.
-    pub fn less_a_line_end(&self) -> &[u8] {
-        let bytes = self.bytes();
-        match bytes.strip_suffix(b"\n") {
-            Some(less) => less.strip_suffix(b"\r").unwrap_or(less),
-            None => bytes,
-        }
+    /// The value less the space at both its ends: what its forms are made
+    /// from (rule 5). A program often trims what it is given before it prints
+    /// it, and prints a line end after it. The program itself gets the value
+    /// as it is.
+    pub fn less_the_space_around(&self) -> &[u8] {
+        self.bytes().trim_ascii()
     }
 
     /// Whether it is too short to be looked for in a program's output (rule
     /// 5): `secret list` marks its name.
     pub fn is_short(&self) -> bool {
-        self.less_a_line_end().len() < SECRET_CLEAN_MIN_BYTES
+        self.less_the_space_around().len() < SECRET_CLEAN_MIN_BYTES
     }
 
     #[cfg(test)]
@@ -415,23 +412,30 @@ mod tests {
         }
     }
 
-    /// A line end at a value's end is no part of what is looked for, and a
-    /// value of fewer than 8 bytes without it is a short one (rule 5).
+    /// The space at a value's ends is no part of what is looked for, and a
+    /// value of fewer than 8 bytes without it is a short one (rule 5). The
+    /// value itself keeps it.
     #[test]
-    fn a_line_end_is_no_part_of_what_is_looked_for() {
+    fn the_space_around_a_value_is_no_part_of_what_is_looked_for() {
         let of = |bytes: &[u8]| {
             let value = SecretValue::invented(bytes);
-            (value.less_a_line_end().to_vec(), value.is_short())
+            assert_eq!(value.bytes(), bytes);
+            (value.less_the_space_around().to_vec(), value.is_short())
         };
-        assert_eq!(of(b"12345678"), (b"12345678".to_vec(), false));
-        assert_eq!(of(b"12345678\n"), (b"12345678".to_vec(), false));
-        assert_eq!(of(b"12345678\r\n"), (b"12345678".to_vec(), false));
-        // One, and no more.
-        assert_eq!(of(b"12345678\n\n"), (b"12345678\n".to_vec(), false));
-        assert_eq!(of(b"12345678\r"), (b"12345678\r".to_vec(), false));
+        for around in [
+            &b"12345678"[..],
+            b"12345678\n",
+            b"12345678\r\n",
+            b"12345678 \n\n",
+            b"  12345678",
+            b"\t 12345678\r",
+        ] {
+            assert_eq!(of(around), (b"12345678".to_vec(), false), "{around:?}");
+        }
+        assert_eq!(of(b" 1234 5678 "), (b"1234 5678".to_vec(), false));
         assert_eq!(of(b"1234567\n"), (b"1234567".to_vec(), true));
-        assert_eq!(of(b"1234567"), (b"1234567".to_vec(), true));
-        assert_eq!(of(b"\n"), (b"".to_vec(), true));
+        assert_eq!(of(b"  1234567  "), (b"1234567".to_vec(), true));
+        assert_eq!(of(b" \n"), (b"".to_vec(), true));
         assert_eq!(of(b""), (b"".to_vec(), true));
     }
 

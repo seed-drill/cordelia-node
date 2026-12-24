@@ -164,7 +164,7 @@ fn on_with(vault: &StandIn, more: &str) -> String {
 /// this test starts: tests are run in the background too, where a shell has
 /// the interrupt ignored, and `nohup` the hang-up.
 fn signals_as_for_a_person() {
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+    for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP] {
         // SAFETY: it sets what this process does with a signal, and no more.
         unsafe { libc::signal(signal, libc::SIG_DFL) };
     }
@@ -283,7 +283,7 @@ fn a_login_is_kept_after_two_yeses_and_its_token_is_shown_nowhere() {
     at.says("cordelia secret names --session");
     let said = at.done();
     assert!(!said.contains("Invented"), "{said}");
-    assert!(!said.contains('!'), "nothing to warn of: {said}");
+    assert!(!said.contains("! This token"), "nothing to warn of: {said}");
 
     assert_eq!(login_files(&device), BOTH);
     let secrets = device.data_dir().join("secrets");
@@ -362,7 +362,7 @@ fn a_periodic_token_and_one_that_is_no_orphan_are_warned_of() {
         at.says("Token").types(TOKEN);
         at.says(warns).says("Type yes").types("no");
         let said = at.refused();
-        assert_eq!(said.matches("\n! ").count(), 1, "{said}");
+        assert_eq!(said.matches("\n! This token").count(), 1, "{said}");
         assert_eq!(login_files(&device), [""; 0]);
     }
 }
@@ -1163,6 +1163,131 @@ fn a_run_gives_the_program_the_value_and_the_agent_its_name() {
     }
 }
 
+/// **The base64 and the hex that a tool wraps are cleaned too** (rule 5): of
+/// a value longer than one of its lines, and of a key file, as `base64`
+/// writes them, and as `fold` does at the widths of `openssl base64` and
+/// `xxd -p`.
+#[test]
+fn a_run_cleans_what_a_tool_wraps() {
+    let (device, vault) = a_device_that_runs();
+    let long = "invented-value-longer-than-one-line-of-base64-is-0123456789-abcdef";
+    let key: String = (0..20)
+        .map(|n| format!("invented line {n:02} of a file that is a secret\n"))
+        .collect();
+    let script = r#"
+        printf %s "$T" | base64
+        printf 'user:%s' "$T" | base64
+        printf %s "$T" | base64 | tr -d '\n' | fold -w 64; echo
+        printf %s "$T" | od -An -v -tx1 | tr -d ' \n' | fold -w 60; echo
+    "#;
+    for value in [long, &key] {
+        vault.has("secret/github", serde_json::json!({ "token": value }));
+        if !device.cli(&["secret", "list"]).contains("github-token") {
+            adds(&device, "github-token", "github");
+        }
+        let output = device.command(&run_of(script));
+        let (out, err) = out_of(&output);
+        assert!(output.status.success(), "{err}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 4, "{out}");
+        for (line, before) in lines.iter().zip(["", "dXNlcjp", "", ""]) {
+            // After it, at most the line end of the file, encoded.
+            let after = line.strip_prefix(&format!("{before}[secret github-token]"));
+            assert!(after.is_some_and(|after| after.len() <= 4), "{out}");
+        }
+    }
+}
+
+/// **A line that a program writes is shown whole at once** (rule 5), though
+/// its last character is one that a value's base64 begins with, and several
+/// secrets are in use: a program that says where it listens, and then waits,
+/// is not misread.
+#[test]
+fn a_line_of_a_program_that_then_waits_is_shown_whole() {
+    let (device, vault) = a_device_with_a_secret();
+    // Its base64 begins with `0`, as the line ends.
+    vault.has(
+        "secret/zero",
+        serde_json::json!({ "token": "\u{420}invented-value" }),
+    );
+    vault.has(
+        "secret/more",
+        serde_json::json!({ "token": "0e0-another-value" }),
+    );
+    adds(&device, "zero", "zero");
+    adds(&device, "more", "more");
+    let script = "printf %s \"$Z\" | base64 | cut -c1 >&2; echo Listening on port 8080; exec \
+                  /bin/sleep 600";
+    let mut child = device
+        .command_for(&[], &["secret", "run", "--env", "T=github-token"])
+        .args(["--env", "Z=zero", "--env", "M=more"])
+        .args(["--", "/bin/sh", "-c", script])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::{BufRead, BufReader};
+    let mut said = String::new();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    out.read_line(&mut said).unwrap();
+    assert_eq!(said, "Listening on port 8080\n");
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "it was shown only at its end"
+    );
+    let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
+    err.next();
+    assert_eq!(err.next().unwrap().unwrap(), "0", "the case that is meant");
+    kill("TERM", child.id());
+    child.wait().unwrap();
+}
+
+/// **Where anything that a run needs is not to be had, nothing starts**
+/// (rule 4): with too few descriptors for the pipes of the run, no program is
+/// left running with a value and with nothing to read what it writes. At
+/// each number of them the run either works whole or starts nothing.
+#[test]
+fn a_run_with_too_few_descriptors_starts_nothing() {
+    let (device, vault) = a_device_with_a_secret();
+    let mark = device.dir.path().join("started");
+    let script = format!("echo started > '{}'; echo \"$T\"; exit 9", mark.display());
+    let (mut worked, mut read_and_not_started) = (0, 0);
+    for most in 3..48 {
+        let output = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "ulimit -n \"$0\"; exec \"$@\"",
+                &most.to_string(),
+                BIN,
+            ])
+            .arg("--config")
+            .arg(device.config())
+            .args(run_of(&script))
+            .env("CORDELIA_DATA_DIR", device.data_dir())
+            .output()
+            .unwrap();
+        let (out, err) = out_of(&output);
+        let started = std::fs::remove_file(&mark).is_ok();
+        let read = !vault.calls().is_empty();
+        if started {
+            assert_eq!(output.status.code(), Some(9), "{most}: {out}{err}");
+            assert_eq!(out, "[secret github-token]\n", "{most}: {err}");
+            worked += 1;
+        } else {
+            assert!(
+                !output.status.success() && out.is_empty(),
+                "{most}: {out}{err}"
+            );
+            read_and_not_started += usize::from(read);
+        }
+    }
+    // Both were seen, and among them runs that had the value already.
+    assert!(
+        worked > 5 && read_and_not_started > 0,
+        "{worked} {read_and_not_started}"
+    );
+}
+
 /// The program gets what it would with no run between, and the secrets
 /// beside it: its arguments, its folder, its standard input, and every
 /// variable, but one that a secret takes the place of. Several secrets go
@@ -1524,32 +1649,41 @@ impl Started {
     }
 }
 
-/// **A run passes an interrupt, a terminate and a hang-up on to its
-/// program** (rule 4), and goes on until the program ends. Where a signal
-/// ends the program, the run's exit code says which, as a shell's does.
+/// **A run passes on to its program each signal that would end itself** (rule
+/// 4): an interrupt, a quit, a terminate, a hang-up, the two for a program's
+/// own use and the alarm. It goes on until the program ends, and leaves none
+/// running without it. Where a signal ends the program, the run's exit code
+/// says which, as a shell's does.
 #[test]
 fn a_run_passes_its_signals_on_to_its_program() {
     let (device, _vault) = a_device_with_a_secret();
-    let script = "trap 'echo int' INT; trap 'echo hup' HUP; trap 'echo term; exit 9' TERM; echo \
-                  ready $$; while :; do /bin/sleep 0.05; done";
+    let script = "for s in INT QUIT HUP USR1 USR2 ALRM; do trap \"echo got $s\" $s; done; trap \
+                  'echo got TERM; exit 9' TERM; echo ready; while :; do /bin/sleep 0.05; done";
     let mut run = Started::of(&device, script);
-    assert!(run.says().starts_with("ready "));
-    for (signal, says) in [
-        ("INT", "int"),
-        ("HUP", "hup"),
-        ("INT", "int"),
-        ("TERM", "term"),
-    ] {
+    assert_eq!(run.says(), "ready");
+    for signal in ["INT", "QUIT", "HUP", "USR1", "USR2", "ALRM", "INT", "TERM"] {
         kill(signal, run.child.id());
-        assert_eq!(run.says(), says);
+        assert_eq!(run.says(), format!("got {signal}"));
     }
     assert_eq!(run.child.wait().unwrap().code(), Some(9));
 
-    for (signal, code) in [("TERM", 143), ("INT", 130), ("HUP", 129)] {
+    for (signal, number) in [
+        ("TERM", libc::SIGTERM),
+        ("INT", libc::SIGINT),
+        ("HUP", libc::SIGHUP),
+        ("QUIT", libc::SIGQUIT),
+        ("USR1", libc::SIGUSR1),
+        ("USR2", libc::SIGUSR2),
+        ("ALRM", libc::SIGALRM),
+    ] {
         let mut run = Started::of(&device, "echo ready; exec /bin/sleep 600");
         run.says();
         kill(signal, run.child.id());
-        assert_eq!(run.child.wait().unwrap().code(), Some(code), "{signal}");
+        assert_eq!(
+            run.child.wait().unwrap().code(),
+            Some(128 + number),
+            "{signal}"
+        );
     }
     // One that ends itself by a signal.
     let output = device.command(&run_of("kill -KILL $$"));

@@ -4935,6 +4935,8 @@ mod tests {
                 "fn not_read_says(",
                 "fn gives_says(",
                 "fn session_says(",
+                "const CRASHES_ARE_WRITTEN_DOWN",
+                "const CRASHES_IN_THE_LIST",
             ],
         ),
         (

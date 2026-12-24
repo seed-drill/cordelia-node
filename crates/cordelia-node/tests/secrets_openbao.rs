@@ -298,8 +298,8 @@ fn a_secret_goes_from_openbao_to_a_program_and_to_nobody_else() {
     let expected = device.dir.path().join("expected");
     std::fs::write(&expected, VALUE).unwrap();
     let script = format!(
-        "printf %s \"$T\" | cmp - '{}' && echo the same; echo \"$T\"; printf 'u:%s' \"$T\" | base64 | \
-         tr -d '\\n'; exit 3",
+        "printf %s \"$T\" | cmp - '{}' && echo the same; echo \"$T\"; printf 'u:%s' \"$T\" | base64; \
+         exit 3",
         expected.display()
     );
     let (out, err, code) = runs(&device, &script);
@@ -718,6 +718,19 @@ fn a_program_that_crashes_under_a_run_leaves_no_core_dump() {
     wait_for("a dump at a limit of zero", &[&device], 30, || {
         (dumps() == "limit 0\n").then_some(())
     });
+
+    // Where the kernel hands each dump to a socket, no limit stops it: the
+    // list says so, and a login does before its first yes. Neither did for
+    // the pattern above.
+    let stops = "sudo systemctl disable --now systemd-coredumpd.service";
+    assert!(!device.cli(&["secret", "list"]).contains(stops));
+    CorePattern::write("@/run/nothing-listens-here.sock");
+    assert!(device.cli(&["secret", "list"]).contains(stops));
+    device.cli(&["secret", "logout", "work"]);
+    let mut at = device.at_terminal(&["secret", "login", "work"]);
+    at.says("/var/lib/systemd/coredump").says(stops);
+    at.says("Type yes to go on").types("no");
+    at.refused();
 }
 
 /// Write a program from another process, so that no fork of this one has it

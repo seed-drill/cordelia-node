@@ -44,9 +44,9 @@ zeroize = { workspace = true }
 # on a volume, before a copy of the database is begun there, and the
 # connection to the local API's socket (`fs` and `net`: features of the
 # same crate, which add none to the build). And what a program that is given
-# a secret writes, read as it comes (`event` and `pipe`).
+# a secret writes, read as it comes (`event`).
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["termios", "stdio", "system", "process", "fs", "net", "event", "pipe"] }
+rustix = { version = "1", features = ["termios", "stdio", "system", "process", "fs", "net", "event"] }
 # Whose process is at the other end of the local API's socket (decision
 # 2026-12-23 (socket), rule 2); and, on macOS, a process that holds a
 # recovery phrase denies that it be attached to.
