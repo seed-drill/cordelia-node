@@ -115,7 +115,7 @@ The encryption binds the content to the channel, the slot and the revision. **Ro
 
 - **Every entry that a node writes says it,** one written through the local API included: the node says what such an entry was published over, as it does for the adapter's.
 - **An entry that is no version:** one whose content is larger than that, one that does not open, one that opens and is not an entry's content, and one whose revision is in no band it may be in. A device passes it over when it reads a slot, never takes it into a folder, and carries nothing of it. It still counts where a device works out its next revision, while its signer counts, so a device's next edit is above it: all but an entry in a band above the statement's, which counts for nothing.
-- **An entry that lacks what it should say** shows nothing, and is known to follow nothing.
+- **An entry that lacks what it should say** shows nothing, and is known to follow nothing. One that says more than this after its chain lacks nothing: the rest is passed over (amended 24 December 2026; decision 2026-12-24 (no clean break), rule 7).
 
 **Against the entry of the record of 2026-09-30:**
 

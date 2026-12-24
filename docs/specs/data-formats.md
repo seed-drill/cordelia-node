@@ -608,10 +608,13 @@ chain    a count, from 0 to 100, then for each link 32 bytes:
   `MAX_ENTRY_NAME_AND_VALUE_BYTES`). At that bound, with 100 links, the
   content is 64,675 bytes of the 65,536 it may be: the chain always fits, and
   no link is left out for room.
-- **The chain is read strictly.** A count over 100, a link that is not whole,
-  or anything after the last link but the zeros that fill the smallest size
-  which holds what is said: the entry then lacks what it should say. It is a
-  version all the same, and is known to follow nothing.
+- **A chain that cannot be read:** a count over 100, or a link that is not
+  whole. The entry then lacks what it should say. It is a version all the
+  same, and is known to follow nothing.
+- **What follows the last link is passed over** (decision 2026-12-24 (no clean
+  break), rule 7). Today it is the zeros that fill the smallest size which
+  holds what is said. A later version may say more there, and nothing here
+  reads it or trusts it.
 - **An entry that is no version:** one whose content does not open; one that
   opens to something that is not this form (a name of no bytes, a name or a
   text that is not UTF-8, a kind of value that there is not); one whose name

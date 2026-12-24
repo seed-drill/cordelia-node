@@ -840,11 +840,11 @@ mod tests {
         assert_eq!(version.entries[0].author, key(2));
         assert_eq!(version.entries[0].chain, Some(chain.clone()));
 
-        // One whose chain cannot be read: a byte that is no fill comes
-        // after its last link.
-        let mut and_more = inside.to_bytes();
-        and_more.push(1);
-        let lacking = saying(3, 5, NAME, &and_more, false);
+        // One whose chain cannot be read: its count is over 100.
+        let mut too_many = inside.to_bytes();
+        let count = too_many.len() - 2 * 32 - 2;
+        too_many[count..count + 2].copy_from_slice(&[0, 101]);
+        let lacking = saying(3, 5, NAME, &too_many, false);
         let slot = read(std::slice::from_ref(&lacking));
         let version = slot.current.unwrap();
         assert_eq!((version.rev, &version.value), (5, &text_value("a text")));
