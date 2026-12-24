@@ -293,15 +293,17 @@ fn say_unbuffered(_shown: &str) -> anyhow::Result<()> {
 /// - On macOS it denies that it be attached to by `ptrace`. **That does
 ///   not close its task port,** the system's other way to its memory: root,
 ///   or a debugger that macOS allows, can still read it.
-/// - On both, the size of a core file it may leave is set to nothing.
+/// - On both, the size of a core file that it may leave is set to nothing,
+///   and with it that of every program that it starts. For a secret on Linux
+///   it is set to one byte ([`Guarded::core_file`]).
 ///
 /// The tests read the guard back on Linux alone.
 ///
 /// A process that could not be guarded reads neither: this fails, and
 /// the command ends before anything is read.
 #[cfg(unix)]
-pub fn cannot_be_dumped(what: Guarded) -> anyhow::Result<()> {
-    let what = what.says();
+pub fn cannot_be_dumped(guarded: Guarded) -> anyhow::Result<()> {
+    let what = guarded.says();
     let not = |done: &str, e: std::io::Error| {
         anyhow::anyhow!(
             "could not {done} ({e}). Cordelia reads {what} only in a guarded process. Nothing \
@@ -323,13 +325,19 @@ pub fn cannot_be_dumped(what: Guarded) -> anyhow::Result<()> {
             ));
         }
     }
-    use rustix::process::{Resource, Rlimit, setrlimit};
-    let none = Rlimit {
-        current: Some(0),
-        maximum: Some(0),
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    // A limit is lowered and never raised: where this process was started
+    // with less, it has less, and so has what it starts.
+    let most = guarded.core_file();
+    let least = getrlimit(Resource::Core)
+        .maximum
+        .map_or(most, |has| has.min(most));
+    let limit = Rlimit {
+        current: Some(least),
+        maximum: Some(least),
     };
-    setrlimit(Resource::Core, none)
-        .map_err(|e| not("set the size of a core file to zero", e.into()))?;
+    setrlimit(Resource::Core, limit)
+        .map_err(|e| not("set the size of a core file to its least", e.into()))?;
     Ok(())
 }
 
@@ -350,6 +358,25 @@ impl Guarded {
         match self {
             Self::Phrase => "a recovery phrase",
             Self::Secret => "a secret",
+        }
+    }
+
+    /// The most bytes of a core file that the process, and each program that
+    /// it starts, may leave.
+    ///
+    /// The process itself leaves none on Linux whatever this is, since it is
+    /// not dumpable. A program that it starts is dumpable again. The kernel
+    /// does not hold it to a limit of zero where its core pattern pipes a
+    /// dump to a program, as most desktops' does: only a limit of exactly
+    /// one stops that (`fs/coredump.c`), and a file of one byte is less than
+    /// any dump, so none is written either. So a program that is given a
+    /// secret, and the vault's own, have a limit of one (decision 2026-12-22
+    /// (secrets), rule 4). A phrase is given to no program.
+    #[cfg(unix)]
+    fn core_file(self) -> u64 {
+        match self {
+            Self::Secret if cfg!(target_os = "linux") => 1,
+            Self::Secret | Self::Phrase => 0,
         }
     }
 }

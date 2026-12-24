@@ -43,7 +43,10 @@ then /bin/cat /proc/$$/environ > "$at/env.$call"
 else /usr/bin/env | /usr/bin/tr '\n' '\0' > "$at/env.$call"
 fi
 echo "$*" >> "$at/calls"
-ulimit -Hc > "$at/core"
+if [ -r /proc/$$/limits ]
+then /bin/grep '^Max core' /proc/$$/limits > "$at/core"
+else ulimit -Hc > "$at/core"
+fi
 if [ -e "$at/waits.$call" ]; then echo $$ > "$at/pid"; exec /bin/sleep 600; fi
 case "$call" in
 login--no-print)
@@ -1021,6 +1024,64 @@ fn with_secrets_off_a_person_can_still_put_away_what_is_left() {
     assert_eq!(login_files(&device), [""; 0]);
 }
 
+/// The line of a session (rule 6): nothing where there are no names, the
+/// names and how to use one where there are, those that ran first, and how
+/// many more past 20. Beside a node that does not run, or with secrets off,
+/// it says so on its errors alone, so no agent's context has it.
+#[test]
+fn a_session_starts_with_the_names_and_how_to_use_one() {
+    let (mut device, vault) = a_device_that_runs();
+    let session = ["secret", "names", "--session"];
+    assert_eq!(device.cli(&session), "");
+    vault.has("secret/a", serde_json::json!({ "token": VALUE }));
+    adds(&device, "one", "a");
+    adds(&device, "two", "a");
+    device.command(&[
+        "secret", "run", "--env", "T=one", "--", "/bin/sh", "-c", "exit 0",
+    ]);
+    assert_eq!(
+        device.cli(&session),
+        "Secrets that you can use by name, without their values: one, two. To give one to a \
+         program: cordelia secret run --env VAR=<name> -- <program>\n"
+    );
+    // The line that `secret login` shows runs this command.
+    assert!(!device.command(&["secret", "names"]).status.success());
+
+    let conn = rusqlite::Connection::open(device.data_dir().join("cordelia.db")).unwrap();
+    for n in 0..21 {
+        conn.execute(
+            "INSERT INTO secrets (name, entry, set_at) SELECT ?1, entry, 0 FROM secrets WHERE \
+             name = 'one'",
+            [format!("n{n:02}")],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let line = device.cli(&session);
+    assert!(line.contains("one, two, n00, "), "{line}");
+    assert!(
+        line.contains("n17 (3 more in cordelia secret list)."),
+        "{line}"
+    );
+    assert_eq!(line.lines().count(), 1);
+
+    let nothing_printed = |device: &Node, says: &str| {
+        let output = device.command(&session);
+        let (out, err) = out_of(&output);
+        assert_eq!(
+            (out.as_str(), output.status.success()),
+            ("", false),
+            "{err}"
+        );
+        assert!(err.contains(says), "{err}");
+    };
+    configured(&device, &on_with(&vault, "").replace("true", "false"));
+    nothing_printed(&device, "Secrets are off on this device.");
+    configured(&device, &on_with(&vault, ""));
+    device.stop();
+    nothing_printed(&device, "cannot reach the local node");
+}
+
 // ── secret run (rules 4 and 5) ─────────────────────────────────────
 
 /// A device that runs, with a secret `github-token` of the value [`VALUE`].
@@ -1120,7 +1181,7 @@ fn a_program_gets_its_input_its_arguments_and_the_environment() {
         test "$A" = "$B" && test "$A" = invented-value-0001 && echo both
         test "$PLACE" = "another value
 0002" && echo in its place
-        ulimit -Hc
+        if [ -r /proc/$$/limits ]; then /bin/grep '^Max core' /proc/$$/limits; else ulimit -Hc; fi
     "#;
     let mut command = device.command_for(
         &[("PLAIN", "as it was"), ("PLACE", "not this")],
@@ -1160,8 +1221,9 @@ fn a_program_gets_its_input_its_arguments_and_the_environment() {
     assert_eq!(
         out,
         format!(
-            "--config|a b|2\n{}\ntyped\nas it was\nboth\nin its place\n0\n",
-            folder.display()
+            "--config|a b|2\n{}\ntyped\nas it was\nboth\nin its place\n{}",
+            folder.display(),
+            least_core()
         )
     );
     assert_eq!(
@@ -1169,9 +1231,19 @@ fn a_program_gets_its_input_its_arguments_and_the_environment() {
         "cordelia: /bin/sh gets the secrets db.password (vault work) and github-token (vault \
          work).\n"
     );
-    // The core-file limit of zero is `bao`'s too.
+    // The core-file limit is `bao`'s too.
     let core = std::fs::read_to_string(vault.dir.path().join("core")).unwrap();
-    assert_eq!(core, "0\n");
+    assert_eq!(core, least_core());
+}
+
+/// The core-file limit of a program that is given a secret, soft and hard, as
+/// a shell shows it: one byte on Linux, where the kernel lets a dump past a
+/// limit of zero if its pattern pipes to a program (rule 4).
+fn least_core() -> &'static str {
+    match cfg!(target_os = "linux") {
+        true => "Max core file size        1                    1                    bytes     \n",
+        false => "0\n",
+    }
 }
 
 /// **A run takes names alone, and starts nothing where anything is not as

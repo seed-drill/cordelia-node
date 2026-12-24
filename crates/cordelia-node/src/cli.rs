@@ -706,6 +706,16 @@ pub(crate) enum SecretCommand {
     },
     /// List the names, and where each value is. Never a value
     List,
+    /// Print the names in one line, for the start of an agent's session
+    ///
+    /// It is for Claude Code's SessionStart hook: `cordelia secret login`
+    /// shows the line to add. It prints nothing where there are no names,
+    /// and never a value.
+    Names {
+        /// The line for the start of a session
+        #[arg(long, required = true)]
+        session: bool,
+    },
     /// Remove a name from this device. The vault keeps the value
     Rm {
         /// The name, as `cordelia secret list` shows it
@@ -716,17 +726,24 @@ pub(crate) enum SecretCommand {
     /// cordelia secret run --env GH_TOKEN=github-token -- gh pr list
     ///
     /// The program gets each value in the variable that you name. Where it
-    /// prints a value, or the value in base64, hex or URL encoding, you see
-    /// the secret's name in its place. Cordelia prints one line first: the
-    /// secrets, their vaults and the program.
+    /// prints a value, you see the secret's name in its place. So you do for
+    /// the value in base64, in hex, URL encoded or in JSON, and for each
+    /// line of 16 bytes or more of a value of several lines. Cordelia prints
+    /// one line first: the secrets, their vaults and the program.
     ///
     /// This protects against accident. It does not protect against an agent
     /// that means to show a value, or that was told to: the agent chooses
     /// the program, and a program can change a value and print it, or send
-    /// it anywhere.
+    /// it anywhere. So never allow `cordelia secret run *` in an agent's
+    /// permissions. Allow each whole line, with its program.
     ///
-    /// So never allow `cordelia secret run *` in an agent's permissions.
-    /// Allow each whole line, with its program.
+    /// Not found in the output: a value of fewer than 8 bytes, a value that
+    /// was cut or changed, a line that is cut in two, a line in base64 or
+    /// hex by itself, and a line under 16 bytes. An ordinary line that is in
+    /// the value too is hidden.
+    ///
+    /// The run ends when its program ends, with its exit code. What another
+    /// program that it left behind writes later is lost.
     #[command(override_usage = "cordelia secret run --env <VAR>=<NAME>... -- <PROGRAM> [ARGS]...")]
     Run {
         /// A variable, and the name of the secret whose value it gets. Give
