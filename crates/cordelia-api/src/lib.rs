@@ -67,6 +67,7 @@ pub mod held;
 pub mod history;
 pub mod kem;
 mod kept_reading;
+pub mod leaks;
 pub mod leaving;
 pub mod let_go;
 pub mod lists;

@@ -63,6 +63,7 @@ use cordelia_storage::meta;
 use crate::at_relays::{Stands, messages_channel, stands};
 use crate::commands::{asked, refused};
 use crate::error::ApiError;
+use crate::leaks;
 use crate::marks;
 use crate::person::{PersonError, in_one, who_counts};
 use crate::publish::Standing;
@@ -1057,6 +1058,14 @@ pub async fn send(
     body: web::Json<SendRequest>,
 ) -> Result<HttpResponse, ApiError> {
     asked(&req, &state)?;
+    // Before the lock is taken: a check can take a second (decision 2026-12-22
+    // (secrets), rule 7). The name it is sent as is one that a person typed.
+    let texts = [Some(&body.body), body.to.as_ref(), body.link.as_ref()];
+    let texts = texts.into_iter().flatten().map(|text| text.clone().into());
+    if let Some((whose, why)) = leaks::holds_a_value(&state, texts.collect()).await? {
+        let says = leaks::message_says(&whose, why);
+        return Ok(refused_with(leaks::HOLDS_A_SECRET, &says, json!({})));
+    }
     let done = {
         let db = db_of(&state);
         lists_read(&db, &state);
@@ -2118,7 +2127,7 @@ pub async fn allow(
 /// A refusal by its word (decision 2026-10-09 §4.3): a conflict, whose
 /// error's code is the word, with what the command needs to print its
 /// line beside it.
-fn refused_with(word: &str, says: &str, details: Value) -> HttpResponse {
+pub(crate) fn refused_with(word: &str, says: &str, details: Value) -> HttpResponse {
     HttpResponse::Conflict().json(json!({
         "error": { "code": word, "message": says },
         "refused": details,
