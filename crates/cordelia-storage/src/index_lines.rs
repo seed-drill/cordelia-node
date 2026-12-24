@@ -16,6 +16,8 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::db::Prepared;
+
 use cordelia_core::CordeliaError;
 use cordelia_core::protocol::{
     INDEX_LINE_KEPT_DAYS, INDEX_LINE_MAX_PUT_BACKS, INDEX_LINE_MAX_RECORDS, INDEX_LINE_PAIR_SECS,
@@ -162,7 +164,7 @@ fn written(
     now: i64,
 ) -> Result<(), CordeliaError> {
     let row: Option<Row> = conn
-        .query_row(
+        .one_row(
             "SELECT line_at, deleted_at, whole FROM index_lines
              WHERE folder = ?1 AND channel_id = ?2 AND file = ?3",
             params![folder, channel_id, file],
@@ -232,7 +234,7 @@ fn make_room(
     but: &str,
 ) -> Result<(), CordeliaError> {
     let records: i64 = conn
-        .query_row(
+        .one_row(
             "SELECT COUNT(*) FROM index_lines WHERE folder = ?1 AND channel_id = ?2",
             params![folder, channel_id],
             |row| row.get(0),
@@ -265,7 +267,7 @@ pub fn whole(
     now: i64,
 ) -> Result<Vec<Record>, CordeliaError> {
     let of_folder = "folder = ?1 AND channel_id = ?2";
-    conn.execute(
+    conn.run(
         &format!(
             "UPDATE index_lines
              SET line_at = MIN(line_at, ?3), deleted_at = MIN(deleted_at, ?3)
@@ -274,7 +276,7 @@ pub fn whole(
         params![folder, channel_id, now],
     )
     .map_err(storage)?;
-    conn.execute(
+    conn.run(
         &format!(
             "DELETE FROM index_lines
              WHERE {of_folder} AND whole = 0 AND COALESCE(line_at, deleted_at) + ?4 < ?3"
@@ -282,7 +284,7 @@ pub fn whole(
         params![folder, channel_id, now, INDEX_LINE_PAIR_SECS],
     )
     .map_err(storage)?;
-    conn.execute(
+    conn.run(
         &format!(
             "DELETE FROM index_lines
              WHERE {of_folder} AND whole = 1 AND MAX(line_at, deleted_at) + ?4 <= ?3"
@@ -291,7 +293,7 @@ pub fn whole(
     )
     .map_err(storage)?;
     let mut stmt = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT file, line, put_back,
                     (SELECT from_signers FROM file_line_from f
                      WHERE f.folder = index_lines.folder

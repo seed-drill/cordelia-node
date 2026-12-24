@@ -30,6 +30,8 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::db::Prepared;
+
 use cordelia_core::CordeliaError;
 
 fn storage(e: rusqlite::Error) -> CordeliaError {
@@ -127,7 +129,7 @@ pub fn offer_from(
     channel: &[u8; 32],
     maker: &[u8; 32],
 ) -> Result<Option<OfferRow>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         &format!(
             "SELECT {OFFER_COLUMNS} FROM shared_anew_offers WHERE channel = ?1 AND maker = ?2
                  ORDER BY first_held DESC, rowid DESC LIMIT 1"
@@ -152,7 +154,7 @@ pub fn forget_offer(conn: &Connection, offer: &OfferRow) -> Result<(), CordeliaE
 
 /// Every offer read in `channel`, in the order this device first held them.
 pub fn offers_in(conn: &Connection, channel: &[u8; 32]) -> Result<Vec<OfferRow>, CordeliaError> {
-    conn.prepare(&format!(
+    conn.prepare_cached(&format!(
         "SELECT {OFFER_COLUMNS} FROM shared_anew_offers WHERE channel = ?1
              ORDER BY first_held, maker, new_channel"
     ))
@@ -168,7 +170,7 @@ pub fn offers_into(
     conn: &Connection,
     new_channel: &[u8; 32],
 ) -> Result<Vec<OfferRow>, CordeliaError> {
-    conn.prepare(&format!(
+    conn.prepare_cached(&format!(
         "SELECT {OFFER_COLUMNS} FROM shared_anew_offers WHERE new_channel = ?1
              ORDER BY first_held, maker, new_channel"
     ))
@@ -286,7 +288,7 @@ pub fn made_of_channel(
     conn: &Connection,
     channel: &[u8; 32],
 ) -> Result<Option<MadeRow>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT channel, new_channel, rev, made_at, at_removal, delivering, past_64, let_go,
                     past_bound
              FROM shared_anew_made WHERE channel = ?1",
@@ -299,7 +301,7 @@ pub fn made_of_channel(
 
 /// Every channel this device made anew, oldest first.
 pub fn made_all(conn: &Connection) -> Result<Vec<MadeRow>, CordeliaError> {
-    conn.prepare(
+    conn.prepare_cached(
         "SELECT channel, new_channel, rev, made_at, at_removal, delivering, past_64, let_go,
                     past_bound
              FROM shared_anew_made ORDER BY made_at, channel",
@@ -382,7 +384,7 @@ pub fn not_clean_of(
     conn: &Connection,
     channel: &[u8; 32],
 ) -> Result<Option<NotClean>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT channel, since, owed, unreached FROM shared_anew_not_clean WHERE channel = ?1",
         [&channel[..]],
         not_clean_row,
@@ -393,7 +395,7 @@ pub fn not_clean_of(
 
 /// Every channel marked not clean.
 pub fn not_clean_all(conn: &Connection) -> Result<Vec<NotClean>, CordeliaError> {
-    conn.prepare(
+    conn.prepare_cached(
         "SELECT channel, since, owed, unreached FROM shared_anew_not_clean
              ORDER BY since, channel",
     )
@@ -452,7 +454,7 @@ pub fn not_clean_where_clean(
 /// their IDs.
 pub fn switch_owed(conn: &Connection) -> Result<Vec<[u8; 32]>, CordeliaError> {
     let mut stmt = conn
-        .prepare("SELECT channel FROM shared_switch_owed ORDER BY channel")
+        .prepare_cached("SELECT channel FROM shared_switch_owed ORDER BY channel")
         .map_err(storage)?;
     let rows = stmt
         .query_map([], |row| row.get::<_, [u8; 32]>(0))

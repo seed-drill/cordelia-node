@@ -1,10 +1,45 @@
 //! Database connection management.
 
-use rusqlite::Connection;
+use cordelia_core::protocol::STATEMENTS_KEPT_PREPARED;
+use rusqlite::{Connection, Params, Row};
 use std::path::Path;
 
 use crate::StorageError;
 use crate::{meta, schema};
+
+/// Reads and writes by a statement that the connection keeps prepared, by
+/// its text, for the next that asks the same
+/// (`docs/specs/parameter-rationale.md` §16). SQLite works a statement's
+/// text out in more time than most of the store's reads then take.
+///
+/// It is for a text that is the same each time: a value goes in as a
+/// parameter, and never in the text. Where the schema changes, SQLite works
+/// a kept statement out again by itself. What a statement was given is
+/// cleared before it is kept.
+pub(crate) trait Prepared {
+    /// [`Connection::query_row`], by a statement that is kept.
+    fn one_row<T, P, F>(&self, sql: &str, params: P, read: F) -> rusqlite::Result<T>
+    where
+        P: Params,
+        F: FnOnce(&Row<'_>) -> rusqlite::Result<T>;
+
+    /// [`Connection::execute`], by a statement that is kept.
+    fn run<P: Params>(&self, sql: &str, params: P) -> rusqlite::Result<usize>;
+}
+
+impl Prepared for Connection {
+    fn one_row<T, P, F>(&self, sql: &str, params: P, read: F) -> rusqlite::Result<T>
+    where
+        P: Params,
+        F: FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+    {
+        self.prepare_cached(sql)?.query_row(params, read)
+    }
+
+    fn run<P: Params>(&self, sql: &str, params: P) -> rusqlite::Result<usize> {
+        self.prepare_cached(sql)?.execute(params)
+    }
+}
 
 /// Open (or create) the Cordelia database and run migrations.
 pub fn open(path: &Path) -> Result<Connection, StorageError> {
@@ -27,6 +62,7 @@ pub fn open_as(path: &Path, secure_delete: bool) -> Result<Connection, StorageEr
     }
     make_private(path)?;
     let conn = Connection::open(path)?;
+    conn.set_prepared_statement_cache_capacity(STATEMENTS_KEPT_PREPARED);
     if secure_delete {
         secure_delete_on(&conn)?;
     }
@@ -189,6 +225,7 @@ pub fn checkpoint_passive(conn: &Connection) -> Result<bool, StorageError> {
 /// for what a command reads in its own process and keeps in no file.
 pub fn open_in_memory() -> Result<Connection, StorageError> {
     let conn = Connection::open_in_memory()?;
+    conn.set_prepared_statement_cache_capacity(STATEMENTS_KEPT_PREPARED);
     schema::init_db(&conn)?;
     Ok(conn)
 }
