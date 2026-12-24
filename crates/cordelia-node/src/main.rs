@@ -371,7 +371,13 @@ fn init_tracing(level: &str, format: config::LogFormat, data_dir: &std::path::Pa
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(format!("cordelia={level},actix_web=warn")));
 
-    let log = tracing_subscriber::fmt().with_env_filter(filter);
+    // A line that cannot be written, as on a full disk, is lost and nothing
+    // more. The subscriber would report that on standard error, which a
+    // service has in the same file, and a report that fails there ends the
+    // process.
+    let log = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .log_internal_errors(false);
     #[cfg(unix)]
     let log = log.with_writer(std::sync::Mutex::new(log_cut::NodeLog::cut_at(data_dir)));
     #[cfg(not(unix))]
