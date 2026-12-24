@@ -391,19 +391,31 @@ struct Until<'a> {
 
 impl Read for Until<'_> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        self.stream.set_read_timeout(left(self.until)?)?;
+        or_closed(self.stream.set_read_timeout(left(self.until)?))?;
         self.stream.read(into).map_err(timed_out)
     }
 }
 
 impl Write for Until<'_> {
     fn write(&mut self, from: &[u8]) -> io::Result<usize> {
-        self.stream.set_write_timeout(left(self.until)?)?;
+        or_closed(self.stream.set_write_timeout(left(self.until)?))?;
         self.stream.write(from).map_err(timed_out)
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// What came of setting a time limit, but for a socket that the other end
+/// has closed: macOS takes no limit on one, and says EINVAL. Nothing waits
+/// on such a socket. A read gives what is left there, and then the end, and
+/// a write fails at once. So the read or the write is made all the same,
+/// and an answer that came before the close is not lost.
+fn or_closed(limit: io::Result<()>) -> io::Result<()> {
+    match limit {
+        Err(why) if cfg!(target_os = "macos") && why.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+        limit => limit,
     }
 }
 
@@ -715,5 +727,24 @@ mod tests {
             ask(none.path(), "GET", "/x", None, limit),
             Err(NotAnswered::NotReached(_))
         ));
+    }
+
+    /// An answer of more than one read is whole, though the node closes the
+    /// connection as soon as it has given it. macOS hands over 8,192 bytes
+    /// at a time, and takes no new time limit on a socket that the other
+    /// end has closed, so there the last read is made without one. This
+    /// shows nothing on Linux, whose sockets take a limit at any time: it
+    /// must run on macOS too. A race, so many times.
+    #[test]
+    fn a_long_answer_is_whole_though_the_node_has_closed() {
+        let (dir, reached) = serves(note_the_peer);
+        let long = json!({ "said": "x".repeat(20_000) });
+        for time in 1..=200 {
+            match ask(dir.path(), "POST", "/said", Some(&long), SOON) {
+                Ok(answer) => assert_eq!(answer.json().as_ref(), Some(&long), "time {time}"),
+                Err(why) => panic!("time {time}: {why:?}"),
+            }
+        }
+        assert_eq!(reached.load(Ordering::SeqCst), 200);
     }
 }
