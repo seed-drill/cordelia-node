@@ -2816,6 +2816,60 @@ pub const LOCK_TIMING_COST_MAX_NANOS: u64 = LOCK_HOLD_MEDIAN_NANOS / 100;
 // is over 16 s, and 2^23 µs is not.
 const _: () = assert!(1u64 << (LOAD_HISTOGRAM_BUCKETS - 1) >= 16_000_000);
 const _: () = assert!(1u64 << (LOAD_HISTOGRAM_BUCKETS - 2) < 16_000_000);
+
+// ── The checks that passed, remembered (parameter-rationale.md §16) ──
+
+/// The label under which a signature that held is remembered: a hash of
+/// this label, the key, the length of the message, the message and the
+/// signature. Each kind of thing remembered has a label of its own, so that
+/// no two kinds are ever one hash. It is of this program's memory alone:
+/// nothing is sent, stored or signed under it, or under the two after it.
+pub const LABEL_REMEMBERED_SIGNATURE: &[u8] = b"cordelia remembered signature";
+
+/// The label under which a usable public key is remembered: a hash of this
+/// label and the key.
+pub const LABEL_REMEMBERED_KEY: &[u8] = b"cordelia remembered key";
+
+/// The label under which a channel's ID is remembered: a hash of this label
+/// and the channel's secret.
+pub const LABEL_REMEMBERED_CHANNEL: &[u8] = b"cordelia remembered channel";
+
+/// The signatures that held, remembered by a hash each while the program
+/// runs, so that the same one is not checked again. Where there is no room
+/// for one more, all are dropped, and each is checked again when asked.
+/// Derived: seven eighths of 2^14, as many as a table of 2^14 places takes:
+/// about 540 KB.
+pub const SIGNATURES_REMEMBERED: usize = (1 << 14) / 8 * 7;
+
+/// The usable public keys remembered so, each with its X25519 form: the
+/// keys of devices, and the IDs of channels, which are keys.
+/// Derived: seven eighths of 2^12, as many as a table of 2^12 places takes:
+/// about 270 KB.
+pub const KEYS_REMEMBERED: usize = (1 << 12) / 8 * 7;
+
+/// The channel IDs remembered so, each by a hash of the channel's secret.
+/// Derived: seven eighths of 2^10, as many as a table of 2^10 places takes:
+/// about 70 KB.
+pub const CHANNEL_IDS_REMEMBERED: usize = (1 << 10) / 8 * 7;
+
+/// The most seconds between two writes of a sync cycle's report to the
+/// database while the node runs, where the cycles say the same: a report
+/// that says something else is written at once. So after a restart the last
+/// cycle's time is at most this much older than it was.
+pub const SYNC_REPORT_WRITE_SECS: i64 = 60;
+
+/// The statements that a connection to the database keeps prepared, by
+/// their text: SQLite would work each out again at each read. Past it the
+/// one that was used longest ago goes.
+pub const STATEMENTS_KEPT_PREPARED: usize = 128;
+
+// Every key of every shared channel that a device can hold is remembered
+// at once, with as many again for its own channels and devices.
+const _: () = assert!(KEYS_REMEMBERED >= 2 * SHARED_MAX_CHANNELS * SHARED_MAX_KEYS);
+// Both signatures of one entry of each of those keys are, and more than
+// as many again.
+const _: () = assert!(SIGNATURES_REMEMBERED >= 2 * 2 * SHARED_MAX_CHANNELS * SHARED_MAX_KEYS);
+
 // ── A shared channel, for messages between people (decision 2026-10-10) ─
 
 /// The label a shared channel's secret is derived under, from its seed
@@ -3392,7 +3446,7 @@ const _: () = assert!(KEM_ENTRY_CONTENT_BYTES.is_power_of_two());
 const _: () = assert!(KEM_KEYS_READ_PER_PASS >= 1);
 
 /// Every label above, for the tests that set one against another.
-pub const LABELS: [&[u8]; 41] = [
+pub const LABELS: [&[u8]; 44] = [
     LABEL_ENTRY_KEY,
     LABEL_SLOT_KEY,
     LABEL_CHANNEL_SIGN,
@@ -3434,6 +3488,9 @@ pub const LABELS: [&[u8]; 41] = [
     LABEL_KEM_SEED,
     LABEL_KEM_KEY,
     LABEL_KEY_CHANNEL,
+    LABEL_REMEMBERED_SIGNATURE,
+    LABEL_REMEMBERED_KEY,
+    LABEL_REMEMBERED_CHANNEL,
 ];
 
 // ── Assertion tests ──────────────────────────────────────────────────
@@ -4257,7 +4314,7 @@ mod tests {
         assert_eq!(LABEL_CHANNEL_PROOF, b"cordelia v2 proof");
         assert_eq!(SESSION_VALUE_BYTES, 32);
         assert!(LABELS.contains(&LABEL_CHANNEL_PROOF));
-        assert_eq!(LABELS.len(), 41);
+        assert_eq!(LABELS.len(), 44);
     }
 
     /// What the commands a person types go by: the place of a device's
@@ -4977,6 +5034,25 @@ mod tests {
         );
     }
 
+    /// The checks that passed, remembered (parameter-rationale.md §16): each
+    /// bound fills a table of a power of two to seven eighths, past which
+    /// the table would grow to twice its size.
+    #[test]
+    fn test_the_checks_that_are_remembered() {
+        assert_eq!(SIGNATURES_REMEMBERED, 14_336);
+        assert_eq!(KEYS_REMEMBERED, 3_584);
+        assert_eq!(CHANNEL_IDS_REMEMBERED, 896);
+        assert_eq!(STATEMENTS_KEPT_PREPARED, 128);
+        assert_eq!(SYNC_REPORT_WRITE_SECS, 60);
+        for label in [
+            LABEL_REMEMBERED_SIGNATURE,
+            LABEL_REMEMBERED_KEY,
+            LABEL_REMEMBERED_CHANNEL,
+        ] {
+            assert_eq!(LABELS.iter().filter(|one| **one == label).count(), 1);
+        }
+    }
+
     /// The counters of the scale test (decision 2026-10-22 §1.1, §1.2):
     /// histograms from 1 µs to 16 s by powers of two; the waits and holds
     /// counted past 5, 10, 50, 100 and 250 ms; the relays counted apart; and
@@ -5025,7 +5101,7 @@ mod tests {
                 String::from_utf8_lossy(label)
             );
         }
-        assert_eq!(LABELS.len(), 41);
+        assert_eq!(LABELS.len(), 44);
     }
 
     /// The five labels of the hybrid seal and a device's ML-KEM key are

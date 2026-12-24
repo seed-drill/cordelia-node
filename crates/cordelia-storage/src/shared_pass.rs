@@ -23,6 +23,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use cordelia_core::CordeliaError;
 
+use crate::db::Prepared;
 use crate::relay::Mark;
 
 fn storage(e: rusqlite::Error) -> CordeliaError {
@@ -42,7 +43,7 @@ pub fn place(
     id: i64,
     relay: &[u8; 32],
 ) -> Result<Option<(Mark, u64)>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT mark, next FROM shared_relay_places WHERE channel = ?1 AND relay = ?2",
         params![id, &relay[..]],
         |row| Ok((row.get::<_, Mark>(0)?, row.get::<_, i64>(1)?.max(0) as u64)),
@@ -52,7 +53,7 @@ pub fn place(
 }
 
 /// The device's place at `relay` in the channel of row `id` is now `next`
-/// in the holding of `mark`.
+/// in the holding of `mark`. One that has not moved writes nothing.
 pub fn keep_place(
     conn: &Connection,
     id: i64,
@@ -62,7 +63,8 @@ pub fn keep_place(
 ) -> Result<(), CordeliaError> {
     conn.execute(
         "INSERT INTO shared_relay_places (channel, relay, mark, next) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(channel, relay) DO UPDATE SET mark = excluded.mark, next = excluded.next",
+         ON CONFLICT(channel, relay) DO UPDATE SET mark = excluded.mark, next = excluded.next
+         WHERE mark != excluded.mark OR next != excluded.next",
         params![id, &relay[..], &mark[..], to_sql(next)],
     )
     .map_err(storage)?;
@@ -202,7 +204,7 @@ pub fn answer(
     relay: &[u8; 32],
     slot: &[u8; 32],
 ) -> Result<Option<(u64, Answer)>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT rev, answer FROM shared_relay_sent
          WHERE channel = ?1 AND relay = ?2 AND slot = ?3",
         params![id, &relay[..], &slot[..]],
@@ -268,7 +270,7 @@ pub fn begin_channel(conn: &Connection, id: i64, how: ChannelOut) -> Result<(), 
 /// How every entry of the channel of row `id` is being taken out, where a
 /// take-out of it is begun and not ended.
 pub fn channel_out(conn: &Connection, id: i64) -> Result<Option<ChannelOut>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT how FROM shared_take_out_channels WHERE channel = ?1",
         [id],
         |row| ChannelOut::from_sql(row.get(0)?),
@@ -290,7 +292,7 @@ pub fn channel_ended(conn: &Connection, id: i64) -> Result<(), CordeliaError> {
 /// The first channel whose take-out is begun and not ended, by its row,
 /// with how.
 pub fn next_channel_out(conn: &Connection) -> Result<Option<(i64, ChannelOut)>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT channel, how FROM shared_take_out_channels ORDER BY channel LIMIT 1",
         [],
         |row| Ok((row.get(0)?, ChannelOut::from_sql(row.get(1)?)?)),
@@ -340,7 +342,7 @@ pub fn begin_quiet_keys(conn: &Connection, id: i64, before: i64) -> Result<usize
 /// begun and not ended: the door stores nothing more of it, and the reader
 /// shows nothing of it.
 pub fn key_going(conn: &Connection, id: i64, key: &[u8; 32]) -> Result<bool, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT 1 FROM shared_take_out_keys WHERE channel = ?1 AND key = ?2",
         params![id, &key[..]],
         |_| Ok(()),
@@ -353,7 +355,7 @@ pub fn key_going(conn: &Connection, id: i64, key: &[u8; 32]) -> Result<bool, Cor
 /// The first key whose take-out is begun and not ended, in the order they
 /// were begun, with its channel's row and whether it is as refused.
 pub fn next_key_out(conn: &Connection) -> Result<Option<(i64, [u8; 32], bool)>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT channel, key, as_refused FROM shared_take_out_keys ORDER BY rowid LIMIT 1",
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -377,7 +379,7 @@ pub fn key_ended(conn: &Connection, id: i64, key: &[u8; 32]) -> Result<(), Corde
 /// the channel of row `id` will take out of its room: what the keys going
 /// that the person does not know store.
 pub fn going_from_room(conn: &Connection, id: i64) -> Result<u64, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT COALESCE(SUM(k.bytes_stored), 0) FROM shared_take_out_keys o
          JOIN shared_keys k ON k.channel = o.channel AND k.key = o.key
          WHERE o.channel = ?1 AND k.known = 0",
@@ -390,7 +392,7 @@ pub fn going_from_room(conn: &Connection, id: i64) -> Result<u64, CordeliaError>
 
 /// Whether any take-out is begun and not ended.
 pub fn any_going(conn: &Connection) -> Result<bool, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT EXISTS (SELECT 1 FROM shared_take_out_channels)
              OR EXISTS (SELECT 1 FROM shared_take_out_keys)",
         [],

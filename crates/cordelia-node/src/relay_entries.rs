@@ -7238,17 +7238,21 @@ mod tests {
             streams: at.entries.counts.clone(),
             ..Default::default()
         };
-        cordelia_core::load::render(&load, &cordelia_core::lock::LockTimes::default(), 0.0)
-            .lines()
-            .filter(|line| !line.starts_with('#'))
-            .filter_map(|line| line.rsplit_once(' '))
-            .filter(|(name, _)| {
-                ["requests", "answers", "entries_refused", "stream_bytes"]
-                    .iter()
-                    .any(|of| name.starts_with(&format!("cordelia_{of}")))
-            })
-            .map(|(name, value)| (name.to_string(), value.parse().unwrap()))
-            .collect()
+        cordelia_core::load::render(
+            &load,
+            &cordelia_core::lock::LockTimes::default(),
+            cordelia_core::load::Ran::default(),
+        )
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.rsplit_once(' '))
+        .filter(|(name, _)| {
+            ["requests", "answers", "entries_refused", "stream_bytes"]
+                .iter()
+                .any(|of| name.starts_with(&format!("cordelia_{of}")))
+        })
+        .map(|(name, value)| (name.to_string(), value.parse().unwrap()))
+        .collect()
     }
 
     /// The lines that moved from `before` to `after`, with how far.

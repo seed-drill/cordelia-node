@@ -2,6 +2,8 @@
 
 use rusqlite::{Connection, params};
 
+use crate::db::Prepared;
+
 use cordelia_core::CordeliaError;
 
 /// Claude Code directory to sync; sync is off when absent.
@@ -249,7 +251,7 @@ pub fn remove(conn: &Connection, key: &str) -> Result<(), CordeliaError> {
 
 /// Read a metadata value.
 pub fn get(conn: &Connection, key: &str) -> Result<Option<String>, CordeliaError> {
-    match conn.query_row(
+    match conn.one_row(
         "SELECT value FROM node_meta WHERE key = ?1",
         params![key],
         |row| row.get(0),

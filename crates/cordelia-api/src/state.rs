@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-use cordelia_core::load::Load;
+use cordelia_core::load::{Load, Ran};
 use cordelia_core::lock::TimedLock;
 use cordelia_crypto::identity::NodeIdentity;
 use rusqlite::Connection;
@@ -52,6 +52,20 @@ pub struct AppState {
     pub own_channels: OwnChannels,
     /// Whether the node is held up, and why.
     pub held: HeldUp,
+}
+
+/// The processor time that this process has had so far, in seconds, user
+/// and system together: one question to the system, and no lock.
+#[cfg(unix)]
+fn processor_secs() -> Option<f64> {
+    use rustix::time::{ClockId, clock_gettime};
+    let had = clock_gettime(ClockId::ProcessCPUTime);
+    Some(had.tv_sec as f64 + had.tv_nsec as f64 / 1e9)
+}
+
+#[cfg(not(unix))]
+fn processor_secs() -> Option<f64> {
+    None
 }
 
 /// Why a node is held up (decision 2026-10-04 §10.1; decision 2026-11-10
@@ -1553,6 +1567,9 @@ pub struct SyncControl {
     /// When the node last stored a cycle's report in this run, by its
     /// own clock.
     report_stored: Mutex<Option<Instant>>,
+    /// The report of the last cycle, as JSON. The database has it too, but
+    /// for its times, unless it took no write ([`crate::sync::store_report`]).
+    report: Mutex<Option<String>>,
     /// The time that another node last agreed to, in seconds, with when
     /// that was by the clock that cannot be set; and what wakes who waits
     /// for the first ([`Self::by_age`]).
@@ -1778,6 +1795,19 @@ impl SyncControl {
     /// the entry is written to its folder at once.
     pub fn ask_cycle(&self) {
         self.wake.notify_one();
+    }
+
+    /// Keep `report`, the last cycle's, as JSON.
+    pub(crate) fn keep_report(&self, report: String) {
+        *self.report.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
+    }
+
+    /// The report of the last cycle of this run of the node, as JSON.
+    pub(crate) fn last_report(&self) -> Option<String> {
+        self.report
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// The node has stored a cycle's report, at `now` by its own clock.
@@ -2174,6 +2204,16 @@ impl AppState {
     /// Uptime in seconds since node start.
     pub fn uptime_secs(&self) -> f64 {
         self.started_at.elapsed().as_secs_f64()
+    }
+
+    /// For how long the node has run, and the processor time that its
+    /// process has had, read now for `/api/v1/metrics/load` and the
+    /// metrics listener.
+    pub fn ran(&self) -> Ran {
+        Ran {
+            uptime_secs: self.uptime_secs(),
+            processor_secs: processor_secs(),
+        }
     }
 
     /// Read sync error counter: always 0, as nothing counts them.

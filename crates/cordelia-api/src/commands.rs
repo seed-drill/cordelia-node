@@ -340,10 +340,14 @@ fn waiting(state: &AppState) -> Result<Vec<serde_json::Value>, ApiError> {
     let relays = relays_reached(state);
     let named = relays_named(state);
     let conn = db(state);
+    let own = match relays.is_empty() {
+        true => Vec::new(),
+        false => crate::at_relays::channels(&conn, &state.identity).map_err(refused)?,
+    };
     relays
         .iter()
         .map(|(address, key)| {
-            let waits = leaving::waits_at(&conn, &state.identity, key).map_err(refused)?;
+            let waits = leaving::waits_of(&conn, &state.identity, key, &own).map_err(refused)?;
             let names = names_of(&named, key);
             let name = match names[..] {
                 [one] => Some(one),
@@ -434,9 +438,12 @@ fn relays_reached_since(state: &AppState, now: i64) -> Vec<([u8; 32], i64)> {
 pub fn channels_waiting(state: &AppState) -> u64 {
     let relays = relays_reached(state);
     let conn = db(state);
+    let Ok(own) = crate::at_relays::channels(&conn, &state.identity) else {
+        return 0;
+    };
     relays
         .iter()
-        .filter_map(|(_, key)| leaving::waits_at(&conn, &state.identity, key).ok())
+        .filter_map(|(_, key)| leaving::waits_of(&conn, &state.identity, key, &own).ok())
         .max()
         .unwrap_or(0) as u64
 }
@@ -554,7 +561,7 @@ pub async fn list(
             seen,
             sync_is_on(&conn)?,
             folders_mapped(&conn)?,
-            personal_channel(&conn)?,
+            personal_channel(&state, &conn)?,
         )
     };
     let mut answer = serde_json::to_value(&seen).map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -640,10 +647,11 @@ fn shared_goes(conn: &rusqlite::Connection) -> Result<serde_json::Value, PersonE
 /// What the personal channel holds, from the report of the last sync
 /// cycle that the node stored (decision 2026-10-19 §2, rules 2 and 5):
 /// null where there is none.
-fn personal_channel(conn: &rusqlite::Connection) -> Result<serde_json::Value, ApiError> {
-    let report: Option<serde_json::Value> =
-        meta::get(conn, meta::SYNC_CLAUDE_REPORT)?.and_then(|r| serde_json::from_str(&r).ok());
-    Ok(report
+fn personal_channel(
+    state: &AppState,
+    conn: &rusqlite::Connection,
+) -> Result<serde_json::Value, ApiError> {
+    Ok(crate::sync::last_report(state, conn)?
         .and_then(|report| report.get("personal_channel").cloned())
         .unwrap_or(serde_json::Value::Null))
 }

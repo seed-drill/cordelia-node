@@ -42,10 +42,10 @@ jobs:
   tests:
     name: tests on a Mac
     runs-on: macos-latest
-    # The tests alone took 7 minutes on a Mac with more cores (24
-    # December 2026). On 3 cores, with the build, about an hour at most is
-    # expected. One test that hangs is stopped after 45 minutes (the profile
-    # ci-macos in .config/nextest.toml), and the rest goes on.
+    # About nine times the first two runs of all the tests here: 19 and 20
+    # minutes, 4 of them the build with nothing cached (24 December 2026).
+    # One test that hangs is stopped after 45 minutes (the profile ci-macos
+    # in .config/nextest.toml), and the rest goes on.
     timeout-minutes: 180
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only

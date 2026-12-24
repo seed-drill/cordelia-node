@@ -481,7 +481,7 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
         // on a thread of its own. It holds METRICS_MAX_CONNECTIONS at
         // once, each for one stream timeout at most
         // (cordelia_api::metrics_listener). It is stopped with the node. A
-        // scrape reads atomics alone, so nothing waits for it.
+        // scrape takes no lock, so nothing waits for it.
         let metrics = match metrics_listener {
             Some(listener) => {
                 let listen = listener.local_addr()?;
@@ -926,13 +926,15 @@ pub(crate) async fn run_sync_loop(state: web::Data<cordelia_api::state::AppState
             for e in &report.errors {
                 tracing::warn!(error = %e, "sync cycle error");
             }
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = chrono::Utc::now();
             let changed = report.folders.iter().any(|f| f.published + f.pulled > 0);
-            let mut json = serde_json::to_value(&report).unwrap_or_default();
-            json["at"] = serde_json::Value::String(now.clone());
+            let json = serde_json::to_value(&report).unwrap_or_default();
             if let Ok(db) = state.db.lock() {
                 if report_stands(&report, state.sync_control.generation_under(&db)) {
-                    let _ = meta::set(&db, meta::SYNC_CLAUDE_REPORT, &json.to_string());
+                    let stored = cordelia_api::sync::store_report(&state, &db, json, now);
+                    if let Err(e) = stored {
+                        tracing::warn!(error = %e, "sync: the cycle's report could not be written");
+                    }
                     // By the node's own clock: a status says by it
                     // whether the cycle has stalled.
                     state
@@ -940,7 +942,7 @@ pub(crate) async fn run_sync_loop(state: web::Data<cordelia_api::state::AppState
                         .report_stored(std::time::Instant::now());
                 }
                 if changed {
-                    let _ = meta::set(&db, meta::SYNC_CLAUDE_LAST_CHANGE, &now);
+                    let _ = meta::set(&db, meta::SYNC_CLAUDE_LAST_CHANGE, &now.to_rfc3339());
                 }
             }
             !report.stopped

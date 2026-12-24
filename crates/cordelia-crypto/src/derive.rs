@@ -33,6 +33,7 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use crate::CryptoError;
 use crate::ecies::{hkdf_sha256, hkdf_sha256_of};
 use crate::identity::{Holder, NodeIdentity, x25519_pub_from_ed25519_pub};
+use crate::remembered;
 use crate::share::Relays;
 
 /// Why a channel's secret was not derived.
@@ -79,9 +80,11 @@ pub fn signing_key(secret: &[u8; 32]) -> Result<NodeIdentity, CryptoError> {
 }
 
 /// A channel's ID: the public half of its signing key. It is written
-/// `cordelia_ch1...` ([`crate::bech32::encode_channel_id`]).
+/// `cordelia_ch1...` ([`crate::bech32::encode_channel_id`]). One that was
+/// worked out is remembered, by a hash of the secret
+/// ([`crate::remembered`]).
 pub fn channel_id(secret: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
-    Ok(signing_key(secret)?.public_key())
+    remembered::channel_id(secret, || Ok(signing_key(secret)?.public_key()))
 }
 
 /// The secret of the personal channel, which every device of the person

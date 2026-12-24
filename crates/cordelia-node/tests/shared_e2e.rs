@@ -7,6 +7,10 @@
 
 mod common;
 
+#[cfg(target_os = "linux")]
+#[path = "shared_e2e/cost.rs"]
+mod cost;
+
 use std::path::Path;
 use std::time::Duration;
 

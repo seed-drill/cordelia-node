@@ -5,6 +5,8 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::db::Prepared;
+
 use cordelia_core::CordeliaError;
 
 fn storage(e: rusqlite::Error) -> CordeliaError {
@@ -64,7 +66,7 @@ pub fn type_key(
 /// Every key typed for a channel, in the order they were typed.
 pub fn typed_keys(conn: &Connection) -> Result<Vec<TypedForChannel>, CordeliaError> {
     let rows = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT {TYPED_COLUMNS} FROM shared_typed_keys ORDER BY typed_at, key"
         ))
         .map_err(storage)?
@@ -80,7 +82,7 @@ pub fn typed_key(
     conn: &Connection,
     key: &[u8; 32],
 ) -> Result<Option<TypedForChannel>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         &format!("SELECT {TYPED_COLUMNS} FROM shared_typed_keys WHERE key = ?1"),
         [&key[..]],
         typed_from_row,
@@ -222,7 +224,7 @@ pub fn share_gone(
 /// made.
 pub fn shares(conn: &Connection) -> Result<Vec<ShareRow>, CordeliaError> {
     let rows = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT {SHARE_COLUMNS} FROM shared_shares ORDER BY made, key, channel"
         ))
         .map_err(storage)?
@@ -284,7 +286,7 @@ pub fn share_answer(
     channel: &[u8; 32],
     relay: &[u8; 32],
 ) -> Result<Option<u64>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT rev FROM shared_share_sent WHERE key = ?1 AND channel = ?2 AND relay = ?3",
         params![&key[..], &channel[..], &relay[..]],
         |row| row.get::<_, i64>(0),

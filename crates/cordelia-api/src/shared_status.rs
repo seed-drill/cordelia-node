@@ -95,6 +95,7 @@ pub fn status_of(
         let subscriptions = crate::shared_messages::in_force(conn)?;
         let filings = sharing::filed(conn)?;
         let mut channels = Vec::new();
+        let mut unread_by = UnreadBy::new();
         for filing in &filings {
             channels.push(channel_of(
                 conn,
@@ -105,6 +106,7 @@ pub fn status_of(
                 &names,
                 &labels,
                 &subscriptions,
+                &mut unread_by,
                 now,
             )?);
         }
@@ -357,6 +359,7 @@ fn channel_of(
     names: &[String],
     labels: &[[u8; 32]],
     subscriptions: &[([u8; 32], String)],
+    unread_by: &mut UnreadBy,
     now: i64,
 ) -> Result<Value, PersonError> {
     let own = identity.public_key();
@@ -407,7 +410,7 @@ fn channel_of(
     let mut not_moved_yet = 0;
     if let Some(row) = row.as_ref().filter(|row| row.state == State::Held) {
         (unread_by_an_agent, unread_by_a_person) =
-            unread_in(conn, identity, row, &subscribed, now)?;
+            unread_in(conn, identity, row, &subscribed, unread_by, now)?;
         for key in &keys {
             held_back += st(kept::held_back(conn, row.id, &key.key, now))?;
         }
@@ -498,24 +501,37 @@ fn channel_of(
     }))
 }
 
+/// The channel of each message that an agent has unread, by the agent: what
+/// one answer asks of each of its channels, and works out once for all of
+/// them ([`crate::shared_messages::unread`] reads every channel that the
+/// agent subscribes to).
+pub(crate) type UnreadBy = BTreeMap<String, Vec<[u8; 32]>>;
+
 /// The messages of the channel of `row`, which the person holds, that wait
 /// unread at `now`: by an agent, for each folder of `subscribed` that
 /// subscribes to it, a message unread by two counting twice, as the
 /// `messages` object counts a message to every name once for each folder;
-/// and by the person, on this device.
+/// and by the person, on this device. `unread_by` holds what each agent has
+/// unread at `now`, once it was asked for.
 pub(crate) fn unread_in(
     conn: &Connection,
     identity: &NodeIdentity,
     row: &kept::Channel,
     subscribed: &[&str],
+    unread_by: &mut UnreadBy,
     now: i64,
 ) -> Result<(usize, usize), PersonError> {
     let own = identity.public_key();
     let mut by_an_agent = 0;
     for agent in subscribed {
-        by_an_agent += crate::shared_messages::unread(conn, identity, agent, now)?
+        if !unread_by.contains_key(*agent) {
+            let unread = crate::shared_messages::unread(conn, identity, agent, now)?;
+            let channels = unread.iter().map(|seen| seen.row.channel).collect();
+            unread_by.insert(agent.to_string(), channels);
+        }
+        by_an_agent += unread_by[*agent]
             .iter()
-            .filter(|seen| seen.row.channel == row.channel)
+            .filter(|channel| **channel == row.channel)
             .count();
     }
     let read_here = st(message_rows::read_by_a_person(conn, row.id))?;
