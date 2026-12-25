@@ -101,8 +101,17 @@ struct MadeOf {
 
 impl MadeOf {
     /// As it is now. `None` where the database could not be asked: nothing
-    /// that is kept stands then, and nothing is kept. No lock is held here
-    /// as another is taken.
+    /// that is kept stands then, and nothing is kept.
+    ///
+    /// **Neither the peers nor the relays are held here as the database is
+    /// waited for: a removal would wait for good.** It has the database, and
+    /// asks which relays are its own (`crate::commands`, as it reads what it
+    /// removes and as it resets the shared channels). The node's loop writes
+    /// where the relays stand each second. Whoever held them and waited for
+    /// the database would have the loop wait for them, the removal behind the
+    /// loop, and wait for the removal. So the database is asked first and let
+    /// go, and then each of the others alone. Whoever takes two of them takes
+    /// the database first.
     fn now(state: &AppState) -> Option<Self> {
         let AppState {
             db,
@@ -114,8 +123,9 @@ impl MadeOf {
             sync_control,
             own_channels,
             held,
-            // Fixed while the node runs, but for the counters of the load,
-            // and the history, whose rows are the database's.
+            // Fixed while the node runs, but for the counters of the load
+            // and the history, whose texts are in files: no answer reads
+            // either.
             load: _,
             identity: _,
             home_dir: _,

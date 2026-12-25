@@ -618,7 +618,13 @@ impl OwnChannels {
         }
         let (connected_since, none_since) = {
             let connected = connected.lock().unwrap_or_else(|e| e.into_inner());
-            (connected.since.clone(), connected.none_since)
+            let Connected {
+                since,
+                none_since,
+                // What a carry goes by, and no answer says.
+                last: _,
+            } = &*connected;
+            (since.clone(), *none_since)
         };
         SaidNow {
             at_relays: now(said),

@@ -370,6 +370,55 @@ async fn an_error_and_an_answer_that_lacks_a_part_are_not_kept() {
     }
 }
 
+/// **Whoever waits for the database holds neither the relays nor the
+/// peers.** A removal has the database, and then asks which relays are its
+/// own; the node's loop writes where the relays stand in between. Where a
+/// status held them as it waited, none of the three would ever end
+/// ([`MadeOf::now`]). Here this test has the database, as a removal does.
+#[test]
+fn a_status_that_waits_for_the_database_holds_up_no_one_who_has_it() {
+    let (state, _) = node();
+    let (tx, ended) = std::sync::mpsc::channel();
+    let database = state.db.lock().unwrap();
+    let asks = {
+        let (state, tx) = (state.clone(), tx.clone());
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().build();
+            runtime.unwrap().block_on(is_kept(&state));
+            tx.send("the status").unwrap();
+        })
+    };
+    // It has its turn, and a moment to come to where it waits.
+    while state
+        .own_channels
+        .kept_answers()
+        .status
+        .0
+        .try_lock()
+        .is_ok()
+    {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let writes = {
+        let state = state.clone();
+        std::thread::spawn(move || {
+            state.peers.write().unwrap().clear();
+            state.relays.write().unwrap().clear();
+            tx.send("the node's loop").unwrap();
+        })
+    };
+    // Both wait for this test alone: the loop for nothing, and the status
+    // for the database.
+    let soon = Duration::from_secs(10);
+    assert_eq!(ended.recv_timeout(soon), Ok("the node's loop"));
+    crate::sharing::own_relays(&state);
+    drop(database);
+    assert_eq!(ended.recv_timeout(soon), Ok("the status"));
+    writes.join().unwrap();
+    asks.join().unwrap();
+}
+
 /// What an answer is made of is read before it is worked out: what changes
 /// meanwhile is in the next one.
 #[test]
