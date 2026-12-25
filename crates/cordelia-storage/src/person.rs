@@ -53,7 +53,7 @@ use crate::db::Prepared;
 
 use cordelia_core::CordeliaError;
 use cordelia_core::protocol::{LEFT_SECRET_KEPT_DAYS, MAX_KNOWN_HOLDERS, MAX_KNOWN_REMOVED};
-use cordelia_crypto::entry::{CheckedEntry, Entry};
+use cordelia_crypto::entry::{CheckedEntry, Entry, Outside};
 
 /// How long a secret that was left is kept, in seconds.
 const KEPT_SECS: i64 = LEFT_SECRET_KEPT_DAYS as i64 * 24 * 60 * 60;
@@ -400,6 +400,29 @@ pub fn followed_entry(conn: &Connection) -> Result<Option<Entry>, CordeliaError>
          FROM person_change_entries WHERE followed = 1",
         [],
         entry_from_row,
+    )
+    .optional()
+    .map_err(storage)
+}
+
+/// [`followed_entry`], but for its content, which is not read.
+pub fn followed_outside(conn: &Connection) -> Result<Option<Outside>, CordeliaError> {
+    conn.one_row(
+        "SELECT channel, slot, author, rev, length(content), author_sig, channel_sig
+         FROM person_change_entries WHERE followed = 1",
+        [],
+        |row| {
+            Ok(Outside {
+                channel: row.get(0)?,
+                slot: row.get(1)?,
+                author: row.get(2)?,
+                rev: row.get::<_, i64>(3)?.max(0) as u64,
+                delete: false,
+                content_bytes: row.get::<_, i64>(4)?.max(0) as u64,
+                author_signature: row.get(5)?,
+                channel_signature: row.get(6)?,
+            })
+        },
     )
     .optional()
     .map_err(storage)

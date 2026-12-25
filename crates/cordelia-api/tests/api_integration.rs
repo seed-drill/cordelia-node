@@ -674,6 +674,9 @@ async fn test_a_quiet_cycles_report_is_written_once_a_minute_and_answered_as_it_
         let db = state.db.lock().unwrap();
         let before = db.total_changes();
         let now = start + TimeDelta::seconds(secs);
+        // The node's clock goes along: an answer may be kept for
+        // STATUS_ANSWER_KEPT_SECS, and the asks here are further apart.
+        state.sync_control.set_now(Some(now.timestamp()));
         cordelia_api::sync::store_report(&state, &db, report(available, secs), now).unwrap();
         db.total_changes() - before
     };

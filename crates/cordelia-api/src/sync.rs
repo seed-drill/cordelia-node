@@ -19,6 +19,7 @@ use cordelia_storage::{meta, sync_state};
 
 use crate::error::ApiError;
 use crate::held;
+use crate::kept_answer::Worked;
 use crate::state::{AppState, SyncControl};
 use crate::types::*;
 
@@ -79,7 +80,9 @@ pub fn store_report(
 ) -> Result<(), ApiError> {
     report["at"] = now.to_rfc3339().into();
     let json = report.to_string();
-    state.sync_control.keep_report(json.clone());
+    let says = without_its_times(report);
+    let hash = cordelia_crypto::sha256(says.to_string().as_bytes());
+    state.sync_control.keep_report(json.clone(), hash);
     let stored: Option<serde_json::Value> =
         meta::get(db, meta::SYNC_CLAUDE_REPORT)?.and_then(|r| serde_json::from_str(&r).ok());
     let stands = stored.is_some_and(|stored| {
@@ -90,7 +93,7 @@ pub fn store_report(
             let age = (now - at.with_timezone(&chrono::Utc)).num_seconds();
             (0..SYNC_REPORT_WRITE_SECS).contains(&age)
         });
-        lately && without_its_times(stored) == without_its_times(report)
+        lately && without_its_times(stored) == says
     });
     if !stands {
         meta::set(db, meta::SYNC_CLAUDE_REPORT, &json)?;
@@ -1506,7 +1509,14 @@ pub async fn sync_status(
     state: web::Data<AppState>,
 ) -> Result<HttpResponse, ApiError> {
     held::refuse_while_held(&req, &state)?;
-    Ok(HttpResponse::Ok().json(status(&state)?))
+    let kept = &state.own_channels.kept_answers().sync;
+    let says = || {
+        Ok(Worked {
+            says: status(&state)?,
+            whole: true,
+        })
+    };
+    Ok(kept.answer(&state, says)?.0)
 }
 
 #[cfg(test)]

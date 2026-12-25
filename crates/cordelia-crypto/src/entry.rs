@@ -91,6 +91,7 @@ use cordelia_core::protocol::{
 use crate::aes_gcm::{item_decrypt, item_encrypt};
 use crate::derive;
 use crate::identity::{NodeIdentity, is_usable_public_key, verify_signature};
+use crate::remembered;
 use crate::slots::slot_id;
 use crate::statement::{Reader, put_count};
 
@@ -421,6 +422,37 @@ pub struct Entry {
     pub channel_signature: [u8; 64],
 }
 
+/// Every part of an [`Entry`] but its content, with how long that is: what
+/// its ID is remembered by ([`Entry::id_by_its_outside`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outside {
+    pub channel: [u8; 32],
+    pub slot: [u8; 32],
+    pub author: [u8; 32],
+    pub rev: u64,
+    pub delete: bool,
+    pub content_bytes: u64,
+    pub author_signature: [u8; 64],
+    pub channel_signature: [u8; 64],
+}
+
+impl Outside {
+    /// Its parts, one after another: each has one length.
+    fn bytes(&self) -> Vec<u8> {
+        [
+            &self.channel[..],
+            &self.slot,
+            &self.author,
+            &self.rev.to_be_bytes(),
+            &[u8::from(self.delete)],
+            &self.content_bytes.to_be_bytes(),
+            &self.author_signature,
+            &self.channel_signature,
+        ]
+        .concat()
+    }
+}
+
 /// An entry that passed [`Entry::check`]: both signatures hold, its
 /// content is of an allowed size, and its revision is within its bound.
 ///
@@ -478,6 +510,49 @@ impl Entry {
     /// SHA-256 of what is signed. The signatures are not part of it.
     pub fn id(&self) -> [u8; 32] {
         crate::sha256(&self.signed_bytes())
+    }
+
+    /// [`Entry::id`] of an entry that its holder keeps, asked by every part
+    /// of it but its content: `outside` ([`Outside`]) is read of it, and
+    /// `whole` reads the entry itself, where its ID is not remembered yet.
+    ///
+    /// The content of a change entry is long, and its ID is asked at each
+    /// request that a device makes. Only its hash is remembered: what is
+    /// kept is read by the caller each time.
+    ///
+    /// **It is for an entry that was checked before it was kept**
+    /// ([`Entry::check`]). The author's signature is over the hash of the
+    /// content, and nobody can make one signature that holds over two
+    /// contents, so two such entries with one outside are one entry. It is
+    /// remembered by the outside of the entry that `whole` gave, and not by
+    /// `outside`: so it is right whatever `whole` gives.
+    pub fn id_by_its_outside<E>(
+        outside: &Outside,
+        whole: impl FnOnce() -> Result<Option<Entry>, E>,
+    ) -> Result<Option<[u8; 32]>, E> {
+        if let Some(id) = remembered::entry_id(&outside.bytes()) {
+            return Ok(Some(id));
+        }
+        let Some(entry) = whole()? else {
+            return Ok(None);
+        };
+        let id = entry.id();
+        remembered::keep_entry_id(&entry.outside().bytes(), id);
+        Ok(Some(id))
+    }
+
+    /// Every part of the entry but its content.
+    pub fn outside(&self) -> Outside {
+        Outside {
+            channel: self.channel,
+            slot: self.slot,
+            author: self.author,
+            rev: self.rev,
+            delete: self.delete,
+            content_bytes: self.content.len() as u64,
+            author_signature: self.author_signature,
+            channel_signature: self.channel_signature,
+        }
     }
 
     /// Check the entry without any key, as a relay does before it stores

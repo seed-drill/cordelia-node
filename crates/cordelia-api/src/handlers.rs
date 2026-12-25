@@ -11,6 +11,7 @@ use cordelia_crypto::bech32::{HRP_X25519_PK, encode_public_key};
 
 use crate::error::ApiError;
 use crate::held;
+use crate::kept_answer::Worked;
 use crate::state::AppState;
 use crate::types::*;
 
@@ -280,7 +281,25 @@ pub(crate) async fn status_with(
 ) -> Result<HttpResponse, crate::error::ApiError> {
     crate::held::refuse_while_held(&req, &state)?;
     let asked = std::time::Instant::now();
+    // A relay's rows change with each entry it is sent: its answer is not
+    // kept.
+    let (answer, kept) = match relay {
+        true => {
+            let says = status_said(&state, true).says;
+            (HttpResponse::Ok().json(says), false)
+        }
+        false => {
+            let kept = &state.own_channels.kept_answers().status;
+            kept.answer(&state, || Ok(status_said(&state, false)))?
+        }
+    };
+    state.load.status.answered(asked.elapsed(), kept);
+    Ok(answer)
+}
 
+/// What [`status_with`] answers, worked out now, and whether every part of it
+/// could be read.
+fn status_said(state: &crate::state::AppState, relay: bool) -> Worked<serde_json::Value> {
     let uptime = state.uptime_secs();
     let peers_hot = state.peers_hot.load(std::sync::atomic::Ordering::Relaxed);
     let peers_warm = state.peers_warm.load(std::sync::atomic::Ordering::Relaxed);
@@ -288,15 +307,17 @@ pub(crate) async fn status_with(
 
     // What waits in a channel of the device's own, from its secret
     // (decision 2026-10-04 §8).
-    let outbox_waiting = crate::commands::channels_waiting(&state);
+    let (outbox_waiting, mut whole) = crate::commands::channels_waiting(state);
     // What the `shared` object reads beside the database (decision
     // 2026-10-10 §9): the relays known by their keys, those connected, and
     // what the shared pass said. Read before the database is held.
-    let own_relays = crate::sharing::own_relays(&state);
-    let connected = crate::sharing::connected_relays(&state);
+    let own_relays = crate::sharing::own_relays(state);
+    let connected = crate::sharing::connected_relays(state);
     let said = state.own_channels.shared_said();
     let db = state.db.lock().unwrap();
-    let channels = channels_it_has(&db, relay).unwrap_or(0);
+    let channels = channels_it_has(&db, relay);
+    whole &= channels.is_ok();
+    let channels = channels.unwrap_or(0);
 
     // What a personal node that stands applied says of messages between
     // its person's agents (decision 2026-10-09 §8): an object of its own.
@@ -314,6 +335,7 @@ pub(crate) async fn status_with(
         .unwrap_or_else(|e| {
             // So that a field which comes and goes can be explained.
             tracing::warn!(error = %e, "the status says nothing of messages");
+            whole = false;
             None
         }),
     };
@@ -331,12 +353,18 @@ pub(crate) async fn status_with(
                 said: &said,
                 next_read: state.own_channels.next_members_read(now),
             };
-            crate::shared_status::status_of(&db, &state.identity, &beside, now).unwrap_or_else(
-                |e| {
+            match crate::shared_status::status_read(&db, &state.identity, &beside, now) {
+                Ok(Some((says, all))) => {
+                    whole &= all;
+                    Some(says)
+                }
+                Ok(None) => None,
+                Err(e) => {
                     tracing::debug!(error = %e, "the status says nothing of shared channels");
+                    whole = false;
                     None
-                },
-            )
+                }
+            }
         }
     };
     drop(db);
@@ -389,7 +417,8 @@ pub(crate) async fn status_with(
     if let Some(shared) = shared {
         status["shared"] = shared;
     }
-    let answer = HttpResponse::Ok().json(status);
-    state.load.status.answered(asked.elapsed());
-    Ok(answer)
+    Worked {
+        says: status,
+        whole,
+    }
 }

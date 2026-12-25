@@ -1633,6 +1633,26 @@ fn a_view_that_cannot_be_worked_out_says_so_in_a_line() {
         )]
     );
     assert!(!list.is_empty());
+
+    // And whoever keeps an answer is told that it is not whole: where the
+    // view fails, where what each is worked out from does, and where the
+    // repositories followed are not read at all.
+    let read = || views_read(&s[0].conn, &s[0].identity, &own_relays(), None, None, now);
+    assert!(read().1);
+    let rename = |from: &str, to: &str| {
+        let rename = format!("ALTER TABLE {from} RENAME TO {to}");
+        s[0].conn.execute_batch(&rename).unwrap();
+    };
+    for (table, views) in [
+        ("shared_follow_notices", 1),
+        ("shared_anew_made", 1),
+        ("shared_follows", 0),
+    ] {
+        rename(table, "elsewhere");
+        let (said, whole) = read();
+        assert_eq!((said.len(), whole), (views, false), "{table}");
+        rename("elsewhere", table);
+    }
 }
 
 /// A making anew at a removal shows its own line, with its new channel

@@ -2834,6 +2834,11 @@ pub const LABEL_REMEMBERED_KEY: &[u8] = b"cordelia remembered key";
 /// and the channel's secret.
 pub const LABEL_REMEMBERED_CHANNEL: &[u8] = b"cordelia remembered channel";
 
+/// The label under which the ID of an entry is remembered: a hash of this
+/// label and every part of the entry but its content, both its signatures
+/// among them.
+pub const LABEL_REMEMBERED_ENTRY: &[u8] = b"cordelia remembered entry";
+
 /// The signatures that held, remembered by a hash each while the program
 /// runs, so that the same one is not checked again. Where there is no room
 /// for one more, all are dropped, and each is checked again when asked.
@@ -2852,11 +2857,23 @@ pub const KEYS_REMEMBERED: usize = (1 << 12) / 8 * 7;
 /// about 70 KB.
 pub const CHANNEL_IDS_REMEMBERED: usize = (1 << 10) / 8 * 7;
 
+/// The IDs of entries remembered so: those of the change entries that a
+/// device keeps, of which there are eight at the most.
+/// Derived: seven eighths of 2^4, as many as a table of 2^4 places takes:
+/// about 1 KB.
+pub const ENTRY_IDS_REMEMBERED: usize = (1 << 4) / 8 * 7;
+
 /// The most seconds between two writes of a sync cycle's report to the
 /// database while the node runs, where the cycles say the same: a report
 /// that says something else is written at once. So after a restart the last
 /// cycle's time is at most this much older than it was.
 pub const SYNC_REPORT_WRITE_SECS: i64 = 60;
+
+/// For how long, in seconds, a personal node gives again an answer to a
+/// status that it worked out, while no row of its database has changed and
+/// nothing else that the answer is made of but the clock. So an age or an
+/// uptime in it is this much old at the most.
+pub const STATUS_ANSWER_KEPT_SECS: u64 = 2;
 
 /// The statements that a connection to the database keeps prepared, by
 /// their text: SQLite would work each out again at each read. Past it the
@@ -3446,7 +3463,7 @@ const _: () = assert!(KEM_ENTRY_CONTENT_BYTES.is_power_of_two());
 const _: () = assert!(KEM_KEYS_READ_PER_PASS >= 1);
 
 /// Every label above, for the tests that set one against another.
-pub const LABELS: [&[u8]; 44] = [
+pub const LABELS: [&[u8]; 45] = [
     LABEL_ENTRY_KEY,
     LABEL_SLOT_KEY,
     LABEL_CHANNEL_SIGN,
@@ -3491,6 +3508,7 @@ pub const LABELS: [&[u8]; 44] = [
     LABEL_REMEMBERED_SIGNATURE,
     LABEL_REMEMBERED_KEY,
     LABEL_REMEMBERED_CHANNEL,
+    LABEL_REMEMBERED_ENTRY,
 ];
 
 // ── Assertion tests ──────────────────────────────────────────────────
@@ -4314,7 +4332,7 @@ mod tests {
         assert_eq!(LABEL_CHANNEL_PROOF, b"cordelia v2 proof");
         assert_eq!(SESSION_VALUE_BYTES, 32);
         assert!(LABELS.contains(&LABEL_CHANNEL_PROOF));
-        assert_eq!(LABELS.len(), 44);
+        assert_eq!(LABELS.len(), 45);
     }
 
     /// What the commands a person types go by: the place of a device's
@@ -5042,12 +5060,15 @@ mod tests {
         assert_eq!(SIGNATURES_REMEMBERED, 14_336);
         assert_eq!(KEYS_REMEMBERED, 3_584);
         assert_eq!(CHANNEL_IDS_REMEMBERED, 896);
+        assert_eq!(ENTRY_IDS_REMEMBERED, 14);
         assert_eq!(STATEMENTS_KEPT_PREPARED, 128);
+        assert_eq!(STATUS_ANSWER_KEPT_SECS, 2);
         assert_eq!(SYNC_REPORT_WRITE_SECS, 60);
         for label in [
             LABEL_REMEMBERED_SIGNATURE,
             LABEL_REMEMBERED_KEY,
             LABEL_REMEMBERED_CHANNEL,
+            LABEL_REMEMBERED_ENTRY,
         ] {
             assert_eq!(LABELS.iter().filter(|one| **one == label).count(), 1);
         }
@@ -5101,7 +5122,7 @@ mod tests {
                 String::from_utf8_lossy(label)
             );
         }
-        assert_eq!(LABELS.len(), 44);
+        assert_eq!(LABELS.len(), 45);
     }
 
     /// The five labels of the hybrid seal and a device's ML-KEM key are
