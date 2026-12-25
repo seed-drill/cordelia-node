@@ -57,25 +57,26 @@ pub fn open(path: &Path) -> Result<Connection, StorageError> {
     open_as(path, false)
 }
 
-/// Open (or create) the Cordelia database and run migrations, with
-/// `secure_delete` set on the connection first where `secure_delete` is
-/// true ([`secure_delete_on`]), as a personal node opens it: a step that
+/// Open (or create) the Cordelia database and run migrations. Where it is
+/// a `personal` node's, `secure_delete` ([`secure_delete_on`]) and the full
+/// flush ([`full_flush_on`]) are set on the connection first: a step that
 /// rewrites a table then writes zeros over what it frees (decision
-/// 2026-10-09 §7.1).
+/// 2026-10-09 §7.1), and each step is on the disk once it is done.
 ///
 /// **The file is its owner's alone** (mode 0600; decision 2026-12-23
 /// (forgetting), rule 5), whoever makes it: a personal node's holds the
 /// person's secret. One that is open to others already is set so once it
 /// was taken, with its log beside it.
-pub fn open_as(path: &Path, secure_delete: bool) -> Result<Connection, StorageError> {
+pub fn open_as(path: &Path, personal: bool) -> Result<Connection, StorageError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     make_private(path)?;
     let conn = Connection::open(path)?;
     conn.set_prepared_statement_cache_capacity(STATEMENTS_KEPT_PREPARED);
-    if secure_delete {
+    if personal {
         secure_delete_on(&conn)?;
+        full_flush_on(&conn)?;
     }
     schema::init_db(&conn)?;
     keep_private(path);
@@ -155,6 +156,20 @@ pub fn free_pages_written_over(conn: &Connection) -> Result<bool, StorageError> 
 /// the schema, so a relay pays nothing for it.
 pub fn secure_delete_on(conn: &Connection) -> Result<(), StorageError> {
     conn.pragma_update(None, "secure_delete", true)?;
+    Ok(())
+}
+
+/// Have a Mac write what is flushed to the disk itself. An ordinary flush
+/// there can end while the data is still in the disk's own memory, and a
+/// power cut then loses what was committed, or leaves the database with
+/// part of a checkpoint. This one pragma covers a commit and a checkpoint.
+/// On a volume that has no such flush SQLite makes the ordinary one, and on
+/// Linux the pragma changes nothing.
+///
+/// A relay does not set it: it commits many times a second, and its
+/// devices hold what it holds.
+pub fn full_flush_on(conn: &Connection) -> Result<(), StorageError> {
+    conn.pragma_update(None, "fullfsync", true)?;
     Ok(())
 }
 
@@ -255,6 +270,25 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, schema::SCHEMA_VERSION);
+    }
+
+    /// A personal node's store asks for the full flush each time it is
+    /// opened, and flushes each commit, without which the pragma would do
+    /// nothing for one. A relay's does not ask for it.
+    #[test]
+    fn a_personal_nodes_store_is_flushed_to_the_disk_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let of = |conn: &Connection, pragma: &str| -> i64 {
+            conn.pragma_query_value(None, pragma, |row| row.get(0))
+                .unwrap()
+        };
+        for (name, personal) in [("personal.db", true), ("relay.db", false)] {
+            for _ in 0..2 {
+                let conn = open_as(&dir.path().join(name), personal).unwrap();
+                assert_eq!(of(&conn, "fullfsync"), i64::from(personal), "{name}");
+                assert_eq!(of(&conn, "synchronous"), 2, "{name}: FULL");
+            }
+        }
     }
 
     /// What a page held before it was free, and before `secure_delete` was
