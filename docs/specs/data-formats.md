@@ -1716,7 +1716,9 @@ CREATE TABLE message_kept_taken (
 **`secure_delete` is not a step.** A personal node sets SQLite's
 `secure_delete` on its store's connection where it opens it, before the
 schema's steps run, and on no relay's: on a personal node it covers every table. After each hourly clearing
-a personal node runs `PRAGMA wal_checkpoint(TRUNCATE)` (§7.1). A relay keeps
+a personal node runs `PRAGMA wal_checkpoint(TRUNCATE)` (§7.1), and
+then leaves the log room for one change (decision 2026-12-25 (full disk),
+rule 2). A relay keeps
 nothing in any of these tables.
 
 ---

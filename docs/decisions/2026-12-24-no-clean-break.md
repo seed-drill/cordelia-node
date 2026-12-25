@@ -1,7 +1,7 @@
 # Decision: no clean break
 
 **Date**: 2026-12-24
-**Status**: Accepted, and built with this record. The promise holds from `v0.2.0-beta.1` on.
+**Status**: Accepted, and built with this record. The promise holds from `v0.2.0-beta.1` on. Rule 9 amended by decision 2026-12-25 (full disk), and built.
 **Cited as**: "decision 2026-12-24 (no clean break), rule 6".
 **Amends**: decision 2026-10-24 (removal), rule 26 (a reset that a device cannot read pauses too); decision 2026-10-10 §2.3 and §7 (the same); decision 2026-10-04 §2.3 (what follows an entry's chain); decision 2026-12-16 (post-quantum seals), rule 11 (a node that is refused reads why); decision 2026-11-06 (joining), rule 4.1 (a reset that cannot be read stops the handing over by a list); decision 2026-10-04 §4.2 and decision 2026-10-10 §8.4 (what a device sends that has not dealt with a change).
 
@@ -64,7 +64,7 @@ Two things make the promise true:
 
 **Rule 9. A device that a relay answered with a change to its person's devices, and that has not dealt with it, sends nothing anywhere until it has.** Such a change can be a removal. A device that goes on sending hands its memory and its messages to the device that was removed. Before, a device could go on sending in places.
 - **It is so for a change that this version cannot read, and for one that it read and could not apply,** as on a full disk. It holds for the device's own channels and for shared ones. The device takes nothing in either meanwhile.
-- **A device whose store takes no write sends nothing, since it could not write down a removal either.** So a node tries one write at its first pass after a start, of the size of a change. Where that fails it sends nothing, says so in red, and tries again in each pass. Where the disk fills later, the device learns so as it is answered with a change. It holds that change, and writes it down as soon as the store takes it.
+- **A device whose store takes no write sends nothing, since it could not write down a removal either.** So a node tries one write at its first pass after a start, of the size of a change. Where that fails it sends nothing, says so in red, and tries again in each pass. Where the disk fills later, the device learns so as it is answered with a change. It holds that change, gives it to every relay that it reaches, and writes it down as soon as the store takes it (decision 2026-12-25 (full disk)).
 - **What a folder writes meanwhile is kept, and goes afterwards** in the channels of the change that the device then follows, from the next pass on. A message that waits in a shared channel goes too, where that channel stays as it was.
 - **A message is refused meanwhile, between your own agents and in a shared channel alike,** with the reason and the next step. A change carries no message over (decision 2026-10-09 §9.1), so one that waited would be lost after the command said "Sent". One that was sent before the change came, and did not go yet, is lost as at any change.
 - **Only a change of the person's own counts:** the entry is signed with the key that only the recovery phrase gives. So nobody else can stop a device by one.
@@ -125,7 +125,7 @@ Today the person makes that copy by hand. A later version that changes the datab
 - **Rule 8.** A refused connection holds its place for longer than before: for one round trip as a rule, and for 10 seconds at most. The words can stay for up to 15 minutes after the relay was updated: that is the longest wait between two tries at a relay.
 
 - **Rule 9.** A device that is not updated stops altogether once a newer device changes the person's devices in a new form. By rule 3 a later version does not do that before each device says that it reads it. This rule is for where it happens all the same.
-- **Rule 9, its limits.** A relay that hides the change stops nothing, and no device can tell. The relays are asked at once, so what one takes before another has answered has gone. A change that came while the store took no write is forgotten where the node stops before there is room. A change that `cordelia accept` is handed, and that the store cannot take, holds the device only once a relay shows it. Once there is room, the device asks its relays again, waits up to 30 seconds for them, and goes on. So where the relay that has the change is out of reach then, the device sends at the others.
+- **Rule 9, its limits.** A relay that hides the change stops nothing, and no device can tell. The relays are asked at once, so what one takes before another has answered has gone. A change that `cordelia accept` is handed, and that the store cannot take, holds the device only once a relay shows it. A change that came while the store took no write is forgotten where the node stops before there is room. The device then asks its relays again, for 30 seconds at most. Each relay that it reached has the change by then, as the device gave it to them (decision 2026-12-25 (full disk)). Where none of those answers and another relay does, the device sends there, as one that was off when the change came.
 - **Rule 9, on a full disk.** A device that nothing was handed stops too, once its node was started again on a disk with no room. Where not one write succeeds, the database does not open and the node does not start: nothing is sent, and the status says that the node stopped.
 
 ## 6. Turned down

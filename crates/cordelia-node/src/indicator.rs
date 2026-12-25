@@ -780,6 +780,9 @@ fn stopped_says(f: &Facts) -> Option<&'static str> {
         "fork" | "closed" if short == REMOVED_AS_KNOWN_SHORT => {
             "memory sync stopped: this device was removed"
         }
+        // Neither command below runs without room on the disk (decision
+        // 2026-12-25 (full disk), rule 3).
+        "fork" | "closed" if f.devices.takes_no_write => TAKES_NO_WRITE_SAYS,
         "fork" | "closed" if short == CLOSED_SHORT => renew,
         "fork" if short == short_why(cordelia_storage::person::State::Fork) => {
             "memory sync stopped: two changes to your devices were made separately. Run cordelia \
@@ -3316,6 +3319,19 @@ mod tests {
         assert_eq!(whats(&no_write), ["stopped"]);
         assert_eq!(no_write.level, Some(Level::Red));
         assert_eq!(no_write.summary, TAKES_NO_WRITE_SAYS);
+        // And a device that is closed and has no room for the rest of a removal
+        // (decision 2026-12-25 (full disk), rule 3): `cordelia renew` needs room
+        // too.
+        for stands in ["fork", "closed"] {
+            let closed = with(&|f| {
+                f.stands = stands.into();
+                f.devices.short = cordelia_api::look::CLOSED_SHORT.into();
+                f.devices.takes_no_write = true;
+            });
+            assert_eq!(whats(&closed), ["stopped"]);
+            assert_eq!(closed.level, Some(Level::Red));
+            assert_eq!(closed.summary, TAKES_NO_WRITE_SAYS);
+        }
         assert_eq!(
             not_applied(&|f| f.sync_enabled = false),
             (State::Attention, says.into())

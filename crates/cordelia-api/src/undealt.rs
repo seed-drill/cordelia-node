@@ -18,13 +18,16 @@
 //!   to hand it again. Of a line of changes the last is kept, and at most
 //!   MAX_CHANGE_HEADS lines that were made apart: any one is enough.
 //! - **A store that takes no write keeps none** ([`takes_a_write`]): a device on
-//!   one sends nothing, since it could not keep a removal either.
+//!   one sends nothing, since it could not keep a removal either. Such a change
+//!   is given to each relay the device reaches (decision 2026-12-25 (full
+//!   disk), rule 1), and is tried in the room that the store's log has (rule 2).
 //! - **It is dealt with** once this device takes the change, or a later one
 //!   that was made after it. No other answer of a relay ends it.
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
+use cordelia_core::CordeliaError;
 use cordelia_core::protocol::{CHANGE_ENTRY_BYTES, MAX_CHANGE_HEADS};
 use cordelia_crypto::change_entry::{self, ChangeEntryError, Lineage};
 use cordelia_crypto::entry::{CheckedEntry, Entry};
@@ -181,11 +184,26 @@ pub fn note(conn: &Connection, relay: &str, entry: &CheckedEntry) -> Result<(), 
 
 /// Try whether the store takes a write of the size of a change, and take it away
 /// again: a device that could not keep a change that it is answered with could
-/// not keep a removal either.
+/// not keep a removal either. **It leaves the log room for one change,** and the
+/// database as much: the log is written back, and is not cut, so what is written
+/// next goes over it (decision 2026-12-25 (full disk), rule 2).
 pub fn takes_a_write(conn: &Connection) -> Result<(), PersonError> {
     let as_large = "0".repeat(2 * CHANGE_ENTRY_BYTES);
     meta::set(conn, meta::PERSON_STORE_TRIED, &as_large)?;
-    Ok(meta::remove(conn, meta::PERSON_STORE_TRIED)?)
+    meta::remove(conn, meta::PERSON_STORE_TRIED)?;
+    cordelia_storage::db::checkpoint_passive(conn)
+        .map_err(|e| CordeliaError::Storage(e.to_string()))?;
+    Ok(())
+}
+
+/// Whether `why`, for which something failed here, is that the disk took no
+/// write, in SQLite's own words: it is full, it failed, or it is read-only. What
+/// a person does then is to make room on it (decision 2026-12-25 (full disk),
+/// rule 3).
+pub fn is_of_the_disk(why: &str) -> bool {
+    ["disk is full", "disk I/O error", "readonly database"]
+        .iter()
+        .any(|said| why.contains(said))
 }
 
 /// The change whose entry is named `id` was dealt with: it is kept no more.
@@ -344,6 +362,60 @@ mod tests {
         assert_eq!(meta::get(conn, meta::PERSON_STORE_TRIED).unwrap(), None);
         conn.execute_batch("PRAGMA query_only = ON").unwrap();
         assert!(takes_a_write(conn).is_err());
+    }
+
+    /// A store in a file, as a node opens its own, and the sizes of the database
+    /// and of its log.
+    fn in_a_file() -> (tempfile::TempDir, Connection, impl Fn() -> (u64, u64)) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cordelia.db");
+        let conn = cordelia_storage::db::open_as(&path, true).unwrap();
+        let size = |path: &std::path::Path| std::fs::metadata(path).unwrap().len();
+        let sizes = move || (size(&path), size(&path.with_extension("db-wal")));
+        (dir, conn, sizes)
+    }
+
+    /// **The trial leaves room for one change** (decision 2026-12-25 (full
+    /// disk), rule 2): with the log cut, as each hour, and tried again, a change
+    /// is kept and no file grows. Nothing of what was tried is left to read.
+    #[test]
+    fn a_trial_leaves_the_log_and_the_database_room_for_a_change() {
+        let mut s = Several::of_one_person(2);
+        let change = s.change(0, &[0, 1], &[]);
+        let (_dir, conn, sizes) = in_a_file();
+        cordelia_storage::db::checkpoint_truncating(&conn).unwrap();
+        assert_eq!(sizes().1, 0);
+        takes_a_write(&conn).unwrap();
+        let before = sizes();
+        note(&conn, "one.example:1", &change).unwrap();
+        assert!(cordelia_storage::db::checkpoint_passive(&conn).unwrap());
+        assert_eq!(sizes(), before);
+        assert_eq!(all(&conn).unwrap().len(), 1);
+    }
+
+    /// What says that a person must make room on the disk is what SQLite says
+    /// of a disk, and nothing else that can fail (decision 2026-12-25 (full
+    /// disk), rule 3).
+    #[test]
+    fn only_what_the_disk_refuses_says_to_make_room() {
+        let (_dir, conn, _) = in_a_file();
+        // More than the pages that a new database has free.
+        let large = "0".repeat(4 << 20);
+        let why = |conn: &Connection| {
+            let refused = meta::set(conn, meta::PERSON_STORE_TRIED, &large);
+            PersonError::from(refused.unwrap_err()).to_string()
+        };
+        let pages: i64 = conn
+            .query_row("PRAGMA page_count", [], |row| row.get(0))
+            .unwrap();
+        conn.query_row(&format!("PRAGMA max_page_count = {pages}"), [], |_| Ok(()))
+            .unwrap();
+        assert!(is_of_the_disk(&why(&conn)), "{}", why(&conn));
+        conn.execute_batch("PRAGMA query_only = ON").unwrap();
+        assert!(is_of_the_disk(&why(&conn)), "{}", why(&conn));
+        conn.execute_batch("PRAGMA query_only = OFF; ALTER TABLE node_meta RENAME TO elsewhere")
+            .unwrap();
+        assert!(!is_of_the_disk(&why(&conn)), "{}", why(&conn));
     }
 
     /// Each is kept once, eight at most, and is read as it was kept. One that

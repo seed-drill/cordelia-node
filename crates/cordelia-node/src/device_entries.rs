@@ -760,6 +760,21 @@ struct NotDealtWith {
     /// while the store took no write is written down once it does
     /// ([`DeviceEntries::try_again`]).
     written_down: bool,
+    /// Why the disk took no write of it, as the last try said: the store could
+    /// not keep it, or could not apply it. A person makes room on the disk
+    /// (decision 2026-12-25 (full disk), rule 3).
+    disk_refuses: Option<String>,
+}
+
+/// Why the disk took no write of a change: `noted` is whether the store kept
+/// it, and `how` how far the device came with it.
+fn disk_refuses(noted: &Result<(), PersonError>, how: &How) -> Option<String> {
+    let why = match (noted, how) {
+        (Err(e), _) => e.to_string(),
+        (Ok(()), How::Unapplied(why)) => why.clone(),
+        _ => return None,
+    };
+    cordelia_api::undealt::is_of_the_disk(&why).then_some(why)
 }
 
 /// Why the node's first pass could not go on: what the device had not dealt
@@ -874,6 +889,12 @@ impl Kept {
                 });
             }
             None => {}
+        }
+        // That comes first, whatever else is said of a change: with no room on
+        // the disk, no other step helps.
+        let refused = |one: &NotDealtWith| one.disk_refuses.clone();
+        if let Some(why) = self.not_dealt_with.iter().find_map(refused) {
+            return Some(CannotGoOn::TakesNoWrite { why });
         }
         self.not_dealt_with.first().map(|one| {
             let relay = one.change.relay.clone();
@@ -2257,6 +2278,12 @@ impl DeviceEntries {
     /// (forgetting), rule 1; [`Self::by_age`]). Until one has, it truncates
     /// the log and does nothing else.
     ///
+    /// **A log that was cut has no room on a full disk,** so the store is tried
+    /// again, as at the first pass, which leaves the log room for a change
+    /// ([`cordelia_api::undealt::takes_a_write`]; decision 2026-12-25 (full
+    /// disk), rule 2). Where the store takes nothing now, the device goes on: it
+    /// stops as it is answered with a change, and gives that to its relays.
+    ///
     /// A node that is held up does nothing: over a database from a later
     /// version, or from before alpha.19, it writes nothing.
     pub fn messages_hourly(&self) {
@@ -2266,6 +2293,15 @@ impl DeviceEntries {
         if self.state.held.why().is_some() {
             return;
         }
+        self.clears_and_cuts_the_log();
+        let tried = cordelia_api::undealt::takes_a_write(&lock(&self.state.db));
+        if let Err(e) = tried {
+            tracing::warn!(error = %e, "the store takes no write now");
+        }
+    }
+
+    /// The work of [`Self::messages_hourly`], on a node that is not held up.
+    fn clears_and_cuts_the_log(&self) {
         let by_age = self.by_age();
         let db = lock(&self.state.db);
         let Some(now) = by_age else {
@@ -2759,6 +2795,7 @@ impl DeviceEntries {
                                 change,
                                 how: How::Untried,
                                 written_down: true,
+                                disk_refuses: None,
                             });
                         }
                     }
@@ -2790,12 +2827,16 @@ impl DeviceEntries {
             let id = one.change.entry.id();
             match self.deals_with(&one) {
                 Some(how) => {
-                    let written_down = one.written_down || self.writes_down(&one.change).is_ok();
+                    let noted = match one.written_down {
+                        true => Ok(()),
+                        false => self.writes_down(&one.change),
+                    };
                     let mut kept = lock(&self.kept);
                     let same = |one: &&mut NotDealtWith| one.change.entry.id() == id;
                     if let Some(one) = kept.not_dealt_with.iter_mut().find(same) {
+                        one.disk_refuses = disk_refuses(&noted, &how);
                         one.how = how;
-                        one.written_down |= written_down;
+                        one.written_down |= noted.is_ok();
                     }
                 }
                 None => self.dealt_with(&id),
@@ -2816,9 +2857,27 @@ impl DeviceEntries {
         Ok(kept)
     }
 
-    /// Have the store keep `change`.
+    /// Have the store keep `change`. **Where it refuses, it is tried once more
+    /// with the store's log written back** (decision 2026-12-25 (full disk),
+    /// rule 2): that write goes over the blocks that the log has, which on a
+    /// full disk of ext4 or xfs needs no new one.
     fn writes_down(&self, change: &cordelia_api::undealt::Undealt) -> Result<(), PersonError> {
-        cordelia_api::undealt::note(&lock(&self.state.db), &change.relay, &change.entry)
+        let db = lock(&self.state.db);
+        let note = || cordelia_api::undealt::note(&db, &change.relay, &change.entry);
+        note().or_else(|_| {
+            // Where this fails, so does what follows, which says why.
+            let _ = cordelia_storage::db::checkpoint_passive(&db);
+            note()
+        })
+    }
+
+    /// The change entry of each change that waits to be dealt with: a device
+    /// shows those too, at every relay it reaches (decision 2026-12-25 (full
+    /// disk), rule 1).
+    fn what_waits(&self) -> Vec<CheckedEntry> {
+        let kept = lock(&self.kept);
+        let entry = |one: &NotDealtWith| one.change.entry.clone();
+        kept.not_dealt_with.iter().map(entry).collect()
     }
 
     /// Deal with `one`: how far the device came, or `None` where it is dealt
@@ -2891,12 +2950,18 @@ impl DeviceEntries {
     /// it has dealt with it. That is so before anything is written down, and
     /// where nothing can be. A change that this one was made after waits no
     /// more by itself: dealing with the later one deals with it.
+    ///
+    /// **One that is new here wakes the pass at once,** which shows it to every
+    /// relay that the device reaches (decision 2026-12-25 (full disk), rule 1):
+    /// a restart may forget it. One that a relay gives again does not, or each
+    /// pass would ask for the next.
     fn has_not_dealt_with(&self, relay: &str, entry: &CheckedEntry, how: How) {
         use cordelia_api::undealt::{Undealt, is_before};
         let change = Undealt {
             relay: relay.to_string(),
             entry: entry.clone(),
         };
+        let mut is_new = false;
         {
             let mut kept = lock(&self.kept);
             let waiting = &mut kept.not_dealt_with;
@@ -2914,7 +2979,9 @@ impl DeviceEntries {
                         change: change.clone(),
                         how,
                         written_down: false,
+                        disk_refuses: None,
                     });
+                    is_new = true;
                 }
             }
             self.says_what_holds(&kept);
@@ -2923,12 +2990,17 @@ impl DeviceEntries {
         if let Err(e) = &noted {
             tracing::warn!(relay, error = %e, "could not keep the change that a relay answered with: it is known until this node stops, and this device tries again");
         }
-        if noted.is_ok() {
+        {
             let mut kept = lock(&self.kept);
             let same = |one: &&mut NotDealtWith| one.change.entry.id() == entry.id();
             if let Some(one) = kept.not_dealt_with.iter_mut().find(same) {
-                one.written_down = true;
+                one.written_down |= noted.is_ok();
+                one.disk_refuses = disk_refuses(&noted, &one.how);
             }
+            self.says_what_holds(&kept);
+        }
+        if is_new {
+            self.state.own_channels.ask_whole();
         }
     }
 
@@ -3077,6 +3149,10 @@ impl DeviceEntries {
     /// with another entry is not shown again in the round, nor on the
     /// connection at a relay that does not name the role.
     ///
+    /// **A change that waits to be dealt with is shown as a head is, after
+    /// them** (decision 2026-12-25 (full disk), rule 1). The device does not
+    /// keep it as one: a relay that hands it gives it to the one door again.
+    ///
     /// **Leave comes from the answer to the change followed**, and a later
     /// show of a head does not take it away ([`Leave::show`]). An answer
     /// that hands a head the device keeps gives no leave, and does not end
@@ -3106,7 +3182,7 @@ impl DeviceEntries {
         // Whether the show of the change followed waits in this round.
         let mut waits = false;
         for _ in 0..SHOWS_IN_A_PASS {
-            let shows = match at_relays::to_show(&lock(&self.state.db)) {
+            let mut shows = match at_relays::to_show(&lock(&self.state.db)) {
                 Ok(Some(shows)) => shows,
                 Ok(None) => return false,
                 Err(e) => {
@@ -3114,6 +3190,7 @@ impl DeviceEntries {
                     return false;
                 }
             };
+            shows.heads.extend(self.what_waits());
             let followed = shows.entry.clone();
             round.entry = Some(followed.id());
             let not_again = lock(&self.kept)
@@ -5706,9 +5783,15 @@ impl DeviceEntries {
             Stands::NoPhrase => Some(CannotGoOn::NoPhrase),
             Stands::Stopped(State::Removed) => Some(CannotGoOn::Removed),
             Stands::Stopped(State::NotListed) => Some(CannotGoOn::NotListed),
-            Stands::Stopped(State::Fork) => Some(CannotGoOn::Fork),
             Stands::Stopped(State::NotOpened) => Some(CannotGoOn::NotOpened),
-            Stands::Closed => Some(CannotGoOn::Closed),
+            // A device that is closed, as its disk had room for no more of a
+            // removal, needs room: a change made here would need it too
+            // (decision 2026-12-25 (full disk), rule 3).
+            Stands::Stopped(State::Fork) | Stands::Closed => match kept.held_back() {
+                Some(why @ CannotGoOn::TakesNoWrite { .. }) => Some(why),
+                _ if stands == Stands::Closed => Some(CannotGoOn::Closed),
+                _ => Some(CannotGoOn::Fork),
+            },
             Stands::Stopped(State::Applied) | Stands::Applied => kept.held_back(),
         };
         self.state.own_channels.say(AtRelays {
@@ -6347,6 +6430,101 @@ mod tests {
             .unwrap();
         an_hour_goes_by();
         assert_eq!(held(), (2, 0), "the clock was set back");
+    }
+
+    /// A node whose store is in a file, as a personal node opens its own, and
+    /// the size of that store's log.
+    fn a_node_with_a_file() -> (
+        tempfile::TempDir,
+        Arc<cordelia_api::state::AppState>,
+        impl Fn() -> u64,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cordelia.db");
+        let state = a_node();
+        let conn = cordelia_storage::db::open_as(&path, true).unwrap();
+        // The log is long from the steps of the schema, and is cut as the node
+        // starts.
+        cordelia_storage::db::checkpoint_truncating(&conn).unwrap();
+        *lock(&state.db) = conn;
+        let log = move || {
+            let log = path.with_extension("db-wal");
+            std::fs::metadata(log).unwrap().len()
+        };
+        (dir, state, log)
+    }
+
+    /// **A change that the store refuses is tried once more, over the blocks
+    /// that the log has** (decision 2026-12-25 (full disk), rule 2). The log
+    /// holds what was not written back, so a write would make it longer: on a
+    /// full disk the store refuses that. It takes the next, and the log is no
+    /// longer than it was. Where it refuses that too, the change is not kept.
+    #[test]
+    fn a_change_that_the_store_refuses_is_tried_over_the_blocks_of_the_log() {
+        use std::sync::atomic::AtomicU32;
+        for (refuses, kept) in [(1, 1), (2, 0)] {
+            let (_dir, state, log) = a_node_with_a_file();
+            let device = DeviceEntries::new(state.clone(), Clock::system());
+            assert!(device.try_again());
+            let phrase = cordelia_crypto::phrase::Phrase::generate().unwrap();
+            let now = 1_800_000_000;
+            let change = {
+                let (db, identity) = (lock(&state.db), &state.identity);
+                cordelia_api::person::first_statement(&db, identity, &phrase, "d", now).unwrap();
+                cordelia_api::undealt::Undealt {
+                    relay: "one.example:1".into(),
+                    entry: at_relays::to_show(&db).unwrap().unwrap().entry,
+                }
+            };
+            // What waits in the log reaches to its end.
+            let as_large = "0".repeat(2 * cordelia_core::protocol::CHANGE_ENTRY_BYTES);
+            for n in 0..3 {
+                let name = format!("fills the log {n}");
+                cordelia_storage::meta::set(&lock(&state.db), &name, &as_large).unwrap();
+            }
+            let (before, left) = (log(), Arc::new(AtomicU32::new(refuses)));
+            let of_hook = left.clone();
+            let refuse = move || {
+                let less = |left: u32| left.checked_sub(1);
+                let (set, read) = (Ordering::SeqCst, Ordering::SeqCst);
+                of_hook.fetch_update(set, read, less).is_ok()
+            };
+            lock(&state.db).commit_hook(Some(refuse));
+            assert_eq!(device.writes_down(&change).is_ok(), kept == 1);
+            assert_eq!(left.load(Ordering::SeqCst), 0);
+            let all = cordelia_api::undealt::all(&lock(&state.db)).unwrap();
+            assert_eq!((all.len(), log()), (kept, before));
+        }
+    }
+
+    /// **The hourly task cuts the log, and leaves it room for a change** (decision
+    /// 2026-12-25 (full disk), rule 2): on a full disk a log that was cut takes
+    /// nothing. What was deleted within the hour is not in the log then, nor in
+    /// the database.
+    #[test]
+    fn the_hourly_task_leaves_the_log_room_for_a_change_and_no_text_in_it() {
+        let (dir, state, log) = a_node_with_a_file();
+        let room = 2 * cordelia_core::protocol::CHANGE_ENTRY_BYTES as u64;
+        let device = DeviceEntries::new(state.clone(), Clock::system());
+        let text = "what a person wrote";
+        let stands_in = |file: &str| {
+            let bytes = std::fs::read(dir.path().join(file)).unwrap();
+            bytes.windows(text.len()).any(|at| at == text.as_bytes())
+        };
+        for agreed in [false, true] {
+            if agreed {
+                state.sync_control.agreed();
+            }
+            {
+                let db = lock(&state.db);
+                cordelia_storage::meta::set(&db, "a text", &text.repeat(500)).unwrap();
+                cordelia_storage::meta::remove(&db, "a text").unwrap();
+            }
+            assert!(stands_in("cordelia.db-wal"));
+            device.messages_hourly();
+            assert!((room..3 * room).contains(&log()), "{}", log());
+            assert!(!stands_in("cordelia.db-wal") && !stands_in("cordelia.db"));
+        }
     }
 
     /// A device's sweep of old deletes and its hourly task each take the
