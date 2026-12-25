@@ -3080,6 +3080,35 @@ fn an_error_in_the_lists_takes_back_no_statement() {
     assert_eq!(s[1].number(), s[0].number());
 }
 
+/// But where the disk is full, and SQLite undid the door's whole write with
+/// what failed in the lists, the door has failed, and says why: nothing after
+/// it is written alone. Once there is room, the same entry is taken.
+#[test]
+fn a_full_disk_in_the_lists_ends_the_doors_write() {
+    let s = person(2, 2);
+    let now = s.now + 10;
+    on(&s, 0, Do::Label(label(7, Some("bob"))), now);
+    let before = s[1].stored().len();
+    s[1].conn
+        .execute_batch(
+            "CREATE TRIGGER is_full BEFORE INSERT ON shared_list_taken
+             BEGIN SELECT RAISE(ROLLBACK, 'database or disk is full'); END",
+        )
+        .unwrap();
+    let mut full = 0;
+    for entry in s[0].stored() {
+        if let Err(e) = take(&s[1].conn, &s[1].identity, &entry, now + 1) {
+            assert!(e.to_string().contains("disk is full"), "{e}");
+            full += 1;
+        }
+    }
+    assert_eq!((full, s[1].stored().len()), (1, before));
+    s[1].conn.execute_batch("DROP TRIGGER is_full").unwrap();
+    give(&s, 0, 1, now + 2);
+    fetch(&s, 1, now + 3);
+    assert_eq!(labelled(&s, 1, 7), Some(Some("bob".into())));
+}
+
 /// A whole fetch whose database cannot be read says so.
 #[test]
 fn a_whole_fetch_that_cannot_read_the_database_says_so() {

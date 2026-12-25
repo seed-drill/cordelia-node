@@ -15659,21 +15659,35 @@ async fn after_an_update_the_change_is_read_before_anything_is_sent() {
 
 /// **A change that a device read and could not apply stops its shared channels
 /// too** (rule 9), and its status says so for as long as it lasts: where the
-/// store fails as the change is applied, and where it takes no write at all, as
-/// on a full disk. In the first case the device keeps which key the change
-/// removes, and is closed by that; in the second it can keep nothing, and says
-/// that it cannot use the change. Either is red. Nothing leaves in the pass in which it is answered with the
-/// change, nor in any after. Once the store is whole, the change is applied and
-/// the device goes on.
+/// store fails as the change is applied, and where the disk is full. In the
+/// first case the device keeps which key the change removes, and is closed by
+/// that. A full disk can have room for that and no more, or for nothing at all:
+/// the status says to make room, in either case (decision 2026-12-25 (full
+/// disk), rule 3). Each is red. Nothing leaves in the pass in which it is
+/// answered with the change, nor in any after. Once the store is whole, the
+/// change is applied and the device goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_change_that_could_not_be_applied_stops_every_send() {
-    for (breaks, mends, closes) in [
+    for (breaks, mends, is_full) in [
         (
             "ALTER TABLE person_carried RENAME TO elsewhere",
             "ALTER TABLE elsewhere RENAME TO person_carried",
+            false,
+        ),
+        (
+            "CREATE TRIGGER is_full BEFORE INSERT ON person_secrets
+                 BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+            "DROP TRIGGER is_full",
             true,
         ),
-        ("PRAGMA query_only = ON", "PRAGMA query_only = OFF", false),
+        // SQLite can also undo the whole transaction by itself.
+        (
+            "CREATE TRIGGER is_full BEFORE INSERT ON person_secrets
+                 BEGIN SELECT RAISE(ROLLBACK, 'database or disk is full'); END",
+            "DROP TRIGGER is_full",
+            true,
+        ),
+        ("PRAGMA query_only = ON", "PRAGMA query_only = OFF", true),
     ] {
         let mut s = Removal::new().await;
         let change = s.change();
@@ -15692,11 +15706,24 @@ async fn a_change_that_could_not_be_applied_stops_every_send() {
             assert_eq!(s.left(&waits), Vec::<&str>::new(), "{breaks}");
             let says = s.cannot_go_on();
             let as_it_is = match &says {
-                Some(CannotGoOn::Closed | CannotGoOn::Fork) => closes,
-                Some(CannotGoOn::NotApplied { relay, .. }) => !closes && relay == "has",
+                Some(CannotGoOn::Closed | CannotGoOn::Fork) => !is_full,
+                Some(CannotGoOn::TakesNoWrite { .. }) => is_full,
                 _ => false,
             };
             assert!(as_it_is, "{breaks}: {says:?}");
+            // What `cordelia devices` and the status say. The look opens a
+            // transaction, which a real full disk lets it do.
+            let (laptop, at) = (&s.behind, s.behind.status());
+            let (conn, identity) = (laptop.db(), &laptop.state.identity);
+            conn.execute_batch("PRAGMA query_only = OFF").unwrap();
+            let look = cordelia_api::look::look(&conn, identity, &at, laptop.now()).unwrap();
+            if breaks.starts_with("PRAGMA") {
+                conn.execute_batch(breaks).unwrap();
+            }
+            drop(conn);
+            let says = look.cannot_go_on.unwrap();
+            assert_eq!(says.contains("Make room on the disk"), is_full, "{says}");
+            assert_eq!(look.takes_no_write, is_full);
             assert!(s.behind.engine.leave().is_not_applied(), "{breaks}");
         }
         s.behind.db().execute_batch(mends).unwrap();
@@ -16019,10 +16046,12 @@ async fn a_change_that_the_store_could_not_keep_is_written_down_later() {
         relay: "has".into(),
     });
     assert_eq!(kept(&s), 0);
-    assert!(matches!(
-        s.cannot_go_on(),
-        Some(CannotGoOn::NotApplied { relay, .. }) if relay == "has"
-    ));
+    // To update Cordelia is no help before there is room.
+    let full = s.cannot_go_on();
+    assert!(
+        matches!(full, Some(CannotGoOn::TakesNoWrite { .. })),
+        "{full:?}"
+    );
     s.takes_no_write(false);
     s.behind.sends().await;
     assert_eq!((s.cannot_go_on(), kept(&s)), (not_read.clone(), 1));
@@ -16060,7 +16089,7 @@ async fn a_device_whose_store_takes_no_write_sends_nothing() {
             s.goes_on().await;
             assert!(matches!(
                 s.cannot_go_on(),
-                Some(CannotGoOn::NotApplied { relay, .. }) if relay == "has"
+                Some(CannotGoOn::TakesNoWrite { .. })
             ));
             s.behind.disconnects("has");
             let (port, key) = (s.lacks.p2p, key_of(&s.lacks));
@@ -16095,6 +16124,89 @@ async fn a_device_whose_store_takes_no_write_sends_nothing() {
         assert_eq!(s.behind.latest().id() == change.id(), removed);
         assert_eq!(s.left(&waits).is_empty(), removed);
     }
+}
+
+/// **A device shows every relay each change that waits to be dealt with**
+/// (decision 2026-12-25 (full disk), rule 1): one that it cannot read, one that
+/// it cannot apply, and one that its store could not keep. The relay that lacked
+/// it holds it from the pass in which it came, or the next. The pass is asked at
+/// once, and once: a relay that gives the change again wakes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_that_waits_is_shown_to_every_relay_at_once() {
+    let elsewhere = "ALTER TABLE person_carried RENAME TO elsewhere";
+    for (reads, breaks) in [
+        (false, None),
+        (true, Some(elsewhere)),
+        (true, Some("PRAGMA query_only = ON")),
+    ] {
+        let s = Removal::new().await;
+        let change = match reads {
+            true => s.change(),
+            false => in_a_later_form(&s.change()),
+        };
+        s.is_at_has(&change).await;
+        if let Some(breaks) = breaks {
+            s.behind.db().execute_batch(breaks).unwrap();
+        }
+        assert!(!holds_at(&s.lacks, &change.channel, &change.id()));
+        drained(&s.behind).await;
+        s.behind.passes().await;
+        assert!(
+            woken(&s.behind).await,
+            "{reads} {breaks:?}: no pass was asked"
+        );
+        s.behind.passes().await;
+        assert!(holds_at(&s.lacks, &change.channel, &change.id()));
+        drained(&s.behind).await;
+        for _ in 0..3 {
+            s.behind.passes().await;
+        }
+        assert!(!woken(&s.behind).await, "{reads} {breaks:?}: asked again");
+        assert!(s.behind.engine.leave().is_not_applied());
+    }
+}
+
+/// **After a restart, another relay gives back a change that the store could not
+/// keep, before anything is sent** (decision 2026-12-25 (full disk), rule 1).
+/// The laptop's disk is full as a removal comes from the one relay that it
+/// reaches. Then it reaches another, which lacks the removal, and gives it to it.
+/// Its node stops before there is room. As it starts again there is room, and
+/// the first relay is out of reach.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_a_restart_another_relay_gives_back_a_change_that_was_not_kept() {
+    let mut s = Removal::new().await;
+    let change = s.change();
+    s.is_at_has(&change).await;
+    let waits = s.waits(1);
+    s.takes_no_write(true);
+    s.behind.disconnects("lacks");
+    s.goes_on().await;
+    s.behind
+        .connects_to("lacks", s.lacks.p2p, key_of(&s.lacks))
+        .await;
+    s.behind.knows_key_of("lacks");
+    s.goes_on().await;
+    assert_ne!(s.behind.latest().id(), change.id());
+    s.behind.disconnects("has");
+    s.takes_no_write(false);
+    assert!(
+        cordelia_api::undealt::all(&s.behind.db())
+            .unwrap()
+            .is_empty()
+    );
+    s.starts_again();
+    s.behind
+        .clock
+        .run_ahead(Duration::from_secs(WAKE_WAIT_SECS));
+    for _ in 0..3 {
+        s.goes_on().await;
+        s.behind
+            .clock
+            .run_ahead(Duration::from_secs(WAKE_WAIT_SECS));
+    }
+    assert_eq!(s.behind.latest().id(), change.id());
+    assert_eq!(s.cannot_go_on(), None);
+    assert_eq!(s.left(&waits), Vec::<&str>::new());
 }
 
 /// **Where what was kept does not read, the device says so, and sends nothing**

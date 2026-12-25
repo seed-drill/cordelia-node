@@ -858,12 +858,28 @@ fn of_its_person(
     // 1 and 11).
     look.set_aside = set_aside(conn, identity, held)?;
     look.apart = look.set_aside.first().map(|head| head.lists.clone());
+    let no_write = match &at_relays.cannot_go_on {
+        Some(CannotGoOn::TakesNoWrite { why }) => Some(why),
+        _ => None,
+    };
     let why = match held.state {
         State::Applied | State::Fork if removed_as_known => {
             look.short = Some(REMOVED_AS_KNOWN_SHORT.into());
             look.says.push(REMOVED_AS_KNOWN_WHY.into());
             look.cannot_go_on = Some(REMOVED_AS_KNOWN_WHY.into());
             return Ok(());
+        }
+        // A closed one too: what it would do next needs room as well (decision
+        // 2026-12-25 (full disk), rule 3).
+        State::Applied | State::Fork if no_write.is_some() => {
+            look.takes_no_write = true;
+            no_write.map(|why| {
+                format!(
+                    "this device cannot write to its disk ({why}). So it could not keep a change \
+                     that removes a device, and it sends and receives nothing. Make room on the \
+                     disk, and see that Cordelia can write there. It tries again at each pass"
+                )
+            })
         }
         State::Applied if closed => {
             look.short = Some(CLOSED_SHORT.into());
@@ -886,14 +902,6 @@ fn of_its_person(
                      that your other devices run. If that does not change this, make a new \
                      recovery phrase on one device with `cordelia phrase`. Then add your other \
                      devices there"
-                ))
-            }
-            Some(CannotGoOn::TakesNoWrite { why }) => {
-                look.takes_no_write = true;
-                Some(format!(
-                    "this device cannot write to its disk ({why}). So it could not keep a change \
-                     that removes a device, and it sends and receives nothing. Make room on the \
-                     disk. It tries again at each pass"
                 ))
             }
             // A device that follows a clear change goes on with any head
@@ -3513,7 +3521,8 @@ mod tests {
             Some(
                 "this device cannot write to its disk (database or disk is full). So it could not \
                  keep a change that removes a device, and it sends and receives nothing. Make \
-                 room on the disk. It tries again at each pass"
+                 room on the disk, and see that Cordelia can write there. It tries again at \
+                 each pass"
             )
         );
     }

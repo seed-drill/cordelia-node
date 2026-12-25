@@ -3851,8 +3851,13 @@ pub(crate) fn in_one<T>(
         }
         Err(e) => {
             begun.ended = true;
-            conn.execute_batch(undo).map_err(storage)?;
-            Err(e)
+            // Where the disk is full, SQLite can have undone all of it by
+            // itself, and there is nothing left to undo. What is said is why
+            // the work failed, and not that.
+            match conn.execute_batch(undo) {
+                Err(not_undone) if !conn.is_autocommit() => Err(storage(not_undone)),
+                _ => Err(e),
+            }
         }
     }
 }
@@ -7393,6 +7398,27 @@ mod tests {
         conn.execute_batch("COMMIT").unwrap();
         assert_eq!(everything(&conn), with_the_callers);
         assert_eq!(state(&conn), State::Applied);
+    }
+
+    /// Work that a full disk ends says so, also where SQLite has undone the
+    /// whole transaction by itself, and there is nothing left to undo.
+    #[test]
+    fn test_work_that_a_full_disk_ends_says_that_it_is_full() {
+        let conn = holding();
+        let before = everything(&conn);
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER is_full BEFORE INSERT ON person_names
+             BEGIN SELECT RAISE(ROLLBACK, 'database or disk is full'); END;",
+        )
+        .unwrap();
+        let ended = in_one(&conn, || {
+            held_rows::set_state(&conn, State::Fork)?;
+            Ok(held_rows::hold_name(&conn, "one more", &[0x71; 32], NOW)?)
+        });
+        let why = ended.unwrap_err().to_string();
+        assert!(crate::undealt::is_of_the_disk(&why), "{why}");
+        assert!(conn.is_autocommit());
+        assert_eq!(everything(&conn), before);
     }
 
     /// Work inside work, in a transaction of the caller's: each is ended

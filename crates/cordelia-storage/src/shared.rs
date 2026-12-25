@@ -1827,11 +1827,7 @@ pub fn drop_row(conn: &Connection, id: i64, message: &[u8]) -> Result<bool, Cord
     conn.execute_batch("SAVEPOINT shared_drop_row")
         .map_err(storage)?;
     let dropped = overwritten_and_deleted(conn, id, message);
-    let end = match dropped {
-        Ok(_) => "RELEASE shared_drop_row",
-        Err(_) => "ROLLBACK TO shared_drop_row; RELEASE shared_drop_row",
-    };
-    conn.execute_batch(end).map_err(storage)?;
+    crate::db::end_savepoint(conn, "shared_drop_row", dropped.is_ok()).map_err(storage)?;
     dropped
 }
 

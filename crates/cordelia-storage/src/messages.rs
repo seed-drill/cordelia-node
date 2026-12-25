@@ -2076,11 +2076,7 @@ fn from_sql(value: i64) -> u64 {
 pub fn drop_row(conn: &Connection, id: &[u8], now: i64) -> Result<bool, StorageError> {
     conn.execute_batch("SAVEPOINT drop_row")?;
     let dropped = overwritten_and_deleted(conn, id, now);
-    let end = match dropped {
-        Ok(_) => "RELEASE drop_row",
-        Err(_) => "ROLLBACK TO drop_row; RELEASE drop_row",
-    };
-    conn.execute_batch(end)?;
+    crate::db::end_savepoint(conn, "drop_row", dropped.is_ok())?;
     dropped
 }
 

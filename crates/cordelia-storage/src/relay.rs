@@ -2142,8 +2142,12 @@ fn in_one_begun<T>(
         }
         Err(e) => {
             begun.ended = true;
-            conn.execute_batch(undo).map_err(storage)?;
-            Err(e)
+            // Nothing is left to undo where SQLite undid it all by itself, as
+            // it can on a full disk: what is said is why the work failed.
+            match conn.execute_batch(undo) {
+                Err(not_undone) if !conn.is_autocommit() => Err(storage(not_undone)),
+                _ => Err(e),
+            }
         }
     }
 }

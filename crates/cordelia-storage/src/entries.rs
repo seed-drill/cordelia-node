@@ -93,11 +93,7 @@ pub fn store(conn: &Connection, entry: &CheckedEntry, now: i64) -> Result<Outcom
     conn.execute_batch("SAVEPOINT store_entry")
         .map_err(storage)?;
     let stored = stored(conn, entry, now);
-    let end = match stored {
-        Ok(_) => "RELEASE store_entry",
-        Err(_) => "ROLLBACK TO store_entry; RELEASE store_entry",
-    };
-    conn.execute_batch(end).map_err(storage)?;
+    crate::db::end_savepoint(conn, "store_entry", stored.is_ok()).map_err(storage)?;
     stored
 }
 
@@ -797,11 +793,7 @@ pub fn store_head(conn: &Connection, entry: &CheckedEntry, now: i64) -> Result<(
             )
         })
         .map_err(storage);
-    let end = match stored {
-        Ok(_) => "RELEASE store_head",
-        Err(_) => "ROLLBACK TO store_head; RELEASE store_head",
-    };
-    conn.execute_batch(end).map_err(storage)?;
+    crate::db::end_savepoint(conn, "store_head", stored.is_ok()).map_err(storage)?;
     stored.map(|_| ())
 }
 

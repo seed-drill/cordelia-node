@@ -332,11 +332,7 @@ pub fn apply_secret(
     })()
     .map(|_| ())
     .map_err(storage);
-    let end = match applied {
-        Ok(()) => "RELEASE person_secret",
-        Err(_) => "ROLLBACK TO person_secret; RELEASE person_secret",
-    };
-    conn.execute_batch(end).map_err(storage)?;
+    crate::db::end_savepoint(conn, "person_secret", applied.is_ok()).map_err(storage)?;
     applied
 }
 
@@ -456,11 +452,7 @@ pub fn keep_followed(conn: &Connection, entry: &CheckedEntry) -> Result<(), Cord
     let kept = conn
         .execute("DELETE FROM person_change_entries WHERE followed = 1", [])
         .and_then(|_| insert_entry(conn, entry, None));
-    let end = match kept {
-        Ok(()) => "RELEASE person_followed",
-        Err(_) => "ROLLBACK TO person_followed; RELEASE person_followed",
-    };
-    conn.execute_batch(end).map_err(storage)?;
+    crate::db::end_savepoint(conn, "person_followed", kept.is_ok()).map_err(storage)?;
     kept.map_err(storage)
 }
 

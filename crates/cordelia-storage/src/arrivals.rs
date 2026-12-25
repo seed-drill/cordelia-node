@@ -195,11 +195,7 @@ pub fn note(
         keep_to_the_bound(conn, channel, slot)?;
         Ok(place)
     })();
-    let end = match noted {
-        Ok(_) => "RELEASE file_arrivals",
-        Err(_) => "ROLLBACK TO file_arrivals; RELEASE file_arrivals",
-    };
-    conn.execute_batch(end).map_err(storage)?;
+    crate::db::end_savepoint(conn, "file_arrivals", noted.is_ok()).map_err(storage)?;
     noted.map_err(storage)
 }
 
@@ -674,11 +670,7 @@ pub fn copy_file(
         )?;
         Ok(())
     })();
-    let end = match copied {
-        Ok(()) => "RELEASE file_copy",
-        Err(_) => "ROLLBACK TO file_copy; RELEASE file_copy",
-    };
-    conn.execute_batch(end).map_err(storage)?;
+    crate::db::end_savepoint(conn, "file_copy", copied.is_ok()).map_err(storage)?;
     copied.map_err(storage)
 }
 
