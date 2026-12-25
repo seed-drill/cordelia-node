@@ -271,6 +271,7 @@ fn taken_by(
             && knows_anew
             && let Err(e) = crate::lists::follow(conn, identity, now)
         {
+            let e = passed_over(conn, e)?;
             tracing::warn!(error = %e, "could not work out the person's lists again");
         }
         Ok(taken)
@@ -280,6 +281,17 @@ fn taken_by(
         // Of no channel that this device takes from: it is refused, and
         // only then is the refusal given its name.
         None => Ok(Taken::Refused(not_its_own(conn, entry)?)),
+    }
+}
+
+/// The error `why` of a part of the door's write, which goes on without that
+/// part. On a full disk SQLite can undo the whole transaction by itself, and
+/// each write after that would be kept alone: then the door's write has failed,
+/// with this error.
+fn passed_over(conn: &Connection, why: PersonError) -> Result<PersonError, PersonError> {
+    match conn.is_autocommit() {
+        true => Err(why),
+        false => Ok(why),
     }
 }
 
@@ -412,6 +424,7 @@ fn taken_as_its_own(
         && stored == Outcome::Stored
         && let Err(e) = crate::lists::took(conn, &own, entry, &personal, now)
     {
+        let e = passed_over(conn, e)?;
         tracing::warn!(error = %e, "could not keep when this device took the acts of a list");
     }
     // The holders of the secret it follows grew by a record: where a

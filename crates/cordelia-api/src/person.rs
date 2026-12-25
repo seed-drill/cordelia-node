@@ -3854,8 +3854,10 @@ pub(crate) fn in_one<T>(
             // Where the disk is full, SQLite can have undone all of it by
             // itself, and there is nothing left to undo. What is said is why
             // the work failed, and not that.
-            let _ = conn.execute_batch(undo);
-            Err(e)
+            match conn.execute_batch(undo) {
+                Err(not_undone) if !conn.is_autocommit() => Err(storage(not_undone)),
+                _ => Err(e),
+            }
         }
     }
 }

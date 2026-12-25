@@ -777,7 +777,9 @@ pub fn not_held_at(
 /// ([`crate::swept::sweep_deletes`]). A relay sweeps each hour, and may
 /// have dropped the channel because its deletes went. Sent again, they
 /// would start their 90 days there again. A sweep that fails is undone,
-/// and the channel is sent as it is.
+/// and the channel is sent as it is. Where a full disk had SQLite undo the
+/// caller's whole transaction with it, this fails: what is written next would
+/// be kept alone.
 ///
 /// They go by `by_age`, the time that another node agreed to
 /// ([`crate::state::SyncControl::by_age`]; decision 2026-12-23
@@ -790,8 +792,13 @@ fn start_again(
     channel: &[u8; 32],
     by_age: Option<i64>,
 ) -> Result<(), PersonError> {
-    if let Some(now) = by_age {
-        let _ = crate::swept::sweep_deletes(conn, own, now);
+    let in_the_callers = !conn.is_autocommit();
+    if let Some(now) = by_age
+        && let Err(e) = crate::swept::sweep_deletes(conn, own, now)
+        && in_the_callers
+        && conn.is_autocommit()
+    {
+        return Err(e);
     }
     kept_rows::start_again(conn, relay, channel)?;
     Ok(())
@@ -2758,8 +2765,33 @@ mod tests {
             sent_again(&OTHER_RELAY),
             BTreeSet::from([stays.id(), young.id()])
         );
-        // And at its 90 days, it goes and is not sent.
+        // At its 90 days, with the disk full, so that SQLite undoes the whole
+        // page as the delete goes: the page fails, and says why. Nothing is
+        // written alone, and nothing is sent again.
         at_both();
+        let all = "SELECT group_concat(mark || place || sent_to || carried_to) FROM at_relays";
+        let kept = || -> Option<String> { on.conn.query_row(all, [], |row| row.get(0)).unwrap() };
+        let before = kept();
+        on.conn
+            .execute_batch(
+                "CREATE TRIGGER is_full BEFORE DELETE ON entries
+                 BEGIN SELECT RAISE(ROLLBACK, 'database or disk is full'); END",
+            )
+            .unwrap();
+        let page = Page {
+            relay: &OTHER_RELAY,
+            channel: &notes,
+            entries: &[],
+            mark: NO_MARK,
+            next: 0,
+        };
+        let at = young_at + 90 * DAY;
+        let full = take_page(&on.conn, &on.identity, &page, Places::Kept, at, Some(at));
+        assert!(full.unwrap_err().to_string().contains("disk is full"));
+        assert_eq!(kept(), before);
+        assert!(held().contains(&young.id()));
+        on.conn.execute_batch("DROP TRIGGER is_full").unwrap();
+        // And at its 90 days, it goes and is not sent.
         no_holding(&OTHER_RELAY, young_at + 90 * DAY);
         assert!(!held().contains(&young.id()));
         assert_eq!(sent_again(&OTHER_RELAY), BTreeSet::from([stays.id()]));
