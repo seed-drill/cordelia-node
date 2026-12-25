@@ -1039,7 +1039,9 @@ struct Counted {
 /// ran a minute while `n` was the newest had its chance, and is owed it;
 /// and so is one that ran all through from `n` to M where M came
 /// [`HELD_BY_A_RUNNING_DEVICE_SECS`] or more after `n`: a running device
-/// holds an edit within that, and the record calls `n` lost (bar 3).
+/// holds an edit within that, and the record calls `n` lost (bar 3). But an
+/// edit that could not leave its writer ([`could_not_leave`]) before the
+/// same writer wrote over it is owed to nobody: no device could take it.
 fn replaced_at(
     read: &Read,
     n: &crate::observer::Written,
@@ -1053,13 +1055,35 @@ fn replaced_at(
         return false;
     }
     by.get(&n.number).into_iter().flatten().any(|m| {
-        m.writer != device
-            && read.lives.longest_run_within(node, n.at, m.at) < CATCH_UP_SECS
+        let had_no_time = read.lives.longest_run_within(node, n.at, m.at) < CATCH_UP_SECS
             && !(read.lives.ran_through(node, n.at, m.at)
-                && m.at - n.at >= HELD_BY_A_RUNNING_DEVICE_SECS)
+                && m.at - n.at >= HELD_BY_A_RUNNING_DEVICE_SECS);
+        m.writer != device
+            && (had_no_time || (m.writer == n.writer && could_not_leave(read, n, m.at)))
             && (arrivals.contains_key(&(m.number, device))
                 || replaced_at(read, m, device, node, by, arrivals, depth + 1))
     })
+}
+
+/// Whether edit `n` could not leave its writer by `until`: the one relay that
+/// the writer is set up with is the second, which was stopped as `n` was
+/// written (step 7), and the writer was not connected to it again, or for less
+/// than [`HELD_BY_A_RUNNING_DEVICE_SECS`]. One not seen connected again is
+/// taken to be so 120 s after the start, as bar 15 has it.
+fn could_not_leave(read: &Read, n: &crate::observer::Written, until: f64) -> bool {
+    let person = &read.run.plan.population.people[n.person];
+    let outage = &read.run.outage;
+    let (Some(stopped), Some(started)) = (outage.stopped, outage.started) else {
+        return false;
+    };
+    if person.relays_of(n.writer, read.run.plan.relays) != [1] || n.at < stopped || n.at >= started
+    {
+        return false;
+    }
+    let writer = read.run.fleet.device(n.person, n.writer);
+    let back = outage.back.iter().find(|(node, _)| *node == writer);
+    let back = back.and_then(|(_, at)| *at).unwrap_or(started + 120.0);
+    until < back + HELD_BY_A_RUNNING_DEVICE_SECS
 }
 
 /// The time a device that runs is given to take an edit it lacks (bar 3:
