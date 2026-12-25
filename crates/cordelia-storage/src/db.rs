@@ -44,6 +44,24 @@ impl Prepared for Connection {
     }
 }
 
+/// End the savepoint `name`, whose work was `done` or failed: what it wrote is
+/// kept, or undone. Where it cannot be kept, it is undone too, and no
+/// transaction is left open on the connection.
+///
+/// **What failed work says is why it failed.** On a full disk SQLite can undo
+/// the whole transaction by itself, the savepoint with it. There is nothing
+/// left to undo then, and that is no error of its own.
+pub(crate) fn end_savepoint(conn: &Connection, name: &str, done: bool) -> rusqlite::Result<()> {
+    let kept = match done {
+        true => conn.execute_batch(&format!("RELEASE {name}")),
+        false => Ok(()),
+    };
+    if !done || kept.is_err() {
+        let _ = conn.execute_batch(&format!("ROLLBACK TO {name}; RELEASE {name}"));
+    }
+    kept
+}
+
 /// A number that differs from the last one asked on `conn` where another
 /// connection has committed to the database since, in this process or in
 /// another (SQLite's `data_version`). What `conn` itself wrote does not move
@@ -289,6 +307,56 @@ mod tests {
                 assert_eq!(of(&conn, "synchronous"), 2, "{name}: FULL");
             }
         }
+    }
+
+    /// Work in a savepoint that a full disk ends says that the disk is full,
+    /// whether SQLite undid the statement alone or the whole transaction, and
+    /// where it is the end itself that cannot be written. Nothing of the work
+    /// stays, and no transaction is left open.
+    #[test]
+    fn a_savepoint_that_a_full_disk_ends_says_so_and_leaves_nothing_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(&dir.path().join("cordelia.db")).unwrap();
+        let rows = || -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM node_meta", [], |row| row.get(0))
+                .unwrap()
+        };
+        let before = rows();
+        let works = || -> rusqlite::Result<()> {
+            conn.execute_batch("SAVEPOINT one")?;
+            let done = conn.execute_batch(
+                "INSERT INTO node_meta (key, value) VALUES ('first', '1');
+                 INSERT INTO node_meta (key, value) VALUES ('second', '2');",
+            );
+            end_savepoint(&conn, "one", done.is_ok())?;
+            done
+        };
+        for how in ["ABORT", "ROLLBACK"] {
+            conn.execute_batch(&format!(
+                "CREATE TEMP TRIGGER is_full BEFORE INSERT ON node_meta WHEN NEW.key = 'second'
+                 BEGIN SELECT RAISE({how}, 'database or disk is full'); END"
+            ))
+            .unwrap();
+            let why = works().unwrap_err().to_string();
+            assert!(why.contains("disk is full"), "{how}: {why}");
+            assert!(conn.is_autocommit(), "{how}");
+            assert_eq!(rows(), before, "{how}");
+            conn.execute_batch("DROP TRIGGER is_full").unwrap();
+        }
+        // The end cannot be written.
+        conn.execute_batch(
+            "CREATE TEMP TABLE of (id INTEGER PRIMARY KEY);
+             CREATE TEMP TABLE late (id INTEGER REFERENCES of (id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TEMP TRIGGER is_late AFTER INSERT ON node_meta WHEN NEW.key = 'second'
+             BEGIN INSERT INTO late VALUES (1); END",
+        )
+        .unwrap();
+        assert!(works().is_err());
+        assert!(conn.is_autocommit());
+        assert_eq!(rows(), before);
+        conn.execute_batch("DROP TRIGGER is_late").unwrap();
+        works().unwrap();
+        assert_eq!(rows(), before + 2);
     }
 
     /// What a page held before it was free, and before `secure_delete` was

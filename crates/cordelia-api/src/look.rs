@@ -877,7 +877,7 @@ fn of_its_person(
                 format!(
                     "this device cannot write to its disk ({why}). So it could not keep a change \
                      that removes a device, and it sends and receives nothing. Make room on the \
-                     disk. It tries again at each pass"
+                     disk, and see that Cordelia can write there. It tries again at each pass"
                 )
             })
         }
@@ -3521,7 +3521,8 @@ mod tests {
             Some(
                 "this device cannot write to its disk (database or disk is full). So it could not \
                  keep a change that removes a device, and it sends and receives nothing. Make \
-                 room on the disk. It tries again at each pass"
+                 room on the disk, and see that Cordelia can write there. It tries again at \
+                 each pass"
             )
         );
     }

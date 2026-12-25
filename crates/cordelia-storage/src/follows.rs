@@ -50,19 +50,9 @@ fn in_savepoint<T>(
     write: impl FnOnce() -> Result<T, CordeliaError>,
 ) -> Result<T, CordeliaError> {
     conn.execute_batch("SAVEPOINT follows").map_err(storage)?;
-    match write() {
-        Ok(done) => match conn.execute_batch("RELEASE follows") {
-            Ok(()) => Ok(done),
-            Err(e) => {
-                let _ = conn.execute_batch("ROLLBACK TO follows; RELEASE follows");
-                Err(storage(e))
-            }
-        },
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK TO follows; RELEASE follows");
-            Err(e)
-        }
-    }
+    let written = write();
+    crate::db::end_savepoint(conn, "follows", written.is_ok()).map_err(storage)?;
+    written
 }
 
 // ── The follows ──────────────────────────────────────────────────────

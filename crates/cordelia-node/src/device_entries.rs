@@ -2864,10 +2864,11 @@ impl DeviceEntries {
     fn writes_down(&self, change: &cordelia_api::undealt::Undealt) -> Result<(), PersonError> {
         let db = lock(&self.state.db);
         let note = || cordelia_api::undealt::note(&db, &change.relay, &change.entry);
-        note().or_else(|_| {
-            // Where this fails, so does what follows, which says why.
-            let _ = cordelia_storage::db::checkpoint_passive(&db);
-            note()
+        // Where the log cannot be written back whole, there is no more room in
+        // it than before.
+        note().or_else(|e| match cordelia_storage::db::checkpoint_passive(&db) {
+            Ok(true) => note(),
+            _ => Err(e),
         })
     }
 

@@ -190,9 +190,11 @@ pub fn note(conn: &Connection, relay: &str, entry: &CheckedEntry) -> Result<(), 
 pub fn takes_a_write(conn: &Connection) -> Result<(), PersonError> {
     let as_large = "0".repeat(2 * CHANGE_ENTRY_BYTES);
     meta::set(conn, meta::PERSON_STORE_TRIED, &as_large)?;
-    meta::remove(conn, meta::PERSON_STORE_TRIED)?;
-    cordelia_storage::db::checkpoint_passive(conn)
-        .map_err(|e| CordeliaError::Storage(e.to_string()))?;
+    let taken_away = meta::remove(conn, meta::PERSON_STORE_TRIED);
+    // Also where that failed: the log is not left full on a full disk.
+    let written_back = cordelia_storage::db::checkpoint_passive(conn);
+    taken_away?;
+    written_back.map_err(|e| CordeliaError::Storage(e.to_string()))?;
     Ok(())
 }
 

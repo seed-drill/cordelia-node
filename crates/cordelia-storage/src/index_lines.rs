@@ -107,11 +107,7 @@ pub fn lines_removed_from(
         .map(|_| ())
         .map_err(storage)
     });
-    let end = match written {
-        Ok(()) => "RELEASE index_lines",
-        Err(_) => "ROLLBACK TO index_lines; RELEASE index_lines",
-    };
-    conn.execute_batch(end).map_err(storage)?;
+    crate::db::end_savepoint(conn, "index_lines", written.is_ok()).map_err(storage)?;
     written
 }
 
@@ -147,11 +143,7 @@ fn write_half(
     conn.execute_batch("SAVEPOINT index_line")
         .map_err(storage)?;
     let written = written(conn, folder, channel_id, file, half, now);
-    let end = match written {
-        Ok(()) => "RELEASE index_line",
-        Err(_) => "ROLLBACK TO index_line; RELEASE index_line",
-    };
-    conn.execute_batch(end).map_err(storage)?;
+    crate::db::end_savepoint(conn, "index_line", written.is_ok()).map_err(storage)?;
     written
 }
 

@@ -20,16 +20,17 @@ The device then waits for 30 seconds at most, and sends at that other relay. A d
 **Rule 1. A device shows each relay every change that it was handed.** These are the change it follows, each one it set aside, and each one that waits. One waits where the device could not keep, read or apply it.
 - What its own disk cannot hold, its relays hold. After a restart, each of them gives the change back at the first question, before the device sends anything.
 - One that waits is shown as a change set aside is (decision 2026-10-24 (removal), rule 18). A relay takes it from any device, as the phrase's key signed it. Nothing on the wire is new.
-- A change that comes to wait wakes the pass at once. The same change, given again, wakes nothing.
+- A change that comes to wait wakes the pass at once. A relay that is busy with the pass before is shown it in the next whole pass, some 10 seconds later. The same change, given again, wakes nothing.
+- Of changes that were made apart, eight at most wait.
 - A device that has stopped shows nothing, as before.
 
 **Rule 2. The store's log keeps room for one change.**
 - The node cuts the log to nothing each hour. It then writes as much as a change, takes that away, and writes the log back. So the log keeps its blocks, and the database as many free pages. The first pass after a start does the same.
-- Where the store refuses a change, the node writes the log back and tries once more. The change then goes over the blocks that the log has.
+- Where the store refuses a change, the node writes the log back. If all of it went back, the node tries once more. The change then goes over the blocks that the log has.
 - The trial leaves zeros in the log, and the page of small settings that it touched. That page is as it is in the database.
 - Where the hourly trial fails, the device goes on. It stops as it is handed a change, and rule 1 holds.
 
-**Rule 3. Where the disk refuses a change, the status says to make room on it.** `cordelia devices` gives the same next step. That comes before any other step, as no other one helps on a full disk. A device that is closed says so too: a change made there needs room as well. A message is refused with the same step, but on a closed device with the words of a closed one.
+**Rule 3. Where the disk refuses a change, the status says to make room on it.** `cordelia devices` gives the same next step, and to see that Cordelia can write there. That comes before any other step, as no other one helps on a full disk. A device that is closed says so too: a change made there needs room as well. A message is refused with the same step, but on a closed device with the words of a closed one.
 
 ## 2. When rule 1 adds something
 

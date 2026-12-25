@@ -15680,6 +15680,13 @@ async fn a_change_that_could_not_be_applied_stops_every_send() {
             "DROP TRIGGER is_full",
             true,
         ),
+        // SQLite can also undo the whole transaction by itself.
+        (
+            "CREATE TRIGGER is_full BEFORE INSERT ON person_secrets
+                 BEGIN SELECT RAISE(ROLLBACK, 'database or disk is full'); END",
+            "DROP TRIGGER is_full",
+            true,
+        ),
         ("PRAGMA query_only = ON", "PRAGMA query_only = OFF", true),
     ] {
         let mut s = Removal::new().await;
