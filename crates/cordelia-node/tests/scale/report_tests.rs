@@ -159,6 +159,72 @@ fn an_edit_is_replaced_by_intent_only_where_the_device_was_off_between() {
     }
 }
 
+/// The second relay stops at 400 and starts at 520, and a split person's
+/// device 1 has that one alone. It writes edit 10, and then edit 11 over it,
+/// which reaches device 0. Edit 10 never does. It was replaced by intent where
+/// it could not leave its writer before; and it is lost where it could: the
+/// writer was connected again for 20 s, or wrote it before the outage, or has
+/// the relay that ran. (Seen at stage 100, seed 2, on 25 December 2026.)
+#[test]
+fn an_edit_that_could_not_leave_its_writer_before_the_next_is_replaced_by_intent() {
+    // The writer, when it wrote the two, when it was connected again, and
+    // whether the first is replaced by intent.
+    let cases: [(usize, f64, f64, Option<f64>, bool); 7] = [
+        (1, 450.0, 515.0, Some(530.0), true),
+        (1, 450.0, 549.0, Some(530.0), true),
+        (1, 450.0, 551.0, Some(530.0), false),
+        (1, 450.0, 600.0, None, true),
+        (1, 450.0, 700.0, None, false),
+        (1, 300.0, 515.0, Some(530.0), false),
+        (0, 450.0, 515.0, Some(530.0), false),
+    ];
+    for (writer, first, second, back, replaced) in cases {
+        let what = format!("by {writer} at {first} and {second}, back {back:?}");
+        let receiver = 1 - writer;
+        let (_dir, run) = made_up();
+        all_running(&run, 0.0);
+        window(&run, 0.0, 2500.0);
+        let people = &run.plan.population.people;
+        let person = people.iter().position(|p| p.split && !p.office).unwrap();
+        *run.outage.lock().unwrap() = Outage {
+            stopped: Some(400.0),
+            started: Some(520.0),
+            back: vec![(run.fleet.device(person, 1), back)],
+        };
+        {
+            let mut o = run.observer.lock().unwrap();
+            for (number, at, over) in [(10, first, None), (11, second, Some(10))] {
+                let edit = Written {
+                    number,
+                    person,
+                    writer,
+                    name: 0,
+                    file: "f001.md".into(),
+                    size: 600,
+                    at,
+                    burst: false,
+                    new: false,
+                    replaced: over,
+                };
+                o.wrote(edit, vec![(receiver, run.out.clone())]);
+            }
+            let at = second.max(530.0) + 8.0;
+            o.arrivals
+                .insert((11, receiver), Arrival { at, in_copy: false });
+        }
+        let read = read_of(&run);
+        let edits = edits_of(&read);
+        let first = edits.pairs.iter().find(|p| p.edit.number == 10).unwrap();
+        assert_eq!(first.replaced, replaced, "{what}");
+        let want = match replaced {
+            true => Verdict::Pass,
+            false => Verdict::Fail,
+        };
+        let bar = bar_3(&read, &edits);
+        assert_eq!(bar.verdict, want, "{what}: {}", bar.figure);
+    }
+}
+
 // ── Medium 4: a failed read loses nothing, and a start counts from zero ──
 
 /// A relay's read that failed (a sample of /proc alone) lies between two
