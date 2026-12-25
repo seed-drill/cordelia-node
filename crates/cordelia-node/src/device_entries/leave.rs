@@ -37,9 +37,13 @@
 //!   connection no more, and not yet answered, is reset** (rule 5): the
 //!   commit that closes it, or has it apply a change. The node's database
 //!   counts its commits ([`Leave::watch_commits`]).
-//! - **A device that was answered with a change and could not apply it**
+//! - **A device that was answered with a change and has not dealt with it**
 //!   has no leave anywhere until it has: whatever becomes of the
-//!   connection that the change came on.
+//!   connection that the change came on. It could not apply the change, or
+//!   this version cannot read it. **Nor does the door of a shared channel, or
+//!   of a share, open meanwhile** (decision 2026-12-24 (no clean break), rule
+//!   9): such a change can be a removal, and the device sends nothing before
+//!   it knows.
 //! - **A machine that slept wakes.** Leave is measured on a clock that
 //!   does not run while a machine sleeps, and the connections that it
 //!   had still look open when it opens its lid. So at each pass the time
@@ -411,7 +415,8 @@ pub enum NoLeave {
     /// The device is closed: the change it follows is not clear
     /// (decision 2026-10-24 (removal), rules 5 and 10).
     Closed,
-    /// The device was answered with a change that it could not apply.
+    /// The device was answered with a change that it could not apply, or
+    /// could not read.
     NotApplied,
     /// No answer on this connection gives leave now: none was had, or the
     /// last is SHOW_LEAVE_SECS old, or it was to another entry than the
@@ -653,7 +658,7 @@ struct Inner {
     /// The relays that the device is set up with, by name.
     set_up_with: Vec<String>,
     /// Whether the device was answered with a change that it could not
-    /// apply, and has not applied since.
+    /// apply, or could not read, and has not dealt with since.
     not_applied: bool,
     /// The two clocks as they were read at the pass before.
     last: Option<(Instant, i64)>,
@@ -945,18 +950,26 @@ impl Leave {
             .is_some_and(|woke| woke.heard.contains(name))
     }
 
-    /// The device was answered with a change that it could not apply
-    /// (`true`), or has applied it since (`false`). Until it has, there
-    /// is no leave anywhere: it sends nothing and takes nothing in a
-    /// channel of its own (decision 2026-10-04 §4.2). That is so on every
+    /// The device was answered with a change that it could not apply, or
+    /// could not read (`true`), or has dealt with each since (`false`). Until
+    /// it has, there is no leave anywhere: it sends nothing and takes nothing
+    /// in a channel of its own (decision 2026-10-04 §4.2), nor in a shared one
+    /// (decision 2026-12-24 (no clean break), rule 9). That is so on every
     /// connection, and whatever becomes of the one that the change came
     /// on: a connection that closes takes nothing back.
+    ///
+    /// A push that is open is looked at again, as at a commit: the store that
+    /// could not take the change may take no commit either.
     pub fn could_not_apply(&self, could_not: bool) {
         lock(&self.inner).not_applied = could_not;
+        if could_not {
+            self.commits
+                .send_modify(|count| *count = count.wrapping_add(1));
+        }
     }
 
     /// Whether the device was answered with a change that it has not
-    /// applied.
+    /// dealt with.
     pub fn is_not_applied(&self) -> bool {
         lock(&self.inner).not_applied
     }
@@ -1514,6 +1527,11 @@ impl Leave {
         let own = identity.public_key();
         let store =
             |e: cordelia_api::person::PersonError| SharedRefused::NotAnswered(e.to_string());
+        let dealt = || match self.is_not_applied() {
+            true => Err(SharedRefused::NotUsable(NotUsable::NotApplied)),
+            false => Ok(()),
+        };
+        dealt()?;
         let (usable, request, batch, asked_from) = {
             let conn = lock(&state.db);
             let usable = shared_pass::usable(&conn, channel, &relay)
@@ -1578,11 +1596,18 @@ impl Leave {
         // since the batch was picked sends nothing of it (the read of #281
         // for the shared gate, low 2).
         let still = || {
-            batch.is_empty()
+            dealt()?;
+            let not_held = SharedRefused::NotUsable(NotUsable::NotHeld);
+            let sends = batch.is_empty()
                 || shared_pass::still_sends(&lock(&state.db), identity, channel, &relay, &batch)
-                    .unwrap_or(false)
+                    .map_err(store)?;
+            sends.then_some(()).ok_or(not_held)
         };
         let answer = self.asks_shared(link, protocol, &request, still).await?;
+        // And what came back to a pull is not taken after.
+        if matches!(ask, SharedAsk::Pull { .. }) {
+            dealt()?;
+        }
         match (ask, answer) {
             (SharedAsk::Prove, WireMessage::ChannelProved(proved)) => {
                 if !proved.proved {
@@ -1759,7 +1784,7 @@ impl Leave {
             return Err(SharedRefused::AskedEnough);
         }
         let proved = match self
-            .asks_shared(link, Protocol::ChannelProve, &prove, || true)
+            .asks_shared(link, Protocol::ChannelProve, &prove, || Ok(()))
             .await?
         {
             WireMessage::ChannelProved(proved) => proved.proved,
@@ -1782,7 +1807,7 @@ impl Leave {
                 limit: limit.clamp(1, ENTRY_PAGE_MAX_ENTRIES),
             });
             let page = match self
-                .asks_shared(link, Protocol::EntryPull, &pull, || true)
+                .asks_shared(link, Protocol::EntryPull, &pull, || Ok(()))
                 .await
             {
                 Ok(WireMessage::EntryPulled(page)) => page,
@@ -1846,24 +1871,28 @@ impl Leave {
         entry: &CheckedEntry,
     ) -> Result<Pushed, SharedRefused> {
         let not = |why: &str| SharedRefused::NotAnswered(why.to_string());
-        let may =
-            |conn: &Connection| sharing::may_push_share(conn, &state.identity, key, channel, entry);
-        {
+        // Not while a change to the person's devices waits to be dealt with
+        // (decision 2026-12-24 (no clean break), rule 9).
+        let still = || {
             let conn = lock(&state.db);
+            if self.is_not_applied() {
+                return Err(SharedRefused::NotUsable(NotUsable::NotApplied));
+            }
             if let Ok(Err(not_usable)) = shared_pass::may_open(&conn) {
                 return Err(SharedRefused::NotUsable(not_usable));
             }
-            if !may(&conn).map_err(|e| not(&e.to_string()))? {
-                return Err(SharedRefused::NotUsable(NotUsable::NotHeld));
-            }
-        }
+            let may = sharing::may_push_share(&conn, &state.identity, key, channel, entry)
+                .map_err(|e| not(&e.to_string()))?;
+            may.then_some(())
+                .ok_or(SharedRefused::NotUsable(NotUsable::NotHeld))
+        };
+        still()?;
         if !lock(&self.inner).may_ask_shared(link.name()) {
             return Err(SharedRefused::AskedEnough);
         }
         let push = WireMessage::EntryPush(EntryPush {
             entries: vec![entry.to_wire().into()],
         });
-        let still = || may(&lock(&state.db)).unwrap_or(false);
         match self
             .asks_shared(link, Protocol::EntryPush, &push, still)
             .await?
@@ -1917,7 +1946,7 @@ impl Leave {
             return Err(SharedRefused::AskedEnough);
         }
         let proved = match self
-            .asks_shared(link, Protocol::ChannelProve, &prove, || true)
+            .asks_shared(link, Protocol::ChannelProve, &prove, || Ok(()))
             .await?
         {
             WireMessage::ChannelProved(proved) => proved.proved,
@@ -1936,7 +1965,7 @@ impl Leave {
             limit: 1,
         });
         let page = match self
-            .asks_shared(link, Protocol::EntryPull, &pull, || true)
+            .asks_shared(link, Protocol::EntryPull, &pull, || Ok(()))
             .await?
         {
             WireMessage::EntryPulled(page) => page,
@@ -1980,7 +2009,7 @@ impl Leave {
             entries: vec![entry.to_wire().into()],
         });
         match self
-            .asks_shared(link, Protocol::EntryPush, &push, || true)
+            .asks_shared(link, Protocol::EntryPush, &push, || Ok(()))
             .await?
         {
             WireMessage::EntryPushed(pushed) if pushed.answers.len() == 1 => {
@@ -1996,30 +2025,54 @@ impl Leave {
     /// counted for the relay ([`Self::refused`]), as every door counts one.
     /// Once the stream is open, which may have taken the relay a while, the
     /// request is written only where `still` holds, as [`Self::open`]
-    /// checks again: otherwise the stream is reset, and nothing is sent.
+    /// checks again: otherwise the stream is reset, and nothing is sent. **And
+    /// a push that is open, and not yet answered, is reset at the commit after
+    /// which `still` holds no more,** or where the device is answered with a
+    /// change that it has not dealt with, as one of its own channels is: only
+    /// what the relay already had whole can be stored. What `still` says no by
+    /// is what the request is refused with.
     async fn asks_shared(
         &self,
         link: &Link,
         protocol: Protocol,
         request: &WireMessage,
-        still: impl FnOnce() -> bool,
+        still: impl Fn() -> Result<(), SharedRefused>,
     ) -> Result<WireMessage, SharedRefused> {
         let (mut send, mut recv) = outbound::open(&link.conn)
             .await
             .map_err(SharedRefused::NotAnswered)?;
-        if !still() {
-            let _ = send.reset(0u32.into());
-            let _ = recv.stop(0u32.into());
-            return Err(SharedRefused::NotUsable(NotUsable::NotHeld));
-        }
-        let answer = outbound::exchange(
-            &mut send,
-            &mut recv,
-            protocol,
-            request,
-            self.counts_as_sent(link, protocol, request),
-        )
-        .await;
+        // Watched from before the check below, as an own push is.
+        let mut commits = self.commits.subscribe();
+        commits.mark_unchanged();
+        let exchanged = match still() {
+            Err(refused) => Err(refused),
+            Ok(()) => {
+                let sent = self.counts_as_sent(link, protocol, request);
+                let exchange = outbound::exchange(&mut send, &mut recv, protocol, request, sent);
+                let no_longer = async {
+                    loop {
+                        if protocol != Protocol::EntryPush || commits.changed().await.is_err() {
+                            return std::future::pending().await;
+                        }
+                        if let Err(refused) = still() {
+                            return refused;
+                        }
+                    }
+                };
+                tokio::select! {
+                    answer = exchange => Ok(answer),
+                    refused = no_longer => Err(refused),
+                }
+            }
+        };
+        let answer = match exchanged {
+            Ok(answer) => answer,
+            Err(refused) => {
+                let _ = send.reset(0u32.into());
+                let _ = recv.stop(0u32.into());
+                return Err(refused);
+            }
+        };
         answer.map_err(|e| match self.refused(link, &e) {
             Refused::NotNow => SharedRefused::NotNow,
             Refused::NotAnswered(why) => SharedRefused::NotAnswered(why),
@@ -2255,6 +2308,9 @@ impl Leave {
     /// before the commit that closed the device is not written once its
     /// stream is open (decision 2026-10-24 (removal), rule 5).
     fn keeps(&self, conn: &Connection, under: &[u8; 32]) -> Result<(), Refused> {
+        if self.is_not_applied() {
+            return Err(Refused::NoLeave(NoLeave::NotApplied));
+        }
         stands_applied(conn).map_err(Refused::NoLeave)?;
         match at_relays::kept_id(conn) {
             Ok(Some(kept)) if kept == *under => Ok(()),

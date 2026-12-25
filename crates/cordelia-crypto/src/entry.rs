@@ -502,7 +502,7 @@ impl Entry {
         out.extend_from_slice(&self.author);
         out.extend_from_slice(&self.rev.to_be_bytes());
         out.push(u8::from(self.delete));
-        out.extend_from_slice(&crate::sha256(&self.content));
+        out.extend_from_slice(&remembered::content_hash(&self.content));
         out
     }
 
@@ -943,6 +943,39 @@ mod tests {
     }
 
     // ── Making one, and what it is ───────────────────────────────────
+
+    /// What is signed of an entry holds the hash of its content as it is now,
+    /// though that of a long one is remembered: one byte changed gives another
+    /// ID, and the entry fails its check.
+    #[test]
+    fn a_long_content_is_remembered_by_what_is_signed_and_a_changed_one_is_another() {
+        let inside = Inside {
+            value: text_of(40_000),
+            ..sample()
+        };
+        let entry = Entry::seal(&SECRET, &device(1), 5, &inside).unwrap();
+        assert_eq!(entry.content.len(), 65_536);
+        let hash_in = |entry: &Entry| entry.signed_bytes()[32 * 3 + 8 + 1..].to_vec();
+        // Other tests ask for long contents at the same time, and there is room
+        // for a few.
+        let held = |entry: &Entry| {
+            (0..100).any(|_| {
+                entry.signed_bytes();
+                remembered::holds_content(&entry.content)
+            })
+        };
+        assert!(held(&entry));
+        assert_eq!(hash_in(&entry), crate::sha256(&entry.content));
+        entry.clone().check().unwrap();
+        for at in [0, 30_000, 65_535] {
+            let mut other = entry.clone();
+            other.content[at] ^= 1;
+            assert!(held(&other));
+            assert_eq!(hash_in(&other), crate::sha256(&other.content));
+            assert_ne!(other.id(), entry.id());
+            assert!(matches!(other.check(), Err(EntryError::AuthorSignature)));
+        }
+    }
 
     #[test]
     fn an_entry_is_made_and_opens_to_what_it_was_made_from() {

@@ -526,6 +526,30 @@ pub fn wait_again(
     Ok(kept)
 }
 
+/// The entry of `channel` at the place `seq`, which the device carried, is
+/// to be sent to each relay that the device went past it at: it was held
+/// back there, and what it was held back for stands no more. Any other relay
+/// is still to come to it.
+///
+/// `to_each`: to every relay that the device keeps anything of for the
+/// channel, also one that is still to come to it. There it would be held back
+/// again, where the store does not say that the relays lack it.
+pub fn sent_after_all(
+    conn: &Connection,
+    channel: &[u8; 32],
+    seq: i64,
+    to_each: bool,
+) -> Result<usize, CordeliaError> {
+    conn.execute(
+        "INSERT INTO at_relays_refused (relay, channel, seq)
+         SELECT relay, channel, ?2 FROM at_relays
+         WHERE channel = ?1 AND (?3 OR carried_to >= ?2)
+         ON CONFLICT(relay, channel, seq) DO NOTHING",
+        params![channel.as_slice(), seq, to_each],
+    )
+    .map_err(storage)
+}
+
 /// The entry of `channel` at the place `seq` waits for `relay` no more:
 /// the relay holds it, or will not take it. Returns whether it was
 /// waiting.
@@ -832,6 +856,31 @@ mod tests {
         assert!(!keeps_any(&conn, &RELAY, &channel(1)).unwrap());
         forget_channel(&conn, &channel(2)).unwrap();
         assert!(!keeps_any_anywhere(&conn, &channel(2)).unwrap());
+    }
+
+    /// What the device carried and held back is sent after all to each relay
+    /// that it went past it at, the last that it went past among them, and to
+    /// no other. `to_each`: to every relay that it keeps anything of for that
+    /// channel.
+    #[test]
+    fn what_was_held_back_waits_for_each_relay_that_the_device_went_past_it_at() {
+        let conn = db::open_in_memory().unwrap();
+        for name in ["a.md", "b.md", "c.md"] {
+            entries::store(&conn, &made(1, 1, 5, name), 100).unwrap();
+        }
+        let relays = [[1; 32], [2; 32], [3; 32]];
+        for (relay, up_to) in relays.iter().zip([1, 2, 3]) {
+            carried(&conn, relay, &channel(1), up_to).unwrap();
+        }
+        carried(&conn, &[4; 32], &channel(2), 3).unwrap();
+        let waits = || {
+            [[1; 32], [2; 32], [3; 32], [4; 32]]
+                .map(|relay| waiting_refused(&conn, &relay, &channel(1)).unwrap().len())
+        };
+        assert_eq!(sent_after_all(&conn, &channel(1), 2, false).unwrap(), 2);
+        assert_eq!(waits(), [0, 1, 1, 0]);
+        assert_eq!(sent_after_all(&conn, &channel(1), 2, true).unwrap(), 1);
+        assert_eq!(waits(), [1, 1, 1, 0]);
     }
 
     /// Reading again forgets every place, at every relay, and nothing of

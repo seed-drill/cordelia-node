@@ -685,6 +685,7 @@ fn refusal_of(conn: &Connection, why: &Refused, name: &str) -> Result<HttpRespon
             };
             Ok(refused_with(why.word(), "", json!({ "why": why_not })))
         }
+        Refused::HeldBack(says) => line(says.to_string()),
         Refused::NoSuchChannel => line(format!("No shared channel of yours is named \"{shown}\".")),
         Refused::NotSubscribed => line(format!(
             "This agent does not subscribe to \"{shown}\", so it does not write there. A person \
@@ -843,6 +844,8 @@ pub struct SendAt {
     pub no_place: bool,
     pub per_folder_per_hour: usize,
     pub own_relays: Vec<OwnRelay>,
+    /// Why the device sends nothing now (`OwnChannels::held_back`).
+    pub held_back: Option<crate::state::HeldBack>,
 }
 
 /// Why a send was not made.
@@ -930,6 +933,7 @@ pub fn send_of(
         per_folder_per_hour: at.per_folder_per_hour,
         shared_fetched: fetched(&channel, reached_count),
         shared_reached: reached_count > 0,
+        held_back: at.held_back,
     };
     let request = Request {
         from: agent.clone(),
@@ -997,6 +1001,7 @@ pub async fn send(
         now: state.sync_control.now(),
         no_place: state.own_channels.no_place(),
         per_folder_per_hour: state.own_channels.per_folder_per_hour(),
+        held_back: state.own_channels.held_back(),
         own_relays: sharing::own_relays(&state),
     };
     let fetched = |channel: &[u8; 32], reached: usize| {

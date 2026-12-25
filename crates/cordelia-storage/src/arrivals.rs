@@ -358,6 +358,38 @@ pub fn of_file(
     Ok((events, dropped))
 }
 
+/// The highest version above `rev` that was current in the file `slot` of
+/// `channel` before some event kept, under the change `under` (its statement's
+/// number and hash), as one entry: this device took it there, later than one at
+/// `rev`.
+pub fn stood_above(
+    conn: &Connection,
+    channel: &[u8; 32],
+    slot: &[u8; 32],
+    under: (u64, &[u8; 16]),
+    rev: u64,
+) -> Result<Option<Entry>, CordeliaError> {
+    let to_sql = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    conn.query_row(
+        "SELECT before_author, before_rev, before_delete, before_content, before_author_sig,
+                before_channel_sig
+         FROM file_arrivals_stored
+         WHERE channel_id = ?1 AND slot = ?2 AND number = ?3 AND hash = ?4 AND before_rev > ?5
+         ORDER BY before_rev DESC, place DESC LIMIT 1",
+        params![
+            channel.as_slice(),
+            slot.as_slice(),
+            to_sql(under.0),
+            under.1.as_slice(),
+            to_sql(rev)
+        ],
+        |row| before_of(row, 0, channel, slot),
+    )
+    .optional()
+    .map(Option::flatten)
+    .map_err(storage)
+}
+
 /// The most times the link `hash` of `signer` stood in an arrival of the
 /// file: 0 where it never arrived.
 pub fn link_times(
@@ -880,6 +912,43 @@ mod tests {
         assert_eq!(drop_from(&conn, &[3; 32], &[4; 32], place + 1).unwrap(), 1);
         forget_channel(&conn, &[3; 32]).unwrap();
         assert!(of_file(&conn, &[3; 32], &[4; 32]).unwrap().0.is_empty());
+    }
+
+    /// The highest version that stood in a file before an event is given back
+    /// where it is above the revision asked for: of that file, and under that
+    /// very change, by its number and its hash.
+    #[test]
+    fn what_stood_above_a_revision_is_of_that_file_and_that_change() {
+        let conn = db::open_in_memory().unwrap();
+        let (c, s) = ([1u8; 32], [2u8; 32]);
+        let version = |slot: [u8; 32], rev: u64| Entry {
+            channel: c,
+            slot,
+            author: [7; 32],
+            rev,
+            delete: false,
+            content: vec![rev as u8],
+            author_signature: [8; 64],
+            channel_signature: [9; 64],
+        };
+        let events = [
+            (s, 2, [2; 16], None),
+            (s, 2, [2; 16], Some(6)),
+            (s, 2, [2; 16], Some(8)),
+            (s, 2, [2; 16], Some(4)),
+            (s, 3, [2; 16], Some(20)),
+            (s, 2, [3; 16], Some(21)),
+            ([5; 32], 2, [2; 16], Some(22)),
+        ];
+        for (slot, number, hash, before) in events {
+            let before = before.map(|rev| version(slot, rev));
+            let (before, by) = (before.as_ref(), [arrival(5)]);
+            note(&conn, &c, &slot, number, &hash, 100, &[], before, None, &by).unwrap();
+        }
+        let above = |rev: u64| stood_above(&conn, &c, &s, (2, &[2; 16]), rev).unwrap();
+        assert_eq!(above(1), Some(version(s, 8)));
+        assert_eq!(above(7), Some(version(s, 8)));
+        assert_eq!(above(8), None);
     }
 
     /// An event is stamped no earlier than the newest kept, of any file:

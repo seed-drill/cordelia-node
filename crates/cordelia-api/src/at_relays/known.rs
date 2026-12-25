@@ -36,8 +36,8 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use cordelia_storage::meta;
-use cordelia_storage::person as held_rows;
 
+use crate::at_relays::kept_id_and_rev;
 use crate::person::{PersonError, in_one};
 use crate::state::Holds;
 
@@ -186,14 +186,6 @@ fn write(conn: &Connection, known: &Known) -> Result<(), PersonError> {
     Ok(())
 }
 
-/// What the change entry of the change this device follows is named by,
-/// and the number of its statement: a change entry's revision is its
-/// statement's number.
-fn kept_entry(conn: &Connection) -> Result<Option<([u8; 32], u64)>, PersonError> {
-    let entry = held_rows::followed_entry(conn)?;
-    Ok(entry.map(|entry| (entry.id(), entry.rev)))
-}
-
 /// Note the answer of `relay`, through the connection whose key is `by`,
 /// to a show of the entry named `entry`: whether it says that the relay
 /// holds it (decision 2026-10-19 §1, rule 2). It writes over the answer
@@ -210,7 +202,7 @@ pub fn note_answer(
 ) -> Result<bool, PersonError> {
     in_one(conn, || {
         let mut known = read(conn)?;
-        let kept = kept_entry(conn)?.map(|(id, _)| id);
+        let kept = kept_id_and_rev(conn)?.map(|(id, _)| id);
         let mut changed = known.keeps(kept, now);
         let of = known.of_mut(relay);
         let same = of
@@ -237,14 +229,14 @@ pub fn note_answer(
 /// holds. Returns whether it wrote. A pass asks at each turn: where
 /// nothing changed, nothing is written, and no transaction is opened.
 pub fn note_kept(conn: &Connection, now: i64) -> Result<bool, PersonError> {
-    let kept = kept_entry(conn)?.map(|(id, _)| id);
+    let kept = kept_id_and_rev(conn)?.map(|(id, _)| id);
     let held = read(conn)?.kept.map(|kept| kept.entry);
     if kept.is_none() || kept == held {
         return Ok(false);
     }
     in_one(conn, || {
         let mut known = read(conn)?;
-        let kept = kept_entry(conn)?.map(|(id, _)| id);
+        let kept = kept_id_and_rev(conn)?.map(|(id, _)| id);
         let changed = known.keeps(kept, now);
         if changed {
             write(conn, &known)?;
@@ -261,7 +253,7 @@ pub fn note_kept(conn: &Connection, now: i64) -> Result<bool, PersonError> {
 /// change entry.
 pub fn mark(conn: &Connection, relays: &[RelayId], now: i64) -> Result<(), PersonError> {
     in_one(conn, || {
-        let Some((entry, _)) = kept_entry(conn)? else {
+        let Some((entry, _)) = kept_id_and_rev(conn)? else {
             return Ok(());
         };
         let mut known = read(conn)?;
@@ -306,7 +298,7 @@ pub fn started(conn: &Connection, relays: &[RelayId], now: i64) -> Result<Starte
     in_one(conn, || {
         let first = meta::get(conn, meta::PERSON_RELAYS_KNOWN)?.is_none();
         let mut known = read(conn)?;
-        let kept = kept_entry(conn)?;
+        let kept = kept_id_and_rev(conn)?;
         known.keeps(kept.map(|(id, _)| id), now);
         known.relays.retain(|of| relays.contains(&of.relay));
         let mut marked = false;
@@ -420,7 +412,7 @@ mod tests {
     /// what is stored says, connected with `connected_by`.
     fn holds_now(conn: &Connection, relay: &RelayId, connected_by: Option<[u8; 32]>) -> Holds {
         let known = read(conn).unwrap();
-        let kept = kept_entry(conn).unwrap().map(|(id, _)| id);
+        let kept = kept_id_and_rev(conn).unwrap().map(|(id, _)| id);
         holds(known.of(relay), kept, connected_by)
     }
 
@@ -478,7 +470,7 @@ mod tests {
             let phrase = Phrase::parse(crate::several::WORDS).unwrap();
             crate::person::first_statement(&conn, identity, &phrase, "laptop", START_OF_TEST)
                 .unwrap();
-            let kept = kept_entry(&conn).unwrap().unwrap().0;
+            let kept = kept_id_and_rev(&conn).unwrap().unwrap().0;
             started(&conn, &[a.clone(), same_name.clone()], START_OF_TEST).unwrap();
             note_answer(&conn, &a, &kept, true, &BY, START_OF_TEST + 1).unwrap();
             kept

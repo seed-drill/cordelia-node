@@ -1004,9 +1004,11 @@ is kept as a rule of time, called **leave**:
   under.
 - **A closed device has no leave anywhere** (it follows no clear change,
   decision 2026-10-24 (removal), rule 10), and nor has one that has stopped,
-  or one that was answered with a change and could not apply it. A closed
-  device sends the delete it wrote over a hand-over that a relay holds, and
-  nothing else.
+  one that was answered with a change and has not dealt with it, since it
+  cannot read it or could not apply it, or one whose store takes no write
+  (decision 2026-12-24 (no clean break), rule 9). Those two send nothing in a
+  shared channel either, which otherwise needs no leave. A closed device sends
+  the delete it wrote over a hand-over that a relay holds, and nothing else.
 - **From the moment a device knows that the secret it follows is not
   clear,** it sends nothing more under it (rule 5): the moment is the
   commit that keeps the change or the record that makes it so, before any

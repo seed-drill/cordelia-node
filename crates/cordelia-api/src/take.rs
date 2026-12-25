@@ -59,10 +59,10 @@
 use rusqlite::Connection;
 
 use cordelia_core::protocol::PERSONAL_ADDED_PREFIX;
-use cordelia_core::revision::band;
+use cordelia_core::revision::{band, may_be_under};
 use cordelia_crypto::addition::{AdditionError, SignedAddition};
 use cordelia_crypto::derive;
-use cordelia_crypto::entry::{CheckedEntry, Inside, Value};
+use cordelia_crypto::entry::{CheckedEntry, EntryError, Inside, Value};
 use cordelia_crypto::identity::NodeIdentity;
 use cordelia_storage::entries::{self, Outcome};
 use cordelia_storage::person::{self as held_rows, State};
@@ -136,7 +136,8 @@ pub enum NotTaken {
     /// (decision 2026-10-04 §4.4).
     SignerDoesNotCount,
     /// Its revision is in a band above the applied statement's: it counts
-    /// for nothing (decision 2026-10-04 §2.3).
+    /// for nothing (decision 2026-10-04 §2.3). No honest device writes one, so
+    /// in the channel of a name the person is told who signed it.
     BandAboveTheStatements,
     /// It is of a channel of a generation that this device has left: the
     /// personal channel, or the channel of a name it holds (decision
@@ -346,46 +347,52 @@ fn taken_as_its_own(
         }
         return Ok(Some(Taken::Refused(NotTaken::SignerDoesNotCount)));
     }
+    let own = identity.public_key();
+    // The name whose channel it is of, with that channel's secret.
+    let of_a_name = match (taker, is_personal || is_messages) {
+        (Taker::Device, false) => match held_rows::name_of_channel(conn, &entry.channel)? {
+            Some(name) => {
+                let secret = derive::own_secret(&secret, &name)?;
+                Some((name, secret))
+            }
+            None => None,
+        },
+        _ => None,
+    };
     if band(entry.rev) > statement.number {
+        if let Some(of) = &of_a_name {
+            refused_above_the_band(conn, &own, entry, of)?;
+        }
         return Ok(Some(Taken::Refused(NotTaken::BandAboveTheStatements)));
     }
 
     // An entry that another key signed in the channel of a name makes
     // arrivals in its file (decision 2026-10-24 (removal), rule 7): what
     // the file held before it is read first.
-    let own = identity.public_key();
-    let file = match (taker, is_personal || is_messages || entry.author == own) {
-        (Taker::Device, false) => match held_rows::name_of_channel(conn, &entry.channel)? {
-            Some(name) => {
-                let secret = derive::own_secret(&secret, &name)?;
-                let before = crate::arrivals::before(
-                    conn,
-                    &own,
-                    entry,
-                    &secret,
-                    statement.number,
-                    &counting,
-                )?;
-                Some((secret, before))
-            }
-            None => None,
-        },
-        _ => None,
+    let file = match of_a_name {
+        Some(of) => {
+            let before =
+                crate::arrivals::before(conn, &own, entry, &of.1, statement.number, &counting)?;
+            Some((of, before))
+        }
+        None => None,
     };
     let stored = entries::store(conn, entry, now)?;
     if stored == Outcome::Stored
-        && let Some((secret, before)) = &file
+        && let Some((of, before)) = file
     {
         let link = statement.link()?;
         crate::arrivals::noted_at_the_door(
             conn,
             &own,
             entry,
-            secret,
+            &of.1,
             &(link.number, link.hash),
-            before,
+            &before,
             now,
         )?;
+        let took_its_place = before.by_its_author;
+        cannot_be_read(conn, &own, entry, &of, statement.number, took_its_place)?;
     }
     // What the store kept of the messages channel the reader reads in
     // this write (decision 2026-10-09 §7.1): an entry it held already, or
@@ -432,6 +439,92 @@ fn taken_as_its_own(
         came_to_count: taken.1,
         came_to_add,
     }))
+}
+
+/// What the store took of `entry`, in the channel of the name `of` (with its
+/// secret), where it is no version under the statement numbered `statement`
+/// (decision 2026-10-04 §2.3).
+///
+/// - Where it `took_the_place` of its author's version, what this device
+///   carried of that file and held back for it goes to the relays now: that
+///   very version, and none that its author had written over.
+/// - Where no version of Cordelia writes such an entry, the person is told
+///   which device signed it ([`crate::planted`]).
+fn cannot_be_read(
+    conn: &Connection,
+    own: &[u8; 32],
+    entry: &CheckedEntry,
+    of: &(String, [u8; 32]),
+    statement: u64,
+    took_the_place: bool,
+) -> Result<(), PersonError> {
+    let (name, secret) = of;
+    let has_a_place = may_be_under(entry.rev, statement);
+    let opened = entry.open(secret);
+    if has_a_place && opened.is_ok() {
+        return Ok(());
+    }
+    if took_the_place {
+        crate::at_relays::sent_after_all(conn, &entry.channel, secret, &entry.slot, own, false)?;
+    }
+    if !has_a_place || opened == Err(EntryError::DidNotOpen) {
+        let file = known_here(conn, entry, name, secret)?;
+        crate::planted::note(conn, &entry.author, &entry.slot, file)?;
+        say_in_the_log(entry);
+    }
+    Ok(())
+}
+
+/// `entry`, of a key that counts, in the channel of the name `of` (with its
+/// secret), stands in a band above the statement's, and is refused (decision
+/// 2026-10-04 §2.3).
+///
+/// **No version of Cordelia writes one.** Each change has a secret of its own,
+/// and so channels of its own, and a device writes there in the band of that
+/// change or below it. So the person is told, as of any other such entry.
+///
+/// A relay cannot tell, and keeps it in the place of what that device wrote.
+/// This device's store still has that, and so cannot say what the relays lack.
+/// So what this device carried of the file goes to them, unless a later version
+/// stands here. It goes each time that a relay hands the entry: a relay that
+/// lost the copy hands it again. Of this device's own key there is nothing to
+/// send: a relay keeps one entry for each key in a slot, the highest.
+fn refused_above_the_band(
+    conn: &Connection,
+    own: &[u8; 32],
+    entry: &CheckedEntry,
+    of: &(String, [u8; 32]),
+) -> Result<(), PersonError> {
+    let (name, secret) = of;
+    if entry.author != *own {
+        crate::at_relays::sent_after_all(conn, &entry.channel, secret, &entry.slot, own, true)?;
+    }
+    if crate::planted::is_new(conn, &entry.author, &entry.slot, entry.rev)? {
+        let file = known_here(conn, entry, name, secret)?;
+        crate::planted::note_refused(conn, &entry.author, &entry.slot, entry.rev, file)?;
+        say_in_the_log(entry);
+    }
+    Ok(())
+}
+
+/// The file in whose slot `entry` is, and the name it syncs under, only as a
+/// folder of this device's agreed it: a name out of the channel can be the
+/// signer's own word, and as long as an entry.
+fn known_here(
+    conn: &Connection,
+    entry: &CheckedEntry,
+    name: &str,
+    secret: &[u8; 32],
+) -> Result<Option<(String, String)>, PersonError> {
+    let file = crate::publish::files_by_slot(conn, secret)?.remove(&entry.slot);
+    Ok(file.map(|file| (file, name.to_string())))
+}
+
+fn say_in_the_log(entry: &CheckedEntry) {
+    tracing::warn!(
+        by = %hex::encode(&entry.author[..4]),
+        "an entry came that no version of Cordelia writes"
+    );
 }
 
 /// Whether `entry`, of the personal channel, the messages channel or the

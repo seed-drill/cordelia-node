@@ -114,6 +114,19 @@ pub const PERSON_RELAYS_KNOWN: &str = "person.relays_known";
 /// knew by a label is not in it.
 pub const PERSON_REMOVED_LABELS: &str = "person.removed_labels";
 
+/// JSON array of the changes to the person's devices that a relay handed this
+/// device and that it has not dealt with (decision 2026-12-24 (no clean break),
+/// rule 9): `relay`, the name of the relay, and `entry`, the change entry as it
+/// travels, in hex (`cordelia_api::undealt`). 8 at most, some 130 KB each. It
+/// goes when the device leaves its phrase.
+pub const PERSON_CHANGES_NOT_DEALT_WITH: &str = "person.changes_not_dealt_with";
+
+/// What the node writes, and takes away again, at its first pass, to know that
+/// its store takes a write (decision 2026-12-24 (no clean break), rule 9): of
+/// the size of a change, as the device has to be able to keep one. Nothing reads
+/// it.
+pub const PERSON_STORE_TRIED: &str = "person.store_tried";
+
 /// JSON object of the latest removal or recovery that made this device's
 /// shared channels not yet clean (decision 2026-10-10 §9): `at`, the time
 /// of the marks it set, and `keys`, each key in hex that it removed and the
@@ -128,6 +141,15 @@ pub const PERSON_REMOVAL_KEYS: &str = "person.removal_keys";
 /// out, and `cordelia devices` shows it with its key, since the person
 /// was shown it nowhere else. It goes when the device leaves its phrase.
 pub const PERSON_NOT_SHOWN: &str = "person.not_shown";
+
+/// JSON object of the entries that no version of Cordelia writes, by the key
+/// in hex of the device that signed them (decision 2026-10-04 §2.3,
+/// `cordelia_api::planted`): the files they stand over, `PLANTED_NOTED_MAX`
+/// at most, and as many slots of those that the device refused, with the
+/// revision. The files go when a person clears the notice, the slots at each
+/// change, and a key when a change lists it no more. All of it goes when the
+/// device leaves its phrase.
+pub const PERSON_PLANTED: &str = "person.planted";
 
 /// JSON array of the words of the recovery phrase that this device has
 /// taken and that are not void yet (decision 2026-10-04 §16): each by its

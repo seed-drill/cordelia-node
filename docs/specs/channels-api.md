@@ -734,6 +734,9 @@ never held, comes in only under **a word that the phrase signed:**
       such as that it was removed.
     - `held`: the node is held up: its database is from a later version,
       or from before 0.2.0-alpha.19.
+    - `planted`: a device's key signed what no version of Cordelia writes, so
+      somebody else may use that device, or have a copy of this one (decision
+      2026-10-04 §2.3).
     - `no_phrase`: a folder is mapped, and this device has no recovery
       phrase yet.
     - `errors`: memory sync has an error.
@@ -750,6 +753,9 @@ never held, comes in only under **a word that the phrase signed:**
       every other one where one is.
     - `no_relay`: no relay has been reached for five minutes.
     - `other_version`: the node runs another version than the command.
+    - `unread_files`: files have an entry over them that a later version may
+      have written. `sync.projects` names them as `unread`, and counts in
+      `unread_more` those whose names this device does not know.
     - `removal_not_applied`: a removal is not yet applied by every device,
       for seven days.
     - `set_aside`: a change made apart is set aside, for seven days.

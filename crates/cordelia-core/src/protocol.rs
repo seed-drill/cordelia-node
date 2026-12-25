@@ -750,6 +750,13 @@ pub const INDEX_LINE_MAX_PUT_BACKS: u32 = 3;
 pub const INDEX_LINE_LOOK_SECS: i64 = 60;
 pub const INDEX_LINE_LOOK_GAP_SECS: i64 = 30;
 
+/// The most files that a device keeps by name, for each device's key, of
+/// those under an entry that no version of Cordelia writes (decision
+/// 2026-10-04 §2.3). Primitive: 64. The person acts on the device, and not
+/// on each file: past it the notice says that there are more.
+/// Rationale: parameter-rationale.md §12.
+pub const PLANTED_NOTED_MAX: usize = 64;
+
 /// The largest revision an entry may carry: 2^53 - 1.
 /// A revision is chosen by whoever writes the entry. Unbounded, one writer
 /// could set it so high that the next revision overflows and the name can
@@ -2862,6 +2869,17 @@ pub const CHANNEL_IDS_REMEMBERED: usize = (1 << 10) / 8 * 7;
 /// Derived: seven eighths of 2^4, as many as a table of 2^4 places takes:
 /// about 1 KB.
 pub const ENTRY_IDS_REMEMBERED: usize = (1 << 4) / 8 * 7;
+
+/// The long contents of entries whose SHA-256 is remembered so, each by its
+/// very bytes: the change entries that a device keeps, of which there are eight
+/// at the most, and as many long files again. The one asked for longest ago
+/// goes first.
+/// Derived: at most CHANGE_ENTRY_BYTES each, 1 MB in all.
+pub const CONTENTS_REMEMBERED: usize = 16;
+
+/// The shortest content that is remembered so: a change entry of the old
+/// layout. To hash a shorter one costs little.
+pub const LONG_CONTENT_BYTES: usize = OLD_CHANGE_ENTRY_BYTES;
 
 /// The most seconds between two writes of a sync cycle's report to the
 /// database while the node runs, where the cycles say the same: a report
@@ -5061,6 +5079,8 @@ mod tests {
         assert_eq!(KEYS_REMEMBERED, 3_584);
         assert_eq!(CHANNEL_IDS_REMEMBERED, 896);
         assert_eq!(ENTRY_IDS_REMEMBERED, 14);
+        assert_eq!(CONTENTS_REMEMBERED * CHANGE_ENTRY_BYTES, 1 << 20);
+        assert_eq!(LONG_CONTENT_BYTES, 32 * 1024);
         assert_eq!(STATEMENTS_KEPT_PREPARED, 128);
         assert_eq!(STATUS_ANSWER_KEPT_SECS, 2);
         assert_eq!(SYNC_REPORT_WRITE_SECS, 60);

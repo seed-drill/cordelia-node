@@ -559,6 +559,7 @@ impl Device {
             per_folder_per_hour: 20,
             shared_fetched: false,
             shared_reached: false,
+            held_back: self.state.own_channels.held_back(),
         };
         let request = Request {
             from: from.into(),
@@ -13142,6 +13143,9 @@ async fn the_share_pair_door_pushes_a_share_and_hands_the_typed_keys_entries_to_
     bob.syncs(true);
     alice.connects("relay", &relay).await;
     bob.connects("relay", &relay).await;
+    // No door of a shared channel opens before a node's first pass (decision
+    // 2026-12-24 (no clean break), rule 9).
+    alice.passes().await;
     let relay_key = key_of(&relay);
 
     // Alice's share of a channel she holds, in the share pair channel of
@@ -13177,6 +13181,21 @@ async fn the_share_pair_door_pushes_a_share_and_hands_the_typed_keys_entries_to_
         .unwrap();
     assert_eq!(pushed, cordelia_api::at_relays::Pushed::Holds);
     assert!(holds_at(&relay, &pair, &entry.id()));
+    // Not while a change to the person's devices waits to be dealt with
+    // (decision 2026-12-24 (no clean break), rule 9): the door says so.
+    leave.could_not_apply(true);
+    let refused = leave
+        .share_pair_push(&alice.state, &link, &bob.key(), &id, &entry)
+        .await;
+    assert_eq!(
+        refused,
+        Err(
+            cordelia_node::device_entries::leave::SharedRefused::NotUsable(
+                shared_pass::NotUsable::NotApplied
+            )
+        )
+    );
+    leave.could_not_apply(false);
     // Not for another key, nor named for another channel, and nothing it
     // did not write.
     let other = NodeIdentity::generate().unwrap().public_key();
@@ -14594,6 +14613,7 @@ impl Device {
             per_folder_per_hour: 20,
             shared_fetched: true,
             shared_reached: true,
+            held_back: self.state.own_channels.held_back(),
         };
         let request = Request {
             from: "proj".into(),
@@ -15403,4 +15423,987 @@ async fn a_deleted_file_stays_deleted_once_every_node_has_swept_the_delete() {
     for device in [&laptop, &desktop] {
         assert_eq!(device.text("lab", "stays.md").as_deref(), Some("stays"));
     }
+}
+
+// ── A change that a device has not dealt with (decision 2026-12-24 (no
+//    clean break), rule 9) ───────────────────────────────────────────
+
+/// The change entry `entry` as a later version could write it: a part that
+/// this version cannot open, and everything else as it was, signed by the
+/// phrase and by its channel.
+fn in_a_later_form(entry: &CheckedEntry) -> CheckedEntry {
+    use cordelia_core::protocol::{LABEL_ENTRY_AUTHOR, LABEL_ENTRY_CHANNEL};
+    let phrase = phrase();
+    let author = phrase.signing_key().unwrap();
+    let channel = derive::signing_key(&phrase.channel_secret().unwrap()).unwrap();
+    let mut later = Entry::from_wire(&entry.to_wire()).unwrap();
+    later.content[100] ^= 1;
+    let form = later.signed_bytes();
+    later.author_signature = author.sign(&[LABEL_ENTRY_AUTHOR, &form[..]].concat());
+    later.channel_signature = channel.sign(&[LABEL_ENTRY_CHANNEL, &form[..]].concat());
+    later.check().unwrap()
+}
+
+/// A person's desktop, laptop and tablet, the last of which is to be removed.
+/// The desktop and the laptop reach two relays, `lacks` and `has`, and sync
+/// "notes". The laptop holds a shared channel too, which lives at both.
+struct Removal {
+    lacks: Node,
+    has: Node,
+    maker: Device,
+    behind: Device,
+    gone: Device,
+    /// The channel of "notes" under the change that all of them follow.
+    notes: [u8; 32],
+    /// The shared channel's ID and secret.
+    shared: ([u8; 32], [u8; 32]),
+}
+
+impl Removal {
+    async fn new() -> Self {
+        let (lacks, has) = (relay_started("lacks", None), relay_started("has", None));
+        let (mut maker, mut behind) = (Device::new("desktop"), Device::new("laptop"));
+        let gone = Device::new("tablet");
+        maker.makes_the_phrase(&phrase());
+        maker.adds(&behind);
+        maker.adds(&gone);
+        behind.syncs(true);
+        for device in [&mut maker, &mut behind] {
+            device.holds("notes");
+            device.connects("lacks", &lacks).await;
+            device.connects("has", &has).await;
+            device.knows_key_of("lacks");
+            device.knows_key_of("has");
+        }
+        all_pass(&[&maker, &behind], 3).await;
+        let shared = behind.files_shared("review", &[key_of(&lacks), key_of(&has)]);
+        behind.writes_anew(&shared.1, 1);
+        behind.passes().await;
+        let notes = behind.channel("notes");
+        Self {
+            lacks,
+            has,
+            maker,
+            behind,
+            gone,
+            notes,
+            shared,
+        }
+    }
+
+    /// The change that removes the tablet, which no device has applied yet.
+    fn change(&self) -> CheckedEntry {
+        let stay = [&self.maker, &self.behind];
+        self.maker.makes_change(&phrase(), &stay, &[&self.gone])
+    }
+
+    /// `entry`, a change entry, is at the relay `has`.
+    async fn is_at_has(&self, entry: &CheckedEntry) {
+        let show = WireMessage::EntryShow(cordelia_network::messages::EntryShow {
+            entry: entry.to_wire(),
+        });
+        let (mut send, mut recv) = self.maker.connection("has").open_bi().await.unwrap();
+        let mut stream = tokio::io::join(&mut recv, &mut send);
+        let answer = codec::send_request(&mut stream, Protocol::EntryShow, &show)
+            .await
+            .unwrap();
+        assert!(
+            matches!(&answer, WireMessage::EntryShown(shown) if shown.answer == ShowAnswer::Taken),
+            "{answer:?}"
+        );
+    }
+
+    /// The laptop writes a memory and a shared message, which wait to be sent.
+    fn waits(&self, number: u64) -> [CheckedEntry; 2] {
+        let laptop = &self.behind;
+        let memory = laptop.writes("notes", &format!("{number}.md"), "waits");
+        let me = NodeIdentity::from_seed(*laptop.state.identity.seed()).unwrap();
+        let said = Entry::from_wire(&shared_message(&me, &self.shared.1, number)).unwrap();
+        let said = said.check().unwrap();
+        take(&laptop.db(), &laptop.state.identity, &said, laptop.now()).unwrap();
+        [memory, said]
+    }
+
+    /// Which of `waits` a relay holds, in the channels that the removed tablet
+    /// reads.
+    fn left(&self, waits: &[CheckedEntry; 2]) -> Vec<&'static str> {
+        let mut left = Vec::new();
+        for relay in [&self.lacks, &self.has] {
+            if holds_at(relay, &self.notes, &waits[0].id()) {
+                left.push("a memory");
+            }
+            if holds_at(relay, &self.shared.0, &waits[1].id()) {
+                left.push("a shared message");
+            }
+        }
+        left
+    }
+
+    /// Passes of each kind, as a node makes them: the whole one, the one that
+    /// a writer asks for, and the timer's.
+    async fn goes_on(&self) {
+        for _ in 0..2 {
+            self.behind.passes().await;
+            self.behind.sends_as_asked().await;
+            self.behind.sends().await;
+        }
+    }
+
+    /// The laptop's node stops and starts again.
+    fn starts_again(&mut self) {
+        let laptop = &mut self.behind;
+        laptop.engine = DeviceEntries::new(laptop.state.clone(), laptop.clock.clone());
+    }
+
+    fn cannot_go_on(&self) -> Option<CannotGoOn> {
+        self.behind.status().cannot_go_on
+    }
+
+    /// The laptop's store takes no write from now, as on a full disk, or takes
+    /// them again.
+    fn takes_no_write(&self, full: bool) {
+        let pragma = if full { "ON" } else { "OFF" };
+        let set = format!("PRAGMA query_only = {pragma}");
+        self.behind.db().execute_batch(&set).unwrap();
+    }
+}
+
+/// **A device that a relay answered with a change that it cannot read sends
+/// nothing anywhere until it is past it** (rule 9; T16). A later version made
+/// the change, and it can be a removal: here it is one. The laptop is answered
+/// with it by one relay. From then on neither its memory nor its shared
+/// messages reach either relay, and its status says why. It stays so when that
+/// relay is out of reach and the node starts again. Then the desktop makes
+/// another change, in a form that the laptop reads and made after that one: the
+/// laptop applies it, and goes on. What waited goes in the channels of the
+/// change it follows now, and nothing of it ever goes where the tablet reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_that_cannot_be_read_stops_every_send() {
+    let mut s = Removal::new().await;
+    let change = s.change();
+    s.is_at_has(&in_a_later_form(&change)).await;
+    s.behind.passes().await;
+    let not_read = Some(CannotGoOn::NotRead {
+        relay: "has".into(),
+    });
+    assert_eq!(s.cannot_go_on(), not_read);
+
+    let waits = s.waits(1);
+    s.goes_on().await;
+    assert_eq!(s.left(&waits), Vec::<&str>::new());
+    for relay in ["lacks", "has"] {
+        assert_eq!(s.behind.has_leave(relay), Err(NoLeave::NotApplied));
+    }
+    assert_eq!(s.cannot_go_on(), not_read);
+    assert_eq!(s.behind.stands(), Stands::Applied);
+
+    // The relay that has the change is gone, and the node starts again. The
+    // other relay answers, and the wait for the first goes by.
+    s.behind.disconnects("has");
+    s.starts_again();
+    s.goes_on().await;
+    s.behind
+        .clock
+        .run_ahead(Duration::from_secs(WAKE_WAIT_SECS));
+    s.goes_on().await;
+    assert_eq!(s.left(&waits), Vec::<&str>::new());
+    assert_eq!(s.cannot_go_on(), not_read);
+
+    // A change made after it, which this version reads.
+    let db = |device: &Device, entry: &CheckedEntry| {
+        shown(&device.db(), &device.state.identity, entry, device.now()).unwrap()
+    };
+    assert!(matches!(db(&s.maker, &change), Shown::Applied(_)));
+    let next = s.maker.changes(&phrase(), &[&s.maker, &s.behind], &[]);
+    s.maker.passes().await;
+    let has = s.has.p2p;
+    s.behind.connects_to("has", has, key_of(&s.has)).await;
+    s.behind.knows_key_of("has");
+    s.goes_on().await;
+    assert_eq!(s.behind.latest().id(), next.id());
+    assert_eq!(s.cannot_go_on(), None);
+    assert_eq!(cordelia_api::undealt::all(&s.behind.db()).unwrap(), []);
+    all_pass(&[&s.maker, &s.behind], 2).await;
+    assert_eq!(s.maker.text("notes", "1.md").as_deref(), Some("waits"));
+    assert_eq!(s.left(&waits), Vec::<&str>::new());
+}
+
+/// **After an update the change is read at once, with no relay to hand it
+/// again** (rule 9). The version before could not read the removal, and kept
+/// it. The laptop starts, as after the update, and reaches only the relay that
+/// does not have the change. It applies it at its first pass, shows it to that
+/// relay, and what waited goes in the new channels alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_an_update_the_change_is_read_before_anything_is_sent() {
+    let mut s = Removal::new().await;
+    let change = s.change();
+    cordelia_api::undealt::note(&s.behind.db(), "has", &change).unwrap();
+    s.behind.disconnects("has");
+    let waits = s.waits(1);
+    s.starts_again();
+    assert!(s.behind.engine.leave().is_not_applied(), "from its start");
+    s.goes_on().await;
+    s.behind
+        .clock
+        .run_ahead(Duration::from_secs(WAKE_WAIT_SECS));
+    s.goes_on().await;
+    assert_eq!(s.behind.latest().id(), change.id());
+    assert_eq!(s.cannot_go_on(), None);
+    assert_eq!(cordelia_api::undealt::all(&s.behind.db()).unwrap(), []);
+    assert!(holds_at(&s.lacks, &change.channel, &change.id()));
+    assert_eq!(s.left(&waits), Vec::<&str>::new());
+    assert_eq!(s.behind.has_leave("lacks"), Ok(()));
+    assert_ne!(s.behind.channel("notes"), s.notes);
+    assert!(!held_at(&s.lacks, &s.behind.channel("notes")).is_empty());
+}
+
+/// **A change that a device read and could not apply stops its shared channels
+/// too** (rule 9), and its status says so for as long as it lasts: where the
+/// store fails as the change is applied, and where it takes no write at all, as
+/// on a full disk. In the first case the device keeps which key the change
+/// removes, and is closed by that; in the second it can keep nothing, and says
+/// that it cannot use the change. Either is red. Nothing leaves in the pass in which it is answered with the
+/// change, nor in any after. Once the store is whole, the change is applied and
+/// the device goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_that_could_not_be_applied_stops_every_send() {
+    for (breaks, mends, closes) in [
+        (
+            "ALTER TABLE person_carried RENAME TO elsewhere",
+            "ALTER TABLE elsewhere RENAME TO person_carried",
+            true,
+        ),
+        ("PRAGMA query_only = ON", "PRAGMA query_only = OFF", false),
+    ] {
+        let mut s = Removal::new().await;
+        let change = s.change();
+        s.is_at_has(&change).await;
+        // It hears of the change at the one relay that it reaches.
+        s.behind.disconnects("lacks");
+        let waits = s.waits(1);
+        s.behind.db().execute_batch(breaks).unwrap();
+        s.goes_on().await;
+        s.behind
+            .connects_to("lacks", s.lacks.p2p, key_of(&s.lacks))
+            .await;
+        s.behind.knows_key_of("lacks");
+        for _ in 0..3 {
+            s.goes_on().await;
+            assert_eq!(s.left(&waits), Vec::<&str>::new(), "{breaks}");
+            let says = s.cannot_go_on();
+            let as_it_is = match &says {
+                Some(CannotGoOn::Closed | CannotGoOn::Fork) => closes,
+                Some(CannotGoOn::NotApplied { relay, .. }) => !closes && relay == "has",
+                _ => false,
+            };
+            assert!(as_it_is, "{breaks}: {says:?}");
+            assert!(s.behind.engine.leave().is_not_applied(), "{breaks}");
+        }
+        s.behind.db().execute_batch(mends).unwrap();
+        s.goes_on().await;
+        assert_eq!(s.behind.latest().id(), change.id(), "{breaks}");
+        assert_eq!(s.cannot_go_on(), None, "{breaks}");
+        assert_eq!(s.left(&waits), Vec::<&str>::new(), "{breaks}");
+    }
+}
+
+/// **An older change that a relay gives again stops nothing** (rule 9): the one
+/// that this version cannot read, and the genuine ones that it can. The device
+/// follows a change made after each, as their lineages say. It has leave, and
+/// its status says nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_change_given_again_stops_nothing() {
+    let mut maker = Device::new("desktop");
+    let other = Device::new("laptop");
+    maker.makes_the_phrase(&phrase());
+    maker.adds(&other);
+    maker.holds("notes");
+    let relay = StandIn::naming(&["relay", "heads"]).await;
+    maker.connects_to("relay", relay.port, relay.key).await;
+    let first = maker.latest();
+    let second = maker.changes(&phrase(), &[&maker, &other], &[]);
+    maker.changes(&phrase(), &[&maker, &other], &[]);
+    for older in [first.clone(), second.clone(), in_a_later_form(&second)] {
+        // Once, and "held" from then on.
+        let mut given = Some(older.to_wire());
+        relay.script.lock().unwrap().hook = Some(Box::new(move |request| {
+            let shows = matches!(
+                request,
+                WireMessage::EntryShow(_) | WireMessage::EntryShowShort(_)
+            );
+            let entry = given.take_if(|_| shows)?;
+            Some(Say::Answer(ShowAnswer::Another(entry)))
+        }));
+        maker.passes().await;
+        assert_eq!(maker.status().cannot_go_on, None);
+        assert!(!maker.engine.leave().is_not_applied());
+        assert_eq!(cordelia_api::undealt::all(&maker.db()).unwrap(), []);
+        // It shows there again once the wait after an answer that gave no
+        // leave has gone by, and has leave.
+        maker
+            .clock
+            .run_ahead(Duration::from_secs(OUTBOX_REFUSED_RETRY_MAX_SECS));
+        maker.passes().await;
+        assert_eq!(maker.has_leave("relay"), Ok(()));
+    }
+    // Nor does one that somebody else wrote.
+    let stranger = Device::new("phone");
+    stranger.makes_the_phrase(&Phrase::generate().unwrap());
+    let entry = stranger.latest().to_wire();
+    relay.says(
+        Say::Answer(ShowAnswer::Held),
+        Say::Answer(ShowAnswer::Another(entry)),
+    );
+    maker.passes().await;
+    assert!(!maker.engine.leave().is_not_applied());
+}
+
+/// What leaves in the very pass in which a device is answered with a change
+/// that it cannot deal with is what left before the answer came (rule 9): its
+/// relays are asked at once, and it cannot know what no relay has told it. With
+/// the relay that has the change answering last, a memory reaches the other.
+/// With it answering first, nothing does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn nothing_is_sent_once_the_answer_is_there() {
+    for has_answers_first in [false, true] {
+        let (maker, mut behind) = (Device::new("desktop"), Device::new("laptop"));
+        maker.makes_the_phrase(&phrase());
+        maker.adds(&behind);
+        behind.holds("notes");
+        let (lacks, has) = (
+            StandIn::naming(&["relay", "heads"]).await,
+            StandIn::naming(&["relay", "heads"]).await,
+        );
+        lacks.script.lock().unwrap().proves = true;
+        has.script.lock().unwrap().proves = true;
+        behind.connects_to("lacks", lacks.port, lacks.key).await;
+        behind.connects_to("has", has.port, has.key).await;
+        // It is awake: its first passes are over.
+        behind.passes().await;
+        behind.passes().await;
+        behind.writes("notes", "a.md", "waits");
+        let pushes = |of: &StandIn| {
+            let script = of.script.lock().unwrap();
+            let is_push = |(p, _): &&(Protocol, WireMessage)| *p == Protocol::EntryPush;
+            script.seen.iter().filter(is_push).count()
+        };
+        let before = pushes(&lacks);
+        let change = in_a_later_form(&maker.makes_change(&phrase(), &[&maker, &behind], &[]));
+        has.says(
+            Say::Answer(ShowAnswer::Other {
+                rev: change.rev,
+                id: change.id(),
+            }),
+            Say::Answer(ShowAnswer::Another(change.to_wire())),
+        );
+        // The other of the two waits, for at most five seconds, until what is
+        // to come first has come.
+        let is_show = |request: &WireMessage| {
+            matches!(
+                request,
+                WireMessage::EntryShow(_) | WireMessage::EntryShowShort(_)
+            )
+        };
+        let waits_for = |done: Box<dyn Fn() -> bool + Send>| -> Hook {
+            Box::new(move |request| {
+                for _ in 0..500 {
+                    if !is_show(request) || done() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                None
+            })
+        };
+        if has_answers_first {
+            let engine = behind.engine.clone();
+            let judged = Box::new(move || engine.leave().is_not_applied());
+            lacks.script.lock().unwrap().hook = Some(waits_for(judged));
+        } else {
+            let script = lacks.script.clone();
+            let pushed = Box::new(move || {
+                let script = script.lock().unwrap();
+                let is_push = |(p, _): &&(Protocol, WireMessage)| *p == Protocol::EntryPush;
+                script.seen.iter().filter(is_push).count() > before
+            });
+            has.script.lock().unwrap().hook = Some(waits_for(pushed));
+        }
+        behind.passes().await;
+        assert!(behind.engine.leave().is_not_applied());
+        assert_eq!(pushes(&lacks) > before, !has_answers_first);
+        let after = pushes(&lacks);
+        behind.passes().await;
+        behind.sends().await;
+        assert_eq!(pushes(&lacks), after, "once it is there, nothing is sent");
+    }
+}
+
+/// **What a change held is sent as soon as the change is dealt with, by the
+/// timer's next pass** (rule 9), also where nothing is written as that is so.
+/// The laptop keeps a change that was made apart, set aside. Its relay hands it
+/// the one before that, which is older news, at a moment when the store can
+/// neither be read there nor written: so the laptop knows of it in memory
+/// alone, and sends nothing. The store is well again, and the change is one that
+/// the laptop is past: nothing waits, and no row changed. The timer's passes end before
+/// their turns where nothing was written since a pass that found nothing to
+/// send. One that was held is no such pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_change_held_goes_at_the_next_pass_of_the_timer() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let relay = StandIn::naming(&["relay", "heads"]).await;
+    relay.script.lock().unwrap().proves = true;
+    let (maker, mut laptop) = (Device::new("desktop"), Device::new("laptop"));
+    maker.makes_the_phrase(&phrase());
+    maker.adds(&laptop);
+    laptop.syncs(true);
+    // Two changes made apart: the laptop follows the first, and sets aside the
+    // one that was made after the other.
+    let made = || maker.makes_change(&phrase(), &[&maker, &laptop], &[]);
+    let (followed, older) = (made(), made());
+    let outcome = shown(&maker.db(), &maker.state.identity, &older, maker.now()).unwrap();
+    assert!(matches!(outcome, Shown::Applied(_)), "{outcome:?}");
+    let apart = made();
+    let sees = |entry: &CheckedEntry| {
+        shown(&laptop.db(), &laptop.state.identity, entry, laptop.now()).unwrap()
+    };
+    assert!(matches!(sees(&followed), Shown::Applied(_)));
+    assert_eq!(sees(&apart), Shown::SetAside);
+    laptop.connects_to("relay", relay.port, relay.key).await;
+    laptop.knows_key_of("relay");
+    let (_, secret) = laptop.files_shared("review", &[relay.key]);
+    laptop.writes_anew(&secret, 1);
+    for _ in 0..3 {
+        laptop.passes().await;
+        laptop.sends().await;
+    }
+    let me = NodeIdentity::from_seed(*laptop.state.identity.seed()).unwrap();
+    let said = Entry::from_wire(&shared_message(&me, &secret, 1)).unwrap();
+    let said = said.check().unwrap();
+    let is_there = || {
+        let script = relay.script.lock().unwrap();
+        script.seen.iter().any(|(_, request)| match request {
+            WireMessage::EntryPush(push) => {
+                let mut entries = push.entries.iter();
+                entries.any(|entry| Entry::from_wire(entry).unwrap().id() == said.id())
+            }
+            _ => false,
+        })
+    };
+    take(&laptop.db(), &laptop.state.identity, &said, laptop.now()).unwrap();
+
+    // The store fails as the answer comes: what is set aside does not read, and
+    // the note of the change is not written.
+    let state = laptop.state.clone();
+    let (mut given, note) = (Some(older.to_wire()), "node_meta");
+    relay.script.lock().unwrap().hook = Some(Box::new(move |request| {
+        let shows = matches!(
+            request,
+            WireMessage::EntryShow(_) | WireMessage::EntryShowShort(_)
+        );
+        let entry = given.take_if(|_| shows)?;
+        let fails = move |context: AuthContext<'_>| match context.action {
+            AuthAction::Read {
+                column_name: "set_aside_at",
+                ..
+            } => Authorization::Deny,
+            AuthAction::Insert { table_name } | AuthAction::Update { table_name, .. }
+                if table_name == note =>
+            {
+                Authorization::Deny
+            }
+            _ => Authorization::Allow,
+        };
+        state.db.lock().unwrap().authorizer(Some(fails));
+        Some(Say::Answer(ShowAnswer::Another(entry)))
+    }));
+    laptop.passes().await;
+    let held = || {
+        assert!(laptop.engine.leave().is_not_applied());
+        assert!(!is_there(), "nothing goes while it is held");
+    };
+    held();
+    for _ in 0..2 {
+        laptop.sends().await;
+        held();
+        laptop.sends_as_asked().await;
+        held();
+    }
+
+    laptop
+        .db()
+        .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+    assert_eq!(cordelia_api::undealt::all(&laptop.db()).unwrap(), []);
+    laptop.sends().await;
+    assert!(!laptop.engine.leave().is_not_applied());
+    assert!(is_there(), "the timer's next pass sends it");
+}
+
+/// The same where the device comes to know of the change in the middle of a
+/// pass, from a turn at another relay: what the doors then refuse waits, and
+/// the pass did not find nothing to send. Here the mark is set as the relay is
+/// asked for the shared channel's page, before the push of the same turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_held_in_the_middle_of_a_pass_goes_at_the_next() {
+    let relay = StandIn::naming(&["relay", "heads"]).await;
+    relay.script.lock().unwrap().proves = true;
+    let mut laptop = Device::new("laptop");
+    laptop.makes_the_phrase(&phrase());
+    laptop.syncs(true);
+    laptop.connects_to("relay", relay.port, relay.key).await;
+    laptop.knows_key_of("relay");
+    let (channel, secret) = laptop.files_shared("review", &[relay.key]);
+    laptop.writes_anew(&secret, 1);
+    for _ in 0..3 {
+        laptop.passes().await;
+        laptop.sends().await;
+    }
+    let me = NodeIdentity::from_seed(*laptop.state.identity.seed()).unwrap();
+    let said = Entry::from_wire(&shared_message(&me, &secret, 1)).unwrap();
+    let said = said.check().unwrap();
+    take(&laptop.db(), &laptop.state.identity, &said, laptop.now()).unwrap();
+    let is_there = || {
+        let script = relay.script.lock().unwrap();
+        script.seen.iter().any(|(_, request)| match request {
+            WireMessage::EntryPush(push) => {
+                let mut entries = push.entries.iter();
+                entries.any(|entry| Entry::from_wire(entry).unwrap().id() == said.id())
+            }
+            _ => false,
+        })
+    };
+    // The page holds a message of another member's.
+    let alice = NodeIdentity::generate().unwrap();
+    let from_alice = shared_message(&alice, &secret, 1);
+    let hers = Entry::from_wire(&from_alice).unwrap().id();
+    relay.script.lock().unwrap().pulled = Some(Box::new(move |pull| {
+        let first = pull.channel == channel && pull.after == 0;
+        EntryPulled {
+            entries: match first {
+                true => vec![from_alice.clone().into()],
+                false => Vec::new(),
+            },
+            next: if first { 1 } else { pull.after },
+            mark: if first { [7; 8] } else { pull.mark },
+        }
+    }));
+    let holds_hers = || laptop.holds_of(&channel).contains(&hers);
+    let (engine, mut once) = (laptop.engine.clone(), true);
+    relay.script.lock().unwrap().hook = Some(Box::new(move |request| {
+        let asked = matches!(request, WireMessage::EntryPull(pull) if pull.channel == channel);
+        if asked && std::mem::take(&mut once) {
+            engine.leave().could_not_apply(true);
+        }
+        None
+    }));
+    laptop.passes().await;
+    assert!(laptop.engine.leave().is_not_applied());
+    assert!(!is_there());
+    assert!(!holds_hers(), "what comes back meanwhile is not taken");
+    laptop.sends().await;
+    assert!(is_there(), "the timer's next pass sends it");
+    laptop.passes().await;
+    assert!(holds_hers(), "nor passed over: it is asked for again");
+}
+
+/// **A change that came while the store took no write is written down as soon as
+/// it does** (rule 9), so a restart does not forget it: the laptop cannot read
+/// the change, and its relay is out of reach when the node starts again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_that_the_store_could_not_keep_is_written_down_later() {
+    let mut s = Removal::new().await;
+    s.is_at_has(&in_a_later_form(&s.change())).await;
+    let kept = |s: &Removal| cordelia_api::undealt::all(&s.behind.db()).unwrap().len();
+    s.takes_no_write(true);
+    s.behind.passes().await;
+    let not_read = Some(CannotGoOn::NotRead {
+        relay: "has".into(),
+    });
+    assert_eq!(kept(&s), 0);
+    assert!(matches!(
+        s.cannot_go_on(),
+        Some(CannotGoOn::NotApplied { relay, .. }) if relay == "has"
+    ));
+    s.takes_no_write(false);
+    s.behind.sends().await;
+    assert_eq!((s.cannot_go_on(), kept(&s)), (not_read.clone(), 1));
+
+    let waits = s.waits(1);
+    s.behind.disconnects("has");
+    s.starts_again();
+    s.goes_on().await;
+    s.behind
+        .clock
+        .run_ahead(Duration::from_secs(WAKE_WAIT_SECS));
+    s.goes_on().await;
+    assert_eq!(s.cannot_go_on(), not_read);
+    assert_eq!(s.left(&waits), Vec::<&str>::new());
+}
+
+/// **A device whose store takes no write sends nothing** (rule 9): it could not
+/// write down a removal either. The laptop is answered with a removal while its
+/// disk is full, and is started again while it still is, with the relay that has
+/// the removal out of reach. It sends nothing, and says why. So does a laptop
+/// that nothing was given: it goes on once there is room, with no restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_whose_store_takes_no_write_sends_nothing() {
+    use cordelia_api::state::HeldBack;
+    for removed in [true, false] {
+        let mut s = Removal::new().await;
+        let change = s.change();
+        if removed {
+            s.is_at_has(&change).await;
+        }
+        let waits = s.waits(1);
+        s.takes_no_write(true);
+        if removed {
+            s.behind.disconnects("lacks");
+            s.goes_on().await;
+            assert!(matches!(
+                s.cannot_go_on(),
+                Some(CannotGoOn::NotApplied { relay, .. }) if relay == "has"
+            ));
+            s.behind.disconnects("has");
+            let (port, key) = (s.lacks.p2p, key_of(&s.lacks));
+            s.behind.connects_to("lacks", port, key).await;
+            s.behind.knows_key_of("lacks");
+        }
+        s.starts_again();
+        for _ in 0..3 {
+            s.goes_on().await;
+            assert_eq!(s.left(&waits), Vec::<&str>::new(), "removed: {removed}");
+            assert!(
+                matches!(s.cannot_go_on(), Some(CannotGoOn::TakesNoWrite { .. })),
+                "removed: {removed}: {:?}",
+                s.cannot_go_on()
+            );
+            let held = s.behind.state.own_channels.held_back();
+            assert_eq!(held, Some(HeldBack::TakesNoWrite));
+            s.behind
+                .clock
+                .run_ahead(Duration::from_secs(WAKE_WAIT_SECS));
+        }
+
+        if removed {
+            let (port, key) = (s.has.p2p, key_of(&s.has));
+            s.behind.connects_to("has", port, key).await;
+            s.behind.knows_key_of("has");
+        }
+        s.takes_no_write(false);
+        s.goes_on().await;
+        assert_eq!(s.cannot_go_on(), None, "removed: {removed}");
+        assert_eq!(s.behind.state.own_channels.held_back(), None);
+        assert_eq!(s.behind.latest().id() == change.id(), removed);
+        assert_eq!(s.left(&waits).is_empty(), removed);
+    }
+}
+
+/// **Where what was kept does not read, the device says so, and sends nothing**
+/// (rule 9): it kept a change, and does not know which. It is red for as long as
+/// that is so, and the reason is said. Once it reads, the device goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_was_kept_and_does_not_read_is_said_and_stops_every_send() {
+    let mut s = Removal::new().await;
+    let waits = s.waits(1);
+    let kept = meta::PERSON_CHANGES_NOT_DEALT_WITH;
+    meta::set(&s.behind.db(), kept, "[{}]").unwrap();
+    s.starts_again();
+    for _ in 0..3 {
+        s.goes_on().await;
+        assert_eq!(s.left(&waits), Vec::<&str>::new());
+        let Some(CannotGoOn::NotApplied { why, .. }) = s.cannot_go_on() else {
+            panic!("{:?}", s.cannot_go_on());
+        };
+        assert!(why.contains("the changes not dealt with"), "{why}");
+        s.behind
+            .clock
+            .run_ahead(Duration::from_secs(WAKE_WAIT_SECS));
+    }
+    let (laptop, at) = (&s.behind, s.behind.status());
+    let look = cordelia_api::look::look(&laptop.db(), &laptop.state.identity, &at, laptop.now());
+    assert!(look.unwrap().cannot_go_on.is_some(), "the status is red");
+    meta::remove(&s.behind.db(), kept).unwrap();
+    s.goes_on().await;
+    assert_eq!(s.cannot_go_on(), None);
+    assert!(!s.left(&waits).is_empty());
+}
+
+/// **While a change waits, an agent's message is refused, and not lost after
+/// "Sent"** (rule 9): a message would wait in the channel of the change that the
+/// device then leaves, and a change carries none over. The refusal says why, and
+/// what to do. What a folder writes is kept, and goes once the change is dealt
+/// with; and so does a message then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_is_refused_while_a_change_waits() {
+    use cordelia_api::state::HeldBack;
+    let s = Removal::new().await;
+    for device in [&s.maker, &s.behind] {
+        device.syncs(true);
+        device.says_it_syncs("notes");
+        device.says_it_syncs("work");
+    }
+    all_pass(&[&s.maker, &s.behind], 3).await;
+    // Nobody is removed: a change that only a later version reads.
+    let stay = [&s.maker, &s.behind, &s.gone];
+    let change = s.maker.makes_change(&phrase(), &stay, &[]);
+    s.is_at_has(&in_a_later_form(&change)).await;
+    s.behind.passes().await;
+    let refused = |sent: Result<Sent, NotSent>| match sent {
+        Err(NotSent::Refused(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    let why = sender::Refused::HeldBack(HeldBack::NotRead);
+    let own = |body: &str| s.behind.sends_message("notes", message::To::All, body);
+    assert_eq!(refused(own("while it is held")), why);
+    assert_eq!(refused(s.behind.says_in(s.shared.0, "there too")), why);
+    assert!(why.to_string().contains("Update Cordelia on this device."));
+    let waits = s.waits(1);
+    s.goes_on().await;
+
+    let taken = shown(
+        &s.maker.db(),
+        &s.maker.state.identity,
+        &change,
+        s.maker.now(),
+    );
+    assert!(matches!(taken.unwrap(), Shown::Applied(_)));
+    s.maker.changes(&phrase(), &stay, &[]);
+    s.maker.passes().await;
+    s.goes_on().await;
+    assert_eq!(s.cannot_go_on(), None);
+    own("once it is dealt with").expect("a message goes again");
+    for _ in 0..2 {
+        s.goes_on().await;
+        s.maker.passes().await;
+    }
+    assert_eq!(s.maker.text("notes", "1.md").as_deref(), Some("waits"));
+    assert_eq!(s.maker.shows_messages(), ["once it is dealt with"]);
+    // Nobody was removed, so the shared channel stays, and what waited there.
+    assert!(s.left(&waits).contains(&"a shared message"));
+}
+
+/// A device that has stopped keeps the change that waits (rule 9), across a
+/// restart too: it takes no change until a person adds it again, and then it is
+/// still there to be dealt with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_device_keeps_the_change_that_waits() {
+    let mut s = Removal::new().await;
+    s.is_at_has(&in_a_later_form(&s.change())).await;
+    s.behind.passes().await;
+    let kept = |s: &Removal| cordelia_api::undealt::all(&s.behind.db()).unwrap().len();
+    assert_eq!(kept(&s), 1);
+    // Another change, made apart, lists the laptop nowhere.
+    let without = s.maker.makes_change(&phrase(), &[&s.maker, &s.gone], &[]);
+    let (laptop, now) = (&s.behind, s.behind.now());
+    let became = shown(&laptop.db(), &laptop.state.identity, &without, now).unwrap();
+    assert_eq!(became, Shown::NotListed);
+    s.goes_on().await;
+    assert_eq!(kept(&s), 1);
+    s.behind.disconnects("has");
+    s.starts_again();
+    s.goes_on().await;
+    assert_eq!(kept(&s), 1);
+    assert!(s.behind.engine.leave().is_not_applied());
+}
+
+/// **The way out of a change that no version reads is a new recovery phrase**
+/// (rule 9), and so it is where what was kept does not read: the laptop leaves
+/// the phrase that the change is of, as `cordelia phrase` has it do, and goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_phrase_ends_the_wait_for_a_change_that_no_version_reads() {
+    for reads in [true, false] {
+        let mut s = Removal::new().await;
+        if reads {
+            s.is_at_has(&in_a_later_form(&s.change())).await;
+        } else {
+            let kept = meta::PERSON_CHANGES_NOT_DEALT_WITH;
+            meta::set(&s.behind.db(), kept, "[{}]").unwrap();
+            s.starts_again();
+        }
+        s.goes_on().await;
+        assert!(s.behind.engine.leave().is_not_applied(), "{reads}");
+        let (laptop, now) = (&s.behind, s.behind.now());
+        cordelia_api::leaving::forget(&laptop.db(), &laptop.state.identity, false, now).unwrap();
+        laptop.makes_the_phrase(&Phrase::parse(OTHER_WORDS).unwrap());
+        s.behind
+            .clock
+            .run_ahead(Duration::from_secs(WAKE_WAIT_SECS));
+        s.goes_on().await;
+        assert_eq!(s.cannot_go_on(), None, "{reads}");
+        assert!(!s.behind.engine.leave().is_not_applied(), "{reads}");
+        assert_eq!(cordelia_api::undealt::all(&s.behind.db()).unwrap(), []);
+        for relay in ["lacks", "has"] {
+            assert_eq!(s.behind.has_leave(relay), Ok(()), "{reads} {relay}");
+        }
+    }
+}
+
+/// **A push that is open, and not yet answered, is reset as the device comes to
+/// know of a change that it has not dealt with** (rule 9; decision 2026-10-24
+/// (removal), rule 5): of a channel of its own and of a shared one. A relay that
+/// answers nothing would hold it open for the stream's ten seconds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_push_is_reset_as_a_change_comes_to_wait() {
+    for shared in [false, true] {
+        let relay = StandIn::naming(&["relay", "heads"]).await;
+        let (laptop, _, said) = one_with_a_shared_channel(&relay).await;
+        match shared {
+            true => {
+                take(&laptop.db(), &laptop.state.identity, &said, laptop.now()).unwrap();
+            }
+            false => {
+                laptop.writes("notes", "a.md", "waits");
+            }
+        }
+        let engine = laptop.engine.clone();
+        relay.script.lock().unwrap().hook = Some(Box::new(move |request| {
+            if !matches!(request, WireMessage::EntryPush(_)) {
+                return None;
+            }
+            let engine = engine.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                engine.leave().could_not_apply(true);
+            });
+            Some(Say::Nothing)
+        }));
+        let began = std::time::Instant::now();
+        laptop.sends_as_asked().await;
+        assert!(laptop.engine.leave().is_not_applied());
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "shared: {shared}: {:?}",
+            began.elapsed()
+        );
+    }
+}
+
+/// A laptop at `relay`, a stand-in, that holds "notes" and a shared channel, with
+/// nothing to send; the shared channel's ID; and a message there that it has not
+/// written yet.
+async fn one_with_a_shared_channel(relay: &StandIn) -> (Device, [u8; 32], CheckedEntry) {
+    relay.script.lock().unwrap().proves = true;
+    let mut laptop = Device::new("laptop");
+    laptop.makes_the_phrase(&phrase());
+    laptop.syncs(true);
+    laptop.holds("notes");
+    laptop.connects_to("relay", relay.port, relay.key).await;
+    laptop.knows_key_of("relay");
+    let (channel, secret) = laptop.files_shared("review", &[relay.key]);
+    laptop.writes_anew(&secret, 1);
+    for _ in 0..3 {
+        laptop.passes().await;
+        laptop.sends().await;
+    }
+    let me = NodeIdentity::from_seed(*laptop.state.identity.seed()).unwrap();
+    let said = Entry::from_wire(&shared_message(&me, &secret, 1)).unwrap();
+    (laptop, channel, said.check().unwrap())
+}
+
+/// The mark comes between the moment a shared push is picked and the moment its
+/// stream is open: nothing of it is sent (rule 9), the pass does not say that
+/// nothing waited, and the timer's next pass sends it. The mark is set as the
+/// store is asked what was sent there, at each of the times that a pass asks it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shared_push_picked_before_a_change_came_is_not_sent() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let mut held_after = 0;
+    for nth in 1..=5 {
+        let relay = StandIn::naming(&["relay", "heads"]).await;
+        let (laptop, _, said) = one_with_a_shared_channel(&relay).await;
+        take(&laptop.db(), &laptop.state.identity, &said, laptop.now()).unwrap();
+        let pushes = || {
+            let script = relay.script.lock().unwrap();
+            let is_push =
+                |(protocol, _): &&(Protocol, WireMessage)| *protocol == Protocol::EntryPush;
+            script.seen.iter().filter(is_push).count()
+        };
+        let before = pushes();
+        let engine = laptop.engine.clone();
+        let left = AtomicU64::new(nth);
+        laptop.db().flush_prepared_statement_cache();
+        laptop
+            .db()
+            .authorizer(Some(move |context: AuthContext<'_>| {
+                if let AuthAction::Read {
+                    table_name: "shared_relay_sent",
+                    column_name: "answer",
+                } = context.action
+                    && left.fetch_sub(1, Ordering::SeqCst) == 1
+                {
+                    engine.leave().could_not_apply(true);
+                }
+                Authorization::Allow
+            }));
+        laptop.sends_as_asked().await;
+        laptop
+            .db()
+            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+        if !laptop.engine.leave().is_not_applied() {
+            continue;
+        }
+        held_after += 1;
+        assert_eq!(
+            pushes(),
+            before,
+            "at {nth}: nothing is sent once it is there"
+        );
+        laptop.sends().await;
+        assert_eq!(pushes(), before + 1, "at {nth}: the next pass sends it");
+    }
+    assert!(held_after > 0, "the mark was never set");
+}
+
+/// The status says that the device sends nothing as soon as it does, and not
+/// only as the pass that found it ends: here a turn at another relay goes on
+/// for eight seconds in the same pass (decision 2026-12-24 (no clean break),
+/// rule 9). Whoever sends a message meanwhile is refused, and the status says
+/// why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_status_says_a_hold_as_it_begins() {
+    let (maker, mut behind) = (Device::new("desktop"), Device::new("laptop"));
+    maker.makes_the_phrase(&phrase());
+    maker.adds(&behind);
+    behind.holds("notes");
+    let (lacks, has) = (
+        StandIn::naming(&["relay", "heads"]).await,
+        StandIn::naming(&["relay", "heads"]).await,
+    );
+    lacks.script.lock().unwrap().proves = true;
+    has.script.lock().unwrap().proves = true;
+    behind.connects_to("lacks", lacks.port, lacks.key).await;
+    behind.connects_to("has", has.port, has.key).await;
+    behind.passes().await;
+    behind.passes().await;
+    let change = in_a_later_form(&maker.makes_change(&phrase(), &[&maker, &behind], &[]));
+    has.says(
+        Say::Answer(ShowAnswer::Other {
+            rev: change.rev,
+            id: change.id(),
+        }),
+        Say::Answer(ShowAnswer::Another(change.to_wire())),
+    );
+    lacks.script.lock().unwrap().hook = Some(Box::new(|request| match request {
+        WireMessage::EntryPull(_) | WireMessage::ChannelProve(_) => {
+            std::thread::sleep(Duration::from_secs(8));
+            None
+        }
+        _ => None,
+    }));
+    let state = behind.state.clone();
+    let watch = std::thread::spawn(move || {
+        for _ in 0..1_500 {
+            if state.own_channels.held_back().is_some() {
+                let held = std::time::Instant::now();
+                while state.own_channels.read().cannot_go_on.is_none() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                return Some(held.elapsed());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        None
+    });
+    behind.passes().await;
+    let late = watch.join().unwrap().expect("the device holds");
+    assert!(late < Duration::from_secs(1), "said {late:?} after");
 }

@@ -19,9 +19,10 @@
 //!   whether the device has heard from it since it woke (§4.6);
 //! - the keys that a person typed at `cordelia accept`, and what became
 //!   of each (§5.1);
-//! - **the notices**: a device added since the last change, a device that
-//!   has left, and a key that is not in the last change, each shown until
-//!   a person clears it on this device, at a terminal ([`clear`]).
+//! - **the notices**: a device whose key signed what no version of Cordelia
+//!   writes, a device added since the last change, a device that has left,
+//!   and a key that is not in the last change, each shown until a person
+//!   clears it on this device, at a terminal ([`clear`]).
 //!
 //! What it says is said in words here ([`Look::says`]), so that `cordelia
 //! status`, `cordelia status --json` and `cordelia devices` say the same.
@@ -290,12 +291,12 @@ pub struct Lists {
 pub struct Notice {
     /// What the notice is named by, in hex: what [`clear`] is given.
     pub id: String,
-    /// `added`, `left` or `left_out`.
+    /// `added`, `left`, `left_out` or `planted`.
     pub kind: &'static str,
     pub says: String,
-    /// The device an `added` notice says was added: its key, the label
-    /// its record of addition gives it, and its words, for a line that
-    /// names it (decision 2026-11-11 (plain words), rule 2). `None` for
+    /// The device an `added` notice says was added, or a `planted` one is
+    /// of: its key, the label it is known by here, and its words, for a line
+    /// that names it (decision 2026-11-11 (plain words), rule 2). `None` for
     /// every other kind.
     pub device: Option<Shown>,
 }
@@ -497,6 +498,11 @@ pub struct Look {
     pub edits_set_aside: u64,
     /// Why the device cannot go on, where it cannot.
     pub cannot_go_on: Option<String>,
+    /// It cannot go on since a relay handed it a change that this version
+    /// cannot read (decision 2026-12-24 (no clean break), rule 9).
+    pub change_not_read: bool,
+    /// It cannot go on since its store takes no write (the same rule).
+    pub takes_no_write: bool,
     /// A few words for a line of status, where there is something to
     /// say.
     pub short: Option<String>,
@@ -638,6 +644,8 @@ pub fn look(
             not_carried: Vec::new(),
             edits_set_aside: 0,
             cannot_go_on: None,
+            change_not_read: false,
+            takes_no_write: false,
             short: None,
             says: Vec::new(),
             word_to_come: at_relays.word_to_come,
@@ -866,9 +874,28 @@ fn of_its_person(
         State::Applied => match &at_relays.cannot_go_on {
             Some(CannotGoOn::NotApplied { relay, why }) => Some(format!(
                 "this device cannot use a change to your devices that {relay} sent ({why}). \
-                 Until it can, it sends and receives nothing in your own channels. It tries \
-                 again at each pass"
+                 Until it can, it sends and receives nothing. It tries again at each pass"
             )),
+            Some(CannotGoOn::NotRead { relay }) => {
+                look.change_not_read = true;
+                Some(format!(
+                    "this version cannot read a change to your devices that {relay} sent. A \
+                     later version made that change, and it can remove a device. Until this \
+                     device reads it, it sends and receives nothing. What it writes meanwhile \
+                     is kept, and goes then. Update Cordelia on this device, to the version \
+                     that your other devices run. If that does not change this, make a new \
+                     recovery phrase on one device with `cordelia phrase`. Then add your other \
+                     devices there"
+                ))
+            }
+            Some(CannotGoOn::TakesNoWrite { why }) => {
+                look.takes_no_write = true;
+                Some(format!(
+                    "this device cannot write to its disk ({why}). So it could not keep a change \
+                     that removes a device, and it sends and receives nothing. Make room on the \
+                     disk. It tries again at each pass"
+                ))
+            }
             // A device that follows a clear change goes on with any head
             // set aside, and says each (rule 11).
             _ => {
@@ -913,7 +940,12 @@ fn of_its_person(
         }
     };
     if let Some(why) = &why {
-        look.short = Some(short_why(held.state).into());
+        let short = match (look.takes_no_write, look.change_not_read) {
+            (true, _) => "this device cannot write to its disk",
+            (_, true) => "this version cannot read a change to your devices",
+            _ => short_why(held.state),
+        };
+        look.short = Some(short.into());
         look.says.push(why.clone());
     }
     look.cannot_go_on = why;
@@ -1586,6 +1618,64 @@ fn left_out_notice(key: &[u8; 32]) -> [u8; 32] {
     cordelia_crypto::sha256(&named)
 }
 
+/// What the notice of a device whose key signed what no version of Cordelia
+/// writes is named by ([`crate::planted`]).
+fn planted_notice(key: &[u8; 32]) -> [u8; 32] {
+    let mut named = b"cordelia notice planted".to_vec();
+    named.extend_from_slice(key);
+    cordelia_crypto::sha256(&named)
+}
+
+/// What is said of the device `by`, whose key signed `planted`, where it is
+/// another of the person's, and where it is this one (`here`).
+fn planted_says(by: &Shown, planted: &crate::planted::Planted, here: bool) -> String {
+    let known = planted.over.values().flatten();
+    let mut known: Vec<String> = known
+        .map(|(file, name)| format!("{file:?} in {name}"))
+        .collect();
+    known.sort();
+    let more = if planted.more { "at least " } else { "" };
+    let files = match planted.over.len() {
+        1 => "1 file".to_string(),
+        n => format!("{more}{n} files"),
+    };
+    let named = match known.is_empty() {
+        true => String::new(),
+        false => format!(": {}", named_few(&known, planted.over.len(), "", "")),
+    };
+    match here {
+        false => format!(
+            "{} wrote what no version of Cordelia writes, for {files}{named}. Someone else may \
+             use that device. Remove it: cordelia remove-device {}. If you know the reason, you \
+             can clear this",
+            by.named(),
+            by.key
+        ),
+        true => format!(
+            "something wrote as this device what no version of Cordelia writes, for \
+             {files}{named}. Someone else may have a copy of this device. {}Remove this device on \
+             another of your devices. Then run cordelia init --new-key here, and add it again. \
+             If you know the reason, you can clear this",
+            reaches_no_relay_says(planted)
+        ),
+    }
+}
+
+/// What is said where this device's own key signed entries that stand above all
+/// that it can write there: a relay keeps the highest of one key's in a slot,
+/// and tells the device that it has a later one. A new key's entries stand
+/// beside them. (A change ends it too, since every channel is another one. But
+/// it is sealed to the same key, so whoever has the copy can do it again.)
+fn reaches_no_relay_says(planted: &crate::planted::Planted) -> String {
+    let which = match (planted.refused_over(), planted.over.len()) {
+        (0, _) => return String::new(),
+        (1, 1) => "that file",
+        (refused, told) if refused == told && !planted.more => "those files",
+        _ => "some of those files",
+    };
+    format!("What this device writes in {which} reaches no relay. A new device ID ends that. ")
+}
+
 /// One notice, with what clearing it does.
 struct Told {
     notice: Notice,
@@ -1596,6 +1686,9 @@ struct Told {
     /// The key whose word "left" is kept no more, where the notice is of
     /// a word that was kept across a statement.
     kept_left: Option<[u8; 32]>,
+    /// The key that is told of no more until it signs another entry that no
+    /// version writes, where the notice is of one.
+    planted: Option<[u8; 32]>,
 }
 
 /// What is said of a device that has said it left (decision 2026-10-04
@@ -1671,7 +1764,18 @@ fn told(
         id,
         left_out,
         kept_left: None,
+        planted: None,
     };
+    // Each device whose key signed what no version of Cordelia writes:
+    // first, since someone else may use it.
+    for (key, planted) in crate::planted::all(conn)? {
+        let by = Shown::of(&key, &reader.label(&key))?;
+        let says = planted_says(&by, &planted, key == own);
+        let mut told = tell(planted_notice(&key), "planted", says, None);
+        told.notice.device = Some(by);
+        told.planted = Some(key);
+        all.push(told);
+    }
     // Each record of an addition (§6). A record for a key that the
     // statement lists adds no device, and tells of none: a device that
     // is handed the change again is handed it with no record.
@@ -1798,14 +1902,16 @@ pub fn clear(
         if acts::is_cleared(conn, &told.id)? {
             return Ok(None);
         }
-        match (told.left_out, told.kept_left) {
-            (Some(key), _) => {
+        match (told.left_out, told.kept_left, told.planted) {
+            (Some(key), _, _) => {
                 acts::clear_left_out(conn, &key, now)?;
             }
-            (None, Some(key)) => {
+            (None, Some(key), _) => {
                 acts::clear_left(conn, &key)?;
             }
-            (None, None) => acts::clear_notice(conn, &told.id, now)?,
+            // Not kept as cleared: another such entry tells of it again.
+            (None, None, Some(key)) => crate::planted::cleared(conn, &key)?,
+            (None, None, None) => acts::clear_notice(conn, &told.id, now)?,
         }
         Ok(Some(told.notice))
     })
@@ -3360,13 +3466,55 @@ mod tests {
             look.cannot_go_on.as_deref(),
             Some(
                 "this device cannot use a change to your devices that one.example:1 sent (the \
-                 disk is full). Until it can, it sends and receives nothing in your own \
-                 channels. It tries again at each pass"
+                 disk is full). Until it can, it sends and receives nothing. It tries again at \
+                 each pass"
             )
         );
         assert_eq!(
             look.short.as_deref(),
             Some("a change to your devices could not be used here")
+        );
+        assert!(!look.change_not_read);
+
+        // And one that this version cannot read: an update reads it.
+        at.cannot_go_on = Some(CannotGoOn::NotRead {
+            relay: "one.example:1".into(),
+        });
+        let look = seen_at(&s, &at);
+        assert!(look.change_not_read);
+        assert_eq!(
+            look.short.as_deref(),
+            Some("this version cannot read a change to your devices")
+        );
+        assert_eq!(
+            look.cannot_go_on.as_deref(),
+            Some(
+                "this version cannot read a change to your devices that one.example:1 sent. A \
+                 later version made that change, and it can remove a device. Until this device \
+                 reads it, it sends and receives nothing. What it writes meanwhile is kept, and \
+                 goes then. Update Cordelia on this device, to the version that your other \
+                 devices run. If that does not change this, make a new recovery phrase on one \
+                 device with `cordelia phrase`. Then add your other devices there"
+            )
+        );
+
+        // And a store that takes no write, though no change came.
+        at.cannot_go_on = Some(CannotGoOn::TakesNoWrite {
+            why: "database or disk is full".into(),
+        });
+        let look = seen_at(&s, &at);
+        assert!(look.takes_no_write && !look.change_not_read);
+        assert_eq!(
+            look.short.as_deref(),
+            Some("this device cannot write to its disk")
+        );
+        assert_eq!(
+            look.cannot_go_on.as_deref(),
+            Some(
+                "this device cannot write to its disk (database or disk is full). So it could not \
+                 keep a change that removes a device, and it sends and receives nothing. Make \
+                 room on the disk. It tries again at each pass"
+            )
         );
     }
 

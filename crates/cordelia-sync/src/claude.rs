@@ -56,6 +56,7 @@ use cordelia_core::CordeliaError;
 use cordelia_core::protocol::MAX_ENTRY_NAME_AND_VALUE_BYTES;
 use cordelia_crypto::bech32::encode_channel_id;
 use cordelia_crypto::entry::{Link, Value};
+use cordelia_crypto::version::Unread;
 use cordelia_storage::atomic::write_atomic;
 use cordelia_storage::person::State;
 use cordelia_storage::{history, meta, sync_state};
@@ -126,6 +127,15 @@ pub struct FolderReport {
     /// that did fit.
     #[serde(default)]
     pub too_large: Vec<String>,
+    /// Files with an entry over them that a later version of Cordelia may
+    /// have written, and this one cannot read (decision 2026-12-24 (no clean
+    /// break)): each keeps the text it has here. Those whose names are known
+    /// here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<String>,
+    /// How many more there are, whose names this device does not know.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unread_more: usize,
     /// When this device last received a memory under this name, and last
     /// sent one (RFC 3339).
     pub last_pulled_at: Option<String>,
@@ -1441,7 +1451,7 @@ fn sync_folder_with(
     // and who counts, of one moment (decision 2026-10-04 §2.3). What the
     // plan asks of a version it asks of this read, and what is published
     // is published over the version that was read or not at all.
-    let (remote, deleted, taken, agreed, index_read, counting, put_back) = {
+    let (remote, deleted, taken, agreed, index_read, counting, put_back, unread) = {
         let db = lock(state)?;
         let read = publish::read_name(&db, agent).map_err(of_person)?;
         let own = state.identity.public_key();
@@ -1506,8 +1516,31 @@ fn sync_folder_with(
             index_read,
             read.counting,
             put_back,
+            read.unread,
         )
     };
+    let me = state.identity.public_key();
+    // The files whose agreed version is in the channel no more, since an
+    // entry that this device cannot read took its place.
+    let mut displaced: HashSet<&str> = HashSet::new();
+    for (file, entries) in &unread {
+        let file = file
+            .as_deref()
+            .filter(|name| names::is_safe_file_name(name));
+        if entries.iter().any(|entry| entry.may_be_later) {
+            match file {
+                Some(file) => report.unread.push(file.to_string()),
+                None => report.unread_more += 1,
+            }
+        }
+        if let Some(file) = file
+            && let Some(record) = agreed.get(file)
+            && is_displaced(record, taken.get(file), entries, &counting, &me)
+        {
+            displaced.insert(file);
+        }
+    }
+    report.unread.sort();
 
     // What is not a file is listed only where the channel has a memory
     // file of that name, which cannot be written here: a folder beside
@@ -1576,7 +1609,10 @@ fn sync_folder_with(
         agent,
         generation,
         planned: taken.get(key).unwrap_or(&no_version),
-        over: remote.get(key),
+        // What is under an entry that cannot be read is older than what the
+        // folder agreed.
+        over: remote.get(key).filter(|_| !displaced.contains(key)),
+        displaced: displaced.contains(key),
         agreed: &agreed,
         flushed: hooks.flushed,
         relied: RefCell::new(None),
@@ -1596,6 +1632,13 @@ fn sync_folder_with(
             Some(record) if put_back.contains(key) => {
                 plan::put_back(local.get(key), remote.get(key), record)
             }
+            // The file stays as it is, and is not taken back to an older
+            // text. An edit or a delete made here goes above that entry.
+            Some(record) if displaced.contains(key.as_str()) => match local.get(key) {
+                _ if seen == record.hash => vec![],
+                Some(here) => vec![Action::Publish(here.text.clone())],
+                None => vec![Action::PublishDelete],
+            },
             _ => (hooks.plan)(
                 key,
                 local.get(key),
@@ -1695,6 +1738,46 @@ fn conflict_files(dir: &Path) -> Vec<String> {
     files
 }
 
+/// Whether what a folder agreed of a file (`agreed`) is in the channel no
+/// more because one of `unread` took its place, the entries of the file's
+/// slot that this device cannot read (decision 2026-10-04 §2.3): a slot keeps
+/// one entry for each author. `there` is the version that the slot holds,
+/// `counting` who counts, and `me` this device's key.
+///
+/// It is so where the slot holds neither that version nor a later one, and
+/// the key that signed it, or this device's, signed one of `unread` above it:
+/// a version that this device carried is its own entry before the folder's
+/// record says so. What a key that counts no more signed is a removal's to
+/// judge.
+fn is_displaced(
+    agreed: &Agreed,
+    there: Option<&PlannedAgainst>,
+    unread: &[Unread],
+    counting: &Counting,
+    me: &[u8; 32],
+) -> bool {
+    let Some(signer) = agreed
+        .signer
+        .filter(|key| key == me || counting.counts(key))
+    else {
+        return false;
+    };
+    let stands = match there {
+        Some(PlannedAgainst::Version {
+            rev, kind, hash, ..
+        }) => {
+            let is_it = match &agreed.hash {
+                Some(text) => *kind == publish::Kind::Text && text == hash,
+                None => *kind == publish::Kind::Delete,
+            };
+            *rev > agreed.rev || (*rev == agreed.rev && is_it)
+        }
+        _ => false,
+    };
+    let mut above = unread.iter().filter(|entry| entry.rev > agreed.rev);
+    !stands && above.any(|entry| entry.author == signer || entry.author == *me)
+}
+
 /// The folder and channel an action applies to.
 struct Ctx<'a> {
     state: &'a AppState,
@@ -1719,6 +1802,10 @@ struct Ctx<'a> {
     /// It is what a publish replaces, if the publish is made at all, and
     /// what a pull brings.
     over: Option<&'a Remote>,
+    /// Whether what the folder agreed is in the channel no more
+    /// ([`is_displaced`]): `over` is then nothing, and what is published says
+    /// that it was written after what the folder agreed.
+    displaced: bool,
     /// What the folder had agreed, for each file, when the cycle began.
     agreed: &'a HashMap<String, Agreed>,
     /// See [`Hooks::flushed`]: nothing, except in a test.
@@ -2470,7 +2557,8 @@ fn apply(
     // A merged index is published over the channel's version, with the
     // version that the folder's own file held as its other source: what
     // the folder's record keeps of it (decision 2026-10-04 §7.3). A
-    // merge at a folder's first sync has one source.
+    // merge at a folder's first sync has one source. So is an edit or a
+    // delete where that version was displaced.
     let other_source = ctx.agreed.get(key).and_then(|agreed| {
         Some(OtherSource {
             hash: agreed.hash.unwrap_or([0u8; 32]),
@@ -2497,7 +2585,8 @@ fn apply(
     // which nothing could be written down, is published all the same.
     let publish_own = |text: Option<&str>, at: Option<u64>| -> Result<Option<Made>, Failure> {
         let db = lock(state)?;
-        let published = publish_over(ctx, &db, key, text, at, None)?;
+        let after = other_source.as_ref().filter(|_| ctx.displaced);
+        let published = publish_over(ctx, &db, key, text, at, after)?;
         if published.is_some()
             && let Some(text) = text
         {
@@ -2858,6 +2947,7 @@ mod tests {
 
     mod index_lines;
     mod personal_reads;
+    mod unread;
 
     /// The name that a test's folder syncs.
     const NAME: &str = "x";
@@ -4137,6 +4227,7 @@ mod tests {
             generation: st.sync_control.generation(),
             planned,
             over: None,
+            displaced: false,
             agreed,
             flushed: &|_| {},
             relied: RefCell::new(None),
@@ -4870,19 +4961,17 @@ mod tests {
     }
 
     /// An entry that does not open with the channel's secret is no version
-    /// (decision 2026-10-04 §2.3): a device passes it over, and plans from
-    /// what it can read. A slot holds one entry for each author, so where
-    /// the entry's author had an earlier entry for the file, the one that
-    /// does not open has taken its place: what is read instead is the
-    /// newest version by any other author.
+    /// (decision 2026-10-04 §2.3): a device passes it over. A slot holds one
+    /// entry for each author, so where the entry's author had an earlier
+    /// entry for the file, the one that does not open has taken its place:
+    /// what can be read there is the newest version by any other author, or
+    /// none.
     ///
-    /// Five files, for five of the things the device then does. An
-    /// unchanged file for which an earlier text is read is taken back to
-    /// that text, and what it held is kept beside it. The other four are
-    /// published above the entry that is not read (a merged index, a file
-    /// over a delete, an edit, a delete): the next revision is above every
-    /// entry of a key that counts, a version or not. Nothing more comes of
-    /// such an entry: no key arrives that would open it.
+    /// **What the folder agreed is not taken back for it.** Five files. The
+    /// three that nobody touched here (one with an earlier text under the
+    /// entry, the index, one with a delete under it) stay as they are, with
+    /// nothing published, merged or kept beside them. An edit and a delete
+    /// made here go above the entry as ever. Nothing more comes of it.
     #[test]
     fn a_device_plans_from_what_it_can_read_where_an_entry_does_not_open() {
         let p = Pair::new();
@@ -4927,72 +5016,24 @@ mod tests {
         assert_eq!(p.held("mine.md").as_deref(), Some("one\n"));
 
         // It edits one of the two files whose entries here are still the
-        // ones that were agreed, and deletes the other. A cycle runs.
+        // ones that were agreed, and deletes the other.
         p.file("mine.md", "edited here\n");
         std::fs::remove_file(p.mem.join("gone.md")).unwrap();
-        let report = p.cycle();
-        assert_eq!(
-            (report.published, report.pulled, report.conflicts),
-            (4, 1, 1),
-            "{report:?}"
-        );
-        // A file for which an earlier text is read goes back to that
-        // text, and what the file held is kept beside it.
-        assert_eq!(p.read("note.md").as_deref(), Some("one\n"));
-        assert_eq!(p.read("note.conflict-abcd.md").as_deref(), Some("two\n"));
-        // The other four are published, above the entry that could not be
-        // read: the index, merged with the earlier text (which is neither
-        // text: the line that was taken out there comes back); the file
-        // for which a delete is read; the file that was edited here, for
-        // which what was agreed is read; and a delete for the file that
-        // was deleted here.
-        let above = |name: &str, rev: u64, text: &str| {
-            let (_, at, now) = version(&p.st, NAME, name).unwrap();
-            assert_eq!((at, now.as_str()), (rev, text), "{name}");
-        };
-        let merged = format!("{a_line}{x_line}{b_line}");
-        above(index, 4, &merged);
-        above("back.md", 5, "two\n");
-        above("mine.md", 3, "edited here\n");
-        // A delete has no text.
-        above("gone.md", 3, "");
-        assert!(p.deleted("gone.md"));
-        let files = |p: &Pair| -> Vec<String> {
-            let mut names: Vec<String> = std::fs::read_dir(&p.mem)
-                .unwrap()
-                .map(|e| e.unwrap().file_name().into_string().unwrap())
-                .collect();
-            names.sort();
-            names
-        };
-        let there = [
-            index,
-            "back.md",
-            "mine.md",
-            "note.conflict-abcd.md",
-            "note.md",
+        let theirs = format!("{a_line}{b_line}");
+        let files = [
+            (index, theirs.as_str()),
+            ("back.md", "two\n"),
+            ("mine.md", "edited here\n"),
+            ("note.md", "two\n"),
         ];
-        assert_eq!(files(&p), there);
-
-        // Nothing more comes of the entries that do not open. The next
-        // cycle publishes the conflict file, as a file of its own, and
-        // that is all: what this device published is still the channel's
-        // version of each of the four.
-        let report = p.cycle();
-        assert_eq!(
-            (report.published, report.pulled, report.conflicts),
-            (1, 0, 0),
-            "{report:?}"
-        );
-        assert_eq!(p.read("note.md").as_deref(), Some("one\n"));
-        assert_eq!(p.read("note.conflict-abcd.md").as_deref(), Some("two\n"));
-        above(index, 4, &merged);
-        above("back.md", 5, "two\n");
-        above("mine.md", 3, "edited here\n");
-        above("gone.md", 3, "");
-        assert_eq!(p.read(index), Some(merged));
-        // No file comes back and no second conflict file is made.
-        assert_eq!(files(&p), there);
+        for published in [2, 0, 0] {
+            assert_eq!(did(&p.cycle()), (published, 0, 0));
+            assert_eq!(files_in(&p.mem), these(&files));
+            let (_, rev, text) = version(&p.st, NAME, "mine.md").unwrap();
+            assert_eq!((rev, text.as_str()), (3, "edited here\n"));
+            assert!(p.deleted("gone.md"));
+            assert_eq!(p.held("note.md").as_deref(), Some("one\n"));
+        }
     }
 
     /// What each entry the adapter publishes says it was written after

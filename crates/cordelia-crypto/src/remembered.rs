@@ -1,4 +1,5 @@
-//! The checks that passed, remembered while the program runs
+//! The checks that passed, and the hashes of long contents, remembered while
+//! the program runs
 //! (`docs/specs/parameter-rationale.md` §16).
 //!
 //! A device at rest reads the same entries, lists and statements again and
@@ -16,19 +17,25 @@
 //!   dropped, and what is asked again is checked again.
 //! - **It holds no secret and no message:** a SHA-256 of what was asked, and
 //!   what is public. For a channel's ID that is a hash of its secret, which
-//!   is 32 bytes that nobody can guess.
+//!   is 32 bytes that nobody can guess. A content of an entry is held as a
+//!   relay has it, which is sealed.
 //! - **Each kind is hashed under a label of its own,** so that no two kinds
 //!   are ever one hash.
 //! - **Nothing of it is logged or shown:** it has no `Debug`, and nothing
 //!   outside this module can read it.
+//!
+//! **The hash of a long content is no check,** and has rules of its own
+//! ([`content_hash`]). It is kept by the very bytes of the content, whether or
+//! not the entry passes its check: it says what those bytes hash to and nothing
+//! more. Where there is no room for one more, one goes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use cordelia_core::protocol::{
-    CHANNEL_IDS_REMEMBERED, ENTRY_IDS_REMEMBERED, KEYS_REMEMBERED, LABEL_REMEMBERED_CHANNEL,
-    LABEL_REMEMBERED_ENTRY, LABEL_REMEMBERED_KEY, LABEL_REMEMBERED_SIGNATURE,
-    SIGNATURES_REMEMBERED,
+    CHANGE_ENTRY_BYTES, CHANNEL_IDS_REMEMBERED, CONTENTS_REMEMBERED, ENTRY_IDS_REMEMBERED,
+    KEYS_REMEMBERED, LABEL_REMEMBERED_CHANNEL, LABEL_REMEMBERED_ENTRY, LABEL_REMEMBERED_KEY,
+    LABEL_REMEMBERED_SIGNATURE, LONG_CONTENT_BYTES, SIGNATURES_REMEMBERED,
 };
 
 use crate::{CryptoError, sha256_parts};
@@ -177,10 +184,119 @@ pub(crate) fn keep_entry_id(outside: &[u8], id: [u8; 32]) {
     ENTRY_IDS.keep(sha256_parts(&[LABEL_REMEMBERED_ENTRY, outside]), id);
 }
 
+/// Long contents of entries, each with its SHA-256: the one that was asked for
+/// last at the end.
+type Contents = Mutex<VecDeque<(Box<[u8]>, [u8; 32])>>;
+
+static CONTENTS: Contents = Mutex::new(VecDeque::new());
+
+/// SHA-256 of `content`, which is an entry's. A long one is remembered by its
+/// very bytes: a device asks for that of its change entry many times in each
+/// pass, and to compare 64 KB takes a small part of the time that hashing it does.
+pub(crate) fn content_hash(content: &[u8]) -> [u8; 32] {
+    hash_in(&CONTENTS, content, crate::sha256)
+}
+
+fn hash_in(contents: &Contents, content: &[u8], hash: impl FnOnce(&[u8]) -> [u8; 32]) -> [u8; 32] {
+    if !(LONG_CONTENT_BYTES..=CHANGE_ENTRY_BYTES).contains(&content.len()) {
+        return hash(content);
+    }
+    // As for the others, no more than whole changes are made to what is held.
+    let held = || contents.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let mut held = held();
+        let at = held.iter().rposition(|(bytes, _)| **bytes == *content);
+        if let Some(it) = at.and_then(|at| held.remove(at)) {
+            let hash = it.1;
+            held.push_back(it);
+            return hash;
+        }
+    }
+    let hash = hash(content);
+    let mut held = held();
+    if held.len() >= CONTENTS_REMEMBERED {
+        held.pop_front();
+    }
+    held.push_back((content.into(), hash));
+    hash
+}
+
+/// Whether the hash of `content` is held.
+#[cfg(test)]
+pub(crate) fn holds_content(content: &[u8]) -> bool {
+    let held = CONTENTS.lock().unwrap_or_else(|e| e.into_inner());
+    held.iter().any(|(bytes, _)| **bytes == *content)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    /// A long content is hashed once. Another one, by one byte anywhere or by
+    /// its length, is hashed for itself, and a short one or one longer than a
+    /// change entry each time.
+    #[test]
+    fn a_long_content_is_hashed_once_and_any_other_byte_is_another() {
+        let contents = Contents::default();
+        let hashed = Cell::new(0);
+        let asked = |content: &[u8]| {
+            let before = hashed.get();
+            let hash = hash_in(&contents, content, |content| {
+                hashed.set(hashed.get() + 1);
+                crate::sha256(content)
+            });
+            assert_eq!(hash, crate::sha256(content));
+            hashed.get() - before
+        };
+        for length in [LONG_CONTENT_BYTES, CHANGE_ENTRY_BYTES] {
+            let content = vec![7; length];
+            assert_eq!(
+                (asked(&content), asked(&content), asked(&content)),
+                (1, 0, 0)
+            );
+            for at in [0, 1, length / 2, length - 1] {
+                let mut other = content.clone();
+                other[at] ^= 1;
+                assert_eq!((asked(&other), asked(&other)), (1, 0), "{length}, {at}");
+            }
+            assert_eq!(asked(&content), 0);
+        }
+        for length in [0, 256, LONG_CONTENT_BYTES - 1, CHANGE_ENTRY_BYTES + 1] {
+            let held = contents.lock().unwrap().len();
+            let content = vec![7; length];
+            assert_eq!((asked(&content), asked(&content)), (1, 1), "{length}");
+            assert_eq!(contents.lock().unwrap().len(), held, "{length}");
+        }
+    }
+
+    /// No more than the bound are held, and the one asked for longest ago goes
+    /// first: so what is asked for all the time stays, whatever else is read.
+    #[test]
+    fn the_long_content_that_was_asked_for_longest_ago_goes_first() {
+        let contents = Contents::default();
+        let content = |n: usize| {
+            let mut content = vec![0; LONG_CONTENT_BYTES];
+            content[..8].copy_from_slice(&n.to_be_bytes()[..]);
+            content
+        };
+        let is_hashed = |n: usize| {
+            let mut hashed = false;
+            hash_in(&contents, &content(n), |content| {
+                hashed = true;
+                crate::sha256(content)
+            });
+            hashed
+        };
+        assert!(is_hashed(0));
+        for n in 1..=3 * CONTENTS_REMEMBERED {
+            assert!(is_hashed(n));
+            assert!(!is_hashed(0), "{n}");
+            assert!(contents.lock().unwrap().len() <= CONTENTS_REMEMBERED);
+        }
+        assert_eq!(contents.lock().unwrap().len(), CONTENTS_REMEMBERED);
+        assert!(is_hashed(1), "it went long ago");
+    }
 
     /// A signature that held is checked once. Another key, message or
     /// signature, by one byte, and a message cut at another place, is

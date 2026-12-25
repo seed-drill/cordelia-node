@@ -69,5 +69,12 @@ hold it.
 - **The removed device** sees it, stops, and shows red: "this device was removed".
 
 Checks in the code fail safe: a device seals only under a clear secret.
+A device that a relay answered with a change that it cannot read, or could
+not apply, sends nothing in any channel until it has dealt with it, and nor
+does one whose store takes no write. A message is refused meanwhile. The change
+is kept across a restart, and an updated device reads it first
+(`crates/cordelia-api/src/undealt.rs`, `try_again` in
+`crates/cordelia-node/src/device_entries.rs`; decision 2026-12-24 (no clean
+break), rule 9).
 A change not clear leaves devices `closed` until you run `renew` (decision
 2026-10-24 (removal), rules 2 and 4).

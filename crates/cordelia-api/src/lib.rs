@@ -81,6 +81,7 @@ pub mod metrics_listener;
 pub mod names;
 pub mod own_read;
 pub mod person;
+pub(crate) mod planted;
 pub mod publish;
 pub mod reader;
 pub mod recover;
@@ -102,6 +103,7 @@ pub mod swept;
 pub mod sync;
 pub mod take;
 pub mod types;
+pub mod undealt;
 
 use actix_web::web;
 

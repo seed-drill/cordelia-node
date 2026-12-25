@@ -74,6 +74,7 @@ fn at(now: i64) -> SendAt {
         now,
         no_place: false,
         per_folder_per_hour: 20,
+        held_back: None,
         own_relays: vec![OwnRelay {
             name: "relay.example.org:9474".into(),
             key: AT,
@@ -186,6 +187,7 @@ fn a_shared_channels_name_is_no_name_to_publish_or_to_send() {
         per_folder_per_hour: 20,
         shared_fetched: true,
         shared_reached: true,
+        held_back: None,
     };
     match sender::send(
         &s[0].conn,
@@ -224,6 +226,7 @@ fn each_route_makes_only_its_own_kind_of_address() {
         fetched: true,
         no_place: false,
         per_folder_per_hour: 20,
+        held_back: None,
     };
     let before = s[0].stored_in(&channel.secret);
     let sent =
@@ -621,6 +624,7 @@ fn sending_again_in_a_shared_channel_costs_that_channel_alone() {
         fetched: true,
         no_place: false,
         per_folder_per_hour: 20,
+        held_back: None,
     };
     assert!(crate::messages::send_of(conn, &s[0].identity, &own, &at_own, |_| false).is_ok());
 }
@@ -818,6 +822,7 @@ fn a_reply_goes_only_where_its_message_came_from() {
         fetched: true,
         no_place: false,
         per_folder_per_hour: 20,
+        held_back: None,
     };
     match crate::messages::send_of(&s[0].conn, &s[0].identity, &own, &at_own, |_| false) {
         Err(crate::messages::NotSentHere::Refused(Refused::ReplyElsewhere {
@@ -1525,6 +1530,7 @@ fn a_name_that_is_both_across_two_devices_goes_nowhere_wrong() {
             per_folder_per_hour: 20,
             shared_fetched: true,
             shared_reached: true,
+            held_back: None,
         };
         sender::send(conn, identity, &sends_at, &request, sender::no_reply)
             .unwrap_or_else(|e| panic!("device {n}: {e:?}"));
@@ -1590,6 +1596,7 @@ fn a_name_that_is_both_across_two_devices_goes_nowhere_wrong() {
         per_folder_per_hour: 20,
         shared_fetched: true,
         shared_reached: true,
+        held_back: None,
     };
     let in_shared = s[laptop].stored_in(&channel.secret);
     let own_before = others(laptop).len();

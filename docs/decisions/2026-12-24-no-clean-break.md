@@ -3,7 +3,7 @@
 **Date**: 2026-12-24
 **Status**: Accepted, and built with this record. The promise holds from `v0.2.0-beta.1` on.
 **Cited as**: "decision 2026-12-24 (no clean break), rule 6".
-**Amends**: decision 2026-10-24 (removal), rule 26 (a reset that a device cannot read pauses too); decision 2026-10-10 §2.3 and §7 (the same); decision 2026-10-04 §2.3 (what follows an entry's chain); decision 2026-12-16 (post-quantum seals), rule 11 (a node that is refused reads why); decision 2026-11-06 (joining), rule 4.1 (a reset that cannot be read stops the handing over by a list).
+**Amends**: decision 2026-10-24 (removal), rule 26 (a reset that a device cannot read pauses too); decision 2026-10-10 §2.3 and §7 (the same); decision 2026-10-04 §2.3 (what follows an entry's chain); decision 2026-12-16 (post-quantum seals), rule 11 (a node that is refused reads why); decision 2026-11-06 (joining), rule 4.1 (a reset that cannot be read stops the handing over by a list); decision 2026-10-04 §4.2 and decision 2026-10-10 §8.4 (what a device sends that has not dealt with a change).
 
 **Read this before you change anything that two versions share:** a message on the wire, an entry, a list, a statement, a seal, a slot or a name.
 
@@ -18,7 +18,7 @@
 Two things make the promise true:
 
 - **A later version keeps to rules 1 to 5.** They say how to add something without a break.
-- **This version meets something newer in a safe way** (rules 6 to 8). It passes over what it need not know. Where it cannot know whether to go on, it stops and says to update.
+- **This version meets something newer in a safe way** (rules 6 to 9). It passes over what it need not know. Where it cannot know whether to go on, it stops and says to update.
 
 ## 1. The rules for a later version
 
@@ -28,7 +28,7 @@ Two things make the promise true:
 **Rule 2. A new kind of thing goes under a new name.** It never goes inside a list, a statement or a record that exists. An older device ignores a name that it does not know. It passes over a whole list with one item that it does not know, and with it everything else that the list says.
 
 **Rule 3. A new form that several devices read is used only once each of them says that it reads it.**
-- **Your own devices.** This is how the ML-KEM keys came in: each device publishes its own, and nothing is sealed the new way to a device that has none. A device that is off holds the new form back until it updates, or until you remove it.
+- **Your own devices.** This is how the ML-KEM keys came in: each device publishes its own, and nothing is sealed the new way to a device that has none. A device that is off holds the new form back until it updates, or until you remove it. **Above all, this goes for a change to the devices themselves.** An older device that is given one in a new form stops altogether (rule 9), so a later version makes none before each device has said that it reads it.
 - **A shared channel.** The members are other people's devices, and nobody can see which version they run. So a new form is used there only once each member's device has said that it reads it. A later version says so in a slot of its own. An older device refuses that slot and counts it, and says nothing itself. So a device that has said nothing is taken for an older one.
   - *An example:* a channel at three relays. A card holds one or two today, and an older device cannot read a reset that names three. So a later version puts no third relay in a channel before each member's device has said that it reads one.
   - *Its cost:* one member who does not update holds the new form back for everybody in that channel.
@@ -39,6 +39,7 @@ Two things make the promise true:
 - The two places that may say more are what follows an entry's chain (rule 7), and a new field in a message between nodes, which an older node ignores. A reader of today acts on neither, so a later version may not need one to be read.
 - **What a node keeps for itself goes by the same rule,** such as the resets that it could not read (`shared.resets_unread`). The database is the same for both versions, so a person can go from one to the other and back. A value that a later version writes is still read by this one, or it stands under a new name. A field that a version does not know is ignored, and one that is missing counts as if it said nothing. An older version that writes the value again drops the fields that it does not know.
 - In a shared channel, a device's `anew/` slot holds one of two things: today's empty record, or a reset. Both have today's size, whatever their form. An older device takes a record there that it cannot read for a reset (rule 6).
+- **A change to the person's devices keeps a size that an entry may have today:** 65,536 bytes of content at most. An entry above that is no entry to an older relay or device. A device that is handed one does not know that a change was made, and goes on (rule 9).
 
 ## 2. What this version does with something newer
 
@@ -61,6 +62,18 @@ Two things make the promise true:
 - **A node that refuses a handshake closes the connection once the refusal has arrived.** Before, it closed at once, and the other end read "connection lost". It waits until the other end has the refusal or closes, and at most for the handshake's own 10 seconds. All that time the connection counts in the limits for each address, for each subnet and for the node. So a stranger who never acknowledges gains nothing over one who never speaks.
 - No byte of the handshake changes. The words show beside a relay of `v0.2.0-alpha.30` or later. An earlier relay closes at once, and its line then says that the connection was lost.
 
+**Rule 9. A device that a relay answered with a change to its person's devices, and that has not dealt with it, sends nothing anywhere until it has.** Such a change can be a removal. A device that goes on sending hands its memory and its messages to the device that was removed. Before, a device could go on sending in places.
+- **It is so for a change that this version cannot read, and for one that it read and could not apply,** as on a full disk. It holds for the device's own channels and for shared ones. The device takes nothing in either meanwhile.
+- **A device whose store takes no write sends nothing, since it could not write down a removal either.** So a node tries one write at its first pass after a start, of the size of a change. Where that fails it sends nothing, says so in red, and tries again in each pass. Where the disk fills later, the device learns so as it is answered with a change. It holds that change, and writes it down as soon as the store takes it.
+- **What a folder writes meanwhile is kept, and goes afterwards** in the channels of the change that the device then follows, from the next pass on. A message that waits in a shared channel goes too, where that channel stays as it was.
+- **A message is refused meanwhile, between your own agents and in a shared channel alike,** with the reason and the next step. A change carries no message over (decision 2026-10-09 §9.1), so one that waited would be lost after the command said "Sent". One that was sent before the change came, and did not go yet, is lost as at any change.
+- **Only a change of the person's own counts:** the entry is signed with the key that only the recovery phrase gives. So nobody else can stop a device by one.
+- **An older change stops nothing, however often a relay gives it.** The lineage of an entry is in the clear and signed. Where it says that the change which the device follows was made after the one given, there is nothing to deal with.
+- **It ends in one of three ways.** The device is updated and reads the change. The device can apply it. Or another device of the person's makes a change after it, in a form that this one reads. No other answer of a relay ends it.
+- **It outlives a restart.** The change itself is kept. Of a line of changes, each made after the one before, the last is kept, as dealing with it deals with the others. At most 8 that were made apart are kept. A device that was removed, or is in no list, keeps it too. So a device that starts while that relay is out of reach still sends nothing. After an update the device reads the kept change first, before it sends anything, and needs no relay to give it again.
+- **The status says so, in red:** "memory sync stopped: this version cannot read a change to your devices. Update Cordelia on this device. If that does not change this, run cordelia devices." That command says more: to install the version that the person's other devices run.
+- **Where no version reads the change,** as after a fault in one, the way out is a new recovery phrase: `cordelia phrase` on one device, and the others added there. The words say so. Where what the device kept does not read, the status is red too, with the reason, and the way out is the same.
+
 ## 3. What an older device does with something newer
 
 "Older" is this version, and "newer" is something that no version writes today.
@@ -71,10 +84,13 @@ Two things make the promise true:
 | A field in a message, or a role in a handshake | Ignores it. A handshake may name 8 roles, in 1,024 bytes |
 | An answer or a reason that it does not know | Cannot read the whole answer, and takes nothing from it (rule 1) |
 | An entry on the wire in another form | A relay answers that it is not signed. A device refuses the whole page that it came in |
-| A new kind of value in a memory file | Keeps the entry, and the file keeps its old text, until somebody edits the file there. That text then goes over the newer value, and nothing is said of a conflict. So a later version uses a new kind of value for a file only once each of the person's devices reads it (rule 3) |
+| A new kind of value in a memory file | Keeps the entry, and the file keeps its old text, until somebody edits the file there. The status is amber and says to update, and `cordelia sync status` names the file. An edit there goes over the newer value, and nothing is said of a conflict. So a later version uses a new kind of value for a file only once each of the person's devices reads it (rule 3) |
+| A content in an entry of today's form that does not open under today's key | Takes it for an entry that no version writes, and tells the person that somebody else may use the device that signed it (decision 2026-10-04 §2.3). So a later version never writes one: another key or cipher is another form (rule 5) |
+| An entry in a name's channel at a revision above the band of the change | Refuses it, and tells the person the same. So a later version never writes one: revisions keep the rule of decision 2026-10-04 §2.3 |
 | More after an entry's chain | Takes the entry, and passes over the rest (rule 7) |
 | A name in the personal channel that it does not know | Ignores it (rule 2) |
 | A device's list with an item or a form that it does not know | Passes over the whole list, and says nothing (rule 2) |
+| A change to the person's devices in another form | Sends nothing anywhere, in red, and says to update (rule 9) |
 | A new device's records in another form | Does not count that device as added |
 | What a device being added is handed, in another form | Refuses it, and the device is not added |
 | A share in another form | Does not see a share |
@@ -108,6 +124,10 @@ Today the person makes that copy by hand. A later version that changes the datab
 - **Rule 7.** What a later version says after the chain is lost where an older device carries the entry on.
 - **Rule 8.** A refused connection holds its place for longer than before: for one round trip as a rule, and for 10 seconds at most. The words can stay for up to 15 minutes after the relay was updated: that is the longest wait between two tries at a relay.
 
+- **Rule 9.** A device that is not updated stops altogether once a newer device changes the person's devices in a new form. By rule 3 a later version does not do that before each device says that it reads it. This rule is for where it happens all the same.
+- **Rule 9, its limits.** A relay that hides the change stops nothing, and no device can tell. The relays are asked at once, so what one takes before another has answered has gone. A change that came while the store took no write is forgotten where the node stops before there is room. A change that `cordelia accept` is handed, and that the store cannot take, holds the device only once a relay shows it. Once there is room, the device asks its relays again, waits up to 30 seconds for them, and goes on. So where the relay that has the change is out of reach then, the device sends at the others.
+- **Rule 9, on a full disk.** A device that nothing was handed stops too, once its node was started again on a disk with no room. Where not one write succeeds, the database does not open and the node does not start: nothing is sent, and the status says that the node stopped.
+
 ## 6. Turned down
 
 - **A new field in the handshake that says which end is older.** The words of rule 8 do without it, and nothing on the wire changes.
@@ -122,6 +142,7 @@ Each uses a form that no version writes.
 - Rule 6 and a repository's list: `a_list_hands_no_channel_on_after_a_reset_that_cannot_be_read` (`members_read/tests.rs`) and `a_reset_that_cannot_be_read_says_to_update` (`repository_status/tests.rs`).
 - Rule 5, what a node keeps for itself: `what_another_version_keeps_of_an_unread_reset_is_read` (`unread_resets.rs`).
 - Rule 6 with real processes, `shared_e2e.rs`: `a_reset_in_a_later_form_pauses_the_channel_until_the_person_stays` and `a_reset_that_the_version_before_could_not_read_is_read_soon_after_an_update`.
+- Rule 9, `crates/cordelia-api/src/undealt.rs`: `a_change_that_cannot_be_read_waits_until_a_later_one_is_followed`, `what_anybody_else_writes_stops_nothing`, `what_was_not_dealt_with_is_kept_until_it_is`, `of_a_line_of_changes_the_last_is_kept` and `whether_the_store_takes_a_write_is_tried_and_leaves_nothing`. With real relays, `device_entries_e2e.rs`: `a_change_that_cannot_be_read_stops_every_send`, `after_an_update_the_change_is_read_before_anything_is_sent`, `a_change_that_could_not_be_applied_stops_every_send`, `an_older_change_given_again_stops_nothing`, `nothing_is_sent_once_the_answer_is_there`, `what_a_change_held_goes_at_the_next_pass_of_the_timer`, `what_is_held_in_the_middle_of_a_pass_goes_at_the_next`, `a_change_that_the_store_could_not_keep_is_written_down_later`, `a_device_whose_store_takes_no_write_sends_nothing`, `what_was_kept_and_does_not_read_is_said_and_stops_every_send`, `a_message_is_refused_while_a_change_waits`, `a_stopped_device_keeps_the_change_that_waits`, `a_new_phrase_ends_the_wait_for_a_change_that_no_version_reads`, `an_open_push_is_reset_as_a_change_comes_to_wait` and `a_shared_push_picked_before_a_change_came_is_not_sent`.
 - Rule 7: `an_entry_whose_chain_cannot_be_read_lacks_what_it_should_say` and `an_entry_that_lacks_what_it_should_say_follows_nothing` (`entry.rs`), and `an_edit_that_says_more_after_its_chain_leaves_no_conflict_file` (`claude.rs`).
 - Rule 8, the words: `a_relay_of_another_version_is_listed_with_what_to_do` (`p2p.rs`), `a_relay_of_another_version_is_amber_at_once_and_says_to_update` and `a_relay_of_another_version_hides_no_other_line_while_a_relay_is_connected` (`indicator.rs`), and with a real device `a_relay_of_a_later_version_is_said_in_the_status_and_in_its_line` (`devices_e2e.rs`).
 - Rule 8, the refusal arrives: `a_node_that_is_refused_reads_why` (`connection.rs`), and beside alpha.23 `a_node_of_alpha_23_is_refused_at_the_handshake` (`devices_e2e.rs`). It costs no more than silence: `a_refused_handshake_holds_a_place_no_longer_than_one_that_never_speaks` (`relay_entries_e2e.rs`).

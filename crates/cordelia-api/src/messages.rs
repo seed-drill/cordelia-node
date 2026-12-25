@@ -910,6 +910,7 @@ pub struct SendAt {
     pub fetched: bool,
     pub no_place: bool,
     pub per_folder_per_hour: usize,
+    pub held_back: Option<crate::state::HeldBack>,
 }
 
 /// `send`: the agent of `folder` sends what `request` asks, at `at`
@@ -935,6 +936,7 @@ pub fn send_of(
         per_folder_per_hour: at.per_folder_per_hour,
         shared_fetched: false,
         shared_reached: false,
+        held_back: at.held_back,
     };
     let from = name.unwrap_or_default();
     let to = match &request.to {
@@ -1065,6 +1067,7 @@ pub async fn send(
             fetched: sender::fetched(&db, &state.own_channels, Instant::now()).map_err(refused)?,
             no_place: state.own_channels.no_place(),
             per_folder_per_hour: state.own_channels.per_folder_per_hour(),
+            held_back: state.own_channels.held_back(),
         };
         let no_room = |channel: &[u8; 32]| state.own_channels.no_room_for_messages(channel);
         send_of(&db, &state.identity, &body, &at, no_room).map_err(|not| match not {
@@ -2339,6 +2342,7 @@ mod tests {
             fetched: true,
             no_place: false,
             per_folder_per_hour: 20,
+            held_back: None,
         }
     }
 
@@ -3988,6 +3992,15 @@ mod tests {
             })
         );
         assert_eq!(said(Refused::SyncOff), json!({}));
+        // A device that has a change to deal with says so, and what to do
+        // (decision 2026-12-24 (no clean break), rule 9).
+        let held = Refused::HeldBack(crate::state::HeldBack::NotRead);
+        assert_eq!(held.word(), "held_back");
+        assert_eq!(
+            refusal_said(conn, &held)["error"]["message"],
+            "This version cannot read a change to your devices, so this device sends nothing. \
+             Update Cordelia on this device. Nothing was sent"
+        );
         let none = Several::new(1);
         let body = refusal_said(&none[0].conn, &Refused::NotApplied);
         assert_eq!(

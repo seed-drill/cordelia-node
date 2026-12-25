@@ -43,20 +43,24 @@
 //! A device that follows no phrase has no secret, and publishes nothing.
 //! Nor does one that has stopped, or is in a fork (§4.3, §4.5).
 
+use std::collections::HashMap;
+
 use rusqlite::Connection;
 
 use cordelia_core::protocol::{
     ENTRY_LINK_HASH_BYTES, MAX_ENTRY_LINKS, MAX_ENTRY_NAME_AND_VALUE_BYTES,
 };
-use cordelia_core::revision::{band, next_under};
+use cordelia_core::revision::next_under;
+use cordelia_crypto::bech32::encode_channel_id;
 use cordelia_crypto::chain;
 use cordelia_crypto::derive;
 use cordelia_crypto::entry::{CheckedEntry, Entry, Inside, Link, Value};
 use cordelia_crypto::identity::NodeIdentity;
 use cordelia_crypto::slots::slot_id;
-use cordelia_crypto::version::{self, Slot, Version, VersionEntry};
+use cordelia_crypto::version::{self, Slot, Unread, Version, VersionEntry};
 use cordelia_storage::entries::{self, Outcome};
 use cordelia_storage::person::{self as held_rows, State};
+use cordelia_storage::sync_state;
 
 use crate::person::{Counting, Held, PersonError, applied_secret, held, in_one};
 
@@ -192,7 +196,9 @@ pub struct Write<'a> {
     pub value: Value,
     /// What the caller read in the slot before it wrote.
     pub planned: PlannedAgainst,
-    /// The other source of a merged index, and `None` for anything else.
+    /// The other source of a merged index; or the version that a file was
+    /// written after, where an entry that is no version took its place in the
+    /// slot (decision 2026-10-04 §2.3). `None` for anything else.
     pub merge: Option<&'a OtherSource>,
 }
 
@@ -221,8 +227,7 @@ pub enum Published {
 ///
 /// Refused, with nothing written: on a device that follows no phrase, or
 /// has stopped; a name the device does not hold; a file's name of no
-/// bytes; a name and a value over their bound together; and a merge where
-/// the slot holds no version, since a merge is written over one.
+/// bytes; and a name and a value over their bound together.
 pub fn publish(
     conn: &Connection,
     identity: &NodeIdentity,
@@ -311,6 +316,9 @@ pub struct NameRead {
     /// name that could be read, and is not among them: it is read by the
     /// name of a file ([`read`]).
     pub slots: Vec<Slot>,
+    /// What this device cannot read there at a file's current version or
+    /// above it ([`Slot::unread`]), with the file's name where it knows one.
+    pub unread: Vec<(Option<String>, Vec<Unread>)>,
     /// Who counted, as the device knew them at that read.
     pub counting: Counting,
 }
@@ -323,10 +331,25 @@ pub fn read_name(conn: &Connection, name: &str) -> Result<NameRead, PersonError>
         let standing = Standing::of(conn)?;
         let secret = standing.name_secret(conn, name)?;
         let channel = derive::channel_id(&secret)?;
-        let mut slots = Vec::new();
+        let (mut slots, mut unread) = (Vec::new(), Vec::new());
+        // Worked out once, and only where a slot needs it: there can be a
+        // flood of slots that nobody can read.
+        let mut known = None;
         for slot in entries::channel_slots(conn, &channel)? {
             let held = entries::slot_entries(conn, &channel, &slot)?;
-            let read = standing.read_slot(&held, &secret)?;
+            let mut read = standing.read_slot(&held, &secret)?;
+            if !read.unread.is_empty() {
+                let name = match &read.current {
+                    Some(version) => Some(version.name.clone()),
+                    None => {
+                        if known.is_none() {
+                            known = Some(files_by_slot(conn, &secret)?);
+                        }
+                        known.as_ref().and_then(|files| files.get(&slot).cloned())
+                    }
+                };
+                unread.push((name, std::mem::take(&mut read.unread)));
+            }
             if read.current.is_some() {
                 slots.push(read);
             }
@@ -335,43 +358,36 @@ pub fn read_name(conn: &Connection, name: &str) -> Result<NameRead, PersonError>
         Ok(NameRead {
             channel,
             slots,
+            unread,
             counting,
         })
     })
 }
 
-/// How many entries the slot of `file` in the name `name` holds, of keys
-/// that count and in a band that the statement has, that are no version
-/// and stand at the current version's revision or above it: entries that
-/// this device cannot read (decision 2026-10-04 §2.3). Where the slot
-/// holds no version, every such entry is one.
+/// Each file that a folder of this device agreed in the channel whose secret is
+/// `secret`, by its slot: a slot that holds no version does not say its name.
+pub(crate) fn files_by_slot(
+    conn: &Connection,
+    secret: &[u8; 32],
+) -> Result<HashMap<[u8; 32], String>, PersonError> {
+    let slot_key = derive::slot_key(secret)?;
+    let channel = encode_channel_id(&derive::channel_id(secret)?)?;
+    let files = sync_state::files_at(conn, &channel)?.into_iter();
+    Ok(files
+        .map(|(_, file, _)| (slot_id(&slot_key, &file), file))
+        .collect())
+}
+
+/// How many entries the slot of `file` in the name `name` holds that this
+/// device cannot read, at the current version's revision or above it
+/// ([`Slot::unread`], decision 2026-10-04 §2.3).
 ///
 /// The slot's current version says nothing of them, and the next
 /// revision is above them all the same. Whoever is about to publish over
 /// that version unasked looks here first: what it writes would go above
 /// an entry that it has not read.
 pub fn not_read(conn: &Connection, name: &str, file: &str) -> Result<usize, PersonError> {
-    in_one(conn, || {
-        let standing = Standing::of(conn)?;
-        let secret = standing.name_secret(conn, name)?;
-        let channel = derive::channel_id(&secret)?;
-        let slot = slot_id(&derive::slot_key(&secret)?, file);
-        let held = entries::slot_entries(conn, &channel, &slot)?;
-        let read = standing.read_slot(&held, &secret)?;
-        let from = read.current.as_ref().map_or(0, |version| version.rev);
-        let stand = held
-            .iter()
-            .filter(|entry| standing.counting.counts(&entry.author))
-            .filter(|entry| band(entry.rev) <= standing.number() && entry.rev >= from)
-            .count();
-        let versions = read
-            .current
-            .iter()
-            .chain(read.lost.iter())
-            .map(|version| version.entries.len())
-            .sum::<usize>();
-        Ok(stand.saturating_sub(versions))
-    })
+    Ok(read(conn, name, file)?.slot.unread.len())
 }
 
 /// Whether a value can be published under the file's name `file` at all:
@@ -637,17 +653,19 @@ pub fn copy_made(
 /// Over no version it is empty: a new file's entry. Over a version it is
 /// built from one entry of that version ([`the_one_entry`]), with that
 /// entry's signer and that entry's chain: one entry's chain is never put
-/// behind another entry's signer.
+/// behind another entry's signer. Where the slot holds no version and the
+/// folder's file was written after one, it is written over that.
 fn chain_over(
     current: Option<&Version>,
     own: &[u8; 32],
     merge: Option<&OtherSource>,
 ) -> Result<Vec<Link>, PersonError> {
     let Some(version) = current else {
-        return match merge {
-            None => Ok(Vec::new()),
-            Some(_) => Err(PersonError::MergeOverNoVersion),
-        };
+        return Ok(merge.map_or_else(Vec::new, |other| {
+            let before = other.chain.iter().flatten().copied();
+            let all = std::iter::once(other.link()).chain(before);
+            all.take(MAX_ENTRY_LINKS).collect()
+        }));
     };
     let from = the_one_entry(version, own)?;
     Ok(match merge {
@@ -1208,10 +1226,10 @@ mod tests {
         }
     }
 
-    /// A merge is written over a version: where the slot holds none there
-    /// is nothing to merge with, and nothing is written.
+    /// Where the slot holds no version, what a file was written after is the
+    /// other source alone: an entry that is no version took its place.
     #[test]
-    fn test_a_merge_over_no_version_is_refused() {
+    fn test_over_no_version_an_entry_is_written_after_the_other_source() {
         let s = alone();
         let on = &s[0];
         let other = OtherSource {
@@ -1226,12 +1244,9 @@ mod tests {
             planned: PlannedAgainst::NoVersion,
             merge: Some(&other),
         };
-        let before = on.everything();
-        assert!(matches!(
-            publish(&on.conn, &on.identity, &write, s.now),
-            Err(PersonError::MergeOverNoVersion)
-        ));
-        assert_eq!(on.everything(), before);
+        let entry = made(publish(&on.conn, &on.identity, &write, s.now).unwrap());
+        let written = entry.open(&on.own("notes")).unwrap();
+        assert_eq!(written.chain, Some(vec![other.link()]));
         // The other source as a chain names it: the start of its hash, and
         // of its signer's key.
         assert_eq!(other.link(), link("what the file held", on.key()));
@@ -1602,6 +1617,58 @@ mod tests {
         assert!(!follows(&version, &hash("agreed"), &counting));
         version.entries.clear();
         assert!(!follows(&version, &hash("agreed"), &counting));
+    }
+
+    thread_local! {
+        /// How often the files that the folders agreed were read, while
+        /// [`traced`] was the connection's.
+        static FILES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn traced(sql: &str) {
+        if sql.contains("FROM sync_files") {
+            FILES_READ.with(|read| read.set(read.get() + 1));
+        }
+    }
+
+    /// A slot that holds no version has the name that a folder agreed there. The
+    /// files that the folders know are gone through once for a whole read, however
+    /// many such slots there are, and not at all where there is none.
+    #[test]
+    fn the_files_known_here_are_gone_through_once_for_all_that_cannot_be_read() {
+        use crate::several::{EACH_UNREADABLE, no_version};
+        let mut s = Several::of_one_person(2);
+        s.hold(&[0, 1], "notes");
+        s.write(0, "notes", "a.md", "read");
+        let of = s[0].own("notes");
+        let channel = encode_channel_id(&derive::channel_id(&of).unwrap()).unwrap();
+        for file in ["b.md", "c.md"] {
+            let agreed = sync_state::Agreed {
+                hash: None,
+                rev: 1,
+                signer: None,
+                chain: None,
+            };
+            sync_state::save(&s[0].conn, "folder", &channel, file, &agreed).unwrap();
+        }
+        let reads = |s: &mut Several| {
+            FILES_READ.with(|read| read.set(0));
+            s.machines[0].conn.trace(Some(traced));
+            let read = read_name(&s[0].conn, "notes").unwrap();
+            s.machines[0].conn.trace(None);
+            let mut names: Vec<_> = read.unread.into_iter().map(|(name, _)| name).collect();
+            names.sort();
+            (names, FILES_READ.with(std::cell::Cell::get))
+        };
+        assert_eq!(reads(&mut s), (vec![], 0));
+        for file in ["b.md", "c.md", "none.md", "nor this.md"] {
+            let entry = no_version(&of, &s[1].identity, file, 9, EACH_UNREADABLE[0]);
+            let now = s.tick();
+            crate::take::take(&s[0].conn, &s[0].identity, &entry, now).unwrap();
+        }
+        let named = |name: &str| Some(name.to_string());
+        let names = vec![None, None, named("b.md"), named("c.md")];
+        assert_eq!(reads(&mut s), (names, 1));
     }
 
     /// A whole name is read as a slot is: every slot that holds a

@@ -77,6 +77,10 @@ pub struct Facts {
     pub conflicts: Vec<String>,
     /// Memory files that are too large to sync (full paths).
     pub too_large: Vec<String>,
+    /// How many memory files have an entry over them that a later version of
+    /// Cordelia may have written, and this one cannot read (decision
+    /// 2026-12-24 (no clean break)).
+    pub unread_files: usize,
     /// Folders that wait for their channel to be fetched from a relay
     /// before their first cycle there (decision 2026-10-04 §6).
     pub projects_waiting: usize,
@@ -216,6 +220,12 @@ pub struct Devices {
     /// change that it could not apply: it sends nothing and takes
     /// nothing until it can.
     pub not_applied: bool,
+    /// And that change is one that this version cannot read (decision
+    /// 2026-12-24 (no clean break), rule 9).
+    pub change_not_read: bool,
+    /// Or it is no change that stops the device, but its store, which takes no
+    /// write (the same rule).
+    pub takes_no_write: bool,
     /// A removal stands that some device has not applied: for how long,
     /// in seconds, since this device applied it. `None` where none does,
     /// or where this device does not know since when.
@@ -227,6 +237,11 @@ pub struct Devices {
     /// (removal), rule 11): how long ago, in seconds, it set aside the
     /// newest. `None` where it sets none aside, or is closed.
     pub set_aside_secs: Option<u64>,
+    /// The other devices whose key signed what no version of Cordelia writes,
+    /// as a line names them, and whether this device's did (decision
+    /// 2026-10-04 §2.3). Not those whose notice was cleared.
+    pub planted_by: Vec<String>,
+    pub planted_here: bool,
     /// How many devices were added since the last change and are not
     /// cleared.
     pub added_not_cleared: usize,
@@ -809,6 +824,25 @@ const NO_PHRASE_SAYS: &str = "memory stays here because this device has no recov
 const NOT_APPLIED_SAYS: &str =
     "memory sync stopped: this device could not use a change to your devices";
 
+/// And of one that was answered with a change that this version cannot read
+/// (decision 2026-12-24 (no clean break), rule 9).
+const NOT_READ_SAYS: &str = "memory sync stopped: this version cannot read a change to your \
+                             devices. Update Cordelia on this device. If that does not change \
+                             this, run cordelia devices.";
+
+/// And of one whose store takes no write (the same rule).
+const TAKES_NO_WRITE_SAYS: &str = "memory sync stopped: this device cannot write to its disk. Make \
+                                   room on the disk, or run cordelia devices to see why.";
+
+/// Which of the three it is.
+fn not_applied_says(d: &Devices) -> &'static str {
+    match (d.takes_no_write, d.change_not_read) {
+        (true, _) => TAKES_NO_WRITE_SAYS,
+        (false, true) => NOT_READ_SAYS,
+        (false, false) => NOT_APPLIED_SAYS,
+    }
+}
+
 /// What the line says of a device that stands on a change of an old
 /// layout, until the person renews (decision 2026-12-16 (post-quantum
 /// seals), rule 12).
@@ -867,6 +901,16 @@ pub const PAUSED_HOLD: &str = "shared_paused";
 /// the person asks one of them to reset the channel (property 16, the same).
 pub const RESET_NOT_READ_HOLD: &str = "shared_reset_not_read";
 
+/// What is said where this device's own key signed what no version of
+/// Cordelia writes. `cordelia devices` says the rest.
+const PLANTED_HERE_SAYS: &str =
+    "memory: someone else may have a copy of this device. To see why, run cordelia devices.";
+
+/// What is said where the key of `devices`, others of the person's, did.
+fn planted_says(devices: &str) -> String {
+    format!("memory: someone else may use {devices}. To see why, run cordelia devices.")
+}
+
 /// The command that resets the shared channel `channel`.
 fn reset_command(channel: &str) -> String {
     format!(
@@ -880,21 +924,24 @@ fn reset_command(channel: &str) -> String {
 /// is not set up, beside a node that is stopped or was not asked, and on
 /// a relay or a bootnode.
 ///
-/// **Red,** in this order. The first three hold whatever sync says, and
+/// **Red,** in this order. The first four hold whatever sync says, and
 /// the rest with sync on:
 /// 1. this device has stopped: it was removed, or is in no list, or is
 ///    in a fork, or was answered with a change that it could not open or
 ///    apply;
 /// 2. the node is held up: its database is from a later version, or
 ///    from before alpha.19;
-/// 3. the device stands on a change of an old layout, and the person has
+/// 3. a device's key signed what no version of Cordelia writes, so somebody
+///    else may have it (decision 2026-10-04 §2.3): until the person removes
+///    that device, or clears it. It holds whatever sync says;
+/// 4. the device stands on a change of an old layout, and the person has
 ///    not renewed (decision 2026-12-16 (post-quantum seals), rule 12);
-/// 4. it follows no phrase, where something is mapped: nothing it holds
+/// 5. it follows no phrase, where something is mapped: nothing it holds
 ///    syncs until a person acts;
-/// 5. sync errors, a file that could not be synced among them;
-/// 6. a cycle that has stalled;
-/// 7. conflict files;
-/// 8. files too large.
+/// 6. sync errors, a file that could not be synced among them;
+/// 7. a cycle that has stalled;
+/// 8. conflict files;
+/// 9. files too large.
 ///
 /// **Amber,** in this order. What is about folders holds only with sync
 /// on, something mapped and a report: with none of them, nothing would
@@ -944,7 +991,10 @@ fn reset_command(channel: &str) -> String {
 ///     applied the change: after that they are in `cordelia devices`
 ///     only, as a removal is, so that a device in a drawer does not keep
 ///     every line amber for good; or names not yet sent, for more than
-///     five minutes: those of them that the seventh does not say;
+///     five minutes: those of them that the seventh does not say; and
+///     after them, files that a later version may have written (decision
+///     2026-12-24 (no clean break)): whoever has a device's key chooses
+///     whether it holds, so it hides nothing about a person's devices;
 /// 11. a relay that holds the latest change and is out of reach, while
 ///     another is reached: the least of them, and one that can last for
 ///     good, so it comes last and hides nothing (rule 11); and after it, a
@@ -1007,10 +1057,19 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
             None => Holds::red("stopped", says),
         });
     } else if f.devices.not_applied {
-        out.push(Holds::red("stopped", NOT_APPLIED_SAYS));
+        out.push(Holds::red("stopped", not_applied_says(&f.devices)));
     }
     if let Some(by) = f.held.as_deref() {
         out.push(Holds::red("held", held_says(by)));
+    }
+    // Before the update: that one waits, and somebody may use the device now.
+    if follows_a_phrase && f.devices.planted_here {
+        out.push(Holds::red("planted", PLANTED_HERE_SAYS));
+    }
+    if follows_a_phrase && !f.devices.planted_by.is_empty() {
+        let by = &f.devices.planted_by;
+        let devices = named_few(by, by.len(), "a device", "devices");
+        out.push(Holds::red("planted", planted_says(&devices)));
     }
     // A device of the version before, taken over, on a change of an old
     // layout: red until the person renews (decision 2026-12-16
@@ -1318,6 +1377,13 @@ fn folders_after(f: &Facts, out: &mut Vec<Holds>) {
         let names = count(of_folders_to_go, "name");
         amber("names", format!("memory: {names} not yet sent"));
     }
+    if f.unread_files > 0 {
+        let files = count(f.unread_files, "file");
+        amber(
+            "unread_files",
+            format!("memory: {files} not readable here. Update Cordelia on this device."),
+        );
+    }
     // The warning of the ruling (decision 2026-10-19 §0, rule 11): said
     // only while another relay is reached, and so never beside "no relay".
     match d.out_of_reach_secs.as_slice() {
@@ -1620,7 +1686,7 @@ pub fn derive(f: &Facts) -> (State, String) {
         return (Attention, says.into());
     }
     if f.devices.not_applied {
-        return (Attention, NOT_APPLIED_SAYS.into());
+        return (Attention, not_applied_says(&f.devices).into());
     }
     // Only a device that has applied a statement publishes anything
     // (decision 2026-10-04 §5.2). **With no phrase, sync on and something
@@ -1896,7 +1962,7 @@ mod tests {
 
     /// Each thing of the red list, alone: what makes it, its word, and
     /// what the line says of it.
-    const RED: [(Edit, &str, &str); 12] = [
+    const RED: [(Edit, &str, &str); 13] = [
         (
             &|f| f.stands = "removed".into(),
             "stopped",
@@ -1934,6 +2000,11 @@ mod tests {
             "memory: to finish the update, run cordelia renew",
         ),
         (
+            &|f| f.devices.planted_by = vec![device_named("tablet", "a b c d")],
+            "planted",
+            "memory: someone else may use (a b c d) \"tablet\". To see why, run cordelia devices.",
+        ),
+        (
             &|f| f.stands = "no_phrase".into(),
             "no_phrase",
             "memory stays here because this device has no recovery phrase yet",
@@ -1961,7 +2032,7 @@ mod tests {
     ];
 
     /// Each thing of the amber list, alone, in the list's order.
-    const AMBER: [(Edit, &str, &str); 13] = [
+    const AMBER: [(Edit, &str, &str); 14] = [
         (
             &|f| {
                 f.relays_of_another_version = vec![cordelia_api::look::versions_apart(
@@ -2036,6 +2107,11 @@ mod tests {
             },
             "names",
             "memory: 1 name not yet sent",
+        ),
+        (
+            &|f| f.unread_files = 2,
+            "unread_files",
+            "memory: 2 files not readable here. Update Cordelia on this device.",
         ),
         (
             &|f| {
@@ -2166,12 +2242,14 @@ mod tests {
             "relay_without_latest",
             "relay_no_room",
             "names",
+            "unread_files",
             "relay_out_of_reach",
             "relay_reads_short",
         ];
         let red = [
             "stopped",
             "held",
+            "planted",
             "errors",
             "stalled",
             "conflicts",
@@ -2188,6 +2266,8 @@ mod tests {
         // and ahead of everything else.
         let no_phrase = with(&everything);
         let mut red_with_no_phrase = red.to_vec();
+        // What another of the person's devices signed: here there is none.
+        red_with_no_phrase.retain(|what| *what != "planted");
         red_with_no_phrase[0] = "held";
         red_with_no_phrase[1] = "no_phrase";
         assert_eq!(whats(&no_phrase)[..6], red_with_no_phrase);
@@ -2198,15 +2278,15 @@ mod tests {
             f.stands = "applied".into();
             f.devices.not_applied = true;
         });
-        assert_eq!(whats(&not_applied)[..3], ["stopped", "held", "errors"]);
+        assert_eq!(whats(&not_applied)[..3], ["stopped", "held", "planted"]);
         // A device on a change of an old layout: after the node's being
-        // held up, and ahead of what sync says (decision 2026-12-16
-        // (post-quantum seals), rule 12).
+        // held up and after a device that somebody else may use, and ahead
+        // of what sync says (decision 2026-12-16 (post-quantum seals), rule 12).
         let update = with(&|f| {
             everything(f);
             f.stands = "applied".into();
         });
-        assert_eq!(whats(&update)[..3], ["held", "update", "errors"]);
+        assert_eq!(whats(&update)[..3], ["held", "planted", "update"]);
 
         // The amber list alone, in its order, says its first.
         let all_amber = with(&|f| {
@@ -2221,9 +2301,10 @@ mod tests {
         // the lines of a relay that is not well after everything.
         let says: Vec<&str> = all_amber.holds.iter().map(|h| h.says.as_str()).collect();
         assert_eq!(
-            says[says.len() - 3..],
+            says[says.len() - 4..],
             [
                 "memory: no device syncs 2 names yet",
+                "memory: 2 files not readable here. Update Cordelia on this device.",
                 "memory: a relay out of reach for 7 minutes",
                 "memory: a relay does not give this device everything"
             ]
@@ -2810,7 +2891,7 @@ mod tests {
     /// each time, with the other line after it.
     #[test]
     fn the_warning_is_shown_before_every_other_amber_memory_line() {
-        assert_eq!(AMBER.len(), 13);
+        assert_eq!(AMBER.len(), 14);
         let past = channel_of(12 * 1024 * 1024, 0, WORD);
         assert!(past.past_the_line());
         for (edit, what, says) in AMBER {
@@ -3191,7 +3272,7 @@ mod tests {
         // Sync off with errors, conflicts and no relay:
         // nothing of folders holds, and the line says off.
         let off = with(&|f| {
-            for (edit, _, _) in RED.iter().skip(8).chain(&AMBER[1..3]).chain(&AMBER[8..]) {
+            for (edit, _, _) in RED.iter().skip(9).chain(&AMBER[1..3]).chain(&AMBER[8..]) {
                 edit(f);
             }
             f.sync_enabled = false;
@@ -3217,6 +3298,24 @@ mod tests {
             derive(&f)
         };
         assert_eq!(not_applied(&|_| {}), (State::Attention, says.into()));
+        // One that this version cannot read is red too, and says to update
+        // (decision 2026-12-24 (no clean break), rule 9).
+        let not_read = with(&|f| {
+            f.devices.not_applied = true;
+            f.devices.change_not_read = true;
+        });
+        assert_eq!(whats(&not_read), ["stopped"]);
+        assert_eq!(not_read.level, Some(Level::Red));
+        assert_eq!(not_read.summary, NOT_READ_SAYS);
+        assert_eq!(not_read.state, State::Attention);
+        // So is a store that takes no write, though no change came.
+        let no_write = with(&|f| {
+            f.devices.not_applied = true;
+            f.devices.takes_no_write = true;
+        });
+        assert_eq!(whats(&no_write), ["stopped"]);
+        assert_eq!(no_write.level, Some(Level::Red));
+        assert_eq!(no_write.summary, TAKES_NO_WRITE_SAYS);
         assert_eq!(
             not_applied(&|f| f.sync_enabled = false),
             (State::Attention, says.into())
@@ -4610,7 +4709,7 @@ mod tests {
         });
         assert_eq!(whats(&none), ["no_relay"]);
         // Last: after every other amber, which it hides nothing of.
-        for (edit, what, says) in &AMBER[1..11] {
+        for (edit, what, says) in &AMBER[1..12] {
             let shown = with(&|f| {
                 out(f);
                 edit(f);
