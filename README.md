@@ -230,11 +230,12 @@ mark: `cordelia status` says it as a note. Messages that wait for you are
 counted after it: `✉ 3 from your agents`, `✉ 2 in owner/repo` for a shared
 channel, or `✉ 5 to read` for both. Read them with `cordelia msg log`.
 
-- **On [Omarchy](https://omarchy.org):** the
-  [Cordelia panel](https://github.com/seed-drill/omarchy-cordelia) puts an
-  icon in the bar.
+- **On a Mac, or on [Omarchy](https://omarchy.org):**
+  [Cordelia in your menu bar](https://github.com/seed-drill/cordelia-menu)
+  puts an icon in the bar, with a menu. Its README says how to install the Mac
+  one. On Omarchy:
   ```bash
-  omarchy plugin add https://github.com/seed-drill/omarchy-cordelia.git --enable
+  omarchy plugin add https://github.com/seed-drill/cordelia-menu.git --enable
   ```
 - **On Waybar or another bar:** `cordelia status --waybar` prints an icon, a
   tooltip and a class, as JSON. The tooltip is escaped as Waybar's markup:
