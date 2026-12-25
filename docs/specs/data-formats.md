@@ -1721,6 +1721,12 @@ then leaves the log room for one change (decision 2026-12-25 (full disk),
 rule 2). A relay keeps
 nothing in any of these tables.
 
+**Nor is `fullfsync`.** A personal node sets it at the same place. On a Mac an
+ordinary flush can end while the data is still in the disk's own memory, and a
+power cut then loses what was committed, or damages the database. With it, each
+commit and each checkpoint is on the disk once it is done. On Linux it changes
+nothing. A relay does not set it.
+
 ---
 
 ## 11. Stored Keys and Counters
