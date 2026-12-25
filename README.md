@@ -93,8 +93,9 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
 
 ### Windows
 
-There is no Windows build. Cordelia should run in WSL2, but we have not
-tried it yet. If you try it, please tell us how it went in an issue.
+There is no Windows build, but Cordelia works well in WSL2: one of our early
+adopters uses it there. It is the Linux build. We do not run it in WSL2
+ourselves, so if something goes wrong, please tell us in an issue.
 
 1. Turn on systemd in WSL, so that the node can run as a service. Put this
    in `/etc/wsl.conf`, then run `wsl --shutdown` in Windows and open WSL
