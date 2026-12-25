@@ -199,6 +199,9 @@ impl HeldUp {
 #[derive(Default)]
 pub struct OwnChannels {
     said: Mutex<AtRelays>,
+    /// Why the device sends nothing, where a change waits to be dealt with
+    /// ([`HeldBack`]): said as that begins and ends, and not once a pass ends.
+    held_back: Mutex<Option<HeldBack>>,
     /// How many relays the node is configured with, and one more: 0
     /// where it has not said.
     set_up_with: AtomicU64,
@@ -586,7 +589,9 @@ impl OwnChannels {
             connected,
             members_read_due,
             shared_said,
-            // What the passes and the commands go by, and no answer says.
+            // What the passes and the commands go by, and no answer says. (Why
+            // the device sends nothing is said in `said`, `cannot_go_on`.)
+            held_back: _,
             set_up_with: _,
             written: _,
             asked: _,
@@ -636,6 +641,27 @@ impl OwnChannels {
             connected_since,
             none_since,
         }
+    }
+
+    /// The device sends nothing from now, for `why`; or it goes on, where that
+    /// is none.
+    pub fn hold_back(&self, why: Option<HeldBack>) {
+        *self.held_back.lock().unwrap_or_else(|e| e.into_inner()) = why;
+    }
+
+    /// The device cannot go on from now, for `why`: said in the status at once,
+    /// and not only as the pass that found it ends. The end of a pass says it
+    /// whole, and that it goes on again.
+    pub fn cannot_go_on(&self, why: CannotGoOn) {
+        self.said
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cannot_go_on = Some(why);
+    }
+
+    /// Why the device sends nothing now, where it does not.
+    pub fn held_back(&self) -> Option<HeldBack> {
+        *self.held_back.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The node is configured with `relays` relays, whether or not it
@@ -1569,6 +1595,47 @@ pub enum CannotGoOn {
     /// It was answered with a change that it could not apply, by the
     /// relay of this name. It says why.
     NotApplied { relay: String, why: String },
+    /// It was answered with a change that this version cannot read, by the
+    /// relay of this name (decision 2026-12-24 (no clean break), rule 9): an
+    /// update of this device is what reads it.
+    NotRead { relay: String },
+    /// Its store takes no write, and why (the same rule): it could not keep a
+    /// change that it is answered with, a removal among them.
+    TakesNoWrite { why: String },
+}
+
+/// Why a device that stands applied sends nothing, in a channel of its own or
+/// in a shared one, until that is over (decision 2026-12-24 (no clean break),
+/// rule 9). It is said to whoever asks it to send, with the next step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum HeldBack {
+    #[error(
+        "This version cannot read a change to your devices, so this device sends nothing. Update \
+         Cordelia on this device. Nothing was sent"
+    )]
+    NotRead,
+    #[error(
+        "This device could not use a change to your devices, so it sends nothing. To see why, run \
+         cordelia devices. Nothing was sent"
+    )]
+    NotApplied,
+    #[error(
+        "This device cannot write to its disk, so it sends nothing. Make room on the disk, or run \
+         cordelia devices to see why. Nothing was sent"
+    )]
+    TakesNoWrite,
+}
+
+impl HeldBack {
+    /// Whether `why`, for which a device cannot go on, is one of these.
+    pub fn of(why: &CannotGoOn) -> Option<Self> {
+        match why {
+            CannotGoOn::NotRead { .. } => Some(Self::NotRead),
+            CannotGoOn::NotApplied { .. } => Some(Self::NotApplied),
+            CannotGoOn::TakesNoWrite { .. } => Some(Self::TakesNoWrite),
+            _ => None,
+        }
+    }
 }
 
 /// What the sync adapter wrote down when it kept a text in a conflict

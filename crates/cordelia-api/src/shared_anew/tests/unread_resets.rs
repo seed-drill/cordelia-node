@@ -89,8 +89,8 @@ fn as_an_earlier_version_left_it(s: &Several, entry: &CheckedEntry, stayed: bool
         "maker": hex::encode(entry.author),
         "id": hex::encode(entry.id()),
         "stayed": stayed,
-        "version": "0.2.0-alpha.30",
-        "asked": "0.2.0-alpha.30",
+        "version": "0.1.0",
+        "asked": "0.1.0",
     }]);
     meta::set(
         &s[LAPTOP].conn,

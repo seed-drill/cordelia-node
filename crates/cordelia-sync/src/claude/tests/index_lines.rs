@@ -2233,6 +2233,7 @@ fn a_version_beside_whose_chain_may_have_dropped_links_is_marked() {
             ],
             highest: None,
             next: None,
+            unread: Vec::new(),
         }
     };
     let marked =

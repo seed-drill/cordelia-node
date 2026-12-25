@@ -5467,6 +5467,14 @@ fn changes_made_while_passes_are_in_flight_leave_nothing_of_a_channel_left() {
         wait_for("the relay holds the last change", &all, 60, || {
             relay_holds_latest(device)
         });
+        // A pass shows the change first, and reads the channels after that.
+        let db = store_of(device);
+        wait_for("a place at the relay is kept", &all, 60, || {
+            let kept: i64 = db
+                .query_row("SELECT COUNT(*) FROM at_relays", [], |row| row.get(0))
+                .unwrap();
+            (kept >= 1).then_some(())
+        });
     }
     // Nothing is kept of a relay for a channel that the device holds no
     // more: no pass wrote down, after a change, what it had asked before
@@ -5486,10 +5494,6 @@ fn changes_made_while_passes_are_in_flight_leave_nothing_of_a_channel_left() {
                 .unwrap();
             assert_eq!(left, 0, "{}: {table}", device.name);
         }
-        let kept: i64 = db
-            .query_row("SELECT COUNT(*) FROM at_relays", [], |row| row.get(0))
-            .unwrap();
-        assert!(kept >= 1, "{}", device.name);
     }
     // And the relay took no breach of its limits from either.
     let log = std::fs::read_to_string(relay.log()).unwrap();

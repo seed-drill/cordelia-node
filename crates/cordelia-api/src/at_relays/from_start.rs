@@ -19,7 +19,8 @@
 //! [`super::to_send`]). How far a relay was sent what was carried goes past
 //! each copy that was held back so, and that the relay was never sent. Sent
 //! now, such a copy would bring back a file that another device deleted,
-//! once the delete was swept.
+//! once the delete was swept. So it would where an entry that nobody can read
+//! took the place of that delete ([`super::covered`]).
 
 use std::collections::HashMap;
 
@@ -133,14 +134,43 @@ impl Handed {
     }
 }
 
-/// Whether `held`, an entry of this device's in the channel of a name, is
-/// one to send a relay again: no other device's entry above it is held here,
-/// and where it was `carried`, none at its revision. An edit that this
-/// device made was sent, and not only passed over. So one at the revision of
-/// another device's, made apart, is sent again.
-fn stands(held: &Named, carried: bool) -> bool {
-    held.anothers
-        .is_none_or(|rev| rev < held.rev || (rev == held.rev && !carried))
+/// Whether `held`, an entry of `own`'s in the channel of a name, is one to
+/// send a relay again: no other device's version above it is held here, and
+/// where it was `carried`, no entry of another's at its revision. An edit that
+/// this device made was sent, and not only passed over. So one at the revision
+/// of another device's, made apart, is sent again.
+///
+/// Only where another's entry stands above it is the slot opened: one that is
+/// no version stands over nothing (§2.3).
+fn stands(
+    conn: &Connection,
+    channel: &Own,
+    own: &[u8; 32],
+    held: &Named,
+    carried: bool,
+) -> Result<bool, PersonError> {
+    match held.anothers {
+        Some(rev) if rev == held.rev => Ok(!carried),
+        Some(rev) if rev > held.rev => {
+            let entry = entries::author_entry(conn, &channel.id, &held.slot, own)?;
+            let came = match carried {
+                true => super::Came::Carried,
+                false => super::Came::Written,
+            };
+            match (entry, &channel.secret) {
+                (Some(its), Some(secret)) => Ok(!super::covered(
+                    conn,
+                    &channel.id,
+                    secret,
+                    &its.entry,
+                    own,
+                    came,
+                )?),
+                _ => Ok(false),
+            }
+        }
+        _ => Ok(true),
+    }
 }
 
 /// Begin to read again from its start, at `relay`, the one channel of `own`
@@ -174,7 +204,8 @@ pub fn begin_one(
 /// Returns how many wait that did not before.
 ///
 /// All of it is one hold of the database's lock, whatever the relay handed:
-/// so it opens nothing and checks no signature.
+/// so it goes by the revisions, and opens a slot only where the relay lacks
+/// this device's entry there and another's stands above it.
 pub fn ended(
     conn: &Connection,
     identity: &NodeIdentity,
@@ -196,14 +227,14 @@ pub fn ended(
         let mut lacked = Vec::new();
         for held in entries::named_by(conn, &channel.id, &own)? {
             let carried = held.seq <= carried_up_to;
-            if of_a_name && !stands(&held, carried) {
-                continue;
-            }
             let sent_to = match carried {
                 true => kept.carried_to,
                 false => kept.sent_to,
             };
-            if held.seq <= sent_to && handed.lacks(conn, &channel.id, &own, &held)? {
+            if held.seq <= sent_to
+                && handed.lacks(conn, &channel.id, &own, &held)?
+                && (!of_a_name || stands(conn, channel, &own, &held, carried)?)
+            {
                 lacked.push(held.seq);
             }
         }

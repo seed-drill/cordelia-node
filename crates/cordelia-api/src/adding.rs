@@ -1553,7 +1553,9 @@ pub(crate) fn leave(
     meta::remove(conn, meta::PERSON_NAMES_BROUGHT_IN)?;
     meta::remove(conn, meta::PERSON_REMOVED_LABELS)?;
     meta::remove(conn, meta::PERSON_NOT_SHOWN)?;
+    meta::remove(conn, meta::PERSON_PLANTED)?;
     meta::remove(conn, meta::PERSON_REMOVAL_KEYS)?;
+    meta::remove(conn, meta::PERSON_CHANGES_NOT_DEALT_WITH)?;
     meta::remove(conn, meta::SHARED_TAKEN_OUT_OF)?;
     meta::remove(conn, meta::PERSON_WORDS_TAKEN)?;
     meta::remove(conn, meta::PERSON_LOOK_PENDING)?;

@@ -63,6 +63,7 @@ keys that count:
 - Both changed differently: the channel's version goes into the file, and your version is kept beside it as `<name>.conflict-<8 hex of this device's key>.<ext>`. It syncs like any file. Merge it by hand and delete the copy. **An edit beats a delete.**
 - A version at a higher revision that is not known to follow what the folder had is taken, and what the file held is first kept as a conflict copy.
 - If the entry the folder agreed with no longer counts (its device was removed), the folder's version is kept as a conflict copy.
+- If an entry that this device cannot read took the place of the version the folder agreed, the file stays as it is. The status says why: red where no version of Cordelia wrote the entry, and amber where a later one may have (decision 2026-10-04 §2.3).
 
 `MEMORY.md`, the index of one-line pointers, is merged instead: the union
 of the lines of both sides, minus lines pointing at deleted files. A line

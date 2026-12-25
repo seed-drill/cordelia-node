@@ -249,6 +249,10 @@ pub(crate) fn cmd_status(
                         "error": f["error"],
                         "conflicts": f["conflict_files"],
                         "too_large": f["too_large"],
+                        // Files that a later version of Cordelia may have
+                        // written: those known by name, and how many more.
+                        "unread": strings(&f["unread"]),
+                        "unread_more": f["unread_more"].as_u64().unwrap_or(0),
                         // Files that could not be synced in the last
                         // cycle, each with why: always a list. Past the
                         // first hundred they are only counted.
@@ -596,6 +600,8 @@ pub(crate) fn folder_facts(facts: &mut indicator::Facts, report: &serde_json::Va
                 .into_iter()
                 .map(|name| format!("{folder}/memory/{name}")),
         );
+        facts.unread_files +=
+            strings(&f["unread"]).len() + f["unread_more"].as_u64().unwrap_or(0) as usize;
         // A folder that does not sync waits for nothing.
         if f["waiting"].as_bool().unwrap_or(false) && syncs(f) {
             facts.projects_waiting += 1;
@@ -854,6 +860,8 @@ pub(crate) fn devices_facts(person: &serde_json::Value, now: i64) -> indicator::
     let said_left = list("devices").chain(list("added"));
     indicator::Devices {
         not_applied: person["state"] == "applied" && person["cannot_go_on"].is_string(),
+        change_not_read: person["change_not_read"] == true,
+        takes_no_write: person["takes_no_write"] == true,
         removal_not_applied_secs: applied_secs.filter(|_| removal && not_by_all),
         // Each device it removed, by name (decision 2026-11-11 (plain
         // words), rule 2).
@@ -866,6 +874,14 @@ pub(crate) fn devices_facts(person: &serde_json::Value, now: i64) -> indicator::
                 .min(),
             false => None,
         },
+        planted_by: list("notices")
+            .filter(|notice| notice["kind"] == "planted")
+            .filter(|notice| notice["device"]["key"] != person["this_device"])
+            .map(|notice| named(&notice["device"]))
+            .collect(),
+        planted_here: list("notices").any(|notice| {
+            notice["kind"] == "planted" && notice["device"]["key"] == person["this_device"]
+        }),
         added_not_cleared: list("notices")
             .filter(|notice| notice["kind"] == "added")
             .count(),

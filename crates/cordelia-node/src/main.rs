@@ -431,7 +431,8 @@ mod tests {
     fn test_the_counts_of_a_report_are_of_the_folders_that_sync() {
         use serde_json::json;
         let report = json!({ "folders": [
-            { "project": "mapped", "mapped": true, "waiting": true },
+            { "project": "mapped", "mapped": true, "waiting": true,
+              "unread": ["a.md", "b.md"], "unread_more": 3 },
             { "project": "found", "mapped": false, "waiting": true },
             { "project": "older", "waiting": false },
         ]});
@@ -442,6 +443,8 @@ mod tests {
         let mut facts = super::indicator::Facts::default();
         super::folder_facts(&mut facts, &report);
         assert_eq!((facts.folders, facts.projects_waiting), (2, 1));
+        // Those of no known name are counted too.
+        assert_eq!(facts.unread_files, 5);
     }
 
     /// A folder's row says why it does not sync, or that it does and how
@@ -1471,6 +1474,10 @@ mod tests {
                 { "id": "4", "kind": "left_out", "device": null },
                 { "id": "5", "kind": "added",
                   "device": { "key": "t", "label": "laptop", "words": "i j k l" } },
+                { "id": "6", "kind": "planted",
+                  "device": { "key": "p", "label": "phone", "words": "a b c d" } },
+                { "id": "7", "kind": "planted",
+                  "device": { "key": "t", "label": "laptop", "words": "i j k l" } },
             ],
             "relays": [
                 { "relay": "a", "holds_latest": false, "connected_secs": 400, "no_room_at": null,
@@ -1506,9 +1513,14 @@ mod tests {
             devices_facts(&look, now),
             indicator::Devices {
                 not_applied: false,
+                change_not_read: false,
+                takes_no_write: false,
                 removal_not_applied_secs: Some(3_600),
                 removed_named: vec!["the device (e f g h)".into()],
                 set_aside_secs: None,
+                // Another device by name, and this one apart.
+                planted_by: vec!["(a b c d) \"phone\"".into()],
+                planted_here: true,
                 added_not_cleared: 3,
                 // Only a notice that names its device: one of an earlier
                 // version names none. This device's own is said apart.
@@ -1623,7 +1635,19 @@ mod tests {
         assert_eq!(another.removal_not_applied_secs, Some(3_600));
         // Answered with a change that it could not apply.
         let not_applied = edit(&|look| look["cannot_go_on"] = "it could not".into());
-        assert!(not_applied.not_applied);
+        assert!(not_applied.not_applied && !not_applied.change_not_read);
+        // Or that this version cannot read.
+        let not_read = edit(&|look| {
+            look["cannot_go_on"] = "it could not".into();
+            look["change_not_read"] = true.into();
+        });
+        assert!(not_read.not_applied && not_read.change_not_read && !not_read.takes_no_write);
+        // Or its store takes no write.
+        let no_write = edit(&|look| {
+            look["cannot_go_on"] = "it could not".into();
+            look["takes_no_write"] = true.into();
+        });
+        assert!(no_write.not_applied && no_write.takes_no_write);
         // A device that has stopped says why it cannot go on, and that
         // is said of where it stands, not here.
         let removed = edit(&|look| {
@@ -3863,6 +3887,8 @@ mod tests {
                 "pub const NO_PHRASE",
                 "pub const NO_PHRASE_YET",
                 "fn of_its_person(",
+                "fn planted_says(",
+                "fn reaches_no_relay_says(",
                 "pub const CLOSED_BY_HEADS_WHY",
                 "pub const SET_ASIDE_SHORT",
                 "pub const CLOSED_SHORT",
@@ -4024,6 +4050,10 @@ mod tests {
                 "fn held_says(",
                 "const NO_PHRASE_SAYS",
                 "const NOT_APPLIED_SAYS",
+                "const NOT_READ_SAYS",
+                "const TAKES_NO_WRITE_SAYS",
+                "const PLANTED_HERE_SAYS",
+                "fn planted_says(",
                 "pub const FINISH_UPDATE_SAYS",
                 "pub fn not_updated_says(",
                 "pub fn reset_waits_says(",
@@ -4843,7 +4873,7 @@ mod tests {
         (
             "cordelia-api/src/state.rs",
             include_str!("../../cordelia-api/src/state.rs"),
-            &["pub const OWN_CHANNEL"],
+            &["pub const OWN_CHANNEL", "pub enum HeldBack"],
         ),
         (
             "cordelia-api/src/error.rs",
@@ -5359,10 +5389,21 @@ mod tests {
         }
         states.extend::<Vec<Edit>>(vec![
             Box::new(|f| f.devices.not_applied = true),
+            Box::new(|f| {
+                f.devices.not_applied = true;
+                f.devices.change_not_read = true;
+            }),
+            Box::new(|f| {
+                f.devices.not_applied = true;
+                f.devices.takes_no_write = true;
+            }),
             Box::new(|f| f.errors = vec!["notes.md: no room".into()]),
             Box::new(|f| f.no_report_secs = Some(600)),
             Box::new(|f| f.conflicts = vec!["notes.md".into()]),
             Box::new(|f| f.too_large = vec!["big.md".into()]),
+            Box::new(|f| f.unread_files = 2),
+            Box::new(|f| f.devices.planted_here = true),
+            Box::new(|f| f.devices.planted_by = vec![indicator::device_named("", "e f g h")]),
             Box::new(move |f| f.channel = Some(filled(mib, mib, 12 * mib, "laptop"))),
             Box::new(move |f| f.channel = Some(filled(mib, mib, 12 * mib, ""))),
             Box::new(move |f| f.channel = Some(filled(mib, 12 * mib, mib, "laptop"))),

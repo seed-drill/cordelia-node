@@ -53,6 +53,9 @@ pub(crate) struct Before {
     /// The most times each link, by hash and signer, stands in a chain of a
     /// version the file holds.
     times: HashMap<LinkOf, u32>,
+    /// Whether an entry by the author of the one that came was a version
+    /// there, at the current revision: the one that came takes its place.
+    pub(crate) by_its_author: bool,
 }
 
 /// How many times each link stands in `chain`.
@@ -78,8 +81,10 @@ pub(crate) fn before(
     let held = entries::slot_entries(conn, &entry.channel, &entry.slot)?;
     let slot = version::current(&held, secret, statement, |key| counting.counts(key))?;
     let mut times: HashMap<LinkOf, u32> = HashMap::new();
+    let mut by_its_author = false;
     for version in slot.current.iter().chain(&slot.lost) {
         for one in &version.entries {
+            by_its_author |= one.author == entry.author;
             for (link, count) in counted(one.chain.as_deref().unwrap_or_default()) {
                 let kept = times.entry(link).or_insert(0);
                 *kept = (*kept).max(count);
@@ -96,7 +101,11 @@ pub(crate) fn before(
             .find(|entry| entry.id() == one.id)
             .map(|entry| Entry::clone(entry))
     });
-    Ok(Before { current, times })
+    Ok(Before {
+        current,
+        times,
+        by_its_author,
+    })
 }
 
 /// Keep the arrivals that `entry`, which the door just stored in the file

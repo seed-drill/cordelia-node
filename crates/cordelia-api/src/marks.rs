@@ -989,6 +989,7 @@ mod tests {
             per_folder_per_hour: AGENT_MESSAGES_PER_FOLDER_PER_HOUR,
             shared_fetched: false,
             shared_reached: false,
+            held_back: None,
         };
         let request = Request {
             from: from.into(),

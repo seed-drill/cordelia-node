@@ -17,6 +17,9 @@
 //!   text does, by the hash of the bytes. The hash is of the text,
 //!   whatever its ciphertext: an entry that is sealed again ranks where it
 //!   did.
+//! - An entry that is no version, at the current version's revision or
+//!   above it, is said apart ([`Slot::unread`]): a device must not go on as
+//!   if nothing stood there.
 //! - Entries with one value at one revision **are one version**, whoever
 //!   signed them: two devices carried it, or made the same edit apart.
 //!   They are given together, each with its author and its chain, and
@@ -44,6 +47,24 @@ pub struct Slot {
     /// The next revision under the statement. `None` where there is none
     /// until the next statement.
     pub next: Option<u64>,
+    /// The entries that are no version and stand at the current version's
+    /// revision or above it, the highest first; where the slot holds no
+    /// version, every one. What such an entry says is not known here.
+    pub unread: Vec<Unread>,
+}
+
+/// An entry of a key that counts that is no version ([`Slot::unread`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unread {
+    /// The key that signed it.
+    pub author: [u8; 32],
+    pub rev: u64,
+    /// Whether a later version of Cordelia may have written it: it opens
+    /// with the channel's key, and holds what this version does not read
+    /// (decision 2026-12-24 (no clean break)). One that does not open, and
+    /// one at a revision that no entry may have, is written by no version
+    /// (decision 2026-10-04 §2.3).
+    pub may_be_later: bool,
 }
 
 /// One version: a value at a revision, and every entry that is it.
@@ -113,6 +134,18 @@ pub fn current(
         .filter(|rev| band(*rev) <= statement)
         .max();
 
+    // Those at a revision that no entry may have are no version, whatever
+    // they hold.
+    let mut unread: Vec<Unread> = looked_at
+        .iter()
+        .filter(|entry| band(entry.rev) <= statement && !may_be_under(entry.rev, statement))
+        .map(|entry| Unread {
+            author: entry.author,
+            rev: entry.rev,
+            may_be_later: false,
+        })
+        .collect();
+
     // The highest revision first. The first entry that is a version is at
     // the current revision, and only the versions at that revision tie
     // with it: nothing below it is opened.
@@ -127,8 +160,16 @@ pub fn current(
         if tied.first().is_some_and(|found| entry.rev < found.rev) {
             break;
         }
-        let Ok(inside) = entry.open_with(&keys) else {
-            continue;
+        let inside = match entry.open_with(&keys) {
+            Ok(inside) => inside,
+            Err(why) => {
+                unread.push(Unread {
+                    author: entry.author,
+                    rev: entry.rev,
+                    may_be_later: why != EntryError::DidNotOpen,
+                });
+                continue;
+            }
         };
         let one = VersionEntry {
             id: entry.id(),
@@ -153,11 +194,15 @@ pub fn current(
         version.entries.dedup_by(|a, b| a.id == b.id);
     }
     let mut tied = tied.into_iter();
+    let current = tied.next();
+    unread.retain(|entry| current.as_ref().is_none_or(|found| entry.rev >= found.rev));
+    unread.sort_by_key(|entry| (std::cmp::Reverse(entry.rev), entry.author));
     Ok(Slot {
-        current: tied.next(),
+        current,
         lost: tied.collect(),
         highest,
         next: next_under(highest, statement),
+        unread,
     })
 }
 
@@ -319,6 +364,7 @@ mod tests {
                 lost: Vec::new(),
                 highest: None,
                 next: Some(1),
+                unread: Vec::new(),
             }
         );
     }
@@ -662,6 +708,49 @@ mod tests {
             of_another_name(2, 9).open(&SECRET),
             Err(EntryError::AnotherSlot)
         );
+    }
+
+    /// **What a device cannot read is said, and is not only passed over**
+    /// ([`Slot::unread`]): every entry of a key that counts that is no
+    /// version, at the current version's revision or above it, with whether a
+    /// later version of Cordelia may have written it. One below the current
+    /// version is not: something that is read was written since.
+    #[test]
+    fn what_cannot_be_read_at_the_current_version_or_above_it_is_said() {
+        let said = |entries: &[CheckedEntry], statement: u64| -> Vec<(u8, u64, bool)> {
+            let slot = current(entries, &SECRET, statement, only(&[1, 2, 3, 4])).unwrap();
+            let number = |key_of: [u8; 32]| (1..5).find(|n| key(*n) == key_of).unwrap();
+            let unread = slot.unread.iter();
+            unread
+                .map(|one| (number(one.author), one.rev, one.may_be_later))
+                .collect()
+        };
+        let version = of_text(1, 5, "a text");
+        for order in in_every_order(&[
+            version.clone(),
+            does_not_open(2, 9),
+            not_this_form(3, 5),
+            does_not_open(4, 4),
+        ]) {
+            assert_eq!(said(&order, 1), [(2, 9, false), (3, 5, true)]);
+        }
+        // Every way in which one opens and is no version may be a later
+        // version's: what it holds is not known here.
+        assert_eq!(said(&[over_the_bound(2, 9)], 1), [(2, 9, true)]);
+        assert_eq!(said(&[of_another_name(2, 9)], 1), [(2, 9, true)]);
+        // With no version, every one.
+        let none = [does_not_open(2, 1), not_this_form(3, 7)];
+        assert_eq!(said(&none, 1), [(3, 7, true), (2, 1, false)]);
+        // At a revision that no entry may have: no version writes one there.
+        // One in a band above the statement's counts for nothing.
+        let jumped = of_text(2, at(1, HALF + 3), "a jump");
+        assert_eq!(
+            said(&[version.clone(), jumped], 2),
+            [(2, at(1, HALF + 3), false)]
+        );
+        assert_eq!(said(&[version, does_not_open(2, at(3, 1))], 2), []);
+        // Nor does one of a key that does not count.
+        assert_eq!(said(&[does_not_open(9, 9)], 1), []);
     }
 
     /// An entry whose revision may not be an entry's under the statement

@@ -369,7 +369,10 @@ pub enum Pass {
 /// - What was in the way at that pass, which then is not quiet: the wait
 ///   after a relay's refusal for room, the minute's bytes and requests, a
 ///   relay that does not answer, a channel that a whole pass could not
-///   prove.
+///   prove. And a change to the person's devices that this device had not
+///   dealt with (decision 2026-12-24 (no clean break), rule 9): dealing with
+///   it writes as a rule, and not where only the memory held it
+///   ([`DeviceEntries::try_again`]).
 /// - What only a whole pass finds, within its interval: a list of the
 ///   messages channel that a bound or a mark leaves by its age, and what is
 ///   written again once the wait for a first fetch is over.
@@ -743,18 +746,40 @@ type There = ([u8; 32], [u8; 32]);
 /// A relay by its key, a channel by its ID, and the part of it.
 type Part = ([u8; 32], [u8; 32], Which);
 
-/// A change that the device was answered with and could not apply
-/// (decision 2026-10-04 §4.2): it is kept, whatever becomes of the
-/// connection it came on, and tried again at each pass.
-struct NotApplied {
-    /// The relay that answered with it, by its name.
-    relay: String,
-    /// Why it could not be applied, as the last try said.
-    why: String,
-    /// The entry that was shown, and the one that the relay answered
-    /// with.
-    shown: CheckedEntry,
-    answer: CheckedEntry,
+/// A change that the device was answered with and has not dealt with: it
+/// could not apply it (decision 2026-10-04 §4.2), or this version cannot read
+/// it (decision 2026-12-24 (no clean break), rule 9). It is kept, whatever
+/// becomes of the connection it came on, and in the store too
+/// ([`cordelia_api::undealt`]), so that a restart does not forget it.
+#[derive(Clone)]
+struct NotDealtWith {
+    /// The relay that answered with it, by its name, and the entry.
+    change: cordelia_api::undealt::Undealt,
+    how: How,
+    /// Whether the store keeps it, or a change made after it. One that came
+    /// while the store took no write is written down once it does
+    /// ([`DeviceEntries::try_again`]).
+    written_down: bool,
+}
+
+/// Why the node's first pass could not go on: what the device had not dealt
+/// with when the node last ran does not read, or the store takes no write.
+enum StoreFails {
+    ToRead(String),
+    ToWrite(String),
+}
+
+/// How far the device came with such a change.
+#[derive(Clone, PartialEq, Eq)]
+enum How {
+    /// It was kept when the node last ran, and has not been tried since.
+    Untried,
+    /// This version cannot read it, and does not try it again: what comes
+    /// after it, or a later version, ends it.
+    Unread,
+    /// It could not be applied, and why, as the last try said. It is tried
+    /// again at each pass.
+    Unapplied(String),
 }
 
 #[derive(Default)]
@@ -763,8 +788,10 @@ struct Kept {
     relays: HashMap<String, OfRelay>,
     /// What a relay refused for room, and when it is sent there again.
     left: HashMap<Part, Left>,
-    /// A change that the device was answered with and could not apply.
-    not_applied: Option<NotApplied>,
+    /// The changes that the device was answered with and has not dealt with.
+    not_dealt_with: Vec<NotDealtWith>,
+    /// Why the store kept the first pass from going on, as the last one said.
+    store_fails: Option<StoreFails>,
     /// When the device last swept its old deletes, by the time of day in
     /// seconds: none since the node started.
     swept_at: Option<i64>,
@@ -825,6 +852,40 @@ pub struct DeviceEntries {
     /// One read at a time of the repositories' lists the device follows
     /// (decision 2026-11-06 (joining), rules 3 and 4).
     members_reading: Mutex<()>,
+    /// Whether the changes that the store keeps as not dealt with were read
+    /// from it: at the node's first pass, before anything is sent.
+    not_dealt_with_read: AtomicBool,
+}
+
+impl Kept {
+    /// Why the device sends nothing, where a change waits to be dealt with, or
+    /// the store could not keep one (decision 2026-12-24 (no clean break), rule
+    /// 9).
+    fn held_back(&self) -> Option<CannotGoOn> {
+        match &self.store_fails {
+            Some(StoreFails::ToWrite(why)) => {
+                return Some(CannotGoOn::TakesNoWrite { why: why.clone() });
+            }
+            // What it kept says which relay sent the change, and does not read.
+            Some(StoreFails::ToRead(why)) => {
+                return Some(CannotGoOn::NotApplied {
+                    relay: "a relay".into(),
+                    why: why.clone(),
+                });
+            }
+            None => {}
+        }
+        self.not_dealt_with.first().map(|one| {
+            let relay = one.change.relay.clone();
+            match &one.how {
+                How::Unapplied(why) => CannotGoOn::NotApplied {
+                    relay,
+                    why: why.clone(),
+                },
+                How::Unread | How::Untried => CannotGoOn::NotRead { relay },
+            }
+        })
+    }
 }
 
 impl DeviceEntries {
@@ -850,11 +911,16 @@ impl DeviceEntries {
         reach: Arc<Reach>,
     ) -> Arc<Self> {
         let counts = state.load.device.clone();
+        let leave = Leave::new(clock.clone())
+            .counting(counts)
+            .reading_dials_in(Arc::clone(&reach));
+        // Nothing is sent before the first pass has read which changes this
+        // device had not dealt with when the node last ran
+        // ([`Self::try_again`]).
+        leave.could_not_apply(true);
         Arc::new(Self {
             state,
-            leave: Leave::new(clock.clone())
-                .counting(counts)
-                .reading_dials_in(Arc::clone(&reach)),
+            leave,
             watching: AtomicBool::new(false),
             clock,
             most_proved: most_proved.min(MAX_CHANNELS_PROVED_ON_A_CONNECTION),
@@ -873,6 +939,7 @@ impl DeviceEntries {
             held_lists_read: AtomicBool::new(false),
             upgrade_steps_done: AtomicBool::new(false),
             members_reading: Mutex::default(),
+            not_dealt_with_read: AtomicBool::new(false),
         })
     }
 
@@ -1596,7 +1663,10 @@ impl DeviceEntries {
         self.forget_gone(links);
         // A change that could not be applied is tried again, whichever
         // relays are reached now.
-        self.try_again();
+        if !self.try_again() {
+            self.say(relays, stands);
+            return Read::NOTHING;
+        }
 
         let whole = kind == Pass::Whole;
         if whole {
@@ -2644,41 +2714,253 @@ impl DeviceEntries {
         lock(&self.handed).retain(|there, _| still_of_use(there, set_up.as_deref(), &own));
     }
 
-    // ── A change that could not be applied ──────────────────────────
+    // ── A change that was not dealt with ────────────────────────────
 
-    /// Try again the change that the device was answered with and could
-    /// not apply, where there is one (decision 2026-10-04 §4.2): at each
-    /// pass, whatever became of the connection it came on. Until it is
-    /// dealt with, there is no leave anywhere.
-    fn try_again(&self) {
-        let Some((shown, answer)) = lock(&self.kept)
-            .not_applied
-            .as_ref()
-            .map(|kept| (kept.shown.clone(), kept.answer.clone()))
-        else {
-            return;
+    /// Deal with each change that the device was answered with and has not
+    /// dealt with, where there is one, at each pass, whatever became of the
+    /// connection it came on. Until each is dealt with, there is no leave
+    /// anywhere, and nothing is sent in a shared channel (decision 2026-12-24
+    /// (no clean break), rule 9).
+    ///
+    /// - One that could not be applied is tried again (decision 2026-10-04
+    ///   §4.2).
+    /// - One that this version cannot read is not: only a change made after it
+    ///   ends that ([`cordelia_api::undealt::waits`]), or a later version.
+    /// - Those that the store kept are read at the node's first pass, and each
+    ///   is tried then, so an update reads it with no relay to hand it again.
+    /// - One that the store could not keep as it came is written down as soon as
+    ///   it can: a restart then does not forget it.
+    ///
+    /// **A device whose store takes no write sends nothing** (the same rule): it
+    /// could not keep a removal that a relay answers it with, and would forget
+    /// it at the next start. So the first pass tries one write
+    /// ([`cordelia_api::undealt::takes_a_write`]). Where that fails, or what was
+    /// kept does not read, nothing is asked and nothing sent, the status says
+    /// why, and the next pass tries again.
+    ///
+    /// It is asked in every pass before the timer's asks whether anything can
+    /// wait ([`Settled`]), so no pass passes over it. **That a change was dealt
+    /// with is written, but where the store never took it:** where it could not
+    /// be read or written as the answer was judged, and the change is then one
+    /// that this device is past.
+    ///
+    /// Returns whether the pass may go on: not where the store fails.
+    fn try_again(&self) -> bool {
+        if !self.not_dealt_with_read.load(Ordering::SeqCst) {
+            let read = self.reads_what_it_kept();
+            let mut kept = lock(&self.kept);
+            match read {
+                Ok(waiting) => {
+                    kept.store_fails = None;
+                    for change in waiting {
+                        let known = |one: &NotDealtWith| one.change.entry.id() == change.entry.id();
+                        if !kept.not_dealt_with.iter().any(known) {
+                            kept.not_dealt_with.push(NotDealtWith {
+                                change,
+                                how: How::Untried,
+                                written_down: true,
+                            });
+                        }
+                    }
+                    self.not_dealt_with_read.store(true, Ordering::SeqCst);
+                }
+                Err(fails) => {
+                    // Said once: a log can be on the disk that is full.
+                    if kept.store_fails.is_none() {
+                        let (why, what) = match &fails {
+                            StoreFails::ToRead(why) => (
+                                why,
+                                "could not read which changes to your devices this device has not dealt with: it sends nothing until it can",
+                            ),
+                            StoreFails::ToWrite(why) => (
+                                why,
+                                "the store takes no write: this device sends nothing until it does, since it could not keep a change that removes a device",
+                            ),
+                        };
+                        tracing::warn!(error = %why, "{what}");
+                    }
+                    kept.store_fails = Some(fails);
+                    self.says_what_holds(&kept);
+                    return false;
+                }
+            }
+        }
+        let waiting = lock(&self.kept).not_dealt_with.clone();
+        for one in waiting {
+            let id = one.change.entry.id();
+            match self.deals_with(&one) {
+                Some(how) => {
+                    let written_down = one.written_down || self.writes_down(&one.change).is_ok();
+                    let mut kept = lock(&self.kept);
+                    let same = |one: &&mut NotDealtWith| one.change.entry.id() == id;
+                    if let Some(one) = kept.not_dealt_with.iter_mut().find(same) {
+                        one.how = how;
+                        one.written_down |= written_down;
+                    }
+                }
+                None => self.dealt_with(&id),
+            }
+        }
+        self.goes_by_what_waits();
+        true
+    }
+
+    /// What the store kept of the changes not dealt with when the node last ran,
+    /// once it has shown that it takes a write.
+    fn reads_what_it_kept(&self) -> Result<Vec<cordelia_api::undealt::Undealt>, StoreFails> {
+        let db = lock(&self.state.db);
+        let kept =
+            cordelia_api::undealt::all(&db).map_err(|e| StoreFails::ToRead(e.to_string()))?;
+        cordelia_api::undealt::takes_a_write(&db)
+            .map_err(|e| StoreFails::ToWrite(e.to_string()))?;
+        Ok(kept)
+    }
+
+    /// Have the store keep `change`.
+    fn writes_down(&self, change: &cordelia_api::undealt::Undealt) -> Result<(), PersonError> {
+        cordelia_api::undealt::note(&lock(&self.state.db), &change.relay, &change.entry)
+    }
+
+    /// Deal with `one`: how far the device came, or `None` where it is dealt
+    /// with.
+    fn deals_with(&self, one: &NotDealtWith) -> Option<How> {
+        let entry = &one.change.entry;
+        let (waits, followed) = {
+            let db = lock(&self.state.db);
+            (
+                cordelia_api::undealt::waits(&db, &self.state.identity, entry),
+                at_relays::to_show(&db).ok().flatten(),
+            )
         };
-        let now = self.unix();
+        match waits {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(e) => return Some(How::Unapplied(e.to_string())),
+        }
+        if one.how == How::Unread {
+            return Some(How::Unread);
+        }
+        // A device that keeps no change entry to show, or whose entry does not
+        // read now: the change waits.
+        let Some(followed) = followed else {
+            return Some(one.how.clone());
+        };
         // Tried at each pass, it counts as a change of settings only
         // once it is dealt with by applying a statement or by a change of
         // the device's state.
-        let outcome = self.answered_as_a_change(&shown, &answer, now);
-        match outcome {
+        match self.answered_as_a_change(&followed.entry, entry, self.unix()) {
+            Ok(Answered::Shown(Shown::Refused(why))) if self.cannot_read(entry, &why) => {
+                Some(How::Unread)
+            }
+            // A device that has stopped takes no change, and sends nothing: this
+            // one waits until a person adds the device again.
+            Ok(Answered::Shown(Shown::Refused(cordelia_api::person::Refused::Stopped))) => {
+                Some(one.how.clone())
+            }
             // The entry went through the one door, and the device did
             // with it what a change entry has it do: nothing waits now.
             Ok(done) => {
-                tracing::info!(?done, "a change that could not be applied was dealt with");
+                tracing::info!(
+                    ?done,
+                    "a change that waited to be dealt with was dealt with"
+                );
                 // A move was said where it was made.
                 if let Answered::Shown(Shown::Applied(applied)) = &done {
                     self.not_carried(applied);
                 }
-                self.applied();
+                None
             }
-            Err(e) => {
-                if let Some(kept) = &mut lock(&self.kept).not_applied {
-                    kept.why = e.to_string();
+            Err(e) => Some(How::Unapplied(e.to_string())),
+        }
+    }
+
+    /// Whether `entry`, which was refused for `why`, is a change of the
+    /// person's that this version cannot read
+    /// ([`cordelia_api::undealt::cannot_be_read`]). One that cannot be told
+    /// is one.
+    fn cannot_read(&self, entry: &CheckedEntry, why: &cordelia_api::person::Refused) -> bool {
+        let cordelia_api::person::Refused::NotAChangeEntry(why) = why else {
+            return false;
+        };
+        let db = lock(&self.state.db);
+        cordelia_api::undealt::cannot_be_read(&db, &self.state.identity, entry, why).unwrap_or(true)
+    }
+
+    /// The device was answered by the relay called `relay` with the change
+    /// `entry`, and came `how` far with it: it sends nothing from now, until
+    /// it has dealt with it. That is so before anything is written down, and
+    /// where nothing can be. A change that this one was made after waits no
+    /// more by itself: dealing with the later one deals with it.
+    fn has_not_dealt_with(&self, relay: &str, entry: &CheckedEntry, how: How) {
+        use cordelia_api::undealt::{Undealt, is_before};
+        let change = Undealt {
+            relay: relay.to_string(),
+            entry: entry.clone(),
+        };
+        {
+            let mut kept = lock(&self.kept);
+            let waiting = &mut kept.not_dealt_with;
+            let same = |one: &&mut NotDealtWith| one.change.entry.id() == entry.id();
+            if let Some(one) = waiting.iter_mut().find(same) {
+                one.how = how;
+            } else if !waiting
+                .iter()
+                .any(|one| is_before(entry, &one.change.entry))
+            {
+                waiting.retain(|one| !is_before(&one.change.entry, entry));
+                // Any one is enough, and the store keeps as many.
+                if waiting.len() < MAX_CHANGE_HEADS {
+                    waiting.push(NotDealtWith {
+                        change: change.clone(),
+                        how,
+                        written_down: false,
+                    });
                 }
             }
+            self.says_what_holds(&kept);
+        }
+        let noted = self.writes_down(&change);
+        if let Err(e) = &noted {
+            tracing::warn!(relay, error = %e, "could not keep the change that a relay answered with: it is known until this node stops, and this device tries again");
+        }
+        if noted.is_ok() {
+            let mut kept = lock(&self.kept);
+            let same = |one: &&mut NotDealtWith| one.change.entry.id() == entry.id();
+            if let Some(one) = kept.not_dealt_with.iter_mut().find(same) {
+                one.written_down = true;
+            }
+        }
+    }
+
+    /// The change whose entry is named `id` was dealt with.
+    fn dealt_with(&self, id: &[u8; 32]) {
+        lock(&self.kept)
+            .not_dealt_with
+            .retain(|one| one.change.entry.id() != *id);
+        let forgotten = cordelia_api::undealt::dealt_with(&lock(&self.state.db), id);
+        if let Err(e) = forgotten {
+            tracing::debug!(error = %e, "could not forget a change that was dealt with: it is looked at again when the node starts");
+        }
+    }
+
+    /// There is leave again only once no change waits to be dealt with, and
+    /// those that the store keeps were read.
+    fn goes_by_what_waits(&self) {
+        self.says_what_holds(&lock(&self.kept));
+    }
+
+    /// Have the leave, and whoever sends a message, go by what `kept` says waits
+    /// to be dealt with. Said with that held, so that a change which another turn
+    /// is answered with meanwhile is not passed over.
+    fn says_what_holds(&self, kept: &Kept) {
+        let why = kept.held_back();
+        let read = self.not_dealt_with_read.load(Ordering::SeqCst);
+        self.leave.could_not_apply(why.is_some() || !read);
+        self.state
+            .own_channels
+            .hold_back(why.as_ref().and_then(cordelia_api::state::HeldBack::of));
+        if let Some(why) = why {
+            self.state.own_channels.cannot_go_on(why);
         }
     }
 
@@ -2696,11 +2978,19 @@ impl DeviceEntries {
         }
     }
 
-    /// The device has no change that it was answered with and has not
-    /// applied.
+    /// The device applied a change, or moved to one: each change that it is
+    /// past by that is dealt with. Any other is looked at at the next pass.
     fn applied(&self) {
-        lock(&self.kept).not_applied = None;
-        self.leave.could_not_apply(false);
+        let waiting = lock(&self.kept).not_dealt_with.clone();
+        for one in waiting {
+            let entry = &one.change.entry;
+            let waits =
+                cordelia_api::undealt::waits(&lock(&self.state.db), &self.state.identity, entry);
+            if matches!(waits, Ok(false)) {
+                self.dealt_with(&entry.id());
+            }
+        }
+        self.goes_by_what_waits();
     }
 
     // ── The show ────────────────────────────────────────────────────
@@ -3274,6 +3564,13 @@ impl DeviceEntries {
                 // by the relay in the place of its own: the relay gives
                 // no leave for as long as it holds it, and the status
                 // says so.
+                if self.cannot_read(another, &why) {
+                    tracing::warn!(
+                        relay,
+                        "a relay answered with a change to your devices that this version cannot read: this device sends nothing until it is updated"
+                    );
+                    self.has_not_dealt_with(relay, another, How::Unread);
+                }
                 if let cordelia_api::person::Refused::NotAChangeEntry(why) = &why {
                     let mut kept = lock(&self.kept);
                     let of = kept.relays.entry(relay.to_string()).or_default();
@@ -3297,13 +3594,7 @@ impl DeviceEntries {
             // and tried again at each pass.
             Err(e) => {
                 tracing::warn!(relay, error = %e, "could not apply the change that a relay answered with");
-                self.leave.could_not_apply(true);
-                lock(&self.kept).not_applied = Some(NotApplied {
-                    relay: relay.to_string(),
-                    why: e.to_string(),
-                    shown: shown.clone(),
-                    answer: another.clone(),
-                });
+                self.has_not_dealt_with(relay, another, How::Unapplied(e.to_string()));
                 false
             }
         }
@@ -4994,6 +5285,13 @@ impl DeviceEntries {
     /// Says whether nothing waits to be pushed there, and nothing was in the
     /// way of it.
     async fn shared_pass(&self, link: &Link, kind: Pass) -> bool {
+        // Nor is anything written for a shared channel, or asked in one, while
+        // a change to the person's devices waits to be dealt with: the doors
+        // refuse it ([`Leave::shared`]; decision 2026-12-24 (no clean break),
+        // rule 9). That is in the way of whatever waits.
+        if self.leave.is_not_applied() {
+            return false;
+        }
         let no_share = self.share_pushes(link).await;
         // A shared message that waits to be sent again is written again
         // under the next number before the pushes (decision 2026-10-10
@@ -5260,6 +5558,12 @@ impl DeviceEntries {
                             break;
                         }
                     }
+                    // A turn at another relay was answered meanwhile with a
+                    // change that this device has not dealt with: what waits
+                    // here is held by that ([`Self::shared_pass`]).
+                    Err(SharedRefused::NotUsable(shared_pass::NotUsable::NotApplied)) => {
+                        return false;
+                    }
                     Ok(_) | Err(SharedRefused::NotUsable(_)) => break,
                     Err(refused) => {
                         self.shared_refused(link, &refused);
@@ -5405,14 +5709,7 @@ impl DeviceEntries {
             Stands::Stopped(State::Fork) => Some(CannotGoOn::Fork),
             Stands::Stopped(State::NotOpened) => Some(CannotGoOn::NotOpened),
             Stands::Closed => Some(CannotGoOn::Closed),
-            Stands::Stopped(State::Applied) | Stands::Applied => {
-                kept.not_applied
-                    .as_ref()
-                    .map(|kept| CannotGoOn::NotApplied {
-                        relay: kept.relay.clone(),
-                        why: kept.why.clone(),
-                    })
-            }
+            Stands::Stopped(State::Applied) | Stands::Applied => kept.held_back(),
         };
         self.state.own_channels.say(AtRelays {
             relays,

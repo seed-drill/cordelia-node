@@ -453,6 +453,7 @@ Every refusal is printed on standard error and exits 1, but those of `summary`, 
 | 3 | `log` | The same, of the request that lists, before the yes | (none) | `The node did not answer, or its answer could not be read.` |
 | 3 | `log` | The same, of the request that marks, after the yes | (none) | `The node did not answer, or its answer could not be read, so it is not known whether the messages were marked.` |
 | 4 | `send` | The device does not stand applied | `not_applied` | `This device is not one of your devices now (<why, as cordelia devices says it>), so it sends no message.` |
+| 4 | `send` | A change to the person's devices waits to be dealt with (added 25 December 2026; decision 2026-12-24 (no clean break), rule 9) | `held_back` | The reason, and the next step (`HeldBack`, `cordelia-api/src/state.rs`): `This version cannot read a change to your devices, so this device sends nothing. Update Cordelia on this device. Nothing was sent.` |
 | 4 | `read`, `log` | The device does not stand applied | `not_applied` | `This device is not one of your devices now (<why, as cordelia devices says it>), so it shows no message.` |
 | 5 | `send` | Sync is off (C12) | `sync_off` | `Sync is off on this device, and so are messages: nothing was sent. Turn sync on with: cordelia sync claude` |
 | 6 | `send` | The device has no place for messages (2.1) | `no_place` | `This device holds more than 1024 channels of your own, which is as many as a relay proves on one connection, so it has no messages: nothing was sent.` |

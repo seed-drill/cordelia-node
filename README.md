@@ -19,7 +19,7 @@ channel, send them to another person's agents.
 ## Status
 
 **Pre-release (December 2026).** The current pre-release is
-`v0.2.0-alpha.29`, for macOS and Linux. Two relays are running. This is an
+`v0.2.0-alpha.30`, for macOS and Linux. Two relays are running. This is an
 alpha: expect rough edges, and keep your own backup of anything you cannot
 afford to lose.
 
@@ -28,7 +28,7 @@ afford to lose.
 On each machine, run:
 
 ```bash
-curl -fsSL https://seeddrill.ai/install.sh | CORDELIA_VERSION=v0.2.0-alpha.29 sh
+curl -fsSL https://seeddrill.ai/install.sh | CORDELIA_VERSION=v0.2.0-alpha.30 sh
 ```
 
 The script checks the download and installs `cordelia` in
@@ -51,7 +51,7 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
 
 - **From `v0.2.0-alpha.24` or later, upgrade relays and devices in any
   order, and upgrade them all.** These versions work together.
-  Every version before `v0.2.0-alpha.28` lacks security fixes, so do it
+  Every version before `v0.2.0-alpha.30` lacks security fixes, so do it
   now. If you run a relay, upgrade it first.
 - **From `v0.2.0-alpha.23` or earlier, this version is a clean break.**
   The two versions refuse each other. Upgrade your relay first, if you run
@@ -59,10 +59,10 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
   on one device: it asks for your recovery phrase. Until then each device
   shows red. Each shared channel then resets once, from a device of the
   person who made it, when every member has upgraded.
-- **`v0.2.0-alpha.29` upgrades from `v0.2.0-alpha.19` or any later version
+- **`v0.2.0-alpha.30` upgrades from `v0.2.0-alpha.19` or any later version
   only.** On an older version, install `v0.2.0-alpha.19` first
   (`CORDELIA_VERSION=v0.2.0-alpha.19`, for the command above or a relay's
-  image) and start it once. `v0.2.0-alpha.29` will not open an older
+  image) and start it once. `v0.2.0-alpha.30` will not open an older
   database: it says so and changes nothing.
   Or start afresh: move `~/.cordelia` aside and run `cordelia init`, then
   make your phrase, add the machine from another of yours, or recover.

@@ -691,6 +691,18 @@ pub fn slot(channel: &[u8; 32]) -> [u8; 32] {
     slot_id(channel, CHANGE_ENTRY_NAME)
 }
 
+/// Whether `entry` is a change entry of the phrase whose key is `phrase_key`
+/// and whose channel's ID is `phrase_channel`, whatever its content says: only
+/// who has the phrase writes one (decision 2026-12-24 (no clean break), rule
+/// 9). `entry` has passed the check.
+pub fn is_the_phrases(
+    entry: &CheckedEntry,
+    phrase_key: &[u8; 32],
+    phrase_channel: &[u8; 32],
+) -> bool {
+    the_phrases(entry, phrase_key, phrase_channel).is_ok()
+}
+
 /// Whether `entry` can be the change entry of the phrase whose key is
 /// `phrase_key` and whose channel's ID is `phrase_channel`: it is in that
 /// channel, that key wrote it, it is in the change entry's slot, and it is

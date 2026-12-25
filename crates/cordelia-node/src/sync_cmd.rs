@@ -1429,6 +1429,20 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
                 named(&s)
             );
         }
+        for s in list(&f["unread"]) {
+            println!(
+                "  not readable here (update Cordelia on this device): {}/memory/{}",
+                short_path(&named(&f["folder"])),
+                named(&s)
+            );
+        }
+        let more = f["unread_more"].as_u64().unwrap_or(0);
+        if more > 0 {
+            println!(
+                "  not readable here (update Cordelia on this device): {more} more in {}",
+                sync_label(&named(&f["project"]))
+            );
+        }
         for c in list(&f["conflict_files"]) {
             println!("  conflict to merge: {}", short_path(&named(&c)));
         }

@@ -3838,6 +3838,18 @@ that rate, which is enough to read back after a fault on a person's own
 machine. Under systemd the journal keeps its own
 limits, and nothing is cut.
 
+### PLANTED_NOTED_MAX = 64
+
+**Rationale:** A device whose key signed what no version of Cordelia writes is
+told of by its label, with the files that it did so for (decision 2026-10-04
+§2.3). The person acts on the device and not on each file, so a few names are
+enough, and whoever has that key chooses how many there are. Past 64 for one
+device the notice says that there are more.
+
+As many are kept of those that this device refused, by slot and revision, so
+that a notice which the person cleared stays cleared when a relay hands them
+again. Past 64, one that is not kept is told of again.
+
 ## 13. Memory Across Connections (Change F)
 
 These bound what one connection of an unlisted peer can make a relay hold,
@@ -4246,6 +4258,12 @@ runs
   worked out again. A device stores a change entry only once both its
   signatures hold, and nobody can make one signature that holds over two
   contents. So one such row is one entry.
+- The SHA-256 of an entry's long content, by the content itself, byte for byte.
+  Every check of a change entry and every asking for its ID hashes its 64 KB. On
+  a processor of 2013, which has no instruction for SHA-256, that was a sixth of
+  all that a device at rest did, and long files were some more. To compare the
+  bytes takes a small part of that time. What is held is what a relay has: it is
+  sealed.
 
 Each kind is hashed under a label of its own (`cordelia remembered
 signature`, `cordelia remembered key`, `cordelia remembered channel`,
@@ -4255,8 +4273,9 @@ signature`, `cordelia remembered key`, `cordelia remembered channel`,
 Whether a signer is removed, counts or holds a channel is asked by each
 caller anew, of the database, as before. A check that fails is never kept.
 
-**What it holds:** hashes and public keys, in memory alone. No secret, and
-no message. Nothing of it is logged or shown.
+**What it holds:** hashes, public keys, and long contents of entries as a relay
+has them, in memory alone. No secret, and no message that can be read. Nothing
+of it is logged or shown.
 
 **Its cost:** a hash of the message for each check, about a hundredth of a
 check, and the memory below. Whoever can hand a node a signed entry could
@@ -4283,6 +4302,22 @@ has two signatures, so 7,168 entries fit.
 some of it again each time: its processor time rises towards what it was.
 **If you raise it:** each step doubles the memory, for a device that holds
 more than that.
+
+### CONTENTS_REMEMBERED = 16, LONG_CONTENT_BYTES = 32,768
+
+**Rationale:** what is asked for all the time is the change entry that the
+device follows, and the few others that it keeps. The content that was asked for
+longest ago goes first, so that one stays, whatever else is read. A content of
+less than 32 KB is hashed each time: that costs little, and there are many.
+
+**Derivation:** twice the eight change entries that a device can keep. A content
+of more than a change entry's 64 KB is not held, so all of them take 1 MB at the
+most. The lower bound is a change entry of the old layout.
+
+**If you lower it:** a device that holds back several changes, or has many long
+files, hashes some of them again at each pass.
+**If you raise it:** each more takes 64 KB, for a device with more long files than
+that.
 
 ### STATEMENTS_KEPT_PREPARED = 128
 

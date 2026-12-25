@@ -1523,6 +1523,57 @@ impl Twin {
     }
 }
 
+/// How an entry that is no version is made ([`no_version`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unreadable {
+    /// It does not open with the channel's secret. No version of Cordelia
+    /// writes one.
+    DoesNotOpen,
+    /// It opens, and holds a kind of value that this version does not know:
+    /// what a later version could write.
+    LaterKind,
+}
+
+pub(crate) const EACH_UNREADABLE: [Unreadable; 2] =
+    [Unreadable::DoesNotOpen, Unreadable::LaterKind];
+
+/// An entry of the file `file` in the channel whose secret is `channel`, at
+/// `rev`, signed by `author` and by the channel, that this version cannot
+/// read: whoever holds the channel's secret and that key can make it, and a
+/// relay takes it as any entry.
+pub(crate) fn no_version(
+    channel: &[u8; 32],
+    author: &NodeIdentity,
+    file: &str,
+    rev: u64,
+    how: Unreadable,
+) -> CheckedEntry {
+    use cordelia_core::protocol::{
+        ITEM_SEAL_OVERHEAD_BYTES, LABEL_ENTRY_CONTENT, MIN_ENTRY_CONTENT_BYTES,
+    };
+    use cordelia_crypto::entry::EntryError;
+    let slot = slot_id(&derive::slot_key(channel).unwrap(), file);
+    let content = match how {
+        Unreadable::DoesNotOpen => vec![7u8; MIN_ENTRY_CONTENT_BYTES],
+        Unreadable::LaterKind => {
+            let mut said = (file.len() as u16).to_be_bytes().to_vec();
+            said.extend_from_slice(file.as_bytes());
+            said.push(9);
+            said.resize(MIN_ENTRY_CONTENT_BYTES - ITEM_SEAL_OVERHEAD_BYTES, 0);
+            let id = derive::channel_id(channel).unwrap();
+            let bound = [LABEL_ENTRY_CONTENT, &id, &slot, &rev.to_be_bytes()].concat();
+            item_encrypt(&derive::entry_key(channel).unwrap(), &said, &bound).unwrap()
+        }
+    };
+    let entry = signed_in(channel, author, slot, rev, content);
+    let why = match how {
+        Unreadable::DoesNotOpen => EntryError::DidNotOpen,
+        Unreadable::LaterKind => EntryError::NotThisForm,
+    };
+    assert_eq!(entry.open(channel), Err(why));
+    entry
+}
+
 /// An entry of the channel whose secret is `channel`, with these clear
 /// fields, signed by `author` and by the channel: whatever its content
 /// says. It passes the check, which reads no content.

@@ -224,9 +224,6 @@ pub enum PersonError {
     #[error("{0}")]
     NotCarried(String),
 
-    #[error("a merge must replace a version, but there is no version to replace")]
-    MergeOverNoVersion,
-
     #[error(
         "the last change lists that device as removed. It cannot be added again without a \
              new device ID"
@@ -3232,6 +3229,9 @@ fn come_to(
         }
     }
     acts::forget_cleared_but(conn, crate::shared_anew::SHARED_NOTICE)?;
+    // A device that signed what no version of Cordelia writes is told of
+    // for as long as a change lists it.
+    crate::planted::changed(conn, |key| statement.lists(key))?;
     for name in &names {
         let channel = derive::channel_id(&derive::own_secret(&to.secret, &name.name)?)?;
         held_rows::move_name(conn, &name.name, &channel)?;
