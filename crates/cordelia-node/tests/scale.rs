@@ -3,10 +3,12 @@
 //! binary run as a person runs it, two relays and a stage's devices on
 //! one machine's loopback network.
 //!
-//! A stage is run so (§4.1), and runs for hours:
+//! A stage is run so (§4.1), and runs for hours. It runs on the build that
+//! a release ships, the static one with musl, and is refused on another
+//! ([`not_what_ships`]):
 //!
 //! ```bash
-//! cargo build --release -p cordelia-node
+//! CARGO_BUILD_TARGET=x86_64-unknown-linux-musl \
 //! CORDELIA_SCALE_STAGE=100 CORDELIA_SCALE_SEED=1 CORDELIA_SCALE_OUT=/path/to/out \
 //!   cargo test --release -p cordelia-node --test scale a_stage_of_the_scale_test \
 //!   -- --ignored --nocapture
@@ -100,6 +102,32 @@ fn out_for(what: &str) -> (PathBuf, Option<tempfile::TempDir>) {
     }
 }
 
+/// Why `stage` is not run on this build, where it is a stage of the gate and
+/// the build is not of the kind that a release ships. The node under test is
+/// built with this harness, for the same target. A release for Linux is
+/// static, with musl and its allocator; glibc's keeps freed memory in an
+/// arena for each thread, so a relay there held more than half as much again
+/// and grew for hours (decision 2026-10-22, "the release binary").
+fn not_what_ships(stage: Stage, musl: bool) -> Option<&'static str> {
+    (stage != Stage::Small && !musl).then_some(
+        "a stage of the gate runs on the build that a release ships: build for \
+         x86_64-unknown-linux-musl, for example with CARGO_BUILD_TARGET",
+    )
+}
+
+/// A stage of the gate is refused on a build that no release ships, and the
+/// small run, which tests the harness, is not.
+#[test]
+fn a_stage_of_the_gate_runs_only_on_the_build_that_ships() {
+    for stage in Stage::ALL {
+        assert_eq!(not_what_ships(stage, true), None);
+        assert_eq!(
+            not_what_ships(stage, false).is_some(),
+            stage != Stage::Small
+        );
+    }
+}
+
 /// A stage, run as section 4 says. Without `CORDELIA_SCALE_STAGE` it says
 /// so and returns at once, so that the job that runs the ignored tests
 /// does not start a run of hours.
@@ -111,6 +139,9 @@ fn a_stage_of_the_scale_test() {
         return;
     };
     let stage = Stage::parse(&stage.to_string_lossy()).unwrap_or_else(|why| panic!("{why}"));
+    if let Some(why) = not_what_ships(stage, cfg!(target_env = "musl")) {
+        panic!("{why}");
+    }
     let seed: u64 = std::env::var("CORDELIA_SCALE_SEED")
         .ok()
         .map(|s| s.parse().expect("CORDELIA_SCALE_SEED is a number"))

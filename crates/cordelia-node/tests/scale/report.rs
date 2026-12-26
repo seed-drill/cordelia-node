@@ -1726,8 +1726,8 @@ fn most_up_to(series: &Series, key: &str, b: f64) -> Option<f64> {
 /// settles it: the p99 is within the bar where at most 1% of the takes are
 /// over it, and over the bar where more are. Otherwise the p99 is read as
 /// its bucket's bound, `bound` ([`against`]); where that bucket holds the
-/// bar, the most held, `most`, settles it where it is within the bar, and
-/// nothing else does.
+/// bar, the most, `most`, settles it where it is within the bar, and nothing
+/// else does.
 fn p99_against(
     n: f64,
     bound: Option<u64>,
@@ -1767,7 +1767,7 @@ fn bar_4(read: &Read) -> Line {
         // verdict and its count over 10 ms of its waits.
         let mut worst_wait = (0u64, "", Verdict::Pass, None);
         let mut worst_own = (0u64, "", Verdict::Pass, None);
-        let mut worst_read = (0u64, "", Verdict::Pass);
+        let mut worst_read = (0u64, "", Verdict::Pass, None);
         let (mut over_250, mut over_50) = (0.0, 0.0);
         for kind in RELAY_TAKES {
             let label = format!("kind=\"{kind}\"");
@@ -1843,10 +1843,17 @@ fn bar_4(read: &Read) -> Line {
                         &format!("{LOCK}_hold_microseconds_max{{{label}}}"),
                         read.end,
                     );
-                    let judged = p99_against(n, h[0], 1_000, None, most);
+                    let over_1 = rise_counted(
+                        &series,
+                        &format!("{LOCK}_hold_microseconds_over{{{label},ms=\"1\"}}"),
+                        read.start,
+                        read.end,
+                        &keep,
+                    );
+                    let judged = p99_against(n, h[0], 1_000, over_1, most);
                     let h99 = h[0].unwrap_or(u64::MAX);
                     if h99 > worst_read.0 {
-                        worst_read = (h99, kind, judged);
+                        worst_read = (h99, kind, judged, over_1.map(|one| (one, n)));
                     }
                     verdict = worse(verdict, judged);
                 }
@@ -1864,24 +1871,25 @@ fn bar_4(read: &Read) -> Line {
             true => "none".to_string(),
             false => format!("{kind}, {}", verdict.word().to_lowercase()),
         };
-        let counted = |over_10: Option<(f64, f64)>| match over_10 {
-            Some((ten, n)) => format!("; {ten:.0} of {n:.0} over 10 ms"),
+        let counted = |over: Option<(f64, f64)>, ms: u64| match over {
+            Some((over, n)) => format!("; {over:.0} of {n:.0} over {ms} ms"),
             None => String::new(),
         };
         said.push(format!(
             "relay {}: a request's wait p99 at most {} ({}{}), the relay's own wait p99 at most {} \
-             ({}{}; reported, not barred), a read's hold p99 at most {} ({}), {over_250:.0} other \
+             ({}{}; reported, not barred), a read's hold p99 at most {} ({}{}), {over_250:.0} other \
              holds over 250 ms and {over_50:.0} over 50 ms, the lock held at most {:.1}% of a \
              minute",
             r + 1,
             us(Some(worst_wait.0)),
             named(worst_wait.1, worst_wait.2),
-            counted(worst_wait.3),
+            counted(worst_wait.3, 10),
             us(Some(worst_own.0)),
             named(worst_own.1, worst_own.2),
-            counted(worst_own.3),
+            counted(worst_own.3, 10),
             us(Some(worst_read.0)),
             named(worst_read.1, worst_read.2),
+            counted(worst_read.3, 1),
             most_share * 100.0
         ));
     }
@@ -1892,10 +1900,9 @@ fn bar_4(read: &Read) -> Line {
               pull, push) at most 10 ms, the relay's own kinds' waits reported and not barred; a \
               read's hold p99 at most 1 ms; every other hold under 250 ms and at most 10 over 50 \
               ms; held at most a quarter of any minute (a p99 is read as its bucket's bound, a \
-              power of two of µs; where its bucket holds the bar, a wait's p99 is settled by the \
-              count over 10 ms, within the bar where at most 1% are over it, and a read's hold by \
-              its most, where that is at most 1 ms; NOT RESOLVED only where nothing counted \
-              settles it)"
+              power of two of µs; where its bucket holds the bar, it is settled by the count over \
+              the bar, 10 ms for a wait and 1 ms for a read's hold: within the bar where at most \
+              1% are over it; NOT RESOLVED only where nothing counted settles it)"
             .into(),
         verdict,
     }
@@ -3511,14 +3518,15 @@ fn measures(s: &mut String, read: &Read, edits: &Edits) {
             };
             lock.push(format!(
                 "{kind}: {n:.0} takes, wait p50/p99/p99.9 {}/{}/{}, hold p50/p99/p99.9 {}/{}/{}, \
-                 the most held {most:.0} µs, {:.0} over 5 ms, {:.0} over 10 ms and {:.0} over 50 \
-                 ms; {:.0} waits over 10 ms",
+                 the most held {most:.0} µs, {:.0} over 1 ms, {:.0} over 5 ms, {:.0} over 10 ms \
+                 and {:.0} over 50 ms; {:.0} waits over 10 ms",
                 us(w[0]),
                 us(w[1]),
                 us(w[2]),
                 us(h[0]),
                 us(h[1]),
                 us(h[2]),
+                over("1"),
                 over("5"),
                 over("10"),
                 over("50"),

@@ -1272,7 +1272,7 @@ mod tests {
         assert_eq!(read.sum_nanos, 12_500 + 371_000_000);
         assert_eq!(read.max_micros, 300_000);
         // 5 ms is not over 5 ms.
-        assert_eq!(read.over, [3, 2, 2, 1, 1]);
+        assert_eq!(read.over, [4, 3, 2, 2, 1, 1]);
         assert_eq!(read.over_ms(10), Some(2), "60 and 300 ms");
         assert_eq!(read.over_ms(7), None, "7 ms is not counted apart");
     }
@@ -1293,6 +1293,22 @@ mod tests {
         assert_eq!(read.over_ms(5), Some(4));
         assert_eq!(read.over_ms(10), Some(1));
         assert_eq!(read.over_ms(50), Some(0));
+    }
+
+    /// A length is counted over 1 ms only where it is longer than 1,000 µs
+    /// (decision 2026-10-22 §3, bar 4 (b)): 999 and 1,000 µs are not,
+    /// 1,001 µs is; all three are in the bucket of 513 to 1,024 µs, which
+    /// cannot tell them apart.
+    #[test]
+    fn a_length_is_counted_over_1_ms_only_where_it_is_longer() {
+        let h = Histogram::default();
+        h.record(Duration::from_micros(999));
+        h.record(Duration::from_micros(1_000));
+        h.record(Duration::from_micros(1_001));
+        let read = h.read();
+        assert_eq!(read.buckets[10], 3);
+        assert_eq!(read.over_ms(1), Some(1));
+        assert_eq!(read.over_ms(5), Some(0));
     }
 
     /// The route's text says each histogram's buckets summed, with their
