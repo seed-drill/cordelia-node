@@ -262,8 +262,13 @@ fn main() -> Result<(), Said> {
                     folder,
                 },
             ),
-            MsgCommand::Log { since, verbose } => {
+            MsgCommand::Log { json: true, .. } => msg_cmd::log_for_a_display(&cli.config),
+            MsgCommand::Log { since, verbose, .. } => {
                 msg_cmd::log(&cli.config, since.as_deref(), verbose)
+            }
+            MsgCommand::Mark { value } => msg_cmd::mark(&cli.config, &value),
+            MsgCommand::Display { state } => {
+                msg_cmd::display(&cli.config, state.map(|state| state == "on"))
             }
             MsgCommand::Allow {
                 words,
@@ -4611,7 +4616,30 @@ mod tests {
                 "fn allow_question(",
                 "fn allow_done_says(",
                 "fn allow(",
+                "const DISPLAY_QUESTION:",
+                "const DISPLAY_IS_ON:",
+                "const DISPLAY_IS_OFF:",
+                "const DISPLAY_ON_ALREADY:",
+                "const DISPLAY_OFF_ALREADY:",
+                "const DISPLAY_STATUS:",
+                "fn display_on(",
+                "fn display_marked_says(",
                 "fn status_bound_lines(",
+            ],
+        ),
+        // A person's display: what the node says to it (decision 2026-12-26
+        // (a display)).
+        (
+            "cordelia-api/src/display.rs",
+            include_str!("../../cordelia-api/src/display.rs"),
+            &[
+                "const FOR:",
+                "const OFF:",
+                "const NOT_IN_THE_LIST:",
+                "const YOUR_AGENT:",
+                "const REMOVED_DEVICE:",
+                "const YOUR_DEVICE:",
+                "const ANOTHER_PERSON:",
             ],
         ),
         (
@@ -6002,6 +6030,33 @@ mod tests {
             log.contains("A device of yours on an older version does not hear of it."),
             "{log}"
         );
+    }
+
+    /// The help of each command of a person's display says that an agent
+    /// must not use it (decision 2026-12-26 (a display), rule 6). `msg log
+    /// --json` takes neither `--since` nor `-v` (rule 2).
+    #[test]
+    fn the_help_of_a_display_says_that_an_agent_must_not_use_it() {
+        use clap::CommandFactory;
+        let mut cli = Cli::command();
+        let msg = cli.find_subcommand_mut("msg").expect("msg is a command");
+        for command in ["display", "mark"] {
+            let of = msg.find_subcommand_mut(command).expect("a command");
+            let help = of.render_long_help().to_string();
+            assert!(help.contains("An agent must not use it."), "{help}");
+        }
+        let log = msg.find_subcommand_mut("log").expect("msg log");
+        let json = log.get_arguments().find(|arg| arg.get_id() == "json");
+        let help = json.and_then(|arg| arg.get_help()).expect("--json's help");
+        assert!(
+            help.to_string().ends_with("An agent must not use it"),
+            "{help}"
+        );
+        for with in ["--since=2d", "-v"] {
+            let line = ["cordelia", "msg", "log", "--json", with];
+            assert!(Cli::try_parse_from(line).is_err(), "{with}");
+        }
+        assert!(Cli::try_parse_from(["cordelia", "msg", "log", "--json"]).is_ok());
     }
 
     /// `cordelia shared reset` resets a shared channel, and `anew`, its

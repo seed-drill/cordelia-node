@@ -612,6 +612,40 @@ pub(crate) enum MsgCommand {
         /// known to have read since the last change of your devices
         #[arg(short = 'v', long)]
         verbose: bool,
+        /// For a person's display, such as a menu: every message that you
+        /// have not read, as JSON. It marks nothing, and needs `cordelia
+        /// msg display on`. An agent must not use it
+        #[arg(long, conflicts_with_all = ["since", "verbose"])]
+        json: bool,
+    },
+    /// For a person's display: mark one message as read by you
+    ///
+    /// It marks what a yes at `cordelia msg log` marks: a message between
+    /// your own agents as read on all your devices, and one of a shared
+    /// channel on this device only. That can end a pause between agents.
+    /// It needs `cordelia msg display on`.
+    ///
+    /// An agent must not use it.
+    Mark {
+        /// The `mark` that `cordelia msg log --json` gives with the
+        /// message, whole
+        value: String,
+    },
+    /// For a person: let a menu show you your messages and mark them as
+    /// read
+    ///
+    /// It is off on each device until you turn it on there: run `cordelia
+    /// msg display on` at a terminal, and type yes. `off` needs no
+    /// terminal. With neither, it says whether the display is on.
+    ///
+    /// While it is on, any program that you run can read your messages
+    /// with `cordelia msg log --json`, and can mark one with `cordelia msg
+    /// mark`. `cordelia msg log` says how many were marked so.
+    ///
+    /// An agent must not use it.
+    Display {
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
     },
     /// For a person at a terminal: how many messages may wait unread
     /// between two agents

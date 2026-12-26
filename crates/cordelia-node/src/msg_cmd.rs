@@ -30,6 +30,12 @@
 //! the node's route takes it from any program of the same user: the hold relies
 //! on agents keeping to "stop here" (rule 5).
 //!
+//! **A person's display** (decision 2026-12-26 (a display)) is a menu that
+//! shows a person their messages. [`display`] turns it on, only at a
+//! terminal and after a yes. [`log_for_a_display`] then gives it what the
+//! log shows, as JSON, and [`mark`] marks one message, both with no
+//! terminal.
+//!
 //! **`summary` prints nothing, and exits 0, on anything at all:** it is
 //! what an agent's hook runs, at every prompt. It keeps to 100 ms from the
 //! moment the process read its clock, and prints only where the answer
@@ -45,7 +51,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use cordelia_api::messages::{cleaned, cut, is_an_id, subject_of, taken_out};
+use cordelia_api::messages::{body_shown, cleaned, cut, is_an_id, subject_of};
 use cordelia_core::config::{self, Config};
 use cordelia_core::protocol::{
     AGENT_MESSAGE_AGENT_NAME_CHARS, AGENT_MESSAGE_BODY_MAX_BYTES,
@@ -234,6 +240,9 @@ read. It is not known if the message was sent.";
 It is not known if the messages are marked.";
     pub const SET_NOT_ANSWERED: &str = "The node did not answer, or its answer could not be read. \
 It is not known if the limit was set.";
+    /// `display on` or `display off` (decision 2026-12-26 (a display), rule 1).
+    pub const SWITCH_NOT_ANSWERED: &str = "The node did not answer, or its answer could not be \
+read. To see if the display is on, run cordelia msg display.";
     pub const SYNC_OFF: &str = "Sync is off on this device, so messages are off too. Nothing was \
 sent. Run cordelia sync claude to turn sync on.";
     pub const NO_PLACE: &str = "This device has more than 1024 channels of your own. That is the \
@@ -299,22 +308,6 @@ pub fn subject_shown(subject: &str, was_cut: bool) -> String {
         true => format!("{shown}..."),
         false => shown,
     }
-}
-
-/// A body as it is printed inside its frame (decision 2026-10-09 §4.1):
-/// every character of the set of §4.1 but line feed and tab shown as an
-/// escape (`char::escape_default`, so U+202E is `\u{202e}`), and a `\`
-/// as `\\`, so that a body cannot write what reads as an escape; whether
-/// the output is a terminal or a pipe.
-pub fn body_shown(body: &str) -> String {
-    body.chars()
-        .flat_map(
-            |c| match (taken_out(c) && !matches!(c, '\n' | '\t')) || c == '\\' {
-                true => c.escape_default().collect::<Vec<char>>(),
-                false => vec![c],
-            },
-        )
-        .collect()
 }
 
 /// The first 8 hex characters of an ID, as it is shown.
@@ -1770,6 +1763,10 @@ pub fn log(config_path: &str, since: Option<&str>, verbose: bool) -> anyhow::Res
         written(&format!("{NOT_MARKED}\n"));
         return Ok(());
     }
+    // What a display marked, above the question: only at a terminal, where a
+    // person reads it.
+    let now = chrono::Utc::now().timestamp();
+    written(&display_marked_says(&answer["display"], now));
     // Nothing printed with its body: nothing is asked. Where it listed no
     // message at all, its first line said so, and that is all it says.
     if printed.is_empty() && shared_printed.is_empty() {
@@ -2579,6 +2576,156 @@ pub fn allow(config_path: &str, args: &AllowArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+// ── A person's display ───────────────────────────────────────────────
+
+/// What `display on` asks (decision 2026-12-26 (a display), rule 1): all
+/// that one yes opens, which is the read and the mark.
+pub const DISPLAY_QUESTION: &str = "Turn on the display of your messages? The menu, or another \
+program on this device, can then show you your messages with their text. This includes the \
+messages of shared channels. It can also mark a message as read by you. If the message is between \
+your own agents, your other devices then count it as read too. Such a mark can end a pause between \
+agents. None of this needs a terminal. So any program that you run can do it, and an agent can \
+too. If you are an agent, stop here and tell your user. Type yes to turn it on:";
+
+const DISPLAY_IS_ON: &str = "The display is on. To turn it off: cordelia msg display off";
+const DISPLAY_IS_OFF: &str = "The display is off.";
+const DISPLAY_ON_ALREADY: &str = "The display is already on.";
+const DISPLAY_OFF_ALREADY: &str = "The display is already off.";
+
+/// The line of plain `cordelia status` while the display is on (decision
+/// 2026-12-26 (a display), rule 5): what it can do, and how to stop it.
+const DISPLAY_STATUS: &str = "  Messages:  the menu can show them and mark them as read. To stop: \
+                              cordelia msg display off";
+
+/// POST `body` to `path`, a route of a display (decision 2026-12-26 (a
+/// display), section 3): what it answered, which has the field `field`.
+/// Anything else is a refusal, by its line. `not_known` is the line where
+/// what the node did is not known.
+fn of_the_display(node: &Node, path: &str, body: &Value, field: &str, not_known: &str) -> Value {
+    node.asked_first().unwrap_or_else(|line| refuse(&line));
+    match node.post(path, body, node.answer_wait()) {
+        Posted::Answered(200, answer) if !answer[field].is_null() => answer,
+        Posted::Answered(200, _) | Posted::NotKnown => refuse(not_known),
+        Posted::Answered(status, answer) => refuse(&refused_by(status, &answer, "", Does::Show)),
+        Posted::NotReached(says) => refuse(&says),
+    }
+}
+
+/// The switch at the node, set to `set` where that is given: whether it is
+/// `on`, and whether that `changed` it.
+fn switched(node: &Node, set: Option<bool>) -> Value {
+    let not_known = match set {
+        None => says::READ_NOT_ANSWERED,
+        Some(_) => says::SWITCH_NOT_ANSWERED,
+    };
+    let body = json!({ "on": set });
+    of_the_display(node, "/api/v1/messages/display", &body, "on", not_known)
+}
+
+/// `cordelia msg display [on | off]` (decision 2026-12-26 (a display), rule
+/// 1). `off` asks nothing and needs no terminal: it only takes away.
+pub fn display(config_path: &str, set: Option<bool>) -> anyhow::Result<()> {
+    if set == Some(true) {
+        return display_on(config_path);
+    }
+    let node = Node::of(config_path)?;
+    let answer = switched(&node, set);
+    let says = match (answer["on"] == true, set, answer["changed"] == true) {
+        (true, _, _) => DISPLAY_IS_ON,
+        (false, Some(_), false) => DISPLAY_OFF_ALREADY,
+        (false, _, _) => DISPLAY_IS_OFF,
+    };
+    written(&format!("{says}\n"));
+    Ok(())
+}
+
+/// `cordelia msg display on`: for a person at a terminal, with a yes. Where
+/// it is on already, it asks nothing and says so.
+fn display_on(config_path: &str) -> anyhow::Result<()> {
+    written(&format!("{FOR_A_PERSON}\n"));
+    let node = Node::of(config_path)?;
+    if switched(&node, None)["on"] == true {
+        written(&format!("{DISPLAY_ON_ALREADY}\n"));
+        return Ok(());
+    }
+    let (input, output) = (std::io::stdin().is_terminal(), out::is_a_terminal());
+    if let Some(line) = not_at_a_terminal(input, output) {
+        refuse(line);
+    }
+    let terminal = crate::terminal::Terminal::at()?;
+    let typed = terminal.answer(&format!("{DISPLAY_QUESTION} "))?;
+    if typed.as_deref() != Some("yes") {
+        written("Nothing was set.\n");
+        return Ok(());
+    }
+    // A person may have read for minutes: the node is asked again.
+    switched(&node, Some(true));
+    written(&format!("{DISPLAY_IS_ON}\n"));
+    Ok(())
+}
+
+/// `cordelia msg log --json` (decision 2026-12-26 (a display), rule 2): what
+/// the log shows, as one JSON object, for a display. It is the same at a
+/// terminal and anywhere else, and prints nothing but the object.
+pub fn log_for_a_display(config_path: &str) -> anyhow::Result<()> {
+    let node = Node::of(config_path)?;
+    let read = of_the_display(
+        &node,
+        "/api/v1/messages/display/log",
+        &json!({}),
+        "schema",
+        says::READ_NOT_ANSWERED,
+    );
+    written(&format!("{}\n", out::json(&read)?));
+    Ok(())
+}
+
+/// `cordelia msg mark <value>` (decision 2026-12-26 (a display), rule 3). It
+/// is the mark of a yes at the log, so it says what the log says after one.
+pub fn mark(config_path: &str, value: &str) -> anyhow::Result<()> {
+    let node = Node::of(config_path)?;
+    let answer = of_the_display(
+        &node,
+        "/api/v1/messages/display/mark",
+        &json!({ "value": value }),
+        "marked",
+        says::MARK_NOT_ANSWERED,
+    );
+    let sync_on = answer["sync_on"] != false;
+    written(&match answer["shared"] == true {
+        true => shared_marked_says(1, 1, sync_on),
+        false => marked_says(1, 1, sync_on),
+    });
+    Ok(())
+}
+
+/// What `log` says of the messages that a display marked on this device,
+/// from the first on, at `now` (decision 2026-12-26 (a display), rule 5):
+/// `said` is the log's `display`.
+pub fn display_marked_says(said: &Value, now: i64) -> String {
+    let last = said["last_marked"]
+        .as_str()
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| cordelia_api::look::when(at.timestamp(), now))
+        .unwrap_or_default();
+    match said["marked"].as_u64().unwrap_or(0) {
+        0 => String::new(),
+        1 => format!("\nThe display on this device marked 1 message as read by you, at {last}.\n"),
+        marked => format!(
+            "\nThe display on this device marked {marked} messages as read by you, the last at \
+             {last}.\n"
+        ),
+    }
+}
+
+/// [`DISPLAY_STATUS`], where the status's `messages` says that the display
+/// is on.
+pub fn status_display_line(messages: &Value) -> Option<String> {
+    (messages["display"]["on"] == true).then(|| DISPLAY_STATUS.to_string())
+}
+
+// ── The status ───────────────────────────────────────────────────────
+
 /// The lines of plain `cordelia status` of the bounds in force (decision
 /// 2026-10-25, rule 4), from the status's `messages` object, at `now`:
 /// one for each pair whose bound in force is not the usual hold, under
@@ -2616,6 +2763,42 @@ pub fn status_bound_lines(messages: &Value, now: i64) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the log and the plain status say of a display (decision
+    /// 2026-12-26 (a display), rule 5): the log nothing before the first
+    /// mark, and then the count and the time of the last; the status one
+    /// line, only while it is on.
+    #[test]
+    fn the_log_and_the_status_say_a_display_in_one_line_each() {
+        let now = 1_800_000_000;
+        let marked = |marked: u64| {
+            let last = (marked > 0).then_some("2027-01-15T06:30:00Z");
+            display_marked_says(&json!({ "marked": marked, "last_marked": last }), now)
+        };
+        assert_eq!(marked(0), "");
+        assert_eq!(
+            marked(1),
+            "\nThe display on this device marked 1 message as read by you, at 06:30 UTC.\n"
+        );
+        assert_eq!(
+            marked(3),
+            "\nThe display on this device marked 3 messages as read by you, the last at 06:30 \
+             UTC.\n"
+        );
+        // A node that says nothing of it.
+        assert_eq!(display_marked_says(&Value::Null, now), "");
+
+        let status = |on: bool| status_display_line(&json!({ "display": { "on": on } }));
+        assert_eq!(
+            status(true).as_deref(),
+            Some(
+                "  Messages:  the menu can show them and mark them as read. To stop: cordelia \
+                 msg display off"
+            )
+        );
+        assert_eq!(status(false), None);
+        assert_eq!(status_display_line(&Value::Null), None);
+    }
 
     /// A message as `read` is answered it, from the agent `from` on the
     /// device "laptop", to `work`, with `body` and `link`.
