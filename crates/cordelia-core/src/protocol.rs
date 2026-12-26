@@ -2796,12 +2796,12 @@ const _: () = assert!(2 * AGENT_MESSAGE_NUMBER_MAX + 1 < REV_BAND_HALF);
 pub const LOAD_HISTOGRAM_BUCKETS: usize = 25;
 
 /// The lengths, in milliseconds, past which a wait or a hold of the lock
-/// is counted apart (decision 2026-10-22 §1.2, §7.3): 5 and 50 ms, the
-/// counts of §1.2 and bar 4 (c); 10 ms, bar 4 (a)'s wait at p99, which a
-/// kind meets where at most 1% of its waits are over 10 ms; 100 ms, a
-/// device's waits of bar 5; and 250 ms, which bar 4 (c) holds every write
-/// under.
-pub const LOCK_COUNTED_OVER_MS: [u64; 5] = [5, 10, 50, 100, 250];
+/// is counted apart (decision 2026-10-22 §1.2, §7.3): 1 ms, bar 4 (b)'s
+/// hold at p99, and 10 ms, bar 4 (a)'s wait at p99, each of which a kind
+/// meets where at most 1% of its takes are over it; 5 and 50 ms, the
+/// counts of §1.2 and bar 4 (c); 100 ms, a device's waits of bar 5; and
+/// 250 ms, which bar 4 (c) holds every write under.
+pub const LOCK_COUNTED_OVER_MS: [u64; 6] = [1, 5, 10, 50, 100, 250];
 
 /// The relays that a node counts apart, each by its key (decision
 /// 2026-10-22 §1.2): a device's requests to each relay, and the closures
@@ -3343,9 +3343,9 @@ const _: () = {
         i += 1;
     }
 };
-// Bar 4 (a)'s 10 ms is counted: it falls inside the bucket of 8,193 to
-// 16,384 µs, which the histogram cannot read against it (decision
-// 2026-10-22 §3, bar 4).
+// Bar 4 (a)'s 10 ms and (b)'s 1 ms are counted: each falls inside a bucket
+// (8,193 to 16,384 µs, and 513 to 1,024 µs), which the histogram cannot
+// read against it (decision 2026-10-22 §3, bar 4).
 const _: () = {
     let mut i = 0;
     while LOCK_COUNTED_OVER_MS[i] != 10 {
@@ -3353,6 +3353,7 @@ const _: () = {
     }
     assert!(LOCK_COUNTED_OVER_MS[i] * 1000 > 1 << 13);
     assert!(LOCK_COUNTED_OVER_MS[i] * 1000 < 1 << 14);
+    assert!(LOCK_COUNTED_OVER_MS[0] == 1);
 };
 
 // ── The hybrid seal (decision 2026-12-16 (post-quantum seals)) ─────────
@@ -5096,12 +5097,12 @@ mod tests {
 
     /// The counters of the scale test (decision 2026-10-22 §1.1, §1.2):
     /// histograms from 1 µs to 16 s by powers of two; the waits and holds
-    /// counted past 5, 10, 50, 100 and 250 ms; the relays counted apart; and
-    /// the bar on what timing a take costs, 1% of the median hold.
+    /// counted past 1, 5, 10, 50, 100 and 250 ms; the relays counted apart;
+    /// and the bar on what timing a take costs, 1% of the median hold.
     #[test]
     fn test_the_counters_of_the_scale_test_decision_2026_10_22_1_2() {
         assert_eq!(LOAD_HISTOGRAM_BUCKETS, 25);
-        assert_eq!(LOCK_COUNTED_OVER_MS, [5, 10, 50, 100, 250]);
+        assert_eq!(LOCK_COUNTED_OVER_MS, [1, 5, 10, 50, 100, 250]);
         assert_eq!(LOAD_RELAYS_COUNTED, 16);
         assert_eq!(LOCK_HOLD_MEDIAN_NANOS, 12_000);
         assert_eq!(LOCK_TIMING_COST_MAX_NANOS, 120);
@@ -5111,10 +5112,13 @@ mod tests {
             assert!(ms * 1000 < 1 << (LOAD_HISTOGRAM_BUCKETS - 1));
         }
         assert!(LOCK_COUNTED_OVER_MS.windows(2).all(|w| w[0] < w[1]));
-        // Bar 4 (a)'s 10 ms is counted, and lies inside a bucket (from
-        // 8,193 to 16,384 µs) that cannot be read against it.
-        assert!(LOCK_COUNTED_OVER_MS.contains(&10));
-        assert!(!(10_000u64).is_power_of_two());
+        // Bar 4 (a)'s 10 ms and (b)'s 1 ms are counted, and lie inside
+        // buckets (from 8,193 to 16,384 µs, and from 513 to 1,024 µs) that
+        // cannot be read against them.
+        for (ms, bucket) in [(10u64, 8_193..16_384), (1, 513..1_024)] {
+            assert!(LOCK_COUNTED_OVER_MS.contains(&ms));
+            assert!(bucket.contains(&(ms * 1000)));
+        }
         // A device's relays by default, and those a word names, are
         // counted apart.
         const { assert!(REACHED_WORD_MAX_RELAYS < LOAD_RELAYS_COUNTED) };

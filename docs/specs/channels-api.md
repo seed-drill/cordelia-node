@@ -335,7 +335,7 @@ the node's start; a gauge is what it was when last set.
   histograms of the node's lock on its database, `kind` one of `show_whole`,
   `show_short`, `proof`, `pull`, `push`, `relays`, `sweep`, `checkpoint`,
   `pass`, `cycle`, `api` and `other`; buckets of powers of two from 1 µs to
-  16 s, with `_sum`, `_count`, `_max` and `_over{ms="5"|"50"|"100"|"250"}`.
+  16 s, with `_sum`, `_count`, `_max` and `_over{ms="1"|"5"|"10"|"50"|"100"|"250"}`.
   A take that tries the lock until its time is up (`cordelia msg summary`,
   for at most 100 ms) has its wait counted from its first try.
 - `cordelia_lock_given_up_total{kind}`: the takes that tried until their time
