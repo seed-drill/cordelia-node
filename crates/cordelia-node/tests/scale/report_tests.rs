@@ -488,24 +488,42 @@ fn the_count_over_1_ms_settles_a_hold_p99_in_the_bucket_that_holds_the_bar() {
     assert!(two.figure.contains("2 of 100 over 1 ms"), "{}", two.figure);
 }
 
-/// Of two kinds with their hold p99 in one bucket, the line names the one
-/// that fails, whichever comes first: short shows, read first, pass with
-/// one hold in 100 over 1 ms, and pulls fail with two.
+/// Of two kinds with their p99 in one bucket, the line names the one that
+/// fails, whichever is read first (short shows are, before pulls): of holds,
+/// with one in 100 over 1 ms and two; of waits, over 10 ms.
 #[test]
 fn a_line_that_fails_names_the_kind_that_does() {
-    let of = |kind, over: &'static [(u64, f64)]| Takes {
+    const ONE: [(u64, f64); 2] = [(1, 1.0), (10, 1.0)];
+    const TWO: [(u64, f64); 2] = [(1, 2.0), (10, 2.0)];
+    let holds = |kind, over: &'static [(u64, f64)]| Takes {
         kind,
         holds: &[(64, 98.0), (1024, 2.0)],
         hold_over: over,
         ..Takes::default()
     };
-    let line = bar_4_of_kinds(&[of("show_short", &[(1, 1.0)]), of("pull", &[(1, 2.0)])]);
-    assert_eq!(line.verdict, Verdict::Fail, "{}", line.figure);
-    assert!(
-        line.figure.contains("(pull, fail; 2 of 100 over 1 ms)"),
-        "{}",
-        line.figure
-    );
+    let waits = |kind, over: &'static [(u64, f64)]| Takes {
+        kind,
+        waits: &[(4096, 98.0), (16384, 2.0)],
+        wait_over: over,
+        ..Takes::default()
+    };
+    for (fails, short_show, pull) in [("pull", &ONE, &TWO), ("show_short", &TWO, &ONE)] {
+        let lines = [
+            (
+                bar_4_of_kinds(&[holds("show_short", short_show), holds("pull", pull)]),
+                1,
+            ),
+            (
+                bar_4_of_kinds(&[waits("show_short", short_show), waits("pull", pull)]),
+                10,
+            ),
+        ];
+        for (line, ms) in lines {
+            assert_eq!(line.verdict, Verdict::Fail, "{}", line.figure);
+            let named = format!("({fails}, fail; 2 of 100 over {ms} ms)");
+            assert!(line.figure.contains(&named), "{named}: {}", line.figure);
+        }
+    }
 }
 
 /// Of a node that does not count over 1 ms, the most held settles a read's

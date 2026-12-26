@@ -1758,7 +1758,7 @@ fn worse(a: Verdict, b: Verdict) -> Verdict {
 
 /// Whether a kind's p99 and its verdict are to be named before those named
 /// so far: the longer p99, and of two in one bucket the worse verdict, so
-/// that a line that fails names a kind that does.
+/// that a line that fails at a p99 names a kind that does.
 fn is_worse((p99, judged): (u64, Verdict), (named, verdict): (u64, Verdict)) -> bool {
     p99 > named || (p99 == named && worse(verdict, judged) != verdict)
 }

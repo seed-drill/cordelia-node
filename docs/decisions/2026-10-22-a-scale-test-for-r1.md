@@ -130,7 +130,7 @@ For each edit: who wrote it, on which device, in which name and file, its size, 
 
 ### 1.4 The two measurements taken for this record
 
-Both were throwaway, run on a machine of 4 vCPU and 15 GiB, smaller than the build machine, from a release build of 0.2.0-alpha.14, with glibc. Neither is committed.
+Both were throwaway, run on a machine of 4 vCPU and 15 GiB, smaller than the build machine, from a release build of 0.2.0-alpha.14. Neither is committed.
 
 **One: the cost at a relay's store of the requests a device makes, at many channels.** A relay's own store (`cordelia-storage`, `relay.rs`) in a database file, filled through `relay::take` with checked entries: 8 entries of about 400 bytes of text in each channel (content padded to 512 bytes, counted at 1,536), one channel for each address so that the allowance did not refuse them. At each size, 5,000 pulls of channels chosen across the store; 500 sums of the room; 300 entries taken that each grow a channel (each its own write, as a push is); and 300 short shows of an entry held. The figures are µs, p50 and p99.
 
@@ -147,7 +147,7 @@ What it says:
 - **The room's sum grows with the channels held,** about 29 ns each, and a take that grows a channel pays it, beside the write itself (about 200 µs, most of it the commit). At stage 500 (2,740 channels) a growing take costs about 0.45 ms. At 30,000 channels the sum is most of a take.
 - What a request costs outside the store (the QUIC stream, the frame, the checks of signatures, the rate counts) is not in these figures. That is what the test measures at the relay as a whole.
 
-**Two: the memory of one device and of one relay, at rest and under a small load.** The real-process harness, with a release build of that day (with glibc): one relay and two devices of one person, each device with 30 names mapped (the heavy profile of section 2), and then 600 entries of about 2 KB published on one device through its local API, five a second, over its 30 names. RSS from `/proc`, CPU over a minute.
+**Two: the memory of one device and of one relay, at rest and under a small load.** The real-process harness, with a release build of that day: one relay and two devices of one person, each device with 30 names mapped (the heavy profile of section 2), and then 600 entries of about 2 KB published on one device through its local API, five a second, over its 30 names. RSS from `/proc`, CPU over a minute.
 
 | Moment | Relay: RSS | Device a: RSS | Device b: RSS | CPU (relay / a / b), share of a core |
 |---|---|---|---|---|
