@@ -1719,7 +1719,9 @@ pub fn is_announced(conn: &Connection, id: &Id, name: &str) -> Result<bool, Stor
 }
 
 /// A person read message `id` on this device (decision 2026-10-09 §7.2,
-/// §6): `log` at a terminal, with yes, marks what it printed. The mark is
+/// §6): `log` at a terminal, with yes, marks what it printed, and a display
+/// that a person turned on marks one message (decision 2026-12-26 (a
+/// display), rule 3). The mark is
 /// the device's own, said to the other devices in its list of a person's
 /// reads (decision 2026-10-25, rule 1), and it goes with its message's
 /// row. Its order is the table's rowid: the newest is the highest. In the
@@ -1732,7 +1734,7 @@ pub fn mark_read_by_a_person(conn: &Connection, id: &Id) -> Result<bool, Storage
 }
 
 /// Whether a person has read message `id` on this device (decision
-/// 2026-10-09 §7.2): only `log` at a terminal, with yes, marks it.
+/// 2026-10-09 §7.2): [`mark_read_by_a_person`] says what marks it.
 pub fn is_read_by_a_person(conn: &Connection, id: &Id) -> Result<bool, StorageError> {
     let held: i64 = conn.one_row(
         "SELECT COUNT(*) FROM message_read_by_a_person WHERE id = ?1",

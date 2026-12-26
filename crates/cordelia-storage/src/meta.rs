@@ -259,6 +259,13 @@ pub const MESSAGES_SREAD_AGAIN: &str = "messages.sread_again";
 /// decision 2026-10-10 §14, "lists stored before the upgrade").
 pub const MESSAGES_SREAD_LISTS_READ: &str = "messages.sread_lists_read";
 
+/// JSON object of a person's display on this device (`cordelia_api::display`,
+/// decision 2026-12-26 (a display), section 3): whether a person turned it
+/// on, how many messages it marked as read by them, and when it last did.
+/// Nothing of it travels, and no change of the person's devices takes it
+/// away.
+pub const MESSAGES_DISPLAY: &str = "messages.display";
+
 /// Present once what the database's free pages held was written over
 /// (`crate::db::free_pages_written_over`, decision 2026-12-23 (forgetting),
 /// rule 5).

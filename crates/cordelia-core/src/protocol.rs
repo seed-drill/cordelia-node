@@ -2675,6 +2675,11 @@ pub const AGENT_MESSAGE_SUBJECT_CHARS: usize = 80;
 /// and an owner and a repository of usual lengths.
 pub const AGENT_MESSAGE_AGENT_NAME_CHARS: usize = 48;
 
+/// The `schema` of the object that a person's display reads (decision
+/// 2026-12-26 (a display), section 2). It goes up where a field goes away
+/// or comes to mean something else, and stays where one is added.
+pub const AGENT_MESSAGE_DISPLAY_SCHEMA: u32 = 1;
+
 /// How long `cordelia msg summary` has, in all, from the moment it reads
 /// its clock (decision 2026-10-09 §4.1): a hook runs on every prompt, and
 /// must never hold an agent up.
@@ -5059,6 +5064,7 @@ mod tests {
         assert_eq!(AGENT_MESSAGE_SUBJECT_CHARS, 80);
         assert_eq!(AGENT_MESSAGE_AGENT_NAME_CHARS, 48);
         assert_eq!(AGENT_MESSAGE_SUMMARY_WAIT_MS, 100);
+        assert_eq!(AGENT_MESSAGE_DISPLAY_SCHEMA, 1);
         assert_eq!(AGENT_MESSAGE_HOOK_INPUT_WAIT_MS, 20);
         assert_eq!(AGENT_MESSAGE_HOOK_INPUT_MAX_BYTES, 65_536);
         // The wait for a hook's input is within the summary's time.

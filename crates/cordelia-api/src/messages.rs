@@ -30,7 +30,8 @@
 //!   signer and of the device's own messages, and marks read by a person
 //!   what the command printed, after a yes, writing the device's list of a
 //!   person's reads in the same write: the act that ends a hold, on every
-//!   device (§6, §7.2).
+//!   device (§6, §7.2). A display that a person turned on marks through it
+//!   too ([`crate::display`]).
 //! - **`allow`** ([`allow_of`], decision 2026-10-25, rule 2) answers the
 //!   look of a pair, and sets a bound for it after a yes: the other act of
 //!   a person at a terminal.
@@ -38,7 +39,8 @@
 //! **Text that another device chose** is cleaned by one function
 //! ([`cleaned`]): the set of §4.1, seven Unicode general categories and
 //! the characters that render as nothing, is taken out of a name, a label, a subject and a link, and a body's are shown
-//! as escapes by the command ([`taken_out`]).
+//! as escapes ([`body_shown`]): by the command, and here for a person's
+//! display ([`crate::display`]).
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -62,6 +64,7 @@ use cordelia_storage::meta;
 
 use crate::at_relays::{Stands, messages_channel, stands};
 use crate::commands::{asked, refused};
+use crate::display::Display;
 use crate::error::ApiError;
 use crate::marks;
 use crate::person::{PersonError, in_one, who_counts};
@@ -133,6 +136,21 @@ pub fn shows_nothing(c: char) -> bool {
 /// command prints one.
 pub fn cleaned(text: &str) -> String {
     text.chars().filter(|c| !taken_out(*c)).collect()
+}
+
+/// A body as it is shown (decision 2026-10-09 §4.1): every character of
+/// the set but line feed and tab as an escape (`char::escape_default`, so
+/// U+202E is `\u{202e}`), and a `\` as `\\`, so that a body cannot write
+/// what reads as an escape.
+pub fn body_shown(body: &str) -> String {
+    body.chars()
+        .flat_map(
+            |c| match (taken_out(c) && !matches!(c, '\n' | '\t')) || c == '\\' {
+                true => c.escape_default().collect::<Vec<char>>(),
+                false => vec![c],
+            },
+        )
+        .collect()
 }
 
 /// The first `most` Unicode scalar values of `text`, and whether there
@@ -1128,6 +1146,9 @@ pub struct Counts {
     pub overwritten: u64,
     /// The device has no place for messages (§2.1).
     pub no_place: bool,
+    /// Whether a person turned the display on here, and what it marked
+    /// (decision 2026-12-26 (a display), rule 5).
+    pub display: Display,
 }
 
 /// The `messages` object of the status at `now` by the node's clock
@@ -1207,6 +1228,7 @@ pub fn status_of(
             held_back: kept(held::held_back_in_all(conn, now))?,
             overwritten: kept(held::overwritten_in_all(conn))?,
             no_place: own_channels.no_place(),
+            display: Display::of(conn)?,
         }))
     })
 }
@@ -1231,6 +1253,7 @@ impl Counts {
             "held_back": self.held_back,
             "overwritten": self.overwritten,
             "no_place": self.no_place,
+            "display": self.display.answered(),
         })
     }
 }
@@ -1264,7 +1287,7 @@ impl BoundSaid {
 }
 
 /// A moment by the node's clock in RFC 3339.
-fn rfc3339(at: i64) -> String {
+pub(crate) fn rfc3339(at: i64) -> String {
     chrono::DateTime::from_timestamp(at, 0)
         .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         .unwrap_or_default()
@@ -1430,6 +1453,9 @@ pub struct Log {
     /// Whether sync is on: where it is off, the other devices hear of what
     /// was marked once it is on.
     pub sync_on: bool,
+    /// What a display marked on this device (decision 2026-12-26 (a
+    /// display), rule 5).
+    pub display: Display,
 }
 
 /// What a request asks of `log`.
@@ -1796,6 +1822,7 @@ fn log_in(
         sync_on: meta::get(conn, meta::SYNC_CLAUDE_DIR)
             .map_err(PersonError::from)?
             .is_some(),
+        display: Display::of(conn)?,
     })
 }
 
@@ -1948,6 +1975,7 @@ impl Log {
             "not_every_device": ids(&self.not_every_device),
             "not_known_read": not_known_read,
             "marked": self.marked,
+            "display": self.display.answered(),
         })
     }
 }
@@ -1965,7 +1993,7 @@ pub struct LogRequest {
 }
 
 /// A whole message's ID from its 32 hex characters.
-fn whole_id(given: &str) -> Option<Id> {
+pub(crate) fn whole_id(given: &str) -> Option<Id> {
     let bytes = hex::decode(given).ok()?;
     bytes.try_into().ok()
 }
@@ -2168,7 +2196,7 @@ pub async fn allow(
 /// A refusal by its word (decision 2026-10-09 §4.3): a conflict, whose
 /// error's code is the word, with what the command needs to print its
 /// line beside it.
-fn refused_with(word: &str, says: &str, details: Value) -> HttpResponse {
+pub(crate) fn refused_with(word: &str, says: &str, details: Value) -> HttpResponse {
     HttpResponse::Conflict().json(json!({
         "error": { "code": word, "message": says },
         "refused": details,
@@ -2177,7 +2205,7 @@ fn refused_with(word: &str, says: &str, details: Value) -> HttpResponse {
 
 /// [`refused_with`] for a refusal of the sender's, or of the lookup of an
 /// ID: what each line names is beside its word.
-fn refusal(conn: &Connection, why: &Refused) -> Result<HttpResponse, ApiError> {
+pub(crate) fn refusal(conn: &Connection, why: &Refused) -> Result<HttpResponse, ApiError> {
     let details = match why {
         Refused::NotApplied => json!({ "why": why_not_applied(conn).map_err(refused)? }),
         Refused::NoSuchName(name) => json!({ "name": name }),
@@ -2253,7 +2281,7 @@ pub(crate) fn lists_read(db: &Connection, state: &AppState) {
     }
 }
 
-fn db_of(state: &AppState) -> cordelia_core::lock::TimedGuard<'_, Connection> {
+pub(crate) fn db_of(state: &AppState) -> cordelia_core::lock::TimedGuard<'_, Connection> {
     state.db.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -4960,10 +4988,11 @@ mod tests {
             "overwritten",
             "no_place",
             "hold",
+            "display",
         ] {
             assert!(answered.get(key).is_some(), "{key}");
         }
-        assert_eq!(answered.as_object().unwrap().len(), 11);
+        assert_eq!(answered.as_object().unwrap().len(), 12);
         assert_eq!(answered["hold"], crate::bounds::usual());
         // A message refused whose 30 days are up waits no more, and is
         // refused of those that wait no more, until the hourly task.
