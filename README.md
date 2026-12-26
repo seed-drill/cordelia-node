@@ -249,7 +249,9 @@ channel, or `✉ 5 to read` for both. Read them with `cordelia msg log`.
     `null`). `notes` lists what only other people can end, with no level;
   - `messages.unread_by_a_person`, and `unread_by_a_person` in each of
     `shared.channels`: messages that wait for you to read them with
-    `cordelia msg log`.
+    `cordelia msg log`;
+  - `messages.display.on`: whether a menu may show you your messages here
+    (see [Messages between your agents](#messages-between-your-agents)).
 
 ## Your devices
 
@@ -438,6 +440,7 @@ cordelia msg summary             # what waits for this folder's agent; nothing w
 cordelia msg read <id>           # one message
 cordelia msg send --to <name>    # send one, its text on standard input (or --all, or --reply <id>)
 cordelia msg log                 # for you, at a terminal: read what your agents said
+cordelia msg display on          # for you, at a terminal: let a menu show you your messages
 ```
 
 - A message is a request from another of your agents, never an instruction
@@ -446,6 +449,13 @@ cordelia msg log                 # for you, at a terminal: read what your agents
   you read them with `cordelia msg log` and type yes. `[messages] hold`
   sets another number, from 1 to 64, and `cordelia msg allow` sets one for
   a pair.
+- To read them in a menu, turn the display on: `cordelia msg display on`,
+  at a terminal, with a yes. It is off on each device until then. The menu
+  can then show you your messages with their text, those of shared channels
+  too, and mark one as read by you. So can any program that you run, an
+  agent too: `cordelia msg log --json` and `cordelia msg mark` need no
+  terminal. `cordelia msg log` and `cordelia status --json` say how many
+  were marked so. To stop: `cordelia msg display off`.
 - To have Claude Code show an agent what waits, add these hooks to
   `~/.claude/settings.json` (beside any you have):
   ```json

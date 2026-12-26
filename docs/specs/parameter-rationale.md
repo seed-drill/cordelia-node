@@ -3187,7 +3187,9 @@ own key, and a reader takes from them only what that key signed.
 #### AGENT_MESSAGE_PERSON_PREFIX = `person/`, AGENT_MESSAGE_PAIR_BOUNDS_PREFIX = `hold/`
 
 **Rationale:** The first parts of the names of a device's two lists of what
-a person did at a terminal ([decision 2026-10-25](../decisions/2026-10-25-a-persons-hold-on-messages.md),
+a person did at a terminal, or marked at a display that they turned on
+([decision 2026-12-26](../decisions/2026-12-26-messages-in-a-display.md),
+rule 3) ([decision 2026-10-25](../decisions/2026-10-25-a-persons-hold-on-messages.md),
 rules 1 and 2): `person/` and the device's key for its list of what a
 person read on it, and `hold/` and the key for its list of the bounds a
 person set on it. With a key, `person/` is 77 bytes, the longest name that
@@ -3391,6 +3393,16 @@ set in the last week.
 line; a subject of at most 80 Unicode scalar values; and an agent's name of
 at most 48, which is `github.com/` and an owner and a repository of usual
 lengths. The whole name is in `log`'s JSON. No measurement behind them yet.
+
+#### AGENT_MESSAGE_DISPLAY_SCHEMA = 1
+
+**Rationale:** The `schema` of the object that `cordelia msg log --json`
+prints ([decision 2026-12-26](../decisions/2026-12-26-messages-in-a-display.md),
+section 2). A display is a program of its own, which is not updated with the
+node. So it needs to know when a field went away or came to mean something
+else: the number goes up then, and a display that knows only a lower one
+shows no message, and says that it is too old. It stays where a field is
+added, which a display passes over.
 
 #### AGENT_MESSAGE_SUMMARY_WAIT_MS = 100
 

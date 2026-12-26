@@ -1,7 +1,7 @@
 # Decision: a person reads their messages in a display
 
 **Date**: 2026-12-26
-**Status**: Accepted by the owner on 26 December: one switch, the read, the mark, and that a mark counts for a hold. Nothing is built.
+**Status**: Accepted by the owner on 26 December: one switch, the read, the mark, and that a mark counts for a hold. Built in `v0.2.0-beta.2`.
 **Cited as**: "decision 2026-12-26 (a display), rule 3".
 **Amends**: section 5 lists what changes in other records.
 

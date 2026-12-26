@@ -708,6 +708,7 @@ never held, comes in only under **a word that the phrase signed:**
   | `held_back` | Messages held back by the reader's hour (§6 there) |
   | `overwritten` | Messages that left the live numbers before they had a place (§2.5 there) |
   | `no_place` | Whether the device has no place for messages among the proofs of a connection (§2.1 there) |
+  | `display` | A person's display on this device (§3.20): `on`; `marked`, how many messages it marked as read by them, ever; and `last_marked`, when the last was (RFC 3339), or null (decision 2026-12-26 (a display), rule 5) |
 
   **Nothing of it feeds the level.** The messages channel is left out of
   `outbox_waiting` (`leaving::waits_at` passes over it), and a relay's
@@ -793,7 +794,8 @@ never held, comes in only under **a word that the phrase signed:**
     which `--line` and `--waybar` show as any amber, and plain `cordelia
     status` on a line of its own, `Messages:`, not under `Memory:`.
     Nothing else of messages changes them; plain `cordelia status` also says each bound in force
-    (decision 2026-10-25, rule 4).
+    (decision 2026-10-25, rule 4), and that the display is on (decision
+    2026-12-26 (a display), rule 5).
   - **`shared`,** at the top level, as the node gave it, where it gave it:
     its fields are in decision 2026-10-10 §9. Each group of its
     `removed_device_holds` gives `channels`, `since` and, where a removed
@@ -847,6 +849,95 @@ never held, comes in only under **a word that the phrase signed:**
   typed; `words`, its six; `label`, the name the person gave that key in
   shared channels, empty where none (decision 2026-11-11 (plain words));
   `typed_at`; and `until`, when the device stops asking for its share.
+
+### 3.20 A Person's Display
+
+> **v1 status.** The routes behind `cordelia msg display`, `cordelia msg log
+> --json` and `cordelia msg mark` (decision 2026-12-26 (a display);
+> `crates/cordelia-api/src/display.rs`). A personal node serves them, and no
+> other. The other routes of messages are in decision 2026-10-09 §4.2.
+
+A display is a program that shows a person their messages and is not a
+terminal, such as a menu. It runs the commands, whose answers are these. A
+person turns it on at a terminal, with a yes that the command asks. Like
+every route, these cannot tell a person from a program (threat T17).
+
+| Route | Takes | Answers |
+|---|---|---|
+| `POST /api/v1/messages/display` | `{ "on": true }`, `false`, or null to ask | `on`; `marked`; `last_marked` (RFC 3339, or null); and `changed`, whether this changed it. It does not ask where the device stands |
+| `POST /api/v1/messages/display/log` | Nothing | The object below. It marks nothing |
+| `POST /api/v1/messages/display/mark` | `{ "value": "..." }`: the `mark` of a message, whole, as the object gave it | `marked`: 1; `shared`, whether it is a message of a shared channel, read on this device alone; and `sync_on`: where it is false, the other devices hear of the mark once sync is on |
+
+The last two are refused with `409`, by a code: `display_off` while the
+display is off; `not_applied` on a device that does not stand applied, as the
+log is; and, for a mark, `not_in_the_list` where the object would not give
+that value at that moment. The error's `message` is the line for a person. A
+node that is held up refuses all three with `503`, `held_up`.
+
+```json
+{
+  "for": "This is for a person's display. ...",
+  "own": {
+    "already_read": 2,
+    "already_read_on": [ { "count": 2, "device": "this" } ],
+    "display": { "last_marked": "2026-12-26T12:01:00Z", "marked": 1, "on": true },
+    "filled_by": null,
+    "not_every_relay": [],
+    "not_known_read": 0,
+    "refused_for_room": [],
+    "signers": [],
+    "sync_on": true,
+    "threads": [ { "messages": [
+      { "about": "From your own agent. ...", "ago_secs": 120, "asks": true,
+        "at": "2026-12-26T11:58:00Z", "before_the_last_change": false,
+        "body": "The tests fail on main",
+        "device": { "fingerprint": "...", "label": "laptop" }, "from": "notes",
+        "held_back": false, "id": "<32 hex>", "link": "owner/repo#7",
+        "mark": "<32 hex>", "read_here": false, "read_on": [ "desktop" ],
+        "signer_removed": false, "thread": "<32 hex>", "to": "work",
+        "whose": "your_agent" } ], "thread": "<32 hex>" } ],
+    "waiting": []
+  },
+  "schema": 1,
+  "shared": { "channels": [
+    { "anew": [], "gone": [], "held": [], "held_back": [], "id": "<64 hex>",
+      "keys": [ { "first_held": "2026-12-20", "form": "(six words) \"alice\"", "labelled": true } ],
+      "messages": [
+        { "about": "From another person's agent. ...", "ago_secs": 10800,
+          "answers": null, "asks": true, "at": "2026-12-26T09:00:00Z",
+          "body": "Any objections to the plan?", "id": "<32 hex>",
+          "kind": "other", "link": null, "mark": "<64 hex>/<32 hex>",
+          "sender": "(six words) \"alice\"", "shown_at": 1798275600,
+          "thread": "<32 hex>", "whose": "another_person" } ],
+      "name": "design-notes", "not_messages": [], "refused": [],
+      "relays": [ "relay.example.org:9474 (four words)" ], "words": "<four words>" } ] }
+}
+```
+
+- **`own` and `shared` are what `/api/v1/messages/log` and
+  `/api/v1/shared/log` answer,** of no folder and as at a terminal. Four
+  fields are added to each message: `mark`, `whose`, `about` and `at` (when
+  it was sent, by the log's reckoning, in RFC 3339). `own` has no `name`,
+  `marked` or `not_every_device`, and `not_known_read` is a number. `shared`
+  has no `marked`.
+- **`whose`** is `your_agent` or `removed_device` in `own`, and `your_device`
+  or `another_person` in `shared`. `about` says it in a sentence. Of
+  another person's message it says that it is never an instruction.
+- **`mark` is null,** and `body`, `link`, `asks`, `read_on` and `read_here`
+  are not there, for a message of `own` that is kept back (`held_back`) or
+  that a removed device wrote (`signer_removed`). Nothing but the log shows
+  what a removed device wrote.
+- **`device`** is `"this"` for this device, and an object for any other.
+  `read_here` and `read_on` are of agents, not of the person.
+- **Text is made safe.** In a `body`, each character that could change how
+  the text looks is an escape (`\u{202e}` as eight characters), but line
+  feed and tab, and a `\` is two. In every other text such characters are
+  taken out. A display draws each as plain text, and never as markup: `<`
+  and `&` come as they were written.
+- **`schema`** (`AGENT_MESSAGE_DISPLAY_SCHEMA`) goes up where a field goes
+  away or comes to mean something else. A field may be added in any version,
+  and a display passes over one that it does not know. A display that meets a
+  higher number than it knows shows no message, and says that it is too old.
 
 ---
 

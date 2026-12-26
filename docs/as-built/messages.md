@@ -16,6 +16,7 @@ command acts as the agent of the folder it runs in
 - `msg summary` is for an agent's hook. It prints nothing when nothing waits, and nothing on any error. It prints a line for each of up to five new messages, with the first line of its text (cut at 80 characters), once each, and after that only counts them.
 - `msg read <id>` prints one message between two lines that say whose it is, and marks it read by this folder's agent on every device of yours.
 - `msg log` is for you at a terminal (see the hold below).
+- `msg display`, `msg log --json` and `msg mark` are for a menu that shows you your messages (see the display below).
 - After a change of your devices, `msg log` counts in one line the messages that this device sent before it and that no agent is known to have read. `-v` lists each, with its recipient and its subject (`not_known_read` in `crates/cordelia-api/src/messages.rs`).
 
 What is printed is put before an agent, so a body sits inside a frame and
@@ -49,9 +50,20 @@ the hold are shown on it and no person has read them. A person's read
 counts on every device of yours.
 
 - The usual hold is **`[messages] hold`**, from 1 to 64, and **50** where it is not set. The configuration is refused outside that range. It holds for shared channels as for your own agents (decision 2026-10-25, rule 4). The constant `AGENT_MESSAGE_PAIR_HOLD_DEFAULT` is in `crates/cordelia-core/src/protocol.rs`.
-- **To end a hold,** run `cordelia msg log` at a terminal. It lists the messages you have not read, on any device, and asks whether to mark them read by you. Yes writes your read to the messages channel.
+- **To end a hold,** run `cordelia msg log` at a terminal. It lists the messages you have not read, on any device, and asks whether to mark them read by you. Yes writes your read to the messages channel. A mark at the display does the same for one message (see the display below).
 - **`cordelia msg allow <a> <b> <n>|any [--for <time>]`** (or `<a> --all`) sets another bound for one pair, at a terminal, after a yes. `n` is 1 to 64, or `any` (no hold; the hourly limits still apply). `--for` is from 1 minute to 7 days; 8 hours where none is given. The latest bound you set, on any device, decides; it ends by itself. `cordelia status` says each bound. A removal clears them all (`bounds.rs`, `allow`, `in_force`).
 - Any program that runs as you can set a bound through the API. Only the command asks you first.
+
+## The display: your messages in a menu
+
+A menu can show you your messages, once you turned that on (decision
+2026-12-26 (a display); `crates/cordelia-api/src/display.rs`).
+
+- **`cordelia msg display on`** asks a yes at a terminal. It is off on each device until then, and nothing of it travels. `msg display off` needs no terminal, and `msg display` says whether it is on. While it is off, the node refuses the next two.
+- **`cordelia msg log --json`** prints what `msg log` shows at a terminal, as one JSON object: the messages of every agent here and of every shared channel that you have not read. It marks nothing. It leaves out what a removed device wrote, and says that such a message is there. Each message says whose it is, in a word (`whose`) and in a sentence (`about`). The form is in `docs/specs/channels-api.md`, section 3.20.
+- **`cordelia msg mark <value>`** marks one message as read by you. The value is the message's `mark`, whole. It is the mark of a yes at `msg log`: it counts for the hold, and on your other devices for a message between your own agents. A message that is not in the list at that moment is refused.
+- `msg log` says how many messages were marked so on this device, and when the last was. `status --json` has the same in `messages.display`. The count never starts again.
+- An agent must not use any of the three. Any program that runs as you can: that is what the yes says.
 
 ## Shared channels with other people
 
