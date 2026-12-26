@@ -2,7 +2,8 @@ name: Scale, the small runs
 
 # Manual only. Section 6's tests 4 and 5 of the scale test (decision
 # 2026-10-22): two relays and seven devices on loopback, some minutes each
-# and one after the other, in a release build as the record runs a stage.
+# and one after the other, in a release build (with glibc: a stage itself
+# runs only on the static build that a release ships).
 # They return at once unless CORDELIA_SCALE_SMALL is set, so the job of
 # ignored tests in ci.yml passes over them. A run on a runner that is
 # busy with other work is INVALID for the machine (§6, rule 5), and test

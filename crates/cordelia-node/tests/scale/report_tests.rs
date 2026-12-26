@@ -343,23 +343,30 @@ impl Default for Takes<'_> {
 }
 
 fn bar_4_with(takes: Takes) -> Line {
+    bar_4_of_kinds(&[takes])
+}
+
+fn bar_4_of_kinds(kinds: &[Takes]) -> Line {
     let (_dir, run) = made_up();
     all_running(&run, 0.0);
     window(&run, 0.0, 200.0);
-    let mut lines = histogram(
-        &format!("{LOCK}_wait_microseconds"),
-        takes.kind,
-        takes.waits,
-        takes.wait_over,
-        takes.wait_most,
-    );
-    lines.extend(histogram(
-        &format!("{LOCK}_hold_microseconds"),
-        takes.kind,
-        takes.holds,
-        takes.hold_over,
-        takes.hold_most,
-    ));
+    let mut lines = Vec::new();
+    for takes in kinds {
+        lines.extend(histogram(
+            &format!("{LOCK}_wait_microseconds"),
+            takes.kind,
+            takes.waits,
+            takes.wait_over,
+            takes.wait_most,
+        ));
+        lines.extend(histogram(
+            &format!("{LOCK}_hold_microseconds"),
+            takes.kind,
+            takes.holds,
+            takes.hold_over,
+            takes.hold_most,
+        ));
+    }
     let zero: Vec<(&str, f64)> = lines.iter().map(|(k, _)| (k.as_str(), 0.0)).collect();
     let after: Vec<(&str, f64)> = lines.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     relay_at(&run, 0, 0.0, Some(&zero));
@@ -479,6 +486,26 @@ fn the_count_over_1_ms_settles_a_hold_p99_in_the_bucket_that_holds_the_bar() {
     let two = at(2.0);
     assert_eq!(two.verdict, Verdict::Fail, "{}", two.figure);
     assert!(two.figure.contains("2 of 100 over 1 ms"), "{}", two.figure);
+}
+
+/// Of two kinds with their hold p99 in one bucket, the line names the one
+/// that fails, whichever comes first: short shows, read first, pass with
+/// one hold in 100 over 1 ms, and pulls fail with two.
+#[test]
+fn a_line_that_fails_names_the_kind_that_does() {
+    let of = |kind, over: &'static [(u64, f64)]| Takes {
+        kind,
+        holds: &[(64, 98.0), (1024, 2.0)],
+        hold_over: over,
+        ..Takes::default()
+    };
+    let line = bar_4_of_kinds(&[of("show_short", &[(1, 1.0)]), of("pull", &[(1, 2.0)])]);
+    assert_eq!(line.verdict, Verdict::Fail, "{}", line.figure);
+    assert!(
+        line.figure.contains("(pull, fail; 2 of 100 over 1 ms)"),
+        "{}",
+        line.figure
+    );
 }
 
 /// Of a node that does not count over 1 ms, the most held settles a read's

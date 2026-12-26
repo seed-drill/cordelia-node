@@ -1251,7 +1251,7 @@ mod tests {
     }
 
     /// A histogram counts each length in its bucket, sums them, keeps the
-    /// longest, and counts those over 5, 10, 50, 100 and 250 ms.
+    /// longest, and counts those over 1, 5, 10, 50, 100 and 250 ms.
     #[test]
     fn a_histogram_counts_sums_and_keeps_the_longest_and_those_over_each_length() {
         let h = Histogram::default();

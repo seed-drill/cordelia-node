@@ -130,7 +130,7 @@ For each edit: who wrote it, on which device, in which name and file, its size, 
 
 ### 1.4 The two measurements taken for this record
 
-Both were throwaway, run on a machine of 4 vCPU and 15 GiB, smaller than the build machine, from the release build of 0.2.0-alpha.14. Neither is committed.
+Both were throwaway, run on a machine of 4 vCPU and 15 GiB, smaller than the build machine, from a release build of 0.2.0-alpha.14, with glibc. Neither is committed.
 
 **One: the cost at a relay's store of the requests a device makes, at many channels.** A relay's own store (`cordelia-storage`, `relay.rs`) in a database file, filled through `relay::take` with checked entries: 8 entries of about 400 bytes of text in each channel (content padded to 512 bytes, counted at 1,536), one channel for each address so that the allowance did not refuse them. At each size, 5,000 pulls of channels chosen across the store; 500 sums of the room; 300 entries taken that each grow a channel (each its own write, as a push is); and 300 short shows of an entry held. The figures are µs, p50 and p99.
 
@@ -147,7 +147,7 @@ What it says:
 - **The room's sum grows with the channels held,** about 29 ns each, and a take that grows a channel pays it, beside the write itself (about 200 µs, most of it the commit). At stage 500 (2,740 channels) a growing take costs about 0.45 ms. At 30,000 channels the sum is most of a take.
 - What a request costs outside the store (the QUIC stream, the frame, the checks of signatures, the rate counts) is not in these figures. That is what the test measures at the relay as a whole.
 
-**Two: the memory of one device and of one relay, at rest and under a small load.** The real-process harness, with this build's release binary: one relay and two devices of one person, each device with 30 names mapped (the heavy profile of section 2), and then 600 entries of about 2 KB published on one device through its local API, five a second, over its 30 names. RSS from `/proc`, CPU over a minute.
+**Two: the memory of one device and of one relay, at rest and under a small load.** The real-process harness, with a release build of that day (with glibc): one relay and two devices of one person, each device with 30 names mapped (the heavy profile of section 2), and then 600 entries of about 2 KB published on one device through its local API, five a second, over its 30 names. RSS from `/proc`, CPU over a minute.
 
 | Moment | Relay: RSS | Device a: RSS | Device b: RSS | CPU (relay / a / b), share of a core |
 |---|---|---|---|---|
@@ -371,7 +371,7 @@ A stage passes where every bar below holds, on each of three runs of it (section
 It is a test file of the real-process harness, `crates/cordelia-node/tests/scale.rs`. Its run is marked `#[ignore]`, and where `CORDELIA_SCALE_STAGE` is not set it says so and returns at once, so that the CI job that runs the ignored tests does not start a run of hours. Its tests of itself are section 6's. It uses `tests/common/mod.rs` for what that file offers (the pseudo-terminal, the API calls, the checks of where a node dials), and writes its own configurations (rule 2 of section 4.3).
 
 ```bash
-cargo build --release -p cordelia-node
+CARGO_BUILD_TARGET=x86_64-unknown-linux-musl \
 CORDELIA_SCALE_STAGE=100 CORDELIA_SCALE_SEED=1 CORDELIA_SCALE_OUT=/path/to/out \
   cargo test --release -p cordelia-node --test scale a_stage_of_the_scale_test -- --ignored --nocapture
 ```
@@ -412,7 +412,7 @@ In `CORDELIA_SCALE_OUT`:
 - `pids`: the pids the run started.
 - Each node's log, where `CORDELIA_E2E_KEEP` is set.
 
-**The report is made again from a run's folder.** A stage runs about three hours, and the report's reading of a bar is corrected now and then (bars 2, 3, 6, 7, 9 and 15, and bar 4's count over 10 ms, so far). Without the inputs, each correction meant running again every stage run before it, to judge it by the reading corrected. With them, the harness of the correction reads the folder and writes `SUMMARY-again.md` beside the first:
+**The report is made again from a run's folder.** A stage runs about three hours, and the report's reading of a bar is corrected now and then (bars 2, 3, 6, 7, 9 and 15, and bar 4's counts over 10 ms and over 1 ms, so far). Without the inputs, each correction meant running again every stage run before it, to judge it by the reading corrected. With them, the harness of the correction reads the folder and writes `SUMMARY-again.md` beside the first:
 
 ```bash
 CORDELIA_SCALE_REPORT_FROM=/path/to/out/stage-100-seed-1-relays-2 \

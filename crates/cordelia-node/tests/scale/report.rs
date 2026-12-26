@@ -1756,6 +1756,13 @@ fn worse(a: Verdict, b: Verdict) -> Verdict {
     }
 }
 
+/// Whether a kind's p99 and its verdict are to be named before those named
+/// so far: the longer p99, and of two in one bucket the worse verdict, so
+/// that a line that fails names a kind that does.
+fn is_worse((p99, judged): (u64, Verdict), (named, verdict): (u64, Verdict)) -> bool {
+    p99 > named || (p99 == named && worse(verdict, judged) != verdict)
+}
+
 fn bar_4(read: &Read) -> Line {
     let keep = |t0: f64, t1: f64| !read.is_apart(t0, t1);
     let mut said = Vec::new();
@@ -1817,7 +1824,7 @@ fn bar_4(read: &Read) -> Line {
                     true => &mut worst_wait,
                     false => &mut worst_own,
                 };
-                if w99 > worst.0 {
+                if is_worse((w99, judged), (worst.0, worst.2)) {
                     *worst = (w99, kind, judged, over_10.map(|ten| (ten, n)));
                 }
                 // Only a request's wait is barred (bar 4 (a)): nothing
@@ -1852,7 +1859,7 @@ fn bar_4(read: &Read) -> Line {
                     );
                     let judged = p99_against(n, h[0], 1_000, over_1, most);
                     let h99 = h[0].unwrap_or(u64::MAX);
-                    if h99 > worst_read.0 {
+                    if is_worse((h99, judged), (worst_read.0, worst_read.2)) {
                         worst_read = (h99, kind, judged, over_1.map(|one| (one, n)));
                     }
                     verdict = worse(verdict, judged);
@@ -3507,36 +3514,33 @@ fn measures(s: &mut String, read: &Read, edits: &Edits) {
                 .last()
                 .and_then(|x| metric(x, &format!("{LOCK}_hold_microseconds_max{{{label}}}")))
                 .unwrap_or(0.0);
-            let over = |ms: &str| {
-                rise(
+            // A count that a node of an earlier version does not make is no
+            // count of nothing: "-", and not 0.
+            let over = |what: &str, ms: u64| {
+                rise_counted(
                     &series,
-                    &format!("{LOCK}_hold_microseconds_over{{{label},ms=\"{ms}\"}}"),
+                    &format!("{LOCK}_{what}_microseconds_over{{{label},ms=\"{ms}\"}}"),
                     read.start,
                     read.end,
                     &keep,
                 )
+                .map_or("-".to_string(), |n| format!("{n:.0}"))
             };
             lock.push(format!(
                 "{kind}: {n:.0} takes, wait p50/p99/p99.9 {}/{}/{}, hold p50/p99/p99.9 {}/{}/{}, \
-                 the most held {most:.0} µs, {:.0} over 1 ms, {:.0} over 5 ms, {:.0} over 10 ms \
-                 and {:.0} over 50 ms; {:.0} waits over 10 ms",
+                 the most held {most:.0} µs, {} over 1 ms, {} over 5 ms, {} over 10 ms and {} \
+                 over 50 ms; {} waits over 10 ms",
                 us(w[0]),
                 us(w[1]),
                 us(w[2]),
                 us(h[0]),
                 us(h[1]),
                 us(h[2]),
-                over("1"),
-                over("5"),
-                over("10"),
-                over("50"),
-                rise(
-                    &series,
-                    &format!("{LOCK}_wait_microseconds_over{{{label},ms=\"10\"}}"),
-                    read.start,
-                    read.end,
-                    &keep,
-                )
+                over("hold", 1),
+                over("hold", 5),
+                over("hold", 10),
+                over("hold", 50),
+                over("wait", 10),
             ));
         }
         let _ = writeln!(

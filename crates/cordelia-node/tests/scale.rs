@@ -5,7 +5,7 @@
 //!
 //! A stage is run so (§4.1), and runs for hours. It runs on the build that
 //! a release ships, the static one with musl, and is refused on another
-//! ([`not_what_ships`]):
+//! ([`stage_to_run`]):
 //!
 //! ```bash
 //! CARGO_BUILD_TARGET=x86_64-unknown-linux-musl \
@@ -102,29 +102,39 @@ fn out_for(what: &str) -> (PathBuf, Option<tempfile::TempDir>) {
     }
 }
 
-/// Why `stage` is not run on this build, where it is a stage of the gate and
-/// the build is not of the kind that a release ships. The node under test is
-/// built with this harness, for the same target. A release for Linux is
-/// static, with musl and its allocator; glibc's keeps freed memory in an
-/// arena for each thread, so a relay there held more than half as much again
-/// and grew for hours (decision 2026-10-22, "the release binary").
-fn not_what_ships(stage: Stage, musl: bool) -> Option<&'static str> {
-    (stage != Stage::Small && !musl).then_some(
-        "a stage of the gate runs on the build that a release ships: build for \
-         x86_64-unknown-linux-musl, for example with CARGO_BUILD_TARGET",
-    )
+/// The stage that `said` names, where this build may run it. A stage of the
+/// gate runs only on the build that a release ships, `ships`: with
+/// optimisation, and for Linux static, with musl and its allocator. The node
+/// under test is built with this harness, for the same target. glibc's
+/// allocator keeps freed memory in an arena for each thread, so a relay there
+/// held more than half as much again and grew for hours (decision 2026-10-22,
+/// "the release binary"). The small run tests the harness, on any build.
+fn stage_to_run(said: &str, ships: bool) -> Result<Stage, String> {
+    let stage = Stage::parse(said)?;
+    if stage != Stage::Small && !ships {
+        return Err(format!(
+            "stage {} is of the gate, and runs on the build that a release ships: with --release, \
+             for x86_64-unknown-linux-musl (CARGO_BUILD_TARGET)",
+            stage.name()
+        ));
+    }
+    Ok(stage)
 }
 
+/// Whether this build is of the kind that a release for Linux ships.
+const SHIPS: bool = cfg!(all(target_env = "musl", not(debug_assertions)));
+
 /// A stage of the gate is refused on a build that no release ships, and the
-/// small run, which tests the harness, is not.
+/// small run is not.
 #[test]
 fn a_stage_of_the_gate_runs_only_on_the_build_that_ships() {
     for stage in Stage::ALL {
-        assert_eq!(not_what_ships(stage, true), None);
-        assert_eq!(
-            not_what_ships(stage, false).is_some(),
-            stage != Stage::Small
-        );
+        assert_eq!(stage_to_run(stage.name(), true), Ok(stage));
+    }
+    assert_eq!(stage_to_run("small", false), Ok(Stage::Small));
+    for stage in ["100", "190"] {
+        let why = stage_to_run(stage, false).unwrap_err();
+        assert!(why.contains("x86_64-unknown-linux-musl"), "{why}");
     }
 }
 
@@ -138,10 +148,7 @@ fn a_stage_of_the_scale_test() {
         eprintln!("CORDELIA_SCALE_STAGE is not set: no stage is run (decision 2026-10-22 §4.1)");
         return;
     };
-    let stage = Stage::parse(&stage.to_string_lossy()).unwrap_or_else(|why| panic!("{why}"));
-    if let Some(why) = not_what_ships(stage, cfg!(target_env = "musl")) {
-        panic!("{why}");
-    }
+    let stage = stage_to_run(&stage.to_string_lossy(), SHIPS).unwrap_or_else(|why| panic!("{why}"));
     let seed: u64 = std::env::var("CORDELIA_SCALE_SEED")
         .ok()
         .map(|s| s.parse().expect("CORDELIA_SCALE_SEED is a number"))
