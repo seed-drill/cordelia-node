@@ -509,9 +509,10 @@ pub(crate) enum Commands {
 pub(crate) enum MsgCommand {
     /// What waits for this folder's agent: for an agent's hook
     ///
-    /// It prints nothing when nothing waits, and nothing on any error. It
-    /// prints a message's line, with the first line of its text, once,
-    /// and after that only counts it.
+    /// It prints nothing when nothing waits. It says when the node is not
+    /// running, and prints nothing on any other error. It prints a
+    /// message's line, with the first line of its text, once, and after
+    /// that only counts it.
     #[command(after_long_help = msg_cmd::SUMMARY_HELP)]
     Summary {
         /// The folder whose agent's messages you want
