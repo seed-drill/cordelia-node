@@ -185,6 +185,7 @@ use cordelia_network::messages::{
 };
 use cordelia_network::rate_limit::ByteCounter;
 use cordelia_storage::acts::TypedKey;
+use cordelia_storage::db::one_read;
 use cordelia_storage::entries::{self, Outcome};
 use cordelia_storage::person::State;
 use cordelia_storage::relay::{Mark, NO_MARK};
@@ -1880,6 +1881,7 @@ impl DeviceEntries {
             if let Err(e) = known::note_kept(&db, now) {
                 tracing::debug!(error = %e, "could not note when the change entry came to be kept");
             }
+            let _one = one_read(&db);
             at_relays::kept_id(&db).and_then(|kept| Ok((kept, known::read(&db)?)))
         };
         let (kept, known) = match read {
@@ -2025,6 +2027,7 @@ impl DeviceEntries {
     /// Note what waits at each relay of `relays` that is reached: whether
     /// it is in a class goes by it (decision 2026-10-19 §1).
     fn note_waits(&self, db: &Connection, relays: &[Relay]) {
+        let _one = one_read(db);
         for relay in relays {
             let (id, link) = (relay.id(), relay.link.as_ref());
             let Some(link) = link.filter(|link| link.is_open()) else {
@@ -3121,6 +3124,7 @@ impl DeviceEntries {
             Holds::Lacks
         } else {
             let db = lock(&self.state.db);
+            let _one = one_read(&db);
             let kept = at_relays::kept_id(&db).ok().flatten();
             let known = known::read(&db).unwrap_or_default();
             known::holds(known.of(&relay), kept, Some(link.relay().0))
@@ -3809,6 +3813,7 @@ impl DeviceEntries {
             .passes += 1;
         let read = {
             let db = lock(&self.state.db);
+            let _one = one_read(&db);
             let own = at_relays::channels(&db, &self.state.identity);
             own.and_then(|own| Ok((own, at_relays::kept_id(&db)?)))
         };
@@ -5720,6 +5725,7 @@ impl DeviceEntries {
         };
         let (latest, gone, keys, word_to_come) = {
             let db = lock(&self.state.db);
+            let _one = one_read(&db);
             let latest = at_relays::kept_id(&db).ok().flatten();
             let gone: HashSet<([u8; 32], i64)> = said
                 .into_iter()

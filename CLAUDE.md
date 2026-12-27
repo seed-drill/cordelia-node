@@ -69,6 +69,7 @@ Comments cite a record by its date and section or rule: `decision 2026-10-04 §4
 - `2026-12-24-no-clean-break.md` (no clean break): read this before you change anything that two versions share. From beta.1 on no upgrade needs every device on the same day.
 - `2026-12-25-a-change-on-a-full-disk.md` (full disk): a device gives its relays a change that it could not keep, and its store's log keeps room for one.
 - `2026-12-26-messages-in-a-display.md` (a display): the menu shows a person their messages and marks one as read, once a person turned that on at a terminal. Built in v0.2.0-beta.2.
+- `2026-12-26-what-was-found-stands.md` (what was found stands): three parts of a status stand until a row is written, for a minute at most, and what one hold of the lock reads is read in one transaction.
 
 The design today is 2026-10-04 with 2026-09-30, and the later records that add to them. Each record's Status line says what is built and what it amends. `2026-11-05` is accepted but not built.
 

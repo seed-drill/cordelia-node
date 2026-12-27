@@ -73,17 +73,61 @@ pub fn status_of(
     beside: &Beside,
     now: i64,
 ) -> Result<Option<Value>, PersonError> {
-    Ok(status_read(conn, identity, beside, now)?.map(|(says, _)| says))
+    let says = status_but_repositories(conn, identity, beside, now)?;
+    Ok(says.map(|mut says| {
+        let (own_relays, next_read) = (beside.own_relays, beside.next_read);
+        add_repositories(conn, identity, own_relays, next_read, &mut says, now);
+        says
+    }))
 }
 
-/// [`status_of`], and whether each repository followed could be worked out:
-/// one that could not is said in a line of its own.
-pub(crate) fn status_read(
+/// The view of each repository this device follows (decision 2026-11-06
+/// (joining), rule 7), put into `shared`, the object without them, whose
+/// channels give the unread messages of each. Returns whether each could be
+/// worked out: one that could not is said in a line of its own.
+///
+/// **They are apart because every age in words that a status gives is in
+/// them.** What the rest of the object says stands for a while, and they are
+/// worked out for each answer (decision 2026-12-26 (what was found stands),
+/// rule 4).
+pub(crate) fn add_repositories(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    own_relays: &[OwnRelay],
+    next_read: Option<i64>,
+    shared: &mut Value,
+    now: i64,
+) -> bool {
+    let channels = shared["channels"].as_array().into_iter().flatten();
+    let unread: Vec<([u8; 32], (usize, usize))> = channels
+        .filter_map(|channel| {
+            let id: [u8; 32] = hex::decode(channel["id"].as_str()?).ok()?.try_into().ok()?;
+            let count = |field: &str| channel[field].as_u64().unwrap_or(0) as usize;
+            Some((
+                id,
+                (count("unread_by_an_agent"), count("unread_by_a_person")),
+            ))
+        })
+        .collect();
+    let (repositories, whole) = crate::repository_status::views_read(
+        conn,
+        identity,
+        own_relays,
+        Some(&unread),
+        next_read,
+        now,
+    );
+    shared["repositories"] = repositories.into();
+    whole
+}
+
+/// [`status_of`], without its `repositories` ([`add_repositories`]).
+pub(crate) fn status_but_repositories(
     conn: &Connection,
     identity: &NodeIdentity,
     beside: &Beside,
     now: i64,
-) -> Result<Option<(Value, bool)>, PersonError> {
+) -> Result<Option<Value>, PersonError> {
     in_one(conn, || {
         if stands(conn)? != Stands::Applied {
             return Ok(None);
@@ -246,29 +290,6 @@ pub(crate) fn status_read(
             }));
         }
 
-        // Each repository this device follows (decision 2026-11-06
-        // (joining), rule 7).
-        // The unread messages of each channel, as worked out above.
-        let unread: Vec<([u8; 32], (usize, usize))> = channels
-            .iter()
-            .filter_map(|channel| {
-                let id: [u8; 32] = hex::decode(channel["id"].as_str()?).ok()?.try_into().ok()?;
-                let count = |field: &str| channel[field].as_u64().unwrap_or(0) as usize;
-                Some((
-                    id,
-                    (count("unread_by_an_agent"), count("unread_by_a_person")),
-                ))
-            })
-            .collect();
-        let (repositories, whole) = crate::repository_status::views_read(
-            conn,
-            identity,
-            beside.own_relays,
-            Some(&unread),
-            beside.next_read,
-            now,
-        );
-
         // Each channel owed a reset after the switch (decision 2026-12-16
         // (post-quantum seals), rule 13): one the person made that waits
         // for an ML-KEM key, which the level reads, naming each key that
@@ -342,7 +363,7 @@ pub(crate) fn status_read(
             }
         }
 
-        let says = json!({
+        Ok(Some(json!({
             "channels": channels,
             "typed": typed,
             "paused": paused,
@@ -354,9 +375,7 @@ pub(crate) fn status_read(
             "passed_over": passed_over,
             "past_a_bound": past_a_bound,
             "made_anew_past_a_bound": made_anew_past_a_bound,
-            "repositories": repositories,
-        });
-        Ok(Some((says, whole)))
+        })))
     })
 }
 

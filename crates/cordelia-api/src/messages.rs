@@ -1169,6 +1169,36 @@ pub fn status_of(
     own_channels: &OwnChannels,
     now: i64,
 ) -> Result<Option<Counts>, PersonError> {
+    let (no_place, no_room) = (own_channels.no_place(), own_channels.no_room());
+    status_by(conn, identity, no_place, no_room, now)
+}
+
+/// Give places to the messages that a show at `now` would show, as a status
+/// does at each asking, also where what it says of messages stands (decision
+/// 2026-12-26 (what was found stands), rule 4). A send counts only the messages
+/// with a place, and gives none.
+pub(crate) fn gives_places(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    now: i64,
+) -> Result<(), PersonError> {
+    in_one(conn, || {
+        if stands(conn)? == Stands::Applied {
+            kept(held::give_places(conn, &identity.public_key(), now))?;
+        }
+        Ok(())
+    })
+}
+
+/// [`status_of`], where the device has `no_place` for messages, and a relay
+/// had `no_room` for the messages channel of that ID.
+pub(crate) fn status_by(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    no_place: bool,
+    no_room: Option<[u8; 32]>,
+    now: i64,
+) -> Result<Option<Counts>, PersonError> {
     in_one(conn, || {
         let Some(channel) = messages_channel(conn)? else {
             return Ok(None);
@@ -1206,9 +1236,7 @@ pub fn status_of(
                 unread_by_a_person += 1;
             }
         }
-        let room = room_of(conn, &own, now, |channel| {
-            own_channels.no_room_for_messages(channel)
-        })?;
+        let room = room_of(conn, &own, now, |channel| no_room == Some(*channel))?;
         // The bounds read once, for what is said of them and for the
         // pairs held.
         let rows = kept(held::bounds(conn))?;
@@ -1227,7 +1255,7 @@ pub fn status_of(
             filled_by: room.filled_by,
             held_back: kept(held::held_back_in_all(conn, now))?,
             overwritten: kept(held::overwritten_in_all(conn))?,
-            no_place: own_channels.no_place(),
+            no_place,
             display: Display::of(conn)?,
         }))
     })

@@ -16519,3 +16519,90 @@ async fn a_status_says_a_hold_as_it_begins() {
     let late = watch.join().unwrap().expect("the device holds");
     assert!(late < Duration::from_secs(1), "said {late:?} after");
 }
+
+// ── One read transaction for each hold (decision 2026-12-26 (what was
+//    found stands), rule 6) ──────────────────────────────────────────
+
+/// The statements that ran on the connection which [`ran`] traces.
+static RAN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn ran(sql: &str) {
+    RAN.lock().unwrap().push(sql.trim_start().to_string());
+}
+
+/// **What one hold of the lock reads in one transaction, it only reads:** a
+/// write there would end where an error has nobody to go to. Two devices of one
+/// person and a relay, with a name, messages, a shared channel and something of
+/// each kind to send and to take, make every kind of pass, and are asked each
+/// thing that a status line asks. On both, each transaction that such a hold
+/// begins holds reads alone, and there are many of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_hold_that_reads_in_one_transaction_writes() {
+    use actix_web::test::{TestRequest, call_service, init_service};
+    let relay = relay_started("relay", None);
+    let (mut laptop, mut desktop) = (Device::new("laptop"), Device::new("desktop"));
+    laptop.makes_the_phrase(&phrase());
+    laptop.adds(&desktop);
+    for device in [&mut laptop, &mut desktop] {
+        device.syncs(true);
+        device.holds("notes");
+        device.says_it_syncs("notes");
+        device.connects("relay", &relay).await;
+        device.knows_key_of("relay");
+    }
+    let (_, secret) = laptop.files_shared("review", &[key_of(&relay)]);
+    laptop.writes_anew(&secret, 1);
+    let me = NodeIdentity::from_seed(*laptop.state.identity.seed()).unwrap();
+    for device in [&laptop, &desktop] {
+        device.db().trace(Some(ran));
+    }
+    for round in 1..=3 {
+        laptop.writes("notes", "plan.md", &format!("the plan, {round}"));
+        desktop.writes("notes", "other.md", &format!("something else, {round}"));
+        laptop.writes_message(round, "notes", "for the other device");
+        let said = Entry::from_wire(&shared_message(&me, &secret, round)).unwrap();
+        let said = said.check().unwrap();
+        take(&laptop.db(), &laptop.state.identity, &said, laptop.now()).unwrap();
+        for device in [&laptop, &desktop] {
+            device.passes().await;
+            device.sends().await;
+            device.sends_as_asked().await;
+            let state = actix_web::web::Data::from(device.state.clone());
+            let app = actix_web::App::new()
+                .app_data(state)
+                .configure(cordelia_api::configure_device_routes);
+            let node = init_service(app).await;
+            for asked in [
+                TestRequest::get().uri("/api/v1/status"),
+                TestRequest::post().uri("/api/v1/sync/status"),
+                TestRequest::post().uri("/api/v1/devices/list"),
+            ] {
+                let asked = asked.set_json(serde_json::json!({})).to_request();
+                assert!(call_service(&node, asked).await.status().is_success());
+            }
+        }
+    }
+    for device in [&laptop, &desktop] {
+        device.db().trace(None);
+    }
+    assert_eq!(desktop.text("notes", "plan.md").unwrap(), "the plan, 3");
+    let ran = RAN.lock().unwrap();
+    let reads = ["SELECT", "WITH", "PRAGMA data_version"];
+    let (mut within, mut holds, mut read) = (false, 0, 0);
+    for sql in ran.iter() {
+        match (sql.as_str(), within) {
+            ("BEGIN", false) => within = true,
+            ("COMMIT", true) => (within, holds) = (false, holds + 1),
+            (sql, true) => {
+                assert!(reads.iter().any(|by| sql.starts_with(by)), "{sql}");
+                read += 1;
+            }
+            _ => {}
+        }
+    }
+    assert!(!within, "one was not ended");
+    assert!(
+        holds > 300 && read > 3 * holds,
+        "{holds} holds, {read} reads"
+    );
+}

@@ -12,10 +12,25 @@ use cordelia_crypto::entry::CheckedEntry;
 use cordelia_storage::meta;
 use serde_json::{Value, json};
 
+mod parts;
+
 /// The node of Bob's desktop, who has two more devices, with a shared
 /// channel that each holds; and the removal of his tablet, which the desktop
 /// has not taken.
 fn node() -> (Data<AppState>, CheckedEntry) {
+    let (desktop, removal, now) = desktop();
+    (node_of(desktop, now), removal)
+}
+
+/// A node over the database and the key of `machine`, whose clock says `now`.
+fn node_of(machine: crate::several::Machine, now: i64) -> Data<AppState> {
+    let state = state_of(machine);
+    state.sync_control.set_now(Some(now));
+    Data::new(state)
+}
+
+/// The desktop of [`node`], the removal, and what the time is then.
+fn desktop() -> (crate::several::Machine, CheckedEntry, i64) {
     let mut s = bob(3);
     let now = s.now + 10;
     holds(&s, 0, 7, "review", now);
@@ -26,9 +41,7 @@ fn node() -> (Data<AppState>, CheckedEntry) {
     }
     let removal = s.change(0, &[0, 1], &[2]);
     let now = s.now + 20;
-    let state = state_of(s.machines.remove(1));
-    state.sync_control.set_now(Some(now));
-    (Data::new(state), removal)
+    (s.machines.remove(1), removal, now)
 }
 
 async fn said(answer: Result<HttpResponse, ApiError>) -> Value {

@@ -57,6 +57,7 @@ use cordelia_crypto::identity::{Holder, Holders, NodeIdentity};
 use cordelia_crypto::share::{Card, Relays};
 use cordelia_crypto::shared::{Anew, Offer, Seal, anew_name};
 use cordelia_crypto::slots::slot_id;
+use cordelia_storage::db::one_read;
 use cordelia_storage::entries;
 use cordelia_storage::follows;
 use cordelia_storage::meta;
@@ -1390,6 +1391,7 @@ pub fn resets_not_read_now(state: &crate::state::AppState) -> Result<Vec<NotRead
     let own_relays = sharing::own_relays(state);
     let refused = state.own_channels.shared_said().offers_refused;
     let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = one_read(&conn);
     resets_not_read(&conn, &state.identity.public_key(), &own_relays, &refused)
 }
 
