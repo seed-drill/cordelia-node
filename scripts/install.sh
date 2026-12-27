@@ -705,12 +705,15 @@ SERVICE
     fi
 }
 
-# On Linux, where the user does not linger, the node stops at logout. Said
+# On Linux, where the user does not linger, the node stops at logout. It
+# also does not start where the system starts with no user session: in WSL2,
+# a slow start of WSL can leave none (issue #458). Said
 # after the start, with the one command that keeps it running.
 NO_LINGER=""
 linger_says() {
     [ -n "$NO_LINGER" ] || return 0
-    echo "The node stops when you log out. To keep it running after you log out, run:"
+    echo "The node runs only while you are logged in. To start it with the machine, and"
+    echo "to keep it running after you log out, run:"
     echo "  sudo loginctl enable-linger $(whoami)"
 }
 
