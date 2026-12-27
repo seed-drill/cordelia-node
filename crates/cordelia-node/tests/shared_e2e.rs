@@ -2816,15 +2816,23 @@ fn added_when_full(all: &[&Node], relay: &Node, from: &Node, device: &Node, name
 }
 
 /// What `cordelia status` says of a reset of `name` that no relay stored, on a
-/// device whose one relay is `relay`: the line, where it says it.
+/// device whose one relay is `relay`: the line, where it says it. `--json`
+/// says the same. Another member's reset can arrive between two answers, so
+/// `--json` is asked before the lines and after them, until both agree.
 fn says_not_read(n: &Node, name: &str) -> Option<String> {
-    let status = n.cli(&["status"]);
+    let held = || holds_of(&status_json(n)).contains(&"shared_reset_not_read".to_string());
+    let (held, status) = loop {
+        let before = held();
+        let status = n.cli(&["status"]);
+        if held() == before {
+            break (before, status);
+        }
+    };
     let said = status
         .lines()
         .find(|line| line.starts_with(&format!("  Shared:    \"{name}\": ")))
         .filter(|line| line.contains(&not_read("removed")) || line.contains(&not_read("left out")))
         .map(str::to_string);
-    let held = holds_of(&status_json(n)).contains(&"shared_reset_not_read".to_string());
     assert_eq!(held, said.is_some(), "{status}");
     said
 }
