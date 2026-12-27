@@ -4,7 +4,7 @@
 
 use super::*;
 
-use actix_web::{App, test as http};
+use actix_web::{App, body::to_bytes, test as http};
 use cordelia_crypto::acts::Subscription;
 use cordelia_crypto::message::{Message, To, message_id};
 use cordelia_storage::messages::{self as held, Opened};
@@ -285,6 +285,12 @@ fn messages_in(read: &Value) -> Vec<&Value> {
         .collect()
 }
 
+/// Whether `read` gives `value` with a message.
+fn gives(read: &Value, value: &str) -> bool {
+    let mut all = messages_in(read).into_iter();
+    all.any(|message| message["mark"] == value)
+}
+
 /// The message of the person's own agents with the ID `id` in `read`.
 fn own_in<'a>(read: &'a Value, id: &Id) -> &'a Value {
     messages_in(read)
@@ -345,7 +351,7 @@ fn a_display_is_given_what_the_log_is_printed_from() {
         for message in thread["messages"].as_array_mut().unwrap() {
             if message["held_back"] == true || message["signer_removed"] == true {
                 let message = message.as_object_mut().unwrap();
-                for field in ["asks", "body", "link", "read_here", "read_on"] {
+                for field in ["asks", "body", "from", "link", "read_here", "read_on", "to"] {
                     message.remove(field);
                 }
             }
@@ -440,32 +446,74 @@ fn each_message_says_whose_it_is() {
     );
 }
 
-/// What a removed device wrote is not in the object, which says that it is
-/// there; nor is it marked, by the whole ID that the store has (rules 2 and
-/// 3). The log's answer has it.
+/// Each text that the writer of message `id` of the person's own agents
+/// chose holds the word `word`, as the store has it: the names of the agents
+/// it is from and to, its link, its body and its subject.
+fn chose(s: &Several, id: &Id, word: &str) {
+    let changed = s[HERE].conn.execute(
+        "UPDATE message_index SET from_name = 'from ' || ?2, to_name = 'to ' || ?2,
+             link = 'owner/' || ?2 || '#7', body = 'body ' || ?2, subject = 'subject ' || ?2
+         WHERE id = ?1",
+        rusqlite::params![&id[..], word],
+    );
+    assert_eq!(changed.unwrap(), 1);
+}
+
+/// What the log's route answers here, as text.
+fn log_said(s: &Several, now: i64) -> String {
+    let here = &s[HERE];
+    let log = own_log(&here.conn, &here.identity, &beside(&[], now), &[]).unwrap();
+    log.answered().to_string()
+}
+
+/// `message` is given with no mark, and with no text that its writer chose
+/// (rule 2): these fields and no other. Its ID and its thread are hex.
+fn says_only_that_it_is_there(message: &Value) {
+    let fields: Vec<&String> = message.as_object().unwrap().keys().collect();
+    assert_eq!(
+        fields,
+        [
+            "about",
+            "ago_secs",
+            "at",
+            "before_the_last_change",
+            "device",
+            "held_back",
+            "id",
+            "mark",
+            "signer_removed",
+            "thread",
+            "whose"
+        ]
+    );
+    assert_eq!(message["mark"], Value::Null);
+    for id in ["id", "thread"] {
+        let id = message[id].as_str().unwrap();
+        assert!(whole_id(id).is_some_and(|whole| hex::encode(whole) == id));
+    }
+}
+
+/// Nothing that a removed device wrote is in the object, which says that
+/// such a message is there: not its body, and not the names of the agents
+/// that it says the message is from and to. Nor is it marked, by the whole ID
+/// that the store has (rules 2 and 3). The log's answer has all of it.
 #[test]
 fn a_display_is_not_given_what_a_removed_device_wrote() {
     let (s, _, now) = of_each_kind();
-    let here = &s[HERE];
+    chose(&s, &REMOVED, "walrus");
+    let said = log_said(&s, now);
+    for text in ["from walrus", "to walrus", "owner/walrus#7", "body walrus"] {
+        assert!(said.contains(text), "{text}: {said}");
+    }
     let given = read(&s, now).unwrap();
     let removed = own_in(&given, &REMOVED);
+    says_only_that_it_is_there(removed);
     assert_eq!(removed["signer_removed"], true);
-    assert_eq!(removed["mark"], Value::Null);
-    for field in ["asks", "body", "link", "read_here", "read_on"] {
-        assert!(removed.get(field).is_none(), "{field}: {removed}");
-    }
-    assert!(!given.to_string().contains("from the tablet"), "{given}");
-    let asked = LogAsked {
-        folder: None,
-        since: None,
-        mark: &[],
-        fetched: true,
-    };
-    let log = messages::log_of(&here.conn, &here.identity, &asked, now, never).unwrap();
-    assert!(log.answered().to_string().contains("from the tablet"));
+    assert_eq!(removed["device"]["label"], "desktop");
+    assert!(!given.to_string().contains("walrus"), "{given}");
 
     refuses(&s, &hex::encode(REMOVED), now);
-    assert!(!held::is_read_by_a_person(&here.conn, &REMOVED).unwrap());
+    assert!(!held::is_read_by_a_person(&s[HERE].conn, &REMOVED).unwrap());
     assert_eq!(kept_of(&s).marked, 0);
 }
 
@@ -638,13 +686,18 @@ fn a_mark_takes_one_message_and_no_other() {
 #[test]
 fn a_message_kept_back_cannot_be_marked() {
     let (s, channel, now) = of_each_kind();
+    // The log's answer has the names of its agents, and not what it says.
+    chose(&s, &KEPT_BACK, "walrus");
+    let said = log_said(&s, now);
+    assert!(said.contains("from walrus") && said.contains("to walrus"));
+    assert!(!said.contains("body walrus"), "{said}");
     let given = read(&s, now).unwrap();
     let back = own_in(&given, &KEPT_BACK);
-    assert_eq!(
-        (&back["held_back"], &back["mark"]),
-        (&json!(true), &Value::Null)
-    );
-    assert!(!given.to_string().contains("kept back"), "{given}");
+    says_only_that_it_is_there(back);
+    assert_eq!(back["held_back"], true);
+    for word in ["walrus", "kept back"] {
+        assert!(!given.to_string().contains(word), "{word}: {given}");
+    }
     let there = value_of(&channel, member(2).public_key(), "kept back there", now);
     let id = there.split_once('/').unwrap().1;
     let conn = &s[HERE].conn;
@@ -715,6 +768,40 @@ async fn a_mark_wakes_the_sender_where_it_wrote_a_list() {
     let own = hex::encode(FROM_DESKTOP);
     assert_eq!(marks(own).await.unwrap().status(), 200);
     assert!(woken().await);
+}
+
+/// A device that cannot show a log refuses the read and the mark as the log
+/// does, with the display on (rule 4): the whole answer is the log's own.
+#[actix_web::test]
+async fn a_device_that_does_not_stand_applied_refuses_as_the_log_does() {
+    use cordelia_storage::person::{State, set_state};
+    let (mut s, channel, now) = of_each_kind();
+    set_state(&s[HERE].conn, State::Removed).unwrap();
+    let state = web::Data::new(state_of(s.machines.remove(HERE)));
+    state.sync_control.set_now(Some(now));
+    let asked = || http::TestRequest::post().to_http_request();
+    let marks = |value: String| mark(asked(), state.clone(), web::Json(MarkRequest { value }));
+    let of_the_log = web::Json(messages::LogRequest {
+        folder: None,
+        since: None,
+        mark: Vec::new(),
+    });
+    let of_the_log = messages::log(asked(), state.clone(), of_the_log).await;
+    let there = value_of(&channel, member(1).public_key(), "from another person", now);
+    let mut answers = Vec::new();
+    for answered in [
+        of_the_log,
+        log(asked(), state.clone()).await,
+        marks(hex::encode(FROM_DESKTOP)).await,
+        marks(there).await,
+    ] {
+        let answered = answered.unwrap();
+        assert_eq!(answered.status(), 409);
+        answers.push(to_bytes(answered.into_body()).await.unwrap());
+    }
+    let said: Value = serde_json::from_slice(&answers[0]).unwrap();
+    assert_eq!(said["error"]["code"], "not_applied");
+    assert!(answers.iter().all(|answer| *answer == answers[0]));
 }
 
 /// Only a personal node has the routes of a display (section 3): a relay

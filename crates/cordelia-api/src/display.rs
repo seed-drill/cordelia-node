@@ -197,35 +197,46 @@ fn whole<T>(conn: &Connection, work: impl FnOnce() -> Result<T, NotDone>) -> Res
     })?
 }
 
-/// The messages to mark as read by a person, as each log is given them.
-#[derive(Default)]
-struct ToMark {
-    own: Vec<Id>,
-    shared: Vec<(String, String)>,
-}
-
-/// What the two logs answer, of no folder and as at a terminal, once each
-/// marked what is `to_mark`.
-fn logs(
+/// What the log of the person's own agents answers, of no folder, once it
+/// marked each of `mark`.
+fn own_log(
     conn: &Connection,
     identity: &NodeIdentity,
     beside: &Beside,
-    to_mark: ToMark,
-) -> Result<(Log, Value), NotDone> {
-    let own = LogAsked {
+    mark: &[Id],
+) -> Result<Log, NotDone> {
+    let asked = LogAsked {
         folder: None,
         since: None,
-        mark: &to_mark.own,
+        mark,
         fetched: beside.fetched,
     };
-    let log = messages::log_of(conn, identity, &own, beside.now, beside.no_room)?;
-    let shared = shared_routes::LogRequest {
+    messages::log_of(conn, identity, &asked, beside.now, beside.no_room).map_err(NotDone::from)
+}
+
+/// What the log of the shared channels answers, of no folder and as at a
+/// terminal, once it marked each of `mark`.
+fn shared_log(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    beside: &Beside,
+    mark: Vec<(String, String)>,
+) -> Result<Value, NotDone> {
+    let asked = shared_routes::LogRequest {
         folder: None,
         terminal: true,
-        mark: to_mark.shared,
+        mark,
     };
-    let shared = shared_routes::log_of(conn, identity, &shared, beside.own_relays, beside.now)?;
-    Ok((log, shared))
+    shared_routes::log_of(conn, identity, &asked, beside.own_relays, beside.now)
+        .map_err(NotDone::from)
+}
+
+/// Refused while the display is off (rule 4).
+fn is_on(conn: &Connection) -> Result<(), NotDone> {
+    match Display::of(conn)?.on {
+        true => Ok(()),
+        false => Err(NotDone::Off),
+    }
 }
 
 /// `msg log --json` (rule 2): what the log shows, as section 2 has it. It
@@ -239,15 +250,12 @@ pub fn read_of(
 }
 
 fn read_in(conn: &Connection, identity: &NodeIdentity, beside: &Beside) -> Result<Value, NotDone> {
-    if !Display::of(conn)?.on {
-        return Err(NotDone::Off);
-    }
-    let (log, shared) = logs(conn, identity, beside, ToMark::default())?;
+    is_on(conn)?;
     let mut read = json!({
         "for": FOR,
-        "own": own_of(&log),
+        "own": own_of(&own_log(conn, identity, beside, &[])?),
         "schema": AGENT_MESSAGE_DISPLAY_SCHEMA,
-        "shared": shared_of(shared),
+        "shared": shared_of(shared_log(conn, identity, beside, Vec::new())?),
     });
     make_safe(&mut read, "");
     Ok(read)
@@ -267,8 +275,13 @@ fn own_of(log: &Log) -> Value {
     own
 }
 
-/// One message there. What it says goes where it is kept back, and where a
-/// removed device wrote it, and nothing can then mark it (rules 2 and 3).
+/// Each text that the writer of a message chose, and what is said of it: not
+/// given where nothing can mark the message (rule 2). The names of its agents
+/// are the writer's too, and may be 200 bytes long.
+const THE_WRITERS: [&str; 7] = ["asks", "body", "from", "link", "read_here", "read_on", "to"];
+
+/// One message there. Nothing can mark one that is kept back, or that a
+/// removed device wrote (rule 3).
 fn own_message(message: &mut Value, logged: &Logged) {
     let whose = match logged.signer_removed {
         true => &REMOVED_DEVICE,
@@ -276,7 +289,7 @@ fn own_message(message: &mut Value, logged: &Logged) {
     };
     let shown = logged.said.is_some() && !logged.signer_removed;
     if !shown {
-        without(message, &["asks", "body", "link", "read_here", "read_on"]);
+        without(message, &THE_WRITERS);
     }
     let mark = shown.then(|| hex::encode(logged.id));
     add(message, whose, mark, logged.shown_at);
@@ -363,7 +376,8 @@ pub struct Marked {
 ///
 /// **It reads twice.** The log's functions also mark, and count, a message
 /// that is marked already. So the first read says whether `value` is given
-/// now, in the same write as the mark.
+/// now, in the same write as the mark. Both are of the one log that `value`
+/// names: the store is held meanwhile, and every other request waits.
 pub fn mark_of(
     conn: &Connection,
     identity: &NodeIdentity,
@@ -379,39 +393,46 @@ fn mark_in(
     beside: &Beside,
     value: &str,
 ) -> Result<Marked, NotDone> {
-    if !gives(&read_in(conn, identity, beside)?, value) {
-        return Err(NotDone::NotListed);
-    }
-    // The read gave it: it is a whole ID, or a channel's and one there.
-    let to_mark = match value.split_once('/') {
-        Some((channel, id)) => ToMark {
-            shared: vec![(channel.into(), id.into())],
-            ..ToMark::default()
-        },
-        None => ToMark {
-            own: whole_id(value).into_iter().collect(),
-            ..ToMark::default()
-        },
+    is_on(conn)?;
+    let named = value.split_once('/');
+    let listed = match named {
+        None => {
+            let log = own_log(conn, identity, beside, &[])?;
+            is_given(&own_of(&log), "threads", value)?;
+            let id: Vec<Id> = whole_id(value).into_iter().collect();
+            own_log(conn, identity, beside, &id)?.list.is_some()
+        }
+        // A shared message's ID goes into no list for the other devices.
+        Some((channel, id)) => {
+            let log = shared_log(conn, identity, beside, Vec::new())?;
+            is_given(&shared_of(log), "channels", value)?;
+            shared_log(conn, identity, beside, vec![(channel.into(), id.into())])?;
+            false
+        }
     };
-    let shared = !to_mark.shared.is_empty();
-    let (log, _) = logs(conn, identity, beside, to_mark)?;
     let mut display = Display::of(conn)?;
     display.marked += 1;
     display.last_marked = Some(beside.now);
     display.keep(conn)?;
     Ok(Marked {
-        shared,
-        sync_on: log.sync_on,
-        listed: log.list.is_some(),
+        shared: named.is_some(),
+        sync_on: meta::get(conn, meta::SYNC_CLAUDE_DIR)
+            .map_err(PersonError::from)?
+            .is_some(),
+        listed,
     })
 }
 
-/// Whether `read` gives `value` with a message.
-fn gives(read: &Value, value: &str) -> bool {
-    list(&read["own"], "threads")
-        .chain(list(&read["shared"], "channels"))
+/// Refused where no message of `log`, whose messages are in the lists of
+/// `lists`, is given with the mark `value` (rule 3).
+fn is_given(log: &Value, lists: &str, value: &str) -> Result<(), NotDone> {
+    match list(log, lists)
         .flat_map(|of| list(of, "messages"))
         .any(|message| message["mark"] == value)
+    {
+        true => Ok(()),
+        false => Err(NotDone::NotListed),
+    }
 }
 
 // ── The routes ───────────────────────────────────────────────────────

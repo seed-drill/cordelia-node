@@ -4225,8 +4225,9 @@ fn a_mark_with_sync_off_says_that_the_other_devices_hear_later() {
 
 /// The person can see that the display is on, and what it marked (rule 5).
 /// Plain `status` has one line while it is on. `status --json` and the log
-/// say how many it marked, from the first on, and when the last was. The
-/// count goes on after the display was turned off and on.
+/// say how many it marked, from the first on, and when the last was. Off
+/// again, the display gives and marks nothing (rule 4), and the count goes on
+/// once it is on.
 #[test]
 fn the_log_and_the_status_say_what_a_display_marked() {
     let (relay, laptop) = alone("laptop", &NAMES, "");
@@ -4262,8 +4263,12 @@ fn the_log_and_the_status_say_what_a_display_marked() {
     let piped = logged(&laptop, "work");
     assert!(!piped.contains(marked_says), "{piped}");
 
-    // Off, the line of the status goes, and the count stays.
+    // Off, the line of the status goes, and the count stays. The node
+    // refuses the read and the mark again, as before it was ever on.
+    let value = mark_of(&laptop, &ids[2]);
     displayed(&laptop, &["display", "off"]);
+    refused_with(&display_in(&laptop, &["log", "--json"]), DISPLAY_OFF);
+    refused_with(&display_in(&laptop, &["mark", &value]), DISPLAY_OFF);
     assert!(!laptop.cli(&["status"]).contains("  Messages:"));
     let display = display_of(&laptop);
     assert_eq!(
