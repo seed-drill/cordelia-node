@@ -1152,8 +1152,7 @@ pub struct Counts {
 }
 
 /// The `messages` object of the status at `now` by the node's clock
-/// (decision 2026-10-09 §8, C13), in one write: working it out gives
-/// places, as a show does (§6). `None` where the device does not stand
+/// (decision 2026-10-09 §8, C13). `None` where the device does not stand
 /// applied: the object is absent then.
 ///
 /// **It is said nowhere but here,** but for one field: `held_pairs` sets

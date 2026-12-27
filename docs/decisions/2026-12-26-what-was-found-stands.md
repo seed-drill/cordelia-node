@@ -23,7 +23,7 @@ A personal node must use less than 1 % of a core in normal use, and answer a sta
 **What waits at the relays, the messages, and the shared channels** (`handlers.rs:302`) **stand while no row was written, and for a minute at most** (`STATUS_PARTS_STAND_SECS`, 60).
 
 - **Two counts of SQLite say so:** the rows that the node changed (`total_changes`), and whether another connection wrote (`data_version`). They are read before the work and outside any transaction, so a write during the work ends the part.
-- **The memory that they read is as it was:** the relays set up, reached and connected, what relays refused, whether the messages channel has a place, and whether the node is held up. The work is given these and no more.
+- **The memory that they read is as it was:** the relays set up, reached and connected, what the shared pass said, whether the messages channel has a place and room at the relays, and whether the node is held up. The work is given these and no more.
 - **A part that could not be read is not kept.**
 - **Each asking gives places to messages first, as today** (`messages.rs:1156`). A send counts only messages with a place, and gives none (`sender.rs:733`). Otherwise a hold could be set late, where one signer sent more than 64 in an hour. It cost under 0.1 ms in the profile, where none waited. Where the places cannot be given, no part stands, and the status says nothing of messages.
 - **The parts end when the next bound on a pair ends.** So the amber of a held pair comes no later than today.
@@ -50,7 +50,7 @@ It is looked at again only if the laptop needs it, with rules 4 and 6 built and 
 
 ## 4. What was measured
 
-Saved by throw-away builds on the same kept nodes, in per cent of the released build's processor time:
+Saved on the same kept nodes, in per cent of the released build's processor time (commit ae32700a). Rows A to D and their pairs are throw-away builds from that commit, which are not published. The last two rows are this change, by its commits before it was merged: 0472ae7e, and e7848a5e with the mends of its review.
 
 | | At rest | 60 messages | 192 messages | A status, ms | 1.04 % becomes, desktop and laptop |
 |---|---|---|---|---|---|
@@ -61,16 +61,17 @@ Saved by throw-away builds on the same kept nodes, in per cent of the released b
 | **B and D** | **10** | **30** | **43** | **0.8 and 1.3** | **0.93 and 0.73** |
 | A and B | 20 | 36 | 51 | 0.8 and 1.2 | 0.83 and 0.67 |
 | A, B and D | 28 | 42 | 57 | 0.8 and 1.3 | 0.75 and 0.60 |
+| Built, 0472ae7e | 9 | 29 | 42 | 1.4 and 2.0 | 0.94 and 0.74 |
+| **Built, e7848a5e** | not measured | **27** | **41** | **1.4 and 2.0** | **0.76** on the laptop |
 
-- **B and D leave about 0.73 on the laptop,** and at the worst 0.76. On the desktop they leave 0.93, and at the worst 1.04, which is close enough.
+- **This change leaves about 0.76 on the laptop,** and at the worst 0.78. On the desktop it leaves about 0.94, which is close enough, and at the worst 1.03. The worst is its dearest run beside the cheapest run of the released build in any round.
 - **This record departs from its own rule.** Written before the second round, that rule asked for 0.90 or less on both machines, and chose A and B. B and D reach it on the laptop, which decides, and no removal comes later by them.
-- **The saving at rest is not sure.** The released build's two runs in that round were 11.5 % apart, and the rule believed no saving under twice that.
-- **The build measured had 270 lines, and kept more.** With the views and the places worked out each time, expect about 0.75 on the laptop, and a status of about 1.3 and 1.8 ms.
+- **The saving at rest is not sure.** Two runs of 0472ae7e were 8 % apart there, and two of the released build 4 %. No saving under twice what two runs differ by is believed. With messages held, no two runs of one build were more than 6 % apart. The mends do not touch what a node does at rest, so that was not measured again.
 - **The last column is worked out:** the nodes ran on another machine.
-- **Every status was the released build's,** ages aside. But the nodes met no removal, hand-over, waiting share, reset, hold, full disk or second writer.
+- **Every status was the released build's,** ages aside, and each of 3,232 ages of a list was that of its moment. But the nodes met no removal, hand-over, waiting share, reset, hold, full disk or second writer.
 - **C is out for its memory:** 79 to 145 MB, where the released build has 6.5 to 8.6.
 
-**The change** adds 430 lines without tests and takes 110 out. 350 of them are for rule 4, most in `kept_answer.rs`, and 80 for rule 6.
+**The change** adds 440 lines without tests and takes 130 out. 360 of them are for rule 4, most in `kept_answer.rs`, and 80 for rule 6.
 
 ## 5. The tests that will hold it
 
@@ -85,7 +86,7 @@ Rule 4:
 - `no_age_of_a_repository_is_later_than_today`
 - `what_is_kept_is_late_only_as_the_record_says`: it tries the three cases of section 1. A new use of the time in a part has to be added there and here.
 - `a_send_is_refused_while_a_status_is_late`
-- `a_status_that_waits_for_the_database_holds_up_no_one_who_has_it`: at each of its two waits.
+- `a_status_that_waits_for_the_database_holds_up_no_one_who_has_it`: at each of the two waits in `kept_answer.rs`.
 
 Rule 6:
 - `a_write_in_a_read_transaction_is_caught`

@@ -389,8 +389,8 @@ async fn an_error_and_an_answer_that_lacks_a_part_are_not_kept() {
 /// status held them as it waited, none of the three would ever end
 /// ([`MadeOf::now`]). Here this test has the database, as a removal does.
 ///
-/// A status waits for it in two places: as it asks whether the whole answer
-/// stands, and as it asks whether its parts do. Each is tried.
+/// The two waits in `kept_answer.rs` are tried: as a status asks whether the
+/// whole answer stands, and as it asks whether its parts do.
 #[test]
 fn a_status_that_waits_for_the_database_holds_up_no_one_who_has_it() {
     holds_up_no_one(

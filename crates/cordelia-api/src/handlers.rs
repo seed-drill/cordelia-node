@@ -329,7 +329,7 @@ fn status_said(state: &crate::state::AppState, relay: bool) -> Worked<serde_json
             (parts.waiting, parts.whole, parts.messages, parts.shared)
         }
     };
-    // Read before the database is held.
+    // Each lock is let go before the database is waited for, as in `MadeOf::now`.
     let own_relays = crate::sharing::own_relays(state);
     let db = state.db.lock().unwrap();
     let one = one_read(&db);

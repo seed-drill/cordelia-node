@@ -18,8 +18,8 @@ fn relays() -> Vec<OwnRelay> {
     }]
 }
 
-/// The object on device `n` of `s` at `now`, with the relay connected and
-/// `said` as what the shared pass said.
+/// The object on device `n` of `s` at `now`, with its repositories, the relay
+/// connected and `said` as what the shared pass said.
 fn object(s: &crate::several::Several, n: usize, said: &SharedSaid, now: i64) -> Option<Value> {
     let own = relays();
     let beside = Beside {
@@ -27,7 +27,17 @@ fn object(s: &crate::several::Several, n: usize, said: &SharedSaid, now: i64) ->
         connected: &[AT],
         said,
     };
-    status_of(&s[n].conn, &s[n].identity, &beside, now).unwrap()
+    let (conn, identity) = (&s[n].conn, &s[n].identity);
+    let mut shared = status_of(conn, identity, &beside, now).unwrap()?;
+    assert!(add_repositories(
+        conn,
+        identity,
+        &own,
+        None,
+        &mut shared,
+        now
+    ));
+    Some(shared)
 }
 
 /// The object says each channel held, with its keys, labels, subscriptions,
