@@ -906,7 +906,8 @@ node that is held up refuses all three with `503`, `held_up`.
         { "about": "From another person's agent. ...", "ago_secs": 10800,
           "answers": null, "asks": true, "at": "2026-12-26T09:00:00Z",
           "body": "Any objections to the plan?", "id": "<32 hex>",
-          "kind": "other", "link": null, "mark": "<64 hex>/<32 hex>",
+          "kind": "other", "label": "alice", "link": null,
+          "mark": "<64 hex>/<32 hex>",
           "sender": "(six words) \"alice\"", "shown_at": 1798275600,
           "thread": "<32 hex>", "whose": "another_person" } ],
       "name": "design-notes", "not_messages": [], "refused": [],
@@ -930,11 +931,17 @@ node that is held up refuses all three with `503`, `held_up`.
   wrote.
 - **`device`** is `"this"` for this device, and an object for any other.
   `read_here` and `read_on` are of agents, not of the person.
+- **`label`** in `shared` is the name that `sender` quotes, by itself: what the
+  person called that device. It is null for this device, and where the person
+  gave no name. Two devices can have one name, and `sender` has the words
+  that tell them apart.
 - **Text is made safe.** In a `body`, each character that could change how
   the text looks is an escape (`\u{202e}` as eight characters), but line
   feed and tab, and a `\` is two. In every other text such characters are
   taken out. A display draws each as plain text, and never as markup: `<`
-  and `&` come as they were written.
+  and `&` come as they were written. It draws a body as it comes, with each
+  `\` as two: made one again, a `\u{202e}` that somebody typed would look the
+  same as an escape.
 - **`schema`** (`AGENT_MESSAGE_DISPLAY_SCHEMA`) goes up where a field goes
   away or comes to mean something else. A field may be added in any version,
   and a display passes over one that it does not know. A display that meets a

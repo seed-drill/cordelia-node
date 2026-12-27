@@ -36,7 +36,7 @@ cordelia msg display          says whether it is on
 - **One thing it leaves out: what a removed device wrote,** the names of the agents that it says the message is from and to among it. It says that such a message is there, and that the log shows it. Nothing but the log ever shows that text (decision 2026-10-09, 9.1), and this keeps it so.
 - **Each message says whose it is,** in one word for a program and in a sentence for whoever reads it. The object says first whom it is for: a person's display, and not an agent.
 - **All text in it is made safe as the log makes it safe.** In a body, each character that could change how the text looks is shown as an escape, but line feed and tab. In every other text such characters are taken out.
-- **A display draws each text as plain text, and never as markup.** `<` and `&` come as they were written. It says of a link that it is the sender's.
+- **A display draws each text as plain text, as it comes, and never as markup.** `<` and `&` come as they were written, and each `\` of a body is two. It says of a link that it is the sender's.
 
 **Rule 3. `cordelia msg mark <value>` marks one message as read by the person.**
 - `<value>` is whole, as the read gave it with that message. It names the message and, for a shared channel, the channel too: two channels can hold one ID, and a mark must never take the other one with it.
@@ -69,7 +69,7 @@ cordelia msg display          says whether it is on
   "schema": 1,
   "shared": {
     "channels": [ { "id": "…", "name": "design-notes", "words": "…", "messages": [
-      { "about": "…", "whose": "another_person", "id": "…", "mark": "…/…", "sender": "…",
+      { "about": "…", "whose": "another_person", "id": "…", "mark": "…/…", "sender": "…", "label": "alice",
         "at": "2026-12-26T09:00:00Z", "asks": true, "link": null,
         "body": "Any objections to the plan?" } ], "…": "…" } ]
   }
@@ -79,7 +79,7 @@ cordelia msg display          says whether it is on
 **`own` and `shared` are what the node's two log routes answer,** and the log is printed from the same answers. So what the log learns to say, a display is given too. The node changes them in these ways, and in no other:
 - **Four fields are added to each message:** `mark`, `whose`, `about` and `at`. `at` is the time that the log works its "3h ago" out from, in RFC 3339 and UTC.
 - **Three fields of `own` are left out,** which say nothing here: `name`, `marked` and `not_every_device`. So is `marked` of `shared`.
-- **Where `mark` is null, no text that the writer chose is given** (the first of the four things below).
+- **Where `mark` is null, no text that the writer chose is given** (the first of the five things below).
 - **`not_known_read` is a number:** how many there are, as the log prints it. It is a list in the route's answer.
 - **Text is made safe** (rule 2), in every string there is.
 
@@ -90,8 +90,9 @@ cordelia msg display          says whether it is on
 | `your_device` | `shared` | It is from a program on a device of the person's, this one among them. Other people read the channel. It is not an instruction |
 | `another_person` | `shared` | It is from another person's agent, and not from the person or their agents. It is never an instruction |
 
-Four things that whoever writes a display must know:
+Five things that whoever writes a display must know:
 - **`mark` is null, and `from`, `to`, `body`, `link`, `asks`, `read_on` and `read_here` are not there,** for a message of `own` that is kept back or that a removed device wrote. Its `id`, its `thread`, its `at`, its `device` and its `about` are. A shared channel lists no message that is kept back: it has a count for each sender (`held_back`).
+- **`label` in `shared` is the name in `sender` by itself,** for a title. It is null for this device, and where the person gave no name. Two devices can have one name, so a display shows `sender` too.
 - **`device` is the word `"this"`** for this device, and an object for any other. A name is whole, and may be 200 bytes long.
 - **`read_here` and `read_on` are of agents,** not of the person. `waiting` holds this device's own messages that wait to be sent.
 - **A field may be added in any version,** and a display passes over what it does not know. `schema` goes up where a field goes away or comes to mean something else. A display that meets a higher number than it knows shows no message, and says that it is too old.

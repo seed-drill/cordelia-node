@@ -426,6 +426,27 @@ fn form_of(
     Ok(format!("({}) {}", six_words(key), name(conn, key)?))
 }
 
+/// The name that [`sender_form`] quotes, by itself: what the person called
+/// the device, or `None` where that form quotes no name. A display titles a
+/// message by it (decision 2026-12-26 (a display), section 2). It says less
+/// than the form: two devices can have one name.
+pub(crate) fn sender_label(
+    conn: &Connection,
+    held: &Held,
+    own: &[u8; 32],
+    key: &[u8; 32],
+) -> Result<Option<String>, PersonError> {
+    if key == own {
+        return Ok(None);
+    }
+    let statement = &held.statement.statement;
+    let additions = cordelia_storage::person::additions(conn)?;
+    match crate::person::counting(conn, statement, &additions)?.counts(key) {
+        true => crate::reader::label_of(conn, statement, key).map(Some),
+        false => label_given(conn, key),
+    }
+}
+
 /// The key is another person's device: not this device or one of the
 /// person's, and not one this device knows to be removed, on any branch
 /// (§5.5; decision 2026-10-24, rules 2 and 6), each asked as a holder: the

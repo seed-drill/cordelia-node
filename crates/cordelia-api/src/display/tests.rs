@@ -5,7 +5,7 @@
 use super::*;
 
 use actix_web::{App, body::to_bytes, test as http};
-use cordelia_crypto::acts::Subscription;
+use cordelia_crypto::acts::{Label, Subscription};
 use cordelia_crypto::message::{Message, To, message_id};
 use cordelia_storage::messages::{self as held, Opened};
 
@@ -444,6 +444,40 @@ fn each_message_says_whose_it_is() {
         whom.unwrap() < printed.find("\"messages\": ").unwrap(),
         "{printed}"
     );
+}
+
+/// A shared message has the name that `sender` quotes by itself too, so that
+/// a display cuts nothing out of a sentence (section 2): what the person
+/// called their own device, or another person's. It is null for this device,
+/// and for another person whom nobody named. A name with a quote in it comes
+/// as it was given.
+#[test]
+fn a_shared_message_has_its_senders_name_by_itself() {
+    let (s, _, now) = of_each_kind();
+    let named = |body: &str| {
+        let read = read(&s, now).unwrap();
+        let message = saying(&read, body);
+        let sender = message["sender"].as_str().unwrap().to_string();
+        (message["label"].clone(), sender)
+    };
+    let (label, sender) = named("from another person");
+    assert_eq!(label, Value::Null);
+    assert!(sender.ends_with(" with no name from you"), "{sender}");
+    let (label, sender) = named("from this device");
+    assert_eq!((label, &*sender), (Value::Null, "this device"));
+    let (label, sender) = named("the desktop's");
+    let quoted = format!("{:?}", label.as_str().unwrap());
+    assert!(sender.starts_with("your own device ("), "{sender}");
+    assert!(quoted.len() > 2 && sender.ends_with(&quoted), "{sender}");
+
+    let given = Label {
+        key: member(1).public_key(),
+        label: Some("alice \"al\"".into()),
+    };
+    acts(&s, HERE, Do::Label(given), now);
+    let (label, sender) = named("from another person");
+    assert_eq!(label, "alice \"al\"");
+    assert!(sender.ends_with(") \"alice \\\"al\\\"\""), "{sender}");
 }
 
 /// Each text that the writer of message `id` of the person's own agents

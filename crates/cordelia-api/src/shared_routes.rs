@@ -1197,6 +1197,7 @@ fn log_in(
                 for field in ["kind", "asks", "link", "body", "answers"] {
                     said[field] = full[field].clone();
                 }
+                said["label"] = json!(sharing::sender_label(conn, &held, &own, &message.signer)?);
                 said["thread"] = hex::encode(thread_of(message)?).into();
             }
             messages.push(said);
