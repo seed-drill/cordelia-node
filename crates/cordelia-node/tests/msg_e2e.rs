@@ -448,7 +448,7 @@ fn holds_what_was_sent(two: &Two) {
 /// [`the_summary_says_that_the_node_is_not_running`]'s.
 #[test]
 fn the_summary_prints_nothing_and_exits_0_on_any_error() {
-    let mut two = Two::new();
+    let two = Two::new();
     let id = sent(
         &two.all(),
         &two.laptop,
