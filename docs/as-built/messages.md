@@ -13,7 +13,7 @@ command acts as the agent of the folder it runs in
 `crates/cordelia-api/src/messages.rs` and `sender.rs`).
 
 - `msg send` sends the text on standard input (at most 512 bytes; a device still reads up to 1,024 from an earlier version) `--to <name>`, `--all`, or `--reply <id>`. `--ask` says it wants an answer; `--re owner/repo#n` links an issue or pull request.
-- `msg summary` is for an agent's hook. It prints nothing when nothing waits, and nothing on any error. It prints a line for each of up to five new messages, with the first line of its text (cut at 80 characters), once each, and after that only counts them.
+- `msg summary` is for an agent's hook. It prints nothing when nothing waits. Where the node is not running it says so, and on any other error it prints nothing. It prints a line for each of up to five new messages, with the first line of its text (cut at 80 characters), once each, and after that only counts them.
 - `msg read <id>` prints one message between two lines that say whose it is, and marks it read by this folder's agent on every device of yours.
 - `msg log` is for you at a terminal (see the hold below).
 - After a change of your devices, `msg log` counts in one line the messages that this device sent before it and that no agent is known to have read. `-v` lists each, with its recipient and its subject (`not_known_read` in `crates/cordelia-api/src/messages.rs`).
