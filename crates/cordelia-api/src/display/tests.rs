@@ -171,7 +171,7 @@ fn of_each_kind() -> (Several, Shared, i64) {
     let (current, desktop) = (generation(&s, now), s.key(DESKTOP));
     let own = s.key(HERE);
     let removed = identity_of(9).public_key();
-    let before = held::generation(&here.conn, &[9; 32], 0, now).unwrap();
+    let before = held::generation(&here.conn, &[9; 32], 1, now).unwrap();
     indexed(
         &s,
         FROM_DESKTOP,
@@ -689,6 +689,32 @@ fn a_second_mark_is_refused_and_not_counted() {
             (count, Some(now + 1))
         );
     }
+}
+
+/// A mark of a message of the person's own agents wakes the sender, as the
+/// log's route does: its list for the other devices is written (section 3).
+/// A mark of a shared message writes no list, and nor does a read.
+#[actix_web::test]
+async fn a_mark_wakes_the_sender_where_it_wrote_a_list() {
+    let (mut s, channel, now) = of_each_kind();
+    let state = web::Data::new(state_of(s.machines.remove(HERE)));
+    state.sync_control.set_now(Some(now));
+    state.own_channels.set_up_with(0);
+    let asked = || http::TestRequest::post().to_http_request();
+    let woken = || async {
+        let word = state.own_channels.wait_written();
+        let wait = std::time::Duration::from_millis(50);
+        tokio::time::timeout(wait, word).await.is_ok()
+    };
+    let marks = |value: String| mark(asked(), state.clone(), web::Json(MarkRequest { value }));
+    assert_eq!(log(asked(), state.clone()).await.unwrap().status(), 200);
+    assert!(!woken().await);
+    let there = value_of(&channel, member(1).public_key(), "from another person", now);
+    assert_eq!(marks(there).await.unwrap().status(), 200);
+    assert!(!woken().await);
+    let own = hex::encode(FROM_DESKTOP);
+    assert_eq!(marks(own).await.unwrap().status(), 200);
+    assert!(woken().await);
 }
 
 /// Only a personal node has the routes of a display (section 3): a relay
