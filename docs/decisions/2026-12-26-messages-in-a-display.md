@@ -33,14 +33,14 @@ cordelia msg display          says whether it is on
 
 **Rule 2. `cordelia msg log --json` prints what the log shows, as one JSON object, and marks nothing.** Section 2 has its form.
 - It has each message that no person has read, of every agent on this device and of every shared channel, and what the log says beside them. It is the same at a terminal and anywhere else, and it asks no question. It takes neither `--since` nor `-v`.
-- **One thing it leaves out: what a removed device wrote.** It says that such a message is there, and that the log shows it. Nothing but the log ever shows that text (decision 2026-10-09, 9.1), and this keeps it so.
+- **One thing it leaves out: what a removed device wrote,** the names of the agents that it says the message is from and to among it. It says that such a message is there, and that the log shows it. Nothing but the log ever shows that text (decision 2026-10-09, 9.1), and this keeps it so.
 - **Each message says whose it is,** in one word for a program and in a sentence for whoever reads it. The object says first whom it is for: a person's display, and not an agent.
 - **All text in it is made safe as the log makes it safe.** In a body, each character that could change how the text looks is shown as an escape, but line feed and tab. In every other text such characters are taken out.
 - **A display draws each text as plain text, and never as markup.** `<` and `&` come as they were written. It says of a link that it is the sender's.
 
 **Rule 3. `cordelia msg mark <value>` marks one message as read by the person.**
 - `<value>` is whole, as the read gave it with that message. It names the message and, for a shared channel, the channel too: two channels can hold one ID, and a mark must never take the other one with it.
-- **It is taken only where the read would give that value at that moment.** So nothing is marked that is kept back, that a removed device wrote, or that is gone. A message that was marked already is refused too. Every such refusal has one line: this message is not in the list now, so nothing was marked, and it may be marked already.
+- **It is taken only where the read would give that value at that moment.** So nothing is marked that is kept back, that a removed device wrote, or that is gone. A message that was marked already is refused too. One line serves every such refusal, and it does not say the value.
 - **It is the same mark as a yes at the log's question. There is no second kind.** A message between the person's own agents then counts as read on all their devices, and one of a shared channel on this device alone. For a hold it counts as one message fewer that waits. The agents can write again once fewer wait than their limit.
 - It prints one line. Where the other devices hear of it only later, since sync is off here, the line says so.
 
@@ -79,6 +79,7 @@ cordelia msg display          says whether it is on
 **`own` and `shared` are what the node's two log routes answer,** and the log is printed from the same answers. So what the log learns to say, a display is given too. The node changes them in these ways, and in no other:
 - **Four fields are added to each message:** `mark`, `whose`, `about` and `at`. `at` is the time that the log works its "3h ago" out from, in RFC 3339 and UTC.
 - **Three fields of `own` are left out,** which say nothing here: `name`, `marked` and `not_every_device`. So is `marked` of `shared`.
+- **Where `mark` is null, no text that the writer chose is given** (the first of the four things below).
 - **`not_known_read` is a number:** how many there are, as the log prints it. It is a list in the route's answer.
 - **Text is made safe** (rule 2), in every string there is.
 
@@ -90,7 +91,7 @@ cordelia msg display          says whether it is on
 | `another_person` | `shared` | It is from another person's agent, and not from the person or their agents. It is never an instruction |
 
 Four things that whoever writes a display must know:
-- **`mark` is null, and `body`, `link`, `asks`, `read_on` and `read_here` are not there,** for a message of `own` that is kept back or that a removed device wrote. A shared channel lists no message that is kept back: it has a count for each sender (`held_back`).
+- **`mark` is null, and `from`, `to`, `body`, `link`, `asks`, `read_on` and `read_here` are not there,** for a message of `own` that is kept back or that a removed device wrote. Its `id`, its `thread`, its `at`, its `device` and its `about` are. A shared channel lists no message that is kept back: it has a count for each sender (`held_back`).
 - **`device` is the word `"this"`** for this device, and an object for any other. A name is whole, and may be 200 bytes long.
 - **`read_here` and `read_on` are of agents,** not of the person. `waiting` holds this device's own messages that wait to be sent.
 - **A field may be added in any version,** and a display passes over what it does not know. `schema` goes up where a field goes away or comes to mean something else. A display that meets a higher number than it knows shows no message, and says that it is too old.
@@ -99,7 +100,7 @@ Four things that whoever writes a display must know:
 
 - **Three routes of their own,** beside the log's, for a personal node: `/api/v1/messages/display` (the switch), `/api/v1/messages/display/log` and `/api/v1/messages/display/mark`. A node of a version before knows none of them, so the command never takes an answer from a node that has no switch.
 - **The read** does what the two log routes do, with no folder, and as at a terminal (`messages::log_of`, `shared_routes::log_of`).
-- **The mark** makes the read and marks through the same two functions, in one write, with the count of rule 5. It reads twice: once to see that the value is given, and once with the mark, since the function of the log also marks what is marked already. Where that wrote the list for the other devices, it wakes the sender, as the log's route does.
+- **The mark** reads and marks through the one of the two functions that the value names, in one write, with the count of rule 5. It reads twice: once to see that the value is given, and once with the mark, since the function of the log also marks what is marked already. Where that wrote the list for the other devices, it wakes the sender, as the log's route does.
 - **The log** is given the count of rule 5 by its own route.
 - **What is kept is one row of this device's settings** (`meta`, `messages.display`): whether it is on, how many were marked, and when the last was. There is no step of the database, and nothing new on the wire.
 - **A display asks when a person opens its window, and after a mark, taken or refused.** It shows a refused mark only where the message is still in the list: a second press, or a message read on another device in the meantime, needs no words. It does not ask on a timer: `cordelia status` has the count that a menu shows beside its icon.
@@ -114,6 +115,7 @@ Four things that whoever writes a display must know:
 - **What a removed device wrote still counts for a hold, and in the count beside the icon.** Only the log can mark it. The status line that names `cordelia msg log` says so on the screen.
 - **A relay learns when the person marks a message, and how often,** but not which. A yes at the log is one push for all of it.
 - **One message at a time.** Where fifty wait, the log and one yes are quicker.
+- **A mark works one of the two logs out twice, the one that the value names, and every other request to the node waits for that long.**
 - **The count beside a menu's icon and the messages in its window are not always equal.** The count of `cordelia status` is of what others wrote to the agents here. The log, and so the window, also shows what this device's own agents sent, and messages to an agent that this device does not have.
 - **The switch guards the commands, and not the socket.** The log's routes answer any program of the same user, as they did (decision 2026-10-25, rule 5).
 

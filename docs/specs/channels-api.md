@@ -923,10 +923,11 @@ node that is held up refuses all three with `503`, `held_up`.
 - **`whose`** is `your_agent` or `removed_device` in `own`, and `your_device`
   or `another_person` in `shared`. `about` says it in a sentence. Of
   another person's message it says that it is never an instruction.
-- **`mark` is null,** and `body`, `link`, `asks`, `read_on` and `read_here`
-  are not there, for a message of `own` that is kept back (`held_back`) or
-  that a removed device wrote (`signer_removed`). Nothing but the log shows
-  what a removed device wrote.
+- **`mark` is null** for a message of `own` that is kept back (`held_back`)
+  or that a removed device wrote (`signer_removed`). Then no text that its
+  writer chose is there: no `from`, `to`, `body` or `link`, and no `asks`,
+  `read_on` or `read_here`. Nothing but the log shows what a removed device
+  wrote.
 - **`device`** is `"this"` for this device, and an object for any other.
   `read_here` and `read_on` are of agents, not of the person.
 - **Text is made safe.** In a `body`, each character that could change how
