@@ -4422,8 +4422,8 @@ decision 2026-12-26 (what was found stands), rule 4).
 node or by another connection, and while what they read of memory is as it was.
 The rows are counted before the work, so what is written meanwhile is in the next
 answer. A part that could not be read is not kept. Messages are given places at
-each asking, and no part stands past the end of a bound, so a pair that comes to
-be held is said at once. The repositories followed are no part: every age in words
+each asking, and no part stands where they could not be, nor past the end of a
+bound, so a pair that comes to be held is said at once. The repositories followed are no part: every age in words
 that a status gives is in them.
 
 **Its cost:** what the clock alone changes in the parts is this much late at the

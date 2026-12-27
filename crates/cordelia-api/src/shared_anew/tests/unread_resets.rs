@@ -48,7 +48,6 @@ fn said(s: &Several, now: i64) -> Vec<(String, String, bool)> {
         own_relays: &own,
         connected: &[AT],
         said: &shared,
-        next_read: None,
     };
     let status =
         crate::shared_status::status_of(&s[LAPTOP].conn, &s[LAPTOP].identity, &beside, now)

@@ -6,7 +6,7 @@ use crate::at_relays::known::RelayId;
 use crate::bounds::{Allow, allow};
 use crate::members_read::tests::{REPOSITORY, joins, own_relays, row as follow_row};
 use crate::messages::SendRequest;
-use crate::several::{Machine, Several, entry_by};
+use crate::several::{Several, entry_by};
 use crate::shared::tests::{HOUR, labels, member, message, stores};
 use cordelia_crypto::entry::Value as Inside;
 use cordelia_crypto::message::{Message, To, message_name, message_rev};
@@ -307,9 +307,6 @@ async fn each_row_and_each_memory_that_a_kept_part_reads_is_in_the_next_answer()
     assert!(asked(&state).await.1);
 }
 
-/// Names the database to the second process of the test below.
-const SECOND_PROCESS_WRITES_IN: &str = "CORDELIA_TEST_SECOND_PROCESS_WRITES_IN";
-
 /// The desktop of [`node`], over a database in the file that is returned.
 fn node_on_disk(dir: &tempfile::TempDir) -> (Data<AppState>, std::path::PathBuf) {
     let (mut desktop, _, now) = desktop();
@@ -326,37 +323,9 @@ fn lets_one_go(conn: &Connection) {
     assert_eq!(conn.execute(sql, []).unwrap(), 1);
 }
 
-/// What a second process writes is in the next answer.
-#[actix_web::test]
-async fn what_a_second_process_writes_is_in_the_next_answer() {
-    let dir = tempfile::tempdir().unwrap();
-    let (state, path) = node_on_disk(&dir);
-    for let_go in 1..=2 {
-        let before = comes_to_rest(&state).await;
-        assert_eq!(before["shared"]["channels"][0]["rows_let_go"], let_go - 1);
-        let second = std::process::Command::new(std::env::current_exe().unwrap())
-            .env(SECOND_PROCESS_WRITES_IN, &path)
-            .args(["kept_answer::tests::parts::a_second_process", "--exact"])
-            .args(["--ignored", "--nocapture"])
-            .output()
-            .unwrap();
-        assert!(second.status.success(), "{second:?}");
-        let (after, stood) = asked(&state).await;
-        assert!(!stood);
-        assert_eq!(after["shared"]["channels"][0]["rows_let_go"], let_go);
-    }
-}
-
-#[test]
-#[ignore = "the second process of the test above, which starts it"]
-fn a_second_process() {
-    if let Some(path) = std::env::var_os(SECOND_PROCESS_WRITES_IN) {
-        lets_one_go(&Connection::open(path).unwrap());
-    }
-}
-
 /// What is written while the parts are worked out, after they read it, is in
-/// the next answer: whether by the node's own connection or by another.
+/// the next answer: whether by the node's own connection or by another, as a
+/// second process has.
 #[actix_web::test]
 async fn what_is_written_during_the_work_is_in_the_next_answer() {
     let dir = tempfile::tempdir().unwrap();
@@ -365,8 +334,8 @@ async fn what_is_written_during_the_work_is_in_the_next_answer() {
     let kept = || &state.own_channels.kept_answers().parts;
     for (let_go, by_another) in [(1, false), (2, true)] {
         *kept().0.lock().unwrap() = None;
-        let parts = kept().standing_or(&state, |conn, identity, memory, now| {
-            let parts = Parts::worked_out(conn, identity, memory, now);
+        let parts = kept().standing_or(&state, |conn, identity, memory, placed, now| {
+            let parts = Parts::worked_out(conn, identity, memory, placed, now);
             lets_one_go(if by_another { &another } else { conn });
             parts
         });
@@ -408,6 +377,33 @@ async fn a_part_that_could_not_be_read_is_not_kept() {
         rename(&state, "elsewhere", table);
         assert_eq!(comes_to_rest(&state).await, whole, "{part}");
     }
+}
+
+/// Where the places of messages could not be given, no part stands: a pair that
+/// the hour lets be held would not be said. A status says nothing of messages
+/// then, and all of them once the places can be given.
+#[actix_web::test]
+async fn no_part_stands_where_the_places_could_not_be_given() {
+    let (state, ..) = holds_messages(1);
+    let whole = comes_to_rest(&state).await;
+    assert!(whole["messages"].is_object());
+    // SQLite counts no row for this, so nothing else ends the parts.
+    let rename = |from: &str, to: &str| {
+        let db = state.db.lock().unwrap();
+        let rows = rows_now(&db);
+        db.execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+            .unwrap();
+        assert_eq!(rows_now(&db), rows);
+    };
+    rename("message_places", "elsewhere");
+    for _ in 0..2 {
+        let lacks = status(&state).await;
+        assert!(lacks.get("messages").is_none(), "{lacks}");
+        assert_eq!(lacks["shared"], whole["shared"]);
+        assert_eq!(worked_out(&state), None);
+    }
+    rename("elsewhere", "message_places");
+    assert_eq!(comes_to_rest(&state).await, whole);
 }
 
 // ── What the clock changes ───────────────────────────────────────────
@@ -554,6 +550,10 @@ async fn no_age_of_a_repository_is_later_than_today() {
 /// What the clock changes in what is kept is what the record names, and
 /// nothing else. It is late by STATUS_PARTS_STAND_SECS at the most, and an
 /// amber can only go late.
+///
+/// **It tries the three cases that the record names, and no other.** A part that
+/// comes to go by the time in one more way is not found by this: whoever adds
+/// one adds it here and in the record.
 #[actix_web::test]
 async fn what_is_kept_is_late_only_as_the_record_says() {
     const DAY: i64 = 24 * HOUR;
@@ -667,13 +667,4 @@ async fn a_send_is_refused_while_a_status_is_late() {
     assert!(stood);
     assert_eq!(held(says), 1);
     assert_eq!(sends(&state).await, None);
-}
-
-/// A machine of a test that follows no phrase has no part but what waits.
-#[actix_web::test]
-async fn a_device_that_follows_no_phrase_has_no_messages_and_no_channels() {
-    let state = node_of(Machine::new(9), 1_800_000_000);
-    let says = comes_to_rest(&state).await;
-    assert_eq!(says["outbox_waiting"], 0);
-    assert!(says.get("messages").is_none() && says.get("shared").is_none());
 }

@@ -10614,13 +10614,12 @@ async fn past_the_limit_on_proofs_a_device_has_no_messages_and_says_so() {
         let own = &device.state.own_channels;
         assert_eq!(own.no_place(), no_place, "{most_proved}");
         // The status's `messages` object says so (§8).
-        let status = cordelia_api::messages::status_of(
-            &device.db(),
-            &device.state.identity,
-            own,
-            device.now(),
-        );
-        assert_eq!(status.unwrap().unwrap().no_place, no_place, "{most_proved}");
+        let get = actix_web::test::TestRequest::get().to_http_request();
+        let state = actix_web::web::Data::from(device.state.clone());
+        let status = cordelia_api::local::status(state, get).await.unwrap();
+        let status = actix_web::body::to_bytes(status.into_body()).await.unwrap();
+        let status: serde_json::Value = serde_json::from_slice(&status).unwrap();
+        assert_eq!(status["messages"]["no_place"], no_place, "{most_proved}");
         let asked = asked_of(&relay, &messages);
         match no_place {
             true => assert_eq!(asked, (0, 0, 0)),

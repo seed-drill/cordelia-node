@@ -48,6 +48,7 @@ use rusqlite::Connection;
 use serde_json::Value;
 
 use crate::error::ApiError;
+use crate::person::PersonError;
 use crate::sharing::OwnRelay;
 use crate::state::{AppState, Held, PeerSnapshot, RelaySnapshot, SaidNow, SharedSaid};
 
@@ -287,8 +288,16 @@ impl Memory {
 }
 
 impl Parts {
-    /// The parts at `now`, each as a new answer says it.
-    fn worked_out(conn: &Connection, identity: &NodeIdentity, of: &Memory, now: i64) -> Self {
+    /// The parts at `now`, each as a new answer says it. `placed` says that the
+    /// messages were given their places, or why they were not: nothing is said
+    /// of messages then.
+    fn worked_out(
+        conn: &Connection,
+        identity: &NodeIdentity,
+        of: &Memory,
+        placed: Result<(), PersonError>,
+        now: i64,
+    ) -> Self {
         // What waits in a channel of the device's own, from its secret
         // (decision 2026-10-04 §8).
         let (waiting, whole) = crate::commands::channels_waiting_at(conn, identity, &of.reached);
@@ -307,7 +316,8 @@ impl Parts {
         // its person's agents (decision 2026-10-09 §8): an object of its own.
         // Of it, the command's level reads only `held_pairs`, the pairs held
         // for their person, an amber hold (decision 2026-10-25, rule 4).
-        match crate::messages::status_by(conn, identity, of.no_place, of.no_room, now) {
+        let said = |()| crate::messages::status_of(conn, identity, of.no_place, of.no_room, now);
+        match placed.and_then(said) {
             Ok(counts) => {
                 let bounds = counts.iter().flat_map(|counts| &counts.bounds);
                 parts.ends = bounds.map(|bound| bound.until).min();
@@ -327,9 +337,8 @@ impl Parts {
             own_relays: &of.own_relays,
             connected: &of.connected,
             said: &of.said,
-            next_read: None,
         };
-        match crate::shared_status::status_but_repositories(conn, identity, &beside, now) {
+        match crate::shared_status::status_of(conn, identity, &beside, now) {
             Ok(shared) => parts.shared = shared,
             Err(e) => {
                 tracing::debug!(error = %e, "the status says nothing of shared channels");
@@ -356,8 +365,9 @@ impl Parts {
 ///
 /// Two things that the clock changes are not late. **Places are given to the
 /// person's own messages at each asking,** since a send counts those with a
-/// place, and gives none. **And no part stands past the end of a bound** that a
-/// person set. So the amber of a pair held comes at once, and can only go late.
+/// place, and gives none. Where they could not be given, nothing stands. **And no
+/// part stands past the end of a bound** that a person set. So the amber of a pair
+/// held comes at once, and can only go late.
 #[derive(Default)]
 pub(crate) struct KeptParts(Mutex<Option<Standing>>);
 
@@ -379,19 +389,26 @@ impl KeptParts {
     fn standing_or(
         &self,
         state: &AppState,
-        work_out: impl FnOnce(&Connection, &NodeIdentity, &Memory, i64) -> Parts,
+        work_out: impl FnOnce(
+            &Connection,
+            &NodeIdentity,
+            &Memory,
+            Result<(), PersonError>,
+            i64,
+        ) -> Parts,
     ) -> Parts {
         let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let (begun, begun_at) = (Instant::now(), state.sync_control.now());
         let memory = Memory::now(state);
         let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        if !memory.held
-            && let Err(e) = crate::messages::gives_places(&db, &state.identity, begun_at)
-        {
-            tracing::debug!(error = %e, "a status could not give places to messages");
-        }
+        // A node that is held up writes nothing in its database.
+        let placed = match memory.held {
+            true => Ok(()),
+            false => crate::messages::gives_places(&db, &state.identity, begun_at),
+        };
         let rows = rows_now(&db);
-        if let Some(kept) = kept.as_ref()
+        if placed.is_ok()
+            && let Some(kept) = kept.as_ref()
             && Some(kept.rows) == rows
             && kept.memory == memory
             && is_within(
@@ -406,7 +423,7 @@ impl KeptParts {
         }
         // Nothing stands while they are worked out.
         *kept = None;
-        let parts = work_out(&db, &state.identity, &memory, begun_at);
+        let parts = work_out(&db, &state.identity, &memory, placed, begun_at);
         *kept = rows.filter(|_| parts.whole).map(|rows| Standing {
             rows,
             memory,

@@ -55,30 +55,12 @@ fn rfc3339(at: i64) -> String {
 }
 
 /// What the status is given beside the database: the relays the device
-/// knows by their keys, the keys of those connected now, what the shared
-/// pass said since the node started, and when the node's timer next reads
-/// the lists of the repositories it follows, where one does.
-pub struct Beside<'a> {
+/// knows by their keys, the keys of those connected now, and what the shared
+/// pass said since the node started.
+pub(crate) struct Beside<'a> {
     pub own_relays: &'a [OwnRelay],
     pub connected: &'a [[u8; 32]],
     pub said: &'a SharedSaid,
-    pub next_read: Option<i64>,
-}
-
-/// The `shared` object at `now` (§9), or `None` where the device does not
-/// stand applied: it is then absent from the status.
-pub fn status_of(
-    conn: &Connection,
-    identity: &NodeIdentity,
-    beside: &Beside,
-    now: i64,
-) -> Result<Option<Value>, PersonError> {
-    let says = status_but_repositories(conn, identity, beside, now)?;
-    Ok(says.map(|mut says| {
-        let (own_relays, next_read) = (beside.own_relays, beside.next_read);
-        add_repositories(conn, identity, own_relays, next_read, &mut says, now);
-        says
-    }))
 }
 
 /// The view of each repository this device follows (decision 2026-11-06
@@ -121,8 +103,10 @@ pub(crate) fn add_repositories(
     whole
 }
 
-/// [`status_of`], without its `repositories` ([`add_repositories`]).
-pub(crate) fn status_but_repositories(
+/// The `shared` object at `now` (§9), but for its `repositories`
+/// ([`add_repositories`]); or `None` where the device does not stand applied: it
+/// is then absent from the status.
+pub(crate) fn status_of(
     conn: &Connection,
     identity: &NodeIdentity,
     beside: &Beside,

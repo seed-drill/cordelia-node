@@ -3,7 +3,7 @@
 **Date**: 2026-12-26
 **Status**: Accepted (27 December 2026). Built with this change.
 **Cited as**: "decision 2026-12-26 (what was found stands), rule 4". Rules 2, 3 and 5 were in drafts, and are not built.
-**Amends**: decision 2026-10-09, section 8, and decision 2026-10-10, section 9 (what a status says).
+**Amends**: decision 2026-10-09, section 8, decision 2026-10-10, section 9, and decision 2026-10-25, rule 4 (what a status says).
 
 Files and lines are of commit 85a0cc15.
 
@@ -25,7 +25,7 @@ A personal node must use less than 1 % of a core in normal use, and answer a sta
 - **Two counts of SQLite say so:** the rows that the node changed (`total_changes`), and whether another connection wrote (`data_version`). They are read before the work and outside any transaction, so a write during the work ends the part.
 - **The memory that they read is as it was:** the relays set up, reached and connected, what relays refused, whether the messages channel has a place, and whether the node is held up. The work is given these and no more.
 - **A part that could not be read is not kept.**
-- **Each asking gives places to messages first, as today** (`messages.rs:1156`). A send counts only messages with a place, and gives none (`sender.rs:733`). Otherwise a hold could be set late, where one signer sent more than 64 in an hour. It cost under 0.1 ms in the profile, where none waited.
+- **Each asking gives places to messages first, as today** (`messages.rs:1156`). A send counts only messages with a place, and gives none (`sender.rs:733`). Otherwise a hold could be set late, where one signer sent more than 64 in an hour. It cost under 0.1 ms in the profile, where none waited. Where the places cannot be given, no part stands, and the status says nothing of messages.
 - **The parts end when the next bound on a pair ends.** So the amber of a held pair comes no later than today.
 - **The views of the repositories are not kept.** All ages in words are in them (`read_line`, `waiting_line`), so no age is later than today.
 
@@ -40,7 +40,7 @@ A personal node must use less than 1 % of a core in normal use, and answer a sta
 
 A guard (`one_read`, in `db.rs`) begins it and ends it. SQLite then takes its lock once for each hold, and all that is read there is of one moment. The guard stands in about 25 places, in passes and in answers. In a transaction of the caller's it does nothing.
 
-**No write may be inside it.** Its commit is at the end of the hold, where an error has nobody to go to. As it ends, the guard asks SQLite whether it came to write (`sqlite3_txn_state`). Where it did, a debug build panics, and the tests are such builds. A released build says it in the log as an error, with what became of the commit. SQLite can refuse writes by itself (`query_only`), but each turn of that switch has every prepared statement prepared again.
+**No write may be inside it.** Its commit is at the end of the hold, where an error has nobody to go to. As it ends, the guard asks SQLite whether it came to write (`sqlite3_txn_state`). Where it did, a debug build panics, and the tests are such builds. A released build says it in the log as an error, with what became of the commit. No test shows that, since the tests are debug builds. SQLite can refuse writes by itself (`query_only`), but each turn of that switch has every prepared statement prepared again.
 
 ## 3. Rule 2 is not built
 
@@ -76,15 +76,16 @@ Saved by throw-away builds on the same kept nodes, in per cent of the released b
 
 Rule 4:
 - `each_row_and_each_memory_that_a_kept_part_reads_is_in_the_next_answer`
-- `what_a_second_process_writes_is_in_the_next_answer`
-- `what_is_written_during_the_work_is_in_the_next_answer`
+- `what_is_written_during_the_work_is_in_the_next_answer`: by the node, and by another connection.
 - `a_part_that_could_not_be_read_is_not_kept`
 - `a_part_stands_for_a_minute_at_most`
 - `a_status_gives_places_at_each_asking`
+- `no_part_stands_where_the_places_could_not_be_given`
 - `a_part_ends_with_the_next_bound`
 - `no_age_of_a_repository_is_later_than_today`
-- `what_is_kept_is_late_only_as_the_record_says`
+- `what_is_kept_is_late_only_as_the_record_says`: it tries the three cases of section 1. A new use of the time in a part has to be added there and here.
 - `a_send_is_refused_while_a_status_is_late`
+- `a_status_that_waits_for_the_database_holds_up_no_one_who_has_it`: at each of its two waits.
 
 Rule 6:
 - `a_write_in_a_read_transaction_is_caught`

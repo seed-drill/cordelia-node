@@ -388,28 +388,60 @@ async fn an_error_and_an_answer_that_lacks_a_part_are_not_kept() {
 /// own; the node's loop writes where the relays stand in between. Where a
 /// status held them as it waited, none of the three would ever end
 /// ([`MadeOf::now`]). Here this test has the database, as a removal does.
+///
+/// A status waits for it in two places: as it asks whether the whole answer
+/// stands, and as it asks whether its parts do. Each is tried.
 #[test]
 fn a_status_that_waits_for_the_database_holds_up_no_one_who_has_it() {
+    holds_up_no_one(
+        |state| {
+            let runtime = tokio::runtime::Builder::new_current_thread().build();
+            runtime.unwrap().block_on(is_kept(state));
+        },
+        |state| {
+            state
+                .own_channels
+                .kept_answers()
+                .status
+                .0
+                .try_lock()
+                .is_err()
+        },
+    );
+    holds_up_no_one(
+        |state| {
+            state.own_channels.kept_answers().parts.now(state);
+        },
+        |state| {
+            state
+                .own_channels
+                .kept_answers()
+                .parts
+                .0
+                .try_lock()
+                .is_err()
+        },
+    );
+}
+
+/// `asks`, on a thread of its own, waits for the database that this has, once
+/// `has_its_turn`: and the node's loop writes meanwhile.
+fn holds_up_no_one(
+    asks: impl FnOnce(&Data<AppState>) + Send + 'static,
+    has_its_turn: impl Fn(&AppState) -> bool,
+) {
     let (state, _) = node();
     let (tx, ended) = std::sync::mpsc::channel();
     let database = state.db.lock().unwrap();
     let asks = {
         let (state, tx) = (state.clone(), tx.clone());
         std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread().build();
-            runtime.unwrap().block_on(is_kept(&state));
+            asks(&state);
             tx.send("the status").unwrap();
         })
     };
     // It has its turn, and a moment to come to where it waits.
-    while state
-        .own_channels
-        .kept_answers()
-        .status
-        .0
-        .try_lock()
-        .is_ok()
-    {
+    while !has_its_turn(&state) {
         std::thread::sleep(Duration::from_millis(1));
     }
     std::thread::sleep(Duration::from_millis(200));

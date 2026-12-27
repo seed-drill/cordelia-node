@@ -1162,37 +1162,12 @@ pub struct Counts {
 ///
 /// What is shown is what a show would show: a message from a signer that
 /// no longer counts is shown by `log` alone (§9.1), and is not counted as
-/// unread by an agent, whose summary never shows it.
-pub fn status_of(
-    conn: &Connection,
-    identity: &NodeIdentity,
-    own_channels: &OwnChannels,
-    now: i64,
-) -> Result<Option<Counts>, PersonError> {
-    let (no_place, no_room) = (own_channels.no_place(), own_channels.no_room());
-    status_by(conn, identity, no_place, no_room, now)
-}
-
-/// Give places to the messages that a show at `now` would show, as a status
-/// does at each asking, also where what it says of messages stands (decision
-/// 2026-12-26 (what was found stands), rule 4). A send counts only the messages
-/// with a place, and gives none.
-pub(crate) fn gives_places(
-    conn: &Connection,
-    identity: &NodeIdentity,
-    now: i64,
-) -> Result<(), PersonError> {
-    in_one(conn, || {
-        if stands(conn)? == Stands::Applied {
-            kept(held::give_places(conn, &identity.public_key(), now))?;
-        }
-        Ok(())
-    })
-}
-
-/// [`status_of`], where the device has `no_place` for messages, and a relay
-/// had `no_room` for the messages channel of that ID.
-pub(crate) fn status_by(
+/// unread by an agent, whose summary never shows it. The places that a show
+/// gives are given before this ([`gives_places`]).
+///
+/// The device has `no_place` for messages, or has one; and a relay had `no_room`
+/// for the messages channel of that ID.
+pub(crate) fn status_of(
     conn: &Connection,
     identity: &NodeIdentity,
     no_place: bool,
@@ -1204,7 +1179,6 @@ pub(crate) fn status_by(
             return Ok(None);
         };
         let own = identity.public_key();
-        kept(held::give_places(conn, &own, now))?;
         let counting = who_counts(conn)?;
         let names: Vec<String> = crate::sync::mappings(conn)
             .map_err(said)?
@@ -1258,6 +1232,23 @@ pub(crate) fn status_by(
             no_place,
             display: Display::of(conn)?,
         }))
+    })
+}
+
+/// Give places to the messages that a show at `now` would show, as a status
+/// does at each asking, also where what it says of messages stands (decision
+/// 2026-12-26 (what was found stands), rule 4). A send counts only the messages
+/// with a place, and gives none.
+pub(crate) fn gives_places(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    now: i64,
+) -> Result<(), PersonError> {
+    in_one(conn, || {
+        if stands(conn)? == Stands::Applied {
+            kept(held::give_places(conn, &identity.public_key(), now))?;
+        }
+        Ok(())
     })
 }
 
@@ -2346,7 +2337,7 @@ mod tests {
     use cordelia_storage::messages::Opened;
     use cordelia_storage::person::{self as held_rows, State};
 
-    use crate::several::{Several, identity_of, state_of};
+    use crate::several::{Several, identity_of, state_of, status_of_messages};
     use crate::state::Held;
 
     const MINUTE: i64 = 60;
@@ -4743,11 +4734,8 @@ mod tests {
         sent(&s, 1, &asking("work", Some("notes"), "from here"), t + 3);
         let now = s.now + MINUTE;
         let channels = OwnChannels::default();
-        let counts = |n: usize, channels: &OwnChannels| {
-            status_of(&s[n].conn, &s[n].identity, channels, now)
-                .unwrap()
-                .unwrap()
-        };
+        let counts =
+            |n: usize, channels: &OwnChannels| status_of_messages(&s[n], channels, now).unwrap();
 
         // On the device they were sent to: `notes` is shown the message to
         // every name and this device's own from `work`; `work` the two to
@@ -5052,7 +5040,7 @@ mod tests {
 
         // A device that does not stand applied says nothing of messages.
         held_rows::set_state(&s[1].conn, State::Removed).unwrap();
-        let removed = status_of(&s[1].conn, &s[1].identity, &channels, now).unwrap();
+        let removed = status_of_messages(&s[1], &channels, now);
         assert_eq!(removed, None);
     }
 
@@ -5094,9 +5082,7 @@ mod tests {
         }
         RAN.with(|ran| ran.borrow_mut().clear());
         s.machines[0].conn.trace(Some(traced));
-        let counts = status_of(&s[0].conn, &s[0].identity, &OwnChannels::default(), now)
-            .unwrap()
-            .unwrap();
+        let counts = status_of_messages(&s[0], &OwnChannels::default(), now).unwrap();
         s.machines[0].conn.trace(None);
         let ran = RAN.with(|ran| ran.borrow().clone());
         let of = |what: &str| ran.iter().filter(|sql| sql.contains(what)).count();
@@ -5138,9 +5124,7 @@ mod tests {
 
     /// The status's counts of device `n` at `now`.
     fn counts_on(s: &Several, n: usize, now: i64) -> Counts {
-        status_of(&s[n].conn, &s[n].identity, &OwnChannels::default(), now)
-            .unwrap()
-            .unwrap()
+        status_of_messages(&s[n], &OwnChannels::default(), now).unwrap()
     }
 
     /// The entry of device `n`'s own list of a person's reads that its
