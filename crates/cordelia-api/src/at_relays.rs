@@ -392,6 +392,11 @@ impl Own {
 /// where the node's settings hold no Claude Code directory, nothing of it
 /// is proved, pulled or pushed.
 ///
+/// **The channel of a name whose folder the never-sync list holds is not in
+/// the list** (cordelia-node#50): nothing of it is proved, pulled or pushed,
+/// and nothing waits there. What the device has of it stays, with how far
+/// each relay was sent it.
+///
 /// None for a device that follows no phrase, has stopped, is in a fork,
 /// or is closed: it neither sends in a channel of its own nor takes from
 /// one, and sends nothing it wrote in a pair channel (decision 2026-10-24
@@ -408,7 +413,11 @@ pub fn channels(conn: &Connection, identity: &NodeIdentity) -> Result<Vec<Own>, 
         id: derive::channel_id(&personal)?,
         secret: Some(personal),
     }];
+    let never = crate::never::held(conn)?;
     for name in held_rows::names(conn)? {
+        if never.iter().any(|held| held.name == name.name) {
+            continue;
+        }
         let secret = standing.name_secret(conn, &name.name)?;
         own.push(Own {
             kind: Kind::Name(name.name),
@@ -1456,6 +1465,14 @@ pub fn to_send(
         entries: Vec::new(),
         waits: false,
     };
+    // A pass that runs goes by the channels it began with.
+    if let Kind::Name(name) = &channel.kind
+        && crate::never::held(conn)?
+            .iter()
+            .any(|held| held.name == *name)
+    {
+        return Ok(batch);
+    }
     let mut bytes = 0;
     batch_of(conn, identity, relay, channel, most, &mut batch, &mut bytes)?;
     // Only what came since has its refusals kept apart: a batch of what

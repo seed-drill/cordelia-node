@@ -439,8 +439,9 @@ fn a_slow_node_of_another_version_is_not_called_another_version() {
 /// point 2), whatever the node does: where it answers nothing, or closes;
 /// where each of the four answers comes late by less than a second, which
 /// `cordelia status` waits for; and where only one of them does not come.
-/// What did not come is left out, and the menu says that the node is busy:
-/// it says neither that sync is off nor that the node stopped.
+/// An answer that is an error counts as one that did not come. What did not
+/// come is left out, and the menu says that the node is busy: it says neither
+/// that sync is off, nor that all is in sync, nor that the node stopped.
 #[test]
 fn the_menu_comes_in_time_from_a_node_that_is_busy() {
     fn answer(asked: &str) -> &'static str {
@@ -471,11 +472,17 @@ fn the_menu_comes_in_time_from_a_node_that_is_busy() {
             false => Does::Answers(200, answer(asked), Duration::ZERO),
         }
     }
+    fn one_fails(asked: &str, path: &str) -> Does {
+        match asked.contains(path) {
+            true => Does::Answers(500, r#"{"error":"internal"}"#, Duration::ZERO),
+            false => Does::Answers(200, answer(asked), Duration::ZERO),
+        }
+    }
     const MEMORY: &str = "Memory syncs for 1 folder";
     const RELAYS: &str = "Connected";
     const DEVICES: &str = "Your devices";
     const WAITS: &str = "2 messages wait for you";
-    let cases: [(&str, ByAsked, &[&str], bool); 7] = [
+    let cases: [(&str, ByAsked, &[&str], bool); 9] = [
         ("answers nothing", |_| Does::Nothing, &[], true),
         ("closes", |_| Does::Closes, &[], true),
         ("answers late", all_late, &[WAITS, MEMORY], true),
@@ -495,6 +502,18 @@ fn the_menu_comes_in_time_from_a_node_that_is_busy() {
             "says nothing of its relays",
             |asked| one_missing(asked, "/peers"),
             &[WAITS, MEMORY, DEVICES],
+            true,
+        ),
+        (
+            "fails to say how sync stands",
+            |asked| one_fails(asked, "/sync/status"),
+            &[WAITS, RELAYS, DEVICES],
+            true,
+        ),
+        (
+            "fails to say its devices",
+            |asked| one_fails(asked, "/devices/list"),
+            &[WAITS, MEMORY, RELAYS],
             true,
         ),
         (

@@ -50,8 +50,32 @@ pub struct AppState {
     /// own, as the node last said it, and the word that something was
     /// written in one.
     pub own_channels: OwnChannels,
+    /// Whether secrets are on for this device, and the leak check
+    /// (decision 2026-12-22 (secrets), rules 10 and 7).
+    pub secrets: Secrets,
     /// Whether the node is held up, and why.
     pub held: HeldUp,
+}
+
+/// Secrets on this device (decision 2026-12-22 (secrets)).
+#[derive(Default)]
+pub struct Secrets {
+    /// Whether they are on (rule 10): off, until the node reads otherwise in
+    /// its configuration as it starts.
+    on: AtomicBool,
+    /// The leak check (rule 7). It works with secrets off too, by the rows
+    /// that it has.
+    pub leaks: crate::leaks::Leaks,
+}
+
+impl Secrets {
+    pub fn set(&self, on: bool) {
+        self.on.store(on, Ordering::Relaxed);
+    }
+
+    pub fn on(&self) -> bool {
+        self.on.load(Ordering::Relaxed)
+    }
 }
 
 /// The processor time that this process has had so far, in seconds, user
@@ -1713,6 +1737,8 @@ pub struct SyncControl {
     /// record dropped. Held here as `kept` is, and for the same reasons: a
     /// restart, and a settings command, each start the minute again.
     looks: Mutex<Looks>,
+    /// What the disk and git said for the never-sync list.
+    never: Mutex<crate::never::Kept>,
     /// The time the adapter reads for those records, where a test has set
     /// one. Otherwise it is the system's clock.
     clock: Mutex<Option<i64>>,
@@ -1861,6 +1887,12 @@ impl SyncControl {
         *self.clock.lock().unwrap_or_else(|e| e.into_inner()) = now;
     }
 
+    /// What the disk and git said of folders for the never-sync list
+    /// ([`crate::never::looks`]). One look runs at a time.
+    pub fn never_kept(&self) -> std::sync::MutexGuard<'_, crate::never::Kept> {
+        self.never.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn kept(&self) -> std::sync::MutexGuard<'_, KeptByFile> {
         self.kept.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1979,6 +2011,7 @@ impl SyncControl {
             wake: _,
             kept: _,
             looks: _,
+            never: _,
             clock: _,
             cycles_begun: _,
             cycles_ended: _,
@@ -2432,6 +2465,7 @@ mod tests {
             relays: Default::default(),
             sync_control: Default::default(),
             own_channels: Default::default(),
+            secrets: Default::default(),
             held: Default::default(),
             history: Default::default(),
         }

@@ -17,8 +17,11 @@
 //! last began to read each channel at a relay from its start**
 //! ([`STEP_39`], decision 2026-10-04 §16). **Step 40 keeps each offer that a
 //! device read in a shared channel** ([`STEP_40`], decision 2026-10-24
-//! (removal), rule 26). A new database runs the
-//! baseline, then the steps after it, and owes no reset.
+//! (removal), rule 26). **Step 41 keeps the names of this device's
+//! secrets** ([`STEP_41`], decision 2026-12-22 (secrets), rule 1). **Step 42
+//! keeps what the leak check knows a value by, and the files that it stops**
+//! ([`STEP_42`], the same, rule 7). A new database runs the baseline, then
+//! the steps after it, and owes no reset.
 //!
 //! **Only alpha.19's to alpha.23's database or a new one is taken** (rules
 //! 4 and 6; decision 2026-12-16 (post-quantum seals), rule 10): one at
@@ -39,7 +42,7 @@ use rusqlite::Connection;
 use crate::StorageError;
 
 /// The schema's version: the last step's number.
-pub const SCHEMA_VERSION: u32 = 40;
+pub const SCHEMA_VERSION: u32 = 42;
 
 /// The step that alpha.19's schema, the baseline, is at.
 pub const ALPHA_19_VERSION: u32 = 33;
@@ -282,6 +285,68 @@ WHERE state = 1
                  WHERE kept_anew_rev IS NOT NULL OR bytes_refused > 0));
 "#;
 
+/// Step 41, decision 2026-12-22 (secrets), rule 1: the secrets of this
+/// device, each a name and what its entry holds, one form byte and a
+/// reference. **No value is ever in it,** and one thing about a value alone:
+/// `short`, whether it was too short to be looked for in a program's output
+/// when it was last read (rule 5), which `secret list` marks. `set_at` is
+/// when the name was last added here, and `ran_at` when it last ran here, in
+/// seconds. The names move into a channel in slice 3.
+pub const STEP_41: &str = r#"
+CREATE TABLE secrets (
+    name    TEXT PRIMARY KEY NOT NULL
+            CHECK(typeof(name) = 'text' AND length(name) >= 1 AND length(name) <= 64),
+    entry   BLOB NOT NULL CHECK(typeof(entry) = 'blob' AND length(entry) >= 1),
+    set_at  INTEGER NOT NULL CHECK(typeof(set_at) = 'integer'),
+    ran_at  INTEGER CHECK(ran_at IS NULL OR typeof(ran_at) = 'integer'),
+    short   INTEGER NOT NULL DEFAULT 0 CHECK(short IN (0, 1))
+) WITHOUT ROWID;
+"#;
+
+/// Step 42, decision 2026-12-22 (secrets), rule 7: the leak check.
+///
+/// `secret_rows` has a row of each value of 24 bytes or more that ran here:
+/// whose it is (a secret's name, or `login/` and a vault's), its length, 16
+/// bits of its last 8 bytes, its slow hash, and when it last ran, in
+/// seconds. **No value is in it, and no row of a shorter one can be**: the
+/// table itself refuses it.
+///
+/// `secret_refused` has the memory files that are not synced since the check
+/// stopped them: the folder, the file, whose value it was, and the hash of
+/// its row, or null where that row is not on disk. `why` is 0 where the file
+/// holds the value, and 1 where the check of it took too long.
+///
+/// `secret_cleared` has each file and row that a person let go: that value
+/// is not looked for in that file.
+pub const STEP_42: &str = r#"
+CREATE TABLE secret_rows (
+    whose       TEXT NOT NULL CHECK(typeof(whose) = 'text' AND length(whose) >= 1),
+    hash        BLOB NOT NULL CHECK(typeof(hash) = 'blob' AND length(hash) = 32),
+    value_bytes INTEGER NOT NULL
+                CHECK(typeof(value_bytes) = 'integer' AND value_bytes >= 24),
+    last_bits   INTEGER NOT NULL
+                CHECK(typeof(last_bits) = 'integer' AND last_bits BETWEEN 0 AND 65535),
+    ran_at      INTEGER NOT NULL CHECK(typeof(ran_at) = 'integer'),
+    PRIMARY KEY (whose, hash)
+) WITHOUT ROWID;
+
+CREATE TABLE secret_refused (
+    folder      TEXT NOT NULL CHECK(typeof(folder) = 'text'),
+    file        TEXT NOT NULL CHECK(typeof(file) = 'text'),
+    whose       TEXT NOT NULL CHECK(typeof(whose) = 'text' AND length(whose) >= 1),
+    hash        BLOB CHECK(hash IS NULL OR typeof(hash) = 'blob' AND length(hash) = 32),
+    why         INTEGER NOT NULL CHECK(why IN (0, 1)),
+    PRIMARY KEY (folder, file)
+) WITHOUT ROWID;
+
+CREATE TABLE secret_cleared (
+    folder      TEXT NOT NULL CHECK(typeof(folder) = 'text'),
+    file        TEXT NOT NULL CHECK(typeof(file) = 'text'),
+    hash        BLOB NOT NULL CHECK(typeof(hash) = 'blob' AND length(hash) = 32),
+    PRIMARY KEY (folder, file, hash)
+) WITHOUT ROWID;
+"#;
+
 /// Run `sql` and set the schema version to `version` as one transaction:
 /// both happen, or neither. So a start cut short between the two leaves
 /// it to be run again from the beginning.
@@ -412,6 +477,14 @@ fn steps(conn: &Connection) -> Result<(), StorageError> {
     if current < 40 {
         migrate_in_one(conn, STEP_40, 40).map_err(|e| failed(40, e))?;
         tracing::info!("applied schema step 40 (each offer that a device read)");
+    }
+    if current < 41 {
+        migrate_in_one(conn, STEP_41, 41).map_err(|e| failed(41, e))?;
+        tracing::info!("applied schema step 41 (the names of this device's secrets)");
+    }
+    if current < 42 {
+        migrate_in_one(conn, STEP_42, 42).map_err(|e| failed(42, e))?;
+        tracing::info!("applied schema step 42 (what the leak check knows a value by)");
     }
     Ok(())
 }
@@ -620,15 +693,24 @@ mod tests {
     /// The definitions the steps after 34 add or change: the table of
     /// other devices' ML-KEM keys, the table of the shared channels owed a
     /// reset (decision 2026-12-16 (post-quantum seals)), the table of what
-    /// a sweep took (decision 2026-10-04 §2.3), and the tables that gain a
-    /// column.
+    /// a sweep took (decision 2026-10-04 §2.3), the table of this device's
+    /// secrets and those of the leak check (decision 2026-12-22 (secrets)), and
+    /// the tables that gain a column.
     fn kem_keys_table(conn: &Connection) -> Vec<String> {
         definitions(conn)
             .into_iter()
             .filter(|definition| {
                 matches!(
                     definition.split('|').nth(2),
-                    Some("kem_keys" | "shared_switch_owed" | "swept_revisions")
+                    Some(
+                        "kem_keys"
+                            | "shared_switch_owed"
+                            | "swept_revisions"
+                            | "secrets"
+                            | "secret_rows"
+                            | "secret_refused"
+                            | "secret_cleared"
+                    )
                 ) || GAINS_A_COLUMN
                     .iter()
                     .any(|table| definition.starts_with(table))
@@ -945,7 +1027,7 @@ mod tests {
             .filter(|definition| !of_the_older_kind(definition))
             .collect();
         let added = kem_keys_table(&new);
-        assert_eq!(added.len(), 8, "{added:?}");
+        assert_eq!(added.len(), 12, "{added:?}");
         assert!(
             added
                 .iter()

@@ -582,13 +582,15 @@ const TAKES_AWAY: &[(&str, &str)] = &[
     ("sync::claude", "person::drop_name, where home memory goes"),
     ("sync::unmap", "person::drop_name"),
     ("history::drop_handler", "history::drop_with"),
+    ("secrets::remove", "secrets::remove itself"),
 ];
 
 /// Each other route: it reads, adds, sets something, or sends. What a person
 /// takes back by one of these (a label, a subscription, a repository
 /// followed) is no text, no secret and no channel of theirs. A key that is
 /// deleted is written over in its slot, and local history keeps its text
-/// until `history drop`, which is above.
+/// until `history drop`, which is above. A file that `secrets::clear` lets go
+/// syncs again: nothing of it is taken.
 const TAKES_NOTHING_AWAY: &[&str] = &[
     "carrying::carry",
     "carrying::from_look",
@@ -632,6 +634,14 @@ const TAKES_NOTHING_AWAY: &[&str] = &[
     "messages::summary",
     "recover::look",
     "recover::progress",
+    "secrets::add",
+    "secrets::clear",
+    "secrets::know",
+    "secrets::list",
+    "secrets::names",
+    "secrets::ran",
+    "secrets::references",
+    "secrets::stopped",
     "shared_routes::follow",
     "shared_routes::log",
     "shared_routes::read",

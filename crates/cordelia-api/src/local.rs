@@ -35,6 +35,7 @@ use cordelia_storage::person::State;
 
 use crate::error::ApiError;
 use crate::held;
+use crate::leaks;
 use crate::person::PersonError;
 use crate::publish::{self, Kind, PlannedAgainst, Published, Write};
 use crate::state::AppState;
@@ -67,6 +68,9 @@ fn refused(e: PersonError) -> ApiError {
             "this device does not hold the name {name:?}: a name is held once a folder is \
              mapped to it (`cordelia sync map <folder> {name}`)."
         )),
+        why @ PersonError::NeverSyncs(..) => {
+            ApiError::Conflict(format!("{why}. Nothing was written."))
+        }
         PersonError::Derive(_) => {
             ApiError::BadRequest("that is no name in its one spelling.".into())
         }
@@ -149,6 +153,8 @@ fn publish_over(
             "the key and what is published under it may together be 60 KB".into(),
         ));
     }
+    // Whether the name's folder may sync is asked anew, with the lock let go.
+    crate::never::looks(state, crate::sync::home_dir().ok().as_deref())?;
     let (planned, rev, entry) = {
         let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
         let read = publish::read(&db, name, key).map_err(refused)?;
@@ -265,6 +271,12 @@ pub async fn publish(
             serde_json::to_vec(other).map_err(|e| ApiError::BadRequest(e.to_string()))?,
         ),
     };
+    // Before the lock is taken: a check can take a second (decision 2026-12-22
+    // (secrets), rule 7).
+    let texts = vec![key.as_bytes().to_vec(), value.bytes().to_vec()];
+    if let Some((whose, why)) = leaks::holds_a_value(&state, texts).await? {
+        return Err(ApiError::Conflict(leaks::entry_says(&whose, why)));
+    }
     publish_over(&state, &body.channel, key, value)
 }
 
@@ -358,6 +370,7 @@ mod tests {
             relays: Default::default(),
             sync_control: Default::default(),
             own_channels: Default::default(),
+            secrets: Default::default(),
             held: Default::default(),
             history: Default::default(),
         })

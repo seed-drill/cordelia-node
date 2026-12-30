@@ -25,6 +25,10 @@ pub const SYNC_CLAUDE_EXCLUDE: &str = "sync.claude.exclude";
 /// (cordelia-node#50): `cordelia sync map` refuses them.
 pub const SYNC_NEVER: &str = "sync.never";
 
+/// JSON of what was answered of each mapped folder under that list: whether
+/// it may sync, and why not (`cordelia_api::never`). It goes with the list.
+pub const SYNC_NEVER_TOLD: &str = "sync.never.told";
+
 /// `"off"` when this device does not sync home-folder memory.
 pub const SYNC_CLAUDE_HOME: &str = "sync.claude.home";
 
@@ -42,6 +46,10 @@ pub const SYNC_CLAUDE_MAPPINGS: &str = "sync.claude.mappings";
 /// Hex secret this node hashes peer keys with for its usage counts
 /// (`crate::usage`). Never leaves the node.
 pub const USAGE_SIGHTING_SECRET: &str = "usage.sighting_secret";
+
+/// What tells the key that the leak check's rows were made with from any
+/// other, in hex (decision 2026-12-22 (secrets), rule 7).
+pub const SECRET_CHECK_KEY: &str = "secret.check_key";
 
 /// RFC 3339 time of the last sync cycle that sent or received a memory.
 pub const SYNC_CLAUDE_LAST_CHANGE: &str = "sync.claude.last_change";

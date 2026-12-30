@@ -148,6 +148,7 @@ pub(crate) fn cmd_status(
         for file in &status.facts.too_large {
             details.push(format!("Too large to sync: {file}"));
         }
+        details.extend(status.facts.holds_a_secret.iter().cloned());
         for e in &status.facts.errors {
             details.push(format!("Error: {e}"));
         }
@@ -427,6 +428,7 @@ pub(crate) fn status_json(
                     // written: those known by name, and how many more.
                     "unread": strings(&f["unread"]),
                     "unread_more": f["unread_more"].as_u64().unwrap_or(0),
+                    "holds_a_secret": f["holds_a_secret"],
                     // Files that could not be synced in the last
                     // cycle, each with why: always a list. Past the
                     // first hundred they are only counted.
@@ -652,6 +654,7 @@ pub(crate) fn folder_facts(facts: &mut indicator::Facts, report: &serde_json::Va
         );
         facts.unread_files +=
             strings(&f["unread"]).len() + f["unread_more"].as_u64().unwrap_or(0) as usize;
+        facts.holds_a_secret.extend(stopped_by_secrets(f));
         // A folder that does not sync waits for nothing.
         if f["waiting"].as_bool().unwrap_or(false) && syncs(f) {
             facts.projects_waiting += 1;
@@ -660,15 +663,37 @@ pub(crate) fn folder_facts(facts: &mut indicator::Facts, report: &serde_json::Va
 }
 
 /// What the node says of its never-sync list, for the level
-/// (cordelia-node#50): it says itself which mappings the list rules out. A
-/// node that says nothing of a list has none.
-pub(crate) fn never_facts(facts: &mut indicator::Facts, never: &serde_json::Value) {
+/// (cordelia-node#50), at `now` in seconds: it says itself which folders the
+/// list holds, and why. A node that says nothing of a list has none.
+///
+/// **A folder that git does not tell of is held at once, and red only once
+/// that has lasted for a minute,** as long as a status waits before it says
+/// that sync has stalled: a git that is slow as the machine starts turns
+/// nothing red.
+pub(crate) fn never_facts(facts: &mut indicator::Facts, never: &serde_json::Value, now: i64) {
     facts.never_not_read = never["read"] == false;
-    let syncs = never["syncs"].as_array().into_iter().flatten();
-    facts.never_syncs = syncs
-        .filter_map(|mapping| mapping["folder"].as_str())
-        .map(|folder| history_cmd::printable(&shell_arg(folder)))
-        .collect();
+    for held in never["held"].as_array().into_iter().flatten() {
+        if held["why"] == "not_read" {
+            continue;
+        }
+        if !never_shows(held, now) {
+            facts.never_waits += 1;
+            continue;
+        }
+        let text = |key: &str| history_cmd::printable(held[key].as_str().unwrap_or_default());
+        facts.never_held.push(indicator::NeverHeld {
+            folder: shell_arg(&text("folder")),
+            says: text("says"),
+            is_on_it: held["why"]["by"].is_array(),
+        });
+    }
+}
+
+/// Whether a folder that the never-sync list holds is red ([`never_facts`]).
+pub(crate) fn never_shows(held: &serde_json::Value, now: i64) -> bool {
+    let lasted = now - held["since"].as_i64().unwrap_or(now);
+    let not_told = held["why"]["not_told"].is_array();
+    held["why"]["by"].is_array() || not_told && lasted > indicator::STALE_REPORT_SECS
 }
 
 /// The strings of a list, where it is one.
@@ -754,7 +779,8 @@ pub(crate) enum Waits {
     ForEach(std::time::Duration),
     /// Until then for all the answers together: the menu
     /// (cordelia-node#50, point 2). It asks for the peers too, and each
-    /// answer that did not come makes the node a busy one.
+    /// answer that did not come makes the node a busy one. So does each that
+    /// is an error, but from a node that is held up, which refuses some.
     ForAll(std::time::Instant),
 }
 
@@ -836,13 +862,20 @@ pub(crate) fn gather_status_by(config_path: &str, waits: Waits) -> GatheredStatu
     indicator::running(&mut out.facts, &live);
     out.live = Some(live);
 
+    let answers_all = out.held().is_none();
+    let did_not_come = |answered: &Result<api_socket::Answered, _>| match answered {
+        Ok(answered) => for_all && answers_all && !answered.is_success(),
+        Err(_) => for_all,
+    };
     let answered = ask("/api/v1/sync/status", nothing());
     // Where it answered its status and not this in time, sync is not said
     // to be off: whether it is on is not known.
     let personal = out.facts.role == "personal";
-    if let Err(why) = &answered {
-        out.facts.slow = personal && (for_all || is_slow(&config, why));
-    }
+    out.facts.slow = personal
+        && match &answered {
+            Err(why) if !for_all => is_slow(&config, why),
+            answered => did_not_come(answered),
+        };
     let sync = answered.ok().filter(|sync| sync.is_success());
     if let Some(sync) = sync.and_then(|sync| sync.json()) {
         let report = &sync["report"];
@@ -855,9 +888,11 @@ pub(crate) fn gather_status_by(config_path: &str, waits: Waits) -> GatheredStatu
             .map(|at| (chrono::Utc::now() - at.with_timezone(&chrono::Utc)).num_seconds());
         // For how long the node has stored none, by its own clock.
         out.facts.no_report_secs = sync["no_report_secs"].as_u64();
+        out.facts.no_check_key = sync["no_check_key"] == true;
         out.facts.errors = strings(&report["errors"]);
         folder_facts(&mut out.facts, report);
-        never_facts(&mut out.facts, &sync["never"]);
+        let now = chrono::Utc::now().timestamp();
+        never_facts(&mut out.facts, &sync["never"], now);
         out.sync = Some(sync);
     }
     // What the node holds of this person's devices (decision 2026-10-04
@@ -867,7 +902,7 @@ pub(crate) fn gather_status_by(config_path: &str, waits: Waits) -> GatheredStatu
     // run every few seconds (§16).
     if personal {
         let answered = ask("/api/v1/devices/list", nothing());
-        out.facts.slow |= for_all && answered.is_err();
+        out.facts.slow |= did_not_come(&answered);
         let person = answered.ok().filter(|answered| answered.is_success());
         if let Some(person) = person.and_then(|answered| answered.json()) {
             out.facts.devices = devices_facts(&person, chrono::Utc::now().timestamp());
@@ -876,7 +911,7 @@ pub(crate) fn gather_status_by(config_path: &str, waits: Waits) -> GatheredStatu
     }
     if for_all && personal {
         let answered = ask("/api/v1/peers", None);
-        out.facts.slow |= answered.is_err();
+        out.facts.slow |= did_not_come(&answered);
         let peers = answered.ok().filter(|answered| answered.is_success());
         out.peers = peers.and_then(|answered| answered.json());
     }

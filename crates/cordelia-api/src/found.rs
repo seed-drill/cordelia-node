@@ -33,7 +33,7 @@ use serde::Serialize;
 use cordelia_core::claude_code::{FOLDER_NAME_MAX, folder_name};
 use cordelia_core::protocol::STREAM_TIMEOUT_SECS;
 
-use crate::never::{Never, RuledOut};
+use crate::never::RuledOut;
 use crate::types::SyncMapping;
 
 // ── Where Claude Code keeps the memory of a directory ────────────────
@@ -420,6 +420,112 @@ pub fn remote_name_by(cwd: &Path, deadline: std::time::Instant) -> Option<Option
     ))
 }
 
+/// A repository, as the disk shows it, with no git run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repository {
+    /// The folder that has the `.git`.
+    pub top: PathBuf,
+    /// Where Claude Code keeps the memory of the whole of it, as
+    /// [`memory_root_known`] says: the main working tree, for a linked one.
+    pub root: PathBuf,
+    /// Its configuration file, which has its remotes.
+    pub config: PathBuf,
+}
+
+/// The repository that `dir` is in: that of the first `.git`, a folder or a
+/// file, there or above. `dir` need not be there itself.
+pub fn repository_at(dir: &Path) -> Option<Repository> {
+    let has_one = |dir: &&Path| dir.join(".git").symlink_metadata().is_ok();
+    let top = dir.ancestors().find(has_one)?;
+    let git = top.join(".git");
+    // A file leads to the repository's own folder; and in a linked working
+    // tree that leads on to the one it shares.
+    let of_a_file = std::fs::read_to_string(&git).ok().and_then(|text| {
+        let at = top.join(text.strip_prefix("gitdir:")?.trim());
+        let shared = std::fs::read_to_string(at.join("commondir")).ok();
+        Some(shared.map_or(at.clone(), |shared| at.join(shared.trim())))
+    });
+    let common = of_a_file.unwrap_or(git);
+    let common = common.canonicalize().unwrap_or(common);
+    let is_plain = common.file_name().is_some_and(|name| name == ".git");
+    Some(Repository {
+        root: common.parent().filter(|_| is_plain).unwrap_or(top).into(),
+        config: common.join("config"),
+        top: top.into(),
+    })
+}
+
+/// Why git did not say what a repository's remotes are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoAnswer {
+    /// There is no git to run.
+    NotInstalled,
+    /// It had not answered in time.
+    Late,
+    /// It failed, with what it said.
+    Failed(String),
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotInstalled => f.write_str("git is not installed"),
+            Self::Late => f.write_str("git did not answer in time"),
+            Self::Failed(said) if said.is_empty() => f.write_str("git failed"),
+            Self::Failed(said) => write!(f, "git said: {said}"),
+        }
+    }
+}
+
+/// The names that each remote of the repository at `top` gives it
+/// ([`normalize_remote`]), with git given until `deadline`. That it has no
+/// remote is an answer, and so is git's word that there is no repository
+/// here or above. Anything else is none.
+pub fn remote_names_by(top: &Path, deadline: std::time::Instant) -> Result<Vec<String>, NoAnswer> {
+    let bounds = GitBounds {
+        stdout_max: 1 << 20,
+        stderr_max: 4096,
+        term_grace: std::time::Duration::from_millis(100),
+    };
+    let mut git = Command::new("git");
+    git.env("LC_ALL", "C")
+        .arg("-C")
+        .arg(top)
+        .args(["remote", "-v"]);
+    let (status, stdout, stderr) = match git_run_by(&mut git, deadline, bounds) {
+        GitRan::Ended {
+            status,
+            stdout,
+            stderr,
+        } => (status, stdout, stderr),
+        GitRan::NotRun(why) if why.kind() == std::io::ErrorKind::NotFound => {
+            return Err(NoAnswer::NotInstalled);
+        }
+        GitRan::NotRun(why) => return Err(NoAnswer::Failed(why.to_string())),
+        GitRan::Late | GitRan::TooMuch => return Err(NoAnswer::Late),
+    };
+    let stderr = String::from_utf8_lossy(&stderr);
+    if !status.success() && stderr.contains("not a git repository (or any") {
+        return Ok(Vec::new());
+    }
+    if !status.success() {
+        let said = stderr.lines().next().unwrap_or_default();
+        let said = crate::messages::cut(&crate::messages::cleaned(said), 120).0;
+        return Err(NoAnswer::Failed(said));
+    }
+    // `origin<tab>git@github.com:o/r.git (fetch)`, once for each way.
+    let stdout = String::from_utf8_lossy(&stdout);
+    let urls = stdout.lines().filter_map(|line| {
+        let (url, _) = line.split_once('\t')?.1.rsplit_once(" (")?;
+        normalize_remote(url)
+    });
+    let mut names: Vec<String> = urls.collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
 /// Normalise a git remote URL to `host/path`, so every clone of the same
 /// repository agrees whatever the transport: lowercased, no scheme, user,
 /// credentials, port, trailing `.git` or `/`. Local paths are not portable
@@ -623,6 +729,9 @@ pub struct Asked<'a> {
     pub directory: Option<&'a Path>,
     /// The name it would sync under, or did.
     pub name: Option<&'a str>,
+    /// Why the never-sync list rules it out, where it does
+    /// ([`crate::never::Asks::rules_out`]).
+    pub ruled_out: Option<&'a RuledOut>,
 }
 
 /// What a folder is asked against.
@@ -637,8 +746,6 @@ pub struct Against<'a> {
     pub home: Option<&'a Path>,
     /// The mappings that are declared.
     pub mappings: &'a [SyncMapping],
-    /// What never syncs on this device.
-    pub never: &'a Never,
 }
 
 /// What a machine says of a directory. The node asks the disk and git
@@ -743,9 +850,9 @@ pub enum WhyNot {
     /// Claude Code keeps the memory of its directory with this one: a
     /// git repository that contains it.
     MemoryElsewhere(PathBuf),
-    /// A person ruled it out, or the never-sync list cannot be read
-    /// (cordelia-node#50).
-    Never(RuledOut),
+    /// The never-sync list rules it out, or may (cordelia-node#50): why, and
+    /// in words.
+    Never(RuledOut, String),
 }
 
 impl WhyNot {
@@ -762,8 +869,9 @@ impl WhyNot {
             WhyNot::ThroughALink(_) => "through_a_link",
             WhyNot::GitNotRun => "git_not_run",
             WhyNot::MemoryElsewhere(_) => "memory_elsewhere",
-            WhyNot::Never(RuledOut::By(_)) => "never",
-            WhyNot::Never(RuledOut::NotRead) => "never_not_read",
+            WhyNot::Never(RuledOut::By(..), _) => "never",
+            WhyNot::Never(RuledOut::NotRead, _) => "never_not_read",
+            WhyNot::Never(..) => "never_not_told",
         }
     }
 
@@ -800,8 +908,7 @@ impl WhyNot {
                 "Claude Code now keeps its memory with {}, a git repository that contains it",
                 root.display()
             ),
-            WhyNot::Never(RuledOut::By(_)) => "it is on your never-sync list".into(),
-            WhyNot::Never(RuledOut::NotRead) => "your never-sync list cannot be read".into(),
+            WhyNot::Never(_, says) => says.clone(),
         }
     }
 }
@@ -923,12 +1030,8 @@ pub fn would_map(asked: &Asked, against: &Against, machine: &dyn Machine) -> Map
         Some(root) if root != directory => return Maps::No(WhyNot::MemoryElsewhere(root)),
         Some(_) => {}
     }
-    let shown = directory.to_string_lossy();
-    if let Some(by) = against
-        .never
-        .rules_out(Some(&shown), asked.name, against.home)
-    {
-        return Maps::No(WhyNot::Never(by));
+    if let Some(by) = asked.ruled_out {
+        return Maps::No(WhyNot::Never(by.clone(), by.says(against.home)));
     }
     if directory == home {
         return Maps::Yes(How::Home);
@@ -1218,54 +1321,52 @@ mod tests {
             folder: Path::new(folder),
             directory: directory.map(Path::new),
             name,
+            ruled_out: None,
         };
         let against = Against {
             claude_dir: Path::new(CLAUDE),
             home: home.map(Path::new),
             mappings,
-            never: &Never::Read(Vec::new()),
         };
         would_map(&asked, &against, machine)
     }
 
-    /// A folder that was found and is on the never-sync list is carried
-    /// with no directory to map and with the reason, so no menu offers it
-    /// (cordelia-node#50): by its directory, by its name, and where the
-    /// list cannot be read.
+    /// A folder that was found and that the never-sync list rules out, or
+    /// may, is carried with no directory to map and with the reason, so no
+    /// menu offers it (cordelia-node#50).
     #[test]
     fn what_never_syncs_is_not_offered() {
         let machine = Said::default();
-        let entry = |directory: &str, name: Option<&str>, never: &Never| {
-            let folder = folder_of(directory);
+        let app = "/home/sam/client/app";
+        let folder = folder_of(app);
+        let entry = |ruled_out: Option<&RuledOut>| {
             let asked = Asked {
                 folder: Path::new(&folder),
-                directory: Some(Path::new(directory)),
-                name,
+                directory: Some(Path::new(app)),
+                name: Some("github.com/client-co/app"),
+                ruled_out,
             };
             let against = Against {
                 claude_dir: Path::new(CLAUDE),
                 home: Some(Path::new(HOME)),
                 mappings: &[],
-                never,
             };
             Entry::of(&asked, &against, &machine)
         };
-        let list = |on: &str| Never::Read(vec![on.to_string()]);
-        let app = "/home/sam/client/app";
-        let its_name = Some("github.com/client-co/app");
-        for (directory, name, never, why) in [
-            (app, None, list("/home/sam/client"), Some("never")),
-            (app, its_name, list("github.com/client-co"), Some("never")),
-            (HOME, Some("~"), list("~"), Some("never")),
-            (app, None, Never::NotRead, Some("never_not_read")),
-            (app, its_name, list("~"), None),
-            (app, None, list("github.com/client-co"), None),
+        for (ruled_out, code) in [
+            (RuledOut::By("lab".into(), None), "never"),
+            (RuledOut::NotRead, "never_not_read"),
+            (
+                RuledOut::NotTold(app.into(), NoAnswer::Late),
+                "never_not_told",
+            ),
         ] {
-            let entry = entry(directory, name, &never);
-            assert_eq!(entry.why_not, why, "{entry:?}");
-            assert_eq!(entry.mappable, why.is_none(), "{entry:?}");
-            assert_eq!(entry.cwd.is_some(), why.is_none(), "{entry:?}");
+            let entry = entry(Some(&ruled_out));
+            assert_eq!(entry.why_not, Some(code), "{entry:?}");
+            assert_eq!(entry.says, Some(ruled_out.says(Some(Path::new(HOME)))));
+            assert!(!entry.mappable && entry.cwd.is_none(), "{entry:?}");
         }
+        assert!(entry(None).mappable);
     }
 
     /// The one function, for a folder that Claude Code named after its
@@ -1839,12 +1940,12 @@ mod tests {
                 folder: Path::new(folder),
                 directory: directory.map(Path::new),
                 name,
+                ruled_out: None,
             };
             let against = Against {
                 claude_dir: Path::new(CLAUDE),
                 home: Some(Path::new(HOME)),
                 mappings: &mapped,
-                never: &Never::Read(Vec::new()),
             };
             Entry::of(&asked, &against, &machine)
         };

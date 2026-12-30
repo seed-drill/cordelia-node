@@ -48,8 +48,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use cordelia_api::at_relays::{self, Stands};
+use cordelia_api::leaks;
 use cordelia_api::names as said_names;
-use cordelia_api::never::Never;
+use cordelia_api::never::{self, Asks, Never, RuledOut};
 use cordelia_api::person::{self, PersonError};
 use cordelia_api::publish::{self, OtherSource, PlannedAgainst, Published, Write};
 use cordelia_api::state::{AppState, Kept};
@@ -137,6 +138,11 @@ pub struct FolderReport {
     /// How many more there are, whose names this device does not know.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unread_more: usize,
+    /// Files present but not synced because each holds the value of a secret
+    /// (decision 2026-12-22 (secrets), rule 7). They are left as they are on
+    /// this device, and the other devices keep the last version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holds_a_secret: Vec<HoldsASecret>,
     /// When this device last received a memory under this name, and last
     /// sent one (RFC 3339).
     pub last_pulled_at: Option<String>,
@@ -157,6 +163,20 @@ pub struct FolderReport {
     /// cycle stopped there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
+}
+
+/// A file that is not synced because of a secret.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct HoldsASecret {
+    pub file: String,
+    /// Whose value it is ([`leaks::Whose::kept`]).
+    pub whose: String,
+    /// Whether the check of the file took too long, and most of that for this
+    /// value: whether the file holds it is not known then.
+    pub took_too_long: bool,
+    /// Whether the value is forgotten, so that only `cordelia secret clear` lets
+    /// the file go.
+    pub needs_clear: bool,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -685,6 +705,20 @@ impl ClaudeAdapter {
             }
         };
         report.publishes_nothing = publishes_nothing(stands);
+        // Whether each mapped folder may sync is asked before anything of it
+        // is read or sealed (cordelia-node#50). What cannot be asked is held.
+        match never::looks(state, Some(&self.home)) {
+            Ok(true) => state.own_channels.written(),
+            Ok(false) => {}
+            Err(e) => report.errors.push(format!("never-sync list: {e}")),
+        }
+        let held = match lock(state).and_then(|db| never::held(&db)) {
+            Ok(held) => held,
+            Err(e) => {
+                report.errors.push(format!("never-sync list: {e}"));
+                return report;
+            }
+        };
 
         // What to sync: the declared mappings, and nothing else (decision
         // 2026-10-04 §10.1).
@@ -731,14 +765,29 @@ impl ClaudeAdapter {
             // A node whose `HOME` is not set is given an empty path.
             home: (!self.home.as_os_str().is_empty()).then_some(self.home.as_path()),
             mappings: &declared,
-            never: &settings.never,
         };
+        let mut kept = state.sync_control.never_kept();
+        let list = match &settings.never {
+            Never::Read(list) => list.as_slice(),
+            Never::NotRead(_) => &[],
+        };
+        let home = against.home;
+        let mut asks = Asks::new(list, home, &self.claude_dir, &mut kept);
         for candidate in candidates {
             let name = candidate.project.as_ref().map(name_of);
+            let ruled_out = match (&settings.never, &candidate.cwd) {
+                (Never::NotRead(_), _) => Some(RuledOut::NotRead),
+                (_, Some(cwd)) => {
+                    let cwd = cwd.display().to_string();
+                    asks.rules_out(&cwd, name.as_deref(), &mut Vec::new())
+                }
+                (_, None) => None,
+            };
             let asked = found::Asked {
                 folder: &candidate.dir,
                 directory: candidate.cwd.as_deref(),
                 name: name.as_deref(),
+                ruled_out: ruled_out.as_ref(),
             };
             let looked = Looked { git: candidate.git };
             // A folder whose memory holds no file has nothing to sync. It
@@ -766,6 +815,8 @@ impl ClaudeAdapter {
                 .push(found::Entry::of(&asked, &against, &looked));
         }
 
+        drop(kept);
+
         // The names this device syncs are those its folders are mapped
         // to: each is held, and said in the personal channel, where its
         // folder is reached below. A name that is mapped stays one of
@@ -791,12 +842,31 @@ impl ClaudeAdapter {
             let label = target.dir.display().to_string();
             let memory = target.dir.join("memory");
             let folder = memory.display().to_string();
+            let held = held.iter().find(|held| held.folder == target.cwd);
             let result = match stands {
                 // Nothing syncs: the folder is listed, and left as it is.
                 // A closed device keeps new content in its folders, and
                 // publishes nothing (decision 2026-10-24 (removal), rule 10).
                 Stands::NoPhrase | Stands::Stopped(_) | Stands::Closed => {
                     Ok(FolderReport::default())
+                }
+                // Nothing of a folder that the never-sync list holds is read,
+                // sealed or written. What it agreed with its channel stays.
+                Stands::Applied if held.is_some() => {
+                    match name_channel(state, &folder, &target.name, generation) {
+                        Ok(Channel::Ready(channel) | Channel::Waits(channel)) => {
+                            syncing.push((folder, channel));
+                            Ok(FolderReport::default())
+                        }
+                        Ok(Channel::Stopped) => Ok(FolderReport {
+                            stopped: true,
+                            ..Default::default()
+                        }),
+                        Err(e) => {
+                            looked_up_all = false;
+                            Err(e)
+                        }
+                    }
                 }
                 Stands::Applied => match name_channel(state, &folder, &target.name, generation) {
                     Ok(Channel::Ready(channel)) => {
@@ -847,6 +917,10 @@ impl ClaudeAdapter {
             report
                 .errors
                 .extend(failed_as_errors(&memory, &r.failed, r.failed_more));
+            // A folder that is held says why, and is no error of the cycle.
+            if let Some(held) = held.filter(|_| r.error.is_none()) {
+                r.error = Some(format!("it does not sync: {}", held.says));
+            }
             // A repository created above a mapped folder moves its memory.
             if r.error.is_none()
                 && let Some(root) = self.moved_to(&target.cwd)
@@ -1595,10 +1669,19 @@ fn sync_folder_with(
 
     (hooks.between)();
 
+    // The files here that a secret's value stops. One that is gone has no
+    // other mark: it may never have been published.
+    let leaks = &state.secrets.leaks;
+    let stopped = leaks.stopped().into_iter().map(|(file, _)| file);
+    let stopped: Vec<String> = stopped
+        .filter(|file| file.folder == folder)
+        .map(|file| file.name)
+        .collect();
     let mut keys: Vec<&String> = local
         .keys()
         .chain(remote.keys())
         .chain(agreed.keys())
+        .chain(&stopped)
         .collect();
     keys.sort();
     keys.dedup();
@@ -1671,11 +1754,42 @@ fn sync_folder_with(
         if !actions.iter().any(|a| matches!(a, Action::SaveConflict(_))) {
             state.sync_control.unkeep(&folder, channel, key);
         }
+        // This device's own text is checked for the values of secrets before
+        // anything of it goes out (decision 2026-12-22 (secrets), rule 7), and
+        // before anything is kept for the publish. A file that is stopped is
+        // left as it is, and the other devices keep its last version. No lock
+        // is held, since a check can take a second. A text that is unchanged
+        // since the last cycle is not checked again. Of a merged index that is
+        // this device's text alone: what the channel has was sealed before.
+        let file = leaks::File::of(&folder, key);
+        let goes_out = |a: &Action| matches!(a, Action::Publish(_) | Action::Merge(_));
+        let mut agrees = true;
+        if let Some(text) = local.get(key).filter(|_| actions.iter().any(goes_out)) {
+            match leaks.file(&state.db, &file, &text.text) {
+                Ok(None) => {}
+                Ok(Some(refused)) => {
+                    report.holds_a_secret.push(HoldsASecret {
+                        file: key.clone(),
+                        whose: refused.whose.kept(),
+                        took_too_long: refused.why == leaks::Why::TookTooLong,
+                        needs_clear: refused.hash.is_none(),
+                    });
+                    agrees = false;
+                }
+                Err(e) => {
+                    report.error = Some(e.to_string());
+                    break;
+                }
+            }
+        }
         for action in actions {
-            match apply(&ctx, key, seen, action, &mut report) {
-                Ok(true) => {}
-                // Left as it is; planned again next cycle.
-                Ok(false) => break,
+            if !agrees {
+                break;
+            }
+            agrees = match apply(&ctx, key, seen, action, &mut report) {
+                // Where it is `false`, left as it is; planned again next
+                // cycle.
+                Ok(done) => done,
                 // One file that fails does not stop the files after it.
                 // Nothing more is done for this file (a version that was
                 // to be kept first and could not be is not written over),
@@ -1683,7 +1797,7 @@ fn sync_folder_with(
                 Err(Failure::File(error)) => {
                     tracing::debug!(file = %dir.join(key).display(), %error, "could not sync a file; going on with the rest of the folder");
                     report.fail(key, error);
-                    break;
+                    false
                 }
                 // Not this file's failure: the next file would meet it too,
                 // and a file written with no record of it made would be
@@ -1694,7 +1808,17 @@ fn sync_folder_with(
                     report.error = Some(e.to_string());
                     break 'files;
                 }
-            }
+            };
+        }
+        // The file is as the channel has it, or is in neither: whatever
+        // stopped it is not in it now, or was sealed before. That a stopped
+        // file is gone is asked of the folder, listed again now, as it is
+        // before a delete is published: where the folder is away, its file is
+        // away with it, and is still stopped when it comes back.
+        let is_gone = || matches!(lists(dir, key), Ok(false));
+        agrees &= local.contains_key(key) || !stopped.contains(key) || is_gone();
+        if agrees && let Err(e) = leaks.agrees(&state.db, &file) {
+            report.fail(key, e.to_string());
         }
         if state.sync_control.generation() != generation {
             report.stopped = true;
@@ -2751,7 +2875,11 @@ fn apply(
                              after is not known: it is kept on this device, and not published"
                         );
                     }
+                    // And what stops the file here stops its copy (decision
+                    // 2026-12-22 (secrets), rule 7).
                     let noted = lock(state).and_then(|db| {
+                        let file = leaks::File::of(folder, key);
+                        state.secrets.leaks.copied(&db, &file, &name)?;
                         publish::copy_made(&db, ctx.agent, folder, key, &name, chain.as_deref())
                             .map_err(of_person)
                     });
@@ -2953,6 +3081,7 @@ mod tests {
 
     mod index_lines;
     mod personal_reads;
+    mod secrets;
     mod unread;
 
     /// The name that a test's folder syncs.
@@ -3026,6 +3155,7 @@ mod tests {
             relays: Default::default(),
             sync_control: Default::default(),
             own_channels: Default::default(),
+            secrets: Default::default(),
             held: Default::default(),
             history: Default::default(),
         };
@@ -6449,12 +6579,12 @@ mod tests {
                 folder: &folder,
                 directory: Some(&notes),
                 name: Some("lab"),
+                ruled_out: None,
             };
             let against = found::Against {
                 claude_dir: &claude,
                 home: Some(&home),
                 mappings: &[],
-                never: &Never::Read(Vec::new()),
             };
             found::Entry::of(&asked, &against, &Looked { git })
         };

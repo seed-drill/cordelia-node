@@ -3,6 +3,8 @@
 
 use super::*;
 
+use cordelia_api::leaks::Whose;
+
 //
 // Thin clients of the running node's local API: all logic lives in the
 // node (cordelia_api::membership), which must be started first.
@@ -619,16 +621,6 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                 );
                 return Ok(());
             } else {
-                // What never syncs here is refused before any advice on how
-                // to map it. The node refuses it too.
-                let never = cordelia_api::never::Never::answered(&settings);
-                let ruled_out = |name: Option<&str>| {
-                    let by = never.rules_out(Some(&mapped_folder), name, Some(&home_dir))?;
-                    Some(anyhow::anyhow!(by.refuses(&mapped_folder, Some(&home_dir))))
-                };
-                if let Some(refused) = ruled_out(asked.as_deref()) {
-                    return Err(refused);
-                }
                 // `map` checks when it is run: it is not sent where it
                 // would sync another folder than one that was found
                 // (decision 2026-10-04 §10.1).
@@ -733,9 +725,6 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                         }
                     }
                 };
-                if let Some(refused) = ruled_out(Some(&name)) {
-                    return Err(refused);
-                }
                 let request = cordelia_api::types::SyncMapRequest {
                     folder: mapped_folder.clone(),
                     name: name.clone(),
@@ -850,10 +839,6 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                     return Ok(());
                 }
             }
-            // A folder is unmapped with sync on.
-            if settings["enabled"].as_bool() != Some(true) {
-                anyhow::bail!("Sync is off. Run cordelia sync claude to turn it on.");
-            }
             // A word that ends in `/` is a folder. If it is not a mapped
             // one, and is a mapping's name without the `/`, say so.
             if by_folder.is_none()
@@ -882,6 +867,9 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
             );
             if let Some(still_held) = still_held_says(&after) {
                 println!("{still_held}");
+            }
+            if never_cmd::is_held(&settings, mapped) {
+                println!("{}", never_cmd::SENT_BEFORE_STAYS);
             }
             // It returns once the node has looked under the change, as
             // it always has: what is asked next sees the folder gone.
@@ -918,23 +906,20 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                 // Mapping it is also what turns the setting on, in one
                 // step.
                 let name = before["home_name"].as_str().unwrap_or(HOME_NAME);
-                // No other name would help where the list has home memory.
-                let never = cordelia_api::never::Never::answered(&before);
-                let home = real_home();
-                if let Some(by) = never.rules_out(Some(&home_dir), Some(name), Some(&home)) {
-                    anyhow::bail!("{}", by.refuses(&home_dir, Some(&home)));
-                }
                 let request = cordelia_api::types::SyncMapRequest {
                     folder: home_dir.clone(),
                     name: name.into(),
                     home: true,
                 };
-                maps(config_path, &request).map_err(|e| {
-                    anyhow::anyhow!(
+                maps(config_path, &request).map_err(|e| match e.to_string() {
+                    // No other name would help where the never-sync list
+                    // rules home memory out.
+                    says if says.starts_with(cordelia_api::never::NOTHING_MAPPED) => e,
+                    _ => anyhow::anyhow!(
                         "home memory was not mapped as {}: {e}\nTo map it under a name: \
                          cordelia sync map ~ <name> --home",
                         sync_label(name)
-                    )
+                    ),
                 })?
             } else {
                 // Off unmaps it as well.
@@ -1381,6 +1366,13 @@ pub(crate) fn sync_status_since(
 /// ([`sync_status_since`]).
 pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow::Result<()> {
     let resp = sync_status_since(config_path, since)?;
+    // First, and with sync off too: a message is checked as a file is.
+    if resp["no_check_key"] == true {
+        let mut config = Config::load(&config::expand_tilde(config_path))?;
+        config.apply_env_overrides();
+        let folder = config.data_dir().join("secrets");
+        println!("{}", no_check_key_says(&folder, std::env::consts::OS));
+    }
     // What never syncs here, last: it stands with sync off too.
     let never = || {
         let lines = never_cmd::list_lines(&resp, &real_home());
@@ -1488,9 +1480,15 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
                 sync_label(&named(&f["project"]))
             );
         }
+        for line in stopped_by_secrets(f) {
+            println!("  {line}");
+        }
         for c in list(&f["conflict_files"]) {
             println!("  conflict to merge: {}", short_path(&named(&c)));
         }
+    }
+    if let Some(file) = resp["checking"].as_str() {
+        println!("  {}", checking_says(file));
     }
 
     // What the other devices sync is marked where it was found here, and
@@ -1512,7 +1510,6 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
         .into_iter()
         .find(|(folder, _)| *folder == home_dir)
         .map(|(_, name)| name);
-    let never_here = cordelia_api::never::Never::answered(&resp);
     let elsewhere: Vec<Vec<String>> = available
         .iter()
         .filter(|name| {
@@ -1521,8 +1518,7 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
                 .any(|u| u["name"].as_str() == Some(name.as_str()))
         })
         .map(|name| {
-            let ruled_out = never_here.rules_out(None, Some(name), None);
-            let command = if ruled_out.is_some() {
+            let command = if strings(&resp["never"]["names"]).contains(name) {
                 "it is on your never-sync list".to_string()
             } else if name == cordelia_sync::claude::HOME_NAME {
                 home_memory_elsewhere(home_here.as_deref(), resp["home_name"].as_str())
@@ -1549,6 +1545,87 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
         println!("error: {}", named(&e));
     }
     Ok(())
+}
+
+/// What the status says of each file of a folder's report that a secret's
+/// value stops (decision 2026-12-22 (secrets), rule 7).
+pub(crate) fn stopped_by_secrets(folder: &serde_json::Value) -> Vec<String> {
+    let memory = format!("{}/memory", folder["folder"].as_str().unwrap_or_default());
+    let stopped = folder["holds_a_secret"].as_array().into_iter().flatten();
+    stopped
+        .map(|one| {
+            let file = one["file"].as_str().unwrap_or_default();
+            let path = history_cmd::printable(&format!("{memory}/{file}"));
+            let kept = one["whose"].as_str().unwrap_or_default();
+            // A later version may know of values that are neither.
+            let whose = match Whose::read(kept) {
+                Some(whose) => whose.to_string(),
+                None => format!("the secret {}", history_cmd::printable(kept)),
+            };
+            let too_long = one["took_too_long"] == true;
+            match one["needs_clear"] == true {
+                true => needs_clear_says(&path, &whose, too_long),
+                false => stopped_says(&path, &whose, too_long),
+            }
+        })
+        .collect()
+}
+
+/// What the status says of a file that a secret's value stops, and what a
+/// person does about it. Nothing is lost: the file stays as it is here.
+fn stopped_says(path: &str, whose: &str, took_too_long: bool) -> String {
+    let shown = short_path(path);
+    let let_go = format!("cordelia secret clear {}", shell_arg(path));
+    match took_too_long {
+        false => format!(
+            "not synced (it has the value of {whose} in it): {shown}\n    Write the name in the place \
+             of the value. The file syncs then.\n    If this is not the secret, run {let_go}"
+        ),
+        true => format!(
+            "not synced (the check for secrets took too long): {shown}\n    Most of that time was \
+             for {whose}. Split the file into smaller ones.\n    Or run {let_go}\n    Then \
+             Cordelia does not look for that secret in this file."
+        ),
+    }
+}
+
+/// What the status says of a file that only a person lets go: the node has
+/// forgotten the value, and cannot see that it is out of the file.
+fn needs_clear_says(path: &str, whose: &str, took_too_long: bool) -> String {
+    let (shown, let_go) = (short_path(path), shell_arg(path));
+    match took_too_long {
+        false => format!(
+            "not synced (it had the value of {whose} in it): {shown}\n    If the value is still \
+             in the file, take it out. Then run cordelia secret clear {let_go}"
+        ),
+        true => format!(
+            "not synced (the check for secrets took too long): {shown}\n    Most of that time was \
+             for {whose}. If a secret is in the file, take it out. Then run cordelia secret clear \
+             {let_go}"
+        ),
+    }
+}
+
+/// What the status says where the node should look for the values of secrets
+/// and has no key to do so (the same rule), and what a person does about it.
+/// `folder` is where the key is. No command puts it right: an agent runs what
+/// it reads, and the folder can be somebody else's trap.
+fn no_check_key_says(folder: &std::path::Path, os: &str) -> String {
+    format!(
+        "Cordelia does not look for the values of your secrets in memory files and messages now. \
+         The node could not read what it needs for that when it started, and its log says why.\n\
+         A person must look at this folder, and an agent must not change it:\n  {}\nIt must be \
+         your own folder, closed to all other users, and not a link. So must each file in it. \
+         Then restart the node:\n{}\n",
+        history_cmd::printable(&folder.display().to_string()),
+        cordelia_api::commands::restart_says(os)
+    )
+}
+
+/// What the status says while a check takes long enough to notice.
+fn checking_says(file: &str) -> String {
+    let file = short_path(&history_cmd::printable(file));
+    format!("Cordelia is checking a file for secrets: {file}")
 }
 
 /// What a folder's row in `cordelia sync status` says of it, from its

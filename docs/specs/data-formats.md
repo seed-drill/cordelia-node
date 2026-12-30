@@ -9,7 +9,7 @@
 
 > **v1 status.** **The schema is one baseline and the steps after it**
 > ([decision record of 2026-11-10 (older kind)](../decisions/2026-11-10-removing-the-older-kind.md),
-> rule 5; `crates/cordelia-storage/src/schema.rs`). Its version is 39.
+> rule 5; `crates/cordelia-storage/src/schema.rs`). Its version is 42.
 >
 > - **The baseline is alpha.19's schema, exactly,** at step 33
 >   (`crates/cordelia-storage/src/baseline.sql`, made from alpha.19's own
@@ -56,6 +56,19 @@
 >   read again from its start (the
 >   [decision record of 2026-10-24 (removal)](../decisions/2026-10-24-removal-fails-safe.md),
 >   rule 26).
+> - **Step 41 keeps the names of this device's secrets** (`secrets`): each
+>   name with the bytes of its entry (one form byte, then the vault, mount,
+>   path and field, each ending in a newline), when it was added and last ran
+>   here, and whether its value was too short to be looked for in a
+>   program's output. It holds no value (the
+>   [decision record of 2026-12-22](../decisions/2026-12-22-secrets.md),
+>   rule 1 and section 10).
+> - **Step 42 keeps what the leak check knows a value by** (`secret_rows`):
+>   whose value it is, its length, 16 bits of a keyed hash of its last 8
+>   bytes, a slow hash of all of it, and when it last ran here. The table
+>   refuses a row of a value under 24 bytes. `secret_refused` has each memory
+>   file that the check stops, with whose value it holds. `secret_cleared` has
+>   each file and row that a person let go (the same record, rule 7).
 > - **A new database** runs the baseline, in one transaction that reads the
 >   version again, and then every step after it. **A database at step 33**,
 >   as alpha.19 left it, or at a later one, runs the steps after its own.
@@ -1749,7 +1762,8 @@ nothing. A relay does not set it.
 | `sync.claude.mappings` | JSON array of declared mappings, `[{"folder": "/abs/path", "name": "..."}]` | Kept |
 | `sync.claude.home`, `sync.claude.home_name` | Whether home memory is off on this device, and the name that home memory syncs under or last did | Kept |
 | `sync.claude.exclude` | JSON array of the project names, and the folders, kept off this device while everything found synced. Only what is mapped syncs, so there is nothing left to exclude; what an older panel sends is still stored (decision §10.1, rule 5) | Kept |
-| `sync.never` | JSON array of the folders and names that never sync on this device, each as `cordelia sync never` writes it (cordelia-node#50). Anything else there is a list that cannot be read, and then no folder can be mapped. An older version ignores it | Kept |
+| `sync.never` | JSON array of the folders and names that never sync on this device, each as `cordelia sync never` writes it (cordelia-node#50). Anything else there is a list that cannot be read, and then no folder syncs. An older version ignores it, and syncs what is mapped | Kept |
+| `sync.never.told` | JSON object: the `list` that was asked under, and under `folders`, for each mapped folder and home memory, the `name` it had, what ruled it out (`ruled_out`, or null), `since` when, and the other directories whose memory Claude Code kept in the same folder (`recorded`). A mapped folder with no answer here under the list as it stands does not sync until it is asked | Kept until the list is empty |
 | `sync.claude.report` | JSON report of the last sync cycle, written again by each cycle | |
 | `sync.claude.last_change` | When a cycle last sent or received a memory (RFC 3339) | Kept: the sync loop writes it |
 | `sync.claude.activity` | JSON object, for each name that syncs, of when this device last received and last sent a memory under it | Kept: the sync loop writes it |

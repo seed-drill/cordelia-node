@@ -81,6 +81,12 @@ pub struct Facts {
     /// Cordelia may have written, and this one cannot read (decision
     /// 2026-12-24 (no clean break)).
     pub unread_files: usize,
+    /// Memory files that are not synced because of a secret's value
+    /// (decision 2026-12-22 (secrets), rule 7), each in words, with its path.
+    pub holds_a_secret: Vec<String>,
+    /// The node should look for the values of secrets, and has no key to do so
+    /// (the same rule).
+    pub no_check_key: bool,
     /// Folders that wait for their channel to be fetched from a relay
     /// before their first cycle there (decision 2026-10-04 §6).
     pub projects_waiting: usize,
@@ -115,11 +121,13 @@ pub struct Facts {
     pub other_version: bool,
     /// What the node says of this person's devices.
     pub devices: Devices,
-    /// The folders that the never-sync list rules out and that are mapped
-    /// all the same, each as a shell argument of `cordelia sync unmap`
-    /// (cordelia-node#50).
-    pub never_syncs: Vec<String>,
-    /// The never-sync list cannot be read, so nothing can be mapped.
+    /// The mapped folders that the never-sync list holds (cordelia-node#50).
+    pub never_held: Vec<NeverHeld>,
+    /// How many mapped folders were not asked of it yet, or git has not told
+    /// of for a moment. No more is said of them than before a first cycle.
+    pub never_waits: usize,
+    /// The never-sync list cannot be read, so nothing syncs and nothing can
+    /// be mapped.
     pub never_not_read: bool,
     /// What the personal channel holds, from the last report that read
     /// it, with the device that signed each part where the node names it
@@ -130,6 +138,17 @@ pub struct Facts {
     /// makes (`held_pairs` of the status's `messages`, decision
     /// 2026-10-25, rule 4). 0 where none, or the node does not say.
     pub held_pairs: u64,
+}
+
+/// A mapped folder that the never-sync list holds, as the node says it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct NeverHeld {
+    /// The folder, as a shell argument of `cordelia sync unmap`.
+    pub folder: String,
+    /// Why it does not sync: the entry that covers it is in it.
+    pub says: String,
+    /// It is on the list, and not only possibly so: unmapping it ends this.
+    pub is_on_it: bool,
 }
 
 /// What the personal channel holds, as a relay counts it, as the last
@@ -838,7 +857,7 @@ const NO_PHRASE_SAYS: &str = "memory stays here because this device has no recov
 /// What the line says where the never-sync list cannot be read
 /// (cordelia-node#50): what is on it, and whether it syncs, is not known.
 const NEVER_NOT_READ_SAYS: &str = "memory: this version cannot read your never-sync list, so no \
-                                   folder can be mapped. Update Cordelia on this device. If that \
+                                   folder syncs. Update Cordelia on this device. If that \
                                    does not help, run cordelia sync never.";
 
 /// What the line says of a device that was answered with a change that
@@ -959,8 +978,8 @@ fn reset_command(channel: &str) -> String {
 /// 4. the device stands on a change of an old layout, and the person has
 ///    not renewed (decision 2026-12-16 (post-quantum seals), rule 12);
 /// 5. it follows no phrase, where something is mapped: nothing it holds
-///    syncs until a person acts; and after it, a folder that syncs and is
-///    on the never-sync list, or that list where it cannot be read
+///    syncs until a person acts; and after it, a folder that the
+///    never-sync list holds, or that list where it cannot be read
 ///    (cordelia-node#50);
 /// 6. sync errors, a file that could not be synced among them;
 /// 7. a cycle that has stalled;
@@ -1106,23 +1125,25 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
         if f.stands == "no_phrase" && f.mapped > 0 {
             out.push(Holds::red("no_phrase", NO_PHRASE_SAYS));
         }
-        // What must not leave this device does, or may (cordelia-node#50).
-        match f.never_syncs.as_slice() {
+        // A folder that the never-sync list holds (cordelia-node#50).
+        match f.never_held.as_slice() {
             [] => {}
-            [folder] => {
+            [one] => {
+                let NeverHeld { folder, says, .. } = one;
+                let says = format!("memory: {folder} does not sync: {says}.");
                 let command = format!("cordelia sync unmap {folder}");
-                let says = format!(
-                    "memory: {folder} syncs, but it is on your never-sync list. To stop it, run \
-                     {command}."
-                );
-                out.push(Holds::red("never_syncs", says).ended_by(command));
+                out.push(match one.is_on_it {
+                    true => Holds::red("never_held", format!("{says} To unmap it, run {command}."))
+                        .ended_by(command),
+                    false => Holds::red("never_held", says),
+                });
             }
-            folders => out.push(Holds::red(
-                "never_syncs",
+            several => out.push(Holds::red(
+                "never_held",
                 format!(
-                    "memory: {} folders sync, but they are on your never-sync list. To see them, \
-                     run cordelia sync never.",
-                    folders.len()
+                    "memory: {} folders do not sync, for your never-sync list. To see why, run \
+                     cordelia sync never.",
+                    several.len()
                 ),
             )),
         }
@@ -1146,6 +1167,14 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
                 format!("memory: {files} too large"),
             ));
         }
+        if !f.holds_a_secret.is_empty() {
+            let says = holds_a_secret_says(f.holds_a_secret.len());
+            out.push(Holds::red("holds_a_secret", says));
+        }
+    }
+    // Whatever sync says: a message is checked too.
+    if f.no_check_key {
+        out.push(Holds::red("no_check_key", NO_CHECK_KEY_SAYS).ended_by("cordelia sync status"));
     }
 
     let long = |secs: &u64| *secs > AMBER_WAIT_SECS;
@@ -1786,6 +1815,9 @@ fn of_its_folders(f: &Facts) -> (State, String) {
     if !f.errors.is_empty() {
         return (Attention, "memory sync error".into());
     }
+    if !f.never_held.is_empty() || f.never_not_read {
+        return (Attention, "memory: a folder does not sync".into());
+    }
     match f.report_age_secs {
         None => {
             return (Syncing, "memory sync starts".into());
@@ -1809,6 +1841,12 @@ fn of_its_folders(f: &Facts) -> (State, String) {
             format!("memory: {n} {} too large", plural(n, "file")),
         );
     }
+    if !f.holds_a_secret.is_empty() {
+        return (Attention, holds_a_secret_says(f.holds_a_secret.len()));
+    }
+    if f.no_check_key {
+        return (Attention, NO_CHECK_KEY_SAYS.into());
+    }
     if f.folders == 0 {
         return (Off, "memory: nothing mapped".into());
     }
@@ -1821,6 +1859,10 @@ fn of_its_folders(f: &Facts) -> (State, String) {
     if f.outbox_waiting > 0 {
         return (Syncing, format!("memory: {} to send", f.outbox_waiting));
     }
+    // Not yet asked of the never-sync list, it had no cycle here either.
+    if f.never_waits > 0 {
+        return (Syncing, "memory sync starts".into());
+    }
     if f.projects_waiting > 0 {
         let n = f.projects_waiting as u64;
         return (
@@ -1830,6 +1872,18 @@ fn of_its_folders(f: &Facts) -> (State, String) {
     }
     (Synced, "memory synced".into())
 }
+
+/// The memory files that a secret stops, in a line.
+fn holds_a_secret_says(files: usize) -> String {
+    match files {
+        1 => "memory: a secret stops 1 file".into(),
+        n => format!("memory: a secret stops {n} files"),
+    }
+}
+
+/// The node does not look for the values of secrets, in a line.
+const NO_CHECK_KEY_SAYS: &str =
+    "memory: not checked for the values of secrets: run cordelia sync status";
 
 /// The mark of amber: the line's, and that of each amber line the plain
 /// status says of a repository followed.
@@ -2051,7 +2105,7 @@ mod tests {
 
     /// Each thing of the red list, alone: what makes it, its word, and
     /// what the line says of it.
-    const RED: [(Edit, &str, &str); 15] = [
+    const RED: [(Edit, &str, &str); 17] = [
         (
             &|f| f.stands = "removed".into(),
             "stopped",
@@ -2099,21 +2153,26 @@ mod tests {
             "memory stays here because this device has no recovery phrase yet",
         ),
         (
-            &|f| f.never_syncs = vec!["~/client".into()],
-            "never_syncs",
-            "memory: ~/client syncs, but it is on your never-sync list. To stop it, run cordelia \
-             sync unmap ~/client.",
+            &|f| f.never_held = vec![never_held("~/client", true)],
+            "never_held",
+            "memory: ~/client does not sync: your never-sync list has lab. To unmap it, run \
+             cordelia sync unmap ~/client.",
         ),
         (
             &|f| f.never_not_read = true,
             "never_not_read",
-            "memory: this version cannot read your never-sync list, so no folder can be mapped. \
-             Update Cordelia on this device. If that does not help, run cordelia sync never.",
+            "memory: this version cannot read your never-sync list, so no folder syncs. Update \
+             Cordelia on this device. If that does not help, run cordelia sync never.",
         ),
         (
             &|f| f.errors = vec!["x".into()],
             "errors",
             "memory sync error",
+        ),
+        (
+            &|f| f.holds_a_secret = vec!["x".into()],
+            "holds_a_secret",
+            "memory: a secret stops 1 file",
         ),
         (
             &|f| f.report_age_secs = Some(STALE_REPORT_SECS + 1),
@@ -2129,6 +2188,11 @@ mod tests {
             &|f| f.too_large = vec!["a.md".into()],
             "too_large",
             "memory: 1 file too large",
+        ),
+        (
+            &|f| f.no_check_key = true,
+            "no_check_key",
+            "memory: not checked for the values of secrets: run cordelia sync status",
         ),
     ];
 
@@ -2317,24 +2381,41 @@ mod tests {
         );
     }
 
-    /// What the never-sync list rules out and syncs is red, with the one
-    /// command that stops it, or where more than one is, with where they
-    /// are listed (cordelia-node#50). With sync off nothing syncs.
+    fn never_held(folder: &str, is_on_it: bool) -> NeverHeld {
+        NeverHeld {
+            folder: folder.into(),
+            says: "your never-sync list has lab".into(),
+            is_on_it,
+        }
+    }
+
+    /// A folder that the never-sync list holds is red, and named with the
+    /// entry that covers it; more than one are counted, with where they are
+    /// listed (cordelia-node#50). The command that ends it is named only
+    /// where the folder is on the list. The device is not said to be synced;
+    /// one that is only still to be checked is no more than syncing. With
+    /// sync off nothing syncs.
     #[test]
-    fn a_folder_on_the_never_sync_list_that_syncs_is_red() {
-        let one = |f: &mut Facts| f.never_syncs = vec!["~/'Client Work'".into()];
+    fn a_folder_that_the_never_sync_list_holds_is_red() {
+        let one = |f: &mut Facts| f.never_held = vec![never_held("~/'Client Work'", true)];
         let shown_one = with(&one);
         let command = Some("cordelia sync unmap ~/'Client Work'");
         assert_eq!(shown_one.holds[0].command.as_deref(), command);
         assert_eq!(shown_one.holds[0].acts, Acts::You);
-        let two = with(&|f| f.never_syncs = vec!["a".into(), "b".into()]);
+        assert_eq!(shown_one.state, State::Attention);
+        let not_told = with(&|f| f.never_held = vec![never_held("a", false)]);
+        assert_eq!(not_told.level, Some(Level::Red));
+        assert_eq!(not_told.holds[0].command, None);
+        let two = with(&|f| f.never_held = vec![never_held("a", true), never_held("b", false)]);
         assert_eq!(two.level, Some(Level::Red));
         assert_eq!(
             two.summary,
-            "memory: 2 folders sync, but they are on your never-sync list. To see them, run \
-             cordelia sync never."
+            "memory: 2 folders do not sync, for your never-sync list. To see why, run cordelia \
+             sync never."
         );
-        assert_eq!(two.holds[0].command, None);
+        let waits = with(&|f| f.never_waits = 1);
+        assert_eq!((waits.state, waits.level), (State::Syncing, None));
+        assert_eq!(waits.summary, "memory sync starts");
         let off = with(&|f| {
             one(f);
             f.never_not_read = true;
@@ -2377,12 +2458,14 @@ mod tests {
             "stopped",
             "held",
             "planted",
-            "never_syncs",
+            "never_held",
             "never_not_read",
             "errors",
             "stalled",
             "conflicts",
             "too_large",
+            "holds_a_secret",
+            "no_check_key",
         ];
         let both: Vec<&str> = red.iter().chain(amber.iter()).copied().collect();
         assert_eq!(whats(&stopped), both);
@@ -2399,7 +2482,8 @@ mod tests {
         red_with_no_phrase.retain(|what| *what != "planted");
         red_with_no_phrase[0] = "held";
         red_with_no_phrase[1] = "no_phrase";
-        assert_eq!(whats(&no_phrase)[..8], red_with_no_phrase);
+        let as_many = red_with_no_phrase.len();
+        assert_eq!(whats(&no_phrase)[..as_many], red_with_no_phrase);
         // Answered with a change that it could not apply, with nothing
         // else of the device's own: in the first place too.
         let not_applied = with(&|f| {
@@ -2567,7 +2651,7 @@ mod tests {
         let mut cases: Vec<Case> = Vec::new();
         for (edit, what, _) in RED.iter().chain(AMBER.iter()) {
             cases.push(match *what {
-                "never_syncs" => (
+                "never_held" => (
                     Box::new(*edit),
                     *what,
                     Acts::You,
@@ -3409,7 +3493,7 @@ mod tests {
         // Sync off with errors, conflicts and no relay:
         // nothing of folders holds, and the line says off.
         let off = with(&|f| {
-            for (edit, _, _) in RED.iter().skip(9).chain(&AMBER[1..3]).chain(&AMBER[8..]) {
+            for (edit, _, _) in RED[9..16].iter().chain(&AMBER[1..3]).chain(&AMBER[8..]) {
                 edit(f);
             }
             f.sync_enabled = false;
@@ -3417,6 +3501,14 @@ mod tests {
         assert_eq!((off.level, off.state), (None, State::Off));
         assert!(off.holds.is_empty());
         assert_eq!(off.summary, "memory sync off");
+        // Whether the values of secrets are looked for is not about folders
+        // alone: a message is checked too.
+        let off = with(&|f| {
+            f.no_check_key = true;
+            f.sync_enabled = false;
+        });
+        assert_eq!((off.level, off.state), (Some(Level::Red), State::Off));
+        assert_eq!(whats(&off), ["no_check_key"]);
     }
 
     /// Where this device was answered with a change that it could not

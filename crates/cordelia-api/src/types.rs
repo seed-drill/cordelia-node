@@ -85,13 +85,31 @@ pub enum SyncNeverRequest {
 /// The never-sync list, as a status says it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct NeverStatus {
-    /// Whether the list could be read. Where it could not, no folder can
-    /// be mapped.
+    /// Whether the list could be read. Where it could not, no folder syncs
+    /// and none can be mapped, and `stored` is what stands there.
     pub read: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stored: Option<String>,
     /// What is on it ([`crate::never`]).
     pub entries: Vec<String>,
-    /// The mappings that it rules out: a folder on it that syncs.
-    pub syncs: Vec<SyncMapping>,
+    /// Each mapped folder that does not sync for it.
+    pub held: Vec<HeldFolder>,
+    /// Whether it rules out home memory, mapped or not.
+    pub home: bool,
+    /// The names that only other devices sync and that it covers.
+    pub names: Vec<String>,
+}
+
+/// A mapped folder that the never-sync list holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HeldFolder {
+    pub folder: String,
+    pub name: String,
+    pub why: crate::never::RuledOut,
+    /// The same in words that end a sentence.
+    pub says: String,
+    /// Since when, in seconds, by the wall clock.
+    pub since: i64,
 }
 
 #[derive(Deserialize, Default)]
@@ -148,8 +166,19 @@ pub struct SyncStatusResponse {
     /// own clock, which does not run while the machine sleeps: since the
     /// later of its start and the last report it stored (decision
     /// 2026-10-04 §10.1). A status says by this that the cycle has
-    /// stalled.
+    /// stalled. A file that is checked for the values of secrets counts as a
+    /// report does: such a cycle goes on.
     pub no_report_secs: u64,
+    /// The memory file that is checked for the values of secrets now (decision
+    /// 2026-12-22 (secrets), rule 7), where that takes long enough to notice:
+    /// the cycle waits for it, and has not stalled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checking: Option<String>,
+    /// Whether secrets are on, and the node has no key to look for their
+    /// values with, though it knew some (the same rule): then a memory file
+    /// or a message with one in it goes out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_check_key: bool,
     /// When a cycle last sent or received a memory (RFC 3339).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_change_at: Option<String>,

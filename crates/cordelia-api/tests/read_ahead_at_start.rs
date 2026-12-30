@@ -47,6 +47,7 @@ fn test_after_start_a_read_under_the_lock_checks_nothing_again() {
         relays: Default::default(),
         sync_control: Default::default(),
         own_channels: Default::default(),
+        secrets: Default::default(),
         held: Default::default(),
         history: Default::default(),
     });
