@@ -923,50 +923,50 @@ loginctl enable-linger $USER
 GET /api/v1/health
 ```
 
-Answered to the node's own user alone, on its socket, as every route is (decision 2026-12-23 (socket)). Returns:
-- `200 OK` with `{"status": "healthy"}` when node is operational
-- `503 Service Unavailable` with `{"status": "degraded"}` when unhealthy (no internal details in unauthenticated response)
+Answered to the node's own user alone, on its socket, as every route is (decision 2026-12-23 (socket)). It returns `200 OK` with `{"status": "ok"}` for as long as the node answers, also while it is held up. It says nothing more: not whether a relay is connected, and not whether the database can be read. `cordelia status --json` says how a device stands, and §8.3 has the alerts for a relay.
 
-Degraded conditions (logged internally, not exposed in response):
-- Database locked or corrupt
-- Zero hot peers for more than 120 seconds
-- P2P listener not bound
-
-Suitable for a container's health check that runs as the node's user, as the relay image's `cordelia peers` does. Probe interval: 10s recommended. Timeout: 5s.
+The relay image's health check is `cordelia peers`, which runs as the node's user and fails where the node does not answer.
 
 ### 8.2 Prometheus Metrics
 
-`GET /api/v1/metrics` on the socket (Prometheus exposition format). Full metric definitions in channels-api.md §3.15.
+A monitoring host scrapes the metrics listener, where the operator turns it on (`[metrics] listen`, configuration.md §2.14; #105). `deploy/relay/README.md` §5 says how. The API has no port to scrape: `GET /api/v1/metrics` (channels-api.md §3.15) is on the socket, for the node's own user.
 
-> **v1 (#105).** A monitoring host scrapes the metrics listener instead, where the operator turns it on (`[metrics] listen`, configuration.md §2.14). Its one route, `GET /metrics`, needs no token and reads no database: what `/api/v1/metrics/load` serves, less each series that a relay's key labels, with `cordelia_build_info` and `cordelia_start_time_seconds`. It holds four connections at most, each for one stream timeout. The API has no port to scrape. `deploy/relay/README.md` §5 says how a relay's operator turns it on.
+The listener's one route, `GET /metrics`, needs no token and reads no database. It holds four connections at most, each for one stream timeout. It serves:
+
+- `cordelia_build_info` and `cordelia_start_time_seconds`;
+- what `/api/v1/metrics/load` serves (channels-api.md §3.15a), less each series that a relay's key labels;
+- four series that are there alone:
+
+| Series | On | What it is |
+|---|---|---|
+| `cordelia_storage_used_bytes` | a relay | What it holds, counted as its cap counts it |
+| `cordelia_storage_max_bytes` | a relay | Its cap, `max_storage_bytes` |
+| `cordelia_channels_held` | a relay | The channels it holds |
+| `cordelia_relay_connected{relay="1"}` | every node | 1 where that configured relay is connected, and 0 where it is not |
+
+- **A relay counts once a minute,** and first as it starts. A scrape serves the last count from memory, so a figure can be a minute old. If a count fails, the first and the third series are absent until one succeeds.
+- **`relay` is the place in the configuration,** from 1, in the order of the `[[network.bootnodes]]`. A device that names no relay has the default ones, in their order. So no label names a key, a host or an address. Whoever changes the order changes what `relay="1"` means.
+- **Connected, and not hot.** A relay passes entries to each partner that is connected. It is what `cordelia peers` says, renewed each second.
 
 ### 8.3 Alerting Thresholds
 
-Recommended alerting rules for Prometheus/Alertmanager:
+Alerts for a Prometheus that scrapes the metrics listener. Each series is one that the listener serves (§8.2). The last three are for relays.
 
-| Alert | Condition | Severity | Action |
-|-------|-----------|----------|--------|
-| PeerCountLow | `cordelia_peers_hot < 2` for 5m | Warning | Check network, verify bootnodes reachable |
-| PeerCountZero | `cordelia_peers_hot == 0` for 2m | Critical | Node is isolated. Check firewall, DNS, bootnodes |
-| ReplicationLagHigh | `cordelia_replication_lag_seconds > 300` for 5m | Warning | Check peer connectivity, channel mode |
-| SyncErrorsSpike | `rate(cordelia_sync_errors_total[5m]) > 1` | Warning | Check logs for specific error type |
-| StorageHigh | `cordelia_storage_bytes / max_storage > 0.9` | Warning | Free storage, increase quota, or prune |
-| StorageFull | `cordelia_storage_bytes / max_storage > 0.98` | Critical | Publishes will fail. Immediate attention |
-| NodeDown | `up{job="cordelia"} == 0` for 1m | Critical | Node process crashed. Check logs, restart |
+| Alert | Condition |
+|---|---|
+| The node is down | `up == 0` for 1 minute |
+| Its loop has stopped | `rate(cordelia_governor_ticks_total[5m]) == 0` |
+| A partner is lost | `cordelia_relay_connected == 0` for 5 minutes |
+| It is filling up | `cordelia_storage_used_bytes / cordelia_storage_max_bytes > 0.8` |
+| The relay cannot count its store | `cordelia_storage_max_bytes unless cordelia_storage_used_bytes` for 10 minutes |
+| It refuses for room | `increase(cordelia_entries_refused_total{answer="refused_for_room"}[1h]) > 0` |
+
+- **Why the fifth is there.** Where the count fails, its series is absent, and "It is filling up" can never fire.
+- **It holds for each relay by itself.** A relay always serves its cap, so the condition is true for each one that serves its cap and no count. `absent(...)` would be true only where no relay at all serves the series.
 
 ### 8.4 Grafana Dashboard
 
-Phase 1 ships with a reference Grafana dashboard JSON at `cordelia-core/ops/grafana-dashboard.json`. Panels:
-
-- Peer count (hot/warm) over time
-- Items published/synced per channel
-- Replication lag per channel
-- Storage usage (absolute and percentage)
-- Bandwidth in/out
-- Sync errors rate
-- Uptime
-
-SPOs running Cardano nodes already have Prometheus + Grafana. The Cordelia dashboard imports alongside their existing setup with zero additional infrastructure.
+No dashboard ships with Cordelia. A Grafana that reads from your Prometheus can draw each series of §8.2.
 
 ---
 

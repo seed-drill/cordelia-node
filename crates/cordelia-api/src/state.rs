@@ -26,7 +26,7 @@ pub struct AppState {
     /// Instant when the node was started (for uptime).
     pub started_at: Instant,
     /// Sync errors: nothing counts them in this version, so always 0. The
-    /// status and the metrics keep the field for tools that read it.
+    /// status keeps the field for tools that read it.
     pub sync_errors: AtomicU64,
     /// Number of peers in Hot state (updated by governor tick).
     pub peers_hot: AtomicU64,
@@ -39,8 +39,8 @@ pub struct AppState {
     pub networked: bool,
     /// The peers this node is connected to, refreshed on each governor tick.
     pub peers: std::sync::RwLock<Vec<PeerSnapshot>>,
-    /// The relays this node was configured with and whether each is
-    /// connected, refreshed by the P2P loop.
+    /// The relays this node was configured with, in the configuration's
+    /// order, and whether each is connected, refreshed by the P2P loop.
     pub relays: std::sync::RwLock<Vec<RelaySnapshot>>,
     /// Tells the sync adapter when its settings change.
     pub sync_control: SyncControl,

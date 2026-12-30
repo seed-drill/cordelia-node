@@ -1849,7 +1849,9 @@ pub const RELAY_NO_ROOM_WARN_INTERVAL_SECS: u64 = ENTRY_CHANNEL_SWEEP_INTERVAL_S
 /// shorter interval writes no more rows in an hour, in smaller batches. A
 /// time on disk, and what a listed relay is told of it, lags the last use
 /// by at most this and the step; a relay that stops uncleanly loses at
-/// most this much of its uses, against ENTRY_CHANNEL_UNUSED_DAYS.
+/// most this much of its uses, against ENTRY_CHANNEL_UNUSED_DAYS. In the
+/// same hold of the lock it counts what it holds, for the metrics listener
+/// (#105).
 pub const RELAY_USES_WRITE_INTERVAL_SECS: u64 = 60;
 
 /// How often a relay looks at its store's write-ahead log, in a take of

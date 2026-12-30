@@ -754,7 +754,8 @@ pub async fn p2p_loop(
                     relay_ask_again,
                 )
                 .remembering_at_most(most_proved)
-                .counting(state.load.streams.clone()),
+                .counting(state.load.streams.clone())
+                .counting_its_store(state.load.store.clone()),
             )
         });
     // The large permits, across all this node's connections (decision
@@ -1371,7 +1372,8 @@ pub async fn p2p_loop(
             }
 
             // The uses of channels it kept are written, in one
-            // transaction (issue #214). Off the select loop: it writes
+            // transaction (issue #214), and what it holds is counted
+            // (#105), first as it starts. Off the select loop: it writes
             // under the db lock.
             _ = relay_uses_interval.tick(), if relay_entries.is_some() => {
                 relay_turns::uses(&relay_entries, &state);
