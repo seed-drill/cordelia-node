@@ -2319,7 +2319,7 @@ pub fn log_says(
 ///
 /// - It says "an agent", and not that nobody read them: a person may have, at
 ///   `log`.
-/// - It says when this device had the change, and not when the person made it.
+/// - It says when this device knew of the change, and not when the person made it.
 ///   A device goes on sending under the old one until it hears of the new.
 fn not_known_read_says(count: usize) -> String {
     let (messages, they_were) = match count {
@@ -2329,7 +2329,7 @@ fn not_known_read_says(count: usize) -> String {
     };
     format!(
         "{messages} from this device may not have reached an agent. {they_were} sent before this \
-         device had the last change to your devices. To see which: cordelia msg log -v\n"
+         device knew of the last change to your devices. To see which: cordelia msg log -v\n"
     )
 }
 
@@ -3242,7 +3242,7 @@ mod tests {
                  room for it. \"tablet\" fills that room with 5461 entries.",
                 "Message ffffffff from this device may not have reached every relay.",
                 "1 message from this device may not have reached an agent. It was sent before \
-                 this device had the last change to your devices. To see which: cordelia msg log \
+                 this device knew of the last change to your devices. To see which: cordelia msg log \
                  -v",
             ]
         );
@@ -3399,7 +3399,7 @@ mod tests {
                  eeeeeeee from this device did not go to a relay, because the relay has no room \
                  for it. \"tablet\" fills that room with 5461 entries.\nMessage ffffffff from \
                  this device may not have reached every relay.\n1 message from this device may \
-                 not have reached an agent. It was sent before this device had the last change to \
+                 not have reached an agent. It was sent before this device knew of the last change to \
                  your devices. To see which: cordelia msg log -v\n"
             )
         };
@@ -3549,7 +3549,7 @@ mod tests {
         ]);
         let (said, _) = log_says(&log, Fence::Bare, marker);
         let line = "\n3 messages from this device may not have reached an agent. They were sent \
-                    before this device had the last change to your devices. To see which: \
+                    before this device knew of the last change to your devices. To see which: \
                     cordelia msg log -v\n";
         assert!(said.ends_with(line), "{said}");
         assert_eq!(said.matches("have reached an agent").count(), 1, "{said}");

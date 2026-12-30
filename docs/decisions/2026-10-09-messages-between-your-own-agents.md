@@ -383,7 +383,7 @@ You have read <N> other messages, <where>, so they are not shown.               
 Message <id, 8 hex> from this device waits to be sent.
 Message <id, 8 hex> from this device was refused by a relay that has no room for it: "<label>" fills it with <n> entries.
 Message <id, 8 hex> from this device may not have reached every relay.
-<N> messages from this device may not have reached an agent. They were sent before this device had the last change to your devices. To see which: cordelia msg log -v   (one line for them all; none where each was read)
+<N> messages from this device may not have reached an agent. They were sent before this device knew of the last change to your devices. To see which: cordelia msg log -v   (one line for them all; none where each was read)
   <id, 8 hex> to <to>: <subject>                                                 (only with -v: one line for each of them)
 ```
 

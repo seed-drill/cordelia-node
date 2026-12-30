@@ -2673,7 +2673,7 @@ fn a_statement_starts_an_empty_messages_channel_and_what_was_held_is_shown_until
     // `log` counts the other alone, in one line, and names it with `-v`
     // (issue #431).
     let line = "1 message from this device may not have reached an agent. It was sent before \
-                this device had the last change to your devices. To see which: cordelia msg log \
+                this device knew of the last change to your devices. To see which: cordelia msg log \
                 -v\n";
     let named = format!("{line}  {nobody_reads} to plans: nobody reads this\n");
     let said = wait_for("log counts the one that nobody read", &all, 60, || {
