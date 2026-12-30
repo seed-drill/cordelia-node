@@ -667,12 +667,16 @@ the names stay on one device: add them on each.
 
 **A value that was used on a device does not go out from it in a memory file
 or a message.** Cordelia checks each before it leaves, for 30 days after the
-value was last used there. A memory file with a value in it stays as it is on
-that device, and your other devices keep its last version. The status shows
-red, and `cordelia sync status` names the file and the secret. Write the
-secret's name in the place of the value, and the file syncs again. If the text
-only looks like the secret, `cordelia secret clear <file>` lets the file go.
-`cordelia secret clear --help` says what the check does not find.
+value was last used there. A value of fewer than 24 bytes it knows only until
+the node restarts. Then the value has to be used again. A memory file with a
+value in it stays as it is on that device, and your other devices keep its
+last version. The status shows red, and `cordelia sync status` names the file
+and the secret. Write the secret's name in the place of the value, and the
+file syncs again. Where Cordelia does not know the value any more, the status
+says to run `cordelia secret clear <file>` too. If the text only looks like
+the secret, that command lets the file go, on that device alone. If a secret
+is a common word that stops your messages, remove its name with `cordelia
+secret rm`. `cordelia secret clear --help` says what the check does not find.
 
 If you lose a device, end its login at the vault first: `bao token revoke
 -accessor <accessor>`, with a login that may. `cordelia secret login` shows

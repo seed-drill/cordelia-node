@@ -521,7 +521,8 @@ JSON output (`--json`):
 >   0.2.0-alpha.19: §10.5). With sync on: it follows no phrase, where
 >   something is mapped ("no recovery phrase yet"); sync errors; a cycle
 >   that has stalled; conflict files; files too large; and files that a
->   secret's value stops. No phrase is red
+>   secret's value stops. Whatever sync is set to: the node knew values of
+>   secrets, and has no key to look for them with. No phrase is red
 >   on every device that has sync on and a folder mapped, until a person
 >   acts: nothing it holds syncs until then. A device that is not to be
 >   added turns sync off. With nothing mapped, errors and a stalled cycle

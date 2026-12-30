@@ -733,6 +733,9 @@ never held, comes in only under **a word that the phrase signed:**
     - `holds_a_secret`: a memory file has the value of a secret in it, or the
       check of it took too long, so it is not synced (decision 2026-12-22
       (secrets), rule 7).
+    - `no_check_key`: secrets are on, and the node has no key to look for
+      their values with, though it knew some: nothing is checked (the same
+      rule).
 
     Amber:
     - `channel_nearly_full`: the personal channel is past its warning size
@@ -850,10 +853,10 @@ none, and with 409 where the node has another key.
 | `/api/v1/secrets/list` | `{}` | `secrets`: each with `name`, `set_at`, `ran_at`, `short`, and `at` (`vault`, `mount`, `path`, `field`), `newer` or `damaged`; `passed_over`; and `on` |
 | `/api/v1/secrets/references` | `names` | `secrets`: what `list` says of each, in the order asked, and `null` for one that is not there |
 | `/api/v1/secrets/add` | `name`, `to` (as `at`), `over` (what the person was shown there, where there was one), `short`, `rows` | `{}`; 409 where the device has 128, where `over` is not what is there now, or where the name is of a newer form |
-| `/api/v1/secrets/remove` | `name` | `at`: where it pointed, as `list` says it, or `null` for a damaged one; 404 where there is none; 409 for a newer form |
+| `/api/v1/secrets/remove` | `name` | `at`: where it pointed, as `list` says it, or `null` for a damaged one; 404 where there is none; 409 for a newer form. The check forgets its values |
 | `/api/v1/secrets/ran` | `names`: each with `name` and `short`; `rows` | `{}`, for all of them or none; 404 where one is not there |
 | `/api/v1/secrets/known` | `rows`, as `key` and `rows` | `{}`: the check knows a new login |
-| `/api/v1/secrets/stopped` | `{}` | `files`: each memory file that a value stops, with its path (`file`), `whose`, `took_too_long` and `forgotten` |
+| `/api/v1/secrets/stopped` | `{}` | `files`: each memory file that a value stops, with its path (`file`), `whose`, `took_too_long` and `needs_clear`: whether only `clear` lets it go, since its value is forgotten or secrets are off |
 | `/api/v1/secrets/clear` | `file` and `whose`, as `stopped` gave them | `{}`; 409 where that value does not stop that file now |
 | `/api/v1/secrets/names` | `{}` | `names`, 20 at most, those that ran last first; and `more` |
 

@@ -27,7 +27,7 @@ name: no `/` or `\`, not hidden, at most 255 bytes, not a link, and text
 reported (a file too large shows red) and is never deleted anywhere. So is a
 file that has the value of a secret in it which ran on this device: it stays
 as it is, and the other devices keep its last version (decision 2026-12-22
-(secrets), rule 7).
+(secrets), rule 7). A conflict copy of such a file stays here too.
 Writes go to a temporary file and then rename.
 
 The unit of storage is an **entry**: one per author (device key) per

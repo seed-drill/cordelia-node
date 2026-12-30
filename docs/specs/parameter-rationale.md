@@ -4380,8 +4380,8 @@ how many more `secret list` shows.
 keeps of a value. Whoever has a copy of the disk has the rows and the check's
 key, and can test a guess of a value with them. The rounds make each such test
 slow where the last 8 bytes of the value are known, such as those of
-`postgres://user:<password>@db.example/main`. Where they are not, a wrong
-guess costs one fast hash, and the rounds add little.
+`postgres://user:<password>@db.example/main`. Where they are not, only one
+wrong guess in 65,536 goes on to the slow hash, and the rounds add little.
 
 **Derivation:** about 1 ms on an older desktop processor, so that a text's
 most (SECRET_CHECK_SLOW_MAX) is about a second there. Measured: 0.86 ms on one
@@ -4418,8 +4418,10 @@ in the node's memory alone, and a restart forgets it until the next run.
 **Derivation:** estimated for one graphics card, with the row and the key: 16
 random digits take some 10 hours, and 16 random hex digits some 2 years. 24
 random digits take some 100,000 years. It is one number for all values, and no
-rule by the characters that they have. It also keeps most words that a person
-chose off the disk.
+rule by the characters that they have. **It is right for a random token, and
+does not protect words:** four words from a list of 7,776 are some 30 bytes, so
+their row is on disk. They are 3.7 x 10^15 phrases, and the 16 bits leave
+5.6 x 10^10 of them for the slow hash, which is hours to days on one card.
 
 **If you lower it:** a stolen disk gives a way to guess more values. **If you
 raise it:** more values are forgotten at a restart.
@@ -4428,8 +4430,8 @@ raise it:** more values are forgotten at a restart.
 
 **Rationale:** how long the leak check knows a value after it last ran here.
 The time is one that another node agreed to (decision 2026-12-23 (forgetting),
-rule 1). A value that stops a memory file stays known until that file is let
-go: without its row the file could not pass.
+rule 1). It is the same for a value that stops a memory file: the file then
+waits for a person.
 
 **Derivation:** as messages and local history, which a device keeps for 30
 days.
@@ -4442,7 +4444,8 @@ check.
 
 **Rationale:** the most values of one secret that the leak check knows. A new
 one pushes out the one of the same secret that ran longest ago, and never
-another's: so a secret that changes often costs only itself.
+another's: so a secret that changes often costs only itself. What the one that
+is pushed out stopped waits for a person.
 
 **Derivation:** chosen: a value that changes each week has 5 in 30 days.
 
