@@ -227,7 +227,8 @@ pub enum Published {
 ///
 /// Refused, with nothing written: on a device that follows no phrase, or
 /// has stopped; a name the device does not hold, or whose folder the
-/// never-sync list holds; a file's name of no bytes; and a name and a value over their bound together.
+/// never-sync list holds; a file's name of no bytes; and a name and a value
+/// over their bound together.
 pub fn publish(
     conn: &Connection,
     identity: &NodeIdentity,
