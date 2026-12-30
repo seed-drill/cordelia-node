@@ -263,6 +263,10 @@ fn at_most(mut rows: Vec<Row>, command: &[&str]) -> Vec<Row> {
 
 const STATUS: &[&str] = &["status"];
 const SYNC_STATUS: &[&str] = &["sync", "status"];
+const DEVICES: &[&str] = &["devices"];
+const PEERS: &[&str] = &["peers"];
+/// It names each member of a repository's channel, and each channel.
+const SHARED_LIST: &[&str] = &["shared", "list"];
 
 /// The menu of what `seen` says.
 pub(crate) fn menu(seen: &Seen) -> Menu {
@@ -790,7 +794,7 @@ impl Seen<'_> {
             return rows;
         }
         let mut under = vec![Row::says("Shared channels")];
-        under.extend(at_most(rows, STATUS));
+        under.extend(at_most(rows, SHARED_LIST));
         under
     }
 
@@ -816,7 +820,7 @@ impl Seen<'_> {
             }
         });
         let mut rows = vec![Row::says(whole_name(name)), Row::line()];
-        rows.extend(at_most(each.collect(), STATUS));
+        rows.extend(at_most(each.collect(), SHARED_LIST));
         // The status says which of its lines are amber: each is a hold, but
         // those that only other people end.
         let lines: Vec<Row> = list(repository, "lines")
@@ -909,7 +913,7 @@ impl Seen<'_> {
                 .detail(sentences(&says))
                 .level(self.level_of(&whats))
         });
-        let rows = at_most(rows.collect(), STATUS);
+        let rows = at_most(rows.collect(), PEERS);
         vec![Row::says(title).opens(rows)]
     }
 
@@ -985,17 +989,17 @@ impl Seen<'_> {
             })
             .does(Do::copy_key(key).filter(|_| own))
         };
-        rows.extend(at_most(listed.iter().map(one).collect(), STATUS));
+        rows.extend(at_most(listed.iter().map(one).collect(), DEVICES));
         if !added.is_empty() {
             rows.push(Row::says("Added since the last change"));
-            rows.extend(at_most(added.iter().map(one).collect(), STATUS));
+            rows.extend(at_most(added.iter().map(one).collect(), DEVICES));
         }
         let notices: Vec<Row> = list(person, "notices")
             .map(|notice| said(text(notice, "says")).level(self.level_of(&[text(notice, "kind")])))
             .collect();
         if !notices.is_empty() {
             rows.push(Row::line());
-            rows.extend(at_most(notices, STATUS));
+            rows.extend(at_most(notices, DEVICES));
             rows.push(
                 Row::says("Clear these notices")
                     .detail("Copies the command. Run it in a terminal.")

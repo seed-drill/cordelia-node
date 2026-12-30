@@ -58,7 +58,8 @@ const fn act(by: By, asks_first: bool, command: &'static [Word]) -> Act {
 ///
 /// **To run,** `sync` alone, and of it only what maps, unmaps, or turns
 /// sync on or off here. That a command asks nothing is not enough to be
-/// here: `msg mark` asks nothing. **No command that asks for the recovery
+/// here: `msg mark` asks nothing. **In a terminal,** only commands that
+/// show something, and `msg log`, where a person reads. **No command that asks for the recovery
 /// phrase or adds a device is run or opened in a terminal:** nobody should
 /// learn to type twelve words into a window that a click opened.
 pub(crate) const ACTS: &[Act] = &[
@@ -72,6 +73,9 @@ pub(crate) const ACTS: &[Act] = &[
     act(By::Terminal, false, &[Is("msg"), Is("log")]),
     act(By::Terminal, false, &[Is("status")]),
     act(By::Terminal, false, &[Is("sync"), Is("status")]),
+    act(By::Terminal, false, &[Is("devices")]),
+    act(By::Terminal, false, &[Is("peers")]),
+    act(By::Terminal, false, &[Is("shared"), Is("list")]),
     act(By::Copy, false, &[Is("phrase")]),
     act(By::Copy, false, &[Is("accept"), Gap("<device ID>")]),
     act(By::Copy, false, &[Is("recover")]),

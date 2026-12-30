@@ -207,8 +207,8 @@ fn each_saved_status_has_the_menu_saved_beside_it() {
 
 /// The table names commands that `cordelia` takes, by the names they have
 /// now: one that is renamed fails here. And its lists are those that were
-/// agreed: `run` for five acts of `sync` alone, and three commands in a
-/// terminal. A command that asks for the phrase or adds a device is only
+/// agreed: `run` for five acts of `sync` alone, and in a terminal six
+/// commands that show something. A command that asks for the phrase or adds a device is only
 /// ever copied.
 #[test]
 fn the_table_names_commands_that_cordelia_takes() {
@@ -252,7 +252,14 @@ fn the_table_names_commands_that_cordelia_takes() {
     );
     assert_eq!(
         first_two(By::Terminal),
-        ["msg log", "status", "sync status"]
+        [
+            "msg log",
+            "status",
+            "sync status",
+            "devices",
+            "peers",
+            "shared list"
+        ]
     );
 }
 
@@ -293,6 +300,8 @@ fn what_is_not_in_the_table_is_no_act() {
         &["recover"],
         &["sync", "off"],
         &["devices", "--clear"],
+        &["sync", "never", "--not", "lab"],
+        &["shared", "list", "--keys"],
     ] {
         assert_eq!(Do::terminal(command), None, "{command:?}");
     }
@@ -549,17 +558,17 @@ fn a_long_list_has_fifty_rows_and_one_more() {
             (row["title"].as_str().unwrap().to_string(), command)
         })
         .collect();
-    let (sync_status, status_cmd) = ("sync status", "status");
+    let sync_status = "sync status";
     let expected = [
-        ("10 more", sync_status), // conflicts
-        ("10 more", sync_status), // folders that are mapped
-        ("10 more", sync_status), // folders found
-        ("10 more", sync_status), // names elsewhere
-        ("10 more", sync_status), // the never-sync list
-        ("10 more", status_cmd),  // members
-        ("11 more", status_cmd),  // channels: the 60, and the one followed
-        ("10 more", status_cmd),  // relays
-        ("10 more", status_cmd),  // devices
+        ("10 more", sync_status),   // conflicts
+        ("10 more", sync_status),   // folders that are mapped
+        ("10 more", sync_status),   // folders found
+        ("10 more", sync_status),   // names elsewhere
+        ("10 more", sync_status),   // the never-sync list
+        ("10 more", "shared list"), // members
+        ("11 more", "shared list"), // channels: the 60, and the one followed
+        ("10 more", "peers"),       // relays
+        ("10 more", "devices"),     // devices
     ];
     let expected = expected.map(|(title, command)| (title.to_string(), command.to_string()));
     assert_eq!(more, expected);

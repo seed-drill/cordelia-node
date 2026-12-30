@@ -149,9 +149,15 @@ fn each_row_that_a_bar_runs_does_what_it_says() {
         }
     }
 
+    // And so are those that only a list of over 50 rows opens.
+    for command in [&["devices"][..], &["peers"], &["shared", "list"]] {
+        n.cli(command);
+    }
+
     // Emptied, the list is in no row, and both are offered again.
-    let said = n.cli(&["sync", "never", "--clear"]);
-    assert_eq!(said, "Your never-sync list is empty.\n");
+    let mut at = n.at_terminal(&["sync", "never", "--clear"]);
+    at.says("Type yes to go on").types("yes");
+    at.done();
     wait_for("both are offered again", &[&n], 30, || {
         let offered = |title: &str| row(&n, title).is_some_and(|row| row["do"].is_object());
         (offered("~/notes") && offered("~/東 '京")).then_some(())

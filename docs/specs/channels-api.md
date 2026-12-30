@@ -1027,10 +1027,12 @@ It holds no message's text, sender, time or ID, and no secret.
 
 **What may be there** is one table (`cordelia-node/src/menu/acts.rs`). `run` is
 for `sync claude`, `sync off`, `sync home`, `sync map` and `sync unmap` alone,
-and all but the first two ask first. `terminal` is for `msg log`, `status` and
-`sync status`. `open` is for a conflict copy in the memory folder of a folder
+and all but the first two ask first. `terminal` is for `msg log`, and for
+`status`, `sync status`, `devices`, `peers` and `shared list`, which only read.
+`open` is for a conflict copy in the memory folder of a folder
 that is mapped. A command that asks for the recovery phrase or adds a device is
-only copied.
+only copied. The menu shows the never-sync list and changes nothing in it: what
+takes an entry off asks a yes at a terminal (§3.18).
 
 **What a bar does not know:**
 
@@ -1051,7 +1053,9 @@ only copied.
   too, and no error. Where the node would refuse a change, no row offers one but
   sync off.
 - **Each list has at most 50 rows** (`MENU_LIST_ROWS`), and then one that opens
-  the rest in a terminal.
+  the whole of it in a terminal: `devices` for the devices, `peers` for the
+  relays, `shared list` for the channels and their members, and `sync status` for
+  what is about folders.
 - **The status decides what holds.** The menu takes each level from it.
 
 **The saved menus** are in [`docs/reference/menus`](../reference/menus): for each
