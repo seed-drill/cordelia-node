@@ -55,7 +55,7 @@ pub(crate) enum Commands {
         ///
         /// The device leaves your other devices and then has no recovery
         /// phrase. It keeps its memory folders and their mappings, and what
-        /// `cordelia secret` keeps. You then add it as a new device.
+        /// you set up with `cordelia secret`. You then add it as a new device.
         ///
         /// Run it in a terminal: it asks you to type yes.
         #[arg(long, conflicts_with_all = ["name", "force"])]
@@ -719,10 +719,13 @@ pub(crate) enum SecretCommand {
     },
     /// Remove a name from this device. The vault keeps the value
     ///
+    /// Run it in a terminal: it asks for a yes. An agent asks its person to
+    /// run it.
+    ///
     /// Cordelia then does not look for the value in memory files and messages
     /// any more. So this is the way out where the value is a common word that
     /// stops your messages. A file that it stopped waits for `cordelia secret
-    /// clear`.
+    /// clear`. It works with secrets off too.
     Rm {
         /// The name, as `cordelia secret list` shows it
         name: String,

@@ -345,7 +345,7 @@ pub async fn stopped(
             json!({
                 "file": file.path().display().to_string(), "whose": refused.whose.kept(),
                 "took_too_long": refused.why == Why::TookTooLong,
-                "needs_clear": state.secrets.needs_clear(&refused),
+                "needs_clear": refused.hash.is_none(),
             })
         })
         .collect();
@@ -714,8 +714,8 @@ mod tests {
         ];
         for file in &mut both {
             file["took_too_long"] = false.into();
-            // With secrets off, no other way is named.
-            file["needs_clear"] = true.into();
+            // With secrets off too: it passes once the value is out of it.
+            file["needs_clear"] = false.into();
         }
         let (status, answer) = asks(&node, "stopped", json!({})).await;
         assert_eq!((status, &answer["files"]), (200, &json!(both)));

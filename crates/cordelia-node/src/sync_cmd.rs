@@ -1544,9 +1544,8 @@ fn stopped_says(path: &str, whose: &str, took_too_long: bool) -> String {
     }
 }
 
-/// What the status says of a file that only a person lets go: the node cannot
-/// see that the value is out of it, since it has forgotten the value, or it
-/// says so because secrets are off.
+/// What the status says of a file that only a person lets go: the node has
+/// forgotten the value, and cannot see that it is out of the file.
 fn needs_clear_says(path: &str, whose: &str, took_too_long: bool) -> String {
     let (shown, let_go) = (short_path(path), shell_arg(path));
     match took_too_long {

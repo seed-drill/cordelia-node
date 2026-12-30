@@ -1145,14 +1145,32 @@ fn a_name_is_added_shown_and_removed_and_its_value_is_kept_nowhere() {
         );
     }
 
-    let said = device.cli(&["secret", "rm", "pin"]);
+    // It asks a person: where the name points, and what the check forgets.
+    let not = device.refused(&["secret", "rm", "pin"]);
+    assert!(
+        not.contains("Ask the person to run:\n  cordelia secret rm pin"),
+        "{not}"
+    );
+    let removes = |typed: &str| {
+        let mut at = device.at_terminal(&["secret", "rm", "pin"]);
+        at.says("vault work, mount kv, path pin, field code")
+            .says("does not look for it")
+            .types(typed);
+        at.ends()
+    };
+    let (removed, said) = removes("no");
+    assert!(!removed && said.contains("Nothing was changed."), "{said}");
+    assert!(device.cli(&["secret", "list"]).contains("pin"));
+    let (removed, said) = removes("yes");
+    assert!(removed, "{said}");
     assert!(
         said.contains("Removed the name pin from this device.")
             && said.contains("vault work, mount kv, path pin, field code")
             && said.contains("Cordelia does not look for this value"),
         "{said}"
     );
-    let said = device.refused(&["secret", "rm", "pin"]);
+    let gone = device.at_terminal(&["secret", "rm", "pin"]);
+    let said = gone.refused_within(Duration::from_secs(60));
     assert!(said.contains("No secret has that name."), "{said}");
     assert!(!device.cli(&["secret", "list"]).contains("pin"));
 
@@ -1348,7 +1366,9 @@ fn with_secrets_off_a_person_can_still_put_away_what_is_left() {
     let list = device.cli(&["secret", "list"]);
     assert!(list.contains("Secrets are off on this device"), "{list}");
     assert!(list.contains("one\n") && list.contains("two\n"), "{list}");
-    device.cli(&["secret", "rm", "one"]);
+    let mut at = device.at_terminal(&["secret", "rm", "one"]);
+    at.says("Type yes to go on").types("yes");
+    at.done();
     assert!(!device.cli(&["secret", "list"]).contains("one\n"));
 
     // On in the file, and not in the node that runs: the node says so.
@@ -2415,6 +2435,66 @@ fn published(device: &Node) -> Vec<String> {
         .collect()
 }
 
+/// What `cordelia msg send` says of `text`, sent from `notes` as an agent
+/// does, and whether it was sent.
+fn sends(device: &Node, text: &str) -> (bool, String) {
+    use std::io::Write;
+    let mut send = device
+        .command_for(&[], &["msg", "send", "--to", "lab"])
+        .current_dir(device.home().join("notes"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = send.stdin.take().unwrap();
+    input.write_all(text.as_bytes()).unwrap();
+    drop(input);
+    let sent = send.wait_with_output().unwrap();
+    let (out, err) = out_of(&sent);
+    (sent.status.success(), format!("{out}{err}"))
+}
+
+/// A message with `text` is refused, for the value of the secret `name`.
+fn is_refused_for(device: &Node, text: &str, name: &str) {
+    let (sent, said) = sends(device, text);
+    let says = format!("This message has the value of the secret {name} in it");
+    assert!(!sent && said.contains(&says), "{said}");
+}
+
+/// **An agent whose message is refused cannot make the check forget the value**
+/// (rule 7): `cordelia secret rm` with no terminal changes nothing, and says to
+/// ask the person. The message is refused still, and after a no too. A person's
+/// yes removes the name, and the message is refused for its value no more.
+#[test]
+fn only_a_person_makes_the_check_forget_a_value() {
+    let relay = relay_started();
+    let (device, _vault, _memory) = a_device_that_syncs(&relay);
+    let text = format!("use {LONG}");
+    is_refused_for(&device, &text, "long-token");
+    let rm = ["secret", "rm", "long-token"];
+    let said = device.refused(&rm);
+    for says in [
+        "Only a person can",
+        "Ask the person",
+        "Nothing was changed.",
+    ] {
+        assert!(said.contains(says), "{said}");
+    }
+    assert!(device.cli(&["secret", "list"]).contains("long-token\n"));
+    is_refused_for(&device, &text, "long-token");
+    let removes = |typed: &str| {
+        let mut at = device.at_terminal(&rm);
+        at.says("Type yes to go on").types(typed);
+        at.ends().0
+    };
+    assert!(!removes("no"));
+    is_refused_for(&device, &text, "long-token");
+    assert!(removes("yes"));
+    let (_, said) = sends(&device, &text);
+    assert!(!said.contains("the value of"), "{said}");
+}
+
 /// **A value that ran on a device reaches no other by a memory file or a
 /// message** (decision 2026-12-22 (secrets), rule 7; S3). A program that a run
 /// started writes its values into memory files, one in base64: neither file is
@@ -2469,25 +2549,7 @@ fn a_value_that_ran_stays_out_of_memory_and_messages() {
     assert!(line.contains("memory: a secret stops 2 files"), "{line}");
 
     // Nor by a message.
-    let mut send = device
-        .command_for(&[], &["msg", "send", "--to", "lab"])
-        .current_dir(device.home().join("notes"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    use std::io::Write;
-    let mut input = send.stdin.take().unwrap();
-    input.write_all(format!("use {LONG}").as_bytes()).unwrap();
-    drop(input);
-    let sent = send.wait_with_output().unwrap();
-    let (out, err) = out_of(&sent);
-    assert!(!sent.status.success());
-    assert!(
-        format!("{out}{err}").contains("This message has the value of the secret long-token in it"),
-        "{out}{err}"
-    );
+    is_refused_for(&device, &format!("use {LONG}"), "long-token");
 
     // The value under 24 bytes is known no more, and its file still stopped.
     device.stop();
@@ -2543,7 +2605,10 @@ fn a_value_that_ran_stays_out_of_memory_and_messages() {
     at.says("The file had the value of the secret github-token in it")
         .says("Look at the file first.")
         .types("yes");
-    assert!(at.done().contains("That is for this device only."));
+    assert!(
+        at.done()
+            .contains("You let the file go on this device only.")
+    );
     others.extend(["long.md", "short.md"]);
     others.sort();
     wait_for("the files that were let go sync", &[&device], 60, || {
@@ -2633,13 +2698,13 @@ fn a_node_that_cannot_read_its_key_says_so_in_red() {
     assert!(!says.contains("does not look for"), "{says}");
 }
 
-/// `cordelia init --new-key` says that it keeps the names and the logins of
-/// `cordelia secret`, and does: a run works as before.
+/// `cordelia init --new-key` says that it keeps what was set up with `cordelia
+/// secret`, and does: a run works as before.
 #[test]
 fn a_new_key_keeps_what_secret_keeps() {
     let (mut device, _vault) = a_device_with_a_secret();
     let mut at = device.at_terminal(&["init", "--new-key"]);
-    at.says("It keeps the names that cordelia secret list shows, and its logins to vaults.")
+    at.says("mappings, and what you set up with cordelia secret.")
         .types("yes");
     let said = at.done();
     assert!(!said.contains("every secret"), "{said}");

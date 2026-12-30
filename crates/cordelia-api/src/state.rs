@@ -76,13 +76,6 @@ impl Secrets {
     pub fn on(&self) -> bool {
         self.on.load(Ordering::Relaxed)
     }
-
-    /// Whether a person is told that only `cordelia secret clear` lets go the
-    /// file that is stopped so (rule 7): its value is forgotten, or secrets are
-    /// off.
-    pub fn needs_clear(&self, refused: &crate::leaks::Refused) -> bool {
-        refused.hash.is_none() || !self.on()
-    }
 }
 
 /// Why a node is held up (decision 2026-10-04 §10.1; decision 2026-11-10

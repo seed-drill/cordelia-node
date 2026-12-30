@@ -856,7 +856,7 @@ none, and with 409 where the node has another key.
 | `/api/v1/secrets/remove` | `name` | `at`: where it pointed, as `list` says it, or `null` for a damaged one; 404 where there is none; 409 for a newer form. The check forgets its values |
 | `/api/v1/secrets/ran` | `names`: each with `name` and `short`; `rows` | `{}`, for all of them or none; 404 where one is not there |
 | `/api/v1/secrets/known` | `rows`, as `key` and `rows` | `{}`: the check knows a new login |
-| `/api/v1/secrets/stopped` | `{}` | `files`: each memory file that a value stops, with its path (`file`), `whose`, `took_too_long` and `needs_clear`: whether only `clear` lets it go, since its value is forgotten or secrets are off |
+| `/api/v1/secrets/stopped` | `{}` | `files`: each memory file that a value stops, with its path (`file`), `whose`, `took_too_long` and `needs_clear`: whether only `clear` lets it go, since its value is forgotten |
 | `/api/v1/secrets/clear` | `file` and `whose`, as `stopped` gave them | `{}`; 409 where that value does not stop that file now |
 | `/api/v1/secrets/names` | `{}` | `names`, 20 at most, those that ran last first; and `more` |
 

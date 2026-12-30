@@ -675,8 +675,9 @@ and the secret. Write the secret's name in the place of the value, and the
 file syncs again. Where Cordelia does not know the value any more, the status
 says to run `cordelia secret clear <file>` too. If the text only looks like
 the secret, that command lets the file go, on that device alone. If a secret
-is a common word that stops your messages, remove its name with `cordelia
-secret rm`. `cordelia secret clear --help` says what the check does not find.
+is a common word that stops your messages, you can remove its name with
+`cordelia secret rm`. Each of the two asks you at a terminal, and an agent has
+to ask you. `cordelia secret clear --help` says what the check does not find.
 
 If you lose a device, end its login at the vault first: `bao token revoke
 -accessor <accessor>`, with a login that may. `cordelia secret login` shows

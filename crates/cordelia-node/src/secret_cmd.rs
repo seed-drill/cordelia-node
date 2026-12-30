@@ -702,16 +702,53 @@ fn added_says(name: &SecretName) -> String {
     )
 }
 
-/// `cordelia secret rm <name>`: delete a name, and never the value. It works
-/// with secrets off (rule 10).
+/// `cordelia secret rm <name>`: at a terminal, a person deletes a name, and
+/// never the value. The leak check forgets its values with it (rule 7), so an
+/// agent whose message was refused must not do this by itself. It works with
+/// secrets off (rule 10).
 pub fn rm(config_path: &str, name: &str) -> anyhow::Result<()> {
     let name = SecretName::of(name)?;
+    let Ok(at) = Terminal::at() else {
+        anyhow::bail!(a_person_removes_says(&name));
+    };
     refuse_another_version(config_path)?;
+    let listed = asks(config_path, "list", json!({}))?;
+    let mut listed = listed["secrets"].as_array().into_iter().flatten();
+    // Of a name that is not there, or that this version cannot remove, there
+    // is nothing to ask: the node says why.
+    let one = listed.find(|one| one["name"] == name.as_str() && one["newer"] != true);
+    if let Some(one) = one {
+        let is_at = serde_json::from_value::<Parts>(one["at"].clone()).ok();
+        if !at.yes(&removes_says(&name, is_at.as_ref()))? {
+            anyhow::bail!(NOT_REMOVED);
+        }
+    }
     let removed = asks(config_path, "remove", json!({ "name": name.as_str() }))?;
     let at = serde_json::from_value::<Parts>(removed["at"].clone()).ok();
     println!("{}", removed_says(&name, at.as_ref()));
     Ok(())
 }
+
+/// What an agent is told, or anybody with no terminal.
+fn a_person_removes_says(name: &SecretName) -> String {
+    format!(
+        "Only a person can remove the name of a secret, at a terminal. Cordelia then does not \
+         look for its value in memory files and messages any more. Ask the person to run:\n  \
+         cordelia secret rm {name}\nNothing was changed."
+    )
+}
+
+/// What a person says yes to where a name is removed.
+fn removes_says(name: &SecretName, at: Option<&Parts>) -> String {
+    let at = at.map_or(".".into(), |at| format!(":\n  {}", place_of(at)));
+    format!(
+        "This removes the name {name} from this device{at}\nThe vault still has the value. But \
+         Cordelia then does not look for it in your memory files and messages. Where it is in \
+         one, it goes out."
+    )
+}
+
+const NOT_REMOVED: &str = "Nothing was changed. This device still has the name.";
 
 /// What is said of a name that was removed: with where it pointed, so that a
 /// person who removed the wrong one can add it again. The leak check forgets
@@ -879,8 +916,9 @@ fn clears_says(path: &Path, whose: &Whose, took_too_long: bool, needs_clear: boo
 fn cleared_says(path: &Path, whose: &Whose) -> String {
     format!(
         "The file syncs again in a few seconds, unless another secret stops it:\n  {}\nWhen \
-         {whose} gets a new value, Cordelia looks for that one in this file too. That is for \
-         this device only. On another device that used the value, an edit of this file stops.",
+         {whose} gets a new value, Cordelia looks for that one in this file too.\nYou let the \
+         file go on this device only. If another device used this value too, the file does not \
+         sync from there after its next edit there.",
         printable(&path.display().to_string())
     )
 }

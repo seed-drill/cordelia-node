@@ -4076,10 +4076,9 @@ pub fn new_key(config_path: &str) -> anyhow::Result<()> {
     }
     let agreed = at.yes(&format!(
         "This gives this device a new device ID. {leaves}\nIt keeps its memory folders and their \
-         mappings. It keeps the names that cordelia secret list shows, and its logins to vaults. \
-         It forgets all else that it knew of your devices. That includes the recovery phrase that \
-         it was under, and what its folders had agreed. Then it is under no recovery phrase, and \
-         you can add it as a new device."
+         mappings, and what you set up with cordelia secret. It forgets all else that it knew of \
+         your devices. That includes the recovery phrase that it was under, and what its folders \
+         had agreed. Then it is under no recovery phrase, and you can add it as a new device."
     ))?;
     if !agreed {
         println!("{NOT_A_YES}");

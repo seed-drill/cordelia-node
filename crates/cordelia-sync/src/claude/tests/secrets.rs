@@ -242,7 +242,7 @@ fn a_file_that_is_as_the_channel_has_it_is_stopped_no_more() {
 }
 
 /// A stopped file that takes no part in a cycle is still there, and stays
-/// stopped: one that is no text for a while, and one whose folder is away.
+/// stopped: here it is no text for a while.
 #[test]
 fn a_stopped_file_that_takes_no_part_stays_stopped() {
     let p = pair();
@@ -254,6 +254,48 @@ fn a_stopped_file_that_takes_no_part_stays_stopped() {
     assert_eq!(p.cycle().skipped, ["notes.md"]);
     p.file("notes.md", PIN);
     assert_eq!(stopped(&p.cycle()), [("notes.md", "pin")]);
+}
+
+/// **Nothing is let go while its folder is away** (rule 7): a folder that never
+/// agreed a file goes for a cycle, or while a cycle lists it, and comes back
+/// with a value that a restart forgot. The file is stopped still. Once the
+/// folder is there without the file, it is stopped no more: also where the node
+/// makes the folder, for another device's file.
+#[test]
+fn a_stopped_file_stays_so_while_its_folder_is_away() {
+    let p = pair();
+    ran(&p.st, "pin", PIN);
+    p.file("notes.md", PIN);
+    assert_eq!(stopped(&p.cycle()), [("notes.md", "pin")]);
+    starts(&p.st);
+    let away = p.mem.with_file_name("memory-away");
+    let goes = || std::fs::rename(&p.mem, &away).unwrap();
+    let comes_back = || {
+        std::fs::rename(&away, &p.mem).unwrap();
+        for _ in 0..2 {
+            let report = p.cycle();
+            assert_eq!(stopped(&report), [("notes.md", "pin")]);
+            assert_eq!(report.published, 0);
+        }
+    };
+    goes();
+    for _ in 0..2 {
+        assert_eq!(stopped(&p.cycle()), [("", ""); 0]);
+        starts(&p.st);
+    }
+    comes_back();
+    // It goes as it is listed, with every name in it.
+    std::fs::rename(p.mem.join("notes.md"), p.mem.with_file_name("kept")).unwrap();
+    p.cycle_with(&goes);
+    std::fs::rename(p.mem.with_file_name("kept"), away.join("notes.md")).unwrap();
+    comes_back();
+    nothing_holds(&p, PIN);
+
+    goes();
+    p.other_writes("theirs.md", Some("theirs\n"));
+    assert_eq!(p.cycle().pulled, 1);
+    assert_eq!(p.read("theirs.md").as_deref(), Some("theirs\n"));
+    assert_eq!(p.st.secrets.leaks.stopped(), []);
 }
 
 /// **A merge of the index looks at this device's own text** (rule 7). A value

@@ -163,8 +163,8 @@ pub struct HoldsASecret {
     /// Whether the check of the file took too long, and most of that for this
     /// value: whether the file holds it is not known then.
     pub took_too_long: bool,
-    /// Whether a person is told that only `cordelia secret clear` lets the file
-    /// go ([`cordelia_api::state::Secrets::needs_clear`]).
+    /// Whether the value is forgotten, so that only `cordelia secret clear` lets
+    /// the file go.
     pub needs_clear: bool,
 }
 
@@ -1669,7 +1669,7 @@ fn sync_folder_with(
                         file: key.clone(),
                         whose: refused.whose.kept(),
                         took_too_long: refused.why == leaks::Why::TookTooLong,
-                        needs_clear: state.secrets.needs_clear(&refused),
+                        needs_clear: refused.hash.is_none(),
                     });
                     agrees = false;
                 }
@@ -1708,7 +1708,12 @@ fn sync_folder_with(
             };
         }
         // The file is as the channel has it, or is in neither: whatever
-        // stopped it is not in it now, or was sealed before.
+        // stopped it is not in it now, or was sealed before. That a stopped
+        // file is gone is asked of the folder, listed again now, as it is
+        // before a delete is published: where the folder is away, its file is
+        // away with it, and is still stopped when it comes back.
+        let is_gone = || matches!(lists(dir, key), Ok(false));
+        agrees &= local.contains_key(key) || !stopped.contains(key) || is_gone();
         if agrees && let Err(e) = leaks.agrees(&state.db, &file) {
             report.fail(key, e.to_string());
         }
