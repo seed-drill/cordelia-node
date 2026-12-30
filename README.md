@@ -70,17 +70,42 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
   database: it says so and changes nothing.
   Or start afresh: move `~/.cordelia` aside and run `cordelia init`, then
   make your phrase, add the machine from another of yours, or recover.
-- An earlier version may not start on a database that a later one has
-  changed. If you may want to go back, stop the node and copy `~/.cordelia`
-  before you upgrade. Start the node again after the upgrade.
-  - Linux: `systemctl --user stop cordelia`, and `start` in place of `stop`.
-  - macOS: `launchctl unload ~/Library/LaunchAgents/ai.seeddrill.cordelia.plist`,
-    and `load` in place of `unload`.
-- **That copy is your device itself.** Whoever has it can read your memory and
-  act as this device. Keep it as you would keep the device, and delete it once
-  the new version runs. If a copy gets out, remove this device with `cordelia
-  remove-device <key>` on another of your devices. Then run `cordelia init
-  --new-key` here, and add it again. If it is your only device, run `cordelia
+- **To go back to the version you had.** An earlier version does not start on
+  a database that a later one has changed. So the node keeps a copy of the
+  database from before the change, for 7 days. Its name is
+  `~/.cordelia/cordelia.db.before-<version>`, with the new version in it.
+  `cordelia status` has a line for it while it is there. To see it at any time:
+  `ls ~/.cordelia/cordelia.db.before-*`. Do step 2 only where that file is there,
+  and the version in its name is later than the one that you go back to.
+  Otherwise leave it out: the version you had says so if it cannot go on.
+  1. Stop the node. On Linux: `systemctl --user stop cordelia`. On macOS:
+     `launchctl unload ~/Library/LaunchAgents/ai.seeddrill.cordelia.plist`.
+  2. Put the copy in the place of the database:
+
+     ```bash
+     cd ~/.cordelia
+     rm -f cordelia.db-wal cordelia.db-shm
+     mv cordelia.db.before-<version> cordelia.db
+     ```
+  3. Install the version that you had, with its `CORDELIA_VERSION`.
+  4. Start the node: `start` in place of `stop`, or `load` in place of `unload`.
+
+  What only the database took in since the upgrade is lost, such as settings and
+  what was not sent yet. What your relays hold comes back, your memory files
+  stay, and sync goes on from there.
+- **The copy goes sooner when you take something away.** That is each change to
+  your devices (a removal, a renewal, a recovery, `settle`), a shared channel
+  dropped or moved from, a folder that you unmap, `cordelia history drop`, and
+  a new phrase. Going back would bring it back. After that there is no way back
+  to the earlier version. The copy needs the disk to have room for twice the
+  database. With less, the upgrade goes on without one, and the node's log says
+  so. When the disk fills later, the copy goes too.
+- **If you copy `~/.cordelia` yourself, that copy is your device itself.**
+  Whoever has it can read your memory and act as this device. Keep it as you
+  would keep the device, and delete it once the new version runs. The node does
+  not know of it, and deletes nothing in it. If a copy gets out, remove this
+  device with `cordelia remove-device <key>` on another of your devices. Then
+  run `cordelia init --new-key` here, and add it again. If it is your only device, run `cordelia
   init --new-key`, restart the node, and run `cordelia recover`. Answer `hands`
   for the device that this machine was: whoever has the copy is then out of
   your shared channels too, once they are reset. Your memory files stay on

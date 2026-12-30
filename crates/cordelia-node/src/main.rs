@@ -2388,7 +2388,7 @@ mod tests {
     /// a node holds on its data directory, and nothing else (decision
     /// 2026-10-04 §10.1, rule 6). With no lock file, and with one that no
     /// node holds, it goes on, and opens the database as any command
-    /// does: its steps are run. Where a node holds the lock, a command
+    /// does: a step of it is the node's to take. Where a node holds the lock, a command
     /// that writes refuses, and names the command that stops the node; a
     /// command that reads opens the database for reading only, with no
     /// step run, and only at its own schema version. Asking makes no file,
@@ -2482,10 +2482,16 @@ mod tests {
         file.try_lock_shared().unwrap();
         assert_eq!(lock_of(other_dir.path()), DirLock::Free);
 
-        // Let go of: the command opens it as any does, and steps it.
+        // Let go of: the command opens it as any does, and leaves the step to
+        // the node, which keeps a copy first.
         drop(held);
         assert_eq!(lock_of(dir.path()), DirLock::Free);
-        drop(open_to_read(&config).unwrap());
+        assert_eq!(
+            open_to_read(&config).unwrap_err().to_string(),
+            a_step_is_the_nodes(&database, std::env::consts::OS)
+        );
+        assert_eq!(version(), ALPHA_19_VERSION, "nothing was stepped");
+        drop(open_the_nodes_database(&database, &config).unwrap());
         assert_eq!(version(), SCHEMA_VERSION);
 
         // A node of this version holds it: the database is read, and
@@ -4315,6 +4321,7 @@ mod tests {
             "cordelia-node/src/status_cmd.rs",
             include_str!("status_cmd.rs"),
             &[
+                "fn copy_line(",
                 "fn cmd_status(",
                 "fn node_lines(",
                 "fn not_running_line(",
@@ -4787,6 +4794,7 @@ mod tests {
                 "fn from_a_later_version(",
                 "fn from_an_earlier_version(",
                 "fn a_step_did_not_finish(",
+                "fn a_step_is_the_nodes(",
                 "fn init_says(",
                 "fn was_open_says(",
                 "fn not_private_says(",
@@ -5318,6 +5326,7 @@ mod tests {
             holds_the_lock: false,
             person: Some(person.clone()),
             peers: None,
+            copy: None,
         };
         let shown = indicator::shown(&facts);
         let mut said = node_lines(&status, &live, "personal", Some(person), false, 0);
@@ -5834,6 +5843,7 @@ mod tests {
                 holds_the_lock: false,
                 person: Some(person.clone()),
                 peers: None,
+                copy: None,
             };
             let person = (role == "personal").then_some(&person);
             // 2026-11-11T12:00:00Z.
@@ -5909,6 +5919,7 @@ mod tests {
             holds_the_lock: false,
             person: Some(told.clone()),
             peers: None,
+            copy: None,
         };
         assert_eq!(
             node_lines(
@@ -6424,8 +6435,8 @@ mod tests {
 
         // And alpha.19's, whose step 34 stops for a reason that is neither
         // a full disk nor one of I/O (decision 2026-11-10 (older kind), rule
-        // 9): no role is held for it, and none starts; a command says the
-        // same. The database stays at step 33. (A full disk is held: see
+        // 9): no role is held for it, and none starts; a command leaves the
+        // step to the node. The database stays at step 33. (A full disk is held: see
         // first_start_e2e.)
         let stopped = dir.path().join("stopped.db");
         {
@@ -6445,11 +6456,11 @@ mod tests {
             assert!(said.contains("stopped here"), "{role}: {said}");
             assert!(!said.contains("free room"), "{role}: {said}");
         }
-        assert!(
+        assert_eq!(
             open_database(&stopped, &as_a("personal"))
                 .unwrap_err()
-                .to_string()
-                .contains("stopped here")
+                .to_string(),
+            a_step_is_the_nodes(&stopped, std::env::consts::OS)
         );
         let version: u32 = rusqlite::Connection::open(&stopped)
             .unwrap()
@@ -6566,10 +6577,11 @@ mod tests {
     }
 
     /// The node sets `secure_delete` on a personal node's store before
-    /// the schema's steps run (decision 2026-10-09 §7.1, D10), where it
-    /// starts and where a command opens the store itself: alpha.19's store,
-    /// whose older tables step 34 drops, holds nothing of what they held
-    /// afterwards, and a relay's holds it still, in pages that are free.
+    /// the schema's steps run (decision 2026-10-09 §7.1, D10): alpha.19's
+    /// store, whose older tables step 34 drops, holds nothing of what they
+    /// held afterwards, and a relay's holds it still, in pages that are free.
+    /// A command takes no step, and leaves the store as it was (decision
+    /// 2026-12-24 (a copy before a step), rule 1).
     #[test]
     fn a_personal_nodes_store_of_an_old_step_is_stepped_with_secure_delete_on() {
         let words = "an item of puffin-juniper-sextant";
@@ -6615,8 +6627,9 @@ mod tests {
             let (started, later) = open_the_nodes_database(&path, &as_a(role)).unwrap();
             assert_eq!((held(&started, &path) > 0, later), (some, None), "{role}");
             let path = old_store(&format!("{role}-command.db"));
-            let command = open_database(&path, &as_a(role)).unwrap();
-            assert_eq!(held(&command, &path) > 0, some, "{role}");
+            assert!(open_database(&path, &as_a(role)).is_err(), "{role}");
+            let as_it_was = rusqlite::Connection::open(&path).unwrap();
+            assert!(held(&as_it_was, &path) >= 200, "{role}");
         }
     }
 

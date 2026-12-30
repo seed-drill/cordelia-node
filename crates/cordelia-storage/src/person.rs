@@ -305,13 +305,16 @@ pub fn applied_secret(conn: &Connection) -> Result<Option<Secret>, CordeliaError
 
 /// The device applies the secret of statement `number`: the one it had
 /// applied is kept as left at `now`, and this one is the applied one. Both
-/// happen, or neither.
+/// happen, or neither. Each change of the person's devices that this device
+/// applies comes through here, so the copy from before an upgrade goes
+/// (decision 2026-12-24 (a copy before a step), rule 3).
 pub fn apply_secret(
     conn: &Connection,
     number: u64,
     secret: &[u8; 32],
     now: i64,
 ) -> Result<(), CordeliaError> {
+    crate::before_step::taken_away(conn);
     conn.execute_batch("SAVEPOINT person_secret")
         .map_err(storage)?;
     let applied = (|| {
@@ -380,6 +383,7 @@ pub fn forget_left_secrets(conn: &Connection, now: i64) -> Result<usize, Cordeli
 /// leaves the phrase it followed, and starts afresh under another
 /// (decision 2026-10-04 §4.2, §5.1). Returns how many were forgotten.
 pub fn forget_secrets(conn: &Connection) -> Result<usize, CordeliaError> {
+    crate::before_step::taken_away(conn);
     crate::entries::forget_all_swept(conn)?;
     conn.execute("DELETE FROM person_secrets", [])
         .map_err(storage)
@@ -1251,9 +1255,14 @@ pub fn move_name(conn: &Connection, name: &str, channel: &[u8; 32]) -> Result<()
 
 /// Hold a name no longer. Returns whether it was held.
 pub fn drop_name(conn: &Connection, name: &str) -> Result<bool, CordeliaError> {
-    conn.execute("DELETE FROM person_names WHERE name = ?1", params![name])
-        .map(|rows| rows > 0)
-        .map_err(storage)
+    let held = conn
+        .execute("DELETE FROM person_names WHERE name = ?1", params![name])
+        .map_err(storage)?
+        > 0;
+    if held {
+        crate::before_step::taken_away(conn);
+    }
+    Ok(held)
 }
 
 /// The channel, in the current generation, of a name the device holds.

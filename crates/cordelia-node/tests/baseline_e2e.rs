@@ -1,7 +1,8 @@
 //! alpha.19's schema as this build's baseline, as alpha.23 made a new
 //! database (decision 2026-11-10 (older kind), rule 5, test (b)), and
 //! the switch: a person's devices and a relay of alpha.23 updated in place
-//! (decision 2026-12-16 (post-quantum seals), rules 10, 12 and 14).
+//! (decision 2026-12-16 (post-quantum seals), rules 10, 12 and 14); and the
+//! way back to alpha.23 (decision 2026-12-24 (a copy before a step)).
 //!
 //! Each runs the binary of alpha.23 (`CORDELIA_TEST_BINARY_BEFORE`):
 //! without it, each passes without running, but in CI.
@@ -328,4 +329,101 @@ fn a_persons_devices_and_a_relay_of_alpha_23_are_updated_in_place() {
             (read(&phone_memory.join(name))? == *text).then_some(())
         });
     }
+}
+
+/// An upgrade that changes the database keeps a copy of it first, and the
+/// version before goes on from that copy (decision 2026-12-24 (a copy before
+/// a step), rules 1 and 4). A laptop, a desktop and a relay run alpha.23, and
+/// a file goes each way. The laptop starts on this build, whose status says
+/// that the copy is there. Its 7 days do not begin: the relay refuses this
+/// build, and a refusal says no time. A person then goes back as the README
+/// says. The laptop follows its phrase as before, has what it had, and a file
+/// goes each way again. No copy is left.
+#[test]
+fn the_version_before_goes_on_from_the_copy_that_an_upgrade_keeps() {
+    use cordelia_storage::schema::{ALPHA_23_VERSION, SCHEMA_VERSION};
+    let Some(before) = binary_before() else {
+        return;
+    };
+    let relay = relay_run_by(before.clone());
+    let mut laptop = node_run_by(before.clone(), "laptop", relay.p2p);
+    let mut desktop = node_run_by(before.clone(), "desktop", relay.p2p);
+    laptop.start();
+    desktop.start();
+    for n in [&laptop, &desktop] {
+        wait_for("device healthy", &[&relay, n], 30, || healthy(n));
+        wait_for("the device reaches its relay", &[&relay, n], 60, || {
+            has_hot_peer(n)
+        });
+    }
+    makes_a_phrase(&desktop, "desktop");
+    adds(&desktop, &laptop, "laptop");
+    has_applied(&laptop, 1, &[&relay, &laptop, &desktop]);
+    let memory_of = |n: &Node| {
+        let notes = n.home().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        n.cli(&["sync", "claude", "--dir", &path(&n.home().join(".claude"))]);
+        n.cli(&["sync", "map", &path(&notes), "lab"]);
+        claude_folder(&n.home(), &notes)
+    };
+    let (laptop_memory, desktop_memory) = (memory_of(&laptop), memory_of(&desktop));
+    let a_file_each_way = |all: &[&Node], round: &str| {
+        for (from, to, name) in [
+            (&laptop_memory, &desktop_memory, "from-the-laptop"),
+            (&desktop_memory, &laptop_memory, "from-the-desktop"),
+        ] {
+            let file = format!("{name}-{round}.md");
+            std::fs::write(from.join(&file), &file).unwrap();
+            wait_for("the file reaches the other device", all, 180, || {
+                (read(&to.join(&file))? == file).then_some(())
+            });
+        }
+    };
+    a_file_each_way(&[&relay, &laptop, &desktop], "before");
+    laptop.stop();
+    let database = laptop.data_dir().join("cordelia.db");
+    let had = rows(&reading(&database));
+
+    // The upgrade.
+    laptop.bin = None;
+    laptop.start();
+    wait_for("laptop healthy on this build", &[&laptop], 30, || {
+        healthy(&laptop)
+    });
+    let version_now = env!("CARGO_PKG_VERSION");
+    let copy = laptop
+        .data_dir()
+        .join(format!("cordelia.db.before-{version_now}"));
+    let says = format!(
+        "  Copy:      the database from before version {version_now}, kept for 7 days from the next \
+         connection. The README says how to go back."
+    );
+    let said = laptop.cli(&["status"]);
+    assert!(said.lines().any(|line| line == says), "{said}");
+    laptop.stop();
+    assert_eq!(version(&reading(&database)), SCHEMA_VERSION);
+    assert_eq!(version(&reading(&copy)), ALPHA_23_VERSION);
+    assert_eq!(rows(&reading(&copy)), had);
+
+    // And back, with the commands of the README.
+    let back = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("rm -f cordelia.db-wal cordelia.db-shm && mv cordelia.db.before-* cordelia.db")
+        .current_dir(laptop.data_dir())
+        .status()
+        .unwrap();
+    assert!(back.success());
+    // The harness asks a node at its socket where one is there, and alpha.23
+    // has none: it goes by its port.
+    let _ = std::fs::remove_file(cordelia_node::api_socket::path_of(&laptop.data_dir()));
+    laptop.bin = Some(before);
+    laptop.start();
+    let all = [&relay, &laptop, &desktop];
+    wait_for("laptop healthy on alpha.23", &all, 30, || healthy(&laptop));
+    wait_for("the laptop reaches its relay again", &all, 60, || {
+        has_hot_peer(&laptop)
+    });
+    has_applied(&laptop, 1, &all);
+    a_file_each_way(&all, "after");
+    assert!(!copy.exists());
 }
