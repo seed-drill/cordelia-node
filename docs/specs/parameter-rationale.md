@@ -4837,9 +4837,109 @@ is pushed out stopped waits for a person.
 **If you lower it:** an older value that is still in a file is not found.
 **If you raise it:** each text takes longer to check.
 
+### 17.1 The native lock's records
+
+Decision 2026-12-22 (native lock). The values that Cordelia keeps itself, for a
+person with no vault. The bytes are in data-formats.md §9.14.
+
+#### The four labels
+
+**Rationale:** as every label (§12.5): what is signed, sealed or derived for one
+use is good for no other, and no label begins another
+(`test_no_label_begins_another_decision_2026_10_04_2_2`).
+
+| Constant | Label | What is under it |
+|---|---|---|
+| `LABEL_SECRET_VALUE` | `cordelia v2 secret value` | The purpose of the seal of a value to one opener |
+| `LABEL_SECRET_SIGNED` | `cordelia v2 secret signed` | An opener's signature on a value's record |
+| `LABEL_OPENER` | `cordelia v2 opener` | The recovery phrase's word for an opener |
+| `LABEL_PHRASE_OPENER` | `cordelia v2 phrase opener` | The seed of the phrase as an opener |
+
+#### SECRET_VALUE_PREFIX = `value/`, SECRET_OPENER_PREFIX = `opener/`, SECRET_PHRASE_OPENER_NAME = `opener/phrase`
+
+**Rationale:** the names in `:secrets` that the lock judges (rule 4). A name with
+a `/` in it is no secret's name, and no older version writes one. The phrase has
+a slot with a word in the place of a key, so that a writer finds it with no
+search, and so that no device's record can stand there.
+
+**If you change it:** a device of another version holds what it does not judge.
+
+#### SECRET_FORM_NATIVE = 1, SECRET_FORM_OPENER = 1
+
+**Rationale:** the first byte of each record. A reader refuses any other: under
+these names a later version writes no other form (rule 7).
+
+**Derivation:** the first number. 0 is no form.
+
+**If you change it:** each device that knows the old form alone refuses the new,
+and writes its own value above it.
+
+#### SECRET_NATIVE_VALUE_MAX_BYTES = 4096
+
+**Rationale:** the most bytes of a value. It is sealed once for each opener, and
+all of it is one entry.
+
+**Derivation:** more than any token or private key in common use: an RSA key of
+4,096 bits is some 3,300 bytes as text. With 8 openers a record is 42,436 bytes
+(`SECRET_NATIVE_RECORD_MAX_BYTES`), of the 61,440 that an entry's name and value
+may have.
+
+**If you lower it:** a long key does not fit. **If you raise it:** a value
+for 8 openers stays one entry up to 6,462 bytes. It is a new form too, since a
+reader of today refuses a longer one.
+
+#### SECRET_OPENERS_MAX = 8
+
+**Rationale:** the most openers of a value, the phrase among them. Each adds
+1,182 bytes and the value again.
+
+**Derivation:** chosen: seven machines with a chip are more than one person has.
+
+**If you lower it:** `setup` refuses sooner. **If you raise it:** the largest
+value does not fit in an entry with 12 openers, and a reader of today refuses a
+record with more than 8.
+
+#### SECRET_DATE_AHEAD_MAX_SECS = 86400
+
+**Rationale:** how far ahead of the agreed time a date may be (rule 4). The value
+with the later date counts, so one dated years ahead would count for years.
+
+**Derivation:** a day, and not the 300 seconds of `MAX_CLOCK_SKEW_SECS`: through
+two relays, two honest clocks can be fifteen minutes apart, and a value set by the
+one must count on the other at once.
+
+**If you lower it:** near those fifteen minutes, two honest devices do not agree on
+what counts. **If you raise it:** who has an opener's seed can hold a value in its
+place for longer.
+
+#### SECRET_OPENER_OF_A_DEVICE = 1, SECRET_OPENER_OF_THE_PERSON = 2
+
+**Rationale:** whose an opener is, in the phrase's word (rule 3). A device's
+counts for as long as the device does. The person's own counts for all their
+devices, and no removal of a device takes it out.
+
+**Derivation:** the first numbers. **A reader does not refuse another:** the
+phrase signed it. It takes it for one that goes with no device.
+
+#### SECRET_KEEPER_TPM = 1, SECRET_KEEPER_ENCLAVE = 2, SECRET_KEEPER_PHRASE = 3
+
+**Rationale:** what keeps an opener's seed, in the phrase's word (rule 3). Nothing
+goes by it today. It is in the record from the start, so that a later version can
+seal a value to openers of one kind alone.
+
+**Derivation:** the first numbers. A reader does not refuse another.
+
+#### SECRET_WORD_BYTES = 138, SECRET_OPENER_RECORD_BYTES = 1388, SECRET_NATIVE_RECORD_MAX_BYTES = 42436
+
+**Derivation:** the sums of their fields. A word is a date (8), whose it is (32),
+two bytes, a key (32) and a signature (64). An opener's record is a form (1), the
+word, and a signed ML-KEM key (`SIGNED_KEM_KEY_BYTES`, 1,249). A value's is a form
+(1), a word, a date (8), a count (1), a signature (64), and for each of 8 openers a
+key (32), a length (2) and the value under a hybrid seal (4,096 and 1,148).
+
 ---
 
 *Spec version: 1.8*
 *Created: 2026-03-16*
-*Updated: 2026-12-24*
-*Cross-refs: network-protocol.md §4.9, §9, §12; network-behaviour.md §2.2, §5; data-formats.md §9, §12; decisions/2026-10-04-a-persons-devices.md; decisions/2026-10-09-messages-between-your-own-agents.md; decisions/2026-10-10-a-shared-channel-for-messages.md; decisions/2026-12-22-secrets.md*
+*Updated: 2026-12-30*
+*Cross-refs: network-protocol.md §4.9, §9, §12; network-behaviour.md §2.2, §5; data-formats.md §9, §12; decisions/2026-10-04-a-persons-devices.md; decisions/2026-10-09-messages-between-your-own-agents.md; decisions/2026-10-10-a-shared-channel-for-messages.md; decisions/2026-12-22-secrets.md; decisions/2026-12-22-secrets-native-lock.md*

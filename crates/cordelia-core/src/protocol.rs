@@ -3500,8 +3500,8 @@ const _: () = assert!(
 const _: () = assert!(KEM_ENTRY_CONTENT_BYTES.is_power_of_two());
 const _: () = assert!(KEM_KEYS_READ_PER_PASS >= 1);
 
-/// Every label above, for the tests that set one against another.
-pub const LABELS: [&[u8]; 45] = [
+/// Every label, for the tests that set one against another.
+pub const LABELS: [&[u8]; 49] = [
     LABEL_ENTRY_KEY,
     LABEL_SLOT_KEY,
     LABEL_CHANNEL_SIGN,
@@ -3547,6 +3547,10 @@ pub const LABELS: [&[u8]; 45] = [
     LABEL_REMEMBERED_KEY,
     LABEL_REMEMBERED_CHANNEL,
     LABEL_REMEMBERED_ENTRY,
+    LABEL_SECRET_VALUE,
+    LABEL_SECRET_SIGNED,
+    LABEL_OPENER,
+    LABEL_PHRASE_OPENER,
 ];
 
 // ── Secrets (decision 2026-12-22 (secrets)) ─────────────────────────
@@ -3684,6 +3688,101 @@ pub const SECRET_ROW_DAYS: u32 = 30;
 
 /// The most values of one secret that the leak check knows (rule 7).
 pub const SECRET_ROWS_PER_NAME: usize = 8;
+
+// ── The native lock (decision 2026-12-22 (native lock)) ─────────────
+
+/// The purpose of the seal of a secret's value (rule 1): this label, the
+/// opener's key and the hash of the entry's name.
+pub const LABEL_SECRET_VALUE: &[u8] = b"cordelia v2 secret value";
+
+/// The label an opener signs a value's record under (rule 1), with the hash
+/// of the entry's name and the record.
+pub const LABEL_SECRET_SIGNED: &[u8] = b"cordelia v2 secret signed";
+
+/// The label the recovery phrase signs its word for an opener under (rule 3).
+pub const LABEL_OPENER: &[u8] = b"cordelia v2 opener";
+
+/// The label of the seed that the recovery phrase gives as an opener (rule
+/// 3): HKDF-SHA256 of the phrase's bytes under it.
+pub const LABEL_PHRASE_OPENER: &[u8] = b"cordelia v2 phrase opener";
+
+/// The first part of the name of a value's entry in
+/// [`SECRETS_CHANNEL_NAME`] (rule 1): the secret's name follows it.
+pub const SECRET_VALUE_PREFIX: &str = "value/";
+
+/// The first part of the name of an opener's entry in
+/// [`SECRETS_CHANNEL_NAME`] (rule 3): the key of the device whose it is
+/// follows it, as a device's key is written.
+pub const SECRET_OPENER_PREFIX: &str = "opener/";
+
+/// The name of the entry of the recovery phrase as an opener (rule 3).
+pub const SECRET_PHRASE_OPENER_NAME: &str = "opener/phrase";
+
+/// The first byte of a value's record (rule 1). A later form goes under a name
+/// of its own (rule 7), so a reader refuses any other here.
+pub const SECRET_FORM_NATIVE: u8 = 1;
+
+/// The first byte of an opener's record (rule 3), by the same rule.
+pub const SECRET_FORM_OPENER: u8 = 1;
+
+/// The most bytes of a value that Cordelia keeps itself (rule 1).
+pub const SECRET_NATIVE_VALUE_MAX_BYTES: usize = 4096;
+
+/// The most openers that a value is sealed to, the recovery phrase among them
+/// (rules 1 and 3).
+pub const SECRET_OPENERS_MAX: usize = 8;
+
+/// How far ahead of the time that another node agreed to a date may be, in
+/// seconds (rule 4). What is dated further ahead does not count yet.
+pub const SECRET_DATE_AHEAD_MAX_SECS: u64 = 86_400;
+
+/// Whose an opener is, in the phrase's word for it (rule 3): a device's. It
+/// counts for as long as the device does.
+pub const SECRET_OPENER_OF_A_DEVICE: u8 = 1;
+
+/// Whose an opener is, in the phrase's word for it (rule 3): the person's own,
+/// for all their devices.
+pub const SECRET_OPENER_OF_THE_PERSON: u8 = 2;
+
+/// What keeps an opener's seed, in the phrase's word for it (rule 3): a TPM.
+pub const SECRET_KEEPER_TPM: u8 = 1;
+
+/// What keeps an opener's seed (rule 3): a Mac's Secure Enclave.
+pub const SECRET_KEEPER_ENCLAVE: u8 = 2;
+
+/// What keeps an opener's seed (rule 3): nothing but the recovery phrase.
+pub const SECRET_KEEPER_PHRASE: u8 = 3;
+
+/// The phrase's word for an opener (rule 3): its date, whose it is (a key, and
+/// which of the two kinds), what keeps its seed, the opener's key, and the
+/// phrase's signature.
+pub const SECRET_WORD_BYTES: usize = 8 + 32 + 1 + 1 + 32 + 64;
+
+/// An opener's record (rule 3): its form, the phrase's word, and the opener's
+/// ML-KEM key, which the opener signed.
+pub const SECRET_OPENER_RECORD_BYTES: usize = 1 + SECRET_WORD_BYTES + SIGNED_KEM_KEY_BYTES;
+
+/// The most bytes of a value's record (rule 1): its form, the phrase's word for
+/// who wrote it, its date, a count, each opener's copy behind its key and its
+/// length, and the signature.
+pub const SECRET_NATIVE_RECORD_MAX_BYTES: usize = 1
+    + SECRET_WORD_BYTES
+    + 8
+    + 1
+    + SECRET_OPENERS_MAX * (32 + 2 + HYBRID_SEAL_OVERHEAD_BYTES + SECRET_NATIVE_VALUE_MAX_BYTES)
+    + 64;
+
+// Checked at compile time: the largest record of each kind fits in an entry
+// with its name, and a copy's length in its two bytes.
+const _: () = assert!(SECRET_WORD_BYTES == 138);
+const _: () = assert!(SECRET_OPENER_RECORD_BYTES == 1388);
+const _: () = assert!(SECRET_NATIVE_RECORD_MAX_BYTES == 42_436);
+const _: () = assert!(
+    SECRET_VALUE_PREFIX.len() + SECRET_NAME_MAX_BYTES + SECRET_NATIVE_RECORD_MAX_BYTES
+        <= MAX_ENTRY_NAME_AND_VALUE_BYTES
+);
+const _: () =
+    assert!(HYBRID_SEAL_OVERHEAD_BYTES + SECRET_NATIVE_VALUE_MAX_BYTES <= u16::MAX as usize);
 
 // ── Assertion tests ──────────────────────────────────────────────────
 
@@ -4371,6 +4470,11 @@ mod tests {
         assert_eq!(LABEL_ANEW_SEAL, b"cordelia v2 anew seal");
         assert_eq!(LABEL_SHARED_SENT, b"cordelia v2 message sent");
         assert_eq!(LABEL_SHARED_ACT, b"cordelia v2 act");
+        // The four of the native lock (decision 2026-12-22 (native lock), §2).
+        assert_eq!(LABEL_SECRET_VALUE, b"cordelia v2 secret value");
+        assert_eq!(LABEL_SECRET_SIGNED, b"cordelia v2 secret signed");
+        assert_eq!(LABEL_OPENER, b"cordelia v2 opener");
+        assert_eq!(LABEL_PHRASE_OPENER, b"cordelia v2 phrase opener");
         for (i, one) in LABELS.iter().enumerate() {
             for (j, other) in LABELS.iter().enumerate() {
                 assert!(
@@ -4506,7 +4610,7 @@ mod tests {
         assert_eq!(LABEL_CHANNEL_PROOF, b"cordelia v2 proof");
         assert_eq!(SESSION_VALUE_BYTES, 32);
         assert!(LABELS.contains(&LABEL_CHANNEL_PROOF));
-        assert_eq!(LABELS.len(), 45);
+        assert_eq!(LABELS.len(), 49);
     }
 
     /// What the commands a person types go by: the place of a device's
@@ -5303,7 +5407,7 @@ mod tests {
                 String::from_utf8_lossy(label)
             );
         }
-        assert_eq!(LABELS.len(), 45);
+        assert_eq!(LABELS.len(), 49);
     }
 
     /// The five labels of the hybrid seal and a device's ML-KEM key are
@@ -5652,5 +5756,39 @@ mod tests {
             // The names of a session are among those a device reads.
             assert!(SECRET_SESSION_NAMES_MAX <= SECRETS_MAX);
         }
+    }
+
+    /// The constants of the native lock's records (decision 2026-12-22 (native
+    /// lock), section 2).
+    #[test]
+    fn test_the_constants_of_the_native_lock_decision_2026_12_22_native_lock_2() {
+        assert_eq!(SECRET_VALUE_PREFIX, "value/");
+        assert_eq!(SECRET_OPENER_PREFIX, "opener/");
+        assert_eq!(SECRET_PHRASE_OPENER_NAME, "opener/phrase");
+        assert!(SECRET_PHRASE_OPENER_NAME.starts_with(SECRET_OPENER_PREFIX));
+        assert_eq!((SECRET_FORM_NATIVE, SECRET_FORM_OPENER), (1, 1));
+        assert_eq!(SECRET_NATIVE_VALUE_MAX_BYTES, 4096);
+        assert_eq!(SECRET_OPENERS_MAX, 8);
+        assert_eq!(SECRET_DATE_AHEAD_MAX_SECS, 24 * 60 * 60);
+        assert_eq!(
+            (SECRET_OPENER_OF_A_DEVICE, SECRET_OPENER_OF_THE_PERSON),
+            (1, 2)
+        );
+        assert_eq!(
+            [
+                SECRET_KEEPER_TPM,
+                SECRET_KEEPER_ENCLAVE,
+                SECRET_KEEPER_PHRASE
+            ],
+            [1, 2, 3]
+        );
+        // A removed name's record has no copy, and each copy adds 1,182 bytes
+        // to the value.
+        assert_eq!(
+            SECRET_NATIVE_RECORD_MAX_BYTES,
+            212 + 8 * (1182 + SECRET_NATIVE_VALUE_MAX_BYTES)
+        );
+        // Two honest clocks are far closer than a day (rule 4).
+        const { assert!(SECRET_DATE_AHEAD_MAX_SECS > 100 * MAX_CLOCK_SKEW_SECS) };
     }
 }
