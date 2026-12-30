@@ -6464,10 +6464,11 @@ mod tests {
     }
 
     /// The node sets `secure_delete` on a personal node's store before
-    /// the schema's steps run (decision 2026-10-09 §7.1, D10), where it
-    /// starts and where a command opens the store itself: alpha.19's store,
-    /// whose older tables step 34 drops, holds nothing of what they held
-    /// afterwards, and a relay's holds it still, in pages that are free.
+    /// the schema's steps run (decision 2026-10-09 §7.1, D10): alpha.19's
+    /// store, whose older tables step 34 drops, holds nothing of what they
+    /// held afterwards, and a relay's holds it still, in pages that are free.
+    /// A command takes no step, and leaves the store as it was (decision
+    /// 2026-12-24 (a copy before a step), rule 1).
     #[test]
     fn a_personal_nodes_store_of_an_old_step_is_stepped_with_secure_delete_on() {
         let words = "an item of puffin-juniper-sextant";
@@ -6513,8 +6514,9 @@ mod tests {
             let (started, later) = open_the_nodes_database(&path, &as_a(role)).unwrap();
             assert_eq!((held(&started, &path) > 0, later), (some, None), "{role}");
             let path = old_store(&format!("{role}-command.db"));
-            let command = open_database(&path, &as_a(role)).unwrap();
-            assert_eq!(held(&command, &path) > 0, some, "{role}");
+            assert!(open_database(&path, &as_a(role)).is_err(), "{role}");
+            let as_it_was = rusqlite::Connection::open(&path).unwrap();
+            assert!(held(&as_it_was, &path) >= 200, "{role}");
         }
     }
 
