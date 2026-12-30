@@ -977,6 +977,82 @@ node that is held up refuses all three with `503`, `held_up`.
   and a display passes over one that it does not know. A display that meets a
   higher number than it knows shows no message, and says that it is too old.
 
+### 3.21 The Menu of a Bar
+
+`cordelia menu --json` gives the whole menu: its rows, how each stands, and
+what a click does. A bar draws it and works nothing out (cordelia-node#50). The
+command makes it (`cordelia-node/src/menu.rs`), from what `cordelia status
+--json` says and the never-sync list. There is no route for it: only the
+command can answer while the node is stopped.
+
+It holds no message's text, sender, time or ID, and no secret.
+
+| Field | What it is |
+|-------|------------|
+| `schema` | 1. It goes up only for a break that security forces. A bar that meets a higher number says that it is too old |
+| `icon` | `red`, `amber`, `message`, `syncing`, `offline`, `stopped` or `synced`. A bar that does not know one draws `amber`, with the `tip` |
+| `tip` | The icon's words |
+| `rows` | The menu. A row can open `rows` of its own, and one of those can too, but no deeper |
+
+**A row:**
+
+| Field | What it is |
+|-------|------------|
+| `title`, `detail` | Its words, and its second line |
+| `checked` | A tick or a switch: on or off |
+| `level` | `red` or `amber`. A row that opens others has the gravest in them |
+| `icon` | `messages`, `memory` or `channel` |
+| `line` | A line between rows, and nothing else |
+| `do` | What a click does. Without it, nothing |
+| `rows` | What the row opens. Such a row has no `do` |
+
+**In `do`,** one of these:
+
+| Field | What the bar does |
+|-------|-------------------|
+| `run` | Runs `cordelia` with this list, with no shell, no terminal and no input. With `ask` beside it (`question`, `detail`, `yes`), only after a yes, and Cancel is the default. It then shows what the command printed, up to its first empty line. `sync map` can take 210 seconds: a bar does not end it sooner |
+| `terminal` | Opens a terminal that runs `cordelia` with this list |
+| `copy` | Copies this text, and says what it copied |
+| `open` | Opens this file in the text editor, and never by what the file's name says it is |
+| `start` | `true`: starts the node, as its system does |
+| `messages` | `true`: opens its own window of messages, or a terminal with `msg log` |
+
+**What may be there** is one table (`cordelia-node/src/menu/acts.rs`). `run` is
+for `sync claude`, `sync off`, `sync home`, `sync map` and `sync unmap` alone,
+and all but the first two ask first. `terminal` is for `msg log`, `status` and
+`sync status`. `open` is for a conflict copy in the memory folder of a folder
+that is mapped. A command that asks for the recovery phrase or adds a device is
+only copied.
+
+**What a bar does not know:**
+
+- It passes over a field or a word that it does not know, but an `icon` (above).
+- **In `do` it is the other way round:** a bar that does not know all of it does
+  nothing, and draws the row grey. So an older bar never skips a new question.
+- No field is ever taken away, and none comes to mean something else.
+
+**The rest of the rules:**
+
+- **The texts are plain text.** Other people choose some of the names in them.
+  Each is cleaned and cut, and quoted for a shell in a `copy`. A name is never
+  able to be an option in a `run`.
+- **The answer comes within 1.5 seconds** (`MENU_ASKS_MILLIS`). What the node did
+  not say in time is left out, and a row says that the node is busy. A bar that
+  has no answer in 2 seconds keeps the last menu, and its first row says so.
+- **A node that is stopped, held up, not set up or of another version** is a menu
+  too, and no error. Where the node would refuse a change, no row offers one but
+  sync off.
+- **Each list has at most 50 rows** (`MENU_LIST_ROWS`), and then one that opens
+  the rest in a terminal.
+- **The status decides what holds.** The menu takes each level from it.
+
+**The saved menus** are in [`docs/reference/menus`](../reference/menus): for each
+`<name>.status.json`, what `cordelia status --json` said, the menu that is made of
+it is `<name>.menu.json`. A `<name>.never.json` beside them is the `never` of
+`sync/status` (§3.18). Each was made for the home directory `/home/alex` at 12:00
+UTC on 21 December 2026. A bar tests its drawing against them. The names, paths
+and keys in them are made up.
+
 ---
 
 ## 4. Channel ID Formats

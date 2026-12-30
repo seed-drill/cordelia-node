@@ -31,7 +31,7 @@ handshake (decision 2026-12-16 (post-quantum seals)).
 - `docs/decisions/`: the records that code comments cite (below).
 - `docs/specs/`: protocol and component specs, and the TLA+ model. Most predate v1; those open with a "v1 status" note. `parameter-rationale.md` gives every constant's reason; `demand-model.md` the rates they derive from.
 - `docs/security/threat-model.md`: what Cordelia defends against, naming the test of each claim.
-- `docs/reference/`: test vectors, the network model, the risk model. `docs/vision.md`: direction after v1.
+- `docs/reference/`: test vectors, the saved menus of a bar (`menus/`), the network model, the risk model. `docs/vision.md`: direction after v1.
 - `crates/*/tests/`: the integration and real-process tests (below).
 - `deploy/relay/`: the relay's image, Compose file and guide. `scripts/install.sh`: the installer, which `release.yml` attaches to each release; `seeddrill.ai/install.sh` redirects to a release's copy, not to main, so a change reaches people with a release.
 

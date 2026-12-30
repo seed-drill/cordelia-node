@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "icon": "stopped",
+  "tip": "Cordelia: memory: node stopped",
+  "rows": [
+    {
+      "title": "Memory: node stopped"
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Start Cordelia",
+      "detail": "It keeps memory the same on all your devices",
+      "do": {
+        "start": true
+      }
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

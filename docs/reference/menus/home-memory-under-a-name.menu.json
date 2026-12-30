@@ -1,0 +1,121 @@
+{
+  "schema": 1,
+  "icon": "synced",
+  "tip": "Cordelia: memory synced",
+  "rows": [
+    {
+      "title": "Everything is in sync"
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Memory syncs for 2 folders",
+      "icon": "memory",
+      "rows": [
+        {
+          "title": "Sync memory on this device",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "off"
+            ]
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Home memory",
+          "detail": "What Claude remembers outside any project",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "home",
+              "off"
+            ],
+            "ask": {
+              "question": "Stop the sync of home memory here?",
+              "detail": "Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        },
+        {
+          "title": "~/work/app",
+          "detail": "Syncs as github.com/example/app",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "unmap",
+              "/home/alex/work/app"
+            ],
+            "ask": {
+              "question": "Stop the sync of this folder here?",
+              "detail": "~/work/app. Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Connected",
+      "rows": [
+        {
+          "title": "relay1.example.net:9474",
+          "detail": "Connected for 1h 19m. Has the latest change to your devices"
+        },
+        {
+          "title": "relay2.example.net:9474",
+          "detail": "Connected for 1m 35s. Has the latest change to your devices"
+        }
+      ]
+    },
+    {
+      "title": "Your devices",
+      "detail": "laptop, and also desktop",
+      "rows": [
+        {
+          "title": "laptop (this device)",
+          "detail": "amber lake quiet stone. Copies its device ID",
+          "do": {
+            "copy": "cordelia_pk1thisoneqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+          }
+        },
+        {
+          "title": "desktop",
+          "detail": "river maple candle north"
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Add a device",
+          "detail": "Copies the command. Put in its device ID and a name, and run it.",
+          "do": {
+            "copy": "cordelia add-device <device ID> --name <name>"
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

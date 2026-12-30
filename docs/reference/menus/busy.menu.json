@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "icon": "syncing",
+  "tip": "Cordelia: memory: the node is busy",
+  "rows": [
+    {
+      "title": "The node is busy",
+      "detail": "What it did not say in time is not shown here."
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

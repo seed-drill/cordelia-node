@@ -1,0 +1,12 @@
+{
+  "read": true,
+  "entries": [
+    "/home/alex/work"
+  ],
+  "syncs": [
+    {
+      "folder": "/home/alex/work/app",
+      "name": "github.com/example/app"
+    }
+  ]
+}

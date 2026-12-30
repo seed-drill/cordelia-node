@@ -1,0 +1,140 @@
+{
+  "schema": 1,
+  "icon": "syncing",
+  "tip": "Cordelia: memory: 1 folder to fetch",
+  "rows": [
+    {
+      "title": "Memory: 1 folder to fetch"
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Memory syncs for 3 folders",
+      "icon": "memory",
+      "rows": [
+        {
+          "title": "Last change: 73d ago"
+        },
+        {
+          "title": "Sync memory on this device",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "off"
+            ]
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Home memory",
+          "detail": "Waits for its channel from a relay",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "home",
+              "off"
+            ],
+            "ask": {
+              "question": "Stop the sync of home memory here?",
+              "detail": "Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        },
+        {
+          "title": "~/work/tools",
+          "detail": "Syncs as github.com/example/tools",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "unmap",
+              "/home/alex/work/tools"
+            ],
+            "ask": {
+              "question": "Stop the sync of this folder here?",
+              "detail": "~/work/tools. Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        },
+        {
+          "title": "~/notes",
+          "detail": "Syncs as lab-notes",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "unmap",
+              "/home/alex/notes"
+            ],
+            "ask": {
+              "question": "Stop the sync of this folder here?",
+              "detail": "~/notes. Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Connected",
+      "rows": [
+        {
+          "title": "relay1.example.net:9474",
+          "detail": "Connected for 44s. Has the latest change to your devices"
+        }
+      ]
+    },
+    {
+      "title": "Your devices",
+      "detail": "desktop, and also laptop",
+      "rows": [
+        {
+          "title": "desktop (this device)",
+          "detail": "later super when city. Copies its device ID",
+          "do": {
+            "copy": "cordelia_pk1k70a8pkd204xv7vz6t5l69243wmjlt0u8q5z87aqtxvces06wfss3hay95"
+          }
+        },
+        {
+          "title": "Added since the last change"
+        },
+        {
+          "title": "laptop",
+          "detail": "produce equip idle logic. Added from desktop"
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Add a device",
+          "detail": "Copies the command. Put in its device ID and a name, and run it.",
+          "do": {
+            "copy": "cordelia add-device <device ID> --name <name>"
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

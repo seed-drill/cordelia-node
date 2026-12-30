@@ -1,0 +1,155 @@
+{
+  "schema": 1,
+  "icon": "red",
+  "tip": "Cordelia: memory: 1 conflict",
+  "rows": [
+    {
+      "title": "Memory: 1 conflict",
+      "level": "red",
+      "rows": [
+        {
+          "title": "differs.conflict-07ff1642.md",
+          "detail": "In lab. Merge it into the file, then delete this copy.",
+          "do": {
+            "open": "/home/alex/.claude/projects/-home-alex-notes/memory/differs.conflict-07ff1642.md"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Memory: this device was added to your devices.",
+      "detail": "To mark that seen, run cordelia devices --clear.",
+      "level": "amber"
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Memory syncs for 1 folder",
+      "level": "red",
+      "icon": "memory",
+      "rows": [
+        {
+          "title": "Last change: 73d ago"
+        },
+        {
+          "title": "Sync memory on this device",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "off"
+            ]
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Home memory",
+          "detail": "What Claude remembers outside any project",
+          "checked": false,
+          "do": {
+            "run": [
+              "sync",
+              "home",
+              "on"
+            ],
+            "ask": {
+              "question": "Sync home memory here?",
+              "detail": "What Claude remembers outside any project. It goes to your other devices that sync it.",
+              "yes": "Sync it"
+            }
+          }
+        },
+        {
+          "title": "~/notes",
+          "detail": "Syncs as lab",
+          "checked": true,
+          "level": "red",
+          "do": {
+            "run": [
+              "sync",
+              "unmap",
+              "/home/alex/notes"
+            ],
+            "ask": {
+              "question": "Stop the sync of this folder here?",
+              "detail": "~/notes. Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Connected",
+      "rows": [
+        {
+          "title": "relay1.example.net:9474",
+          "detail": "Connected for 1m 09s. Has the latest change to your devices"
+        }
+      ]
+    },
+    {
+      "title": "Your devices",
+      "detail": "laptop, and also desktop",
+      "level": "amber",
+      "rows": [
+        {
+          "title": "desktop",
+          "detail": "motion chalk pill use"
+        },
+        {
+          "title": "Added since the last change"
+        },
+        {
+          "title": "laptop (this device)",
+          "detail": "tissue witness blush recall. Added from desktop. Copies its device ID",
+          "do": {
+            "copy": "cordelia_pk1qll3vs3743qg7e99kn8w59k28ccm2s59w5rnrwnjzdm8j9yd2s7s3tx7pa"
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "This device was added from (motion chalk pill use) \"desktop\"",
+          "level": "amber"
+        },
+        {
+          "title": "Clear these notices",
+          "detail": "Copies the command. Run it in a terminal.",
+          "do": {
+            "copy": "cordelia devices --clear"
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Add a device",
+          "detail": "Copies the command. Put in its device ID and a name, and run it.",
+          "do": {
+            "copy": "cordelia add-device <device ID> --name <name>"
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

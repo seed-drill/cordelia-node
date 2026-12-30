@@ -35,6 +35,7 @@ mod init_cmd;
 mod local_api;
 #[cfg(unix)]
 mod log_cut;
+mod menu;
 mod msg_cmd;
 mod never_cmd;
 mod p2p;
@@ -115,6 +116,7 @@ fn main() -> Result<(), Said> {
             waybar,
             verbose,
         }) => cmd_status(&cli.config, line, json, waybar, verbose),
+        Some(Commands::Menu { json: _ }) => menu::cmd_menu(&cli.config),
         Some(Commands::Start) => cmd_start(&cli.config),
         Some(Commands::Stop) => {
             println!("cordelia stop does not work yet. It needs a PID file or a signal.");
@@ -4108,6 +4110,19 @@ mod tests {
                 "pub(crate) fn never(",
             ],
         ),
+        // The menu of a bar (cordelia-node#50).
+        (
+            "cordelia-node/src/menu.rs",
+            include_str!("menu.rs"),
+            &[
+                "fn at_most(",
+                "const ABOUT_HOME",
+                "const NOT_SET_UP",
+                "pub(crate) fn menu(",
+                "fn waits_says(",
+                "impl Seen<'_> {",
+            ],
+        ),
         // Shared channels and repositories (decision 2026-12-19 (one
         // model), §5 item 2).
         (
@@ -5302,6 +5317,7 @@ mod tests {
             not_asked: None,
             holds_the_lock: false,
             person: Some(person.clone()),
+            peers: None,
         };
         let shown = indicator::shown(&facts);
         let mut said = node_lines(&status, &live, "personal", Some(person), false, 0);
@@ -5817,6 +5833,7 @@ mod tests {
                 not_asked: None,
                 holds_the_lock: false,
                 person: Some(person.clone()),
+                peers: None,
             };
             let person = (role == "personal").then_some(&person);
             // 2026-11-11T12:00:00Z.
@@ -5891,6 +5908,7 @@ mod tests {
             not_asked: None,
             holds_the_lock: false,
             person: Some(told.clone()),
+            peers: None,
         };
         assert_eq!(
             node_lines(

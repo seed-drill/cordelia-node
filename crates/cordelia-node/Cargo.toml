@@ -23,6 +23,7 @@ actix-web = { workspace = true }
 actix-server = { workspace = true }
 rusqlite = { workspace = true, features = ["hooks"] }
 clap = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 hex = { workspace = true }
 tracing = { workspace = true }
@@ -63,5 +64,4 @@ rusqlite = { workspace = true, features = ["trace"] }
 serde_bytes = { workspace = true }
 # What the scale test's report reads, kept in a run's folder so that the
 # report can be made again from it; its floats read back exactly.
-serde = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }

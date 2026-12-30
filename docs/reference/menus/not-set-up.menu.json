@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "icon": "stopped",
+  "tip": "Cordelia is not set up on this device",
+  "rows": [
+    {
+      "title": "Cordelia is not set up on this device",
+      "detail": "Run cordelia init in a terminal"
+    }
+  ]
+}

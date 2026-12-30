@@ -1,0 +1,145 @@
+{
+  "schema": 1,
+  "icon": "amber",
+  "tip": "Cordelia: memory: the node is another version. Restart it",
+  "rows": [
+    {
+      "title": "Memory: the node is another version.",
+      "detail": "Until you restart the node, it takes no change but sync off.",
+      "level": "amber"
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Memory syncs for 1 folder",
+      "icon": "memory",
+      "rows": [
+        {
+          "title": "Sync memory on this device",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "off"
+            ]
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Home memory",
+          "detail": "Your other devices sync it",
+          "checked": false
+        },
+        {
+          "title": "~/work/app",
+          "detail": "Syncs as github.com/example/app",
+          "checked": true
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "5 other folders do not sync",
+          "rows": [
+            {
+              "title": "~/work/site",
+              "detail": "Would sync as github.com/example/site"
+            },
+            {
+              "title": "~/Client Work",
+              "detail": "Would sync as client-work"
+            },
+            {
+              "title": "~/client-work/acme",
+              "detail": "Would sync as github.com/your-company/acme"
+            },
+            {
+              "line": true
+            },
+            {
+              "title": "On your other devices"
+            },
+            {
+              "title": "github.com/example/notes",
+              "detail": "Put a folder in the command. Run it in a terminal.",
+              "do": {
+                "copy": "cordelia sync map <folder> github.com/example/notes"
+              }
+            },
+            {
+              "line": true
+            },
+            {
+              "title": "2 folders here cannot sync",
+              "detail": "Shows why in a terminal",
+              "do": {
+                "terminal": [
+                  "sync",
+                  "status"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Connected",
+      "rows": [
+        {
+          "title": "relay1.example.net:9474",
+          "detail": "Connected for 1h 19m. Has the latest change to your devices"
+        },
+        {
+          "title": "relay2.example.net:9474",
+          "detail": "Connected for 1m 35s. Has the latest change to your devices"
+        }
+      ]
+    },
+    {
+      "title": "Your devices",
+      "detail": "laptop, and also desktop",
+      "rows": [
+        {
+          "title": "laptop (this device)",
+          "detail": "amber lake quiet stone. Copies its device ID",
+          "do": {
+            "copy": "cordelia_pk1thisoneqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+          }
+        },
+        {
+          "title": "desktop",
+          "detail": "river maple candle north"
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Add a device",
+          "detail": "Copies the command. Put in its device ID and a name, and run it.",
+          "do": {
+            "copy": "cordelia add-device <device ID> --name <name>"
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

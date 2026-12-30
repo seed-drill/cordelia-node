@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "icon": "amber",
+  "tip": "Cordelia: memory: not every device knows yet that you removed (exotic gate lamp pearl) \"tablet\"",
+  "rows": [
+    {
+      "title": "Memory: not every device knows yet that you removed (exotic gate lamp pearl) \"tablet\"",
+      "level": "amber"
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Memory does not sync on this device",
+      "icon": "memory",
+      "rows": [
+        {
+          "title": "Sync memory on this device",
+          "checked": false,
+          "do": {
+            "run": [
+              "sync",
+              "claude"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Connected",
+      "rows": [
+        {
+          "title": "relay1.example.net:9474",
+          "detail": "Connected for 32s. Has the latest change to your devices"
+        }
+      ]
+    },
+    {
+      "title": "Your devices",
+      "detail": "laptop, and also desktop",
+      "rows": [
+        {
+          "title": "laptop (this device)",
+          "detail": "quit argue arrow opera. Copies its device ID",
+          "do": {
+            "copy": "cordelia_pk1tczk7w4nasvqv43knhe4s5h3gnh08ql0a3800y4wveqtz6yl3yes304fuu"
+          }
+        },
+        {
+          "title": "desktop",
+          "detail": "eye drill top immense"
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Add a device",
+          "detail": "Copies the command. Put in its device ID and a name, and run it.",
+          "do": {
+            "copy": "cordelia add-device <device ID> --name <name>"
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

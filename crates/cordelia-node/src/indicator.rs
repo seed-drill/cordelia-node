@@ -463,6 +463,13 @@ impl Level {
             Level::Amber => "amber",
         }
     }
+
+    /// The level that a status calls `name`.
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Red, Self::Amber]
+            .into_iter()
+            .find(|level| level.as_str() == name)
+    }
 }
 
 /// Who ends a hold (decision 2026-12-19 (one model), rule 1).
@@ -1680,6 +1687,23 @@ impl State {
             State::Uninitialised => "uninitialised",
         }
     }
+
+    /// The state that a status calls `name`.
+    pub fn named(name: &str) -> Option<Self> {
+        use State::*;
+        [
+            Synced,
+            Syncing,
+            Offline,
+            Attention,
+            Off,
+            Busy,
+            Stopped,
+            Uninitialised,
+        ]
+        .into_iter()
+        .find(|state| state.as_str() == name)
+    }
 }
 
 /// What the line says of a node that did not answer in time.
@@ -1850,18 +1874,26 @@ pub fn unread_shared_says(shared: &serde_json::Value) -> Option<String> {
 /// both: "✉ 5 to read". `None` where nothing waits. It sets no level.
 pub fn unread_says(live: &serde_json::Value) -> Option<String> {
     let own = live["messages"]["unread_by_a_person"].as_u64().unwrap_or(0);
-    let shared_total: u64 = live["shared"]["channels"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|channel| channel["name"].is_string())
-        .filter_map(|channel| channel["unread_by_a_person"].as_u64())
-        .sum();
     match (own, unread_shared_says(&live["shared"])) {
         (0, shared) => shared,
         (own, None) => Some(format!("{UNREAD_MARK} {own} from your agents")),
-        (own, Some(_)) => Some(format!("{UNREAD_MARK} {} to read", own + shared_total)),
+        (_, Some(_)) => Some(format!(
+            "{UNREAD_MARK} {} to read",
+            unread_by_a_person(live)
+        )),
     }
+}
+
+/// How many messages wait for the person to read them: those of their own
+/// agents, and those of the shared channels.
+pub fn unread_by_a_person(live: &serde_json::Value) -> u64 {
+    let own = live["messages"]["unread_by_a_person"].as_u64().unwrap_or(0);
+    let shared = live["shared"]["channels"].as_array().into_iter().flatten();
+    let shared: u64 = shared
+        .filter(|channel| channel["name"].is_string())
+        .filter_map(|channel| channel["unread_by_a_person"].as_u64())
+        .sum();
+    own.saturating_add(shared)
 }
 
 /// The line's summary, with what waits unread in shared channels after it.
@@ -1946,6 +1978,23 @@ pub fn bar(state: State, level: Option<Level>, summary: &str, details: &[String]
         None => serde_json::json!(state.as_str()),
     };
     serde_json::json!({ "text": icon, "tooltip": tooltip, "class": class }).to_string()
+}
+
+/// The icon of a bar that draws the menu, by its name: the first that
+/// holds counts (cordelia-node#50, point 1). `message` is whether messages
+/// wait for the person and a relay is connected. A state that needs the
+/// person is red with no level too, as in [`line()`] and [`bar`]. A busy
+/// node is at work, and there is nothing for the person to do.
+pub fn icon(state: State, level: Option<Level>, message: bool) -> &'static str {
+    match (level, state) {
+        (Some(Level::Red), _) | (None, State::Attention) => "red",
+        (Some(Level::Amber), _) => "amber",
+        (None, _) if message => "message",
+        (None, State::Synced) => "synced",
+        (None, State::Syncing | State::Busy) => "syncing",
+        (None, State::Offline) => "offline",
+        (None, State::Off | State::Stopped | State::Uninitialised) => "stopped",
+    }
 }
 
 /// `3m ago`, `2h ago`, `5d ago`, for a time `secs` seconds in the past.

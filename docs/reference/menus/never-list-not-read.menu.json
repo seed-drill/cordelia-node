@@ -1,0 +1,124 @@
+{
+  "schema": 1,
+  "icon": "red",
+  "tip": "Cordelia: memory: this version cannot read your never-sync list, so no folder can be mapped. Update Cordelia on this device. If that does not help, run cordelia sync never",
+  "rows": [
+    {
+      "title": "Memory: this version cannot read your never-sync list, so no folder can be mapped.",
+      "detail": "Update Cordelia on this device. If that does not help, run cordelia sync never.",
+      "level": "red"
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Memory syncs for 1 folder",
+      "icon": "memory",
+      "rows": [
+        {
+          "title": "Sync memory on this device",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "off"
+            ]
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "~/work/app",
+          "detail": "Syncs as github.com/example/app",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "unmap",
+              "/home/alex/work/app"
+            ],
+            "ask": {
+              "question": "Stop the sync of this folder here?",
+              "detail": "~/work/app. Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "2 other folders do not sync",
+          "rows": [
+            {
+              "title": "2 folders here cannot sync",
+              "detail": "Shows why in a terminal",
+              "do": {
+                "terminal": [
+                  "sync",
+                  "status"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Connected",
+      "rows": [
+        {
+          "title": "relay1.example.net:9474",
+          "detail": "Connected for 1h 19m. Has the latest change to your devices"
+        },
+        {
+          "title": "relay2.example.net:9474",
+          "detail": "Connected for 1m 35s. Has the latest change to your devices"
+        }
+      ]
+    },
+    {
+      "title": "Your devices",
+      "detail": "laptop, and also desktop",
+      "rows": [
+        {
+          "title": "laptop (this device)",
+          "detail": "amber lake quiet stone. Copies its device ID",
+          "do": {
+            "copy": "cordelia_pk1thisoneqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+          }
+        },
+        {
+          "title": "desktop",
+          "detail": "river maple candle north"
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Add a device",
+          "detail": "Copies the command. Put in its device ID and a name, and run it.",
+          "do": {
+            "copy": "cordelia add-device <device ID> --name <name>"
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

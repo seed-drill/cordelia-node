@@ -13,6 +13,7 @@ version than its own, with the note that says how to restart it.
 - `init`: make this device's key and database. Run it once; the installer does. `--new-key` gives the device a new key and it leaves your other devices. `--force` writes the configuration again.
 - `start`, `stop`: run or stop the node. It does the syncing.
 - `status`: see below.
+- `menu --json`: the whole menu for a bar, made from what `status --json` says (`crates/cordelia-node/src/menu.rs`): its rows, how each stands, and what a click does. The form is in `docs/specs/channels-api.md`, section 3.21.
 - `peers`, `channels`, `stats`: what the node is connected to, what names this device holds (or, on a relay, its channels), and counts of what it stores. `--json` where offered.
 - `id [--words]`: print this device's key (alias `pubkey`). `--words` adds six words of its fingerprint, to read to another person by another way than the one the key came by.
 
