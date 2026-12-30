@@ -196,6 +196,13 @@ impl Vault {
 /// A device with secrets on, and the vault `work` at `address`, not started.
 fn a_device(vault: &Vault, address: &str, more: &str) -> Node {
     let device = node("laptop", "personal", None);
+    has_the_vault(&device, vault, address, more);
+    device
+}
+
+/// Turn secrets on in the configuration of `device`, with the vault `work` at
+/// `address`.
+fn has_the_vault(device: &Node, vault: &Vault, address: &str, more: &str) {
     let config = std::fs::read_to_string(device.config()).unwrap();
     let secrets = format!(
         "\n[secrets]\nenabled = true\n\n[secrets.vaults.work]\naddress = \"{address}\"\nbao = \
@@ -203,7 +210,6 @@ fn a_device(vault: &Vault, address: &str, more: &str) -> Node {
         vault.bao.display()
     );
     std::fs::write(device.config(), config + &secrets).unwrap();
-    device
 }
 
 /// Log in with `token`, up to what the vault says of it.
@@ -456,6 +462,99 @@ fn a_logout_does_not_say_ended_of_a_token_that_still_works() {
     assert!(said.contains(&format!("bao {}", ends.join(" "))), "{said}");
     vault.does(&ends);
     assert!(!vault.asks(&looks_up).status.success());
+}
+
+/// **The commands of a removal end the login at its own vault, and what tells that it
+/// has ended tells the truth** (rule 9, S4). A person has two vaults, and their shell is
+/// set to the other. OpenBao says `Success!` there of an accessor that it does not know,
+/// and the login works on. The line that Cordelia shows names the address, so it goes
+/// to the right one, and the same line with `lookup` says whether the login is there.
+#[test]
+fn the_lines_of_a_removal_end_the_login_at_its_own_vault() {
+    let Some(bao) = bao() else { return };
+    let (vault, other) = (
+        Vault::started(bao.clone(), false),
+        Vault::started(bao.clone(), false),
+    );
+    vault.has("github", json!({ "token": VALUE }));
+    let (token, accessor) = vault.a_login();
+    let relay = relay_started();
+    let on_the_relay = |name: &'static str| {
+        let device = node(name, "personal", Some(relay.p2p));
+        has_the_vault(&device, &vault, &vault.address, "");
+        device
+    };
+    let (mut laptop, mut desktop) = (on_the_relay("laptop"), on_the_relay("desktop"));
+    logs_in(&laptop, &token);
+    for device in [&mut laptop, &mut desktop] {
+        device.start();
+        wait_for("healthy", &[&*device], 30, || healthy(device));
+    }
+    let words = makes_a_phrase(&laptop, "laptop");
+    adds(&laptop, "github", "github");
+    common::adds(&laptop, &desktop, "desktop");
+    let all = [&relay, &laptop, &desktop];
+    has_applied(&desktop, 1, &all);
+    wait_for("the desktop has the name", &all, 60, || {
+        let said = desktop.cli(&["secret", "list"]);
+        said.contains("github").then_some(())
+    });
+    let mut at = desktop.at_terminal(&["remove-device", &key_of(&laptop)]);
+    at.says("Type list to list this machine").types("list");
+    at.says("Make this change?").says("Type yes to go on");
+    at.types("yes").says(ASKS_THE_PHRASE).types(&words);
+    at.says("The change is made")
+        .says("run cordelia secret removed.");
+    drop(at);
+
+    let said = desktop.cli(&["secret", "removed"]);
+    let its_line = |line: &&str| line.contains(&accessor);
+    let line = said
+        .lines()
+        .find(its_line)
+        .unwrap_or_else(|| panic!("{said}"));
+    let folder = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(&bao, folder.path().join("bao")).unwrap();
+    // As an admin has it, whose shell is set to the other vault.
+    let types = |line: &str| {
+        let output = Command::new("/bin/sh")
+            .args(["-c", line])
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", folder.path().display()))
+            .env("HOME", folder.path())
+            .env("BAO_ADDR", &other.address)
+            .env("BAO_TOKEN", ROOT)
+            .output()
+            .unwrap();
+        let said = [output.stdout, output.stderr].concat();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&said).into_owned(),
+        )
+    };
+    let works = || {
+        let mut asks = vault.command(&["token", "lookup"]);
+        asks.env("BAO_TOKEN", &token)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let looks = line.replace("revoke", "lookup");
+    let (done, says) = types(&format!("bao token revoke -accessor {accessor}"));
+    assert!(done && says.contains("Success!"), "{says}");
+    assert!(works(), "the other vault did not know it");
+    let (there, says) = types(&looks);
+    assert!(there && says.contains(&accessor), "{says}");
+
+    let (done, says) = types(line);
+    assert!(done && says.contains("Success!"), "{says}");
+    assert!(!works());
+    let (there, says) = types(&looks);
+    assert!(!there && says.contains("invalid accessor"), "{says}");
+    // It knows the option that names a namespace too.
+    let (_, says) = types(&looks.replace(" -accessor", " -namespace=team/one -accessor"));
+    assert!(!says.contains("flag provided but not defined"), "{says}");
 }
 
 /// Of the tokens that OpenBao makes, a root token and a batch token are not

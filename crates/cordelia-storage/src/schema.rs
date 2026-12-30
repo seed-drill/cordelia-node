@@ -392,11 +392,12 @@ ALTER TABLE secrets DROP COLUMN short;
 /// `secret_devices` has what each of them used at a vault, as this one first saw
 /// it. `device` is its key, or no bytes for this device. `kind` says what `part`
 /// is: the accessor of a login, with when it `ends`; a name that ran there; or a
-/// name that a recovery did not copy in, with its `entry`. `secret_words` has the
-/// latest word of each other device, as it is. `secret_places` has each place
+/// name that a recovery did not copy in, with its `entry`. `secret_places` has each place
 /// that a name was seen to stand for: its `entry`, a form byte and a reference,
-/// the key that signed that, and whom it came `through`, 16 bytes for each. No
-/// token and no value is in any of them.
+/// the key that signed that, and whom it came `through`, 16 bytes for each.
+/// `secret_reminders` has each device that the person removed on this one: whether a
+/// recovery has `taken` its word, and when they said that all is done there. No token
+/// and no value is in any of them.
 pub const STEP_44: &str = r#"
 CREATE TABLE secret_devices (
     device   BLOB NOT NULL CHECK(typeof(device) = 'blob' AND length(device) IN (0, 32)),
@@ -411,11 +412,6 @@ CREATE TABLE secret_devices (
     CHECK((ends IS NOT NULL) = (kind = 'login')),
     CHECK((entry IS NOT NULL) = (kind = 'not_copied'))
 );
-
-CREATE TABLE secret_words (
-    device   BLOB PRIMARY KEY NOT NULL
-             CHECK(typeof(device) = 'blob' AND length(device) = 32)
-) WITHOUT ROWID;
 
 CREATE TABLE secret_places (
     id       INTEGER PRIMARY KEY,
@@ -805,7 +801,6 @@ mod tests {
                             | "secrets"
                             | "secrets_here"
                             | "secret_devices"
-                            | "secret_words"
                             | "secret_places"
                             | "secret_reminders"
                             | "secret_rows"
@@ -1128,7 +1123,7 @@ mod tests {
             .filter(|definition| !of_the_older_kind(definition))
             .collect();
         let added = kem_keys_table(&new);
-        assert_eq!(added.len(), 20, "{added:?}");
+        assert_eq!(added.len(), 19, "{added:?}");
         assert!(
             added
                 .iter()

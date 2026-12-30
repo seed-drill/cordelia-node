@@ -3617,8 +3617,7 @@ pub const SECRET_VAULTS_SHOWN_MAX: usize = 16;
 /// the names of secrets (decision 2026-12-22 (secrets), rule 9).
 pub const SECRET_FORM_DEVICE: u8 = 1;
 
-/// The most logins to one vault that a device's word has, and that another
-/// device keeps of it (decision 2026-12-22 (secrets), rule 9).
+/// The most logins to one vault that a device's word has, its latest (decision 2026-12-22 (secrets), rule 9).
 pub const SECRET_DEVICE_ACCESSORS_MAX: usize = 16;
 
 /// The most vaults that a device's word has, and that another device keeps of

@@ -1,8 +1,6 @@
 //! What a device keeps for when another one of its person's is removed
 //! (decision 2026-12-22 (secrets), rule 9).
 //!
-//! - **That a device had a word** (`secret_words`): so it used secrets, whatever
-//!   it said.
 //! - **What it used at a vault** (`secret_devices`): its logins and the names that
 //!   ran on it.
 //! - **Each place that a name was seen to stand for** (`secret_places`), with who
@@ -214,25 +212,10 @@ pub fn keep_own_login(
     .map_err(storage)
 }
 
-/// `device` had a word: what it says is kept apart.
-pub fn had_a_word(conn: &Connection, device: &[u8; 32]) -> Result<(), CordeliaError> {
-    conn.execute(
-        "INSERT OR IGNORE INTO secret_words (device) VALUES (?1)",
-        [device.as_slice()],
-    )
-    .map(|_| ())
-    .map_err(storage)
-}
-
 fn devices(conn: &Connection, sql: &str) -> Result<Vec<[u8; 32]>, CordeliaError> {
     let mut rows = conn.prepare(sql).map_err(storage)?;
     let rows = rows.query_map([], |row| row.get(0)).map_err(storage)?;
     rows.collect::<Result<_, _>>().map_err(storage)
-}
-
-/// Each other device that ever had a word.
-pub fn with_a_word(conn: &Connection) -> Result<Vec<[u8; 32]>, CordeliaError> {
-    devices(conn, "SELECT device FROM secret_words ORDER BY device")
 }
 
 /// A device that the person removed on this one.
@@ -241,15 +224,16 @@ pub struct Reminder {
     pub device: [u8; 32],
     /// Whether a recovery took its word, as of one that is lost.
     pub taken: bool,
-    /// Whether the person said that all is done, or there was nothing to do.
+    /// Whether the person said that all is done.
     pub done: bool,
 }
 
-/// The person removed a device on this one.
-pub fn remind(conn: &Connection, of: &Reminder, now: i64) -> Result<(), CordeliaError> {
+/// The person removed `device` on this one. `taken` is whether a recovery takes its
+/// word, as of one that is lost.
+pub fn remind(conn: &Connection, device: &[u8; 32], taken: bool) -> Result<(), CordeliaError> {
     conn.execute(
-        "INSERT OR IGNORE INTO secret_reminders (device, taken, done_at) VALUES (?1, ?2, ?3)",
-        params![of.device.as_slice(), of.taken, of.done.then_some(now)],
+        "INSERT OR IGNORE INTO secret_reminders (device, taken) VALUES (?1, ?2)",
+        params![device.as_slice(), taken],
     )
     .map(|_| ())
     .map_err(storage)
@@ -292,9 +276,8 @@ pub fn done(conn: &Connection, device: &[u8; 32], now: i64) -> Result<(), Cordel
 pub struct Place {
     pub name: SecretName,
     pub to: Reference,
-    /// The key that signed the entry.
-    pub by: [u8; 32],
-    /// Whom it came through, each by the first 16 bytes of its key: the signer,
+    /// Whom it came through, each by the first 16 bytes of its key: the signer
+    /// of the entry,
     /// and then whoever it brought the same along from, back to the one that set
     /// it. What stands after a key is that key's word.
     pub through: Vec<[u8; 16]>,
@@ -330,11 +313,11 @@ pub fn saw_place(
 /// set is passed over.
 pub fn places(conn: &Connection) -> Result<Vec<Place>, CordeliaError> {
     let mut rows = conn
-        .prepare("SELECT name, entry, signer, through FROM secret_places ORDER BY id")
+        .prepare("SELECT name, entry, through FROM secret_places ORDER BY id")
         .map_err(storage)?;
     let rows = rows.query_map([], |row| {
         let (name, entry): (String, Vec<u8>) = (row.get(0)?, row.get(1)?);
-        let through: Vec<u8> = row.get(3)?;
+        let through: Vec<u8> = row.get(2)?;
         let (Ok(name), Ok(Points::Vault(to))) = (SecretName::of(&name), Points::read(&entry))
         else {
             return Ok(None);
@@ -342,7 +325,6 @@ pub fn places(conn: &Connection) -> Result<Vec<Place>, CordeliaError> {
         Ok(Some(Place {
             name,
             to,
-            by: row.get(2)?,
             through: through.as_chunks::<16>().0.to_vec(),
         }))
     });
@@ -351,6 +333,13 @@ pub fn places(conn: &Connection) -> Result<Vec<Place>, CordeliaError> {
         places.extend(row.map_err(storage)?);
     }
     Ok(places)
+}
+
+/// Whether anything is kept of a secret: a place of a name, a login or a run.
+pub fn knows_any(conn: &Connection) -> Result<bool, CordeliaError> {
+    let sql =
+        "SELECT EXISTS (SELECT 1 FROM secret_places) OR EXISTS (SELECT 1 FROM secret_devices)";
+    conn.query_row(sql, [], |row| row.get(0)).map_err(storage)
 }
 
 /// Whether some device wrote as much as is kept of one: what came after that is not
@@ -380,7 +369,6 @@ pub fn is_full(conn: &Connection) -> Result<bool, CordeliaError> {
 pub fn forget_others(conn: &Connection) -> Result<(), CordeliaError> {
     conn.execute_batch(
         "DELETE FROM secret_devices WHERE device != X'';
-         DELETE FROM secret_words;
          DELETE FROM secret_places;
          DELETE FROM secret_reminders;",
     )
@@ -461,14 +449,11 @@ mod tests {
         assert_eq!(accessors(&conn).len(), 2);
         drop_ended(&conn, Some(&PHONE), NOW + 9).unwrap();
         assert_eq!(accessors(&conn), [("Abc.1-2".into(), NOW + 5)]);
-        had_a_word(&conn, &PHONE).unwrap();
-        had_a_word(&conn, &PHONE).unwrap();
-        assert_eq!(with_a_word(&conn).unwrap(), [PHONE]);
         saw_place(&conn, &name("a"), &to("a"), &PHONE, &[[7; 16]]).unwrap();
-        remind(&conn, &reminder(false), NOW).unwrap();
+        remind(&conn, &PHONE, false).unwrap();
         forget_others(&conn).unwrap();
         assert_eq!(all(&conn).unwrap(), is[3..]);
-        assert!(with_a_word(&conn).unwrap().is_empty() && places(&conn).unwrap().is_empty());
+        assert!(places(&conn).unwrap().is_empty() && knows_any(&conn).unwrap());
         assert!(reminders(&conn).unwrap().is_empty());
     }
 
@@ -478,28 +463,25 @@ mod tests {
         to.to_entry()
     }
 
-    fn reminder(done: bool) -> Reminder {
-        Reminder {
-            device: PHONE,
-            taken: true,
-            done,
-        }
-    }
-
     /// A reminder waits until the person says that all is done, and is done for good:
     /// the same device is not asked about again.
     #[test]
     fn a_reminder_ends_with_a_yes() {
         let conn = db();
         assert!(waits(&conn).unwrap().is_empty());
-        remind(&conn, &reminder(false), NOW).unwrap();
+        remind(&conn, &PHONE, true).unwrap();
         assert_eq!(waits(&conn).unwrap(), [PHONE]);
         done(&conn, &[8; 32], NOW).unwrap();
         assert_eq!(waits(&conn).unwrap(), [PHONE]);
         done(&conn, &PHONE, NOW).unwrap();
-        remind(&conn, &reminder(false), NOW + 1).unwrap();
+        remind(&conn, &PHONE, true).unwrap();
         assert!(waits(&conn).unwrap().is_empty());
-        assert_eq!(reminders(&conn).unwrap(), [reminder(true)]);
+        let is = Reminder {
+            device: PHONE,
+            taken: true,
+            done: true,
+        };
+        assert_eq!(reminders(&conn).unwrap(), [is]);
     }
 
     /// **Nothing that comes later pushes out what was seen before,** whoever wrote
@@ -514,7 +496,7 @@ mod tests {
             saw_place(&conn, &name("github"), &entry, &PHONE, &[[7; 16], [9; 16]]).unwrap();
         };
         (0..SECRET_PLACES_SEEN_MAX - 1).for_each(seen);
-        assert!(!is_full(&conn).unwrap());
+        assert!(!is_full(&conn).unwrap() && knows_any(&conn).unwrap());
         (0..SECRET_PLACES_SEEN_MAX + 5).for_each(seen);
         assert!(is_full(&conn).unwrap());
         saw_place(&conn, &name("a"), &to("a"), &thief, &[[8; 16]]).unwrap();
@@ -523,11 +505,8 @@ mod tests {
         let kept = places(&conn).unwrap();
         assert_eq!(kept.len(), SECRET_PLACES_SEEN_MAX + 1);
         assert_eq!(kept[0].to.path(), "p0");
-        assert_eq!(
-            (kept[0].by, &kept[0].through[..]),
-            (PHONE, &[[7; 16], [9; 16]][..])
-        );
-        assert_eq!(kept[SECRET_PLACES_SEEN_MAX].by, thief);
+        assert_eq!(kept[0].through, [[7; 16], [9; 16]]);
+        assert_eq!(kept[SECRET_PLACES_SEEN_MAX].through, [[8; 16]]);
 
         // Each other bound, alone.
         let keeps = |conn: &Connection, device: &[u8; 32], at: &VaultName, used: Used| {

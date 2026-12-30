@@ -282,6 +282,12 @@ impl Cuts {
         self.keys.iter().find(|cut| cut.key == *key)
     }
 
+    /// When the first change that removed `key` was made, where that is noted.
+    pub(crate) fn removed_at(&self, key: &[u8; 32]) -> Option<i64> {
+        let margin = REMOVAL_TAKEN_MARGIN_SECS as i64;
+        self.of_key(key)?.at.map(|at| at.saturating_add(margin))
+    }
+
     /// Every removed key's cut.
     pub(crate) fn keys(&self) -> &[KeyCut] {
         &self.keys

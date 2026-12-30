@@ -12,14 +12,16 @@
 //! What a thief writes can make that help longer or shorter. It cannot make the
 //! words wrong.
 //!
-//! **What this device knows** ([`heard`], [`saw`]): that a device had a word, what it
-//! saw first of it, and each place that it saw a name stand for, also one that is
-//! changed or deleted since. **Nothing that comes later pushes out what was seen
+//! **What this device knows** ([`heard`]): what it saw first of each other one's word,
+//! and each place that it saw a name stand for, also one that is changed or deleted
+//! since. **Nothing that comes later pushes out what was seen
 //! before:** a thief comes after the person.
 //!
 //! **The device where the person removed another one reminds them, and no other**
-//! ([`removed_here`]), of each device that asks something, until they say yes there
-//! ([`kept::done`]). The yes travels nowhere, so nothing can forge it.
+//! ([`removed_here`]), until they say yes there ([`kept::done`]). **Of each device that
+//! they remove,** where this one knows of any secret: it cannot know what the other
+//! used, and the word of that one can have reached another device alone. The yes
+//! travels nowhere, so nothing can forge it.
 //!
 //! **Who set a place goes by the devices that are left.** An entry that a device
 //! carried says from whom, in the chain that it signed ([`through`]). What a
@@ -41,10 +43,8 @@ use cordelia_core::protocol::{
 use cordelia_core::revision::next_under;
 use cordelia_core::secrets::{DeviceWord, Kept as Points, Reference, SecretName, VaultName};
 use cordelia_crypto::bech32::{decode_public_key, encode_public_key};
-use cordelia_crypto::derive;
 use cordelia_crypto::entry::{CheckedEntry, Entry, Inside, Link, Value};
 use cordelia_crypto::identity::NodeIdentity;
-use cordelia_crypto::slots::slot_id;
 use cordelia_crypto::version::Version;
 use cordelia_storage::entries;
 use cordelia_storage::secret_devices::{self as kept, Place, Reminder, Used};
@@ -220,32 +220,26 @@ pub(crate) fn goes_with(version: &Version, gone: &[[u8; 32]]) -> bool {
     })
 }
 
-/// An entry came for the channel whose secret is `secret`. **Any in the slot of the
-/// word of one of `devices` says that this device had one,** whoever signed it,
-/// whether or not it opens, and whatever the door does with it: a thief can write its
-/// word so that nobody can read or take it. What the device itself says there is kept.
+/// This device took `entry`, which another device signed, in the channel of the names
+/// whose secret is `secret`, or a recovery read it there: what that device's own word
+/// says is kept, and the place that a name stands for.
 pub(crate) fn heard(
     conn: &Connection,
     secret: &[u8; 32],
-    devices: &[[u8; 32]],
     entry: &CheckedEntry,
     now: i64,
 ) -> Result<(), PersonError> {
-    let key = derive::slot_key(secret)?;
-    for device in devices {
-        if slot_id(&key, &word_name(device)?) != entry.slot {
-            continue;
-        }
-        kept::had_a_word(conn, device)?;
-        if entry.author == *device
-            && let Ok(inside) = entry.open(secret)
-            && let Value::Other(word) = &inside.value
-            && let Some(word) = DeviceWord::read(word)
-        {
-            keep(conn, device, &word, now)?;
-        }
+    let Ok(inside) = entry.open(secret) else {
+        return Ok(());
+    };
+    if inside.name == word_name(&entry.author)?
+        && let Value::Other(word) = &inside.value
+        && let Some(word) = DeviceWord::read(word)
+    {
+        keep(conn, &entry.author, &word, now)?;
     }
-    Ok(())
+    let of_it = (inside.name.as_str(), &inside.value, inside.chain.as_deref());
+    saw(conn, &entry.author, of_it)
 }
 
 /// Keep what `word`, of `device`, says, where it was not seen before. A login
@@ -286,48 +280,39 @@ pub(crate) fn saw(
     Ok(())
 }
 
-// ── The look of a recovery ───────────────────────────────────────────
+// ── What a removal asks ──────────────────────────────────────────────
 
-/// A recovery read `entry` in the channel of the names whose secret is `secret`, of a
-/// generation before: keep what this device would have seen at the door. `gone` are
-/// the devices that the recovery removes.
-///
-/// **It is for the list alone:** nothing is copied in here.
-pub(crate) fn read_by_a_recovery(
-    conn: &Connection,
-    secret: &[u8; 32],
-    gone: &[[u8; 32]],
-    entry: &CheckedEntry,
-    now: i64,
-) -> Result<(), PersonError> {
-    heard(conn, secret, gone, entry, now)?;
-    match entry.open(secret) {
-        Ok(inside) => {
-            let of_it = (inside.name.as_str(), &inside.value, inside.chain.as_deref());
-            saw(conn, &entry.author, of_it)
-        }
-        Err(_) => Ok(()),
-    }
+/// Whether this device knows of any secret: a name in the channel whose ID is
+/// `channel` or in none, or what it kept of a name, a login or a run.
+pub(crate) fn knows_any(conn: &Connection, channel: &[u8; 32]) -> Result<bool, PersonError> {
+    Ok(crate::secret_names::has_any(conn, channel)? || kept::knows_any(conn)?)
 }
 
-/// The look of a recovery is over, which removes `gone` and takes the word of
-/// `takes`. Of a device that it does not take the word of, which is one in someone
-/// else's hands, each name that it alone had in `read` is kept, with its place.
-///
-/// The person is reminded here of each device whose removal asks something. **Where
-/// the look was cut (`all`), of each that the recovery removes:** what was not read
-/// can be the word of any.
-pub(crate) fn recovered(
+/// The person removed `devices` here: they are reminded of each. `takes` are those
+/// whose word a recovery takes.
+pub(crate) fn removed_here(
+    conn: &Connection,
+    devices: &[[u8; 32]],
+    takes: &[[u8; 32]],
+) -> Result<(), PersonError> {
+    for device in devices {
+        kept::remind(conn, device, takes.contains(device))?;
+    }
+    Ok(())
+}
+
+/// Each name that one of `devices` alone had in `read`, of which a recovery copies
+/// nothing in, is kept for its list, with its place.
+pub(crate) fn not_copied_in(
     conn: &Connection,
     read: &[carrying::Generation],
-    (gone, takes): (&[[u8; 32]], &[[u8; 32]]),
-    all: bool,
+    devices: &[[u8; 32]],
     now: i64,
 ) -> Result<(), PersonError> {
     let Some(channel) = Channel::of(conn)? else {
         return Ok(());
     };
-    for device in gone.iter().filter(|device| !takes.contains(device)) {
+    for device in devices {
         for version in carrying::newest_of(read, std::slice::from_ref(device))? {
             // Every device signs every name at a change. What came in from another
             // needs no look, as it is or as the person has it since.
@@ -341,32 +326,8 @@ pub(crate) fn recovered(
             }
         }
     }
-    let known = Known::of(conn)?;
-    for device in gone {
-        let taken = takes.contains(device);
-        // What a device set whose word is taken is not to be checked.
-        let asks = |known: &Known| match taken {
-            true => known.words.contains(device),
-            false => known.asks_about(device),
-        };
-        let asks = all || known.as_ref().is_some_and(asks);
-        if asks || taken {
-            let (device, done) = (*device, !asks);
-            kept::remind(
-                conn,
-                &Reminder {
-                    device,
-                    taken,
-                    done,
-                },
-                now,
-            )?;
-        }
-    }
     Ok(())
 }
-
-// ── What a removal asks ──────────────────────────────────────────────
 
 /// Everything that this device keeps for a removal, and who is removed.
 struct Known {
@@ -375,7 +336,6 @@ struct Known {
     /// that is removed, but for one that a recovery takes the word of.
     signers: BTreeSet<Signer>,
     reminders: Vec<Reminder>,
-    words: Vec<[u8; 32]>,
     used: Vec<kept::Kept>,
     places: Vec<Place>,
     /// What each name stands for now, and the version that says so.
@@ -405,7 +365,6 @@ impl Known {
             signers: untaken.map(Link::signer_of).collect(),
             removed,
             reminders,
-            words: kept::with_a_word(conn)?,
             used: kept::all(conn)?,
             places: kept::places(conn)?,
             names,
@@ -416,7 +375,7 @@ impl Known {
     /// removed: every device that is left has it through that one, and none of them
     /// ever had the name stand there of itself.
     ///
-    /// **One that never had a word is not blamed for what it says that it brought
+    /// **One of which no word is known is not blamed for what it says that it brought
     /// along,** where nothing speaks against that. Where a device that is left had the
     /// name stand elsewhere, that does.
     fn is_by(&self, device: &[u8; 32], name: &SecretName) -> bool {
@@ -433,9 +392,14 @@ impl Known {
             place.name == *name && !through.any(|one| self.signers.contains(one))
         };
         let ours: Vec<&Place> = self.places.iter().filter(is_of_ours).collect();
-        let had_it_elsewhere = !ours.is_empty();
-        !ours.iter().any(|place| place.to == *now)
-            && (had_it_elsewhere || self.words.contains(device) || set_by(version, device))
+        let speaks_against = !ours.is_empty() || self.used_by(device).next().is_some();
+        !ours.iter().any(|place| place.to == *now) && (speaks_against || set_by(version, device))
+    }
+
+    /// What `device` used at a vault, in the order in which it was seen.
+    fn used_by(&self, device: &[u8; 32]) -> impl Iterator<Item = &kept::Kept> + Clone {
+        let device = Some(*device);
+        self.used.iter().filter(move |one| one.device == device)
     }
 
     /// The names whose place is by `device`.
@@ -451,8 +415,7 @@ impl Known {
 
     /// The names that `device` alone had, and that a recovery did not copy in.
     fn not_copied(&self, device: &[u8; 32]) -> Vec<(SecretName, Reference)> {
-        let of_it = self.used.iter().filter(|one| one.device == Some(*device));
-        let of_it = of_it.filter_map(|one| match &one.used {
+        let of_it = self.used_by(device).filter_map(|one| match &one.used {
             Used::NotCopied { name, entry } if !self.names.contains_key(name) => {
                 match Points::read(entry) {
                     Ok(Points::Vault(to)) => Some((name.clone(), to)),
@@ -464,19 +427,12 @@ impl Known {
         of_it.collect()
     }
 
-    /// Whether the removal of `device` asks something: it had a word, whatever that
-    /// said, or a name stands where it set it, or was not copied in. A device that
-    /// used no vault asks nothing.
-    fn asks_about(&self, device: &[u8; 32]) -> bool {
-        self.words.contains(device)
-            || !self.to_check(device).is_empty()
-            || !self.not_copied(device).is_empty()
-    }
-
     /// The list of `device`, at `now`.
-    fn list(&self, device: [u8; 32], asks: bool, now: i64) -> ToDo {
-        let its = self.used.iter().filter(|one| one.device == Some(device));
-        let its: Vec<&kept::Kept> = its.collect();
+    fn list(&self, device: [u8; 32], asks: bool, removed_at: Option<i64>, now: i64) -> ToDo {
+        let its = self.used_by(&device);
+        let used = its
+            .clone()
+            .filter(|one| !matches!(one.used, Used::NotCopied { .. }));
         // Every place of every name, once, in the order in which they were seen.
         let mut once = BTreeSet::new();
         let seen = self.places.iter().map(|place| (&place.name, &place.to));
@@ -485,63 +441,74 @@ impl Known {
         places.retain(|(name, to)| once.insert((*name, to.to_entry())));
         // The vaults that it used come first.
         let mut vaults: Vec<&VaultName> = Vec::new();
-        let used = its
-            .iter()
-            .filter(|one| !matches!(one.used, Used::NotCopied { .. }));
-        let used = used.map(|one| &one.vault);
-        for vault in used.chain(places.iter().map(|(_, to)| to.vault())) {
+        for vault in used
+            .map(|one| &one.vault)
+            .chain(places.iter().map(|(_, to)| to.vault()))
+        {
             if !vaults.contains(&vault) {
                 vaults.push(vault);
             }
         }
         let more_vaults = vaults.len().saturating_sub(SECRET_VAULTS_SHOWN_MAX);
         vaults.truncate(SECRET_VAULTS_SHOWN_MAX);
-        // How many lines there are left for the names that ran, and for the others.
-        let (mut of_ran, mut of_others) = (SECRETS_MAX, SECRETS_MAX);
-        let at_each = vaults.into_iter().map(|vault| {
-            let here = its.iter().filter(|one| one.vault == *vault);
-            let that_ran: BTreeSet<&SecretName> = here
-                .clone()
-                .filter_map(|one| match &one.used {
-                    Used::Ran(name) => Some(name),
-                    _ => None,
-                })
-                .collect();
-            let mut at = AtAVault {
-                vault: vault.clone(),
-                logins: self.logins(here.copied(), now),
+        let mut at_each: Vec<AtAVault> = vaults
+            .iter()
+            .map(|vault| AtAVault {
+                vault: (*vault).clone(),
+                logins: self.logins(its.clone().filter(|one| one.vault == **vault), now),
                 ran: Vec::new(),
                 others: Vec::new(),
                 more: 0,
+            })
+            .collect();
+        // The names that ran on it, each with its vault: those with no place there that
+        // is known come last.
+        let ran: BTreeSet<(&VaultName, &SecretName)> = its
+            .filter_map(|one| match &one.used {
+                Used::Ran(name) => Some((&one.vault, name)),
+                _ => None,
+            })
+            .collect();
+        let has_a_place: BTreeSet<_> = places
+            .iter()
+            .map(|(name, to)| (to.vault(), *name))
+            .collect();
+        let nowhere = ran
+            .difference(&has_a_place)
+            .map(|(vault, name)| (*vault, *name, None));
+        let lines = places
+            .iter()
+            .map(|(name, to)| (to.vault(), *name, Some(*to)));
+        // **The lines go to the names that were seen first, whatever their vault:** a
+        // vault that a thief made up takes none from them.
+        let (mut of_ran, mut of_others) = (SECRETS_MAX, SECRETS_MAX);
+        for (vault, name, to) in lines.chain(nowhere) {
+            let Some(at) = at_each.iter_mut().find(|at| at.vault == *vault) else {
+                continue;
             };
-            let here = places.iter().filter(|(_, to)| to.vault() == vault);
-            let has_a_place: BTreeSet<&SecretName> = here.clone().map(|(name, _)| *name).collect();
-            let nowhere = that_ran.difference(&has_a_place).map(|name| (*name, None));
-            for (name, to) in here.map(|(name, to)| (*name, Some(*to))).chain(nowhere) {
-                let (lines, left) = match that_ran.contains(name) {
-                    true => (&mut at.ran, &mut of_ran),
-                    false => (&mut at.others, &mut of_others),
-                };
-                if *left == 0 {
-                    at.more += 1;
-                    continue;
-                }
-                *left -= 1;
-                lines.push(AtAPlace {
-                    name: name.clone(),
-                    at: to.cloned(),
-                    gone: self.names.get(name).map(|(is, _)| is) != to,
-                });
+            let (lines, left) = match ran.contains(&(vault, name)) {
+                true => (&mut at.ran, &mut of_ran),
+                false => (&mut at.others, &mut of_others),
+            };
+            if *left == 0 {
+                at.more += 1;
+                continue;
             }
-            at
-        });
+            *left -= 1;
+            lines.push(AtAPlace {
+                name: name.clone(),
+                at: to.cloned(),
+                gone: self.names.get(name).map(|(is, _)| is) != to,
+            });
+        }
         ToDo {
-            vaults: at_each.collect(),
+            vaults: at_each,
             more_vaults,
             check: self.to_check(&device),
             not_copied: self.not_copied(&device),
             device,
             asks,
+            removed_at,
         }
     }
 
@@ -621,6 +588,8 @@ pub struct ToDo {
     pub device: [u8; 32],
     /// Whether the person removed it on this device, which asks whether all is done.
     pub asks: bool,
+    /// When it was removed, in seconds, where a change that this device has says so.
+    pub removed_at: Option<i64>,
     /// Every vault that this device knows of, those that the other one used first.
     pub vaults: Vec<AtAVault>,
     /// How many more vaults there are than those.
@@ -632,60 +601,27 @@ pub struct ToDo {
 }
 
 /// What this device knows of for each device that the person removed here and has not
-/// said yes to. Where there is none, for each that they removed on another device.
+/// said yes to, also where it knows of nothing: the yes is asked all the same. Where
+/// there is none, for each that was not removed here, if this device knows of any
+/// secret. The one that was removed last comes first.
 pub fn to_do(conn: &Connection, now: i64) -> Result<Vec<ToDo>, PersonError> {
     let Some(known) = Known::of(conn)? else {
         return Ok(Vec::new());
     };
-    let waits = kept::waits(conn)?;
-    let here = |device: &[u8; 32]| known.reminders.iter().any(|of| of.device == *device);
-    let elsewhere = known.removed.iter().filter(|device| !here(device));
-    let (asks, devices) = match waits.is_empty() {
-        false => (true, waits),
-        true => (
-            false,
-            elsewhere
-                .filter(|one| known.asks_about(one))
-                .copied()
-                .collect(),
-        ),
-    };
-    Ok(devices
-        .into_iter()
-        .map(|one| known.list(one, asks, now))
-        .collect())
-}
-
-/// This device applies its own change, which removes `devices`: the person is
-/// reminded here of each whose removal asks something. **Where that cannot be worked
-/// out, of each.**
-///
-/// It is in the transaction of the change, so the reminder is there or the change is
-/// not. A person who never used secrets has none.
-pub(crate) fn removed_here(
-    conn: &Connection,
-    devices: &[[u8; 32]],
-    now: i64,
-) -> Result<(), PersonError> {
-    let asked = crate::person::by_itself(conn, || {
-        let known = Known::of(conn)?;
-        let asks =
-            |device: &&[u8; 32]| known.as_ref().is_some_and(|known| known.asks_about(device));
-        Ok(devices.iter().filter(asks).copied().collect::<Vec<_>>())
-    })?;
-    let asked = asked.unwrap_or_else(|e| {
-        tracing::error!(error = %e, "secrets: could not work out what the removed devices used");
-        devices.to_vec()
-    });
-    for device in asked {
-        let of = Reminder {
-            device,
-            taken: false,
-            done: false,
-        };
-        kept::remind(conn, &of, now)?;
+    let mut devices = kept::waits(conn)?;
+    let asks = !devices.is_empty();
+    if !asks && (!known.names.is_empty() || kept::knows_any(conn)?) {
+        let here = |device: &&[u8; 32]| known.reminders.iter().any(|of| of.device == **device);
+        devices.extend(known.removed.iter().filter(|device| !here(device)));
     }
-    Ok(())
+    let cuts = crate::cut::Cuts::read(conn)?;
+    let mut newest_first: Vec<(Option<i64>, [u8; 32])> = devices
+        .into_iter()
+        .map(|device| (cuts.removed_at(&device), device))
+        .collect();
+    newest_first.sort_by(|a, b| b.cmp(a));
+    let list = |(at, device)| known.list(device, asks, at, now);
+    Ok(newest_first.into_iter().map(list).collect())
 }
 
 #[cfg(test)]

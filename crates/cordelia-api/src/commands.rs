@@ -677,7 +677,7 @@ fn list_said(
     {
         lines.push(crate::secrets::LEFT_BEHIND.into());
     }
-    // Each device that the person removed here and that may have used a vault, until
+    // Each device that the person removed here, and that may have used a vault, until
     // they say that all is done (the same, rule 9): the status holds it, and a
     // change of devices ends with it.
     // A fault in reading it keeps nothing else from being said.

@@ -7,6 +7,8 @@ use cordelia_core::protocol::{
     REV_BAND_SIZE, SECRET_LOGINS_SEEN_MAX, SECRETS_CHANNEL_NAME, SECRETS_HELD_MAX,
 };
 
+use cordelia_crypto::derive;
+
 use crate::secret_names::{self, Done};
 use crate::several::{Machine, Several, Unreadable, entry_by, no_version};
 
@@ -143,12 +145,12 @@ fn word(lines: &str) -> Value {
     Value::Other([b"\x01", lines.as_bytes()].concat())
 }
 
-/// **A person who never used secrets sees nothing, and nor does one who removes
-/// a device that had none.** No device writes a word before it has something to
-/// say, and nothing is kept of it.
+/// **A person who never used secrets sees nothing:** no device writes a word before it
+/// has something to say, nothing is kept, and a removal reminds of nobody. Where they
+/// take up secrets later, they are not asked about a device that was gone by then.
 #[test]
-fn a_device_that_used_nothing_says_nothing_and_leaves_nothing_to_do() {
-    let mut s = Several::of_one_person(4);
+fn a_person_who_never_used_secrets_is_reminded_of_nobody() {
+    let mut s = Several::of_one_person(5);
     s.now += DAY;
     let words = |on: &Machine| {
         let of = derive::channel_id(&on.own(SECRETS_CHANNEL_NAME)).unwrap();
@@ -156,22 +158,111 @@ fn a_device_that_used_nothing_says_nothing_and_leaves_nothing_to_do() {
             .unwrap()
             .len()
     };
-    s.change(0, &[0, 1, 2], &[3]);
-    s.meet(&[0, 1, 2]);
-    for n in 0..3 {
+    s.change(0, &[0, 1, 2, 3], &[4]);
+    s.meet(&[0, 1, 2, 3]);
+    for n in 0..4 {
         assert_eq!(words(&s[n]), 0);
         assert!(kept::all(&s[n].conn).unwrap().is_empty());
         assert!(kept::reminders(&s[n].conn).unwrap().is_empty());
+        assert!(asked(&s, n).is_empty());
     }
-    // One of them uses a vault. Another one is removed.
-    logs_in(&mut s, 0, "work", "A1");
+    // A year on, one of them uses a vault.
+    s.now += 365 * DAY;
     sets(&mut s, 0, "github", "work", "a");
+    s.meet(&[0, 1, 2, 3]);
+    assert!(reminds(&s, 0).is_empty());
+    // From then on each device that is removed asks its one question, also one that
+    // never had a login: this device cannot know that it had none.
+    s.change(0, &[0, 1, 2], &[3]);
+    assert_eq!(reminds(&s, 0), [3]);
     s.meet(&[0, 1, 2]);
-    s.now += DAY;
-    s.change(0, &[0, 1], &[2]);
-    s.meet(&[0, 1]);
-    for n in [0, 1] {
-        assert!(asked(&s, n).is_empty() && reminds(&s, n).is_empty(), "{n}");
+    assert!(reminds(&s, 1).is_empty());
+    // One name is enough, and so is a login alone, or a word that says nothing: what
+    // reminds is in the list too, where the yes is asked.
+    for says in [false, true] {
+        let mut s = Several::of_one_person(2);
+        if says {
+            let thief = word_name(&s.key(1)).unwrap();
+            writes_by_hand(&mut s, 1, &[0], 1, &thief, word(""));
+        } else {
+            logs_in(&mut s, 0, "work", "Desktop1");
+        }
+        s.change(0, &[0], &[1]);
+        assert_eq!(reminds(&s, 0), [1]);
+        assert_eq!(asked(&s, 0).len(), 1, "{says}");
+        says_yes(&mut s, 0, 1);
+        assert!(reminds(&s, 0).is_empty() && asked(&s, 0).is_empty());
+    }
+}
+
+/// **A device that never heard the other's word reminds all the same** (N1 of the
+/// fourth review). The word is in one generation, and no change carries it. So the
+/// device that removes can be one that was off when the laptop logged in; or one that
+/// was off before another change came, while the laptop was shut; or a new one, bought
+/// after the theft. Or the thief filled the channel, or wrote its word so that nobody
+/// can take it.
+#[test]
+fn a_device_that_never_heard_the_word_reminds_all_the_same() {
+    for how in [
+        "was off",
+        "a change between",
+        "a new one",
+        "a flood",
+        "not to be read",
+    ] {
+        let mut s = Several::of_one_person(4);
+        s.machines.push(Machine::new(9));
+        sets(&mut s, 0, "github", "work", "a");
+        s.meet(&[0, 1, 2, 3]);
+        s.now += DAY;
+        logs_in(&mut s, 2, "work", "Laptop1");
+        let thief = word_name(&s.key(2)).unwrap();
+        let channel = s[2].own(SECRETS_CHANNEL_NAME);
+        let (mut maker, mut stay) = (1, vec![0, 1, 3]);
+        match how {
+            // The word reached another device alone.
+            "was off" => drop(s.pass(2, 0)),
+            "a change between" => {
+                s.pass(2, 0);
+                s.now += DAY;
+                s.change(0, &[0, 1, 2], &[3]);
+                s.pass(0, 1);
+                stay = vec![0, 1];
+            }
+            "a new one" => {
+                s.pass(2, 0);
+                s.now += DAY;
+                s.change(0, &[0, 1, 2], &[3]);
+                assert!(matches!(s.add(0, 4), crate::adding::Accepted::Joined(_)));
+                s.pass(0, 4);
+                (maker, stay) = (4, vec![0, 1, 4]);
+            }
+            "a flood" => {
+                for n in 0..SECRETS_HELD_MAX + 5 {
+                    let called = format!("x/{n:04}");
+                    let entry = entry_by(&s[2].identity, &channel, 1, &called, word(""), &[]);
+                    crate::take::take(&s[1].conn, &s[1].identity, &entry, s.now).unwrap();
+                }
+                s.pass(2, 1);
+            }
+            _ => {
+                let no_word = no_version(
+                    &channel,
+                    &s[2].identity,
+                    &thief,
+                    9 * REV_BAND_SIZE + 1,
+                    Unreadable::DoesNotOpen,
+                );
+                crate::take::take(&s[1].conn, &s[1].identity, &no_word, s.now).unwrap();
+            }
+        }
+        let used = kept::all(&s[maker].conn).unwrap();
+        assert!(used.is_empty(), "{how}: it knows of no login");
+        s.now += DAY;
+        s.change(maker, &stay, &[2]);
+        assert_eq!(reminds(&s, maker), [2], "{how}");
+        let is = "2?; work: end, ran, others github; check";
+        assert_eq!(asked(&s, maker), [is], "{how}");
     }
 }
 
@@ -360,65 +451,6 @@ fn a_thief_takes_nothing_out_of_the_list() {
     assert_eq!(asked(&s, 0), [format!("2?; {is}")]);
     assert_eq!(asked(&s, 1), [format!("2; {is}")]);
     assert_eq!(reminds(&s, 0), [2]);
-}
-
-/// **That a device had a word is heard by its slot, before anything else is asked of
-/// the entry** (S4). Here the device that makes the removal was off until the thief had
-/// written it again: emptied, deleted, so that it does not open, at a revision that no
-/// device takes, or behind a flood that fills the channel. One that never had a word
-/// used no vault.
-#[test]
-fn a_word_is_heard_whatever_the_thief_makes_of_it() {
-    let high = 9 * REV_BAND_SIZE + 1;
-    let fake = "vault zz\nlogin Fake 99999999999\n";
-    let known = "2?; work: end, ran, others github; check";
-    let with_fake = "2?; zz: end Fake, ran, others; work: end, ran, others github; check";
-    for (how, rev, says, is) in [
-        ("emptied", 100, Some(word("")), known),
-        ("deleted", 100, Some(Value::Delete), known),
-        ("no word", 100, Some(Value::Other(vec![9])), known),
-        ("does not open", 100, Some(word("")), known),
-        ("a later kind", 100, Some(word("")), known),
-        ("too high", high, Some(word(fake)), with_fake),
-        ("behind a flood", 100, Some(word(fake)), with_fake),
-        ("by another device", 100, Some(word("")), known),
-        ("never", 100, None, ""),
-    ] {
-        let mut s = Several::of_one_person(4);
-        sets(&mut s, 0, "github", "work", "a");
-        s.meet(&[0, 1, 2, 3]);
-        let thief = word_name(&s.key(2)).unwrap();
-        let channel = s[2].own(SECRETS_CHANNEL_NAME);
-        if how == "behind a flood" {
-            for n in 0..SECRETS_HELD_MAX + 5 {
-                let called = format!("x/{n:04}");
-                let entry = entry_by(&s[2].identity, &channel, 1, &called, word(""), &[]);
-                crate::take::take(&s[0].conn, &s[0].identity, &entry, s.now).unwrap();
-            }
-        }
-        if let Some(says) = says {
-            let by = if how == "by another device" { 3 } else { 2 };
-            let mut entry = entry_by(&s[by].identity, &channel, rev, &thief, says, &[]);
-            let as_none = match how {
-                "does not open" => Some(Unreadable::DoesNotOpen),
-                "a later kind" => Some(Unreadable::LaterKind),
-                _ => None,
-            };
-            if let Some(kind) = as_none {
-                entry = no_version(&channel, &s[by].identity, &thief, rev, kind);
-            }
-            let now = s.tick();
-            crate::take::take(&s[0].conn, &s[0].identity, &entry, now).unwrap();
-        }
-        s.now += DAY;
-        s.change(0, &[0, 1, 3], &[2]);
-        let is: Vec<&str> = [is].into_iter().filter(|is| !is.is_empty()).collect();
-        assert_eq!(
-            (asked(&s, 0), reminds(&s, 0).len()),
-            (is.iter().map(|is| is.to_string()).collect(), is.len()),
-            "{how}"
-        );
-    }
 }
 
 /// **A flood pushes nothing out of the list that was seen before it, nor behind what
@@ -663,7 +695,7 @@ fn what_the_thief_set_is_to_be_checked_whatever_came_between() {
             let is: &[&str] = if checks { &["github"] } else { &[] };
             assert_eq!(check, is, "{how} {n}");
         }
-        assert_eq!(reminds(&s, 0), [2], "{how}");
+        assert!(reminds(&s, 0).contains(&2), "{how}");
     }
 }
 
@@ -689,10 +721,19 @@ fn a_device_that_joined_late_blames_nobody_for_a_name_that_was_brought_along() {
     s.now += DAY;
     // The phone never had a login. The laptop had one, and set none of them.
     s.change(4, &[0, 4], &[1, 2]);
-    let is = "2?; work: end Laptop1, ran, others a b c d; check";
-    assert_eq!((asked(&s, 4), reminds(&s, 4)), (vec![is.into()], vec![2]));
+    let mut is = [
+        "1?; work: end, ran, others a b c d; check",
+        "2?; work: end Laptop1, ran, others a b c d; check",
+    ];
+    let lists = |s: &Several| {
+        let mut lists = asked(s, 4);
+        lists.sort();
+        lists
+    };
+    is.sort();
+    assert_eq!(lists(&s), is);
     s.meet(&[0, 4]);
-    assert_eq!(asked(&s, 4), [is]);
+    assert_eq!(lists(&s), is);
 }
 
 /// **What a device wrote under a name that is no secret's goes with it** (S1), whoever
@@ -771,23 +812,88 @@ fn a_word_past_its_bounds_leaves_out_what_was_used_longest_ago() {
     assert!(word.vaults.values().all(|at| at.logins.is_empty()));
 }
 
-/// **A fault here undoes no removal** (rule 8). Where this device cannot work out what
-/// a removed device used, it reminds the person of it all the same.
+/// **A fault here undoes no removal** (rule 8), whatever of it cannot be read or
+/// written. Where only the reminder cannot be written there is none, and the log says
+/// so: a removal that is refused is worse.
 #[test]
-fn a_removal_is_applied_and_reminds_though_nothing_can_be_read() {
-    for away in ["secrets_here", "secret_places", "secret_words"] {
+fn a_fault_in_what_a_removal_keeps_undoes_no_removal() {
+    for (away, reminded) in [
+        ("secrets_here", vec![2]),
+        ("secret_places", vec![2]),
+        ("secret_devices", vec![2]),
+        ("secret_reminders", vec![]),
+    ] {
         let mut s = Several::of_one_person(3);
         sets(&mut s, 0, "github", "work", "a");
-        logs_in(&mut s, 0, "work", "Desktop1");
         logs_in(&mut s, 2, "work", "Laptop1");
         s.meet(&[0, 1, 2]);
         s.now += DAY;
-        let away = format!("ALTER TABLE {away} RENAME TO away;");
-        s[0].conn.execute_batch(&away).unwrap();
+        let gone = format!("ALTER TABLE {away} RENAME TO away;");
+        s[0].conn.execute_batch(&gone).unwrap();
         s.change(0, &[0, 1], &[2]);
-        assert!(!s[0].counts(&s.key(2)));
-        assert_eq!(reminds(&s, 0), [2], "{away}");
+        assert!(!s[0].counts(&s.key(2)), "{away}");
+        let back = format!("ALTER TABLE away RENAME TO {away};");
+        s[0].conn.execute_batch(&back).unwrap();
+        assert_eq!(reminds(&s, 0), reminded, "{away}");
+        assert_eq!(references(&s[0]).len(), 1, "{away}: the name came along");
     }
+}
+
+/// **The lines go to the names that were seen first** (N6 of the fourth review): where
+/// the one word that was heard names a vault that is none, with more names in it than
+/// are shown, those that the person set are there.
+#[test]
+fn a_vault_that_is_none_takes_no_line_from_the_names_before_it() {
+    let mut s = Several::of_one_person(3);
+    for one in ["db", "github", "prod"] {
+        sets(&mut s, 0, one, "work", one);
+    }
+    s.meet(&[0, 1, 2]);
+    let thief = word_name(&s.key(2)).unwrap();
+    let says = word("vault aa\nlogin Fake 99999999999\n");
+    writes_by_hand(&mut s, 2, &[0], 100, &thief, says);
+    for n in 0..SECRETS_MAX + 2 {
+        let to = Value::Other(at("aa", "x").to_entry());
+        writes_by_hand(&mut s, 2, &[0], 1, &format!("n{n:04}"), to);
+    }
+    s.now += DAY;
+    s.change(0, &[0, 1], &[2]);
+    let list = &to_do(&s[0].conn, s.now).unwrap()[0];
+    let of = |n: usize| {
+        let at = &list.vaults[n];
+        (at.vault.as_str(), at.others.len(), at.more)
+    };
+    assert_eq!((of(0), of(1)), (("aa", SECRETS_MAX - 3, 5), ("work", 3, 0)));
+}
+
+/// **The device that was removed last comes first, with when that was** (N7 of the
+/// fourth review): on a device that reminds, and on another. One that joined since does
+/// not know when.
+#[test]
+fn the_device_that_was_removed_last_comes_first() {
+    let mut s = Several::of_one_person(5);
+    s.machines.push(Machine::new(9));
+    sets(&mut s, 0, "github", "work", "a");
+    s.meet(&[0, 1, 2, 3, 4]);
+    let mut when = Vec::new();
+    for (stay, gone) in [(vec![0, 1, 3, 4], 2), (vec![0, 1, 3], 4), (vec![0, 1], 3)] {
+        s.now += 30 * DAY;
+        when.push(s.now + 1);
+        s.change(0, &stay, &[gone]);
+        s.pass(0, 1);
+    }
+    let order = |s: &Several, n: usize| -> Vec<(usize, Option<i64>)> {
+        let lists = to_do(&s[n].conn, s.now).unwrap().into_iter();
+        let number = |key: &[u8; 32]| (0..6).find(|n| s.key(*n) == *key).unwrap();
+        lists
+            .map(|of| (number(&of.device), of.removed_at))
+            .collect()
+    };
+    let is = [(3, Some(when[2])), (4, Some(when[1])), (2, Some(when[0]))];
+    assert_eq!((order(&s, 0), order(&s, 1)), (is.to_vec(), is.to_vec()));
+    assert!(matches!(s.add(0, 5), crate::adding::Accepted::Joined(_)));
+    s.pass(0, 5);
+    assert_eq!(order(&s, 5).len(), 3);
 }
 
 /// A device that leaves its phrase keeps its own logins for its next word, and

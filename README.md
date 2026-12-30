@@ -775,12 +775,12 @@ not find.
 If you lose a device, remove it, and then run `cordelia secret removed`. It
 asks you to end every login of that device, and to change every value that its
 login could read. Do the logins first: until they are ended, whoever has the
-device can use them. You need a login that may end others. To help you, it shows
-the logins, as commands to copy, and the names that it knows of. Your vault can
-have more, so look there too. The device where you removed it reminds you, until
-you say there that all is done. `cordelia secret logout` ends the login from the
-device itself. Where it did not see the login end, it says so, and what to
-run.
+device can use them, and read the new values too. You need a login that may end
+others. To help you, it shows the logins, as commands to copy, and the names
+that it knows of. Your vault can have more, so look there too. The device where
+you removed it reminds you, until you say there that all is done. `cordelia
+secret logout` ends the login from the device itself. Where it did not see the
+login end, it says so, and what to run.
 
 ## Relays
 

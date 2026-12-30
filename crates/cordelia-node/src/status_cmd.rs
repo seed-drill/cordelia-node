@@ -7,7 +7,7 @@ use cordelia_node::api_socket;
 
 /// What the plain status says under `Memory:`, worked out from `facts`
 /// without the holds of shared channels, without the hold of agents held for
-/// their person, and without those of vaults that a removed device used
+/// their person, and without that of the removed devices that may have used a vault
 /// ([`vaults_held`]); the holds said on the line `Shared:`, one for
 /// each channel, where they hold (decision 2026-10-10 §9; decision
 /// 2026-11-11 (plain words), rule 2); and the notes said on that line too,
@@ -82,13 +82,11 @@ pub(crate) fn messages_held(facts: &indicator::Facts) -> Option<indicator::Holds
         .find(indicator::is_messages_held)
 }
 
-/// The hold of each vault that a removed device used (decision 2026-12-22
-/// (secrets), rule 9): each on a line of its own, `Secrets:`.
-pub(crate) fn vaults_held(facts: &indicator::Facts) -> Vec<indicator::Holds> {
-    let holds = indicator::shown(facts).holds.into_iter();
-    holds
-        .filter(|holds| holds.what == indicator::USED_VAULTS_HOLD)
-        .collect()
+/// The hold of the removed devices that may have used a vault (decision 2026-12-22
+/// (secrets), rule 9), where it holds: on a line of its own, `Secrets:`.
+pub(crate) fn vaults_held(facts: &indicator::Facts) -> Option<indicator::Holds> {
+    let mut holds = indicator::shown(facts).holds.into_iter();
+    holds.find(|holds| holds.what == indicator::USED_VAULTS_HOLD)
 }
 
 pub(crate) fn cmd_status(
@@ -567,8 +565,8 @@ pub(crate) fn node_lines(
             lines.push(format!("    {line}"));
         }
     }
-    // What a removed device used at a vault, right after the devices.
-    for held in vaults_held(&status.facts) {
+    // That a removed device may have used a vault, right after the devices.
+    if let Some(held) = vaults_held(&status.facts) {
         let says = held.says.strip_prefix("secrets: ").unwrap_or(&held.says);
         lines.push(format!("  Secrets:   {says}"));
     }
