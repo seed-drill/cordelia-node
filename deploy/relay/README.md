@@ -505,9 +505,8 @@ says so, and stops.
 - **To go back to an earlier version,** set its pin, with the relay stopped,
   and do one of two things to the data volume. Delete `cordelia.db-wal` and
   `cordelia.db-shm`, and rename the copy to `cordelia.db`: only where the version
-  in its name is later than the one you go back to. **Then give each channel a new
-  mark before you start the relay,** as for any database that is put back: the
-  command is below, under "If you restore the database". Or delete `cordelia.db`,
+  in its name is later than the one you go back to. The copy gives each channel a
+  new mark, so your devices send the relay again what it lacks. Or delete `cordelia.db`,
   `cordelia.db-wal` and `cordelia.db-shm` from it, and leave the rest: the
   relay then starts empty with its own key, and is filled again, as below.
 

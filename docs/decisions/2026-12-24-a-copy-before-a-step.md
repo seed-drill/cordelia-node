@@ -59,6 +59,6 @@ But a copy holds what the device had: its secrets, and every text. A device that
 - **The copy goes before the act is committed.** An act that then fails has cost the copy, and never leaves one behind.
 - **A node that is held up** (over a database from a later version) deletes nothing by age: its copy is the way back.
 - **An older version does not know of the copy.** Going back moves it into the place of the database, so none is left. Whoever copies it there instead must delete it by hand.
-- **A relay's database that is put back needs new marks,** as any that is restored: its guide says how.
+- **The copy gives each channel of a relay a new mark** (decision 2026-10-04 §16). A database that is put back is behind what the devices know the relay to hold. With the old marks they would send it what it lacks only over a week, and an operator would have to know a command.
 - **Local history is in files of its own,** not in the database, so going back does not lose it (section 2 says that it does).
 - **A relay starts later by the time that the copy takes,** and its log says so before. A database of 1.09 GB, as alpha.23 left it with 223,882 entries: the relay answered 2.5 seconds after its start, and after 0.06 seconds with no step to come. It held 23 MB of memory at most. That was a virtual machine with a fast disk, and the database was in the system's memory already. On a slow disk it is the time to read that much and write it.

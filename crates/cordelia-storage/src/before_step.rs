@@ -253,6 +253,10 @@ fn make(db: &Path, version: &str, step: u32, free: u64) -> Result<(), StorageErr
     crate::db::make_private(&part)?;
     let reading = |db| Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY);
     reading(db)?.execute("VACUUM INTO ?1", [part.to_string_lossy()])?;
+    // A relay that goes back is behind what its devices know it to hold. With a
+    // new mark for each channel they ask for it from its start (decision
+    // 2026-10-04 §16), and nobody has to remember that. A device has no row.
+    Connection::open(&part)?.execute("UPDATE relay_channels SET mark = randomblob(8)", [])?;
     let made = reading(&part)?;
     let says: String = made.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
     if says != "ok" || schema::version_of(&made)? != step {
@@ -354,6 +358,48 @@ mod tests {
             drop(open_at_start(&new, personal, "9.9.9").unwrap());
             assert!(names(&dir).is_empty());
         }
+    }
+
+    /// A relay's copy has a new mark for each channel, so that a relay that goes
+    /// back is sent what it lacks (decision 2026-10-04 §16). The rest of the
+    /// row, and the marks in the database itself, are as they were.
+    #[test]
+    fn the_copy_gives_each_channel_of_a_relay_a_new_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = as_alpha_23(dir.path(), "a relay's");
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO relay_channels (channel_id, held_since, used_at, bytes, mark)
+                 VALUES (randomblob(32), 5, 6, 7, x'0102030405060708'),
+                        (randomblob(32), 8, 9, 10, x'1112131415161718')",
+            )
+            .unwrap();
+        type Row = (Vec<u8>, i64, i64, i64);
+        let rows = |db: &Path| -> Vec<(Row, Vec<u8>)> {
+            let conn = Connection::open(db).unwrap();
+            let sql = "SELECT channel_id, held_since, used_at, bytes, mark
+                       FROM relay_channels ORDER BY held_since";
+            let mut all = conn.prepare(sql).unwrap();
+            all.query_map([], |row| {
+                let of = (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+                Ok((of, row.get(4)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        };
+        let before = rows(&db);
+        assert_eq!(before.len(), 2);
+        drop(open_at_start(&db, false, "9.9.9").unwrap());
+        assert_eq!(rows(&db), before);
+        let copied = rows(&copy(&db).unwrap().path);
+        for (copied, before) in copied.iter().zip(&before) {
+            assert_eq!(copied.0, before.0);
+            assert_ne!(copied.1, before.1);
+        }
+        assert_eq!(copied.len(), 2);
+        assert_ne!(copied[0].1, copied[1].1);
     }
 
     /// The version that this program's copy is named by is one that the program
