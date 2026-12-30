@@ -120,8 +120,19 @@ pub struct SyncStatusResponse {
     /// own clock, which does not run while the machine sleeps: since the
     /// later of its start and the last report it stored (decision
     /// 2026-10-04 §10.1). A status says by this that the cycle has
-    /// stalled.
+    /// stalled. A file that is checked for the values of secrets counts as a
+    /// report does: such a cycle goes on.
     pub no_report_secs: u64,
+    /// The memory file that is checked for the values of secrets now (decision
+    /// 2026-12-22 (secrets), rule 7), where that takes long enough to notice:
+    /// the cycle waits for it, and has not stalled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checking: Option<String>,
+    /// Whether secrets are on, and the node has no key to look for their
+    /// values with, though it knew some (the same rule): then a memory file
+    /// or a message with one in it goes out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_check_key: bool,
     /// When a cycle last sent or received a memory (RFC 3339).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_change_at: Option<String>,

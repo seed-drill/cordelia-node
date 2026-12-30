@@ -50,25 +50,31 @@ pub struct AppState {
     /// own, as the node last said it, and the word that something was
     /// written in one.
     pub own_channels: OwnChannels,
-    /// Whether secrets are on for this device (decision 2026-12-22
-    /// (secrets), rule 10).
-    pub secrets: SecretsOn,
+    /// Whether secrets are on for this device, and the leak check
+    /// (decision 2026-12-22 (secrets), rules 10 and 7).
+    pub secrets: Secrets,
     /// Whether the node is held up, and why.
     pub held: HeldUp,
 }
 
-/// Whether secrets are on (decision 2026-12-22 (secrets), rule 10): off,
-/// until the node reads otherwise in its configuration as it starts.
+/// Secrets on this device (decision 2026-12-22 (secrets)).
 #[derive(Default)]
-pub struct SecretsOn(AtomicBool);
+pub struct Secrets {
+    /// Whether they are on (rule 10): off, until the node reads otherwise in
+    /// its configuration as it starts.
+    on: AtomicBool,
+    /// The leak check (rule 7). It works with secrets off too, by the rows
+    /// that it has.
+    pub leaks: crate::leaks::Leaks,
+}
 
-impl SecretsOn {
+impl Secrets {
     pub fn set(&self, on: bool) {
-        self.0.store(on, Ordering::Relaxed);
+        self.on.store(on, Ordering::Relaxed);
     }
 
     pub fn on(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.on.load(Ordering::Relaxed)
     }
 }
 

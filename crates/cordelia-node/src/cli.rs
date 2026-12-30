@@ -54,8 +54,8 @@ pub(crate) enum Commands {
         /// Give this device a new key
         ///
         /// The device leaves your other devices and then has no recovery
-        /// phrase. It keeps its memory folders and their mappings. You
-        /// then add it as a new device.
+        /// phrase. It keeps its memory folders and their mappings, and what
+        /// you set up with `cordelia secret`. You then add it as a new device.
         ///
         /// Run it in a terminal: it asks you to type yes.
         #[arg(long, conflicts_with_all = ["name", "force"])]
@@ -765,9 +765,46 @@ pub(crate) enum SecretCommand {
         session: bool,
     },
     /// Remove a name from this device. The vault keeps the value
+    ///
+    /// Run it in a terminal: it asks for a yes. An agent asks its person to
+    /// run it.
+    ///
+    /// Cordelia then does not look for the value in memory files and messages
+    /// any more. So this is the way out where the value is a common word that
+    /// stops your messages. A file that it stopped waits for `cordelia secret
+    /// clear`. It works with secrets off too.
     Rm {
         /// The name, as `cordelia secret list` shows it
         name: String,
+    },
+    /// Let a memory file sync that a secret stops
+    ///
+    /// Run it in a terminal. Cordelia does not sync a memory file that has
+    /// the value of a secret in it which this device used in the last 30
+    /// days. It knows a value of fewer than 24 bytes only until the node
+    /// restarts. The file stays as it is here, and your other devices keep its
+    /// last version. `cordelia sync status` names each such file.
+    ///
+    /// Write the secret's name in the place of the value, and the file syncs
+    /// again. Where Cordelia does not know the value any more, run this command
+    /// too: it cannot see that the value is out of the file.
+    ///
+    /// Where the text only looks like the secret, this command lets the file
+    /// go. Cordelia does not look for that value in it again, until the secret
+    /// gets a new value. For a value of fewer than 24 bytes, that is until
+    /// the node restarts. It is for this device only.
+    ///
+    /// Cordelia finds the value also in base64, in hex, URL encoded, in JSON,
+    /// and with other spaces and line ends in it. It does not find a
+    /// value that was cut or changed, one line of a value of several lines,
+    /// or most encodings inside another one. It does not find a value that did
+    /// not run on this device. A file with a very long check does not sync
+    /// either: split it into smaller files.
+    ///
+    /// It works with secrets off too.
+    Clear {
+        /// The path of the file, as `cordelia sync status` shows it
+        file: std::path::PathBuf,
     },
     /// Run a program with secrets in its environment, by their names
     ///

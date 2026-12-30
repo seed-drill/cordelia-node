@@ -3,6 +3,8 @@
 
 use super::*;
 
+use cordelia_api::leaks::Whose;
+
 //
 // Thin clients of the running node's local API: all logic lives in the
 // node (cordelia_api::membership), which must be started first.
@@ -1356,6 +1358,13 @@ pub(crate) fn sync_status_since(
 /// ([`sync_status_since`]).
 pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow::Result<()> {
     let resp = sync_status_since(config_path, since)?;
+    // First, and with sync off too: a message is checked as a file is.
+    if resp["no_check_key"] == true {
+        let mut config = Config::load(&config::expand_tilde(config_path))?;
+        config.apply_env_overrides();
+        let folder = config.data_dir().join("secrets");
+        println!("{}", no_check_key_says(&folder, std::env::consts::OS));
+    }
     if resp["enabled"].as_bool() != Some(true) {
         println!("Sync is off. Run cordelia sync claude to turn it on.");
         return Ok(());
@@ -1452,9 +1461,15 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
                 sync_label(&named(&f["project"]))
             );
         }
+        for line in stopped_by_secrets(f) {
+            println!("  {line}");
+        }
         for c in list(&f["conflict_files"]) {
             println!("  conflict to merge: {}", short_path(&named(&c)));
         }
+    }
+    if let Some(file) = resp["checking"].as_str() {
+        println!("  {}", checking_says(file));
     }
 
     // What the other devices sync is marked where it was found here, and
@@ -1508,6 +1523,87 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
         println!("error: {}", named(&e));
     }
     Ok(())
+}
+
+/// What the status says of each file of a folder's report that a secret's
+/// value stops (decision 2026-12-22 (secrets), rule 7).
+pub(crate) fn stopped_by_secrets(folder: &serde_json::Value) -> Vec<String> {
+    let memory = format!("{}/memory", folder["folder"].as_str().unwrap_or_default());
+    let stopped = folder["holds_a_secret"].as_array().into_iter().flatten();
+    stopped
+        .map(|one| {
+            let file = one["file"].as_str().unwrap_or_default();
+            let path = history_cmd::printable(&format!("{memory}/{file}"));
+            let kept = one["whose"].as_str().unwrap_or_default();
+            // A later version may know of values that are neither.
+            let whose = match Whose::read(kept) {
+                Some(whose) => whose.to_string(),
+                None => format!("the secret {}", history_cmd::printable(kept)),
+            };
+            let too_long = one["took_too_long"] == true;
+            match one["needs_clear"] == true {
+                true => needs_clear_says(&path, &whose, too_long),
+                false => stopped_says(&path, &whose, too_long),
+            }
+        })
+        .collect()
+}
+
+/// What the status says of a file that a secret's value stops, and what a
+/// person does about it. Nothing is lost: the file stays as it is here.
+fn stopped_says(path: &str, whose: &str, took_too_long: bool) -> String {
+    let shown = short_path(path);
+    let let_go = format!("cordelia secret clear {}", shell_arg(path));
+    match took_too_long {
+        false => format!(
+            "not synced (it has the value of {whose} in it): {shown}\n    Write the name in the place \
+             of the value. The file syncs then.\n    If this is not the secret, run {let_go}"
+        ),
+        true => format!(
+            "not synced (the check for secrets took too long): {shown}\n    Most of that time was \
+             for {whose}. Split the file into smaller ones.\n    Or run {let_go}\n    Then \
+             Cordelia does not look for that secret in this file."
+        ),
+    }
+}
+
+/// What the status says of a file that only a person lets go: the node has
+/// forgotten the value, and cannot see that it is out of the file.
+fn needs_clear_says(path: &str, whose: &str, took_too_long: bool) -> String {
+    let (shown, let_go) = (short_path(path), shell_arg(path));
+    match took_too_long {
+        false => format!(
+            "not synced (it had the value of {whose} in it): {shown}\n    If the value is still \
+             in the file, take it out. Then run cordelia secret clear {let_go}"
+        ),
+        true => format!(
+            "not synced (the check for secrets took too long): {shown}\n    Most of that time was \
+             for {whose}. If a secret is in the file, take it out. Then run cordelia secret clear \
+             {let_go}"
+        ),
+    }
+}
+
+/// What the status says where the node should look for the values of secrets
+/// and has no key to do so (the same rule), and what a person does about it.
+/// `folder` is where the key is. No command puts it right: an agent runs what
+/// it reads, and the folder can be somebody else's trap.
+fn no_check_key_says(folder: &std::path::Path, os: &str) -> String {
+    format!(
+        "Cordelia does not look for the values of your secrets in memory files and messages now. \
+         The node could not read what it needs for that when it started, and its log says why.\n\
+         A person must look at this folder, and an agent must not change it:\n  {}\nIt must be \
+         your own folder, closed to all other users, and not a link. So must each file in it. \
+         Then restart the node:\n{}\n",
+        history_cmd::printable(&folder.display().to_string()),
+        cordelia_api::commands::restart_says(os)
+    )
+}
+
+/// What the status says while a check takes long enough to notice.
+fn checking_says(file: &str) -> String {
+    let file = short_path(&history_cmd::printable(file));
+    format!("Cordelia is checking a file for secrets: {file}")
 }
 
 /// What a folder's row in `cordelia sync status` says of it, from its

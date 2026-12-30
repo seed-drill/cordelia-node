@@ -589,7 +589,8 @@ const TAKES_AWAY: &[(&str, &str)] = &[
 /// takes back by one of these (a label, a subscription, a repository
 /// followed) is no text, no secret and no channel of theirs. A key that is
 /// deleted is written over in its slot, and local history keeps its text
-/// until `history drop`, which is above.
+/// until `history drop`, which is above. A file that `secrets::clear` lets go
+/// syncs again: nothing of it is taken.
 const TAKES_NOTHING_AWAY: &[&str] = &[
     "carrying::carry",
     "carrying::from_look",
@@ -634,10 +635,13 @@ const TAKES_NOTHING_AWAY: &[&str] = &[
     "recover::look",
     "recover::progress",
     "secrets::add",
+    "secrets::clear",
+    "secrets::know",
     "secrets::list",
     "secrets::names",
     "secrets::ran",
     "secrets::references",
+    "secrets::stopped",
     "shared_routes::follow",
     "shared_routes::log",
     "shared_routes::read",

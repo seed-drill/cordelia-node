@@ -148,6 +148,7 @@ pub(crate) fn cmd_status(
         for file in &status.facts.too_large {
             details.push(format!("Too large to sync: {file}"));
         }
+        details.extend(status.facts.holds_a_secret.iter().cloned());
         for e in &status.facts.errors {
             details.push(format!("Error: {e}"));
         }
@@ -279,6 +280,7 @@ pub(crate) fn cmd_status(
                         // written: those known by name, and how many more.
                         "unread": strings(&f["unread"]),
                         "unread_more": f["unread_more"].as_u64().unwrap_or(0),
+                        "holds_a_secret": f["holds_a_secret"],
                         // Files that could not be synced in the last
                         // cycle, each with why: always a list. Past the
                         // first hundred they are only counted.
@@ -633,6 +635,7 @@ pub(crate) fn folder_facts(facts: &mut indicator::Facts, report: &serde_json::Va
         );
         facts.unread_files +=
             strings(&f["unread"]).len() + f["unread_more"].as_u64().unwrap_or(0) as usize;
+        facts.holds_a_secret.extend(stopped_by_secrets(f));
         // A folder that does not sync waits for nothing.
         if f["waiting"].as_bool().unwrap_or(false) && syncs(f) {
             facts.projects_waiting += 1;
@@ -796,6 +799,7 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
             .map(|at| (chrono::Utc::now() - at.with_timezone(&chrono::Utc)).num_seconds());
         // For how long the node has stored none, by its own clock.
         out.facts.no_report_secs = sync["no_report_secs"].as_u64();
+        out.facts.no_check_key = sync["no_check_key"] == true;
         out.facts.errors = strings(&report["errors"]);
         folder_facts(&mut out.facts, report);
         out.sync = Some(sync);

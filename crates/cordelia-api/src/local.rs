@@ -35,6 +35,7 @@ use cordelia_storage::person::State;
 
 use crate::error::ApiError;
 use crate::held;
+use crate::leaks;
 use crate::person::PersonError;
 use crate::publish::{self, Kind, PlannedAgainst, Published, Write};
 use crate::state::AppState;
@@ -265,6 +266,12 @@ pub async fn publish(
             serde_json::to_vec(other).map_err(|e| ApiError::BadRequest(e.to_string()))?,
         ),
     };
+    // Before the lock is taken: a check can take a second (decision 2026-12-22
+    // (secrets), rule 7).
+    let texts = vec![key.as_bytes().to_vec(), value.bytes().to_vec()];
+    if let Some((whose, why)) = leaks::holds_a_value(&state, texts).await? {
+        return Err(ApiError::Conflict(leaks::entry_says(&whose, why)));
+    }
     publish_over(&state, &body.channel, key, value)
 }
 
