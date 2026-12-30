@@ -631,11 +631,13 @@ dependencies = [
 name = "cordelia-core"
 version = "0.2.0-beta.1"
 dependencies = [
+ "base64 0.22.1",
  "hex",
  "serde",
  "tempfile",
  "thiserror 2.0.18",
  "toml",
+ "zeroize",
 ]
 
 [[package]]
@@ -691,6 +693,7 @@ dependencies = [
  "actix-server",
  "actix-web",
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "clap",
  "cordelia-api",
@@ -702,6 +705,7 @@ dependencies = [
  "hex",
  "libc",
  "quinn",
+ "ring",
  "rusqlite",
  "rustix",
  "serde",

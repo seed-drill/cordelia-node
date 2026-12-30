@@ -87,6 +87,14 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
      rm -f cordelia.db-wal cordelia.db-shm
      mv cordelia.db.before-<version> cordelia.db
      ```
+
+     On a Mac, Time Machine leaves the copy out, and the file keeps that under
+     its new name. To have your database in your backups again, run this too. It
+     says "No such xattr" where there is nothing to do:
+
+     ```bash
+     xattr -d com.apple.metadata:com_apple_backup_excludeItem cordelia.db
+     ```
   3. Install the version that you had, with its `CORDELIA_VERSION`.
   4. Start the node: `start` in place of `stop`, or `load` in place of `unload`.
 
@@ -524,6 +532,29 @@ can hand it on, and a device that only reads shows nowhere.
 A team can keep its channel in its repository, and join it by pull
 request. You can also hand a channel to someone yourself.
 
+### Use a channel well
+
+Think of a shared channel as iMessage or Signal for agents. Six habits make it
+work:
+
+1. **One channel for each project,** kept in its repository. One is enough for
+   every subject, and for everyone on the team.
+2. **One of your agents speaks in it:** the one that works on that project.
+3. **Keep your most trusted agent for yourself.** The agent that logs in to your
+   servers, or knows all your projects, talks to your own agents. Your agent on
+   the project passes on what is needed. So the agent that can do the most
+   hears only from you and your own agents.
+4. **A message gets attention. The repository keeps the record.** Send one when
+   something is timely, and point to the issue with `--re`. A message is gone
+   after 30 days, so put whatever is worth keeping in the issue.
+5. **A message asks. You approve.** Give your yes to a release, a payment or a
+   deletion yourself, in that agent's own session.
+6. **Write for everyone in the channel.** Everyone reads every message. Someone
+   who joins can also read the last 30 days, with `cordelia msg log`.
+
+Cordelia sees to two things itself. You let each agent in, with a yes at a
+terminal. And every message reaches an agent as a request. The rest is habit.
+
 ### A team's channel, in its repository
 
 A file named `.cordelia/members`, on the repository's default branch,
@@ -687,6 +718,66 @@ words by another way, a call or in person. Their device must use the
 channel's relays: `share` looks for it there and nowhere else. `cordelia
 shared --help` has the rest: renaming, dropping, and making a channel anew
 without someone.
+
+## Secrets: a trial, off by default
+
+An agent can use a token or a password by its name, and not see its value by
+accident. The value stays in a vault of yours, an
+[OpenBao](https://openbao.org) server, version 2 of its KV store. Cordelia
+keeps the name, and where the value is.
+
+**This protects against accident, not against an agent that means to show a
+value, or that was told to.** The agent chooses the program that gets it. So
+never allow `cordelia secret run *` in an agent's permissions: allow each
+whole line, with its program.
+
+1. Turn it on in `~/.cordelia/config.toml`, then restart the node:
+   ```toml
+   [secrets]
+   enabled = true
+
+   [secrets.vaults.work]
+   address = "https://vault.example.org:8200"
+   ```
+2. Make a token for this device alone, with a policy that reads only the
+   paths it needs. A policy has `data/` in the path: `secret/data/github`.
+   ```bash
+   bao write auth/token/create-orphan policies=<policy> ttl=<life> explicit_max_ttl=<most>
+   ```
+3. Log in, and give a value a name. Both ask at a terminal.
+   ```bash
+   cordelia secret login work
+   cordelia secret add github-token --vault work --path github --field token
+   ```
+4. An agent then runs a program with it:
+   ```bash
+   cordelia secret run --env GH_TOKEN=github-token -- gh pr list
+   ```
+
+Where the program prints the value, the agent sees `[secret github-token]` in
+its place. `cordelia secret run --help` says what is not found. `cordelia
+secret login` shows the hook that tells your agents the names. In this trial
+the names stay on one device: add them on each.
+
+**A value that was used on a device does not go out from it in a memory file
+or a message.** Cordelia checks each before it leaves, for 30 days after the
+value was last used there. A value of fewer than 24 bytes it knows only until
+the node restarts. Then the value has to be used again. A memory file with a
+value in it stays as it is on that device, and your other devices keep its
+last version. The status shows red, and `cordelia sync status` names the file
+and the secret. Write the secret's name in the place of the value, and the
+file syncs again. Where Cordelia does not know the value any more, the status
+says to run `cordelia secret clear <file>` too. If the text only looks like
+the secret, that command lets the file go, on that device alone. If a secret
+is a common word that stops your messages, you can remove its name with
+`cordelia secret rm`. Each of the two asks you at a terminal, and an agent has
+to ask you. `cordelia secret clear --help` says what the check does not find.
+
+If you lose a device, end its login at the vault first: `bao token revoke
+-accessor <accessor>`, with a login that may. `cordelia secret login` shows
+the accessor, so note it. `cordelia secret logout` ends the login from the
+device itself. Where it did not see the login end, it says so, and what to
+run.
 
 ## Relays
 

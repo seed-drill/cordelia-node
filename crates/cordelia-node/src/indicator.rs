@@ -81,6 +81,12 @@ pub struct Facts {
     /// Cordelia may have written, and this one cannot read (decision
     /// 2026-12-24 (no clean break)).
     pub unread_files: usize,
+    /// Memory files that are not synced because of a secret's value
+    /// (decision 2026-12-22 (secrets), rule 7), each in words, with its path.
+    pub holds_a_secret: Vec<String>,
+    /// The node should look for the values of secrets, and has no key to do so
+    /// (the same rule).
+    pub no_check_key: bool,
     /// Folders that wait for their channel to be fetched from a relay
     /// before their first cycle there (decision 2026-10-04 §6).
     pub projects_waiting: usize,
@@ -1154,6 +1160,14 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
                 format!("memory: {files} too large"),
             ));
         }
+        if !f.holds_a_secret.is_empty() {
+            let says = holds_a_secret_says(f.holds_a_secret.len());
+            out.push(Holds::red("holds_a_secret", says));
+        }
+    }
+    // Whatever sync says: a message is checked too.
+    if f.no_check_key {
+        out.push(Holds::red("no_check_key", NO_CHECK_KEY_SAYS).ended_by("cordelia sync status"));
     }
 
     let long = |secs: &u64| *secs > AMBER_WAIT_SECS;
@@ -1803,6 +1817,12 @@ fn of_its_folders(f: &Facts) -> (State, String) {
             format!("memory: {n} {} too large", plural(n, "file")),
         );
     }
+    if !f.holds_a_secret.is_empty() {
+        return (Attention, holds_a_secret_says(f.holds_a_secret.len()));
+    }
+    if f.no_check_key {
+        return (Attention, NO_CHECK_KEY_SAYS.into());
+    }
     if f.folders == 0 {
         return (Off, "memory: nothing mapped".into());
     }
@@ -1828,6 +1848,18 @@ fn of_its_folders(f: &Facts) -> (State, String) {
     }
     (Synced, "memory synced".into())
 }
+
+/// The memory files that a secret stops, in a line.
+fn holds_a_secret_says(files: usize) -> String {
+    match files {
+        1 => "memory: a secret stops 1 file".into(),
+        n => format!("memory: a secret stops {n} files"),
+    }
+}
+
+/// The node does not look for the values of secrets, in a line.
+const NO_CHECK_KEY_SAYS: &str =
+    "memory: not checked for the values of secrets: run cordelia sync status";
 
 /// The mark of amber: the line's, and that of each amber line the plain
 /// status says of a repository followed.
@@ -2024,7 +2056,7 @@ mod tests {
 
     /// Each thing of the red list, alone: what makes it, its word, and
     /// what the line says of it.
-    const RED: [(Edit, &str, &str); 15] = [
+    const RED: [(Edit, &str, &str); 17] = [
         (
             &|f| f.stands = "removed".into(),
             "stopped",
@@ -2089,6 +2121,11 @@ mod tests {
             "memory sync error",
         ),
         (
+            &|f| f.holds_a_secret = vec!["x".into()],
+            "holds_a_secret",
+            "memory: a secret stops 1 file",
+        ),
+        (
             &|f| f.report_age_secs = Some(STALE_REPORT_SECS + 1),
             "stalled",
             "memory sync stalled",
@@ -2102,6 +2139,11 @@ mod tests {
             &|f| f.too_large = vec!["a.md".into()],
             "too_large",
             "memory: 1 file too large",
+        ),
+        (
+            &|f| f.no_check_key = true,
+            "no_check_key",
+            "memory: not checked for the values of secrets: run cordelia sync status",
         ),
     ];
 
@@ -2373,6 +2415,8 @@ mod tests {
             "stalled",
             "conflicts",
             "too_large",
+            "holds_a_secret",
+            "no_check_key",
         ];
         let both: Vec<&str> = red.iter().chain(amber.iter()).copied().collect();
         assert_eq!(whats(&stopped), both);
@@ -2389,7 +2433,8 @@ mod tests {
         red_with_no_phrase.retain(|what| *what != "planted");
         red_with_no_phrase[0] = "held";
         red_with_no_phrase[1] = "no_phrase";
-        assert_eq!(whats(&no_phrase)[..8], red_with_no_phrase);
+        let as_many = red_with_no_phrase.len();
+        assert_eq!(whats(&no_phrase)[..as_many], red_with_no_phrase);
         // Answered with a change that it could not apply, with nothing
         // else of the device's own: in the first place too.
         let not_applied = with(&|f| {
@@ -3399,7 +3444,7 @@ mod tests {
         // Sync off with errors, conflicts and no relay:
         // nothing of folders holds, and the line says off.
         let off = with(&|f| {
-            for (edit, _, _) in RED.iter().skip(9).chain(&AMBER[1..3]).chain(&AMBER[8..]) {
+            for (edit, _, _) in RED[9..16].iter().chain(&AMBER[1..3]).chain(&AMBER[8..]) {
                 edit(f);
             }
             f.sync_enabled = false;
@@ -3407,6 +3452,14 @@ mod tests {
         assert_eq!((off.level, off.state), (None, State::Off));
         assert!(off.holds.is_empty());
         assert_eq!(off.summary, "memory sync off");
+        // Whether the values of secrets are looked for is not about folders
+        // alone: a message is checked too.
+        let off = with(&|f| {
+            f.no_check_key = true;
+            f.sync_enabled = false;
+        });
+        assert_eq!((off.level, off.state), (Some(Level::Red), State::Off));
+        assert_eq!(whats(&off), ["no_check_key"]);
     }
 
     /// Where this device was answered with a change that it could not

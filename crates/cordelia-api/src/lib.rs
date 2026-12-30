@@ -71,6 +71,7 @@ pub mod history;
 pub mod kem;
 mod kept_answer;
 mod kept_reading;
+pub mod leaks;
 pub mod leaving;
 pub mod let_go;
 pub mod lists;
@@ -90,6 +91,7 @@ pub mod publish;
 pub mod reader;
 pub mod recover;
 pub mod repository_status;
+pub mod secrets;
 pub mod sender;
 #[cfg(test)]
 mod several;
@@ -175,6 +177,20 @@ pub fn configure_device_routes(cfg: &mut web::ServiceConfig) {
             .route("/display", web::post().to(display::switch))
             .route("/display/log", web::post().to(display::log))
             .route("/display/mark", web::post().to(display::mark)),
+    );
+    // The names of this device's secrets (decision 2026-12-22 (secrets)): a
+    // personal node's. None takes a value, and none has one to give.
+    cfg.service(
+        web::scope("/api/v1/secrets")
+            .route("/list", web::post().to(secrets::list))
+            .route("/references", web::post().to(secrets::references))
+            .route("/add", web::post().to(secrets::add))
+            .route("/remove", web::post().to(secrets::remove))
+            .route("/ran", web::post().to(secrets::ran))
+            .route("/known", web::post().to(secrets::know))
+            .route("/stopped", web::post().to(secrets::stopped))
+            .route("/clear", web::post().to(secrets::clear))
+            .route("/names", web::post().to(secrets::names)),
     );
     // Making, sharing and taking a shared channel (decision 2026-10-10
     // §5.6): a personal node's.

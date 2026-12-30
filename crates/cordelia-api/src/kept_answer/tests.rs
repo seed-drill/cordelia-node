@@ -252,6 +252,17 @@ async fn what_changes_in_memory_or_in_the_database_is_in_the_next_answer() {
         of_relay("the connection to a relay", |relay| {
             relay.connection = Some([3; 32])
         }),
+        change(
+            "secrets that are on",
+            Box::new(|state| state.secrets.set(true)),
+        ),
+        change(
+            "a file whose check for secrets takes long",
+            Box::new(|state| {
+                let file = cordelia_storage::leaks::File::of("a folder", "notes.md");
+                state.secrets.leaks.checks_for_long(&file)
+            }),
+        ),
     ];
     is_kept(&state).await;
     for (what, change) in changes {

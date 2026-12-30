@@ -41,6 +41,7 @@ mod p2p;
 mod person_cmd;
 mod recover_cmd;
 mod relay_entries;
+mod secret_cmd;
 mod shared_cmd;
 mod start_cmd;
 mod status_cmd;
@@ -221,6 +222,40 @@ fn main() -> Result<(), Said> {
             }
         },
         Some(Commands::Restore { ids }) => history_cmd::restore(&cli.config, &ids),
+        Some(Commands::Secret { what }) => match what {
+            SecretCommand::Login { vault } => secret_cmd::login(&cli.config, &vault),
+            SecretCommand::Logout { vault } => secret_cmd::logout(&cli.config, &vault),
+            SecretCommand::Add {
+                name,
+                vault,
+                mount,
+                path,
+                field,
+            } => secret_cmd::add(
+                &cli.config,
+                &secret_cmd::Adds {
+                    name,
+                    vault,
+                    mount,
+                    path,
+                    field,
+                },
+            ),
+            SecretCommand::List => secret_cmd::list(&cli.config),
+            SecretCommand::Names { session: _ } => {
+                secret_cmd::names(&cli.config, started);
+                Ok(())
+            }
+            // Its exit code is the program's.
+            SecretCommand::Run { env, program } => {
+                match secret_cmd::run(&cli.config, &env, &program) {
+                    Ok(code) => std::process::exit(code),
+                    Err(why) => Err(why),
+                }
+            }
+            SecretCommand::Rm { name } => secret_cmd::rm(&cli.config, &name),
+            SecretCommand::Clear { file } => secret_cmd::clear(&cli.config, &file),
+        },
         Some(Commands::Msg { what }) => match what {
             // Read before the command line was parsed: here only where
             // the parser printed its help and stopped.
@@ -485,6 +520,61 @@ mod tests {
             state(json!({ "waiting": true })),
             "waits for its channel from a relay"
         );
+    }
+
+    /// A file that a secret stops is said with whose value it is, what to do,
+    /// and the command that lets it go (decision 2026-12-22 (secrets), rule 7).
+    /// The level says that there is one, by the same report.
+    #[test]
+    fn a_file_that_a_secret_stops_is_said_with_the_way_out() {
+        use serde_json::json;
+        let folder = json!({
+            "folder": "/data/-work", "mapped": true,
+            "holds_a_secret": [
+                { "file": "a.md", "whose": "github-token", "took_too_long": false },
+                { "file": "b c.md", "whose": "login/work", "took_too_long": true },
+                { "file": "d.md", "whose": "later/kind", "took_too_long": false },
+                { "file": "e.md", "whose": "pin", "took_too_long": false, "needs_clear": true },
+                { "file": "f.md", "whose": "pin", "took_too_long": true, "needs_clear": true },
+            ],
+        });
+        let lines = super::stopped_by_secrets(&folder);
+        assert_eq!(
+            lines[0],
+            "not synced (it has the value of the secret github-token in it): \
+             /data/-work/memory/a.md\n    Write the name in the place of the value. The file \
+             syncs then.\n    If this is not the secret, run cordelia secret clear \
+             /data/-work/memory/a.md"
+        );
+        assert_eq!(
+            lines[1],
+            "not synced (the check for secrets took too long): /data/-work/memory/b c.md\n    \
+             Most of that time was for the login to the vault work. Split the file into smaller \
+             ones.\n    Or run cordelia secret clear '/data/-work/memory/b c.md'\n    Then \
+             Cordelia does not look for that secret in this file."
+        );
+        assert!(
+            lines[2].contains("the value of the secret later/kind"),
+            "{}",
+            lines[2]
+        );
+        // Of one that the node cannot check again, `clear` is the only way.
+        assert_eq!(
+            lines[3],
+            "not synced (it had the value of the secret pin in it): /data/-work/memory/e.md\n    \
+             If the value is still in the file, take it out. Then run cordelia secret clear \
+             /data/-work/memory/e.md"
+        );
+        assert_eq!(
+            lines[4],
+            "not synced (the check for secrets took too long): /data/-work/memory/f.md\n    Most \
+             of that time was for the secret pin. If a secret is in the file, take it out. Then \
+             run cordelia secret clear /data/-work/memory/f.md"
+        );
+        assert_eq!(super::stopped_by_secrets(&json!({})), [""; 0]);
+        let mut facts = super::indicator::Facts::default();
+        super::folder_facts(&mut facts, &json!({ "folders": [folder] }));
+        assert_eq!(facts.holds_a_secret, lines);
     }
 
     /// A part of a node, for these tests: it runs until it is told to stop,
@@ -3888,6 +3978,10 @@ mod tests {
         ("relays with a key", "a relay's key is its setting's name"),
         ("a relay's key", "a relay's key is its setting's name"),
         ("relays' keys", "a relay's key is its setting's name"),
+        (
+            "is sealed, so nobody can read it",
+            "a vault's own word for it, which `bao operator unseal` ends",
+        ),
     ];
 
     /// The sources of slice 1's lines (decision 2026-11-11 (plain words),
@@ -4083,6 +4177,8 @@ mod tests {
                 "fn folders_after(",
                 "pub fn derive(",
                 "fn of_its_folders(",
+                "fn holds_a_secret_says(",
+                "const NO_CHECK_KEY_SAYS",
                 "pub fn unread_shared_says(",
                 "pub fn unread_says(",
                 "pub fn with_unread(",
@@ -4485,6 +4581,7 @@ mod tests {
                 "pub const INTERRUPTED",
                 "fn set(",
                 "fn drops_keys(",
+                "pub fn shows_nothing(",
                 "fn say_unbuffered(",
                 "#[cfg(not(unix))]\nfn say_unbuffered(",
                 "pub fn cannot_be_dumped(",
@@ -4716,6 +4813,11 @@ mod tests {
                 "fn found_row_as_stored(",
                 "fn map_would_sync_another(",
                 "fn print_sync_scope(",
+                "fn stopped_by_secrets(",
+                "fn stopped_says(",
+                "fn needs_clear_says(",
+                "fn no_check_key_says(",
+                "fn checking_says(",
                 "fn folder_state(",
             ],
         ),
@@ -4977,6 +5079,89 @@ mod tests {
             "cordelia-core/src/error.rs",
             include_str!("../../cordelia-core/src/error.rs"),
             &["pub enum CordeliaError"],
+        ),
+        // Secrets (decision 2026-12-22 (secrets), rule 6).
+        (
+            "cordelia-core/src/config.rs",
+            include_str!("../../cordelia-core/src/config.rs"),
+            &["impl std::fmt::Display for NotASetting {"],
+        ),
+        (
+            "cordelia-core/src/secrets.rs",
+            include_str!("../../cordelia-core/src/secrets.rs"),
+            &[
+                "impl fmt::Display for NotOfItsSet {",
+                "impl fmt::Display for Segments {",
+            ],
+        ),
+        (
+            "cordelia-node/src/secret_cmd/refusal.rs",
+            include_str!("secret_cmd/refusal.rs"),
+            &[
+                "impl fmt::Display for Refusal {",
+                "impl fmt::Display for Again<'_> {",
+                "impl fmt::Display for Policy<'_> {",
+            ],
+        ),
+        (
+            "cordelia-node/src/secret_cmd.rs",
+            include_str!("secret_cmd.rs"),
+            &[
+                "fn login_goes_to(",
+                "const NO_LOGIN_MADE",
+                "fn the_vault_says(",
+                "fn end_by_accessor(",
+                "fn not_kept_says(",
+                "fn logged_in_says(",
+                "fn logged_out_says(",
+                "const NODE_NOT_UNDERSTOOD",
+                "const NOTHING_ADDED",
+                "fn found_says(",
+                "fn short_says(",
+                "fn place_of(",
+                "fn points_elsewhere(",
+                "fn added_says(",
+                "fn a_person_removes_says(",
+                "fn removes_says(",
+                "const NOT_REMOVED",
+                "fn removed_says(",
+                "const LOGIN_NOT_KNOWN_YET",
+                "const NOT_CLEARED",
+                "fn not_stopped_says(",
+                "fn clears_says(",
+                "fn cleared_says(",
+                "fn list_lines(",
+                "fn not_read_says(",
+                "fn gives_says(",
+                "fn session_says(",
+                "const CRASHES_ARE_WRITTEN_DOWN",
+                "const CRASHES_IN_THE_LIST",
+            ],
+        ),
+        (
+            "cordelia-api/src/secrets.rs",
+            include_str!("../../cordelia-api/src/secrets.rs"),
+            &[
+                "fn off_says(",
+                "const NO_ROOM:",
+                "const NOT_AS_SHOWN:",
+                "const NEEDS_A_NEWER_VERSION:",
+                "const NO_SUCH_SECRET:",
+                "const TOO_MANY:",
+                "const NOT_A_ROW:",
+                "fn other_key_says(",
+            ],
+        ),
+        // The leak check (the same, rule 7).
+        (
+            "cordelia-api/src/leaks.rs",
+            include_str!("../../cordelia-api/src/leaks.rs"),
+            &["fn message_says(", "fn entry_says("],
+        ),
+        (
+            "cordelia-storage/src/leaks.rs",
+            include_str!("../../cordelia-storage/src/leaks.rs"),
+            &["impl fmt::Display for Whose {"],
         ),
     ];
 
@@ -5485,6 +5670,8 @@ mod tests {
             Box::new(|f| f.unread_files = 2),
             Box::new(|f| f.devices.planted_here = true),
             Box::new(|f| f.devices.planted_by = vec![indicator::device_named("", "e f g h")]),
+            Box::new(|f| f.holds_a_secret = vec!["notes.md".into()]),
+            Box::new(|f| f.no_check_key = true),
             Box::new(move |f| f.channel = Some(filled(mib, mib, 12 * mib, "laptop"))),
             Box::new(move |f| f.channel = Some(filled(mib, mib, 12 * mib, ""))),
             Box::new(move |f| f.channel = Some(filled(mib, 12 * mib, mib, "laptop"))),

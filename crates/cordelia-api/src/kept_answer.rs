@@ -109,6 +109,9 @@ struct MadeOf {
     sync_errors: u64,
     /// The relays set up, less for how long each has stood as it does.
     relays: Vec<RelaySnapshot>,
+    /// Whether secrets are on, and what the leak check says of itself that no
+    /// row does (decision 2026-12-22 (secrets), rule 7).
+    secrets: (bool, (bool, Option<String>)),
 }
 
 impl MadeOf {
@@ -135,6 +138,7 @@ impl MadeOf {
             sync_control,
             own_channels,
             held,
+            secrets,
             // Fixed while the node runs, but for the counters of the load
             // and the history, whose texts are in files: no answer reads
             // either.
@@ -174,6 +178,7 @@ impl MadeOf {
             peers_warm: peers_warm.load(Ordering::Relaxed),
             sync_errors: sync_errors.load(Ordering::Relaxed),
             relays,
+            secrets: (secrets.on(), secrets.leaks.said_now()),
         })
     }
 }
