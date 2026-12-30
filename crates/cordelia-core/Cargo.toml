@@ -10,9 +10,13 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
 hex = { workspace = true }
+# Each form of a secret's value is overwritten when it is dropped.
+zeroize = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# That the forms of a value are those that other programs make.
+base64 = { workspace = true }
 
 [lints.rust]
 # CI's coverage job builds with `--cfg coverage` (ci.yml), which leaves out

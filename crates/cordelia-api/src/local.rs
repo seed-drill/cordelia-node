@@ -358,6 +358,7 @@ mod tests {
             relays: Default::default(),
             sync_control: Default::default(),
             own_channels: Default::default(),
+            secrets: Default::default(),
             held: Default::default(),
             history: Default::default(),
         })

@@ -141,6 +141,9 @@ impl MadeOf {
             load: _,
             identity: _,
             home_dir: _,
+            // Whether secrets are on: read as the node starts, and by no
+            // answer.
+            secrets: _,
             started_at: _,
             networked: _,
             history: _,

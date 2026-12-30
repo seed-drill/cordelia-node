@@ -582,6 +582,7 @@ const TAKES_AWAY: &[(&str, &str)] = &[
     ("sync::claude", "person::drop_name, where home memory goes"),
     ("sync::unmap", "person::drop_name"),
     ("history::drop_handler", "history::drop_with"),
+    ("secrets::remove", "secrets::remove itself"),
 ];
 
 /// Each other route: it reads, adds, sets something, or sends. What a person
@@ -632,6 +633,11 @@ const TAKES_NOTHING_AWAY: &[&str] = &[
     "messages::summary",
     "recover::look",
     "recover::progress",
+    "secrets::add",
+    "secrets::list",
+    "secrets::names",
+    "secrets::ran",
+    "secrets::references",
     "shared_routes::follow",
     "shared_routes::log",
     "shared_routes::read",
