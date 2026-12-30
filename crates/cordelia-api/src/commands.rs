@@ -40,6 +40,7 @@ use cordelia_crypto::bech32::{decode_public_key, encode_public_key};
 use cordelia_crypto::entry::{CheckedEntry, Entry};
 use cordelia_crypto::fingerprint;
 use cordelia_crypto::statement::Statement;
+use cordelia_storage::db::one_read;
 use cordelia_storage::meta;
 use cordelia_storage::person::{self as held_rows, KeptAddition, State};
 
@@ -47,6 +48,7 @@ use crate::adding::{self, Row, WouldAdd};
 use crate::at_relays;
 use crate::error::ApiError;
 use crate::held;
+use crate::kept_answer::Worked;
 use crate::leaving::{self, Among};
 use crate::look;
 use crate::names;
@@ -140,10 +142,22 @@ pub fn stop_command(os: &str) -> &'static str {
 /// not run as that service. A node that does not stay up says why in its
 /// log, and nowhere else. Every command that names a way to start the node
 /// says this.
+///
+/// **On Linux the service needs the user's own service manager,** and a
+/// machine can start without one, as WSL2 does where it is slow to start
+/// (issue #458). Then `systemctl --user` cannot connect, and a user who
+/// lingers has the manager from the start of the machine.
 pub fn start_says(os: &str) -> String {
+    let no_manager = match os {
+        "macos" => "",
+        _ => {
+            " If systemctl cannot connect to the bus, run sudo loginctl enable-linger $USER, \
+             then restart the machine."
+        }
+    };
     format!(
         "Start it with {}. Where it does not run as the service that the install script set \
-         up, run cordelia start. If it stops again, its log says why.",
+         up, run cordelia start. If it stops again, its log says why.{no_manager}",
         start_command(os)
     )
 }
@@ -277,7 +291,7 @@ fn folders_mapped(conn: &rusqlite::Connection) -> Result<usize, ApiError> {
 
 /// The relays that this node is connected to now, each by the address it
 /// is reached at and its node key.
-fn relays_reached(state: &AppState) -> Vec<(String, [u8; 32])> {
+pub(crate) fn relays_reached(state: &AppState) -> Vec<(String, [u8; 32])> {
     let peers = state.peers.read().unwrap_or_else(|e| e.into_inner());
     peers
         .iter()
@@ -340,10 +354,15 @@ fn waiting(state: &AppState) -> Result<Vec<serde_json::Value>, ApiError> {
     let relays = relays_reached(state);
     let named = relays_named(state);
     let conn = db(state);
+    let _one = one_read(&conn);
+    let own = match relays.is_empty() {
+        true => Vec::new(),
+        false => crate::at_relays::channels(&conn, &state.identity).map_err(refused)?,
+    };
     relays
         .iter()
         .map(|(address, key)| {
-            let waits = leaving::waits_at(&conn, &state.identity, key).map_err(refused)?;
+            let waits = leaving::waits_of(&conn, &state.identity, key, &own).map_err(refused)?;
             let names = names_of(&named, key);
             let name = match names[..] {
                 [one] => Some(one),
@@ -431,14 +450,32 @@ fn relays_reached_since(state: &AppState, now: i64) -> Vec<([u8; 32], i64)> {
 /// be sent to a relay the node is connected to: the most that wait at
 /// any one of them. None on a node that follows no phrase, and none
 /// where no relay is connected: what waits then is not known by relay.
-pub fn channels_waiting(state: &AppState) -> u64 {
+///
+/// Says too whether all of it could be read: what could not be is not
+/// counted.
+pub fn channels_waiting(state: &AppState) -> (u64, bool) {
     let relays = relays_reached(state);
-    let conn = db(state);
-    relays
-        .iter()
-        .filter_map(|(_, key)| leaving::waits_at(&conn, &state.identity, key).ok())
-        .max()
-        .unwrap_or(0) as u64
+    channels_waiting_at(&db(state), &state.identity, &relays)
+}
+
+/// [`channels_waiting`], at `relays`, those reached.
+pub(crate) fn channels_waiting_at(
+    conn: &rusqlite::Connection,
+    identity: &cordelia_crypto::identity::NodeIdentity,
+    relays: &[(String, [u8; 32])],
+) -> (u64, bool) {
+    let _one = one_read(conn);
+    let Ok(own) = crate::at_relays::channels(conn, identity) else {
+        return (0, false);
+    };
+    let (mut most, mut whole) = (0, true);
+    for (_, key) in relays {
+        match leaving::waits_of(conn, identity, key, &own) {
+            Ok(waits) => most = most.max(waits),
+            Err(_) => whole = false,
+        }
+    }
+    (most as u64, whole)
 }
 
 /// What this device has still to send, by name (decision 2026-10-04
@@ -459,6 +496,7 @@ fn names_sent(state: &AppState) -> Result<serde_json::Value, ApiError> {
         .collect();
     let reached_since = relays_reached_since(state, now());
     let conn = db(state);
+    let _one = one_read(&conn);
     let names = leaving::names_to_go(&conn, &state.identity, &relays).map_err(refused)?;
     // Since when the first of what is still to go has waited: at each
     // relay, from the later of when it was stored and when that relay
@@ -534,12 +572,32 @@ pub async fn list(
     body: Option<web::Json<ListRequest>>,
 ) -> Result<HttpResponse, ApiError> {
     asked(&req, &state)?;
+    // What a command asks before its yes is not kept.
+    if body.is_some_and(|request| request.sent_to_no_relay) {
+        return Ok(HttpResponse::Ok().json(list_said(&state, true)?));
+    }
+    let kept = &state.own_channels.kept_answers().devices;
+    let says = || {
+        Ok(Worked {
+            says: list_said(&state, false)?,
+            whole: true,
+        })
+    };
+    Ok(kept.answer(&state, says)?.0)
+}
+
+/// What [`list`] answers, worked out now.
+fn list_said(
+    state: &web::Data<AppState>,
+    sent_to_no_relay: bool,
+) -> Result<serde_json::Value, ApiError> {
     let at = state.own_channels.read();
-    let not_read = crate::shared_anew::resets_not_read_now(&state).map_err(refused)?;
-    let connected = crate::sharing::connected_relays(&state);
+    let not_read = crate::shared_anew::resets_not_read_now(state).map_err(refused)?;
+    let connected = crate::sharing::connected_relays(state);
     let (seen, sync_on, folders, filled) = {
-        let conn = db(&state);
+        let conn = db(state);
         let mut seen = look::look(&conn, &state.identity, &at, now()).map_err(refused)?;
+        let _one = one_read(&conn);
         // What the last removal reset, and whether a relay may still answer
         // for it (decision 2026-10-24 (removal), rule 23).
         seen.shared_made_anew = crate::shared_anew::made_at_the_last_removal(
@@ -554,7 +612,7 @@ pub async fn list(
             seen,
             sync_is_on(&conn)?,
             folders_mapped(&conn)?,
-            personal_channel(&conn)?,
+            personal_channel(state, &conn)?,
         )
     };
     let mut answer = serde_json::to_value(&seen).map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -563,7 +621,7 @@ pub async fn list(
     // change only once it has been connected for some minutes (decision
     // 2026-10-04 §10.1).
     let at_now = std::time::Instant::now();
-    let dial = dial_of(&state, &at);
+    let dial = dial_of(state, &at);
     for (at, relay) in answer["relays"]
         .as_array_mut()
         .into_iter()
@@ -583,16 +641,16 @@ pub async fn list(
     // What the personal channel holds, as the last cycle that read it
     // found (decision 2026-10-19 §2, rule 5): nothing is summed here.
     answer["personal_channel"] = filled;
-    if body.is_some_and(|request| request.sent_to_no_relay) {
+    if sent_to_no_relay {
         let (versions, of_names) =
-            crate::names::waits_in_every_name(&db(&state), &state.identity).map_err(refused)?;
+            crate::names::waits_in_every_name(&db(state), &state.identity).map_err(refused)?;
         answer["sent_to_no_relay"] = json!({ "versions": versions, "names": of_names });
-        answer["shared_goes"] = shared_goes(&db(&state)).map_err(refused)?;
+        answer["shared_goes"] = shared_goes(&db(state)).map_err(refused)?;
     }
-    answer["waiting"] = waiting(&state)?.into();
-    answer["not_reached"] = not_reached(&state, &at).into();
+    answer["waiting"] = waiting(state)?.into();
+    answer["not_reached"] = not_reached(state, &at).into();
     // What it has still to send, by name: a status says it in a line.
-    let names = names_sent(&state)?;
+    let names = names_sent(state)?;
     let to_go: Vec<&str> = names["to_go"]
         .as_array()
         .into_iter()
@@ -611,7 +669,7 @@ pub async fn list(
         }
     }
     answer["names"] = names;
-    Ok(HttpResponse::Ok().json(answer))
+    Ok(answer)
 }
 
 /// What the device shares and follows, that goes where it begins again
@@ -640,10 +698,11 @@ fn shared_goes(conn: &rusqlite::Connection) -> Result<serde_json::Value, PersonE
 /// What the personal channel holds, from the report of the last sync
 /// cycle that the node stored (decision 2026-10-19 §2, rules 2 and 5):
 /// null where there is none.
-fn personal_channel(conn: &rusqlite::Connection) -> Result<serde_json::Value, ApiError> {
-    let report: Option<serde_json::Value> =
-        meta::get(conn, meta::SYNC_CLAUDE_REPORT)?.and_then(|r| serde_json::from_str(&r).ok());
-    Ok(report
+fn personal_channel(
+    state: &AppState,
+    conn: &rusqlite::Connection,
+) -> Result<serde_json::Value, ApiError> {
+    Ok(crate::sync::last_report(state, conn)?
         .and_then(|report| report.get("personal_channel").cloned())
         .unwrap_or(serde_json::Value::Null))
 }
@@ -1760,7 +1819,7 @@ mod tests {
             Ok(names)
         };
         // No relay is connected: nothing is known to wait anywhere.
-        assert_eq!(channels_waiting(&state), 0);
+        assert_eq!(channels_waiting(&state), (0, true));
         assert_eq!(
             names_sent(&state).unwrap(),
             json!({ "sent": ["lab", "team"], "to_go": [], "carried_to_go": [] })
@@ -1770,7 +1829,7 @@ mod tests {
         connected(&state, &relay, "relay.example:9474");
         // The personal channel and both names wait there. Of the names,
         // the one that a carry holds is said apart too.
-        assert_eq!(channels_waiting(&state), 3);
+        assert_eq!(channels_waiting(&state), (3, true));
         assert_eq!(
             names_sent(&state).unwrap(),
             json!({ "sent": [], "to_go": ["lab", "team"], "carried_to_go": ["team"] })
@@ -1780,7 +1839,7 @@ mod tests {
             let lab = held_rows::channel_of_name(&conn, "lab").unwrap().unwrap();
             kept_rows::sent(&conn, &relay, &lab, i64::MAX / 2).unwrap();
         }
-        assert_eq!(channels_waiting(&state), 2);
+        assert_eq!(channels_waiting(&state), (2, true));
         assert_eq!(
             names_sent(&state).unwrap(),
             json!({ "sent": ["lab"], "to_go": ["team"], "carried_to_go": ["team"] })
@@ -1788,7 +1847,7 @@ mod tests {
         // With a second relay, at which more waits: what is counted is
         // the most that wait at any one of them.
         connected(&state, &[8u8; 32], "other.example:9474");
-        assert_eq!(channels_waiting(&state), 3);
+        assert_eq!(channels_waiting(&state), (3, true));
         assert_eq!(
             names_sent(&state).unwrap(),
             json!({ "sent": [], "to_go": ["lab", "team"], "carried_to_go": ["team"] })
@@ -1864,8 +1923,24 @@ mod tests {
         peers[0].role = "node".into();
         peers[1].role = "node".into();
         drop(peers);
-        assert_eq!(channels_waiting(&state), 0);
+        assert_eq!(channels_waiting(&state), (0, true));
         assert!(since(&state).is_null());
+        // What could not be read is not counted, and that is said.
+        for peer in state.peers.write().unwrap().iter_mut() {
+            peer.role = "relay".into();
+        }
+        let waits = channels_waiting(&state);
+        assert_eq!(waits, (2, true));
+        let rename = |from: &str, to: &str| {
+            let rename = format!("ALTER TABLE {from} RENAME TO {to}");
+            state.db.lock().unwrap().execute_batch(&rename).unwrap();
+        };
+        for table in ["person_names", "at_relays_refused"] {
+            rename(table, "elsewhere");
+            assert_eq!(channels_waiting(&state), (0, false), "{table}");
+            rename("elsewhere", table);
+            assert_eq!(channels_waiting(&state), waits, "{table}");
+        }
     }
 
     /// A command that makes a change is handed the names that the
@@ -2051,19 +2126,26 @@ exit 0"#,
     #[test]
     fn test_the_sentence_that_starts_a_node_names_the_service_of_each_system() {
         let systems = [
-            ("linux", "systemctl --user start cordelia"),
+            (
+                "linux",
+                "systemctl --user start cordelia",
+                " If systemctl cannot connect to the bus, run sudo loginctl enable-linger $USER, \
+                 then restart the machine.",
+            ),
             (
                 "macos",
                 "launchctl load ~/Library/LaunchAgents/ai.seeddrill.cordelia.plist",
+                "",
             ),
         ];
-        for (os, start) in systems {
+        for (os, start, no_manager) in systems {
             assert_eq!(start_command(os), start);
             assert_eq!(
                 start_says(os),
                 format!(
                     "Start it with {start}. Where it does not run as the service that the install \
-                     script set up, run cordelia start. If it stops again, its log says why."
+                     script set up, run cordelia start. If it stops again, its log says \
+                     why.{no_manager}"
                 )
             );
             assert!(!start_says(os).starts_with("Start it with cordelia start"));
@@ -2093,6 +2175,7 @@ exit 0"#,
             unreachable_secs: None,
             last_tried_secs: None,
             error: None,
+            another_version: false,
             tried: Default::default(),
             connection: None,
         };
@@ -2144,6 +2227,7 @@ exit 0"#,
             unreachable_secs: None,
             last_tried_secs: None,
             error: None,
+            another_version: false,
             tried: Default::default(),
             connection,
         };
@@ -2189,6 +2273,7 @@ exit 0"#,
                 unreachable_secs: None,
                 last_tried_secs: None,
                 error: None,
+                another_version: false,
                 tried: Default::default(),
                 connection,
             };
@@ -2241,6 +2326,7 @@ exit 0"#,
             unreachable_secs: None,
             last_tried_secs: None,
             error: None,
+            another_version: false,
             tried: Default::default(),
             connection: None,
         };
@@ -2304,6 +2390,7 @@ exit 0"#,
             unreachable_secs: None,
             last_tried_secs: None,
             error: None,
+            another_version: false,
             tried,
             connection: None,
         };

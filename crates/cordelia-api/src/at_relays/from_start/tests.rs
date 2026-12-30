@@ -10,7 +10,8 @@ use cordelia_crypto::entry::{CheckedEntry, Entry, Value};
 use super::super::{Batch, Most, PageTaken, Places, Pushed, Which, channels, sent, take_page};
 use super::super::{not_held_at, place, to_send};
 use crate::publish::{PlannedAgainst, Published, Write, publish};
-use crate::several::{Machine, Several};
+use crate::several::{EACH_UNREADABLE, Machine, Several, no_version};
+use crate::take::{NotTaken, Taken, take};
 
 mod histories;
 
@@ -494,4 +495,716 @@ fn a_channel_whose_read_never_ends_keeps_no_other_waiting() {
     assert_eq!(begins(later), Some(lab.id));
     assert_eq!(begins(later), None);
     assert!(begins(later + WEEK).is_some());
+}
+
+/// Each of `entries`, given to `on` as from outside at `now`.
+fn given(on: &Machine, entries: &[&CheckedEntry], now: i64) {
+    for entry in entries {
+        let taken = take(&on.conn, &on.identity, entry, now).unwrap();
+        assert!(matches!(taken, Taken::Own { .. }), "{taken:?}");
+    }
+}
+
+/// What `on` holds of `lab` that it signed itself.
+fn its_own(on: &Machine) -> Vec<CheckedEntry> {
+    let mut held = on.stored_in(&on.own("lab"));
+    held.retain(|entry| entry.author == on.key());
+    held
+}
+
+/// **An entry that is no version holds nothing back that a device carried**
+/// (decision 2026-10-04 §2.3, §7.3). Device 2 was off at a change, with an
+/// edit and a delete that nobody else has. A device that counts, taken over,
+/// has put an entry that nobody can read in each of those slots meanwhile,
+/// far above.
+///
+/// What device 2 carried is sent, at its own revision, and is what every other
+/// device reads below that entry.
+#[test]
+fn an_entry_that_is_no_version_holds_back_nothing_that_was_carried() {
+    for how in EACH_UNREADABLE {
+        let mut s = Several::of_one_person(4);
+        s.hold(&[0, 1, 2, 3], "lab");
+        s.write(0, "lab", "edited.md", "first");
+        s.write(0, "lab", "gone.md", "to be deleted");
+        s.meet(&[0, 1, 2, 3]);
+        s.write(2, "lab", "edited.md", "written while off");
+        deletes(&mut s, 2, "gone.md");
+        let change = s.change(0, &[0, 1, 2, 3], &[]);
+        s.pass(0, 1);
+        s.pass(0, 3);
+        let lab_now = s[0].own("lab");
+        let planted = ["edited.md", "gone.md"]
+            .map(|file| no_version(&lab_now, &s[1].identity, file, 60, how));
+
+        // Device 2 is back. It applies the change, and reads the relay.
+        let now = s.tick();
+        take(&s[2].conn, &s[2].identity, &change, now).unwrap();
+        let on = &s[2];
+        let channel = lab(on);
+        let carried = its_own(on);
+        assert_eq!(carried.len(), 2);
+        let mut holding = s[0].stored_in(&lab_now);
+        holding.extend(planted.iter().cloned());
+        let handed: Vec<&CheckedEntry> = holding.iter().collect();
+        assert_eq!(reads_from_the_start(on, &RELAY, &channel, &handed, now), 0);
+        for relay in [&RELAY, &OTHER_RELAY] {
+            assert!(super::super::carried_waits_at(&on.conn, &on.identity, relay).unwrap());
+            let sent = sends_all(on, relay, &channel);
+            for entry in &carried {
+                assert!(sent.contains(&entry.id()), "{how:?}");
+            }
+        }
+        // At the revision it had, below what was planted.
+        assert_eq!(
+            carried.iter().map(|entry| entry.rev).collect::<Vec<_>>(),
+            [2, 2]
+        );
+
+        // Device 0 takes all of it, and reads device 2's edit and delete.
+        let all: Vec<&CheckedEntry> = planted.iter().chain(&carried).collect();
+        given(&s[0], &all, now);
+        assert_eq!(
+            s[0].text("lab", "edited.md").as_deref(),
+            Some("written while off")
+        );
+        assert_eq!(
+            s[0].slot("lab", "gone.md").current.unwrap().value,
+            Value::Delete
+        );
+    }
+}
+
+/// **Two devices that carried one file do not climb over each other, nor
+/// over what was planted:** the first to send it sends it, once. The other
+/// finds it at the relay, and sends nothing. Nothing gets a new revision.
+#[test]
+fn two_devices_that_carried_a_file_below_a_planted_entry_send_it_once() {
+    for how in EACH_UNREADABLE {
+        let mut s = Several::of_one_person(3);
+        s.hold(&[0, 1, 2], "lab");
+        s.write(0, "lab", "a.md", "the text");
+        s.meet(&[0, 1, 2]);
+        let change = s.change(0, &[0, 1, 2], &[]);
+        let now = s.tick();
+        for n in [1, 2] {
+            take(&s[n].conn, &s[n].identity, &change, now).unwrap();
+        }
+        let planted = no_version(&s[0].own("lab"), &s[1].identity, "a.md", 60, how);
+        let (first, second) = (&s[0], &s[2]);
+        given(first, &[&planted], now);
+        let sent = sends_all(first, &RELAY, &lab(first));
+        let its = its_own(first);
+        assert!(sent.contains(&its[0].id()), "{how:?}");
+        given(second, &[&planted, &its[0]], now);
+        let sent = sends(second, &RELAY, &lab(second), Which::Carried);
+        assert!(sent.entries.is_empty(), "{how:?}");
+        // And so at any later pass, on both, and once a week.
+        for on in [first, second] {
+            sends_all(on, &RELAY, &lab(on));
+            for at in 1..4 {
+                let handed = [&planted, &its[0]];
+                let lacked = reads_from_the_start(on, &RELAY, &lab(on), &handed, now + at * WEEK);
+                assert_eq!(lacked, 0);
+                assert!(sends_all(on, &RELAY, &lab(on)).is_empty());
+            }
+            assert_eq!(on.slot("lab", "a.md").current.unwrap().rev, 1);
+            assert_eq!(on.text("lab", "a.md").as_deref(), Some("the text"));
+        }
+    }
+}
+
+/// **What was held back is sent once what it was held back for stands no
+/// more** (decision 2026-10-04 §7.3). Device 1 is first to send what every
+/// device carried, and device 2 holds its own copy back. Then device 1's key
+/// signs an entry that nobody can read, which takes the place of the one copy
+/// that the relays have.
+///
+/// Device 2 sends the copy that it holds, at once and at each relay: that very
+/// entry, at its own revision. It writes nothing, and it does so once.
+#[test]
+fn what_was_held_back_is_sent_once_what_covered_it_cannot_be_read() {
+    for how in EACH_UNREADABLE {
+        let mut s = Several::of_one_person(4);
+        s.hold(&[0, 1, 2, 3], "lab");
+        s.write(0, "lab", "a.md", "the text");
+        s.write(0, "lab", "b.md", "another");
+        s.meet(&[0, 1, 2, 3]);
+        let change = s.change(0, &[0, 1, 2, 3], &[]);
+        let now = s.tick();
+        for n in [1, 2, 3] {
+            take(&s[n].conn, &s[n].identity, &change, now).unwrap();
+        }
+        let on = &s[2];
+        let first = its_own(&s[1]);
+        given(on, &first.iter().collect::<Vec<_>>(), now);
+        for relay in [&RELAY, &OTHER_RELAY] {
+            let sent = sends_all(on, relay, &lab(on));
+            assert!(its_own(on).iter().all(|its| !sent.contains(&its.id())));
+        }
+        // While a third device's copy stands too, nothing is sent.
+        let of = &on.own("lab");
+        let third = its_own(&s[3]);
+        let of_b = |entry: &&CheckedEntry| entry.slot == on.slot_of("lab", "b.md");
+        given(on, &[third.iter().find(of_b).unwrap()], now);
+        for file in ["a.md", "b.md"] {
+            let entry = no_version(of, &s[1].identity, file, 60, how);
+            given(on, &[&entry], now);
+        }
+        let before = its_own(on);
+        let its = |entry: &&CheckedEntry| entry.slot == on.slot_of("lab", "a.md");
+        let its = before.iter().find(its).unwrap();
+        for relay in [&RELAY, &OTHER_RELAY] {
+            let sent = sends_all(on, relay, &lab(on));
+            assert!(sent.contains(&its.id()), "{how:?}");
+            let own = before.iter().filter(|entry| sent.contains(&entry.id()));
+            assert_eq!(own.count(), 1, "{how:?}");
+        }
+        // Another such entry over the first has nothing sent again.
+        given(on, &[&no_version(of, &s[1].identity, "a.md", 61, how)], now);
+        let sent = sends_all(on, &RELAY, &lab(on));
+        assert!(!sent.contains(&its.id()), "{how:?}");
+        assert_eq!(its_own(on), before, "nothing was written");
+        assert_eq!(on.slot("lab", "a.md").current.unwrap().rev, 1);
+    }
+}
+
+/// The weekly read passes over what cannot be read too: a relay that lacks
+/// what this device sent, or held back before it knew better, is sent it
+/// though such an entry stands above. A version above it still keeps it back.
+#[test]
+fn an_entry_that_cannot_be_read_keeps_nothing_from_the_weekly_read() {
+    for how in EACH_UNREADABLE {
+        let mut s = Several::of_one_person(2);
+        s.hold(&[0, 1], "lab");
+        s.write(0, "lab", "sent.md", "of this device");
+        s.write(0, "lab", "newer.md", "of this device");
+        s.meet(&[0, 1]);
+        let newer = s.write(1, "lab", "newer.md", "written over");
+        let now = s.tick();
+        let on = &s[0];
+        sends_all(on, &RELAY, &lab(on));
+        let of = &on.own("lab");
+        let over = no_version(of, &s[1].identity, "sent.md", 60, how);
+        given(on, &[&newer, &over], now);
+        sends_all(on, &RELAY, &lab(on));
+        let handed = [&newer, &over];
+        let lacked = reads_from_the_start(on, &RELAY, &lab(on), &handed, now + WEEK);
+        assert_eq!(lacked, 1, "{how:?}");
+        let sent = sends_all(on, &RELAY, &lab(on));
+        let its = its_own(on);
+        let its = its.iter().find(|its| its.slot == over.slot).unwrap();
+        assert_eq!(sent, BTreeSet::from([its.id()]), "{how:?}");
+    }
+
+    // What it carried and held back, where the entry that nobody can read
+    // was in its store before this rule.
+    let mut s = Several::of_one_person(2);
+    s.hold(&[0, 1], "lab");
+    s.write(0, "lab", "a.md", "the text");
+    s.meet(&[0, 1]);
+    let change = s.change(0, &[0, 1], &[]);
+    let now = s.tick();
+    take(&s[1].conn, &s[1].identity, &change, now).unwrap();
+    let on = &s[0];
+    given(on, &[&its_own(&s[1])[0]], now);
+    sends_all(on, &RELAY, &lab(on));
+    let over = no_version(
+        &on.own("lab"),
+        &s[1].identity,
+        "a.md",
+        60,
+        EACH_UNREADABLE[0],
+    );
+    entries::store(&on.conn, &over, now).unwrap();
+    let lacked = reads_from_the_start(on, &RELAY, &lab(on), &[&over], now + WEEK);
+    assert_eq!(lacked, 1);
+}
+
+/// A revision in a band above that of change 2, which no entry may have there.
+const ABOVE: u64 = (3 << cordelia_core::protocol::REV_COUNT_BITS) + 1;
+
+/// `count` devices of one person that each carried `a.md`, which holds "the old
+/// text", into change 2.
+fn that_carried(count: u16) -> Several {
+    let all: Vec<usize> = (0..usize::from(count)).collect();
+    let mut s = Several::of_one_person(count);
+    s.hold(&all, "lab");
+    s.write(0, "lab", "a.md", "the old text");
+    s.meet(&all);
+    let change = s.change(0, &all, &[]);
+    let now = s.tick();
+    for on in &s.machines[1..] {
+        take(&on.conn, &on.identity, &change, now).unwrap();
+    }
+    s
+}
+
+/// `relay` hands `on` a page of `entries`, after which nothing is left.
+fn hands(on: &Machine, relay: &[u8; 32], entries: &[&CheckedEntry], now: i64) {
+    let entries: Vec<CheckedEntry> = entries.iter().map(|entry| (*entry).clone()).collect();
+    let page = Page {
+        relay,
+        channel: &lab(on),
+        entries: &entries,
+        mark: MARK,
+        next: entries.len() as u64,
+    };
+    takes(on, &page, now);
+}
+
+/// Whether `on` sends `relay`, of all that waits for it, its own entry `mine`.
+fn goes(on: &Machine, relay: &[u8; 32], mine: &CheckedEntry) -> bool {
+    sends_all(on, relay, &lab(on)).contains(&mine.id())
+}
+
+/// The one entry of `lab` that `on` signed.
+fn mine(on: &Machine) -> CheckedEntry {
+    let [mine] = its_own(on).try_into().unwrap();
+    mine
+}
+
+/// Device 2 holds its copy of `a.md` back at RELAY, since device 1's stands
+/// there, and has not come to send OTHER_RELAY what it carried.
+fn holds_back(s: &Several) {
+    let (on, now) = (&s[2], s.now);
+    let first = mine(&s[1]);
+    for relay in [&RELAY, &OTHER_RELAY] {
+        hands(on, relay, &[&first], now);
+    }
+    assert!(!goes(on, &RELAY, &mine(on)));
+}
+
+/// **One that this device refuses holds back nothing either** (decision
+/// 2026-10-04 §2.3): an entry in a band above the statement's, which a relay
+/// keeps in the place of what that device wrote. This device's store still has
+/// the other, and so cannot say what the relays lack. What it carried goes to
+/// each relay: one where it was held back, one that it is still to come to, and
+/// one that hands the entry in its first page. So it does where a third device's
+/// copy stands here, since that one can be gone in the same way.
+#[test]
+fn what_was_held_back_is_sent_once_a_relay_hands_one_above_the_statement() {
+    const THIRD_RELAY: [u8; 32] = [0xa3; 32];
+    for beside in [false, true] {
+        let s = that_carried(4);
+        holds_back(&s);
+        let (on, now) = (&s[2], s.now);
+        if beside {
+            hands(on, &OTHER_RELAY, &[&mine(&s[3])], now);
+        }
+        let its = mine(on);
+        let before = on.stored_in(&on.own("lab"));
+        let of = &on.own("lab");
+        let over = no_version(of, &s[1].identity, "a.md", ABOVE, EACH_UNREADABLE[0]);
+        assert_eq!(
+            take(&on.conn, &on.identity, &over, now).unwrap(),
+            Taken::Refused(NotTaken::BandAboveTheStatements)
+        );
+        for relay in [&RELAY, &OTHER_RELAY] {
+            assert!(goes(on, relay, &its), "{beside}");
+            assert!(!goes(on, relay, &its), "{beside}: once");
+        }
+        hands(on, &THIRD_RELAY, &[&over], now);
+        assert!(goes(on, &THIRD_RELAY, &its), "{beside}");
+        // Nothing was written, and the store has what it had.
+        assert_eq!(on.stored_in(&on.own("lab")), before);
+        // A relay that lost the copy hands that entry again once a week.
+        assert_eq!(
+            reads_from_the_start(on, &RELAY, &lab(on), &[&over], now + WEEK),
+            0
+        );
+        assert!(goes(on, &RELAY, &its), "{beside}");
+    }
+
+    // Under this device's own key a relay keeps that entry above all of its own.
+    let s = that_carried(4);
+    holds_back(&s);
+    let on = &s[2];
+    let of = &on.own("lab");
+    let own = no_version(of, &on.identity, "a.md", ABOVE, EACH_UNREADABLE[0]);
+    hands(on, &RELAY, &[&own], s.now);
+    assert!(!goes(on, &RELAY, &mine(on)));
+}
+
+/// **A text that was deleted or written over does not come back by an entry that
+/// nobody can read** (decision 2026-10-04 §7.3). Device 1 writes over `a.md`, or
+/// deletes it, and device 2 takes that. Then device 1's key signs such an entry
+/// in its place. The copy of the old text that device 2 held back stays here: at
+/// that moment, at a relay that it is still to come to, and at the weekly read.
+/// So it does where one that this device refuses comes, before or after.
+#[test]
+fn a_text_that_was_written_over_or_deleted_is_not_sent_below_what_nobody_can_read() {
+    for (deleted, revs) in [true, false].into_iter().flat_map(|deleted| {
+        [
+            (deleted, &[60][..]),
+            (deleted, &[60, ABOVE]),
+            (deleted, &[ABOVE]),
+        ]
+    }) {
+        for how in EACH_UNREADABLE {
+            let mut s = that_carried(4);
+            holds_back(&s);
+            let last = match deleted {
+                true => deletes(&mut s, 1, "a.md"),
+                false => s.write(1, "lab", "a.md", "the newest text"),
+            };
+            let (on, now) = (&s[2], s.now);
+            let its = mine(on);
+            given(on, &[&last], now);
+            assert!(!goes(on, &RELAY, &its));
+            let of = &on.own("lab");
+            let over = revs
+                .iter()
+                .map(|rev| no_version(of, &s[1].identity, "a.md", *rev, how));
+            let over: Vec<CheckedEntry> = over.collect();
+            for entry in &over {
+                take(&on.conn, &on.identity, entry, now).unwrap();
+            }
+            let what = format!("deleted {deleted}, {revs:?}, {how:?}");
+            assert!(!goes(on, &RELAY, &its), "at once: {what}");
+            assert!(!goes(on, &OTHER_RELAY, &its), "at a later relay: {what}");
+            let handed = [over.last().unwrap()];
+            for relay in [&RELAY, &OTHER_RELAY] {
+                let lacked = reads_from_the_start(on, relay, &lab(on), &handed, now + WEEK);
+                assert_eq!(lacked, 0, "{what}");
+                assert!(!goes(on, relay, &its), "once a week: {what}");
+            }
+        }
+    }
+}
+
+/// **A text that was brought back is the newest, and goes.** Device 1 writes over
+/// `a.md`, or deletes it, and then writes the old text again: the very text that
+/// device 2 carried. The chain of that version names it further back, but it is
+/// no older text. Once that version has lost its place, device 2's copy goes to
+/// each relay.
+#[test]
+fn a_text_that_was_brought_back_is_sent_below_what_nobody_can_read() {
+    for (deleted, how) in [true, false]
+        .into_iter()
+        .flat_map(|deleted| EACH_UNREADABLE.map(|how| (deleted, how)))
+    {
+        let mut s = that_carried(4);
+        holds_back(&s);
+        match deleted {
+            true => deletes(&mut s, 1, "a.md"),
+            false => s.write(1, "lab", "a.md", "something else"),
+        };
+        let back = s.write(1, "lab", "a.md", "the old text");
+        let now = s.tick();
+        let on = &s[2];
+        given(on, &[&back], now);
+        let its = mine(on);
+        assert!(!goes(on, &RELAY, &its));
+        let over = no_version(&on.own("lab"), &s[1].identity, "a.md", 60, how);
+        given(on, &[&over], now);
+        let what = format!("deleted {deleted}, {how:?}");
+        assert!(goes(on, &RELAY, &its), "{what}");
+        assert!(goes(on, &OTHER_RELAY, &its), "{what}");
+        let lacked = reads_from_the_start(on, &RELAY, &lab(on), &[&over], now + WEEK);
+        assert_eq!(lacked, 1, "{what}");
+    }
+}
+
+/// **No text that this device alone has is kept from a relay so.** Device 2 was
+/// off, and wrote `a.md` while device 1 wrote it twice: device 1's version stands
+/// above, and does not say that it was written over device 2's. Whether or not a
+/// folder took it, and whatever copy it kept beside the file, once that version
+/// has lost its place device 2's own text goes to each relay.
+#[test]
+fn a_text_that_was_made_apart_from_the_version_above_it_is_sent() {
+    for how in EACH_UNREADABLE {
+        let mut s = Several::of_one_person(3);
+        s.hold(&[0, 1, 2], "lab");
+        s.write(0, "lab", "a.md", "the old text");
+        s.meet(&[0, 1, 2]);
+        s.write(1, "lab", "a.md", "apart");
+        s.write(1, "lab", "a.md", "and again");
+        s.write(2, "lab", "a.md", "nobody else has this");
+        let change = s.change(0, &[0, 1, 2], &[]);
+        let now = s.tick();
+        for n in [1, 2] {
+            take(&s[n].conn, &s[n].identity, &change, now).unwrap();
+        }
+        let on = &s[2];
+        let its = mine(on);
+        assert_eq!((its.rev, mine(&s[1]).rev), (2, 3));
+        // A version above keeps it back, as at every carry.
+        holds_back(&s);
+        let over = no_version(&on.own("lab"), &s[1].identity, "a.md", 60, how);
+        given(on, &[&over], now);
+        assert!(goes(on, &RELAY, &its), "{how:?}");
+        assert!(goes(on, &OTHER_RELAY, &its), "{how:?}");
+        let lacked = reads_from_the_start(on, &RELAY, &lab(on), &[&over], now + WEEK);
+        assert_eq!(lacked, 1, "{how:?}");
+        assert!(goes(on, &RELAY, &its), "{how:?}");
+    }
+}
+
+/// A delete that this device carried is sent again below such an entry, though
+/// the file was made again over it: it brings no text back.
+#[test]
+fn a_delete_that_was_carried_is_sent_below_what_nobody_can_read() {
+    let mut s = Several::of_one_person(3);
+    s.hold(&[0, 1, 2], "lab");
+    s.write(0, "lab", "a.md", "the old text");
+    deletes(&mut s, 0, "a.md");
+    s.meet(&[0, 1, 2]);
+    let change = s.change(0, &[0, 1, 2], &[]);
+    let now = s.tick();
+    for n in [1, 2] {
+        take(&s[n].conn, &s[n].identity, &change, now).unwrap();
+    }
+    holds_back(&s);
+    let anew = s.write(1, "lab", "a.md", "made again");
+    let (on, now) = (&s[2], s.now);
+    let over = no_version(
+        &on.own("lab"),
+        &s[1].identity,
+        "a.md",
+        60,
+        EACH_UNREADABLE[0],
+    );
+    given(on, &[&anew, &over], now);
+    assert!(goes(on, &OTHER_RELAY, &mine(on)));
+}
+
+/// **A version that lost a tie loses its place as the current one does.** Device
+/// 2 held its copy back for device 1's entry of that very version. A version
+/// made apart at the same revision then ranks above both. When an entry that
+/// nobody can read takes the place of device 1's, no relay has that version any
+/// more, and device 2 sends it.
+#[test]
+fn a_version_that_lost_a_tie_is_sent_once_its_other_copy_is_gone() {
+    let mut s = that_carried(4);
+    holds_back(&s);
+    let now = s.tick();
+    let on = &s[2];
+    let its = mine(on);
+    let of = &on.own("lab");
+    // Whichever of these ranks above the text at revision 1.
+    let ranks = |n: &u32| {
+        let hash = |said: &str| cordelia_crypto::sha256(said.as_bytes());
+        hash(&format!("apart {n}")) > hash("the old text")
+    };
+    let said = format!("apart {}", (0..).find(ranks).unwrap());
+    let apart = crate::several::entry_by(
+        &s[3].identity,
+        of,
+        1,
+        "a.md",
+        Value::Text(said.clone()),
+        &[],
+    );
+    given(on, &[&apart], now);
+    let slot = on.slot("lab", "a.md");
+    assert_eq!(slot.current.unwrap().value, Value::Text(said));
+    assert_eq!(slot.lost.len(), 1);
+    assert!(!goes(on, &RELAY, &its));
+    let over = no_version(of, &s[1].identity, "a.md", 60, EACH_UNREADABLE[0]);
+    given(on, &[&over], now);
+    assert!(goes(on, &RELAY, &its));
+}
+
+/// This device's own later edit goes out, whatever stood above what it carried
+/// and whatever nobody can read stands above the edit: and again where a relay
+/// lacks it.
+#[test]
+fn an_edit_made_over_the_version_that_stood_above_is_sent() {
+    for how in EACH_UNREADABLE {
+        let mut s = that_carried(3);
+        holds_back(&s);
+        let newest = s.write(1, "lab", "a.md", "the newest text");
+        let now = s.tick();
+        given(&s[2], &[&newest], now);
+        let edit = s.write(2, "lab", "a.md", "mine, over that");
+        let on = &s[2];
+        let over = no_version(&on.own("lab"), &s[1].identity, "a.md", 60, how);
+        given(on, &[&over], now);
+        for relay in [&RELAY, &OTHER_RELAY] {
+            assert!(goes(on, relay, &edit), "{how:?}");
+            let lacked = reads_from_the_start(on, relay, &lab(on), &[&over], now + WEEK);
+            assert_eq!(lacked, 1, "{how:?}");
+            assert!(goes(on, relay, &edit), "{how:?}");
+        }
+    }
+}
+
+/// **With nothing unreadable, a relay that lost its store gets every file**, from
+/// a device that carried and wrote some of them and from one that only received
+/// them: also a file whose newest version came from another device, over the copy
+/// that was held back here.
+#[test]
+fn a_relay_that_lost_its_store_is_sent_every_file_by_any_device() {
+    for by in [0, 2, 3] {
+        let mut s = that_carried(3);
+        for file in ["b.md", "c.md"] {
+            s.write(2, "lab", file, "of device 2");
+        }
+        s.meet(&[0, 1, 2]);
+        s.write(1, "lab", "a.md", "the newest text");
+        s.write(1, "lab", "b.md", "over that");
+        deletes(&mut s, 1, "c.md");
+        // One that came after the change, and carried nothing.
+        s.machines.push(Machine::new(3));
+        s.add(0, 3);
+        s.hold(&[3], "lab");
+        s.meet(&[0, 1, 2, 3]);
+        let on = &s[by];
+        sends_all(on, &RELAY, &lab(on));
+        holds_none(on, &lab(on), s.now);
+        let sent = sends_all(on, &RELAY, &lab(on));
+        let at_the_relay = stored(on).into_iter().filter(|it| sent.contains(&it.id()));
+        let at_the_relay: Vec<CheckedEntry> = at_the_relay.collect();
+
+        s.machines.push(Machine::new(4));
+        s.add(0, 4);
+        s.hold(&[4], "lab");
+        let new = &s[4];
+        given(new, &at_the_relay.iter().collect::<Vec<_>>(), s.now);
+        let read = ["a.md", "b.md", "c.md"].map(|file| new.text("lab", file));
+        let read = read.each_ref().map(|text| text.as_deref());
+        let deleted = s[by].text("lab", "c.md");
+        assert_eq!(
+            read,
+            [
+                Some("the newest text"),
+                Some("over that"),
+                deleted.as_deref()
+            ],
+            "{by}"
+        );
+        assert_eq!(
+            new.slot("lab", "c.md").current.unwrap().value,
+            Value::Delete
+        );
+    }
+}
+
+/// Device 2 as it is once device 1 wrote over `a.md` and its key then signed what
+/// nobody can read in its place: the old text is the last that device 2 can read,
+/// and is kept back.
+fn after_a_plant_over_a_later_version() -> Several {
+    let mut s = that_carried(4);
+    holds_back(&s);
+    let last = s.write(1, "lab", "a.md", "the newest text");
+    let now = s.tick();
+    let on = &s[2];
+    let of = &on.own("lab");
+    let over = no_version(of, &s[1].identity, "a.md", 60, EACH_UNREADABLE[0]);
+    given(on, &[&last, &over], now);
+    assert!(!goes(on, &RELAY, &mine(on)));
+    s
+}
+
+/// **What stood in the channels that a change left holds nothing back in the ones
+/// that it brings.** After the removal of the device that planted, and after a
+/// change that keeps it, each device sends what it could still read. So it does
+/// where another device's key then signs over the first copy at the relays.
+#[test]
+fn after_a_change_what_stood_above_before_it_holds_nothing_back() {
+    for removed in [&[1][..], &[]] {
+        let mut s = after_a_plant_over_a_later_version();
+        let stay: Vec<usize> = (0..4).filter(|n| !removed.contains(n)).collect();
+        let change = s.change(0, &stay, removed);
+        let now = s.tick();
+        for n in [2, 3] {
+            take(&s[n].conn, &s[n].identity, &change, now).unwrap();
+        }
+        let on = &s[2];
+        let its = mine(on);
+        assert_eq!(on.text("lab", "a.md").as_deref(), Some("the old text"));
+        assert!(goes(on, &RELAY, &its), "{removed:?}");
+        // At another relay device 3 is first with that version. Then its key
+        // signs over it.
+        hands(on, &OTHER_RELAY, &[&mine(&s[3])], now);
+        assert!(!goes(on, &OTHER_RELAY, &its), "{removed:?}");
+        let of = &on.own("lab");
+        let over = no_version(of, &s[3].identity, "a.md", 60, EACH_UNREADABLE[0]);
+        given(on, &[&over], now);
+        assert!(goes(on, &OTHER_RELAY, &its), "{removed:?}");
+    }
+}
+
+/// A device that is restored from a backup of its data goes by what that says.
+/// One from before the later version came sends its copy once the entry that
+/// nobody can read comes. One from after it holds that copy back until the next
+/// change, and then sends what it carries, as every device does.
+#[test]
+fn a_device_restored_from_a_backup_sends_what_the_relays_lack() {
+    let dir = tempfile::tempdir().unwrap();
+    let backed_up = |on: &Machine, name: &str| {
+        let path = dir.path().join(name);
+        let into = path.to_str().unwrap();
+        on.conn.execute("VACUUM INTO ?1", [into]).unwrap();
+        cordelia_storage::db::open(&path).unwrap()
+    };
+    let mut s = that_carried(4);
+    holds_back(&s);
+    let earlier = backed_up(&s[2], "earlier.db");
+    let last = s.write(1, "lab", "a.md", "the newest text");
+    let now = s.tick();
+    let over = no_version(
+        &s[2].own("lab"),
+        &s[1].identity,
+        "a.md",
+        60,
+        EACH_UNREADABLE[0],
+    );
+    given(&s[2], &[&last, &over], now);
+    let later = backed_up(&s[2], "later.db");
+
+    s.machines[2].conn = earlier;
+    let on = &s[2];
+    hands(on, &RELAY, &[&over], now);
+    assert!(goes(on, &RELAY, &mine(on)));
+
+    let change = s.change(0, &[0, 2, 3], &[1]);
+    s.machines[2].conn = later;
+    let (on, now) = (&s[2], s.now);
+    assert!(!goes(on, &RELAY, &mine(on)));
+    take(&on.conn, &on.identity, &change, now).unwrap();
+    assert!(goes(on, &RELAY, &mine(on)));
+}
+
+/// What a recovery brought in goes to the relays below what nobody can read, as
+/// what any device carried does: the machine that recovers has no later version
+/// that stood there.
+#[test]
+fn what_a_recovery_brought_in_is_sent_below_what_nobody_can_read() {
+    use crate::carry::{Brought, Rule, bring, read};
+    let mut s = that_carried(3);
+    let old = s[2].own("lab");
+    let at_the_relays = s[2].stored_in(&old);
+    // As a recovery's change does, this one lists one device alone.
+    s.machines.push(Machine::new(3));
+    s.change(0, &[0], &[1, 2]);
+    s.add(0, 3);
+    let number = s[0].number() - 1;
+    let was = read(&at_the_relays, &old, number, |_| true).unwrap();
+    let now = s.tick();
+    let on = &s[0];
+    let version = cordelia_crypto::version::Version {
+        name: "only-there.md".into(),
+        ..was.versions[0].clone()
+    };
+    let brought = bring(
+        &on.conn,
+        &on.identity,
+        "lab",
+        &version,
+        Rule::EmptySlots,
+        now,
+    );
+    assert_eq!(brought.unwrap(), Brought::Carried);
+    kept_rows::carried_to_here(&on.conn).unwrap();
+    let slot = on.slot_of("lab", "only-there.md");
+    let its = its_own(on).into_iter().find(|it| it.slot == slot).unwrap();
+    let of = &on.own("lab");
+    let over = no_version(of, &s[3].identity, "only-there.md", 60, EACH_UNREADABLE[0]);
+    given(on, &[&over], now);
+    assert!(goes(on, &RELAY, &its));
+    let lacked = reads_from_the_start(on, &RELAY, &lab(on), &[&over], now + WEEK);
+    assert!(lacked >= 1);
+    assert!(goes(on, &RELAY, &its));
 }

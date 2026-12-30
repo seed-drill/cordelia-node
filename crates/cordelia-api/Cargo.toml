@@ -30,6 +30,9 @@ unicode-general-category = { workspace = true }
 # To kill git's process group at its deadline. Tokio already brings it:
 # this adds no crate to the build.
 libc = "0.2"
+# The processor time of this process, for the counters. The node's crate
+# already brings it: this adds no crate to the build.
+rustix = { version = "1", features = ["time"] }
 
 [dev-dependencies]
 cordelia-crypto = { workspace = true, features = ["testing"] }

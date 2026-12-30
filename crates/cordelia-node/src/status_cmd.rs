@@ -55,6 +55,21 @@ pub(crate) fn holds_json(holds: &indicator::Holds) -> serde_json::Value {
     })
 }
 
+/// The line of the copy of the database from before an upgrade, for as long as
+/// it is there (decision 2026-12-24 (a copy before a step), rule 4): which
+/// version it is from before, and until when it is kept.
+pub(crate) fn copy_line(copy: &cordelia_storage::before_step::Copy) -> String {
+    let long = match copy.until {
+        Some(at) => format!("until {}", cordelia_api::sharing::date_of(at)),
+        None => "for 7 days from the next connection".to_string(),
+    };
+    format!(
+        "  Copy:      the database from before version {}, kept {long}. The README says how to go \
+         back.",
+        copy.before
+    )
+}
+
 /// The hold of agents held for their person, where it holds: said on a
 /// line of its own, `Messages:`, and not under `Memory:` (decision
 /// 2026-10-25, rule 4).
@@ -190,6 +205,26 @@ pub(crate) fn cmd_status(
             };
             out["not_asked"] = why.clone().into();
         }
+        // A node that did not answer in time is not said to be stopped, nor
+        // to run: `running` is what the node said, so it is null where it
+        // did not say its status (decision 2026-12-23 (socket), rule 8).
+        if status.facts.slow {
+            out["slow"] = true.into();
+            if !status.facts.running {
+                out["running"] = serde_json::Value::Null;
+            }
+        }
+        // The same as the plain status's line of it ([`copy_line`]).
+        if let Some(copy) = &status.copy {
+            let until = copy
+                .until
+                .and_then(|at| chrono::DateTime::from_timestamp(at, 0));
+            out["database_copy"] = serde_json::json!({
+                "path": copy.path,
+                "before": copy.before,
+                "until": until.map(|at| at.to_rfc3339()),
+            });
+        }
         if let Some(live) = &status.live {
             // Why the node is held up, where it is: by what, and why.
             if !live["held"].is_null() {
@@ -241,6 +276,10 @@ pub(crate) fn cmd_status(
                         "error": f["error"],
                         "conflicts": f["conflict_files"],
                         "too_large": f["too_large"],
+                        // Files that a later version of Cordelia may have
+                        // written: those known by name, and how many more.
+                        "unread": strings(&f["unread"]),
+                        "unread_more": f["unread_more"].as_u64().unwrap_or(0),
                         "holds_a_secret": f["holds_a_secret"],
                         // Files that could not be synced in the last
                         // cycle, each with why: always a list. Past the
@@ -414,10 +453,13 @@ pub(crate) fn cmd_status(
         }
         // A node that could not be asked is not said to be stopped.
         None => match &status.not_asked {
-            None if status.slow => println!("{SLOW_LINE}"),
+            None if status.facts.slow => println!("{SLOW_LINE}"),
             None => println!("{}", not_running_line(std::env::consts::OS)),
             Some(why) => println!("  Running:   not asked: {why}"),
         },
+    }
+    if let Some(copy) = &status.copy {
+        println!("{}", copy_line(copy));
     }
 
     Ok(())
@@ -516,11 +558,13 @@ pub(crate) fn node_lines(
     }
     // What is said of messages, together: agents held for their person,
     // then each bound a person set for a pair that is in force, and is not
-    // the usual hold (decision 2026-10-25, rule 4).
+    // the usual hold (decision 2026-10-25, rule 4), and that the display is
+    // on (decision 2026-12-26 (a display), rule 5).
     if let Some(held) = messages_held(&status.facts) {
         lines.push(messages_line(&held.says));
     }
     lines.extend(msg_cmd::status_bound_lines(&live["messages"], now));
+    lines.extend(msg_cmd::status_display_line(&live["messages"]));
     // Last, each repository this device follows, with its lines, its
     // ambers among them (decision 2026-11-06 (joining), rule 7): one line
     // where it is in step.
@@ -569,7 +613,8 @@ pub(crate) fn not_running_line(os: &str) -> String {
 }
 
 /// The line of `cordelia status` of a node that took the connection and did
-/// not answer in time ([`is_slow`]). It is not to be started.
+/// not answer in time ([`is_slow`]). It is not to be started. The line of a
+/// bar and `--json` say the same of it ([`indicator::State::Busy`]).
 pub(crate) const SLOW_LINE: &str =
     "  Running:   yes, but it did not answer in time. It can be busy.";
 
@@ -588,6 +633,8 @@ pub(crate) fn folder_facts(facts: &mut indicator::Facts, report: &serde_json::Va
                 .into_iter()
                 .map(|name| format!("{folder}/memory/{name}")),
         );
+        facts.unread_files +=
+            strings(&f["unread"]).len() + f["unread_more"].as_u64().unwrap_or(0) as usize;
         facts.holds_a_secret.extend(stopped_by_secrets(f));
         // A folder that does not sync waits for nothing.
         if f["waiting"].as_bool().unwrap_or(false) && syncs(f) {
@@ -659,12 +706,12 @@ pub(crate) struct GatheredStatus {
     /// A node that could not be asked holds the data directory's lock: one
     /// runs.
     pub(crate) holds_the_lock: bool,
-    /// The node took the connection and did not answer in time
-    /// ([`is_slow`]). The plain status alone says so.
-    pub(crate) slow: bool,
     /// `POST /api/v1/devices/list` from the running node, where it is a
     /// personal one: what it holds of its person.
     pub(crate) person: Option<serde_json::Value>,
+    /// The copy of the database from before an upgrade, as the data directory
+    /// has it, whether or not a node runs.
+    pub(crate) copy: Option<cordelia_storage::before_step::Copy>,
 }
 
 impl GatheredStatus {
@@ -687,8 +734,8 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
         sync: None,
         not_asked: None,
         holds_the_lock: false,
-        slow: false,
         person: None,
+        copy: None,
     };
     let Ok(mut config) = Config::load(&config::expand_tilde(config_path)) else {
         return out;
@@ -699,6 +746,7 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
         return out;
     };
     out.facts.initialised = true;
+    out.copy = cordelia_storage::before_step::copy(&config.data_dir().join("cordelia.db"));
     out.device = encode_public_key(&identity.public_key()).ok();
 
     let timeout = std::time::Duration::from_secs(1);
@@ -711,11 +759,15 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
     );
     let live = match answered.map(|answered| (answered.is_success(), answered.json())) {
         Ok((true, Some(live))) => live,
-        Ok(_) => return out,
+        // It runs, since it answered, and did not say its status.
+        Ok(_) => {
+            out.facts.slow = true;
+            return out;
+        }
         Err(why) => {
             out.not_asked = cannot_ask_says(&config, &why);
             out.facts.not_asked = out.not_asked.is_some();
-            out.slow = is_slow(&why);
+            out.facts.slow = is_slow(&config, &why);
             out.holds_the_lock = lock_of(&config.data_dir()) == DirLock::Held;
             return out;
         }
@@ -723,7 +775,20 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
     indicator::running(&mut out.facts, &live);
     out.live = Some(live);
 
-    if let Ok(sync) = local_api(&config, true, "/api/v1/sync/status", timeout) {
+    let answered = api_socket::ask(
+        &config.data_dir(),
+        "POST",
+        "/api/v1/sync/status",
+        Some(&serde_json::json!({})),
+        Some(timeout),
+    );
+    // Where it answered its status and not this in time, sync is not said
+    // to be off: whether it is on is not known.
+    if let Err(why) = &answered {
+        out.facts.slow = out.facts.role == "personal" && is_slow(&config, why);
+    }
+    let sync = answered.ok().filter(|sync| sync.is_success());
+    if let Some(sync) = sync.and_then(|sync| sync.json()) {
         let report = &sync["report"];
         out.facts.sync_enabled = sync["enabled"].as_bool().unwrap_or(false);
         out.facts.mapped = sync["mappings"].as_array().map_or(0, Vec::len);
@@ -835,6 +900,8 @@ pub(crate) fn devices_facts(person: &serde_json::Value, now: i64) -> indicator::
     let said_left = list("devices").chain(list("added"));
     indicator::Devices {
         not_applied: person["state"] == "applied" && person["cannot_go_on"].is_string(),
+        change_not_read: person["change_not_read"] == true,
+        takes_no_write: person["takes_no_write"] == true,
         removal_not_applied_secs: applied_secs.filter(|_| removal && not_by_all),
         // Each device it removed, by name (decision 2026-11-11 (plain
         // words), rule 2).
@@ -847,6 +914,14 @@ pub(crate) fn devices_facts(person: &serde_json::Value, now: i64) -> indicator::
                 .min(),
             false => None,
         },
+        planted_by: list("notices")
+            .filter(|notice| notice["kind"] == "planted")
+            .filter(|notice| notice["device"]["key"] != person["this_device"])
+            .map(|notice| named(&notice["device"]))
+            .collect(),
+        planted_here: list("notices").any(|notice| {
+            notice["kind"] == "planted" && notice["device"]["key"] == person["this_device"]
+        }),
         added_not_cleared: list("notices")
             .filter(|notice| notice["kind"] == "added")
             .count(),

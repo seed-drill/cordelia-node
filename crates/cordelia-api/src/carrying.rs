@@ -9,8 +9,8 @@
 //! for that), and takes from each what keys that count signed there. Each
 //! version goes to the one function that judges it
 //! ([`crate::carry::bring`]): it comes in as this device's own entry, at
-//! its revision, where the new channel holds neither that version nor an
-//! entry at a higher revision.
+//! its revision, where the new channel holds neither that version nor a
+//! version at a higher revision.
 //!
 //! **What a key that does not count signed is not read by that at all.**
 //! It comes in only by the command that names the key and asks for the
@@ -2259,7 +2259,7 @@ pub struct Batch<'a> {
 /// Each version is judged as a carry by command judges a version that it
 /// read itself ([`carry::bring`]): it comes in as this device's own
 /// entry, at its revision, where the new channel holds neither that
-/// version nor an entry at a higher revision. **One whose signer does not
+/// version nor a version at a higher revision. **One whose signer does not
 /// count is not taken:** it is counted, and that is all.
 ///
 /// Refused, with nothing taken: a word that does not hold; a batch that

@@ -21,8 +21,9 @@
 //! - **The state is worked out as it was** ([`derive`]), whatever the
 //!   level, for a panel that draws from it alone.
 //! - **Before any level:** a device that is not set up, a node that is
-//!   stopped or was not asked, and a relay or a bootnode are states of
-//!   their own, with no level. A level is for a personal node that runs.
+//!   stopped, was not asked or did not answer in time, and a relay or a
+//!   bootnode are states of their own, with no level. A level is for a
+//!   personal node that runs.
 //! - **What is about folders needs sync on, something mapped and a
 //!   report. What is about a person's devices holds wherever this device
 //!   follows a phrase,** with sync on or off, and with or without a folder
@@ -50,6 +51,12 @@ pub struct Facts {
     /// (decision 2026-12-23 (socket), rules 2 and 7). It is then not said
     /// to be stopped.
     pub not_asked: bool,
+    /// The node took the connection, and no whole answer came in time: to
+    /// the question of its status, and `running` is then false, or to that
+    /// of its sync. Nothing is known then of what was asked, so nothing is
+    /// said of it: not that the node stopped, nor that sync is off
+    /// (decision 2026-12-23 (socket), rule 8).
+    pub slow: bool,
     pub role: String,
     pub peers_hot: u64,
     /// What was written here and a relay has not been sent yet: how many
@@ -70,6 +77,10 @@ pub struct Facts {
     pub conflicts: Vec<String>,
     /// Memory files that are too large to sync (full paths).
     pub too_large: Vec<String>,
+    /// How many memory files have an entry over them that a later version of
+    /// Cordelia may have written, and this one cannot read (decision
+    /// 2026-12-24 (no clean break)).
+    pub unread_files: usize,
     /// Memory files that are not synced because of a secret's value
     /// (decision 2026-12-22 (secrets), rule 7), each in words, with its path.
     pub holds_a_secret: Vec<String>,
@@ -102,6 +113,10 @@ pub struct Facts {
     /// `None` while one is connected, and beside a node that does not
     /// say: a missing relay then gives no level.
     pub no_relay_secs: Option<u64>,
+    /// The relays that the node cannot use, since each and this device run
+    /// versions that do not work together (decision 2026-12-24 (no clean
+    /// break), rule 8): what is said of each, after `memory: `.
+    pub relays_of_another_version: Vec<String>,
     /// The running node is another version than this command.
     pub other_version: bool,
     /// What the node says of this person's devices.
@@ -211,6 +226,12 @@ pub struct Devices {
     /// change that it could not apply: it sends nothing and takes
     /// nothing until it can.
     pub not_applied: bool,
+    /// And that change is one that this version cannot read (decision
+    /// 2026-12-24 (no clean break), rule 9).
+    pub change_not_read: bool,
+    /// Or it is no change that stops the device, but its store, which takes no
+    /// write (the same rule).
+    pub takes_no_write: bool,
     /// A removal stands that some device has not applied: for how long,
     /// in seconds, since this device applied it. `None` where none does,
     /// or where this device does not know since when.
@@ -222,6 +243,11 @@ pub struct Devices {
     /// (removal), rule 11): how long ago, in seconds, it set aside the
     /// newest. `None` where it sets none aside, or is closed.
     pub set_aside_secs: Option<u64>,
+    /// The other devices whose key signed what no version of Cordelia writes,
+    /// as a line names them, and whether this device's did (decision
+    /// 2026-10-04 §2.3). Not those whose notice was cleared.
+    pub planted_by: Vec<String>,
+    pub planted_here: bool,
     /// How many devices were added since the last change and are not
     /// cleared.
     pub added_not_cleared: usize,
@@ -760,6 +786,9 @@ fn stopped_says(f: &Facts) -> Option<&'static str> {
         "fork" | "closed" if short == REMOVED_AS_KNOWN_SHORT => {
             "memory sync stopped: this device was removed"
         }
+        // Neither command below runs without room on the disk (decision
+        // 2026-12-25 (full disk), rule 3).
+        "fork" | "closed" if f.devices.takes_no_write => TAKES_NO_WRITE_SAYS,
         "fork" | "closed" if short == CLOSED_SHORT => renew,
         "fork" if short == short_why(cordelia_storage::person::State::Fork) => {
             "memory sync stopped: two changes to your devices were made separately. Run cordelia \
@@ -803,6 +832,25 @@ const NO_PHRASE_SAYS: &str = "memory stays here because this device has no recov
 /// it could not apply.
 const NOT_APPLIED_SAYS: &str =
     "memory sync stopped: this device could not use a change to your devices";
+
+/// And of one that was answered with a change that this version cannot read
+/// (decision 2026-12-24 (no clean break), rule 9).
+const NOT_READ_SAYS: &str = "memory sync stopped: this version cannot read a change to your \
+                             devices. Update Cordelia on this device. If that does not change \
+                             this, run cordelia devices.";
+
+/// And of one whose store takes no write (the same rule).
+const TAKES_NO_WRITE_SAYS: &str = "memory sync stopped: this device cannot write to its disk. Make \
+                                   room on the disk, or run cordelia devices to see why.";
+
+/// Which of the three it is.
+fn not_applied_says(d: &Devices) -> &'static str {
+    match (d.takes_no_write, d.change_not_read) {
+        (true, _) => TAKES_NO_WRITE_SAYS,
+        (false, true) => NOT_READ_SAYS,
+        (false, false) => NOT_APPLIED_SAYS,
+    }
+}
 
 /// What the line says of a device that stands on a change of an old
 /// layout, until the person renews (decision 2026-12-16 (post-quantum
@@ -862,6 +910,16 @@ pub const PAUSED_HOLD: &str = "shared_paused";
 /// the person asks one of them to reset the channel (property 16, the same).
 pub const RESET_NOT_READ_HOLD: &str = "shared_reset_not_read";
 
+/// What is said where this device's own key signed what no version of
+/// Cordelia writes. `cordelia devices` says the rest.
+const PLANTED_HERE_SAYS: &str =
+    "memory: someone else may have a copy of this device. To see why, run cordelia devices.";
+
+/// What is said where the key of `devices`, others of the person's, did.
+fn planted_says(devices: &str) -> String {
+    format!("memory: someone else may use {devices}. To see why, run cordelia devices.")
+}
+
 /// The command that resets the shared channel `channel`.
 fn reset_command(channel: &str) -> String {
     format!(
@@ -875,27 +933,33 @@ fn reset_command(channel: &str) -> String {
 /// is not set up, beside a node that is stopped or was not asked, and on
 /// a relay or a bootnode.
 ///
-/// **Red,** in this order. The first three hold whatever sync says, and
+/// **Red,** in this order. The first four hold whatever sync says, and
 /// the rest with sync on:
 /// 1. this device has stopped: it was removed, or is in no list, or is
 ///    in a fork, or was answered with a change that it could not open or
 ///    apply;
 /// 2. the node is held up: its database is from a later version, or
 ///    from before alpha.19;
-/// 3. the device stands on a change of an old layout, and the person has
+/// 3. a device's key signed what no version of Cordelia writes, so somebody
+///    else may have it (decision 2026-10-04 §2.3): until the person removes
+///    that device, or clears it. It holds whatever sync says;
+/// 4. the device stands on a change of an old layout, and the person has
 ///    not renewed (decision 2026-12-16 (post-quantum seals), rule 12);
-/// 4. it follows no phrase, where something is mapped: nothing it holds
+/// 5. it follows no phrase, where something is mapped: nothing it holds
 ///    syncs until a person acts;
-/// 5. sync errors, a file that could not be synced among them;
-/// 6. a cycle that has stalled;
-/// 7. conflict files;
-/// 8. files too large.
+/// 6. sync errors, a file that could not be synced among them;
+/// 7. a cycle that has stalled;
+/// 8. conflict files;
+/// 9. files too large.
 ///
 /// **Amber,** in this order. What is about folders holds only with sync
 /// on, something mapped and a report: with none of them, nothing would
 /// move anyway. What is about a person's devices holds wherever this
 /// device follows a phrase, with sync on or off, and with or without a
-/// folder mapped.
+/// folder mapped. **And on any personal node that runs,** a relay that it
+/// cannot use, since the two run versions that do not work together (decision
+/// 2026-12-24 (no clean break), rule 8): after the first of these where no
+/// relay is connected, and after all of them where one is.
 /// 0. the personal channel past the line, as the last report that read
 ///    it found (decision 2026-10-19 §2, rule 3): first, above every line
 ///    that the overflow itself can cause;
@@ -936,7 +1000,10 @@ fn reset_command(channel: &str) -> String {
 ///     applied the change: after that they are in `cordelia devices`
 ///     only, as a removal is, so that a device in a drawer does not keep
 ///     every line amber for good; or names not yet sent, for more than
-///     five minutes: those of them that the seventh does not say;
+///     five minutes: those of them that the seventh does not say; and
+///     after them, files that a later version may have written (decision
+///     2026-12-24 (no clean break)): whoever has a device's key chooses
+///     whether it holds, so it hides nothing about a person's devices;
 /// 11. a relay that holds the latest change and is out of reach, while
 ///     another is reached: the least of them, and one that can last for
 ///     good, so it comes last and hides nothing (rule 11); and after it, a
@@ -999,10 +1066,19 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
             None => Holds::red("stopped", says),
         });
     } else if f.devices.not_applied {
-        out.push(Holds::red("stopped", NOT_APPLIED_SAYS));
+        out.push(Holds::red("stopped", not_applied_says(&f.devices)));
     }
     if let Some(by) = f.held.as_deref() {
         out.push(Holds::red("held", held_says(by)));
+    }
+    // Before the update: that one waits, and somebody may use the device now.
+    if follows_a_phrase && f.devices.planted_here {
+        out.push(Holds::red("planted", PLANTED_HERE_SAYS));
+    }
+    if follows_a_phrase && !f.devices.planted_by.is_empty() {
+        let by = &f.devices.planted_by;
+        let devices = named_few(by, by.len(), "a device", "devices");
+        out.push(Holds::red("planted", planted_says(&devices)));
     }
     // A device of the version before, taken over, on a change of an old
     // layout: red until the person renews (decision 2026-12-16
@@ -1056,6 +1132,18 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
                 None => holds,
             });
         }
+    }
+    // Whatever is mapped. With no relay connected, before the line that says
+    // only so: it says why, and what ends it. Beside one that is, it is last
+    // (below).
+    let of_another_version = || {
+        let each = f.relays_of_another_version.iter();
+        each.map(|says| Holds::amber("relay_version", format!("memory: {says}")))
+    };
+    if f.peers_hot == 0 {
+        out.extend(of_another_version());
+    }
+    if of_folders {
         if let Some(secs) = f.no_relay_secs.filter(long) {
             out.push(Holds::amber(
                 "no_relay",
@@ -1256,6 +1344,11 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
             false => Holds::amber(REPOSITORY_HOLD, says),
         });
     }
+    // With another relay connected everything still syncs, and this can last
+    // for good, as where the relay is somebody else's: so it hides nothing.
+    if f.peers_hot > 0 {
+        out.extend(of_another_version());
+    }
     out
 }
 
@@ -1300,6 +1393,13 @@ fn folders_after(f: &Facts, out: &mut Vec<Holds>) {
     } else if not_sent {
         let names = count(of_folders_to_go, "name");
         amber("names", format!("memory: {names} not yet sent"));
+    }
+    if f.unread_files > 0 {
+        let files = count(f.unread_files, "file");
+        amber(
+            "unread_files",
+            format!("memory: {files} not readable here. Update Cordelia on this device."),
+        );
     }
     // The warning of the ruling (decision 2026-10-19 §0, rule 11): said
     // only while another relay is reached, and so never beside "no relay".
@@ -1354,6 +1454,16 @@ pub fn running(f: &mut Facts, live: &serde_json::Value) {
     // Only the command knows that the node is another version than it.
     f.other_version = live["version"].as_str() != Some(env!("CARGO_PKG_VERSION"));
     f.held = live["held"]["by"].as_str().map(str::to_string);
+    f.relays_of_another_version = live["relays_of_another_version"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|relay| {
+            let host = printable(relay["relay"].as_str()?);
+            let own = relay["own"] == true;
+            Some(cordelia_api::look::versions_apart(&host, own))
+        })
+        .collect();
     f.peers_hot = live["peers_hot"].as_u64().unwrap_or(0);
     f.outbox_waiting = live["outbox_waiting"].as_u64().unwrap_or(0);
     f.held_pairs = live["messages"]["held_pairs"].as_u64().unwrap_or(0);
@@ -1524,6 +1634,9 @@ pub enum State {
     /// The node runs but syncs nothing: `cordelia sync claude` is off, or
     /// no folder is mapped.
     Off,
+    /// The node runs, and did not answer in time. It has no level, and no
+    /// command ends it (decision 2026-12-23 (socket), rule 8).
+    Busy,
     /// Set up, but the node is not running.
     Stopped,
     /// `cordelia init` has not run: nothing to show.
@@ -1539,11 +1652,15 @@ impl State {
             State::Offline => "offline",
             State::Attention => "attention",
             State::Off => "off",
+            State::Busy => "busy",
             State::Stopped => "stopped",
             State::Uninitialised => "uninitialised",
         }
     }
 }
+
+/// What the line says of a node that did not answer in time.
+const BUSY_SAYS: &str = "memory: the node is busy";
 
 /// The state and a short summary ("memory synced", "memory: 1 conflict"):
 /// the state as a panel that draws from it alone has always been given
@@ -1560,7 +1677,10 @@ pub fn derive(f: &Facts) -> (State, String) {
         );
     }
     if !f.running {
-        return (Stopped, "memory: node stopped".into());
+        return match f.slow {
+            true => (Busy, BUSY_SAYS.into()),
+            false => (Stopped, "memory: node stopped".into()),
+        };
     }
     if f.role != "personal" {
         return match f.peers_hot {
@@ -1583,7 +1703,7 @@ pub fn derive(f: &Facts) -> (State, String) {
         return (Attention, says.into());
     }
     if f.devices.not_applied {
-        return (Attention, NOT_APPLIED_SAYS.into());
+        return (Attention, not_applied_says(&f.devices).into());
     }
     // Only a device that has applied a statement publishes anything
     // (decision 2026-10-04 §5.2). **With no phrase, sync on and something
@@ -1609,6 +1729,10 @@ pub fn derive(f: &Facts) -> (State, String) {
 /// stopped, by what it says of its folders ([`derive`]).
 fn of_its_folders(f: &Facts) -> (State, String) {
     use State::*;
+    // It did not say whether sync is on.
+    if f.slow {
+        return (Busy, BUSY_SAYS.into());
+    }
     if !f.sync_enabled {
         return (Off, "memory sync off".into());
     }
@@ -1759,7 +1883,7 @@ pub fn line(state: State, level: Option<Level>, summary: &str, color: bool) -> S
         (Some(Level::Red), _) => ("▲", "31"),          // red
         (Some(Level::Amber), _) => (AMBER_MARK, "33"), // yellow, and its own mark
         (None, State::Synced) => ("●", "32"),          // green
-        (None, State::Syncing) => ("◐", "33"),         // yellow
+        (None, State::Syncing | State::Busy) => ("◐", "33"), // yellow
         (None, State::Attention) => ("▲", "31"),       // red
         (None, State::Offline | State::Off | State::Stopped) => ("○", "2"), // dim
     };
@@ -1797,11 +1921,11 @@ fn in_markup(line: &str) -> String {
 pub fn bar(state: State, level: Option<Level>, summary: &str, details: &[String]) -> String {
     let icon = match (level, state) {
         (_, State::Uninitialised) => return String::new(),
-        (Some(Level::Red), _) => "\u{f0026}",    // alert
-        (Some(Level::Amber), _) => "\u{f002a}",  // alert, in outline
-        (None, State::Synced) => "\u{f09d1}",    // brain
-        (None, State::Syncing) => "\u{f04e6}",   // sync
-        (None, State::Offline) => "\u{f0164}",   // cloud off
+        (Some(Level::Red), _) => "\u{f0026}",   // alert
+        (Some(Level::Amber), _) => "\u{f002a}", // alert, in outline
+        (None, State::Synced) => "\u{f09d1}",   // brain
+        (None, State::Syncing | State::Busy) => "\u{f04e6}", // sync
+        (None, State::Offline) => "\u{f0164}",  // cloud off
         (None, State::Attention) => "\u{f0026}", // alert
         (None, State::Off | State::Stopped) => "\u{f04b2}", // sleep
     };
@@ -1873,7 +1997,7 @@ mod tests {
 
     /// Each thing of the red list, alone: what makes it, its word, and
     /// what the line says of it.
-    const RED: [(Edit, &str, &str); 14] = [
+    const RED: [(Edit, &str, &str); 15] = [
         (
             &|f| f.stands = "removed".into(),
             "stopped",
@@ -1909,6 +2033,11 @@ mod tests {
             &|f| f.devices.finish_update = true,
             "update",
             "memory: to finish the update, run cordelia renew",
+        ),
+        (
+            &|f| f.devices.planted_by = vec![device_named("tablet", "a b c d")],
+            "planted",
+            "memory: someone else may use (a b c d) \"tablet\". To see why, run cordelia devices.",
         ),
         (
             &|f| f.stands = "no_phrase".into(),
@@ -1948,7 +2077,18 @@ mod tests {
     ];
 
     /// Each thing of the amber list, alone, in the list's order.
-    const AMBER: [(Edit, &str, &str); 12] = [
+    const AMBER: [(Edit, &str, &str); 14] = [
+        (
+            &|f| {
+                f.relays_of_another_version = vec![cordelia_api::look::versions_apart(
+                    "relay.example.org:9474",
+                    true,
+                )];
+            },
+            "relay_version",
+            "memory: relay.example.org:9474 and this device run versions that do not work \
+             together. Update Cordelia on this device, or on the relay.",
+        ),
         (
             &|f| {
                 f.peers_hot = 0;
@@ -2012,6 +2152,11 @@ mod tests {
             },
             "names",
             "memory: 1 name not yet sent",
+        ),
+        (
+            &|f| f.unread_files = 2,
+            "unread_files",
+            "memory: 2 files not readable here. Update Cordelia on this device.",
         ),
         (
             &|f| {
@@ -2132,6 +2277,7 @@ mod tests {
             f.stands = "removed".into();
         });
         let amber = [
+            "relay_version",
             "no_relay",
             "other_version",
             "removal_not_applied",
@@ -2141,12 +2287,14 @@ mod tests {
             "relay_without_latest",
             "relay_no_room",
             "names",
+            "unread_files",
             "relay_out_of_reach",
             "relay_reads_short",
         ];
         let red = [
             "stopped",
             "held",
+            "planted",
             "errors",
             "stalled",
             "conflicts",
@@ -2165,9 +2313,12 @@ mod tests {
         // and ahead of everything else.
         let no_phrase = with(&everything);
         let mut red_with_no_phrase = red.to_vec();
+        // What another of the person's devices signed: here there is none.
+        red_with_no_phrase.retain(|what| *what != "planted");
         red_with_no_phrase[0] = "held";
         red_with_no_phrase[1] = "no_phrase";
-        assert_eq!(whats(&no_phrase)[..red.len()], red_with_no_phrase);
+        let as_many = red_with_no_phrase.len();
+        assert_eq!(whats(&no_phrase)[..as_many], red_with_no_phrase);
         // Answered with a change that it could not apply, with nothing
         // else of the device's own: in the first place too.
         let not_applied = with(&|f| {
@@ -2175,15 +2326,15 @@ mod tests {
             f.stands = "applied".into();
             f.devices.not_applied = true;
         });
-        assert_eq!(whats(&not_applied)[..3], ["stopped", "held", "errors"]);
+        assert_eq!(whats(&not_applied)[..3], ["stopped", "held", "planted"]);
         // A device on a change of an old layout: after the node's being
-        // held up, and ahead of what sync says (decision 2026-12-16
-        // (post-quantum seals), rule 12).
+        // held up and after a device that somebody else may use, and ahead
+        // of what sync says (decision 2026-12-16 (post-quantum seals), rule 12).
         let update = with(&|f| {
             everything(f);
             f.stands = "applied".into();
         });
-        assert_eq!(whats(&update)[..3], ["held", "update", "errors"]);
+        assert_eq!(whats(&update)[..3], ["held", "planted", "update"]);
 
         // The amber list alone, in its order, says its first.
         let all_amber = with(&|f| {
@@ -2193,14 +2344,15 @@ mod tests {
         });
         assert_eq!(whats(&all_amber), amber);
         assert_eq!(all_amber.level, Some(Level::Amber));
-        assert_eq!(all_amber.summary, "memory: no relay for 6 minutes");
+        assert_eq!(all_amber.summary, AMBER[0].2);
         // Names not yet listed are said before names not yet sent, and
         // the lines of a relay that is not well after everything.
         let says: Vec<&str> = all_amber.holds.iter().map(|h| h.says.as_str()).collect();
         assert_eq!(
-            says[says.len() - 3..],
+            says[says.len() - 4..],
             [
                 "memory: no device syncs 2 names yet",
+                "memory: 2 files not readable here. Update Cordelia on this device.",
                 "memory: a relay out of reach for 7 minutes",
                 "memory: a relay does not give this device everything"
             ]
@@ -2787,7 +2939,7 @@ mod tests {
     /// each time, with the other line after it.
     #[test]
     fn the_warning_is_shown_before_every_other_amber_memory_line() {
-        assert_eq!(AMBER.len(), 12);
+        assert_eq!(AMBER.len(), 14);
         let past = channel_of(12 * 1024 * 1024, 0, WORD);
         assert!(past.past_the_line());
         for (edit, what, says) in AMBER {
@@ -2952,7 +3104,7 @@ mod tests {
                 edit(f);
             }
         };
-        let cases: [(Edit, State, &str); 5] = [
+        let cases: [(Edit, State, &str); 6] = [
             (
                 &|f| f.initialised = false,
                 State::Uninitialised,
@@ -2962,6 +3114,14 @@ mod tests {
                 &|f| f.running = false,
                 State::Stopped,
                 "memory: node stopped",
+            ),
+            (
+                &|f| {
+                    f.running = false;
+                    f.slow = true;
+                },
+                State::Busy,
+                "memory: the node is busy",
             ),
             (
                 &|f| {
@@ -3105,7 +3265,7 @@ mod tests {
             }
             // Amber: each of the five, alone, with the state as it is
             // without it.
-            for (amber, what, says) in &AMBER[2..7] {
+            for (amber, what, says) in &AMBER[3..8] {
                 let without = with(place);
                 let shown = with(&|f| {
                     amber(f);
@@ -3116,15 +3276,17 @@ mod tests {
                 assert_eq!(whats(&shown), [*what], "{where_}");
                 assert_eq!(shown.state, without.state, "{where_}");
             }
-            // Everything amber at once: the five, in their order, and
-            // nothing that is about folders.
+            // Everything amber at once: a relay of another version, which
+            // holds on any device, the five in their order, and nothing that
+            // is about folders.
             let all = with(&|f| {
                 for (edit, _, _) in AMBER {
                     edit(f);
                 }
                 place(f);
             });
-            assert_eq!(whats(&all), OF_DEVICES, "{where_}");
+            assert_eq!(whats(&all)[0], "relay_version", "{where_}");
+            assert_eq!(whats(&all)[1..], OF_DEVICES, "{where_}");
             // A device that follows no phrase is no person's: none of
             // them holds there.
             let no_phrase = with(&|f| {
@@ -3158,7 +3320,7 @@ mod tests {
         // Sync off with errors, conflicts and no relay:
         // nothing of folders holds, and the line says off.
         let off = with(&|f| {
-            for (edit, _, _) in RED[8..13].iter().chain(&AMBER[..2]).chain(&AMBER[7..]) {
+            for (edit, _, _) in RED[9..14].iter().chain(&AMBER[1..3]).chain(&AMBER[8..]) {
                 edit(f);
             }
             f.sync_enabled = false;
@@ -3192,6 +3354,37 @@ mod tests {
             derive(&f)
         };
         assert_eq!(not_applied(&|_| {}), (State::Attention, says.into()));
+        // One that this version cannot read is red too, and says to update
+        // (decision 2026-12-24 (no clean break), rule 9).
+        let not_read = with(&|f| {
+            f.devices.not_applied = true;
+            f.devices.change_not_read = true;
+        });
+        assert_eq!(whats(&not_read), ["stopped"]);
+        assert_eq!(not_read.level, Some(Level::Red));
+        assert_eq!(not_read.summary, NOT_READ_SAYS);
+        assert_eq!(not_read.state, State::Attention);
+        // So is a store that takes no write, though no change came.
+        let no_write = with(&|f| {
+            f.devices.not_applied = true;
+            f.devices.takes_no_write = true;
+        });
+        assert_eq!(whats(&no_write), ["stopped"]);
+        assert_eq!(no_write.level, Some(Level::Red));
+        assert_eq!(no_write.summary, TAKES_NO_WRITE_SAYS);
+        // And a device that is closed and has no room for the rest of a removal
+        // (decision 2026-12-25 (full disk), rule 3): `cordelia renew` needs room
+        // too.
+        for stands in ["fork", "closed"] {
+            let closed = with(&|f| {
+                f.stands = stands.into();
+                f.devices.short = cordelia_api::look::CLOSED_SHORT.into();
+                f.devices.takes_no_write = true;
+            });
+            assert_eq!(whats(&closed), ["stopped"]);
+            assert_eq!(closed.level, Some(Level::Red));
+            assert_eq!(closed.summary, TAKES_NO_WRITE_SAYS);
+        }
         assert_eq!(
             not_applied(&|f| f.sync_enabled = false),
             (State::Attention, says.into())
@@ -3309,7 +3502,7 @@ mod tests {
     #[test]
     fn with_nothing_mapped_or_no_report_yet_there_is_no_amber_of_folders() {
         let of_folders = |f: &mut Facts| {
-            for (edit, _, _) in AMBER[..2].iter().chain(&AMBER[7..]) {
+            for (edit, _, _) in AMBER[1..3].iter().chain(&AMBER[8..]) {
                 edit(f);
             }
         };
@@ -3339,7 +3532,7 @@ mod tests {
         assert_eq!(no_report.summary, "memory sync starts");
         // Each thing of folders needs all three: with one of them
         // missing, none holds.
-        for (edit, what, _) in AMBER[..2].iter().chain(&AMBER[7..]) {
+        for (edit, what, _) in AMBER[1..3].iter().chain(&AMBER[8..]) {
             for missing in [
                 (&|f: &mut Facts| f.mapped = 0) as &dyn Fn(&mut Facts),
                 &|f: &mut Facts| f.report_age_secs = None,
@@ -3736,7 +3929,7 @@ mod tests {
             (State::Offline, Some(Level::Amber))
         );
         // Each thing of a person's devices leaves the state as it was.
-        for (edit, what, _) in &AMBER[2..] {
+        for (edit, what, _) in &AMBER[3..] {
             assert_eq!(of(edit), (State::Synced, Some(Level::Amber)), "{what}");
         }
         // And for every thing of the two lists, the state is what it is
@@ -3799,6 +3992,24 @@ mod tests {
         });
         assert_eq!(not_asked, State::Attention);
         assert!(summary.contains("not asked"), "{summary}");
+        // Nor is one that did not answer in time, whether it was asked for
+        // its status, or for its sync: that is not said to be off.
+        let busy = (State::Busy, "memory: the node is busy".into());
+        assert_eq!(
+            with(&|f| {
+                f.running = false;
+                f.slow = true;
+            }),
+            busy
+        );
+        assert_eq!(
+            with(&|f| {
+                f.sync_enabled = false;
+                f.stands = String::new();
+                f.slow = true;
+            }),
+            busy
+        );
         let not_set_up = with(&|f| {
             f.initialised = false;
             f.not_asked = true;
@@ -4119,12 +4330,13 @@ mod tests {
             State::Offline,
             State::Attention,
             State::Off,
+            State::Busy,
             State::Stopped,
         ]
         .into_iter()
         .map(|state| line(state, None, "x", false))
         .collect();
-        assert_eq!(marks, ["● x", "◐ x", "○ x", "▲ x", "○ x", "○ x"]);
+        assert_eq!(marks, ["● x", "◐ x", "○ x", "▲ x", "○ x", "◐ x", "○ x"]);
     }
 
     #[test]
@@ -4180,6 +4392,7 @@ mod tests {
             State::Syncing,
             State::Offline,
             State::Off,
+            State::Busy,
             State::Stopped,
         ] {
             assert_eq!(of(state, None)["class"], state.as_str());
@@ -4301,12 +4514,13 @@ mod tests {
     /// It ranks below every hold about the person's devices and memory,
     /// red and amber: beside each, the level and the line are what that
     /// one alone gives, and the hold of agents comes last among the holds,
-    /// so that it hides none of them.
+    /// so that it hides none of them. But for a relay of another version, which
+    /// hides nothing at all while another relay is connected.
     #[test]
     fn agents_held_rank_below_every_hold_of_devices_and_memory() {
         let past = channel_of(12 * 1024 * 1024, 0, WORD);
         let mut edits: Vec<Edit> = RED.iter().map(|(edit, _, _)| *edit).collect();
-        edits.extend(AMBER.iter().map(|(edit, _, _)| *edit));
+        edits.extend(AMBER[1..].iter().map(|(edit, _, _)| *edit));
         let shared: Edit = &|f| {
             f.devices.removed_holds_shared = vec![HeldShared::default()];
             f.devices.removed_holds_shared_secs = Some(60);
@@ -4328,7 +4542,7 @@ mod tests {
                 checked += 1;
             }
         }
-        assert!(checked >= RED.len() + AMBER.len(), "{checked}");
+        assert!(checked >= RED.len() + AMBER.len() - 1, "{checked}");
         // The personal channel past its line, first among the amber.
         let both = with(&|f| {
             f.channel = Some(past.clone());
@@ -4478,7 +4692,7 @@ mod tests {
     #[test]
     fn its_place_is_after_names_carried() {
         let all = with(&|f| {
-            for (edit, _, _) in &AMBER[2..] {
+            for (edit, _, _) in &AMBER[3..] {
                 edit(f);
             }
         });
@@ -4490,7 +4704,7 @@ mod tests {
             "{whats:?}"
         );
         assert!(at("relay_without_latest") < at("names"), "{whats:?}");
-        for (edit, what, says) in &AMBER[2..6] {
+        for (edit, what, says) in &AMBER[3..7] {
             let shown = with(&|f| {
                 lacking(f);
                 edit(f);
@@ -4564,7 +4778,7 @@ mod tests {
         });
         assert_eq!(whats(&none), ["no_relay"]);
         // Last: after every other amber, which it hides nothing of.
-        for (edit, what, says) in &AMBER[..10] {
+        for (edit, what, says) in &AMBER[1..12] {
             let shown = with(&|f| {
                 out(f);
                 edit(f);
@@ -4670,6 +4884,83 @@ mod tests {
             });
             assert!(!whats(&shown).contains(&"relay_reads_short"), "{n}");
         }
+    }
+
+    /// **With another relay connected, a relay of another version hides no other
+    /// line** (decision 2026-12-24 (no clean break), rule 8): everything still
+    /// syncs, and it can last for good, as where the relay is somebody else's.
+    /// Beside each other amber, a device that was added among them, the line
+    /// says that one, and lists this last. Alone, it is said.
+    #[test]
+    fn a_relay_of_another_version_hides_no_other_line_while_a_relay_is_connected() {
+        let (its, _, alone) = AMBER[0];
+        assert_eq!(with(its).summary, alone);
+        for (edit, what, says) in &AMBER[1..] {
+            let shown = with(&|f| {
+                its(f);
+                edit(f);
+            });
+            match *what {
+                // None is connected: it says why.
+                "no_relay" => assert_eq!(whats(&shown), ["relay_version", "no_relay"]),
+                _ => {
+                    assert_eq!(shown.summary, *says, "{what}");
+                    assert_eq!(whats(&shown).last(), Some(&"relay_version"), "{what}");
+                }
+            }
+        }
+        // Nor what the person's agents, or a repository, wait for.
+        let shown = with(&|f| {
+            its(f);
+            f.held_pairs = 1;
+        });
+        assert_eq!(shown.summary, MESSAGES_HELD_SAYS);
+    }
+
+    /// A relay that refuses this device's version is said at once, whatever is
+    /// mapped (decision 2026-12-24 (no clean break), rule 8): with no relay
+    /// connected, before the line which says only that there is none. It says to update this device, and the relay only where
+    /// it is not one that comes with Cordelia. The node says which relay; a
+    /// name in it that is not printable is made so.
+    #[test]
+    fn a_relay_of_another_version_is_amber_at_once_and_says_to_update() {
+        let live = |own: bool| {
+            serde_json::json!({
+                "version": env!("CARGO_PKG_VERSION"), "peers_hot": 0, "no_relay_secs": 360,
+                "relays_of_another_version": [{ "relay": "a\u{1b}[8m.example:9474", "own": own }],
+            })
+        };
+        let places: [Edit; 3] = [&|_| {}, &|f| f.sync_enabled = false, &|f| {
+            f.mapped = 0;
+            f.folders = 0;
+            f.stands = "no_phrase".into();
+        }];
+        for place in places {
+            for own in [false, true] {
+                let shown = with(&|f| {
+                    running(f, &live(own));
+                    place(f);
+                });
+                assert_eq!(whats(&shown)[0], "relay_version", "{:?}", whats(&shown));
+                assert_eq!(shown.level, Some(Level::Amber));
+                let or_there = if own { ", or on the relay" } else { "" };
+                assert_eq!(
+                    shown.holds[0].says,
+                    format!(
+                        "memory: a\\u{{1b}}[8m.example:9474 and this device run versions that do \
+                         not work together. Update Cordelia on this device{or_there}."
+                    )
+                );
+            }
+        }
+        // A node of a version before says nothing of it.
+        let quiet = with(&|f| {
+            running(
+                f,
+                &serde_json::json!({ "version": env!("CARGO_PKG_VERSION") }),
+            )
+        });
+        assert!(!whats(&quiet).contains(&"relay_version"));
     }
 
     /// The two records of 2026-10-19 place their amber lines together: the

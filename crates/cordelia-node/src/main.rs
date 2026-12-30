@@ -297,8 +297,18 @@ fn main() -> Result<(), Said> {
                     folder,
                 },
             ),
-            MsgCommand::Log { since, verbose } => {
-                msg_cmd::log(&cli.config, since.as_deref(), verbose)
+            MsgCommand::Log {
+                json: true, read, ..
+            } => msg_cmd::log_for_a_display(&cli.config, read),
+            MsgCommand::Log {
+                since,
+                read,
+                verbose,
+                ..
+            } => msg_cmd::log(&cli.config, since.as_deref(), read, verbose),
+            MsgCommand::Mark { value } => msg_cmd::mark(&cli.config, &value),
+            MsgCommand::Display { state } => {
+                msg_cmd::display(&cli.config, state.map(|state| state == "on"))
             }
             MsgCommand::Allow {
                 words,
@@ -406,7 +416,13 @@ fn init_tracing(level: &str, format: config::LogFormat, data_dir: &std::path::Pa
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(format!("cordelia={level},actix_web=warn")));
 
-    let log = tracing_subscriber::fmt().with_env_filter(filter);
+    // A line that cannot be written, as on a full disk, is lost and nothing
+    // more. The subscriber would report that on standard error, which a
+    // service has in the same file, and a report that fails there ends the
+    // process.
+    let log = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .log_internal_errors(false);
     #[cfg(unix)]
     let log = log.with_writer(std::sync::Mutex::new(log_cut::NodeLog::cut_at(data_dir)));
     #[cfg(not(unix))]
@@ -460,7 +476,8 @@ mod tests {
     fn test_the_counts_of_a_report_are_of_the_folders_that_sync() {
         use serde_json::json;
         let report = json!({ "folders": [
-            { "project": "mapped", "mapped": true, "waiting": true },
+            { "project": "mapped", "mapped": true, "waiting": true,
+              "unread": ["a.md", "b.md"], "unread_more": 3 },
             { "project": "found", "mapped": false, "waiting": true },
             { "project": "older", "waiting": false },
         ]});
@@ -471,6 +488,8 @@ mod tests {
         let mut facts = super::indicator::Facts::default();
         super::folder_facts(&mut facts, &report);
         assert_eq!((facts.folders, facts.projects_waiting), (2, 1));
+        // Those of no known name are counted too.
+        assert_eq!(facts.unread_files, 5);
     }
 
     /// A folder's row says why it does not sync, or that it does and how
@@ -1555,6 +1574,10 @@ mod tests {
                 { "id": "4", "kind": "left_out", "device": null },
                 { "id": "5", "kind": "added",
                   "device": { "key": "t", "label": "laptop", "words": "i j k l" } },
+                { "id": "6", "kind": "planted",
+                  "device": { "key": "p", "label": "phone", "words": "a b c d" } },
+                { "id": "7", "kind": "planted",
+                  "device": { "key": "t", "label": "laptop", "words": "i j k l" } },
             ],
             "relays": [
                 { "relay": "a", "holds_latest": false, "connected_secs": 400, "no_room_at": null,
@@ -1590,9 +1613,14 @@ mod tests {
             devices_facts(&look, now),
             indicator::Devices {
                 not_applied: false,
+                change_not_read: false,
+                takes_no_write: false,
                 removal_not_applied_secs: Some(3_600),
                 removed_named: vec!["the device (e f g h)".into()],
                 set_aside_secs: None,
+                // Another device by name, and this one apart.
+                planted_by: vec!["(a b c d) \"phone\"".into()],
+                planted_here: true,
                 added_not_cleared: 3,
                 // Only a notice that names its device: one of an earlier
                 // version names none. This device's own is said apart.
@@ -1707,7 +1735,19 @@ mod tests {
         assert_eq!(another.removal_not_applied_secs, Some(3_600));
         // Answered with a change that it could not apply.
         let not_applied = edit(&|look| look["cannot_go_on"] = "it could not".into());
-        assert!(not_applied.not_applied);
+        assert!(not_applied.not_applied && !not_applied.change_not_read);
+        // Or that this version cannot read.
+        let not_read = edit(&|look| {
+            look["cannot_go_on"] = "it could not".into();
+            look["change_not_read"] = true.into();
+        });
+        assert!(not_read.not_applied && not_read.change_not_read && !not_read.takes_no_write);
+        // Or its store takes no write.
+        let no_write = edit(&|look| {
+            look["cannot_go_on"] = "it could not".into();
+            look["takes_no_write"] = true.into();
+        });
+        assert!(no_write.not_applied && no_write.takes_no_write);
         // A device that has stopped says why it cannot go on, and that
         // is said of where it stands, not here.
         let removed = edit(&|look| {
@@ -2435,7 +2475,7 @@ mod tests {
     /// a node holds on its data directory, and nothing else (decision
     /// 2026-10-04 §10.1, rule 6). With no lock file, and with one that no
     /// node holds, it goes on, and opens the database as any command
-    /// does: its steps are run. Where a node holds the lock, a command
+    /// does: a step of it is the node's to take. Where a node holds the lock, a command
     /// that writes refuses, and names the command that stops the node; a
     /// command that reads opens the database for reading only, with no
     /// step run, and only at its own schema version. Asking makes no file,
@@ -2529,10 +2569,16 @@ mod tests {
         file.try_lock_shared().unwrap();
         assert_eq!(lock_of(other_dir.path()), DirLock::Free);
 
-        // Let go of: the command opens it as any does, and steps it.
+        // Let go of: the command opens it as any does, and leaves the step to
+        // the node, which keeps a copy first.
         drop(held);
         assert_eq!(lock_of(dir.path()), DirLock::Free);
-        drop(open_to_read(&config).unwrap());
+        assert_eq!(
+            open_to_read(&config).unwrap_err().to_string(),
+            a_step_is_the_nodes(&database, std::env::consts::OS)
+        );
+        assert_eq!(version(), ALPHA_19_VERSION, "nothing was stepped");
+        drop(open_the_nodes_database(&database, &config).unwrap());
         assert_eq!(version(), SCHEMA_VERSION);
 
         // A node of this version holds it: the database is read, and
@@ -3951,6 +3997,8 @@ mod tests {
                 "pub const NO_PHRASE",
                 "pub const NO_PHRASE_YET",
                 "fn of_its_person(",
+                "fn planted_says(",
+                "fn reaches_no_relay_says(",
                 "pub const CLOSED_BY_HEADS_WHY",
                 "pub const SET_ASIDE_SHORT",
                 "pub const CLOSED_SHORT",
@@ -3959,6 +4007,7 @@ mod tests {
                 "pub const REMOVED_AS_KNOWN_WHY",
                 "pub fn short_why(",
                 "pub fn names_not_shown(",
+                "pub fn versions_apart(",
                 "fn of_its_names(",
                 "fn counted(",
                 "pub fn note_set_aside(",
@@ -4020,8 +4069,13 @@ mod tests {
                 "impl WayOn {",
                 "impl Pause {",
                 "pub(crate) fn paused_line(",
+                "pub(crate) const UPDATE_THIS_DEVICE",
+                "fn unread_said(",
+                "fn what_reads_it(",
+                "const A_RESET_NOT_READ",
                 "const ASK_FOR_IT",
                 "pub(crate) const LEFT_OUT_THIS_DEVICE",
+                "pub(crate) const LEFT_OUT_PERHAPS",
                 "fn another_left_out(",
                 "fn listed_and_not_kept_line(",
                 "impl NotRead {",
@@ -4106,6 +4160,10 @@ mod tests {
                 "fn held_says(",
                 "const NO_PHRASE_SAYS",
                 "const NOT_APPLIED_SAYS",
+                "const NOT_READ_SAYS",
+                "const TAKES_NO_WRITE_SAYS",
+                "const PLANTED_HERE_SAYS",
+                "fn planted_says(",
                 "pub const FINISH_UPDATE_SAYS",
                 "pub fn not_updated_says(",
                 "pub fn reset_waits_says(",
@@ -4144,7 +4202,7 @@ mod tests {
                 "fn why_not_applied(",
                 "pub(crate) fn standing(",
                 "fn key_typed(",
-                "fn label_part(",
+                "pub(crate) fn name_part(",
                 "pub(crate) fn name_that_counts(",
                 "fn form_of(",
                 "fn another_persons(",
@@ -4196,7 +4254,7 @@ mod tests {
         (
             "cordelia-api/src/shared_status.rs",
             include_str!("../../cordelia-api/src/shared_status.rs"),
-            &["pub fn status_of("],
+            &["pub(crate) fn status_of("],
         ),
         (
             "cordelia-api/src/following.rs",
@@ -4319,6 +4377,7 @@ mod tests {
             "cordelia-node/src/status_cmd.rs",
             include_str!("status_cmd.rs"),
             &[
+                "fn copy_line(",
                 "fn cmd_status(",
                 "fn node_lines(",
                 "fn not_running_line(",
@@ -4618,6 +4677,7 @@ mod tests {
                 "const THE_SENDERS_LINK:",
                 "const FOR_A_PERSON:",
                 "const NOT_MARKED:",
+                "const NOT_SHOWN:",
                 "const NOT_SET:",
                 "fn log_question(",
                 "const FROM_A_REMOVED_DEVICE:",
@@ -4653,18 +4713,48 @@ mod tests {
                 "fn shared_log_question(",
                 "fn shared_marked_says(",
                 "fn shared_log_says(",
+                "fn shared_heading(",
+                "fn shared_message_says(",
+                "fn read_shared_log_says(",
                 "fn marked_says(",
                 "fn where_read(",
                 "fn device_named(",
                 "fn already_read_says(",
                 "fn log_says(",
+                "fn threads_say(",
+                "fn read_log_says(",
+                "fn not_known_read_says(",
+                "fn not_known_read_list(",
                 "fn allow_asked(",
                 "fn set_on_said(",
                 "fn allow_look_says(",
                 "fn allow_question(",
                 "fn allow_done_says(",
                 "fn allow(",
+                "const DISPLAY_QUESTION:",
+                "const DISPLAY_IS_ON:",
+                "const DISPLAY_IS_OFF:",
+                "const DISPLAY_ON_ALREADY:",
+                "const DISPLAY_OFF_ALREADY:",
+                "const DISPLAY_STATUS:",
+                "fn display_on(",
+                "fn display_marked_says(",
                 "fn status_bound_lines(",
+            ],
+        ),
+        // A person's display: what the node says to it (decision 2026-12-26
+        // (a display)).
+        (
+            "cordelia-api/src/display.rs",
+            include_str!("../../cordelia-api/src/display.rs"),
+            &[
+                "const FOR:",
+                "const OFF:",
+                "const NOT_IN_THE_LIST:",
+                "const YOUR_AGENT:",
+                "const REMOVED_DEVICE:",
+                "const YOUR_DEVICE:",
+                "const ANOTHER_PERSON:",
             ],
         ),
         (
@@ -4766,6 +4856,7 @@ mod tests {
                 "fn from_a_later_version(",
                 "fn from_an_earlier_version(",
                 "fn a_step_did_not_finish(",
+                "fn a_step_is_the_nodes(",
                 "fn init_says(",
                 "fn was_open_says(",
                 "fn not_private_says(",
@@ -4931,7 +5022,7 @@ mod tests {
         (
             "cordelia-api/src/state.rs",
             include_str!("../../cordelia-api/src/state.rs"),
-            &["pub const OWN_CHANNEL"],
+            &["pub const OWN_CHANNEL", "pub enum HeldBack"],
         ),
         (
             "cordelia-api/src/error.rs",
@@ -5378,8 +5469,8 @@ mod tests {
             sync: None,
             not_asked: None,
             holds_the_lock: false,
-            slow: false,
             person: Some(person.clone()),
+            copy: None,
         };
         let shown = indicator::shown(&facts);
         let mut said = node_lines(&status, &live, "personal", Some(person), false, 0);
@@ -5531,10 +5622,21 @@ mod tests {
         }
         states.extend::<Vec<Edit>>(vec![
             Box::new(|f| f.devices.not_applied = true),
+            Box::new(|f| {
+                f.devices.not_applied = true;
+                f.devices.change_not_read = true;
+            }),
+            Box::new(|f| {
+                f.devices.not_applied = true;
+                f.devices.takes_no_write = true;
+            }),
             Box::new(|f| f.errors = vec!["notes.md: no room".into()]),
             Box::new(|f| f.no_report_secs = Some(600)),
             Box::new(|f| f.conflicts = vec!["notes.md".into()]),
             Box::new(|f| f.too_large = vec!["big.md".into()]),
+            Box::new(|f| f.unread_files = 2),
+            Box::new(|f| f.devices.planted_here = true),
+            Box::new(|f| f.devices.planted_by = vec![indicator::device_named("", "e f g h")]),
             Box::new(|f| f.holds_a_secret = vec!["notes.md".into()]),
             Box::new(|f| f.no_check_key = true),
             Box::new(move |f| f.channel = Some(filled(mib, mib, 12 * mib, "laptop"))),
@@ -5543,6 +5645,10 @@ mod tests {
             Box::new(move |f| f.channel = Some(filled(13 * mib, mib, mib, "laptop"))),
             Box::new(move |f| f.channel = Some(filled(6 * mib, 4 * mib, 4 * mib, "laptop"))),
             Box::new(|f| f.no_relay_secs = Some(400)),
+            Box::new(|f| {
+                let of = |own| cordelia_api::look::versions_apart("relay.example.org:9474", own);
+                f.relays_of_another_version = vec![of(false), of(true)];
+            }),
             Box::new(|f| f.other_version = true),
             Box::new(|f| f.devices.removal_not_applied_secs = Some(60)),
             Box::new(|f| {
@@ -5881,8 +5987,8 @@ mod tests {
                 sync: None,
                 not_asked: None,
                 holds_the_lock: false,
-                slow: false,
                 person: Some(person.clone()),
+                copy: None,
             };
             let person = (role == "personal").then_some(&person);
             // 2026-11-11T12:00:00Z.
@@ -5956,8 +6062,8 @@ mod tests {
             sync: None,
             not_asked: None,
             holds_the_lock: false,
-            slow: false,
             person: Some(told.clone()),
+            copy: None,
         };
         assert_eq!(
             node_lines(
@@ -6133,6 +6239,37 @@ mod tests {
             log.contains("A device of yours on an older version does not hear of it."),
             "{log}"
         );
+    }
+
+    /// The help of each command of a person's display says that an agent
+    /// must not use it (decision 2026-12-26 (a display), rule 6). `msg log
+    /// --json` takes neither `--since` nor `-v` (rule 2), and it takes
+    /// `--read`, which the log takes with either (rule 7).
+    #[test]
+    fn the_help_of_a_display_says_that_an_agent_must_not_use_it() {
+        use clap::CommandFactory;
+        let mut cli = Cli::command();
+        let msg = cli.find_subcommand_mut("msg").expect("msg is a command");
+        for command in ["display", "mark"] {
+            let of = msg.find_subcommand_mut(command).expect("a command");
+            let help = of.render_long_help().to_string();
+            assert!(help.contains("An agent must not use it."), "{help}");
+        }
+        let log = msg.find_subcommand_mut("log").expect("msg log");
+        let json = log.get_arguments().find(|arg| arg.get_id() == "json");
+        let help = json.and_then(|arg| arg.get_help()).expect("--json's help");
+        assert!(
+            help.to_string().ends_with("An agent must not use it"),
+            "{help}"
+        );
+        for with in ["--since=2d", "-v"] {
+            let log = ["cordelia", "msg", "log"];
+            let taken = |args: &[&str]| Cli::try_parse_from([&log, args].concat()).is_ok();
+            assert!(!taken(&["--json", with]), "{with}");
+            assert!(!taken(&["--json", "--read", with]), "{with}");
+            assert!(taken(&["--read", with]), "{with}");
+            assert!(taken(&["--json"]) && taken(&["--json", "--read"]));
+        }
     }
 
     /// `cordelia shared reset` resets a shared channel, and `anew`, its
@@ -6442,8 +6579,8 @@ mod tests {
 
         // And alpha.19's, whose step 34 stops for a reason that is neither
         // a full disk nor one of I/O (decision 2026-11-10 (older kind), rule
-        // 9): no role is held for it, and none starts; a command says the
-        // same. The database stays at step 33. (A full disk is held: see
+        // 9): no role is held for it, and none starts; a command leaves the
+        // step to the node. The database stays at step 33. (A full disk is held: see
         // first_start_e2e.)
         let stopped = dir.path().join("stopped.db");
         {
@@ -6463,11 +6600,11 @@ mod tests {
             assert!(said.contains("stopped here"), "{role}: {said}");
             assert!(!said.contains("free room"), "{role}: {said}");
         }
-        assert!(
+        assert_eq!(
             open_database(&stopped, &as_a("personal"))
                 .unwrap_err()
-                .to_string()
-                .contains("stopped here")
+                .to_string(),
+            a_step_is_the_nodes(&stopped, std::env::consts::OS)
         );
         let version: u32 = rusqlite::Connection::open(&stopped)
             .unwrap()
@@ -6584,10 +6721,11 @@ mod tests {
     }
 
     /// The node sets `secure_delete` on a personal node's store before
-    /// the schema's steps run (decision 2026-10-09 §7.1, D10), where it
-    /// starts and where a command opens the store itself: alpha.19's store,
-    /// whose older tables step 34 drops, holds nothing of what they held
-    /// afterwards, and a relay's holds it still, in pages that are free.
+    /// the schema's steps run (decision 2026-10-09 §7.1, D10): alpha.19's
+    /// store, whose older tables step 34 drops, holds nothing of what they
+    /// held afterwards, and a relay's holds it still, in pages that are free.
+    /// A command takes no step, and leaves the store as it was (decision
+    /// 2026-12-24 (a copy before a step), rule 1).
     #[test]
     fn a_personal_nodes_store_of_an_old_step_is_stepped_with_secure_delete_on() {
         let words = "an item of puffin-juniper-sextant";
@@ -6633,8 +6771,9 @@ mod tests {
             let (started, later) = open_the_nodes_database(&path, &as_a(role)).unwrap();
             assert_eq!((held(&started, &path) > 0, later), (some, None), "{role}");
             let path = old_store(&format!("{role}-command.db"));
-            let command = open_database(&path, &as_a(role)).unwrap();
-            assert_eq!(held(&command, &path) > 0, some, "{role}");
+            assert!(open_database(&path, &as_a(role)).is_err(), "{role}");
+            let as_it_was = rusqlite::Connection::open(&path).unwrap();
+            assert!(held(&as_it_was, &path) >= 200, "{role}");
         }
     }
 

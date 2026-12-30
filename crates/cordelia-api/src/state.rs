@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-use cordelia_core::load::Load;
+use cordelia_core::load::{Load, Ran};
 use cordelia_core::lock::TimedLock;
 use cordelia_crypto::identity::NodeIdentity;
 use rusqlite::Connection;
@@ -26,7 +26,7 @@ pub struct AppState {
     /// Instant when the node was started (for uptime).
     pub started_at: Instant,
     /// Sync errors: nothing counts them in this version, so always 0. The
-    /// status and the metrics keep the field for tools that read it.
+    /// status keeps the field for tools that read it.
     pub sync_errors: AtomicU64,
     /// Number of peers in Hot state (updated by governor tick).
     pub peers_hot: AtomicU64,
@@ -39,8 +39,8 @@ pub struct AppState {
     pub networked: bool,
     /// The peers this node is connected to, refreshed on each governor tick.
     pub peers: std::sync::RwLock<Vec<PeerSnapshot>>,
-    /// The relays this node was configured with and whether each is
-    /// connected, refreshed by the P2P loop.
+    /// The relays this node was configured with, in the configuration's
+    /// order, and whether each is connected, refreshed by the P2P loop.
     pub relays: std::sync::RwLock<Vec<RelaySnapshot>>,
     /// Tells the sync adapter when its settings change.
     pub sync_control: SyncControl,
@@ -76,6 +76,20 @@ impl Secrets {
     pub fn on(&self) -> bool {
         self.on.load(Ordering::Relaxed)
     }
+}
+
+/// The processor time that this process has had so far, in seconds, user
+/// and system together: one question to the system, and no lock.
+#[cfg(unix)]
+fn processor_secs() -> Option<f64> {
+    use rustix::time::{ClockId, clock_gettime};
+    let had = clock_gettime(ClockId::ProcessCPUTime);
+    Some(had.tv_sec as f64 + had.tv_nsec as f64 / 1e9)
+}
+
+#[cfg(not(unix))]
+fn processor_secs() -> Option<f64> {
+    None
 }
 
 /// Why a node is held up (decision 2026-10-04 §10.1; decision 2026-11-10
@@ -209,6 +223,9 @@ impl HeldUp {
 #[derive(Default)]
 pub struct OwnChannels {
     said: Mutex<AtRelays>,
+    /// Why the device sends nothing, where a change waits to be dealt with
+    /// ([`HeldBack`]): said as that begins and ends, and not once a pass ends.
+    held_back: Mutex<Option<HeldBack>>,
     /// How many relays the node is configured with, and one more: 0
     /// where it has not said.
     set_up_with: AtomicU64,
@@ -295,6 +312,22 @@ pub struct OwnChannels {
     /// (decision 2026-12-16 (post-quantum seals), rule 7). In memory: after
     /// a start the command is run again.
     kem_typed: Mutex<std::collections::HashMap<[u8; 32], (crate::kem::AskAt, i64)>>,
+    /// The answers to a status that are kept for a moment.
+    kept_answers: crate::kept_answer::KeptAnswers,
+}
+
+/// Everything that an answer to a status says of what is held here, but for
+/// what the clock makes of it ([`OwnChannels::said_now`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SaidNow {
+    at_relays: AtRelays,
+    shared: SharedSaid,
+    set_up_as: Vec<crate::at_relays::known::RelayId>,
+    no_place: bool,
+    no_room_for_messages: Option<[u8; 32]>,
+    members_read_due: Option<Instant>,
+    connected_since: std::collections::HashMap<String, Instant>,
+    none_since: Option<Instant>,
 }
 
 /// How far the read of a command's channels is at one relay (decision
@@ -330,7 +363,7 @@ pub type OffersRefused = std::collections::HashMap<([u8; 32], [u8; 32]), u64>;
 /// What the shared pass said since the node started, for the status's
 /// `shared` object (decision 2026-10-10 §9). Kept in memory: each is said
 /// again at the next pass that meets it.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct SharedSaid {
     /// For each shared channel, by its ID: how many entries the door did
     /// not store, as no honest member writes them (§2.3, rule 3).
@@ -560,6 +593,99 @@ impl OwnChannels {
     /// The node says where the device stands at its relays now.
     pub fn say(&self, now: AtRelays) {
         *self.said.lock().unwrap_or_else(|e| e.into_inner()) = now;
+    }
+
+    /// The answers to a status that are kept for a moment.
+    pub(crate) fn kept_answers(&self) -> &crate::kept_answer::KeptAnswers {
+        &self.kept_answers
+    }
+
+    /// What an answer to a status is made of here, as it is now: a kept
+    /// answer stands only while this is as it was ([`crate::kept_answer`]).
+    pub(crate) fn said_now(&self) -> SaidNow {
+        // Each field is named, so that one added is either in an answer's
+        // making or said here to be in none.
+        let Self {
+            said,
+            set_up_as,
+            no_place,
+            no_room_for_messages,
+            connected,
+            members_read_due,
+            shared_said,
+            // What the passes and the commands go by, and no answer says. (Why
+            // the device sends nothing is said in `said`, `cannot_go_on`.)
+            held_back: _,
+            set_up_with: _,
+            written: _,
+            asked: _,
+            begun: _,
+            ended: _,
+            short: _,
+            read_all_at: _,
+            fetched: _,
+            per_folder_per_hour: _,
+            door: _,
+            door_asked: _,
+            own: _,
+            own_asked: _,
+            members_asked: _,
+            reads: _,
+            carrying: _,
+            shelf: _,
+            reading: _,
+            kept_reading: _,
+            kept_readings: _,
+            making: _,
+            look: _,
+            shared_recovered: _,
+            kem_typed: _,
+            kept_answers: _,
+        } = self;
+        fn now<T: Clone>(of: &Mutex<T>) -> T {
+            of.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        }
+        let (connected_since, none_since) = {
+            let connected = connected.lock().unwrap_or_else(|e| e.into_inner());
+            let Connected {
+                since,
+                none_since,
+                // What a carry goes by, and no answer says.
+                last: _,
+            } = &*connected;
+            (since.clone(), *none_since)
+        };
+        SaidNow {
+            at_relays: now(said),
+            shared: now(shared_said),
+            set_up_as: now(set_up_as),
+            no_place: no_place.load(Ordering::SeqCst),
+            no_room_for_messages: now(no_room_for_messages),
+            members_read_due: now(members_read_due),
+            connected_since,
+            none_since,
+        }
+    }
+
+    /// The device sends nothing from now, for `why`; or it goes on, where that
+    /// is none.
+    pub fn hold_back(&self, why: Option<HeldBack>) {
+        *self.held_back.lock().unwrap_or_else(|e| e.into_inner()) = why;
+    }
+
+    /// The device cannot go on from now, for `why`: said in the status at once,
+    /// and not only as the pass that found it ends. The end of a pass says it
+    /// whole, and that it goes on again.
+    pub fn cannot_go_on(&self, why: CannotGoOn) {
+        self.said
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cannot_go_on = Some(why);
+    }
+
+    /// Why the device sends nothing now, where it does not.
+    pub fn held_back(&self) -> Option<HeldBack> {
+        *self.held_back.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The node is configured with `relays` relays, whether or not it
@@ -1108,11 +1234,16 @@ impl OwnChannels {
     /// Whether a relay refused the messages channel whose ID is `channel`
     /// for room since the node started ([`Self::say_no_room_for_messages`]).
     pub fn no_room_for_messages(&self, channel: &[u8; 32]) -> bool {
+        self.no_room() == Some(*channel)
+    }
+
+    /// The messages channel that a relay refused for room since the node
+    /// started, by its ID.
+    pub(crate) fn no_room(&self) -> Option<[u8; 32]> {
         *self
             .no_room_for_messages
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            == Some(*channel)
     }
 
     /// The configuration sets the most messages the agent of one folder
@@ -1493,6 +1624,47 @@ pub enum CannotGoOn {
     /// It was answered with a change that it could not apply, by the
     /// relay of this name. It says why.
     NotApplied { relay: String, why: String },
+    /// It was answered with a change that this version cannot read, by the
+    /// relay of this name (decision 2026-12-24 (no clean break), rule 9): an
+    /// update of this device is what reads it.
+    NotRead { relay: String },
+    /// Its store takes no write, and why (the same rule): it could not keep a
+    /// change that it is answered with, a removal among them.
+    TakesNoWrite { why: String },
+}
+
+/// Why a device that stands applied sends nothing, in a channel of its own or
+/// in a shared one, until that is over (decision 2026-12-24 (no clean break),
+/// rule 9). It is said to whoever asks it to send, with the next step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum HeldBack {
+    #[error(
+        "This version cannot read a change to your devices, so this device sends nothing. Update \
+         Cordelia on this device. Nothing was sent"
+    )]
+    NotRead,
+    #[error(
+        "This device could not use a change to your devices, so it sends nothing. To see why, run \
+         cordelia devices. Nothing was sent"
+    )]
+    NotApplied,
+    #[error(
+        "This device cannot write to its disk, so it sends nothing. Make room on the disk, or run \
+         cordelia devices to see why. Nothing was sent"
+    )]
+    TakesNoWrite,
+}
+
+impl HeldBack {
+    /// Whether `why`, for which a device cannot go on, is one of these.
+    pub fn of(why: &CannotGoOn) -> Option<Self> {
+        match why {
+            CannotGoOn::NotRead { .. } => Some(Self::NotRead),
+            CannotGoOn::NotApplied { .. } => Some(Self::NotApplied),
+            CannotGoOn::TakesNoWrite { .. } => Some(Self::TakesNoWrite),
+            _ => None,
+        }
+    }
 }
 
 /// What the sync adapter wrote down when it kept a text in a conflict
@@ -1577,6 +1749,11 @@ pub struct SyncControl {
     /// When the node last stored a cycle's report in this run, by its
     /// own clock.
     report_stored: Mutex<Option<Instant>>,
+    /// The report of the last cycle, as JSON. The database has it too, but
+    /// for its times, unless it took no write ([`crate::sync::store_report`]).
+    report: Mutex<Option<String>>,
+    /// A hash of what that report says, its times aside.
+    report_says: Mutex<Option<[u8; 32]>>,
     /// The time that another node last agreed to, in seconds, with when
     /// that was by the clock that cannot be set; and what wakes who waits
     /// for the first ([`Self::by_age`]).
@@ -1802,6 +1979,47 @@ impl SyncControl {
     /// the entry is written to its folder at once.
     pub fn ask_cycle(&self) {
         self.wake.notify_one();
+    }
+
+    /// Keep `report`, the last cycle's, as JSON. `says` is a hash of it, its
+    /// times aside.
+    pub(crate) fn keep_report(&self, report: String, says: [u8; 32]) {
+        *self.report.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
+        *self.report_says.lock().unwrap_or_else(|e| e.into_inner()) = Some(says);
+    }
+
+    /// What an answer says of the settings and of the last cycle, but for
+    /// what the clock makes of it: how often the settings have changed, and a
+    /// hash of what the cycle's report says, its times aside.
+    pub(crate) fn last_cycle(&self) -> (u64, Option<[u8; 32]>) {
+        // Each field is named, as in [`OwnChannels::said_now`].
+        let Self {
+            generation,
+            report_says,
+            // It goes where `report_says` does, and is a time.
+            report: _,
+            report_stored: _,
+            // What the cycles go by, and no answer says.
+            wake: _,
+            kept: _,
+            looks: _,
+            clock: _,
+            cycles_begun: _,
+            cycles_ended: _,
+            cycles_cut_short: _,
+            agreed: _,
+            first_agreed: _,
+        } = self;
+        let says = *report_says.lock().unwrap_or_else(|e| e.into_inner());
+        (generation.load(Ordering::SeqCst), says)
+    }
+
+    /// The report of the last cycle of this run of the node, as JSON.
+    pub(crate) fn last_report(&self) -> Option<String> {
+        self.report
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// The node has stored a cycle's report, at `now` by its own clock.
@@ -2030,7 +2248,7 @@ pub enum Came {
 }
 
 /// One connected peer, as `cordelia peers` shows it.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PeerSnapshot {
     /// The peer's public key (bech32).
     pub key: String,
@@ -2063,6 +2281,10 @@ pub struct RelaySnapshot {
     pub last_tried_secs: Option<u64>,
     /// Why the last attempt failed.
     pub error: Option<String>,
+    /// The last attempt failed because the relay and this node speak no
+    /// version of the protocol that both know (decision 2026-12-24 (no clean
+    /// break), rule 8): only an update of one of them ends that.
+    pub another_version: bool,
     /// How the node tries it while it is not connected (decision
     /// 2026-10-19 §5, S9): what the wait after a change says of a relay
     /// that lacks the change.
@@ -2194,6 +2416,16 @@ impl AppState {
     /// Uptime in seconds since node start.
     pub fn uptime_secs(&self) -> f64 {
         self.started_at.elapsed().as_secs_f64()
+    }
+
+    /// For how long the node has run, and the processor time that its
+    /// process has had, read now for `/api/v1/metrics/load` and the
+    /// metrics listener.
+    pub fn ran(&self) -> Ran {
+        Ran {
+            uptime_secs: self.uptime_secs(),
+            processor_secs: processor_secs(),
+        }
     }
 
     /// Read sync error counter: always 0, as nothing counts them.

@@ -86,7 +86,8 @@ use cordelia_core::protocol::{
     CARRY_PROOFS_MADE_AGAIN, CARRY_READ_MAX_SECS, LOCAL_API_BODY_MAX_BYTES, MAX_COUNTED_DEVICES,
     MAX_ENTRY_CHANNEL_BYTES_AT_RELAY, MAX_STATEMENT_REMOVED, RECOVERY_MAX_DEVICES_SHOWN,
     RECOVERY_MAX_LEFT_SECRETS, RECOVERY_MAX_NAMES, RECOVERY_PHRASE_READ_SECS,
-    RECOVERY_READ_ON_MIN_BYTES, RECOVERY_READ_ON_READS, kept_out_per_adder,
+    RECOVERY_READ_ON_MIN_BYTES, RECOVERY_READ_ON_READS, STATUS_ANSWER_KEPT_SECS,
+    kept_out_per_adder,
 };
 use cordelia_crypto::change_entry::ForPhrase;
 use cordelia_crypto::entry::CheckedEntry;
@@ -3379,14 +3380,15 @@ struct Began {
 /// after this command began, which was after the change:
 ///
 /// - by the node's own clock, it has stored none for less long than this
-///   command had run when it asked. (After a start, the node counts from
-///   its start: a report of an earlier run passes this.)
+///   command had run when it asked. The answer may have been kept for up to
+///   STATUS_ANSWER_KEPT_SECS, and is taken to be that old. (After a start,
+///   the node counts from its start: a report of an earlier run passes this.)
 /// - by the time of day, the report was stored after this command
 ///   began. (A report of an earlier run, from before the recovery, does
 ///   not pass this.)
 fn reported_since(sync: &Value, began: &Began) -> bool {
     let no_report_for = sync["no_report_secs"].as_u64().unwrap_or(u64::MAX);
-    let by_its_own_clock = no_report_for < began.for_secs;
+    let by_its_own_clock = no_report_for.saturating_add(STATUS_ANSWER_KEPT_SECS) < began.for_secs;
     let stored_at = sync["report"]["at"].as_str();
     let stored_at = stored_at.and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
     let by_the_time_of_day = stored_at.is_some_and(|at| at > began.at);
@@ -5916,7 +5918,10 @@ mod tests {
         assert_eq!(to_come(status(true, 0, 1, synced(later))), 0);
         // A cycle that began since the change says that both synced.
         assert_eq!(to_come(status(true, 2, 1, synced(later))), 0);
-        assert_eq!(to_come(status(true, 2, 9, synced(later))), 0);
+        // The status may be an answer that was kept: as old as one can be,
+        // its report was stored that much longer ago.
+        let too_old = 10 - STATUS_ANSWER_KEPT_SECS;
+        assert_eq!(to_come(status(true, 2, too_old - 1, synced(later))), 0);
 
         // One has still to sync for the first time.
         let waits = report(later, &|r| r["folders"][1]["waiting"] = json!(true));
@@ -5947,6 +5952,8 @@ mod tests {
         // The report is of a cycle from before the change: each mapped
         // folder. By the node's own clock, it has stored none since this
         // command began, to the second.
+        assert_eq!(to_come(status(true, 2, too_old, synced(later))), 2);
+        assert_eq!(to_come(status(true, 2, 9, synced(later))), 2);
         assert_eq!(to_come(status(true, 2, 10, synced(later))), 2);
         assert_eq!(to_come(status(true, 2, 11, synced(later))), 2);
         // By the time of day, it was stored before this command began:

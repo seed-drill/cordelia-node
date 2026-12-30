@@ -34,6 +34,8 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::db::Prepared;
+
 use cordelia_core::CordeliaError;
 use cordelia_core::protocol::{MEMBERS_FILE_MAX_BYTES, SHARED_KEYS_KEPT};
 
@@ -48,19 +50,9 @@ fn in_savepoint<T>(
     write: impl FnOnce() -> Result<T, CordeliaError>,
 ) -> Result<T, CordeliaError> {
     conn.execute_batch("SAVEPOINT follows").map_err(storage)?;
-    match write() {
-        Ok(done) => match conn.execute_batch("RELEASE follows") {
-            Ok(()) => Ok(done),
-            Err(e) => {
-                let _ = conn.execute_batch("ROLLBACK TO follows; RELEASE follows");
-                Err(storage(e))
-            }
-        },
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK TO follows; RELEASE follows");
-            Err(e)
-        }
-    }
+    let written = write();
+    crate::db::end_savepoint(conn, "follows", written.is_ok()).map_err(storage)?;
+    written
 }
 
 // ── The follows ──────────────────────────────────────────────────────
@@ -231,7 +223,7 @@ pub fn unfollow_all(conn: &Connection) -> Result<(), CordeliaError> {
 
 /// Every repository this device follows, by identity.
 pub fn follows(conn: &Connection) -> Result<Vec<Follow>, CordeliaError> {
-    conn.prepare(&format!(
+    conn.prepare_cached(&format!(
         "SELECT {FOLLOW_COLUMNS} FROM shared_follows ORDER BY identity"
     ))
     .map_err(storage)?
@@ -243,7 +235,7 @@ pub fn follows(conn: &Connection) -> Result<Vec<Follow>, CordeliaError> {
 
 /// The follow of `identity`, where this device follows it.
 pub fn follow_of(conn: &Connection, identity: &str) -> Result<Option<Follow>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         &format!("SELECT {FOLLOW_COLUMNS} FROM shared_follows WHERE identity = ?1"),
         [identity],
         follow_of_row,
@@ -470,7 +462,7 @@ pub fn typed_became(
 
 /// The node's typings for `identity`, by key.
 pub fn typed(conn: &Connection, identity: &str) -> Result<Vec<Typed>, CordeliaError> {
-    conn.prepare(
+    conn.prepare_cached(
         "SELECT key, typed_at, became, detail FROM shared_follow_typed
              WHERE identity = ?1 ORDER BY key",
     )
@@ -576,7 +568,7 @@ pub fn notice(conn: &Connection, identity: &str, notice: &Notice) -> Result<bool
 
 /// The notices of `identity`, oldest first.
 pub fn notices(conn: &Connection, identity: &str) -> Result<Vec<Notice>, CordeliaError> {
-    conn.prepare(
+    conn.prepare_cached(
         "SELECT kind, key, label, at_commit, at, channel FROM shared_follow_notices
              WHERE identity = ?1 ORDER BY at, kind, key",
     )
@@ -658,7 +650,7 @@ pub struct NodeShare {
 
 /// The shares the node made, oldest first.
 pub fn shares_by_node(conn: &Connection) -> Result<Vec<NodeShare>, CordeliaError> {
-    conn.prepare(
+    conn.prepare_cached(
         "SELECT key, channel, made FROM shared_shares WHERE by_node = 1 AND gone = 0
              ORDER BY made, key, channel",
     )
@@ -720,7 +712,7 @@ pub struct MadeLine {
 
 /// Every channel this device made anew, with what it left out and printed.
 pub fn made_lines(conn: &Connection) -> Result<Vec<MadeLine>, CordeliaError> {
-    conn.prepare(
+    conn.prepare_cached(
         "SELECT channel, new_channel, left_out, line, cut, named_at FROM shared_anew_made
              ORDER BY made_at, channel",
     )
@@ -768,7 +760,7 @@ pub fn not_left_out(
 ) -> Result<usize, CordeliaError> {
     in_savepoint(conn, || {
         let kept: Option<Option<Vec<u8>>> = conn
-            .query_row(
+            .one_row(
                 "SELECT left_out FROM shared_anew_made WHERE channel = ?1",
                 [&channel[..]],
                 |row| row.get(0),

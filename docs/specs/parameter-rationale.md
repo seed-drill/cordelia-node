@@ -52,7 +52,8 @@ and sufficient for high-latency WAN (~500ms RTT × multiple round trips).
 It is `STREAM_TIMEOUT_SECS`. Cordelia's own handshake has
 `HANDSHAKE_TIMEOUT_SECS` after it, the wait for its first stream included
 (decision 2026-10-22 (memory), rule 14), so a connection holds a place for
-at most 20 s before its peer has said its handshake.
+at most 20 s before its peer has said its handshake. The wait for a refusal
+to arrive is within that too (decision 2026-12-24 (no clean break), rule 8).
 
 **If you increase to 30s:** Stalled handshakes block accept for longer.
 Other operations (push, sync, peer-sharing) are delayed. Not recommended.
@@ -839,6 +840,26 @@ Gone, with the older kind's channel states (decision 2026-11-10 (older kind)).
 
 Gone, with the older kind's fetch (decision 2026-11-10 (older kind)).
 
+**A pass by this timer first asks whether anything can wait.** Where the last
+pass that ran its turns found nothing to send at any relay, and nothing in
+its way, and since that pass began SQLite has changed no row on the node's
+connection and the connections to relays are the same, the pass ends before
+its turns (`device_entries.rs`, `Settled`). The question is one integer
+(`total_changes`), read under one take of the lock. It can only hold back a
+sending pass, and never cause one, and a miss costs one whole pass's wait
+(`realtime_sync_interval`, 10 s): that pass asks nothing first. A pass that a
+writer asks for asks nothing either. The count needs no word from a writer:
+the sync cycle gives none for what it publishes.
+
+What comes to be due by the clock alone, with nothing written:
+
+- The wait after a refusal for room, the minute's bytes and requests, a relay
+  that does not answer, and a channel that a whole pass could not prove. Each
+  was in the way at that pass, so the next pass by the timer runs its turns.
+- A list of the messages channel that a bound or a mark leaves by its age,
+  and what is written again once the wait for a first fetch is over. The
+  whole pass finds these, within its interval.
+
 ### push_bytes_per_peer_per_minute = 2MB, outbox_bytes_per_minute = 1.5MB
 
 **Rationale:** The count of pushes a minute bounds little by itself, since
@@ -1170,7 +1191,6 @@ state is automatic: once `hot >= hot_min`, the rate drops to CONNECTS_PER_CYCLE.
 
 **If you increase to 10:** Faster gossip exploration but more aggressive
 outbound traffic. May be appropriate for relays in large meshes.
-
 
 ## 8. Bootstrap Parameters
 
@@ -2003,6 +2023,19 @@ rules 1 and 2), as it does everything that goes by age.
 (`ENTRY_CHANNEL_UNUSED_DAYS`). Chosen with that; no measurement behind it
 yet.
 
+#### COPY_BEFORE_A_STEP_SECS = 604,800 (7 days)
+
+**Rationale:** How long a node keeps the copy of its database from just before
+an upgrade changed it (decision 2026-12-24 (a copy before a step), rule 2). It
+is a person's way back, and it holds what the device had. So it is long enough
+to use a new version through one working week, and short beside the 30 and 90
+days after which the device itself forgets. The days are counted by a time that
+another node agreed to (`MAX_CLOCK_SKEW_SECS`), from the first such time after
+the copy was made. The node looks at each tick of its governor
+(`TICK_INTERVAL_SECS`), and at the room on the disk with it.
+
+**Why 7:** the owner's ruling of 24 December 2026; no measurement behind it.
+
 #### The names in the personal channel
 
 `PERSONAL_NAME_PREFIX = "name/"`, `PERSONAL_ADDED_PREFIX = "added/"`,
@@ -2307,6 +2340,13 @@ an hour and a minute early, which brings its drop that much nearer after
 disk, each of a channel whose time kept was two hours old: a proof's hold
 of the lock went from a mean of 517 µs (at most 31 ms) to 10 µs (at most
 0.2 ms), and the one write of the 2,000 uses held it for about 6 ms.
+
+**The count for the metrics listener** (#105) is made in the same hold,
+also where there is no use to write. So a figure of what a relay holds is at
+most this old, and needs no timer of its own. It reads a table with one row
+for each channel. Measured on a release build with the database on disk, it
+took 0.3 ms with 10,000 channels (at most 1.4 ms of 500 counts), and 5.6 ms
+with 100,000.
 
 #### RELAY_CHECKPOINT_INTERVAL_SECS = 1, RELAY_CHECKPOINT_LOG_PAGES = 1000, RELAY_LOG_KEPT_BYTES = 64 MiB
 
@@ -3166,7 +3206,9 @@ own key, and a reader takes from them only what that key signed.
 #### AGENT_MESSAGE_PERSON_PREFIX = `person/`, AGENT_MESSAGE_PAIR_BOUNDS_PREFIX = `hold/`
 
 **Rationale:** The first parts of the names of a device's two lists of what
-a person did at a terminal ([decision 2026-10-25](../decisions/2026-10-25-a-persons-hold-on-messages.md),
+a person did at a terminal, or marked at a display that they turned on
+([decision 2026-12-26](../decisions/2026-12-26-messages-in-a-display.md),
+rule 3) ([decision 2026-10-25](../decisions/2026-10-25-a-persons-hold-on-messages.md),
 rules 1 and 2): `person/` and the device's key for its list of what a
 person read on it, and `hold/` and the key for its list of the bounds a
 person set on it. With a key, `person/` is 77 bytes, the longest name that
@@ -3370,6 +3412,16 @@ set in the last week.
 line; a subject of at most 80 Unicode scalar values; and an agent's name of
 at most 48, which is `github.com/` and an owner and a repository of usual
 lengths. The whole name is in `log`'s JSON. No measurement behind them yet.
+
+#### AGENT_MESSAGE_DISPLAY_SCHEMA = 1
+
+**Rationale:** The `schema` of the object that `cordelia msg log --json`
+prints ([decision 2026-12-26](../decisions/2026-12-26-messages-in-a-display.md),
+section 2). A display is a program of its own, which is not updated with the
+node. So it needs to know when a field went away or came to mean something
+else: the number goes up then, and a display that knows only a lower one
+shows no message, and says that it is too old. It stays where a field is
+added, which a display passes over.
 
 #### AGENT_MESSAGE_SUMMARY_WAIT_MS = 100
 
@@ -3817,6 +3869,18 @@ that rate, which is enough to read back after a fault on a person's own
 machine. Under systemd the journal keeps its own
 limits, and nothing is cut.
 
+### PLANTED_NOTED_MAX = 64
+
+**Rationale:** A device whose key signed what no version of Cordelia writes is
+told of by its label, with the files that it did so for (decision 2026-10-04
+§2.3). The person acts on the device and not on each file, so a few names are
+enough, and whoever has that key chooses how many there are. Past 64 for one
+device the notice says that there are more.
+
+As many are kept of those that this device refused, by slot and revision, so
+that a notice which the person cleared stays cleared when a relay hands them
+again. Past 64, one that is not kept is told of again.
+
 ## 13. Memory Across Connections (Change F)
 
 These bound what one connection of an unlisted peer can make a relay hold,
@@ -4035,17 +4099,18 @@ least 16 s; checked at compile time.
 them reads other bounds. A power of two a bucket keeps a percentile within
 a factor of two; finer buckets cost an atomic each.
 
-### LOCK_COUNTED_OVER_MS = [5, 10, 50, 100, 250]
+### LOCK_COUNTED_OVER_MS = [1, 5, 10, 50, 100, 250]
 
 **Rationale:** the lengths past which a wait or a hold is counted apart,
-for the bars that a histogram of powers of two cannot read exactly: 5 ms
-and 50 ms, the counts of §1.2 and bar 4 (c) (at most ten holds over 50 ms);
+for the bars that a histogram of powers of two cannot read exactly: 1 ms,
+bar 4 (b)'s hold at p99 of a read; 5 ms and 50 ms, the counts of §1.2 and bar 4 (c) (at most ten holds over 50 ms);
 10 ms, bar 4 (a)'s wait at p99 (barred for the kinds of a device's
 requests, and reported for a relay's own kinds); 100 ms, the waits of a device that bar 5
 counts (`cordelia msg summary` tries the lock for
 `AGENT_MESSAGE_SUMMARY_WAIT_MS`, 100 ms); and 250 ms, which bar 4 (c) holds
-every write under. 10 ms falls inside the bucket of 8,193 to 16,384 µs and
-250 ms inside the bucket of 131 to 262 ms, so each is counted by itself.
+every write under. 1 ms falls inside the bucket of 513 to 1,024 µs, 10 ms
+inside the bucket of 8,193 to 16,384 µs and 250 ms inside the bucket of 131
+to 262 ms, so each is counted by itself.
 
 **How bar 4 (a) reads 10 ms:** a kind's wait at p99 is at most 10 ms where
 at most 1% of that kind's waits in the window are over 10 ms, and over it
@@ -4053,8 +4118,10 @@ where more are; the count settles the bar where the p99's bucket holds it.
 Before 10 ms was counted, a p99 in that bucket was settled only where at
 most 1% were over 5 ms or more than 1% over 50 ms, and was otherwise NOT
 RESOLVED, as relay 2's sweeps were in two of stage 190's runs (104 waits,
-2 over 5 ms, the most 17,004 µs). Bar 4 (b)'s 1 ms is settled where its
-bucket holds it only by the most held, where that is at most 1 ms.
+2 over 5 ms, the most 17,004 µs). Bar 4 (b) reads 1 ms in the same way.
+Before 1 ms was counted, only the most held settled it, where that was at
+most 1 ms; a run of stage 190 on the build that ships was then NOT RESOLVED
+(short shows, 153,212 takes: 1.5% over 512 µs and 0.16% over 1,024 µs).
 
 **Derivation:** chosen, each from the bar that reads it; checked at
 compile time to rise and to fall inside the histogram.
@@ -4062,7 +4129,7 @@ compile time to rise and to fall inside the histogram.
 **If you change it:** a bar that reads one of these reads another count.
 A route's line for each is added or lost (`ms="10"` and the rest), and the
 scale test's report reads a count that is missing as one it cannot use:
-bar 4 (a) is then NOT RESOLVED where the bucket holds the bar.
+bar 4 (a) or (b) is then NOT RESOLVED where the bucket holds the bar.
 
 ### LOAD_RELAYS_COUNTED = 16
 
@@ -4141,7 +4208,7 @@ uses that number now. A monitoring host reads the metrics listener.
 **Rationale:** it is off by default. The operator sets its address and
 port (`[metrics] listen`, or `CORDELIA_METRICS_LISTEN`), so there is no
 number to choose here. Its one route, `GET /metrics`, needs no token and
-serves the counts that need no lock, less each series that a relay's key
+serves the counts that need no database, less each series that a relay's key
 labels. Whoever can reach that address reads the counts, so bind it to
 loopback, or to a network the operator trusts.
 
@@ -4201,7 +4268,188 @@ beside a try (microseconds).
 **If you lower it:** the loop takes more of a core while handles are out.
 **If you raise it:** a scrape waits longer once handles are free again.
 
-## 16. Secrets
+## 16. The Checks That Passed, Remembered
+
+A device at rest reads the same entries, lists and statements again at each
+pass, each cycle and each answer, and each carries signatures by the same
+keys. Whether a signature holds follows from the key, the message and the
+signature alone, a key's X25519 form from the key alone, and a channel's ID
+from its secret alone. So a check that passed is remembered while the program
+runs
+(`cordelia-crypto/src/remembered.rs`), below every caller:
+
+- A signature that held, by a SHA-256 of the key, the length of the message,
+  the message and the signature. One byte changed is another asking, and is
+  checked.
+- A usable public key, with its X25519 form, by a SHA-256 of the key.
+- A channel's ID, by a SHA-256 of the channel's secret. A secret is 32 bytes
+  that nobody can guess, so its hash gives nothing of it.
+- The ID of a change entry that the device keeps, by a SHA-256 of every part
+  of the entry but its content, both its signatures among them. A device asks
+  it at each request, and the content is long. The row is read each time, in
+  whatever transaction the asker is: so a change applied, undone or written
+  just now is what the row says, and only the hash of the content is not
+  worked out again. A device stores a change entry only once both its
+  signatures hold, and nobody can make one signature that holds over two
+  contents. So one such row is one entry.
+- The SHA-256 of an entry's long content, by the content itself, byte for byte.
+  Every check of a change entry and every asking for its ID hashes its 64 KB. On
+  a processor of 2013, which has no instruction for SHA-256, that was a sixth of
+  all that a device at rest did, and long files were some more. To compare the
+  bytes takes a small part of that time. What is held is what a relay has: it is
+  sealed.
+
+Each kind is hashed under a label of its own (`cordelia remembered
+signature`, `cordelia remembered key`, `cordelia remembered channel`,
+`cordelia remembered entry`), so that no two kinds are ever one hash.
+
+**What it never hides.** It says only what the same bytes would say again.
+Whether a signer is removed, counts or holds a channel is asked by each
+caller anew, of the database, as before. A check that fails is never kept.
+
+**What it holds:** hashes, public keys, and long contents of entries as a relay
+has them, in memory alone. No secret, and no message that can be read. Nothing
+of it is logged or shown.
+
+**Its cost:** a hash of the message for each check, about a hundredth of a
+check, and the memory below. Whoever can hand a node a signed entry could
+tell, by the time of an answer, whether the node had checked those same
+bytes before. That says no more than whether it was handed them.
+
+### SIGNATURES_REMEMBERED = 14,336, KEYS_REMEMBERED = 3,584, CHANNEL_IDS_REMEMBERED = 896, ENTRY_IDS_REMEMBERED = 14
+
+**Rationale:** each is a bound of memory, and none changes an answer.
+Where there is no room for one more, all are dropped, and what is asked
+again is checked again: the simplest rule, whose cost is one check of each
+that is still in use.
+
+**Derivation:** seven eighths of 2^14, of 2^12, of 2^10 and of 2^4, which is as
+full as the standard library lets a table of so many places become: about 540
+KB (33 bytes a place), 270 KB, 70 KB and 1 KB (65 each). A device keeps eight
+change entries at the most. So all of it adds 0.9 MB at
+the most. Every key of every shared channel a device
+can hold is 16 × 48 = 768, so the keys of all of them fit more than four
+times, beside the device's own channels, whose IDs are keys too. An entry
+has two signatures, so 7,168 entries fit.
+
+**If you lower it:** a device whose store is read again each minute checks
+some of it again each time: its processor time rises towards what it was.
+**If you raise it:** each step doubles the memory, for a device that holds
+more than that.
+
+### CONTENTS_REMEMBERED = 16, LONG_CONTENT_BYTES = 32,768
+
+**Rationale:** what is asked for all the time is the change entry that the
+device follows, and the few others that it keeps. The content that was asked for
+longest ago goes first, so that one stays, whatever else is read. A content of
+less than 32 KB is hashed each time: that costs little, and there are many.
+
+**Derivation:** twice the eight change entries that a device can keep. A content
+of more than a change entry's 64 KB is not held, so all of them take 1 MB at the
+most. The lower bound is a change entry of the old layout.
+
+**If you lower it:** a device that holds back several changes, or has many long
+files, hashes some of them again at each pass.
+**If you raise it:** each more takes 64 KB, for a device with more long files than
+that.
+
+### STATEMENTS_KEPT_PREPARED = 128
+
+**Rationale:** SQLite works a statement's text out into a program before it
+runs it, and for a read of one row that is most of its time. After the checks
+above were remembered, it was 60 % of an answer to a status. So each read of
+the store keeps its statement on the connection, by its text
+(`cordelia-storage/src/db.rs`, `Prepared`). Values are parameters, and are
+cleared before the statement is kept. A read with a time in its text keeps no
+statement, since that text does not come again. Two texts hold the public
+keys of the person's devices that count, and change only when those do.
+SQLite works a kept statement out again by itself where the schema changes.
+
+**Derivation:** chosen: more than a device's passes, its cycle and its answers
+use together, so that none of them pushes another's out.
+
+**If you lower it:** the statement used longest ago goes, and is worked out
+again at its next use. **If you raise it:** some kilobytes for each statement
+that is in use, and nothing for the rest.
+
+### SYNC_REPORT_WRITE_SECS = 60
+
+**Rationale:** the sync cycle runs every five seconds, and its report was
+written to the database each time, with only its times changed. So a device
+at rest wrote to its disk twelve times a minute, and each write had every
+sending pass look at every channel again. Now a report that says something
+else is written at once, and one that says the same once a minute. While the
+node runs, a status is answered from memory, with the last cycle's times. So
+nothing that is shown changes, and whether the cycle has stalled is judged by
+the node's own clock, as before.
+
+**Derivation:** chosen: after a restart, and until the first cycle ends, the
+last cycle's time comes from the database. It is then at most this much older
+than it was. A minute is as long as a status waits before it says that the
+sync has stalled.
+
+**If you lower it:** the disk is written more often. **If you raise it:** the
+time shown just after a restart is older.
+
+### STATUS_ANSWER_KEPT_SECS = 2
+
+**Rationale:** a menu asks a personal node for its status every few seconds,
+and so does the status line of each Claude Code session. At rest each is told
+the same, and each answer was worked out anew. Now the last answer to each of
+the three things that a status line asks is kept as its bytes, and given
+again (`cordelia-api/src/kept_answer.rs`).
+
+**What it never hides.** An answer is made of the database's rows, of what
+the node holds in memory, and of the time. It is given again only while no row
+was written since, by the node or by another connection, and all that it is made
+of in memory is as it was. So a kept answer differs from a new one in
+what the clock says, and in nothing else. A removal, a reset and a hold are
+each a row that was written, and the next asker is told. A relay that was
+lost, a cycle's error and a node that is held up are in memory, and are
+compared. An error is never kept, nor an answer that lacks a part which could
+not be read.
+
+**Its cost:** an age or an uptime is this much old at the most. It goes by the
+node's own clock and by the time of day, so that a machine that slept is not
+told what stood before it slept. Whether an answer stands takes one take of
+the lock. A relay's answers are not kept: its rows change with each entry.
+
+**Derivation:** MEASURED. Four askers that were not in step, each every 10
+seconds for five minutes, were given a kept answer 28 times in 100 at 2
+seconds and 48 times in 100 at 5. The processor time was the same, 290 and 284
+ms a minute, so the shorter one stands.
+
+**If you lower it:** fewer askers are given a kept answer. **If you raise it:**
+"3 minutes ago" is said for longer than it is true, and little is saved.
+
+### STATUS_PARTS_STAND_SECS = 60
+
+**Rationale:** what a status costs goes by the messages held: 7.0 ms with 60 in
+each shared channel, and 14.4 ms with 192. Three parts of it cost the most: what
+waits at the relays, the messages and the shared channels. A personal node keeps
+them, and works out the rest each time (`cordelia-api/src/kept_answer.rs`,
+decision 2026-12-26 (what was found stands), rule 4).
+
+**What it never hides.** The parts stand only while no row was written, by the
+node or by another connection, and while what they read of memory is as it was.
+The rows are counted before the work, so what is written meanwhile is in the next
+answer. A part that could not be read is not kept. Messages are given places at
+each asking, and no part stands where they could not be, nor past the end of a
+bound, so a pair that comes to be held is said at once. The repositories followed are no part: every age in words
+that a status gives is in them.
+
+**Its cost:** what the clock alone changes in the parts is this much late at the
+most, and STATUS_ANSWER_KEPT_SECS more. That is a message whose 30 days are up, a
+message in a shared channel that gets its place in the next hour, and the note of a
+reset past the bound on channels. A send never goes by what a status keeps.
+
+**Derivation:** a choice. At rest one or two rows a minute are written, and each
+ends the parts, so a longer time saves little more.
+
+**If you lower it:** the parts are worked out more often. **If you raise it:** a
+message that is over is counted for longer.
+
+## 17. Secrets
 
 Decision 2026-12-22 (secrets). None of these is on the wire yet: in slice 1
 the names stay in one device's database. The names sync in slice 3, in

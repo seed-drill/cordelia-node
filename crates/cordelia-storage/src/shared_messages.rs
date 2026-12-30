@@ -26,6 +26,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use cordelia_core::CordeliaError;
 use cordelia_core::protocol::{AGENT_MESSAGE_KEPT_DAYS, AGENT_MESSAGE_READ_MARKS_MAX};
 
+use crate::db::Prepared;
 use crate::messages::{Id, Mark};
 
 fn storage(e: rusqlite::Error) -> CordeliaError {
@@ -47,18 +48,20 @@ pub struct Subscribed {
 
 /// Every subscription in force on this device, by channel and agent.
 pub fn subscribed(conn: &Connection) -> Result<Vec<Subscribed>, CordeliaError> {
-    conn.prepare("SELECT channel, agent, start FROM shared_msg_subscribed ORDER BY channel, agent")
-        .map_err(storage)?
-        .query_map([], |row| {
-            Ok(Subscribed {
-                channel: row.get(0)?,
-                agent: row.get(1)?,
-                start: row.get(2)?,
-            })
+    conn.prepare_cached(
+        "SELECT channel, agent, start FROM shared_msg_subscribed ORDER BY channel, agent",
+    )
+    .map_err(storage)?
+    .query_map([], |row| {
+        Ok(Subscribed {
+            channel: row.get(0)?,
+            agent: row.get(1)?,
+            start: row.get(2)?,
         })
-        .map_err(storage)?
-        .collect::<Result<_, _>>()
-        .map_err(storage)
+    })
+    .map_err(storage)?
+    .collect::<Result<_, _>>()
+    .map_err(storage)
 }
 
 /// The subscription of `agent` to `channel` starts at `start`, where it
@@ -116,7 +119,7 @@ pub fn keep_subscribed(
 /// held.
 pub fn mark(conn: &Connection, mark: &Mark, now: i64) -> Result<(), CordeliaError> {
     let next: i64 = conn
-        .query_row(
+        .one_row(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM shared_msg_marks",
             [],
             |row| row.get(0),
@@ -133,7 +136,7 @@ pub fn mark(conn: &Connection, mark: &Mark, now: i64) -> Result<(), CordeliaErro
 
 /// Whether the table holds `mark`.
 pub fn has_mark(conn: &Connection, mark: &Mark) -> Result<bool, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT COUNT(*) > 0 FROM shared_msg_marks WHERE mark = ?1",
         [&mark[..]],
         |row| row.get(0),
@@ -143,7 +146,7 @@ pub fn has_mark(conn: &Connection, mark: &Mark) -> Result<bool, CordeliaError> {
 
 /// The marks a list holds: the newest 120 of the table, newest first.
 pub fn marks_to_list(conn: &Connection) -> Result<Vec<Mark>, CordeliaError> {
-    conn.prepare("SELECT mark FROM shared_msg_marks ORDER BY seq DESC LIMIT ?1")
+    conn.prepare_cached("SELECT mark FROM shared_msg_marks ORDER BY seq DESC LIMIT ?1")
         .map_err(storage)?
         .query_map([AGENT_MESSAGE_READ_MARKS_MAX as i64], |row| row.get(0))
         .map_err(storage)?
@@ -156,7 +159,7 @@ pub fn marks_to_list(conn: &Connection) -> Result<Vec<Mark>, CordeliaError> {
 /// order (the newest first), at `now`. Returns how many it lacked.
 pub fn merge_own_list(conn: &Connection, marks: &[Mark], now: i64) -> Result<usize, CordeliaError> {
     let mut lowest: i64 = conn
-        .query_row(
+        .one_row(
             "SELECT COALESCE(MIN(seq), 1) FROM shared_msg_marks",
             [],
             |row| row.get(0),
@@ -202,14 +205,14 @@ pub struct Marks {
 /// What [`Marks`] holds, read with two statements.
 pub fn marks(conn: &Connection) -> Result<Marks, CordeliaError> {
     let here = conn
-        .prepare("SELECT mark FROM shared_msg_marks")
+        .prepare_cached("SELECT mark FROM shared_msg_marks")
         .map_err(storage)?
         .query_map([], |row| row.get(0))
         .map_err(storage)?
         .collect::<Result<_, _>>()
         .map_err(storage)?;
     let lists = conn
-        .prepare("SELECT key, mark FROM shared_msg_lists ORDER BY key")
+        .prepare_cached("SELECT key, mark FROM shared_msg_lists ORDER BY key")
         .map_err(storage)?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
         .map_err(storage)?
@@ -225,7 +228,7 @@ pub fn marks(conn: &Connection) -> Result<Marks, CordeliaError> {
 /// when this device first held it, and a mark is made after.
 pub fn keep_within(conn: &Connection, keys: &[[u8; 32]], now: i64) -> Result<(), CordeliaError> {
     let held: Vec<[u8; 32]> = conn
-        .prepare("SELECT DISTINCT key FROM shared_msg_lists")
+        .prepare_cached("SELECT DISTINCT key FROM shared_msg_lists")
         .map_err(storage)?
         .query_map([], |row| row.get(0))
         .map_err(storage)?
@@ -255,7 +258,7 @@ pub fn mark_read_by_a_person(
     id: &Id,
 ) -> Result<bool, CordeliaError> {
     let held: bool = conn
-        .query_row(
+        .one_row(
             "SELECT COUNT(*) > 0 FROM shared_index WHERE channel = ?1 AND id = ?2",
             params![channel, &id[..]],
             |row| row.get(0),
@@ -275,7 +278,7 @@ pub fn mark_read_by_a_person(
 /// The shared messages of the channel of row `channel` that a person read
 /// here.
 pub fn read_by_a_person(conn: &Connection, channel: i64) -> Result<HashSet<Id>, CordeliaError> {
-    conn.prepare("SELECT id FROM shared_msg_read_by_a_person WHERE channel = ?1")
+    conn.prepare_cached("SELECT id FROM shared_msg_read_by_a_person WHERE channel = ?1")
         .map_err(storage)?
         .query_map([channel], |row| row.get(0))
         .map_err(storage)?
@@ -309,7 +312,7 @@ pub fn sends_lately(
     now: i64,
 ) -> Result<(Vec<i64>, Vec<i64>), CordeliaError> {
     let rows: Vec<(i64, bool)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT sent_at, again FROM shared_msg_sends
              WHERE channel = ?1 AND sent_at > ?2 AND sent_at <= ?3 ORDER BY sent_at",
         )
@@ -399,7 +402,7 @@ pub fn kept_under(
 /// Every kept message, in the order kept.
 pub fn kept(conn: &Connection) -> Result<Vec<Kept>, CordeliaError> {
     let rows: Vec<(i64, Id, Vec<u8>, i64, bool)> = conn
-        .prepare(
+        .prepare_cached(
             "SELECT channel, id, value, sent, again FROM shared_msg_kept
              ORDER BY kept_at, channel, id",
         )
@@ -419,7 +422,7 @@ pub fn kept(conn: &Connection) -> Result<Vec<Kept>, CordeliaError> {
     let mut all = Vec::with_capacity(rows.len());
     for (channel, id, value, sent, again) in rows {
         let numbers: Vec<i64> = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT number FROM shared_msg_kept_numbers WHERE channel = ?1 AND id = ?2
                  ORDER BY number",
             )
@@ -445,7 +448,7 @@ pub fn kept(conn: &Connection) -> Result<Vec<Kept>, CordeliaError> {
 
 /// The kept message held at `number` in the channel of row `channel`.
 pub fn kept_at(conn: &Connection, channel: i64, number: u64) -> Result<Option<Id>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT id FROM shared_msg_kept_numbers WHERE channel = ?1 AND number = ?2",
         params![channel, i64::try_from(number).unwrap_or(i64::MAX)],
         |row| row.get(0),

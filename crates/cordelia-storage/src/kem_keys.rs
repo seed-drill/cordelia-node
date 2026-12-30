@@ -12,6 +12,8 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::db::Prepared;
+
 use cordelia_core::CordeliaError;
 use cordelia_core::protocol::{KEM_KEY_READ_AGAIN_SECS, KEM_KEY_WANTED_SECS, PAIR_KEY_TYPED_SECS};
 
@@ -21,7 +23,7 @@ fn storage(e: rusqlite::Error) -> CordeliaError {
 
 /// The signed ML-KEM key of `key`, as it was kept: `None` where none is.
 pub fn signed(conn: &Connection, key: &[u8; 32]) -> Result<Option<Vec<u8>>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT signed FROM kem_keys WHERE key = ?1",
         params![key.as_slice()],
         |row| row.get::<_, Option<Vec<u8>>>(0),
@@ -115,7 +117,7 @@ pub fn tried(conn: &Connection, key: &[u8; 32], now: i64) -> Result<(), Cordelia
 /// number of keys whose channels hold nothing keeps one from its read.
 pub fn wanted(conn: &Connection, now: i64, most: usize) -> Result<Vec<[u8; 32]>, CordeliaError> {
     let mut statement = conn
-        .prepare(
+        .prepare_cached(
             "SELECT key FROM kem_keys
              WHERE signed IS NULL
                AND (asked_at > ?1 OR tried_at IS NULL OR tried_at <= ?2)

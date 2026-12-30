@@ -1237,6 +1237,483 @@ fn applied_as_heard_by(n: &Node, key: &str) -> Option<u64> {
         .as_u64()
 }
 
+/// An entry of `file` in the channel whose secret is `secret`, at `rev`, that
+/// `author` and the channel signed, and that no device of this version can
+/// read: whoever has a device's key, and what that device holds, can make
+/// one. `later`: it opens, and holds a kind of value that a later version of
+/// Cordelia could write. Otherwise it does not open.
+fn unreadable(
+    secret: &[u8; 32],
+    author: &NodeIdentity,
+    file: &str,
+    rev: u64,
+    later: bool,
+) -> Entry {
+    use cordelia_core::protocol::{
+        ITEM_SEAL_OVERHEAD_BYTES, LABEL_ENTRY_AUTHOR, LABEL_ENTRY_CHANNEL, LABEL_ENTRY_CONTENT,
+        MIN_ENTRY_CONTENT_BYTES,
+    };
+    use cordelia_crypto::{derive, slots::slot_id};
+    let channel = channel_of(secret);
+    let slot = slot_id(&derive::slot_key(secret).unwrap(), file);
+    let mut said = (file.len() as u16).to_be_bytes().to_vec();
+    said.extend_from_slice(file.as_bytes());
+    said.push(9);
+    said.resize(MIN_ENTRY_CONTENT_BYTES - ITEM_SEAL_OVERHEAD_BYTES, 0);
+    let bound = [LABEL_ENTRY_CONTENT, &channel, &slot, &rev.to_be_bytes()].concat();
+    let key = match later {
+        true => derive::entry_key(secret).unwrap(),
+        false => [7; 32],
+    };
+    let mut entry = Entry {
+        channel,
+        slot,
+        author: author.public_key(),
+        rev,
+        delete: false,
+        content: cordelia_crypto::item_encrypt(&key, &said, &bound).unwrap(),
+        author_signature: [0; 64],
+        channel_signature: [0; 64],
+    };
+    let form = entry.signed_bytes();
+    let under = |label: &[u8]| [label, form.as_slice()].concat();
+    entry.author_signature = author.sign(&under(LABEL_ENTRY_AUTHOR));
+    let of_the_channel = derive::signing_key(secret).unwrap();
+    entry.channel_signature = of_the_channel.sign(&under(LABEL_ENTRY_CHANNEL));
+    let checked = entry.clone().check().unwrap();
+    assert!(checked.open(secret).is_err());
+    entry
+}
+
+/// `entries` are pushed to `relay` under the key `by`, and it stores each.
+async fn relay_stores(relay: &Node, by: &Arc<NodeIdentity>, entries: Vec<Entry>) {
+    use cordelia_network::messages::{EntryPush, PushAnswer};
+    let client = client_as(by.clone(), relay)
+        .await
+        .expect("the key connects");
+    let stored = vec![PushAnswer::Stored; entries.len()];
+    let entries = entries.iter().map(|entry| entry.to_wire().into()).collect();
+    let push = WireMessage::EntryPush(EntryPush { entries });
+    match client.ask(Protocol::EntryPush, push).await.unwrap() {
+        WireMessage::EntryPushed(pushed) => assert_eq!(pushed.answers, stored),
+        other => panic!("not an answer to a push: {other:?}"),
+    }
+}
+
+/// T20. **A device that is taken over keeps no other device's writing from
+/// the relays with an entry that nobody can read** (decision 2026-10-04 §2.3,
+/// §7.3). Device C is off, with an edit and a delete that nobody else has,
+/// when the devices change. The device B, taken over, then puts such an entry
+/// in both slots of the new channel, far above. C comes back, and its edit and
+/// its delete reach the relay, A, and a device that is added afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn t20_an_entry_that_nobody_can_read_keeps_no_devices_writing_from_a_relay() {
+    const PROJECT: &str = "t20-carried";
+    let mut relay = relay_started();
+    let a = device_started("a", &relay);
+    let mut b = device_started("b", &relay);
+    let mut c = device_started("c", &relay);
+    let d = device_started("d", &relay);
+    for n in [&a, &b, &c, &d] {
+        syncs_notes_as(n, PROJECT);
+    }
+    let words = pair(&a, &b, "b", &[&relay, &a, &b]).expect("a makes the phrase");
+    pair(&a, &c, "c", &[&relay, &a, &c]);
+    for n in [&a, &b, &c] {
+        let all = [&relay, &a, &b, &c];
+        wait_for("the device holds the name", &all, 60, || {
+            holds_name(n, PROJECT)
+        });
+    }
+    publishes(&a, PROJECT, "edited.md", "by a");
+    publishes(&a, PROJECT, "deleted.md", "by a");
+    for n in [&b, &c] {
+        wait_for(
+            "the device reads a's files",
+            &[&relay, &a, &b, &c],
+            90,
+            || (reads(n, PROJECT).len() == 2).then_some(()),
+        );
+    }
+
+    // C writes with no relay to send to, and is off when the devices change.
+    relay.stop();
+    publishes(&c, PROJECT, "edited.md", "by c");
+    c.post(
+        "/api/v1/channels/delete-key",
+        serde_json::json!({ "channel": PROJECT, "key": "deleted.md" }),
+    );
+    let written: BTreeMap<String, Option<String>> = [
+        ("deleted.md".to_string(), None),
+        ("edited.md".to_string(), Some("by c".to_string())),
+    ]
+    .into();
+    assert_eq!(reads(&c, PROJECT), written);
+    c.stop();
+    relay.start();
+    for n in [&a, &b] {
+        wait_for(
+            "the device is connected again",
+            &[&relay, &a, &b],
+            120,
+            || has_hot_peer(n),
+        );
+    }
+    let mut at = renews(&a, &["stays", "stays"], &words);
+    at.says("The change is made (change 2)");
+    has_applied(&b, 2, &[&relay, &a, &b]);
+
+    b.stop();
+    let taken_over = NodeIdentity::from_file(&b.data_dir().join("identity.key")).unwrap();
+    let taken_over = Arc::new(taken_over);
+    let secret = name_secret_of(&b, PROJECT);
+    let planted = |file: &str| unreadable(&secret, &taken_over, file, 1_000, false);
+    let both = vec![planted("edited.md"), planted("deleted.md")];
+    relay_stores(&relay, &taken_over, both).await;
+
+    c.start();
+    wait_for(
+        "a reads what c wrote while off",
+        &[&relay, &a, &c],
+        180,
+        || (reads(&a, PROJECT) == written).then_some(()),
+    );
+    pair(&a, &d, "d", &[&relay, &a, &c, &d]);
+    wait_for(
+        "a new device reads it too",
+        &[&relay, &a, &c, &d],
+        120,
+        || (reads(&d, PROJECT) == written).then_some(()),
+    );
+}
+
+/// The status of `n`, as a program reads it.
+fn status_of(n: &Node) -> serde_json::Value {
+    serde_json::from_str(&n.cli(&["status", "--json"])).unwrap()
+}
+
+/// Whether the first thing that the status of `n` says is that somebody else
+/// may have a device's key, in red.
+fn is_red_for_a_device(n: &Node) -> Option<()> {
+    let status = status_of(n);
+    let first = &status["holds"][0];
+    (status["level"] == "red" && first["what"] == "planted").then_some(())
+}
+
+/// T20. **A device that is taken over is named, and its removal repairs what
+/// it did** (decision 2026-10-04 §2.3, §7.3). B's key signs an entry that nobody
+/// can read over each file.
+///
+/// A sends the copies that it has, and is red, across a restart too: its
+/// notice names B and the files. Its folder is as it was. Once B is removed, A
+/// is red no more, and a device that is added has every file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn t20_a_device_that_plants_over_the_relays_copies_is_named_and_removed() {
+    plants_and_is_named_and_removed("t20-planted", 1_000).await;
+}
+
+/// T20. **So it is where B's key signs at a revision that no entry may have
+/// there,** in a band above the change's (decision 2026-10-04 §2.3). The other
+/// devices refuse such an entry, and their stores still hold what B wrote. The
+/// relay cannot tell, and keeps it in the place of that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn t20_a_device_that_plants_above_the_changes_band_is_named_and_removed() {
+    plants_and_is_named_and_removed("t20-above", in_band(3)).await;
+}
+
+/// The first revision but one in `band`.
+fn in_band(band: u64) -> u64 {
+    (band << cordelia_core::protocol::REV_COUNT_BITS) + 1
+}
+
+/// The two tests above, in the project `project`: B's key signs at `rev`.
+async fn plants_and_is_named_and_removed(project: &str, rev: u64) {
+    let relay = relay_started();
+    let mut a = device_started("a", &relay);
+    let mut b = device_started("b", &relay);
+    let d = device_started("d", &relay);
+    let memory = syncs_notes_as(&a, project);
+    let of_b = syncs_notes_as(&b, project);
+    syncs_notes_as(&d, project);
+    let words = pair(&a, &b, "tablet", &[&relay, &a, &b]).expect("a makes the phrase");
+    for n in [&a, &b] {
+        wait_for("the device holds the name", &[&relay, &a, &b], 60, || {
+            holds_name(n, project)
+        });
+    }
+    std::fs::create_dir_all(&memory).unwrap();
+    let files = ["note0.md", "note1.md", "note2.md"];
+    for file in files {
+        std::fs::write(memory.join(file), format!("what a wrote in {file}")).unwrap();
+    }
+    let has_all = |memory: &Path| files.iter().all(|file| memory.join(file).exists());
+    wait_for("b has the files", &[&relay, &a, &b], 90, || {
+        has_all(&of_b).then_some(())
+    });
+
+    // A is off while B makes a change, and sends what it carried.
+    a.stop();
+    let mut at = b.at_terminal(&["renew"]);
+    at.says("Type list to list this machine").types("list");
+    at.says("Type yes to go on").types("yes");
+    at.says(ASKS_THE_PHRASE).types(&words);
+    at.says("The change is made (change 2)");
+    has_applied(&b, 2, &[&relay, &b]);
+    let secret = name_secret_of(&b, project);
+    let at_the_relay = |by: [u8; 32], from: u64| -> Option<()> {
+        let held =
+            cordelia_storage::entries::channel_stored(&store_of(&relay), &channel_of(&secret));
+        let of_it = held.unwrap().into_iter().map(|held| held.entry);
+        let of_it = of_it.filter(|entry| entry.author == by && entry.rev >= from);
+        (of_it.count() == files.len()).then_some(())
+    };
+    let (key_a, key_b) = (key_bytes_of(&a), key_bytes_of(&b));
+    wait_for("the relay has what b carried", &[&relay, &b], 90, || {
+        at_the_relay(key_b, 1)
+    });
+    a.start();
+    wait_for("a runs again", &[&a], 60, || healthy(&a));
+    has_applied(&a, 2, &[&relay, &a, &b]);
+    wait_for(
+        "a has sent what it is to send",
+        &[&relay, &a, &b],
+        90,
+        || has_sent_everything(&a),
+    );
+    assert_eq!(at_the_relay(key_a, 1), None, "a held its copies back");
+
+    b.stop();
+    let taken_over = NodeIdentity::from_file(&b.data_dir().join("identity.key")).unwrap();
+    let taken_over = Arc::new(taken_over);
+    let planted = files.map(|file| unreadable(&secret, &taken_over, file, rev, false));
+    relay_stores(&relay, &taken_over, planted.to_vec()).await;
+    wait_for("the relay has a's copies", &[&relay, &a], 90, || {
+        at_the_relay(key_a, 1)
+    });
+    wait_for("a is red for b", &[&relay, &a], 30, || {
+        is_red_for_a_device(&a)
+    });
+    a.stop();
+    a.start();
+    wait_for("a runs again", &[&a], 60, || healthy(&a));
+    wait_for("a is red for b after a restart", &[&relay, &a], 60, || {
+        is_red_for_a_device(&a)
+    });
+    let line = a.cli(&["status", "--line"]);
+    assert!(
+        line.contains("someone else may use") && line.contains("tablet"),
+        "{line}"
+    );
+    let said = a.cli(&["devices"]);
+    assert!(
+        said.contains(&format!("for 3 files: \"note0.md\" in {project}")),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("cordelia remove-device {}", key_of(&b))),
+        "{said}"
+    );
+    for file in files {
+        let read = std::fs::read_to_string(memory.join(file)).unwrap();
+        assert_eq!(read, format!("what a wrote in {file}"));
+    }
+    assert_eq!(std::fs::read_dir(&memory).unwrap().count(), files.len());
+
+    let mut at = removes(&a, &key_of(&b), &[], &words);
+    at.says("The change is made (change 3)");
+    at.done();
+    let holds = status_of(&a)["holds"].to_string();
+    assert!(!holds.contains("planted"), "{holds}");
+    pair(&a, &d, "d", &[&relay, &a, &d]);
+    wait_for(
+        "a new device has every file",
+        &[&relay, &a, &d],
+        120,
+        || {
+            let read = reads(&d, project);
+            let has = |file: &str| {
+                read.get(file).cloned().flatten() == Some(format!("what a wrote in {file}"))
+            };
+            files.iter().all(|file| has(file)).then_some(())
+        },
+    );
+}
+
+/// T28. **Whoever has a copy of a device's data directory cannot take its
+/// memory files from it in silence** (decision 2026-10-04 §2.3). An entry that
+/// nobody can read, signed with that device's own key, stands over the file
+/// that it wrote. Its folder keeps the file, and the device is red and says
+/// that there may be a copy of it, until a person clears that.
+///
+/// An entry that a later version of Cordelia may have written accuses nobody:
+/// the status is amber, and `cordelia sync status` names the file and says to
+/// update.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn t28_a_copy_of_a_device_that_signs_what_nobody_can_read_is_said() {
+    const PROJECT: &str = "t28-planted";
+    let relay = relay_started();
+    let a = device_started("a", &relay);
+    let memory = syncs_notes_as(&a, PROJECT);
+    makes_a_phrase(&a, "a");
+    wait_for("the device holds the name", &[&relay, &a], 60, || {
+        holds_name(&a, PROJECT)
+    });
+    std::fs::create_dir_all(&memory).unwrap();
+    std::fs::write(memory.join("note.md"), "what a wrote").unwrap();
+    let mine = key_bytes_of(&a);
+    wait_for("the relay has the file", &[&relay, &a], 90, || {
+        (reads(&a, PROJECT).len() == 1 && entries_by(&relay, &mine) > 0).then_some(())?;
+        has_sent_everything(&a)
+    });
+    let secret = name_secret_of(&a, PROJECT);
+    let copy = NodeIdentity::from_file(&a.data_dir().join("identity.key")).unwrap();
+    let copy = Arc::new(copy);
+    let entry = unreadable(&secret, &copy, "note.md", 40, false);
+    relay_stores(&relay, &copy, vec![entry]).await;
+    wait_for("the device is red", &[&relay, &a], 90, || {
+        is_red_for_a_device(&a)
+    });
+    let said = a.cli(&["devices"]);
+    assert!(said.contains("may have a copy of this device"), "{said}");
+    clears_what_it_tells(&a);
+    assert_eq!(is_red_for_a_device(&a), None);
+
+    let entry = unreadable(&secret, &copy, "note.md", 60, true);
+    relay_stores(&relay, &copy, vec![entry]).await;
+    wait_for(
+        "the status is amber and says why",
+        &[&relay, &a],
+        90,
+        || {
+            let status = status_of(&a);
+            let holds = status["holds"].as_array()?;
+            let hold = holds.iter().find(|hold| hold["what"] == "unread_files")?;
+            assert_eq!(
+                (&status["level"], &hold["level"]),
+                (&"amber".into(), &"amber".into())
+            );
+            Some(())
+        },
+    );
+    let said = a.cli(&["sync", "status"]);
+    assert!(
+        said.contains("not readable here (update Cordelia on this device)"),
+        "{said}"
+    );
+    assert!(said.contains("note.md"), "{said}");
+    // Two cycles and more: the file is as it was.
+    tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+    let read = std::fs::read_to_string(memory.join("note.md")).unwrap();
+    assert_eq!(read, "what a wrote");
+}
+
+/// T28. **A copy of a device that stands above all that the device writes is
+/// said, and a new key ends it** (decision 2026-10-04 §2.3). An entry under A's
+/// key, in a band above the change's, has the relay refuse each later edit of
+/// that file by A, and B gets none. A is red, and says so.
+///
+/// A change of the devices brings other channels, and A's edit arrives there. But
+/// the copy holds the key that the change is sealed to, and does it again. Once B
+/// removes A, and A has a new key and is added again, what A writes arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn t28_a_copy_that_stands_above_what_its_device_writes_is_ended_by_a_new_key() {
+    const PROJECT: &str = "t28-above";
+    const NO_RELAY: &str =
+        "What this device writes in that file reaches no relay. A new device ID ends that.";
+    let relay = relay_started();
+    let mut a = device_started("a", &relay);
+    let b = device_started("b", &relay);
+    let of_a = syncs_notes_as(&a, PROJECT);
+    let of_b = syncs_notes_as(&b, PROJECT);
+    let words = pair(&a, &b, "b", &[&relay, &a, &b]).expect("a makes the phrase");
+    for n in [&a, &b] {
+        wait_for("the device holds the name", &[&relay, &a, &b], 60, || {
+            holds_name(n, PROJECT)
+        });
+    }
+    std::fs::create_dir_all(&of_a).unwrap();
+    let writes = |file: &str, text: &str| std::fs::write(of_a.join(file), text).unwrap();
+    let b_reads = |file: &str| std::fs::read_to_string(of_b.join(file)).ok();
+    let arrives = |a: &Node, file: &str, text: &str| {
+        wait_for("b has what a wrote", &[&relay, a, &b], 120, || {
+            (b_reads(file).as_deref() == Some(text)).then_some(())
+        });
+    };
+    writes("note.md", "what a wrote");
+    arrives(&a, "note.md", "what a wrote");
+
+    let copy = NodeIdentity::from_file(&a.data_dir().join("identity.key")).unwrap();
+    let copy = Arc::new(copy);
+    for (change, before, later) in [
+        (1, "what a wrote", "a's second text"),
+        (2, "a's second text", "a's third text"),
+    ] {
+        wait_for("a has sent it", &[&relay, &a, &b], 90, || {
+            has_sent_everything(&a)
+        });
+        // The copy has the secret of the change that A follows, as A has it.
+        let secret = name_secret_of(&a, PROJECT);
+        let above = unreadable(&secret, &copy, "note.md", in_band(change + 1), false);
+        relay_stores(&relay, &copy, vec![above]).await;
+        wait_for("a says so", &[&relay, &a, &b], 90, || {
+            is_red_for_a_device(&a)?;
+            a.cli(&["devices"]).contains(NO_RELAY).then_some(())
+        });
+        wait_for("b is red for a", &[&relay, &a, &b], 90, || {
+            is_red_for_a_device(&b)
+        });
+        // Another file, written after it, arrives. The edit does not.
+        writes("note.md", later);
+        wait_for("a took its edit", &[&relay, &a], 60, || {
+            let read = reads(&a, PROJECT);
+            (read.get("note.md").cloned().flatten().as_deref() == Some(later)).then_some(())
+        });
+        let other = format!("other{change}.md");
+        writes(&other, "another file");
+        arrives(&a, &other, "another file");
+        assert_eq!(b_reads("note.md").as_deref(), Some(before));
+        if change == 1 {
+            let mut at = renews(&a, &["stays"], &words);
+            at.says("The change is made (change 2)");
+            at.done();
+            has_applied(&b, 2, &[&relay, &a, &b]);
+            arrives(&a, "note.md", later);
+            let said = a.cli(&["devices"]);
+            assert!(
+                said.contains("may have a copy of this device") && !said.contains(NO_RELAY),
+                "{said}"
+            );
+        }
+    }
+
+    let mut at = removes(&b, &key_of(&a), &[], &words);
+    at.says("The change is made (change 3)");
+    at.done();
+    let mut at = a.at_terminal(&["init", "--new-key"]);
+    at.says("Type yes to go on").types("yes");
+    at.done();
+    a.stop();
+    a.start();
+    wait_for("a runs under its new key", &[&a], 60, || healthy(&a));
+    wait_for("a is connected", &[&relay, &a], 60, || has_hot_peer(&a));
+    assert_ne!(key_bytes_of(&a), copy.public_key());
+    pair(&b, &a, "a", &[&relay, &a, &b]);
+    wait_for("a holds the name again", &[&relay, &a, &b], 60, || {
+        holds_name(&a, PROJECT)
+    });
+    // Its folder meets the channel first, as at any first sync.
+    wait_for("a reads the name", &[&relay, &a, &b], 90, || {
+        reads(&a, PROJECT).contains_key("note.md").then_some(())?;
+        has_sent_everything(&a)
+    });
+    writes("note.md", "under a new key");
+    arrives(&a, "note.md", "under a new key");
+    for n in [&a, &b] {
+        let holds = status_of(n)["holds"].to_string();
+        assert!(!holds.contains("planted"), "{holds}");
+    }
+}
+
 /// T16. A device is removed. What it wrote within ten minutes before the
 /// removal was made is after its cut time, and is not carried (decision
 /// 2026-10-24 (removal), rules 2 and 7): for the device that removed it

@@ -349,7 +349,10 @@ impl History {
                 let held = entries::author_entry(&on.conn, &lab.id, &named.slot, &own);
                 let entry = held.unwrap().unwrap().entry;
                 if super::super::super::held_back(&on.conn, &lab, &entry, &own).unwrap() {
-                    assert!(!stands(&named, true), "{entry:?}");
+                    assert!(
+                        !stands(&on.conn, &lab, &own, &named, true).unwrap(),
+                        "{entry:?}"
+                    );
                     found += 1;
                 }
             }

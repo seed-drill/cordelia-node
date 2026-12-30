@@ -354,7 +354,8 @@ Three things happen between a device and a relay:
   up to eight before it; and, in the clear, its **lineage**: when it was
   made, and the hash of its statement and of each statement it was made
   after. Every device shows each relay, on every pass, the change entry of
-  the change it follows, and then each change made apart that it keeps. A
+  the change it follows, then each change made apart that it keeps, and then
+  each that it was handed and has not dealt with. A
   relay keeps every change that no other it keeps was made after, up to
   eight, by their lineages. Before it says that it holds the entry shown, it
   hands the device each one that the connection has not yet had, the lowest
@@ -366,7 +367,7 @@ Three things happen between a device and a relay:
   shown its change entry there and applied what it was answered with, it
   sends nothing in a channel of its own and takes nothing from one. A device
   that wakes asks every relay it is set up with before it does either, or
-  waits 30 seconds. So a laptop that was closed over a removal sends none of
+  waits 30 seconds at most. So a laptop that was closed over a removal sends none of
   its waiting edits where the removed device can read them, where a relay it
   reaches holds the change.
 - **Pull and push.** Every 10 seconds a device pulls each of its channels

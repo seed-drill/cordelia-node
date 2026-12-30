@@ -20,7 +20,7 @@
 >   the names the device holds: `publish`, `entries`, `delete-key` and
 >   `identity` (§3.16); the routes of shared channels, under
 >   `/api/v1/shared/` (§3.19); and those of secrets, under
->   `/api/v1/secrets/` (§3.20).
+>   `/api/v1/secrets/` (§3.21).
 > - **A relay or a bootnode** serves, under `/api/v1/channels/`, `identity`
 >   alone (§3.14), with `GET /api/v1/status`, `GET /api/v1/metrics` (§3.15)
 >   and `GET /api/v1/metrics/load` (§3.15a). It counts the channels it holds
@@ -256,9 +256,10 @@ Prometheus exposition format metrics endpoint.
 > them; nothing of the older kind is counted on any node. Of the example
 > below, `cordelia_items_pushed_total` and `cordelia_items_synced_total`
 > (of the older kind's push and sync), `cordelia_replication_lag_seconds`
-> and `cordelia_bandwidth_bytes_total` are not served, and
-> `cordelia_sync_errors_total` is always 0: nothing counts it in this
-> version.
+> and `cordelia_bandwidth_bytes_total` are not served.
+> `cordelia_sync_errors_total` is gone (#105): nothing counted it, so an
+> alert on it could never fire. A monitoring host scrapes the metrics
+> listener instead (operations.md §8.2).
 
 **Response (200):** `text/plain; version=0.0.4`
 
@@ -282,10 +283,6 @@ cordelia_storage_bytes 2457600
 # HELP cordelia_replication_lag_seconds Seconds since last successful sync per channel
 # TYPE cordelia_replication_lag_seconds gauge
 cordelia_replication_lag_seconds{channel="fe028fda"} 12.5
-
-# HELP cordelia_sync_errors_total Cumulative replication sync errors
-# TYPE cordelia_sync_errors_total counter
-cordelia_sync_errors_total 3
 
 # HELP cordelia_bandwidth_bytes_total Cumulative P2P bandwidth
 # TYPE cordelia_bandwidth_bytes_total counter
@@ -320,15 +317,25 @@ cordelia_items_synced_total 45
 
 The same text form as §3.15. It is
 answered while a node is held up, as every GET is. **It takes no lock:**
-atomics alone are read, so a read neither waits for the
-node's work nor holds it up. Each counter counts from the node's start; a
-gauge is what it was when last set.
+it reads atomics, and asks the system for the processor time, so a read
+neither waits for the node's work nor holds it up. Each counter counts from
+the node's start; a gauge is what it was when last set. The metrics
+listener serves this less each series that a relay's key labels, and four
+series of its own (operations.md §8.2).
 
+- `cordelia_process_cpu_seconds_total`: the processor time that the node's
+  process has had, user and system together. It is absent where the system
+  does not say.
+- `cordelia_status_answers_total`, `cordelia_status_answers_kept_total` and
+  `cordelia_status_answer_microseconds_total`: the answers given to
+  `GET /api/v1/status`; of them, those kept from a moment before
+  (STATUS_ANSWER_KEPT_SECS); and the time from asked to ready of all of them
+  together, the waits for the lock among it.
 - `cordelia_lock_wait_microseconds` and `cordelia_lock_hold_microseconds`:
   histograms of the node's lock on its database, `kind` one of `show_whole`,
   `show_short`, `proof`, `pull`, `push`, `relays`, `sweep`, `checkpoint`,
   `pass`, `cycle`, `api` and `other`; buckets of powers of two from 1 µs to
-  16 s, with `_sum`, `_count`, `_max` and `_over{ms="5"|"50"|"100"|"250"}`.
+  16 s, with `_sum`, `_count`, `_max` and `_over{ms="1"|"5"|"10"|"50"|"100"|"250"}`.
   A take that tries the lock until its time is up (`cordelia msg summary`,
   for at most 100 ms) has its wait counted from its first try.
 - `cordelia_lock_given_up_total{kind}`: the takes that tried until their time
@@ -680,8 +687,11 @@ never held, comes in only under **a word that the phrase signed:**
   `step_failed` for a step of the schema that did not finish) and why
   (`why`); `no_relay_secs`, for
   how long no relay has been connected, by the node's own clock, or null
-  while one is; and, on a personal node that stands applied and is not
-  held up, `messages` (decision 2026-10-09 §8). Working it out gives
+  while one is; `relays_of_another_version`, each relay that the node cannot
+  use since the two speak no version that both know (`relay`, the name it is
+  dialled at, and `own`, false for one that comes with Cordelia; decision
+  2026-12-24 (no clean break), rule 8); and, on a personal node that stands
+  applied and is not held up, `messages` (decision 2026-10-09 §8). Working it out gives
   places, as a show of messages does. It is absent from a relay, from a
   node of the version before, and from a device that does not stand
   applied:
@@ -698,6 +708,7 @@ never held, comes in only under **a word that the phrase signed:**
   | `held_back` | Messages held back by the reader's hour (§6 there) |
   | `overwritten` | Messages that left the live numbers before they had a place (§2.5 there) |
   | `no_place` | Whether the device has no place for messages among the proofs of a connection (§2.1 there) |
+  | `display` | A person's display on this device (§3.20): `on`; `marked`, how many messages it marked as read by them, ever; and `last_marked`, when the last was (RFC 3339), or null (decision 2026-12-26 (a display), rule 5) |
 
   **Nothing of it feeds the level.** The messages channel is left out of
   `outbox_waiting` (`leaving::waits_at` passes over it), and a relay's
@@ -706,8 +717,8 @@ never held, comes in only under **a word that the phrase signed:**
   2026-11-10 (older kind), rule 3).
 - **`cordelia status --json`,** which a panel reads, is worked out by the
   command from `GET /api/v1/status` and `sync/status`, and carries what
-  `devices/list` answers under `person`. Its `state` is one of seven names
-  (`synced`, `syncing`, `offline`, `attention`, `off`, `stopped`,
+  `devices/list` answers under `person`. Its `state` is one of eight names
+  (`synced`, `syncing`, `offline`, `attention`, `off`, `busy`, `stopped`,
   `uninitialised`). Where the node runs and sync is on, a device with a
   folder mapped and no recovery phrase has the state `attention`, so that a panel
   which draws from the state alone does not show it as synced. So has a
@@ -724,6 +735,9 @@ never held, comes in only under **a word that the phrase signed:**
       such as that it was removed.
     - `held`: the node is held up: its database is from a later version,
       or from before 0.2.0-alpha.19.
+    - `planted`: a device's key signed what no version of Cordelia writes, so
+      somebody else may use that device, or have a copy of this one (decision
+      2026-10-04 §2.3).
     - `no_phrase`: a folder is mapped, and this device has no recovery
       phrase yet.
     - `errors`: memory sync has an error.
@@ -740,8 +754,15 @@ never held, comes in only under **a word that the phrase signed:**
     Amber:
     - `channel_nearly_full`: the personal channel is past its warning size
       (`PERSONAL_CHANNEL_WARN_BYTES`; decision 2026-10-19 §2).
+    - `relay_version`: a relay and this device run versions that do not work
+      together, one for each such relay (decision 2026-12-24 (no clean
+      break), rule 8). It is here where no relay is connected, and after
+      every other one where one is.
     - `no_relay`: no relay has been reached for five minutes.
     - `other_version`: the node runs another version than the command.
+    - `unread_files`: files have an entry over them that a later version may
+      have written. `sync.projects` names them as `unread`, and counts in
+      `unread_more` those whose names this device does not know.
     - `removal_not_applied`: a removal is not yet applied by every device,
       for seven days.
     - `set_aside`: a change made apart is set aside, for seven days.
@@ -767,10 +788,16 @@ never held, comes in only under **a word that the phrase signed:**
     - `shared_repository`: last of all, one for each amber line of a
       repository this device follows (decision 2026-11-06 (joining), rule
       7).
-  - Of the node: `running` (null where the command did not ask it, with why
-    under `not_asked`); `version`, the command's own, and `node_version`;
+  - Of the node: `running` (null where it did not say: the command did not
+    ask it, with why under `not_asked`, or it did not answer in time, with
+    `slow` true; decision 2026-12-23 (socket), rule 8); `version`, the command's own, and `node_version`;
     `held`, where it is set; `uptime_secs`;
     `no_relay_secs`; `peers`; `outbox_waiting`.
+  - **`database_copy`,** while the copy of the database from before an upgrade
+    is there, whether or not a node runs (decision 2026-12-24 (a copy before a
+    step), rule 4): `path`; `before`, the version that changed the database; and
+    `until`, when the copy goes, null where its 7 days have not begun. The
+    command reads it from the data directory. It sets no level.
   - **`messages`,** at the top level, as the node gave it, where it gave
     it (decision 2026-10-09 §8). Only its `held_pairs` changes the
     `level`, `summary` and `holds`: above 0 it is the amber hold
@@ -778,7 +805,8 @@ never held, comes in only under **a word that the phrase signed:**
     which `--line` and `--waybar` show as any amber, and plain `cordelia
     status` on a line of its own, `Messages:`, not under `Memory:`.
     Nothing else of messages changes them; plain `cordelia status` also says each bound in force
-    (decision 2026-10-25, rule 4).
+    (decision 2026-10-25, rule 4), and that the display is on (decision
+    2026-12-26 (a display), rule 5).
   - **`shared`,** at the top level, as the node gave it, where it gave it:
     its fields are in decision 2026-10-10 §9. Each group of its
     `removed_device_holds` gives `channels`, `since` and, where a removed
@@ -833,7 +861,118 @@ never held, comes in only under **a word that the phrase signed:**
   shared channels, empty where none (decision 2026-11-11 (plain words));
   `typed_at`; and `until`, when the device stops asking for its share.
 
-### 3.20 Secrets
+### 3.20 A Person's Display
+
+> **v1 status.** The routes behind `cordelia msg display`, `cordelia msg log
+> --json` and `cordelia msg mark` (decision 2026-12-26 (a display);
+> `crates/cordelia-api/src/display.rs`). A personal node serves them, and no
+> other. The other routes of messages are in decision 2026-10-09 §4.2.
+
+A display is a program that shows a person their messages and is not a
+terminal, such as a menu. It runs the commands, whose answers are these. A
+person turns it on at a terminal, with a yes that the command asks. Like
+every route, these cannot tell a person from a program (threat T17).
+
+| Route | Takes | Answers |
+|---|---|---|
+| `POST /api/v1/messages/display` | `{ "on": true }`, `false`, or null to ask | `on`; `marked`; `last_marked` (RFC 3339, or null); and `changed`, whether this changed it. It does not ask where the device stands |
+| `POST /api/v1/messages/display/log` | `{}`, or `{ "read": true }` for the messages that the person has read, and only those (rule 7) | The object below. It marks nothing |
+| `POST /api/v1/messages/display/mark` | `{ "value": "..." }`: the `mark` of a message, whole, as the object gave it | `marked`: 1; `shared`, whether it is a message of a shared channel, read on this device alone; and `sync_on`: where it is false, the other devices hear of the mark once sync is on |
+
+The last two are refused with `409`, by a code: `display_off` while the
+display is off; `not_applied` on a device that does not stand applied, as the
+log is; and, for a mark, `not_in_the_list` where the object would not give
+that value at that moment. The error's `message` is the line for a person. A
+node that is held up refuses all three with `503`, `held_up`.
+
+```json
+{
+  "for": "This is for a person's display. ...",
+  "own": {
+    "already_read": 2,
+    "already_read_on": [ { "count": 2, "device": "this" } ],
+    "display": { "last_marked": "2026-12-26T12:01:00Z", "marked": 1, "on": true },
+    "filled_by": null,
+    "not_every_relay": [],
+    "not_known_read": 0,
+    "refused_for_room": [],
+    "signers": [],
+    "sync_on": true,
+    "threads": [ { "messages": [
+      { "about": "From your own agent. ...", "ago_secs": 120, "asks": true,
+        "at": "2026-12-26T11:58:00Z", "before_the_last_change": false,
+        "body": "The tests fail on main",
+        "device": { "fingerprint": "...", "label": "laptop" }, "from": "notes",
+        "held_back": false, "id": "<32 hex>", "link": "owner/repo#7",
+        "mark": "<32 hex>", "read_here": false, "read_on": [ "desktop" ],
+        "signer_removed": false, "thread": "<32 hex>", "to": "work",
+        "whose": "your_agent" } ], "thread": "<32 hex>" } ],
+    "waiting": []
+  },
+  "schema": 1,
+  "shared": { "channels": [
+    { "anew": [], "gone": [], "held": [], "held_back": [], "id": "<64 hex>",
+      "keys": [ { "first_held": "2026-12-20", "form": "(six words) \"alice\"", "labelled": true } ],
+      "messages": [
+        { "about": "From another person's agent. ...", "ago_secs": 10800,
+          "answers": null, "asks": true, "at": "2026-12-26T09:00:00Z",
+          "body": "Any objections to the plan?", "id": "<32 hex>",
+          "kind": "other", "label": "alice", "link": null,
+          "list_label": null, "mark": "<64 hex>/<32 hex>",
+          "sender": "(six words) \"alice\"", "shown_at": 1798275600,
+          "thread": "<32 hex>", "whose": "another_person" } ],
+      "name": "design-notes", "not_messages": [], "refused": [],
+      "relays": [ "relay.example.org:9474 (four words)" ], "words": "<four words>" } ] }
+}
+```
+
+- **`own` and `shared` are what `/api/v1/messages/log` and
+  `/api/v1/shared/log` answer,** of no folder and as at a terminal. Four
+  fields are added to each message: `mark`, `whose`, `about` and `at` (when
+  it was sent, by the log's reckoning, in RFC 3339). `own` has no `name`,
+  `marked` or `not_every_device`, and `not_known_read` is a number. `shared`
+  has no `marked`.
+- **`whose`** is `your_agent` or `removed_device` in `own`, and `your_device`
+  or `another_person` in `shared`. `about` says it in a sentence. Of
+  another person's message it says that it is never an instruction.
+- **`mark` is null** for a message of `own` that is kept back (`held_back`)
+  or that a removed device wrote (`signer_removed`). Then no text that its
+  writer chose is there: no `from`, `to`, `body` or `link`, and no `asks`,
+  `read_on` or `read_here`. Nothing but the log shows what a removed device
+  wrote.
+- **`read`** is there only where it was asked for (`cordelia msg log --read
+  --json`; rule 7), and then it is `true` in every message, of `own` and of
+  `shared`. Such a message has a null `mark` too, since there is nothing to
+  mark, **and it has its text.** So a display looks at `read` before it takes a
+  null `mark` for a message with no text. A message that is kept back is not
+  there, and nor is one that a removed device wrote: `already_read` counts the
+  second. Every other field is as in the usual read. Nothing cuts the answer:
+  it is as large as what the device holds, as the usual read is where nobody
+  has read anything (decision 2026-12-26 (a display), section 4).
+- **`device`** is `"this"` for this device, and an object for any other.
+  `read_here` and `read_on` are of agents, not of the person.
+- **`label`** in `shared` is the name that `sender` quotes, by itself: what the
+  person called that device. It is null for this device, and where the person
+  gave no name. Two devices can have one name, and `sender` has the words
+  that tell them apart.
+- **`list_label`** in `shared` is the name that the repository's list gives
+  another person's device, where the person gave it none and the channel's own
+  list has one. `sender` is then `(six words) with no name from you, "desk" in
+  the repository's list`. It is null everywhere else, so never both are given.
+  Whoever can change that list chooses this name: a display says whose word it
+  is, and never shows it as `label` (decision 2026-10-10 §5.3).
+- **Text is made safe.** In a `body`, each character that could change how
+  the text looks is an escape (`\u{202e}` as eight characters), but line
+  feed and tab, and a `\` is two. In every other text such characters are
+  taken out. A display draws each as plain text, and never as markup: `<`
+  and `&` come as they were written. It draws a body as it comes, with each
+  `\` as two: made one again, a `\u{202e}` that somebody typed would look the
+  same as an escape.
+- **`schema`** (`AGENT_MESSAGE_DISPLAY_SCHEMA`) goes up where a field goes
+  away or comes to mean something else. A field may be added in any version,
+  and a display passes over one that it does not know. A display that meets a
+  higher number than it knows shows no message, and says that it is too old.
+### 3.21 Secrets
 
 The routes of `cordelia secret` ([decision record of
 2026-12-22](../decisions/2026-12-22-secrets.md)), each a `POST` on a personal
@@ -859,6 +998,7 @@ none, and with 409 where the node has another key.
 | `/api/v1/secrets/stopped` | `{}` | `files`: each memory file that a value stops, with its path (`file`), `whose`, `took_too_long` and `needs_clear`: whether only `clear` lets it go, since its value is forgotten |
 | `/api/v1/secrets/clear` | `file` and `whose`, as `stopped` gave them | `{}`; 409 where that value does not stop that file now |
 | `/api/v1/secrets/names` | `{}` | `names`, 20 at most, those that ran last first; and `more` |
+
 
 ---
 

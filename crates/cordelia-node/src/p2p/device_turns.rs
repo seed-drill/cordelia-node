@@ -24,7 +24,7 @@ pub(super) struct Locals<'a> {
 }
 
 /// The outbox's timer: what waits in a channel of the device's own is
-/// sent.
+/// sent. Where nothing can wait, the pass ends before its turns.
 pub(super) fn outbox(locals: &Locals, conn_mgr: &cordelia_network::connection::ConnectionManager) {
     let Locals {
         device_entries,
@@ -39,7 +39,7 @@ pub(super) fn outbox(locals: &Locals, conn_mgr: &cordelia_network::connection::C
         relay_addrs,
         conn_mgr,
         &state.own_channels,
-        cordelia_node::device_entries::Pass::Send,
+        cordelia_node::device_entries::Pass::Timer,
     );
 }
 

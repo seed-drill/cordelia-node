@@ -83,11 +83,20 @@ pub(crate) fn cannot_ask_says(config: &Config, why: &NotAnswered) -> Option<Stri
     }
 }
 
-/// Whether the node took the connection, and gave no answer in the time
-/// that a command waits: it runs, as nobody else holds its socket open,
-/// and can be busy. Where no node runs, the socket refuses at once.
-pub(crate) fn is_slow(why: &NotAnswered) -> bool {
-    matches!(why, NotAnswered::NotKnown(why) if why.kind() == std::io::ErrorKind::TimedOut)
+/// Whether the node took the connection, and gave no whole answer in the
+/// time that a command waits: it runs, as nobody else holds its socket
+/// open, and can be busy. Where no node runs, the socket refuses at once.
+/// Where the connection ended first, the node may have stopped meanwhile:
+/// the data directory's lock says whether one runs (decision 2026-12-23
+/// (socket), rule 8).
+pub(crate) fn is_slow(config: &Config, why: &NotAnswered) -> bool {
+    match why {
+        NotAnswered::NotKnown(why) => {
+            why.kind() == std::io::ErrorKind::TimedOut
+                || lock_of(&config.data_dir()) == DirLock::Held
+        }
+        _ => false,
+    }
 }
 
 /// What a command says of a node that [`is_slow`]. It is not to be started,
@@ -105,7 +114,7 @@ pub(crate) fn no_answer_says(config: &Config, why: &NotAnswered) -> String {
     let socket = api_socket::path_of(&data_dir).display().to_string();
     match cannot_ask_says(config, why) {
         Some(says) => says,
-        None if is_slow(why) => SLOW_SAYS.into(),
+        None if is_slow(config, why) => SLOW_SAYS.into(),
         None if !data_dir.join("identity.key").exists() => NOT_SET_UP.into(),
         None => cannot_reach_says(&socket, why, std::env::consts::OS),
     }
@@ -598,8 +607,9 @@ pub(crate) fn not_read_beside_another_version(
         "a node of another version runs on the data directory {}. Its database is at schema \
          version {found}, and this command knows schema version {own}. This command opens the \
          node's database itself. It does not do that while a node of another version runs. \
-         Nothing was opened. Run cordelia status to ask the node itself. Or restart the node, so \
-         that it runs the version of this command:\n  {}",
+         Nothing was opened. Run cordelia status to ask the node itself. If you have just \
+         upgraded, the node may still be at work on its database: try again in a minute. Or \
+         restart the node, so that it runs the version of this command:\n  {}",
         data_dir.display(),
         cordelia_api::commands::restart_command(os)
     )
@@ -640,9 +650,10 @@ pub(crate) fn refuse_beside_its_node(config: &Config) -> anyhow::Result<()> {
 /// rule 6).
 ///
 /// - **Where no node holds the lock,** it is opened as any command opens
-///   it ([`open_database`]): its schema's steps are run. But where the
-///   lock tells nothing and a node of another version answers,
-///   nothing is opened ([`another_version_with_no_lock`]).
+///   it ([`open_database`]): one that a step is to change is refused, as
+///   the node keeps a copy first (decision 2026-12-24 (a copy before a
+///   step), rule 1). And where the lock tells nothing and a node of another
+///   version answers, nothing is opened ([`another_version_with_no_lock`]).
 /// - **Where a node holds it,** it is opened for reading only, and none of
 ///   the schema's steps is run: nothing is written beside the node. It is
 ///   read only where it stands at this command's schema version, which

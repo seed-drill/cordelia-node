@@ -2,6 +2,8 @@
 
 use rusqlite::{Connection, params};
 
+use crate::db::Prepared;
+
 use cordelia_core::CordeliaError;
 
 /// Claude Code directory to sync; sync is off when absent.
@@ -116,6 +118,19 @@ pub const PERSON_RELAYS_KNOWN: &str = "person.relays_known";
 /// knew by a label is not in it.
 pub const PERSON_REMOVED_LABELS: &str = "person.removed_labels";
 
+/// JSON array of the changes to the person's devices that a relay handed this
+/// device and that it has not dealt with (decision 2026-12-24 (no clean break),
+/// rule 9): `relay`, the name of the relay, and `entry`, the change entry as it
+/// travels, in hex (`cordelia_api::undealt`). 8 at most, some 130 KB each. It
+/// goes when the device leaves its phrase.
+pub const PERSON_CHANGES_NOT_DEALT_WITH: &str = "person.changes_not_dealt_with";
+
+/// What the node writes, and takes away again, at its first pass, to know that
+/// its store takes a write (decision 2026-12-24 (no clean break), rule 9): of
+/// the size of a change, as the device has to be able to keep one. Nothing reads
+/// it.
+pub const PERSON_STORE_TRIED: &str = "person.store_tried";
+
 /// JSON object of the latest removal or recovery that made this device's
 /// shared channels not yet clean (decision 2026-10-10 §9): `at`, the time
 /// of the marks it set, and `keys`, each key in hex that it removed and the
@@ -130,6 +145,15 @@ pub const PERSON_REMOVAL_KEYS: &str = "person.removal_keys";
 /// out, and `cordelia devices` shows it with its key, since the person
 /// was shown it nowhere else. It goes when the device leaves its phrase.
 pub const PERSON_NOT_SHOWN: &str = "person.not_shown";
+
+/// JSON object of the entries that no version of Cordelia writes, by the key
+/// in hex of the device that signed them (decision 2026-10-04 §2.3,
+/// `cordelia_api::planted`): the files they stand over, `PLANTED_NOTED_MAX`
+/// at most, and as many slots of those that the device refused, with the
+/// revision. The files go when a person clears the notice, the slots at each
+/// change, and a key when a change lists it no more. All of it goes when the
+/// device leaves its phrase.
+pub const PERSON_PLANTED: &str = "person.planted";
 
 /// JSON array of the words of the recovery phrase that this device has
 /// taken and that are not void yet (decision 2026-10-04 §16): each by its
@@ -176,6 +200,15 @@ pub const SHARED_FIRST_HELD: &str = "shared.first_held";
 /// it was, for `cordelia devices` to name. The latest 64 are kept. It goes
 /// when the device leaves its person.
 pub const SHARED_TAKEN_OUT_OF: &str = "shared.taken_out_of";
+
+/// JSON array of the resets that this device saw in a shared channel and
+/// could not read, as a later version writes one (decision 2026-12-24 (no
+/// clean break), rule 6): for each, the channel, the key that wrote it, the
+/// entry, whether the person stayed after it, the last version that could not
+/// read it, and the last that had the channel read again for it. At most 48
+/// of a channel. It goes when the device leaves its
+/// person.
+pub const SHARED_RESETS_UNREAD: &str = "shared.resets_unread";
 
 /// Set once the steps of a version after alpha.24 have run, once, at the
 /// first whole pass at which the device stood applied under a clear change
@@ -230,6 +263,13 @@ pub const MESSAGES_SREAD_AGAIN: &str = "messages.sread_again";
 /// decision 2026-10-10 §14, "lists stored before the upgrade").
 pub const MESSAGES_SREAD_LISTS_READ: &str = "messages.sread_lists_read";
 
+/// JSON object of a person's display on this device (`cordelia_api::display`,
+/// decision 2026-12-26 (a display), section 3): whether a person turned it
+/// on, how many messages it marked as read by them, and when it last did.
+/// Nothing of it travels, and no change of the person's devices takes it
+/// away.
+pub const MESSAGES_DISPLAY: &str = "messages.display";
+
 /// Present once what the database's free pages held was written over
 /// (`crate::db::free_pages_written_over`, decision 2026-12-23 (forgetting),
 /// rule 5).
@@ -244,7 +284,7 @@ pub fn remove(conn: &Connection, key: &str) -> Result<(), CordeliaError> {
 
 /// Read a metadata value.
 pub fn get(conn: &Connection, key: &str) -> Result<Option<String>, CordeliaError> {
-    match conn.query_row(
+    match conn.one_row(
         "SELECT value FROM node_meta WHERE key = ?1",
         params![key],
         |row| row.get(0),

@@ -3309,3 +3309,40 @@ fn a_clone_on_the_disk_is_read_and_never_back() {
     );
     assert!(matches!(done(&s, &read, now + 3), Done::NotRead(not) if not.word == "no_remote_head"));
 }
+
+/// A reset that this version cannot read hands the channel to nobody new, as one
+/// that was read does not (rule 4.1; decision 2026-12-24 (no clean break), rule
+/// 6): while it pauses the channel, and after its person stayed. Whom it left
+/// out is not known, and the list still names the old channel.
+#[test]
+fn a_list_hands_no_channel_on_after_a_reset_that_cannot_be_read() {
+    let s = bob(1);
+    let now = s.now + 10;
+    let conn = &s[0].conn;
+    let channel = holds(&s, 0, 7, "review", now);
+    let alice = member(1);
+    write_in(&s, &channel, &[&alice, &member(2)], now);
+    let list = list_with(Some((&channel.id, &[])), &listed(4..=5));
+    follows_at(&s, &list, &commit('a'), now);
+    let reset = offer_by(&alice, &channel, 21, &[alice.public_key(), s.key(0)], now);
+    let Value::Other(mut value) = reset.open(&channel.secret).unwrap().value else {
+        panic!("a reset is of other bytes");
+    };
+    value[0] = 7;
+    stores(&s, 0, &anew_of(&alice, &channel, 2, value), now);
+    let not_read = NotHanding::NotRead {
+        maker: alice.public_key(),
+    };
+    assert_eq!(
+        not_handing(reads(&s, &list, &commit('a'), now + 1)),
+        not_read
+    );
+    crate::shared_anew::make_stay(conn, &channel.id, "review").unwrap();
+    let row = kept::channel(conn, &channel.id).unwrap().unwrap();
+    assert!(crate::shared_anew::writes_there(conn, &s[0].identity, &row).unwrap());
+    assert_eq!(
+        not_handing(reads(&s, &list, &commit('a'), now + 2)),
+        not_read
+    );
+    assert!(node_keys(&s).is_empty(), "nobody was handed the channel");
+}

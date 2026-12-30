@@ -13,8 +13,9 @@ use crate::members_read::tests::{
 };
 use crate::members_read::{CloneRead, Done, after_read};
 use crate::several::Several;
-use crate::shared::tests::{Shared, acts, bob, holds, member, stores};
+use crate::shared::tests::{Shared, acts, anew_of, bob, holds, member, stores};
 use crate::shared_anew::tests::{anew_keeping, filed_as, holds_at_line_at, written_by};
+use crate::shared_status::add_repositories;
 use cordelia_storage::shared_anew::MadeRow;
 
 /// The view on device 0 of the repository `repository` at `now`.
@@ -204,16 +205,23 @@ fn the_status_carries_each_repositorys_view_with_its_fields() {
     let (_, list) = joins(&s, 7, now);
     let own = own_relays();
     let said = crate::state::SharedSaid::default();
-    // The node's timer reads the lists next in 140 seconds.
     let beside = crate::shared_status::Beside {
         own_relays: &own,
         connected: &[],
         said: &said,
-        next_read: Some(now + 140),
     };
-    let shared = crate::shared_status::status_of(&s[0].conn, &s[0].identity, &beside, now)
-        .unwrap()
-        .unwrap();
+    // The node's timer reads the lists next in 140 seconds.
+    let (conn, identity, next_read) = (&s[0].conn, &s[0].identity, Some(now + 140));
+    let shared = crate::shared_status::status_of(conn, identity, &beside, now);
+    let mut shared = shared.unwrap().unwrap();
+    assert!(add_repositories(
+        conn,
+        identity,
+        &own,
+        next_read,
+        &mut shared,
+        now
+    ));
     let view = &shared["repositories"][0];
     let mut fields: Vec<&str> = view
         .as_object()
@@ -861,6 +869,49 @@ fn a_reset_by_a_device_not_on_the_list_puts_no_line_of_its_in() {
             true
         )]
     );
+}
+
+/// One that this version cannot read is said in amber, with what to do: to
+/// update, and then to ask whoever made it, or to reset the channel where that
+/// device is not on the list (decision 2026-12-24 (no clean break), rule 6).
+#[test]
+fn a_reset_that_cannot_be_read_says_to_update() {
+    for on_the_list in [true, false] {
+        let s = bob(1);
+        let now = s.now + 10;
+        let channel = holds(&s, 0, 7, "review", now);
+        let alice = member(1);
+        write_in(&s, &channel, &[&alice], now);
+        let mut devices = vec![(member(4).public_key(), "dave")];
+        if on_the_list {
+            devices.push((alice.public_key(), "alice-laptop"));
+        }
+        let list = list_named(&channel.id, &[], &devices);
+        follows_at(&s, &list, &commit('a'), now);
+        let reset = offer_by(&alice, &channel, 21, &[alice.public_key(), s.key(0)], now);
+        let inside = reset.open(&channel.secret).unwrap();
+        let cordelia_crypto::entry::Value::Other(mut value) = inside.value else {
+            panic!("a reset is of other bytes");
+        };
+        value[0] = 7;
+        stores(&s, 0, &anew_of(&alice, &channel, 2, value), now);
+        reads(&s, &list, &commit('a'), now + 1);
+        let (who, ask) = match on_the_list {
+            true => ("alice-laptop", "ask them for the new channel line"),
+            false => (
+                "A device that is not on the list",
+                "reset it yourself, and put the line that it prints in the list",
+            ),
+        };
+        let says = format!(
+            "{who} reset review in a form that this version cannot read. This device shares it \
+             with no one new. Update Cordelia on this device. If that does not change this, {ask}."
+        );
+        assert_eq!(
+            lines(&view_now(&s, now + 1)),
+            [("reset_not_read".to_string(), says, true)]
+        );
+    }
 }
 
 /// A channel none of whose relays is the device's own is not reached:
@@ -1590,6 +1641,26 @@ fn a_view_that_cannot_be_worked_out_says_so_in_a_line() {
         )]
     );
     assert!(!list.is_empty());
+
+    // And whoever keeps an answer is told that it is not whole: where the
+    // view fails, where what each is worked out from does, and where the
+    // repositories followed are not read at all.
+    let read = || views_read(&s[0].conn, &s[0].identity, &own_relays(), None, None, now);
+    assert!(read().1);
+    let rename = |from: &str, to: &str| {
+        let rename = format!("ALTER TABLE {from} RENAME TO {to}");
+        s[0].conn.execute_batch(&rename).unwrap();
+    };
+    for (table, views) in [
+        ("shared_follow_notices", 1),
+        ("shared_anew_made", 1),
+        ("shared_follows", 0),
+    ] {
+        rename(table, "elsewhere");
+        let (said, whole) = read();
+        assert_eq!((said.len(), whole), (views, false), "{table}");
+        rename("elsewhere", table);
+    }
 }
 
 /// A making anew at a removal shows its own line, with its new channel
@@ -1710,7 +1781,6 @@ fn the_cost_of_the_views_of_16_follows_of_64_keys() {
         own_relays: &own,
         connected: &[],
         said: &said,
-        next_read: None,
     };
     let time = |what: &dyn Fn()| {
         let mut took: Vec<u128> = (0..9)
@@ -1724,9 +1794,10 @@ fn the_cost_of_the_views_of_16_follows_of_64_keys() {
         took[4]
     };
     let status = || {
-        crate::shared_status::status_of(&s[0].conn, &s[0].identity, &beside, now)
-            .unwrap()
-            .unwrap();
+        let (conn, identity) = (&s[0].conn, &s[0].identity);
+        let shared = crate::shared_status::status_of(conn, identity, &beside, now);
+        let mut shared = shared.unwrap().unwrap();
+        add_repositories(conn, identity, &own, None, &mut shared, now);
     };
     let no_follow = time(&status);
     for (n, list) in lists.iter().enumerate() {
