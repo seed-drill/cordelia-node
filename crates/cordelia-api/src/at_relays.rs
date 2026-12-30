@@ -416,6 +416,11 @@ impl Own {
 /// is proved, pulled or pushed. The names of secrets are last, so that they
 /// take the place of nothing: most people have none.
 ///
+/// **The channel of a name that the never-sync list holds is not in the
+/// list, as no kind of channel** (cordelia-node#50): nothing of it is proved,
+/// pulled or pushed, and nothing waits there. What the device has of it
+/// stays, with how far each relay was sent it.
+///
 /// None for a device that follows no phrase, has stopped, is in a fork,
 /// or is closed: it neither sends in a channel of its own nor takes from
 /// one, and sends nothing it wrote in a pair channel (decision 2026-10-24
@@ -432,7 +437,13 @@ pub fn channels(conn: &Connection, identity: &NodeIdentity) -> Result<Vec<Own>, 
         id: derive::channel_id(&personal)?,
         secret: Some(personal),
     }];
+    let never = crate::never::held(conn)?;
+    let mut not_sent: Vec<[u8; 32]> = Vec::new();
     for name in held_rows::names(conn)? {
+        if never.iter().any(|held| held.name == name.name) {
+            not_sent.push(name.channel);
+            continue;
+        }
         let secret = standing.name_secret(conn, &name.name)?;
         own.push(Own {
             kind: Kind::Name(name.name),
@@ -457,7 +468,7 @@ pub fn channels(conn: &Connection, identity: &NodeIdentity) -> Result<Vec<Own>, 
     // device what it needs, and in the shared channels, which have a pass
     // of their own (decision 2026-10-10 §8.4). The messages channel is
     // never one, with sync off as with it on, and nor is a shared channel
-    // or a share pair channel.
+    // or a share pair channel, or the channel of a name that is held back.
     // A share pair channel is no pair channel either: its shares go only
     // to their cards' relays, through a door of their own (§3.1, §8.4). Nor is
     // the channel of the names of secrets in a generation that was left, whose
@@ -474,6 +485,7 @@ pub fn channels(conn: &Connection, identity: &NodeIdentity) -> Result<Vec<Own>, 
             || id == secrets.id
             || left_behind.contains(&id)
             || own.iter().any(|channel| channel.id == id)
+            || not_sent.contains(&id)
             || cordelia_storage::shared::channel(conn, &id)?.is_some()
             || share_pairs.contains(&id)
         {
@@ -1494,6 +1506,14 @@ pub fn to_send(
         entries: Vec::new(),
         waits: false,
     };
+    // A pass that runs goes by the channels it began with.
+    if let Kind::Name(name) = &channel.kind
+        && crate::never::held(conn)?
+            .iter()
+            .any(|held| held.name == *name)
+    {
+        return Ok(batch);
+    }
     let mut bytes = 0;
     batch_of(conn, identity, relay, channel, most, &mut batch, &mut bytes)?;
     // Only what came since has its refusals kept apart: a batch of what

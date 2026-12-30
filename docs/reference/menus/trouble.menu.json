@@ -1,0 +1,269 @@
+{
+  "schema": 1,
+  "icon": "red",
+  "tip": "Cordelia: memory sync error",
+  "rows": [
+    {
+      "title": "Memory sync error",
+      "level": "red"
+    },
+    {
+      "title": "Memory: 1 conflict",
+      "level": "red",
+      "rows": [
+        {
+          "title": "MEMORY.conflict-3f9a0b1c.md",
+          "detail": "In github.com/example/app. Merge it into the file, then delete this copy.",
+          "do": {
+            "open": "/home/alex/.claude/projects/-home-alex-work-app/memory/MEMORY.conflict-3f9a0b1c.md"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Memory: 1 file too large",
+      "level": "red"
+    },
+    {
+      "title": "Memory: a relay out of reach for 10 minutes",
+      "level": "amber"
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Memory syncs for 4 folders",
+      "level": "red",
+      "icon": "memory",
+      "rows": [
+        {
+          "title": "Sync memory on this device",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "off"
+            ]
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Home memory",
+          "detail": "Syncs as alex-home",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "home",
+              "off"
+            ],
+            "ask": {
+              "question": "Stop the sync of home memory here?",
+              "detail": "Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        },
+        {
+          "title": "~/work/app",
+          "detail": "Error: channel key missing",
+          "checked": true,
+          "level": "red",
+          "do": {
+            "run": [
+              "sync",
+              "unmap",
+              "/home/alex/work/app"
+            ],
+            "ask": {
+              "question": "Stop the sync of this folder here?",
+              "detail": "~/work/app. Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        },
+        {
+          "title": "~/work/big",
+          "detail": "Syncs as github.com/example/big. 1 file too large to sync",
+          "checked": true,
+          "level": "red",
+          "do": {
+            "run": [
+              "sync",
+              "unmap",
+              "/home/alex/work/big"
+            ],
+            "ask": {
+              "question": "Stop the sync of this folder here?",
+              "detail": "~/work/big. Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        },
+        {
+          "title": "~/work/docs",
+          "detail": "Syncs, but 5 files did not sync",
+          "checked": true,
+          "level": "red",
+          "do": {
+            "run": [
+              "sync",
+              "unmap",
+              "/home/alex/work/docs"
+            ],
+            "ask": {
+              "question": "Stop the sync of this folder here?",
+              "detail": "~/work/docs. Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        },
+        {
+          "title": "Waiting to send: 3"
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "5 other folders do not sync",
+          "rows": [
+            {
+              "title": "~/work/site",
+              "detail": "Would sync as github.com/example/site",
+              "do": {
+                "run": [
+                  "sync",
+                  "map",
+                  "/home/alex/work/site"
+                ],
+                "ask": {
+                  "question": "Sync this folder here?",
+                  "detail": "~/work/site, as github.com/example/site. It goes to your other devices that sync that name.",
+                  "yes": "Sync it"
+                }
+              }
+            },
+            {
+              "title": "~/Client Work",
+              "detail": "Would sync as client-work",
+              "do": {
+                "run": [
+                  "sync",
+                  "map",
+                  "/home/alex/Client Work",
+                  "client-work"
+                ],
+                "ask": {
+                  "question": "Sync this folder here?",
+                  "detail": "~/Client Work, as client-work. It goes to your other devices that sync that name.",
+                  "yes": "Sync it"
+                }
+              }
+            },
+            {
+              "title": "~/client-work/acme",
+              "detail": "Would sync as github.com/your-company/acme",
+              "do": {
+                "run": [
+                  "sync",
+                  "map",
+                  "/home/alex/client-work/acme"
+                ],
+                "ask": {
+                  "question": "Sync this folder here?",
+                  "detail": "~/client-work/acme, as github.com/your-company/acme. It goes to your other devices that sync that name.",
+                  "yes": "Sync it"
+                }
+              }
+            },
+            {
+              "line": true
+            },
+            {
+              "title": "On your other devices"
+            },
+            {
+              "title": "github.com/example/notes",
+              "detail": "Put a folder in the command. Run it in a terminal.",
+              "do": {
+                "copy": "cordelia sync map <folder> github.com/example/notes"
+              }
+            },
+            {
+              "line": true
+            },
+            {
+              "title": "2 folders here cannot sync",
+              "detail": "Shows why in a terminal",
+              "do": {
+                "terminal": [
+                  "sync",
+                  "status"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Connected to 1 of 2 relays",
+      "level": "amber",
+      "rows": [
+        {
+          "title": "relay1.example.net:9474",
+          "detail": "Connected for 1h 19m. May not have the latest change to your devices. Refused 2 entries for room"
+        },
+        {
+          "title": "relay2.example.net:9474",
+          "detail": "Unreachable. Timed out",
+          "level": "amber"
+        }
+      ]
+    },
+    {
+      "title": "Your devices",
+      "detail": "laptop, and also desktop",
+      "rows": [
+        {
+          "title": "laptop",
+          "detail": "This device. amber lake quiet stone. Copies its device ID",
+          "do": {
+            "copy": "cordelia_pk1thisoneqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+          }
+        },
+        {
+          "title": "desktop",
+          "detail": "river maple candle north"
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Add a device",
+          "detail": "Copies the command. Put in its device ID and a name, and run it.",
+          "do": {
+            "copy": "cordelia add-device <device ID> --name <name>"
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

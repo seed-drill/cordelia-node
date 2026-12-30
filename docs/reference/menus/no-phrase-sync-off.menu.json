@@ -1,0 +1,93 @@
+{
+  "schema": 1,
+  "icon": "stopped",
+  "tip": "Cordelia: memory stays here because this device has no recovery phrase yet",
+  "rows": [
+    {
+      "title": "Memory stays here because this device has no recovery phrase yet"
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Memory does not sync on this device",
+      "icon": "memory",
+      "rows": [
+        {
+          "title": "Sync memory on this device",
+          "checked": false,
+          "do": {
+            "run": [
+              "sync",
+              "claude"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Connected to 1 of 2 relays",
+      "rows": [
+        {
+          "title": "relay1.example.net:9474",
+          "detail": "Connected for 10s"
+        },
+        {
+          "title": "relay2.example.net:9474",
+          "detail": "Unreachable. QUIC connection error: timed out"
+        }
+      ]
+    },
+    {
+      "title": "Your devices",
+      "rows": [
+        {
+          "title": "Memory stays on this device until you run one of these:"
+        },
+        {
+          "title": "cordelia phrase",
+          "detail": "Only if you have never made a phrase",
+          "do": {
+            "copy": "cordelia phrase"
+          }
+        },
+        {
+          "title": "cordelia accept <device ID>",
+          "detail": "After add-device on a device that has the phrase",
+          "do": {
+            "copy": "cordelia accept <device ID>"
+          }
+        },
+        {
+          "title": "cordelia recover",
+          "detail": "If you lost every device. Do not make a new phrase.",
+          "do": {
+            "copy": "cordelia recover"
+          }
+        },
+        {
+          "title": "This device's ID",
+          "detail": "For add-device there",
+          "do": {
+            "copy": "cordelia_pk1s7a52zfxmzru3fhur7qzrk79pqk9d6nhyeu85ftmzj57l09k7fcq3vjc5s"
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

@@ -14,7 +14,6 @@
 //! directory recorded in its transcripts, and that directory's git remote.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Instant;
 
 /// A Claude Code project folder.
@@ -59,7 +58,8 @@ pub fn folders(claude_dir: &Path) -> Vec<Folder> {
 // function that says whether `cordelia sync map` would sync a folder.
 pub use cordelia_api::found::{
     claude_folder, claude_folder_name, git_deadline, git_output_by, is_claude_folder_for,
-    memory_root_by, memory_root_is_assumed, memory_root_known, recorded_cwds,
+    memory_root_by, memory_root_is_assumed, memory_root_known, normalize_remote, recorded_cwds,
+    remote_name_by,
 };
 
 /// The working directory recorded first in the folder's newest transcript.
@@ -81,59 +81,13 @@ pub fn project_by(cwd: &Path, home: &Path, deadline: Instant) -> Option<Option<P
     if cwd == home {
         return Some(Some(Project::Home));
     }
-    let mut git = Command::new("git");
-    git.arg("-C").arg(cwd).args(["remote", "get-url", "origin"]);
-    let Ok(output) = git_output_by(&mut git, deadline)? else {
-        return Some(None);
-    };
-    if !output.status.success() {
-        return Some(None);
-    }
-    Some(normalize_remote(String::from_utf8_lossy(&output.stdout).trim()).map(Project::Repo))
-}
-
-/// Normalise a git remote URL to `host/path`, so every clone of the same
-/// repository agrees whatever the transport: lowercased, no scheme, user,
-/// credentials, port, trailing `.git` or `/`. Local paths are not portable
-/// across machines and give `None`.
-///
-/// What it gives is a name in its one spelling
-/// (`cordelia_core::sync_name::tidy`), so a project's name typed as an
-/// exclusion is the name the project is found under.
-pub fn normalize_remote(url: &str) -> Option<String> {
-    let url = url.trim();
-    let (host, path) = if let Some(rest) = url.split_once("://").map(|(_, r)| r) {
-        // scheme://[user[:pass]@]host[:port]/path
-        let (authority, path) = rest.split_once('/')?;
-        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-        let host = host.split_once(':').map_or(host, |(h, _)| h);
-        (host, path)
-    } else if let Some((user_host, path)) = url.split_once(':') {
-        // scp-like: [user@]host:path (a Windows drive letter is not a host)
-        if user_host.contains('/') || user_host.len() == 1 {
-            return None;
-        }
-        let host = user_host.rsplit_once('@').map_or(user_host, |(_, h)| h);
-        (host, path)
-    } else {
-        return None;
-    };
-
-    if url.starts_with("file://") {
-        return None;
-    }
-    let name = cordelia_core::sync_name::tidy(&format!("{host}/{}", path.trim_matches('/')));
-    // A name is a host and a path. Tidied, it does not end in `/`, so
-    // where there is a `/` there is a path after it.
-    match name.split_once('/') {
-        Some((host, _)) if !host.is_empty() => Some(name),
-        _ => None,
-    }
+    Some(remote_name_by(cwd, deadline)?.map(Project::Repo))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     #[test]
     fn test_normalize_remote() {

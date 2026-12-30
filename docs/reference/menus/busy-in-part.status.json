@@ -1,0 +1,40 @@
+{
+  "state": "busy",
+  "level": null,
+  "summary": "memory: the node is busy",
+  "holds": [],
+  "notes": [],
+  "version": "0.2.0-beta.1",
+  "running": true,
+  "slow": true,
+  "device": "cordelia_pk1cjq8d7eejumugt6ujve4sxs774wswt848df8q2t0fegghr0646zs0znwtm",
+  "role": "personal",
+  "node_version": "0.2.0-beta.1",
+  "uptime_secs": 46,
+  "no_relay_secs": null,
+  "peers": {
+    "hot": 1,
+    "list": [
+      {
+        "address": "relay1.example.net:9474",
+        "connected_secs": 41,
+        "idle_secs": 0,
+        "key": "cordelia_pk1ewjyumn7gy875t92wr7nu395u5rq4apxwceplfpfcjm4hmt2r32qdr2ssq",
+        "role": "relay",
+        "state": "hot"
+      }
+    ],
+    "relays": [
+      {
+        "error": null,
+        "host": "relay1.example.net:9474",
+        "key": null,
+        "last_tried_secs": null,
+        "state": "connected",
+        "unreachable_secs": null
+      }
+    ],
+    "warm": 0
+  },
+  "outbox_waiting": 0
+}

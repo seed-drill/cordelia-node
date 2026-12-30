@@ -20,6 +20,7 @@ use cordelia_storage::{meta, sync_state};
 use crate::error::ApiError;
 use crate::held;
 use crate::kept_answer::Worked;
+use crate::never::{self, Never};
 use crate::state::{AppState, SyncControl};
 use crate::types::*;
 
@@ -151,6 +152,11 @@ fn status(state: &AppState) -> Result<SyncStatusResponse, ApiError> {
         Ok(crate::at_relays::Stands::Stopped(_)) => "not_opened",
         Err(e) => return Err(ApiError::Internal(e.to_string())),
     };
+    let elsewhere = report
+        .iter()
+        .flat_map(|report| report["available"].as_array());
+    let elsewhere = elsewhere.flatten().filter_map(|name| name.as_str());
+    let never = never::status(&db, elsewhere)?;
     let leaks = &state.secrets.leaks;
     Ok(SyncStatusResponse {
         enabled: dir.is_some(),
@@ -158,6 +164,7 @@ fn status(state: &AppState) -> Result<SyncStatusResponse, ApiError> {
         // Whatever is stored: only mapped folders sync.
         all: false,
         mappings: mappings(&db)?,
+        never,
         exclude: exclusions(&db)?,
         home,
         home_name: meta::get(&db, meta::SYNC_CLAUDE_HOME_NAME)?,
@@ -209,12 +216,15 @@ pub fn valid_sync_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 200
         && !name.starts_with(['-', '~'])
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-/~+%@".contains(&b))
+        && name.bytes().all(is_name_byte)
         && name
             .split('/')
             .all(|segment| !segment.is_empty() && segment.bytes().any(|b| b != b'.'))
+}
+
+/// Whether a name may hold `b` ([`valid_sync_name`]).
+pub(crate) fn is_name_byte(b: u8) -> bool {
+    b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-/~+%@".contains(&b)
 }
 
 /// An absolute path with one spelling: no `..`, no doubled or trailing
@@ -642,7 +652,7 @@ fn unmap_home(list: &mut Vec<SyncMapping>, home_dir: &std::path::Path) -> Option
 }
 
 /// The home directory as Claude Code sees it: a real path.
-fn home_dir() -> Result<std::path::PathBuf, ApiError> {
+pub(crate) fn home_dir() -> Result<std::path::PathBuf, ApiError> {
     let home = std::env::var("HOME")
         .map(std::path::PathBuf::from)
         .map_err(|_| ApiError::BadRequest("HOME is not set".into()))?;
@@ -796,6 +806,11 @@ pub struct MapAsked {
     mapping: SyncMapping,
     /// The mappings that are declared.
     mappings: Vec<SyncMapping>,
+    /// What never syncs.
+    never: Never,
+    /// Another folder, mapped no more, that the never-sync list holds under
+    /// the mapping's name.
+    held: Option<HeldFolder>,
     /// What was found ([`found_and_named`]).
     entries: Vec<(String, String, Option<String>)>,
     /// Whether a report of a cycle is stored: what was found is read
@@ -831,14 +846,20 @@ pub fn map_asked(
         return Ok(None);
     };
     let mappings = mappings(db)?;
+    let never = Never::stored(db)?;
     let Ok(Some(mapping)) = check_mapping(body, home_dir, &mappings) else {
         return Ok(None);
     };
+    let mut held = never::held(db)?.into_iter();
+    let held = held
+        .find(|held| !held.mapped && held.name == mapping.name && held.folder != mapping.folder);
     Ok(Some(MapAsked {
         generation: control.generation_under(db),
         claude_dir,
         mapping,
         mappings,
+        never,
+        held,
         entries: found_and_named(db)?,
         report_stored: meta::get(db, meta::SYNC_CLAUDE_REPORT)?.is_some(),
     }))
@@ -865,6 +886,25 @@ pub fn map_looked(asked: &MapAsked, home_dir: &std::path::Path) -> MapLooked {
     let claude_dir = Path::new(&asked.claude_dir);
     let given = Path::new(&asked.mapping.folder);
     let refused = || -> Option<String> {
+        // Nobody maps what the never-sync list rules out, or may
+        // (cordelia-node#50): a mapping is stored only with this check.
+        let ruled_out = match &asked.never {
+            Never::NotRead(_) => Some(never::RuledOut::NotRead),
+            Never::Read(list) => {
+                let mut kept = never::Kept::default();
+                never::Asks::new(list, Some(home_dir), claude_dir, &mut kept).rules_out(
+                    &asked.mapping.folder,
+                    Some(&asked.mapping.name),
+                    &mut Vec::new(),
+                )
+            }
+        };
+        if let Some(by) = ruled_out {
+            return Some(by.refuses(&asked.mapping.folder, Some(home_dir)));
+        }
+        if let Some(held) = &asked.held {
+            return Some(never::refuses_its_name(held, Some(home_dir)));
+        }
         let would_sync = found::claude_folder(claude_dir, given)?;
         let to_map = found::ToMap {
             given,
@@ -899,6 +939,7 @@ pub fn map_looked(asked: &MapAsked, home_dir: &std::path::Path) -> MapLooked {
             folder: Path::new(folder),
             directory: Some(Path::new(recorded)),
             name,
+            ruled_out: None,
         };
         let against = found::Against {
             claude_dir,
@@ -1033,6 +1074,47 @@ fn carries_first_for(
         }
     }
     anew
+}
+
+// ── POST /api/v1/sync/never ────────────────────────────────────────
+
+/// Change the never-sync list ([`crate::never`]), ask of each mapped folder
+/// whether it may sync under it, and answer with the status, which says
+/// which are held. **From the change on, each is held until it was asked:**
+/// a cycle that runs ends at its next entry. It unmaps nothing. The last
+/// cycle's report goes, as with every setting.
+pub async fn never(
+    req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<SyncNeverRequest>,
+) -> Result<HttpResponse, ApiError> {
+    held::refuse_while_held(&req, &state)?;
+    let home = home_dir().ok();
+    {
+        let db = state
+            .db
+            .lock()
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        change_never(&state.sync_control, &db, &body, home.as_deref())?;
+    }
+    // The disk and git, with the lock let go. The next cycle asks again, and
+    // sooner where this could not.
+    never::looks(&state, home.as_deref())?;
+    state.own_channels.written();
+    Ok(HttpResponse::Ok().json(status(&state)?))
+}
+
+/// What [`never`] stores, with the database's lock held.
+pub fn change_never(
+    control: &SyncControl,
+    db: &rusqlite::Connection,
+    body: &SyncNeverRequest,
+    home: Option<&std::path::Path>,
+) -> Result<(), ApiError> {
+    never::change(db, body, home)?;
+    control.changed(db);
+    tracing::info!("sync: the never-sync list changed");
+    Ok(meta::remove(db, meta::SYNC_CLAUDE_REPORT)?)
 }
 
 // ── POST /api/v1/sync/unmap ────────────────────────────────────────
@@ -1336,23 +1418,36 @@ pub async fn unmapped(
                     return Err(not_mapped);
                 }
                 // A device that has stopped reads no relay: its own notes
-                // decide (decision 2026-10-17 §4.4).
+                // decide (decision 2026-10-17 §4.4). So they do of a name that
+                // the never-sync list holds (cordelia-node#50).
+                use crate::at_relays::Stands;
                 let stands = crate::at_relays::stands(&db).map_err(refused)?;
-                if let crate::at_relays::Stands::Stopped(stopped) = stands {
+                let mut never = never::held(&db)?.into_iter();
+                let never = never.find(|held| held.name == *name);
+                if never.is_some() || matches!(stands, Stands::Stopped(_)) {
                     let reads = state.own_channels.reads();
                     let now = std::time::Instant::now();
                     let noted = crate::let_go::noted(&db, &state.identity, reads, name, now)
                         .map_err(refused)?;
                     if let Some((read, found)) = noted {
                         let n = found.not_held.len();
-                        let said = crate::let_go::stopped_says(name, stopped, n);
+                        let said = match (stands, &never) {
+                            (Stands::Applied, Some(held)) => {
+                                crate::let_go::held_back_says(name, &held.says, n)
+                            }
+                            (Stands::Stopped(stopped), _) => {
+                                crate::let_go::stopped_says(name, stopped, n)
+                            }
+                            _ => return Err(not_mapped),
+                        };
                         if !body.asks {
                             let terminal = crate::let_go::at_a_terminal_says(name, n);
                             return Err(ApiError::Conflict(format!("{said} {terminal}")));
                         }
                         let wall = chrono::Utc::now().timestamp();
+                        let stopped = stands != Stands::Applied;
                         let asked =
-                            crate::let_go::word_asked(&db, name, &read, n, said, wall, true)
+                            crate::let_go::word_asked(&db, name, &read, n, said, wall, stopped)
                                 .map_err(refused)?;
                         drop(db);
                         let mut status = status(None, None)?;
@@ -1360,7 +1455,7 @@ pub async fn unmapped(
                         return Ok(status);
                     }
                 }
-                if stands != crate::at_relays::Stands::Applied {
+                if never.is_some() || stands != Stands::Applied {
                     let_go_of_a_carried_name(state, &db, name, None)?;
                     let alone = listed_alone(state, &db);
                     drop(db);
@@ -2432,6 +2527,80 @@ mod tests {
         let body = request("/srv/outside", "outside", false);
         assert!(add_mapping(&s.control, &s.db, &body, home).is_err());
         assert_eq!(s.control.generation(), before);
+    }
+
+    /// What is on the never-sync list is mapped by nobody
+    /// (cordelia-node#50): the one place that stores a mapping refuses it,
+    /// and stores nothing. The list unmaps nothing, and taking an entry off
+    /// maps nothing. Where the list cannot be read, nothing new is mapped.
+    #[test]
+    fn what_never_syncs_is_mapped_by_nobody() {
+        let s = Settings::on();
+        let home = std::path::Path::new(HOME);
+        let map = |folder: &str, name: &str| {
+            let body = request(folder, name, folder == HOME);
+            add_mapping(&s.control, &s.db, &body, home).map_err(|e| e.to_string())
+        };
+        let never = |asked: serde_json::Value| {
+            let asked: SyncNeverRequest = serde_json::from_value(asked).unwrap();
+            change_never(&s.control, &s.db, &asked, Some(home)).unwrap();
+        };
+        s.map("/home/sam/client/old", "old");
+        let counted = s.control.generation();
+        never(serde_json::json!({ "add": ["/home/sam/client", "github.com/client-co/*", "~"] }));
+        assert_eq!(s.control.generation(), counted + 1);
+        // The report said what could be mapped before.
+        assert_eq!(meta::get(&s.db, meta::SYNC_CLAUDE_REPORT).unwrap(), None);
+        assert_eq!(s.names(), ["old"]);
+
+        for (folder, name) in [
+            ("/home/sam/client/new", "new"),
+            ("/home/sam/app", "github.com/client-co/app"),
+            (HOME, "~"),
+            (HOME, "work-home"),
+        ] {
+            let refused = map(folder, name).unwrap_err();
+            assert!(refused.contains("never-sync list"), "{refused}");
+        }
+        assert_eq!(s.names(), ["old"]);
+        // What is mapped already is no new mapping, and is not refused.
+        map("/home/sam/client/old", "old").unwrap();
+        map("/home/sam/lab", "lab").unwrap();
+
+        never(serde_json::json!({ "remove": ["/home/sam/client"] }));
+        assert_eq!(s.names(), ["lab", "old"]);
+        map("/home/sam/client/new", "new").unwrap();
+
+        meta::set(&s.db, meta::SYNC_NEVER, "{").unwrap();
+        let refused = map("/home/sam/other", "other").unwrap_err();
+        assert!(
+            refused.contains("cannot read your never-sync list"),
+            "{refused}"
+        );
+        never(serde_json::json!("clear"));
+        map("/home/sam/other", "other").unwrap();
+    }
+
+    /// The list of exclusions of an earlier version rules nothing out:
+    /// `unmap` of that version put each folder there by itself, so a person
+    /// may have mapped one of them again since.
+    #[test]
+    fn an_earlier_versions_exclusions_rule_nothing_out() {
+        let s = Settings::on();
+        s.claude(serde_json::json!({ "exclude": ["/home/sam/app", "lab"] }));
+        s.map("/home/sam/app", "lab");
+        assert_eq!(s.names(), ["lab"]);
+        // And a panel that sends one writes over nothing of the list.
+        never::change(
+            &s.db,
+            &SyncNeverRequest::Add(vec!["other".into()]),
+            Some(std::path::Path::new(HOME)),
+        )
+        .unwrap();
+        s.claude(serde_json::json!({ "exclude": [] }));
+        s.claude(serde_json::json!({ "dir": DIR, "reset": true }));
+        let never = Never::stored(&s.db).unwrap();
+        assert_eq!(never, Never::Read(vec!["other".into()]));
     }
 
     /// A list of exclusions that a panel sends is stored, each entry in

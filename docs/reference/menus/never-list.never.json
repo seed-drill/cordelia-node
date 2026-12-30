@@ -1,0 +1,13 @@
+{
+  "read": true,
+  "entries": [
+    "~",
+    "github.com/your-company/*",
+    "/home/alex/Client Work"
+  ],
+  "held": [],
+  "home": true,
+  "names": [
+    "github.com/your-company/tools"
+  ]
+}

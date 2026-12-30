@@ -57,6 +57,9 @@ pub struct Facts {
     /// said of it: not that the node stopped, nor that sync is off
     /// (decision 2026-12-23 (socket), rule 8).
     pub slow: bool,
+    /// The node answered that question of its sync with an error: whether sync
+    /// is on is not known then either.
+    pub sync_not_told: bool,
     pub role: String,
     pub peers_hot: u64,
     /// What was written here and a relay has not been sent yet: how many
@@ -121,6 +124,14 @@ pub struct Facts {
     pub other_version: bool,
     /// What the node says of this person's devices.
     pub devices: Devices,
+    /// The mapped folders that the never-sync list holds (cordelia-node#50).
+    pub never_held: Vec<NeverHeld>,
+    /// How many mapped folders were not asked of it yet, or git has not told
+    /// of for a moment. No more is said of them than before a first cycle.
+    pub never_waits: usize,
+    /// The never-sync list cannot be read, so nothing syncs and nothing can
+    /// be mapped.
+    pub never_not_read: bool,
     /// What the personal channel holds, from the last report that read
     /// it, with the device that signed each part where the node names it
     /// (decision 2026-10-19 §2). `None` where the report holds none.
@@ -130,6 +141,19 @@ pub struct Facts {
     /// makes (`held_pairs` of the status's `messages`, decision
     /// 2026-10-25, rule 4). 0 where none, or the node does not say.
     pub held_pairs: u64,
+}
+
+/// A mapped folder that the never-sync list holds, as the node says it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct NeverHeld {
+    /// The folder, as a shell argument of `cordelia sync unmap`.
+    pub folder: String,
+    /// Why it does not sync: the entry that covers it is in it.
+    pub says: String,
+    /// The repository of which git does not say which project it is, as a
+    /// shell argument, where that is why. Where it is not, the folder is on
+    /// the list, and unmapping it ends this.
+    pub git: Option<String>,
 }
 
 /// What the personal channel holds, as a relay counts it, as the last
@@ -466,6 +490,13 @@ impl Level {
             Level::Red => "red",
             Level::Amber => "amber",
         }
+    }
+
+    /// The level that a status calls `name`.
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Red, Self::Amber]
+            .into_iter()
+            .find(|level| level.as_str() == name)
     }
 }
 
@@ -852,6 +883,12 @@ fn held_says(by: &str) -> &'static str {
 /// 2026-11-10 (older kind), rule 9).
 const NO_PHRASE_SAYS: &str = "memory stays here because this device has no recovery phrase yet";
 
+/// What the line says where the never-sync list cannot be read
+/// (cordelia-node#50): what is on it, and whether it syncs, is not known.
+const NEVER_NOT_READ_SAYS: &str = "memory: this version cannot read your never-sync list, so no \
+                                   folder syncs. Update Cordelia on this device. If that \
+                                   does not help, run cordelia sync never.";
+
 /// What the line says of a device that was answered with a change that
 /// it could not apply.
 const NOT_APPLIED_SAYS: &str =
@@ -970,7 +1007,9 @@ fn reset_command(channel: &str) -> String {
 /// 4. the device stands on a change of an old layout, and the person has
 ///    not renewed (decision 2026-12-16 (post-quantum seals), rule 12);
 /// 5. it follows no phrase, where something is mapped: nothing it holds
-///    syncs until a person acts;
+///    syncs until a person acts; and after it, a folder that the
+///    never-sync list holds, or that list where it cannot be read
+///    (cordelia-node#50);
 /// 6. sync errors, a file that could not be synced among them;
 /// 7. a cycle that has stalled;
 /// 8. conflict files;
@@ -1116,6 +1155,33 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
     if on {
         if f.stands == "no_phrase" && f.mapped > 0 {
             out.push(Holds::red("no_phrase", NO_PHRASE_SAYS));
+        }
+        // A folder that the never-sync list holds (cordelia-node#50).
+        match f.never_held.as_slice() {
+            [] => {}
+            [NeverHeld { folder, says, git }] => {
+                let says = format!("memory: {folder} does not sync: {says}.");
+                let command = format!("cordelia sync unmap {folder}");
+                out.push(match git {
+                    None => Holds::red("never_held", format!("{says} To unmap it, run {command}."))
+                        .ended_by(command),
+                    Some(at) => Holds::red(
+                        "never_held",
+                        format!("{says} To see what git says, run git -C {at} remote -v."),
+                    ),
+                });
+            }
+            several => out.push(Holds::red(
+                "never_held",
+                format!(
+                    "memory: {} folders do not sync, for your never-sync list. To see why, run \
+                     cordelia sync never.",
+                    several.len()
+                ),
+            )),
+        }
+        if f.never_not_read {
+            out.push(Holds::red("never_not_read", NEVER_NOT_READ_SAYS));
         }
         if !f.errors.is_empty() {
             out.push(Holds::red("errors", "memory sync error"));
@@ -1691,10 +1757,30 @@ impl State {
             State::Uninitialised => "uninitialised",
         }
     }
+
+    /// The state that a status calls `name`.
+    pub fn named(name: &str) -> Option<Self> {
+        use State::*;
+        [
+            Synced,
+            Syncing,
+            Offline,
+            Attention,
+            Off,
+            Busy,
+            Stopped,
+            Uninitialised,
+        ]
+        .into_iter()
+        .find(|state| state.as_str() == name)
+    }
 }
 
 /// What the line says of a node that did not answer in time.
 const BUSY_SAYS: &str = "memory: the node is busy";
+
+/// And of one that answered with an error where it was asked how sync stands.
+const SYNC_NOT_TOLD_SAYS: &str = "memory: the node did not say if sync is on";
 
 /// The state and a short summary ("memory synced", "memory: 1 conflict"):
 /// the state as a panel that draws from it alone has always been given
@@ -1767,11 +1853,17 @@ fn of_its_folders(f: &Facts) -> (State, String) {
     if f.slow {
         return (Busy, BUSY_SAYS.into());
     }
+    if f.sync_not_told {
+        return (Busy, SYNC_NOT_TOLD_SAYS.into());
+    }
     if !f.sync_enabled {
         return (Off, "memory sync off".into());
     }
     if !f.errors.is_empty() {
         return (Attention, "memory sync error".into());
+    }
+    if !f.never_held.is_empty() || f.never_not_read {
+        return (Attention, "memory: a folder does not sync".into());
     }
     match f.report_age_secs {
         None => {
@@ -1813,6 +1905,10 @@ fn of_its_folders(f: &Facts) -> (State, String) {
     }
     if f.outbox_waiting > 0 {
         return (Syncing, format!("memory: {} to send", f.outbox_waiting));
+    }
+    // Not yet asked of the never-sync list, it had no cycle here either.
+    if f.never_waits > 0 {
+        return (Syncing, "memory sync starts".into());
     }
     if f.projects_waiting > 0 {
         let n = f.projects_waiting as u64;
@@ -1879,18 +1975,26 @@ pub fn unread_shared_says(shared: &serde_json::Value) -> Option<String> {
 /// both: "✉ 5 to read". `None` where nothing waits. It sets no level.
 pub fn unread_says(live: &serde_json::Value) -> Option<String> {
     let own = live["messages"]["unread_by_a_person"].as_u64().unwrap_or(0);
-    let shared_total: u64 = live["shared"]["channels"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|channel| channel["name"].is_string())
-        .filter_map(|channel| channel["unread_by_a_person"].as_u64())
-        .sum();
     match (own, unread_shared_says(&live["shared"])) {
         (0, shared) => shared,
         (own, None) => Some(format!("{UNREAD_MARK} {own} from your agents")),
-        (own, Some(_)) => Some(format!("{UNREAD_MARK} {} to read", own + shared_total)),
+        (_, Some(_)) => Some(format!(
+            "{UNREAD_MARK} {} to read",
+            unread_by_a_person(live)
+        )),
     }
+}
+
+/// How many messages wait for the person to read them: those of their own
+/// agents, and those of the shared channels.
+pub fn unread_by_a_person(live: &serde_json::Value) -> u64 {
+    let own = live["messages"]["unread_by_a_person"].as_u64().unwrap_or(0);
+    let shared = live["shared"]["channels"].as_array().into_iter().flatten();
+    let shared: u64 = shared
+        .filter(|channel| channel["name"].is_string())
+        .filter_map(|channel| channel["unread_by_a_person"].as_u64())
+        .sum();
+    own.saturating_add(shared)
 }
 
 /// The line's summary, with what waits unread in shared channels after it.
@@ -1977,6 +2081,23 @@ pub fn bar(state: State, level: Option<Level>, summary: &str, details: &[String]
     serde_json::json!({ "text": icon, "tooltip": tooltip, "class": class }).to_string()
 }
 
+/// The icon of a bar that draws the menu, by its name: the first that
+/// holds counts (cordelia-node#50, point 1). `message` is whether messages
+/// wait for the person and a relay is connected. A state that needs the
+/// person is red with no level too, as in [`line()`] and [`bar`]. A busy
+/// node is at work, and there is nothing for the person to do.
+pub fn icon(state: State, level: Option<Level>, message: bool) -> &'static str {
+    match (level, state) {
+        (Some(Level::Red), _) | (None, State::Attention) => "red",
+        (Some(Level::Amber), _) => "amber",
+        (None, _) if message => "message",
+        (None, State::Synced) => "synced",
+        (None, State::Syncing | State::Busy) => "syncing",
+        (None, State::Offline) => "offline",
+        (None, State::Off | State::Stopped | State::Uninitialised) => "stopped",
+    }
+}
+
 /// `3m ago`, `2h ago`, `5d ago`, for a time `secs` seconds in the past.
 pub fn ago(secs: i64) -> String {
     match secs.max(0) {
@@ -2031,7 +2152,7 @@ mod tests {
 
     /// Each thing of the red list, alone: what makes it, its word, and
     /// what the line says of it.
-    const RED: [(Edit, &str, &str); 15] = [
+    const RED: [(Edit, &str, &str); 17] = [
         (
             &|f| f.stands = "removed".into(),
             "stopped",
@@ -2077,6 +2198,18 @@ mod tests {
             &|f| f.stands = "no_phrase".into(),
             "no_phrase",
             "memory stays here because this device has no recovery phrase yet",
+        ),
+        (
+            &|f| f.never_held = vec![never_held("~/client", None)],
+            "never_held",
+            "memory: ~/client does not sync: your never-sync list has lab. To unmap it, run \
+             cordelia sync unmap ~/client.",
+        ),
+        (
+            &|f| f.never_not_read = true,
+            "never_not_read",
+            "memory: this version cannot read your never-sync list, so no folder syncs. Update \
+             Cordelia on this device. If that does not help, run cordelia sync never.",
         ),
         (
             &|f| f.errors = vec!["x".into()],
@@ -2295,6 +2428,54 @@ mod tests {
         );
     }
 
+    fn never_held(folder: &str, git: Option<&str>) -> NeverHeld {
+        NeverHeld {
+            folder: folder.into(),
+            says: "your never-sync list has lab".into(),
+            git: git.map(str::to_string),
+        }
+    }
+
+    /// A folder that the never-sync list holds is red, and named with the
+    /// entry that covers it; more than one are counted, with where they are
+    /// listed (cordelia-node#50). The command that ends it is named only
+    /// where the folder is on the list. The device is not said to be synced;
+    /// one that is only still to be checked is no more than syncing. With
+    /// sync off nothing syncs.
+    #[test]
+    fn a_folder_that_the_never_sync_list_holds_is_red() {
+        let one = |f: &mut Facts| f.never_held = vec![never_held("~/'Client Work'", None)];
+        let shown_one = with(&one);
+        let command = Some("cordelia sync unmap ~/'Client Work'");
+        assert_eq!(shown_one.holds[0].command.as_deref(), command);
+        assert_eq!(shown_one.holds[0].acts, Acts::You);
+        assert_eq!(shown_one.state, State::Attention);
+        let not_told = with(&|f| f.never_held = vec![never_held("a", Some("/srv/a"))]);
+        assert_eq!(not_told.level, Some(Level::Red));
+        assert_eq!(not_told.holds[0].command, None);
+        assert!(
+            not_told.summary.ends_with("run git -C /srv/a remote -v."),
+            "{}",
+            not_told.summary
+        );
+        let two = with(&|f| f.never_held = vec![never_held("a", None), never_held("b", None)]);
+        assert_eq!(two.level, Some(Level::Red));
+        assert_eq!(
+            two.summary,
+            "memory: 2 folders do not sync, for your never-sync list. To see why, run cordelia \
+             sync never."
+        );
+        let waits = with(&|f| f.never_waits = 1);
+        assert_eq!((waits.state, waits.level), (State::Syncing, None));
+        assert_eq!(waits.summary, "memory sync starts");
+        let off = with(&|f| {
+            one(f);
+            f.never_not_read = true;
+            f.sync_enabled = false;
+        });
+        assert_eq!(off.level, None);
+    }
+
     /// The order of the red list, and of the amber list after it
     /// (decision 2026-10-04 §10.1): with everything holding at once,
     /// each is listed in its place, and the line says the first.
@@ -2329,6 +2510,8 @@ mod tests {
             "stopped",
             "held",
             "planted",
+            "never_held",
+            "never_not_read",
             "errors",
             "stalled",
             "conflicts",
@@ -2519,7 +2702,15 @@ mod tests {
         }
         let mut cases: Vec<Case> = Vec::new();
         for (edit, what, _) in RED.iter().chain(AMBER.iter()) {
-            cases.push(you(*edit, what));
+            cases.push(match *what {
+                "never_held" => (
+                    Box::new(*edit),
+                    *what,
+                    Acts::You,
+                    Some("cordelia sync unmap ~/client"),
+                ),
+                what => you(*edit, what),
+            });
         }
         let renews: Case = (
             Box::new(|f: &mut Facts| f.devices.finish_update = true),
@@ -3404,7 +3595,7 @@ mod tests {
         // Sync off with errors, conflicts and no relay:
         // nothing of folders holds, and the line says off.
         let off = with(&|f| {
-            for (edit, _, _) in RED[9..14].iter().chain(&AMBER[1..3]).chain(&AMBER[8..]) {
+            for (edit, _, _) in RED[9..16].iter().chain(&AMBER[1..3]).chain(&AMBER[8..]) {
                 edit(f);
             }
             f.sync_enabled = false;

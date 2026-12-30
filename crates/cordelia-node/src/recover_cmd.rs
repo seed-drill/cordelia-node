@@ -3359,6 +3359,9 @@ fn waits_for_the_change(
             for line in wait::recovery_end_lines(end, &relays, at) {
                 say(line);
             }
+            let status = node.sync_status().unwrap_or_default();
+            let not_sent = crate::never_cmd::not_sent_lines(&status).into_iter();
+            not_sent.for_each(&mut say);
             return Ok(Recovered::Ended(end));
         }
         node.pause();

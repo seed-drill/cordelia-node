@@ -1,0 +1,106 @@
+{
+  "schema": 1,
+  "icon": "red",
+  "tip": "Cordelia: memory sync stopped: this device is not in the last change to your devices",
+  "rows": [
+    {
+      "title": "Memory sync stopped: this device is not in the last change to your devices",
+      "level": "red"
+    },
+    {
+      "title": "Memory: (eye drill top immense) \"desktop\" was added.",
+      "detail": "If you did not add it, remove it. If you did, run cordelia devices --clear.",
+      "level": "amber"
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Memory does not sync on this device",
+      "icon": "memory",
+      "rows": [
+        {
+          "title": "Sync memory on this device",
+          "checked": false,
+          "do": {
+            "run": [
+              "sync",
+              "claude"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Connected",
+      "rows": [
+        {
+          "title": "relay1.example.net:9474",
+          "detail": "Connected for 18s"
+        }
+      ]
+    },
+    {
+      "title": "Your devices",
+      "detail": "tablet, and also laptop and desktop",
+      "level": "red",
+      "rows": [
+        {
+          "title": "This device is not in a change made on (quit argue arrow opera) \"laptop\": if it is yours, add it again from a device that is",
+          "level": "red"
+        },
+        {
+          "title": "laptop",
+          "detail": "quit argue arrow opera"
+        },
+        {
+          "title": "Added since the last change"
+        },
+        {
+          "title": "desktop",
+          "detail": "eye drill top immense. Added from laptop"
+        },
+        {
+          "title": "tablet",
+          "detail": "This device. various tobacco inch hazard. Added from desktop. Copies its device ID",
+          "do": {
+            "copy": "cordelia_pk1hcekk7v9gqfe33hd39rt0tjeethxu86q5z3te2txxk24rcmwhenqvp3aka"
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "New device: (eye drill top immense) \"desktop\", added from (quit argue arrow opera) \"laptop\"",
+          "level": "amber"
+        },
+        {
+          "title": "This device was added from (eye drill top immense) \"desktop\"",
+          "level": "amber"
+        },
+        {
+          "title": "Clear these notices",
+          "detail": "Copies the command. Run it in a terminal.",
+          "do": {
+            "copy": "cordelia devices --clear"
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

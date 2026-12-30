@@ -1798,7 +1798,7 @@ async fn t16_a_removed_devices_last_entries_are_kept_and_its_later_ones_are_not(
     assert_ne!(channel_of(&left), channel_of(&moved_to));
     let said = at.done();
     assert!(
-        said.contains("has sent all that it has. You can close this machine"),
+        said.contains("has sent all that it has to send. You can close this machine"),
         "{said}"
     );
 

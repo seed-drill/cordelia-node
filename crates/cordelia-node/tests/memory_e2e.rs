@@ -381,7 +381,7 @@ fn a_removed_devices_later_edit_reaches_nobody_and_the_others_go_on_syncing() {
     let said = at.done();
     assert!(said.contains("1 name sent"), "{said}");
     assert!(
-        said.contains("has sent all that it has. You can close this machine"),
+        said.contains("has sent all that it has to send. You can close this machine"),
         "{said}"
     );
     wait_for(
@@ -525,7 +525,7 @@ fn an_edit_made_before_a_device_heard_of_a_change_arrives_as_an_edit_of_the_carr
     at.says("The change is made (change 2)");
     let said = at.done();
     assert!(
-        said.contains("has sent all that it has. You can close this machine"),
+        said.contains("has sent all that it has to send. You can close this machine"),
         "{said}"
     );
     // The desktop has carried the version: it is the same, at its
@@ -1077,7 +1077,7 @@ fn a_relay_lost_before_the_names_went_does_not_end_the_wait_after_a_change() {
     });
     let said = at.hears_for(std::time::Duration::from_secs(8)).to_string();
     assert!(
-        !said.contains("has sent all that it has. You can close this machine"),
+        !said.contains("has sent all that it has to send. You can close this machine"),
         "{said}"
     );
     // Nor that a name is sent: with the relay gone, that is not known.
@@ -1119,7 +1119,7 @@ fn a_relay_lost_before_the_names_went_does_not_end_the_wait_after_a_change() {
         "{said}"
     );
     assert!(
-        !said.contains("has sent all that it has. You can close this machine"),
+        !said.contains("has sent all that it has to send. You can close this machine"),
         "{said}"
     );
     assert!(!said.contains("You can close this machine."), "{said}");
@@ -1939,4 +1939,91 @@ fn a_file_name_from_another_device_acts_on_no_terminal() {
     for name in [HIDES, FORGES] {
         assert!(listed.contains(&as_json(name)), "{listed}");
     }
+}
+
+/// "Never" means it (cordelia-node#50): a folder syncs between two devices,
+/// and is put on the never-sync list of one of them. From then on nothing of
+/// it passes either way: not what was sealed before while no relay was there,
+/// not what is written since, by its folder or by the local API, and nor what
+/// the other device sends. A new secret for the devices sends none of it
+/// either, and `renew` names the folder as not sent. It stays mapped, nothing
+/// in it is touched, and the other device is told nothing. A person takes it
+/// off at a terminal, and what each wrote meanwhile arrives.
+#[test]
+fn a_folder_on_the_never_sync_list_is_held_until_it_is_taken_off() {
+    let mut relay = relay_started();
+    let laptop = device_started("laptop", &relay);
+    let desktop = device_started("desktop", &relay);
+    let words = makes_a_phrase(&laptop, "laptop");
+    adds(&laptop, &desktop, "desktop");
+    let (notes_there, there) = notes_of(&laptop);
+    let (notes_here, here) = notes_of(&desktop);
+    std::fs::write(there.join("shared.md"), "from both\n").unwrap();
+    syncs_notes_as_lab(&laptop, &notes_there);
+    syncs_notes_as_lab(&desktop, &notes_here);
+    let nodes = [&laptop, &desktop];
+    wait_for("the first file arrives", &nodes, 120, || {
+        read(&here.join("shared.md"))
+    });
+    wait_for("the laptop has sent it", &nodes, 60, || {
+        has_sent_everything(&laptop)
+    });
+
+    // Sealed while no relay is there, and then put on the list.
+    relay.stop();
+    std::fs::write(there.join("late.md"), "sealed before the list\n").unwrap();
+    let keys = |of: &Node| -> Vec<String> {
+        let held = held(of).into_iter();
+        held.map(|(key, _, _)| key).collect()
+    };
+    wait_for("the laptop has sealed it", &nodes, 60, || {
+        keys(&laptop).contains(&"late.md".to_string()).then_some(())
+    });
+    let said = laptop.cli(&["sync", "never", "~/notes"]);
+    relay.start();
+    assert!(said.contains("~/notes does not sync from now on"), "{said}");
+    std::fs::write(there.join("laptop.md"), "written while it was held\n").unwrap();
+    std::fs::write(here.join("desktop.md"), "sent while it was held\n").unwrap();
+    let publish = json!({ "channel": "lab", "key": "api.md", "content": "by the API\n" });
+    let (status, answer) = laptop.post_told("/api/v1/channels/publish", &publish);
+    assert_eq!(status, 409, "{answer}");
+    assert!(answer.to_string().contains("never-sync list"), "{answer}");
+    wait_for("the desktop has sent its file", &nodes, 60, || {
+        has_sent_everything(&desktop)
+    });
+    // Several cycles and passes of each, before a new secret and after it.
+    let names = |memory: &Path| -> Vec<String> {
+        let files = files(memory).into_iter();
+        files.map(|(name, _)| name).collect()
+    };
+    let nothing_passed = || {
+        std::thread::sleep(std::time::Duration::from_secs(15));
+        assert_eq!(names(&there), ["laptop.md", "late.md", "shared.md"]);
+        assert_eq!(names(&here), ["desktop.md", "shared.md"]);
+        assert_eq!(keys(&desktop), ["desktop.md", "shared.md"]);
+    };
+    nothing_passed();
+    let mut at = renews(&laptop, &["stays"], &words);
+    at.says("this device has sent all that it has to send.");
+    at.says("~/notes was not sent: your never-sync list has ~/notes.");
+    at.done();
+    has_applied(&desktop, 2, &nodes);
+    nothing_passed();
+    let s = state(&laptop);
+    assert_eq!(s["level"], "red", "{s}");
+    assert_eq!(s["outbox_waiting"], 0, "{s}");
+    assert_eq!(s["sync"]["mappings"].as_array().unwrap().len(), 1, "{s}");
+
+    let mut at = laptop.at_terminal(&["sync", "never", "--not", "~/notes"]);
+    at.says("goes to your other devices at once:")
+        .says("~/notes");
+    at.says("Type yes to go on").types("yes");
+    at.done();
+    let all = ["desktop.md", "laptop.md", "late.md", "shared.md"];
+    wait_for("what each wrote arrives", &nodes, 120, || {
+        (names(&there) == all && names(&here) == all).then_some(())
+    });
+    let arrived = read(&here.join("laptop.md"));
+    assert_eq!(arrived.unwrap(), "written while it was held\n");
+    assert!(conflict_files(&there).is_empty() && conflict_files(&here).is_empty());
 }

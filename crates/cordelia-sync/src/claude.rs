@@ -50,6 +50,7 @@ use std::time::{Duration, Instant};
 use cordelia_api::at_relays::{self, Stands};
 use cordelia_api::leaks;
 use cordelia_api::names as said_names;
+use cordelia_api::never::{self, Asks, Never, RuledOut};
 use cordelia_api::person::{self, PersonError};
 use cordelia_api::publish::{self, OtherSource, PlannedAgainst, Published, Write};
 use cordelia_api::state::{AppState, Kept};
@@ -67,7 +68,7 @@ use crate::memory_md;
 use crate::names;
 use crate::plan::{self, Action, Agreed, Content, Counting, Remote};
 use cordelia_api::found;
-use cordelia_api::types::SyncMapping;
+use cordelia_api::types::{HeldFolder, SyncMapping};
 
 /// Seconds between sync cycles.
 pub const CYCLE_SECS: u64 = 5;
@@ -351,6 +352,9 @@ pub struct Mapping {
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub mappings: Vec<Mapping>,
+    /// What never syncs on this device: none of it is listed as a folder
+    /// that can be mapped.
+    pub never: Never,
     /// The Claude Code directory sync is on for; `None` when sync is off.
     pub dir: Option<String>,
     /// How many times the settings had changed when these were read. Both
@@ -370,6 +374,7 @@ impl Settings {
             mappings: json(meta::SYNC_CLAUDE_MAPPINGS)?
                 .and_then(|j| serde_json::from_str(&j).ok())
                 .unwrap_or_default(),
+            never: Never::stored(&db)?,
             dir: json(meta::SYNC_CLAUDE_DIR)?,
             generation: state.sync_control.generation_under(&db),
         })
@@ -700,6 +705,20 @@ impl ClaudeAdapter {
             }
         };
         report.publishes_nothing = publishes_nothing(stands);
+        // Whether each mapped folder may sync is asked before anything of it
+        // is read or sealed (cordelia-node#50). What cannot be asked is held.
+        match never::looks(state, Some(&self.home)) {
+            Ok(true) => state.own_channels.written(),
+            Ok(false) => {}
+            Err(e) => report.errors.push(format!("never-sync list: {e}")),
+        }
+        let held = match lock(state).and_then(|db| never::held(&db)) {
+            Ok(held) => held,
+            Err(e) => {
+                report.errors.push(format!("never-sync list: {e}"));
+                return report;
+            }
+        };
 
         // What to sync: the declared mappings, and nothing else (decision
         // 2026-10-04 §10.1).
@@ -747,12 +766,28 @@ impl ClaudeAdapter {
             home: (!self.home.as_os_str().is_empty()).then_some(self.home.as_path()),
             mappings: &declared,
         };
+        let mut kept = state.sync_control.never_kept();
+        let list = match &settings.never {
+            Never::Read(list) => list.as_slice(),
+            Never::NotRead(_) => &[],
+        };
+        let home = against.home;
+        let mut asks = Asks::new(list, home, &self.claude_dir, &mut kept);
         for candidate in candidates {
             let name = candidate.project.as_ref().map(name_of);
+            let ruled_out = match (&settings.never, &candidate.cwd) {
+                (Never::NotRead(_), _) => Some(RuledOut::NotRead),
+                (_, Some(cwd)) => {
+                    let cwd = cwd.display().to_string();
+                    asks.rules_out(&cwd, name.as_deref(), &mut Vec::new())
+                }
+                (_, None) => None,
+            };
             let asked = found::Asked {
                 folder: &candidate.dir,
                 directory: candidate.cwd.as_deref(),
                 name: name.as_deref(),
+                ruled_out: ruled_out.as_ref(),
             };
             let looked = Looked { git: candidate.git };
             // A folder whose memory holds no file has nothing to sync. It
@@ -780,6 +815,8 @@ impl ClaudeAdapter {
                 .push(found::Entry::of(&asked, &against, &looked));
         }
 
+        drop(kept);
+
         // The names this device syncs are those its folders are mapped
         // to: each is held, and said in the personal channel, where its
         // folder is reached below. A name that is mapped stays one of
@@ -805,12 +842,32 @@ impl ClaudeAdapter {
             let label = target.dir.display().to_string();
             let memory = target.dir.join("memory");
             let folder = memory.display().to_string();
+            let is_it = |held: &&HeldFolder| held.folder == target.cwd && held.name == target.name;
+            let held = held.iter().find(is_it);
             let result = match stands {
                 // Nothing syncs: the folder is listed, and left as it is.
                 // A closed device keeps new content in its folders, and
                 // publishes nothing (decision 2026-10-24 (removal), rule 10).
                 Stands::NoPhrase | Stands::Stopped(_) | Stands::Closed => {
                     Ok(FolderReport::default())
+                }
+                // Nothing of a folder that the never-sync list holds is read,
+                // sealed or written. What it agreed with its channel stays.
+                Stands::Applied if held.is_some() => {
+                    match name_channel(state, &folder, &target.name, generation) {
+                        Ok(Channel::Ready(channel) | Channel::Waits(channel)) => {
+                            syncing.push((folder, channel));
+                            Ok(FolderReport::default())
+                        }
+                        Ok(Channel::Stopped) => Ok(FolderReport {
+                            stopped: true,
+                            ..Default::default()
+                        }),
+                        Err(e) => {
+                            looked_up_all = false;
+                            Err(e)
+                        }
+                    }
                 }
                 Stands::Applied => match name_channel(state, &folder, &target.name, generation) {
                     Ok(Channel::Ready(channel)) => {
@@ -861,6 +918,10 @@ impl ClaudeAdapter {
             report
                 .errors
                 .extend(failed_as_errors(&memory, &r.failed, r.failed_more));
+            // A folder that is held says why, and is no error of the cycle.
+            if let Some(held) = held.filter(|_| r.error.is_none()) {
+                r.error = Some(format!("it does not sync: {}", held.says));
+            }
             // A repository created above a mapped folder moves its memory.
             if r.error.is_none()
                 && let Some(root) = self.moved_to(&target.cwd)
@@ -6519,6 +6580,7 @@ mod tests {
                 folder: &folder,
                 directory: Some(&notes),
                 name: Some("lab"),
+                ruled_out: None,
             };
             let against = found::Against {
                 claude_dir: &claude,

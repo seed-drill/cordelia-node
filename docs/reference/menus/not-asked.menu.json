@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "icon": "red",
+  "tip": "Cordelia: memory: the node was not asked. Run cordelia status",
+  "rows": [
+    {
+      "title": "Memory: the node was not asked.",
+      "detail": "Run cordelia status.",
+      "level": "red"
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

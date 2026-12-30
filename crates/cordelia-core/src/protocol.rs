@@ -2899,6 +2899,34 @@ pub const LONG_CONTENT_BYTES: usize = OLD_CHANGE_ENTRY_BYTES;
 /// cycle's time is at most this much older than it was.
 pub const SYNC_REPORT_WRITE_SECS: i64 = 60;
 
+/// How long `cordelia menu --json` waits for the node, in milliseconds, for
+/// everything that it asks together (cordelia-node#50). What did not come by
+/// then is left out, and the menu says that the node is busy. A bar gives
+/// the command 2 seconds.
+/// Derived: the 1.5 seconds that the whole answer may take, less a quarter
+/// of a second for the command's own start and work.
+pub const MENU_ASKS_MILLIS: u64 = 1_250;
+
+/// The most rows of one list in the menu: one more then opens the whole
+/// list in a terminal (cordelia-node#50).
+pub const MENU_LIST_ROWS: usize = 50;
+
+/// The most characters of a name or a path in a row of the menu: a longer
+/// one is cut in its middle.
+pub const MENU_NAME_CHARS: usize = 64;
+
+/// How long a folder is held by the never-sync list before git is asked
+/// again, where it did not say which project the folder is
+/// (cordelia-node#50); and how long what a Claude Code folder records is
+/// kept. Where git answered, it is asked again once the repository's
+/// configuration file has changed, or after NEVER_REMOTES_STAND_SECS.
+pub const NEVER_ASKED_AGAIN_SECS: u64 = 30;
+
+/// How long what git said of a repository's remotes stands for the never-sync
+/// list, where its configuration file is as it was (cordelia-node#50): that
+/// file can read others, and so can the person's own.
+pub const NEVER_REMOTES_STAND_SECS: u64 = 3600;
+
 /// For how long, in seconds, a personal node gives again an answer to a
 /// status that it worked out, while no row of its database has changed and
 /// nothing else that the answer is made of but the clock. So an age or an

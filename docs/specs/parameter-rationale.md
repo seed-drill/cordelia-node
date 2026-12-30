@@ -4391,6 +4391,82 @@ sync has stalled.
 **If you lower it:** the disk is written more often. **If you raise it:** the
 time shown just after a restart is older.
 
+### MENU_ASKS_MILLIS = 1250
+
+**Rationale:** a bar draws the menu from `cordelia menu --json`
+(cordelia-node#50), which asks the node four things. `cordelia status` gives
+each of them a second of its own, so a busy node could take four. The menu
+gives one limit to all four together. What did not come by then is left out,
+and the menu says that the node is busy. So a person who opens the menu never
+waits for longer than this, and is told what is missing.
+
+**Derivation:** the whole answer comes within 1.5 seconds, and a bar gives the
+command 2. A quarter of a second is left for the command to start, to read its
+configuration and to write.
+
+**If you lower it:** a node at work says less in its menu. **If you raise it:**
+the answer can come after the bar has given up, which then keeps the last menu
+and says that no answer came.
+
+### MENU_LIST_ROWS = 50
+
+**Rationale:** a menu with a hundred folders cannot be read, and some systems
+draw one slowly. Each list has at most this many rows, and then one that opens
+the whole list in a terminal: folders, names, conflicts, members, devices,
+channels and relays.
+
+**Derivation:** chosen: more than most screens show, and few enough to look
+through.
+
+**If you lower it:** more people need the terminal. **If you raise it:** the
+menu is longer and slower to draw.
+
+### MENU_NAME_CHARS = 64
+
+**Rationale:** other people choose some of the names in a menu, and a name
+makes a menu as wide as it is. A longer name or path is cut in its middle,
+since both of its ends say which it is. What a click asks about shows the path
+whole.
+
+**Derivation:** chosen: the longest path that is common in a home directory
+fits.
+
+**If you lower it:** more paths are cut. **If you raise it:** one name can make
+the menu as wide as the screen.
+
+### NEVER_ASKED_AGAIN_SECS = 30
+
+**Location:** `cordelia-core/src/protocol.rs`
+
+**Rationale:** A folder that the never-sync list may cover does not sync while
+git does not say which project it is (cordelia-node#50). A cycle runs every 5
+seconds, and git is given up to `STREAM_TIMEOUT_SECS` (10 s) for all the
+folders together. Asked in each cycle, a git that hangs would take most of the
+cycles' time from the folders that may sync. Asked 30 seconds after it failed,
+it takes a quarter at the most, and a folder goes on within half a minute once
+git answers. Where git hangs for several repositories, each uses up the time of
+one cycle, in turn: the others are asked first, and sync all the same. The
+status turns red after `STALE_REPORT_SECS` (60 s), so git was then asked at
+least twice.
+
+What a Claude Code folder records is read again after the same time, or once a
+file came to it or left it: a session that has just begun writes its directory
+a moment later.
+
+### NEVER_REMOTES_STAND_SECS = 3600
+
+**Location:** `cordelia-core/src/protocol.rs`
+
+**Rationale:** Where git said what a repository's remotes are, it is asked again
+once the repository's configuration file has changed (cordelia-node#50). That
+file can read others, and so can `~/.gitconfig`, which gives a remote another
+address by `insteadOf`. Nothing here sees those change, so an answer stands for
+an hour at the most. For 30 repositories that is 77 ms of git an hour, which a
+laptop's battery does not notice.
+
+**If you lower it:** git runs more often. **If you raise it:** a remote that
+came by another file is seen later.
+
 ### STATUS_ANSWER_KEPT_SECS = 2
 
 **Rationale:** a menu asks a personal node for its status every few seconds,

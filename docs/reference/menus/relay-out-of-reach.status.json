@@ -1,0 +1,184 @@
+{
+  "state": "offline",
+  "level": "amber",
+  "summary": "memory: no relay for 6 minutes",
+  "holds": [
+    {
+      "level": "amber",
+      "what": "no_relay",
+      "says": "memory: no relay for 6 minutes",
+      "acts": "you",
+      "others": [],
+      "command": null
+    }
+  ],
+  "notes": [],
+  "version": "0.2.0-beta.1",
+  "running": true,
+  "device": "cordelia_pk1x3cnmryxw44rtks4fryncnyh9lj67dh4ry0dlastucc7dn4fuulszllma2",
+  "role": "personal",
+  "node_version": "0.2.0-beta.1",
+  "uptime_secs": 40,
+  "no_relay_secs": 13,
+  "peers": {
+    "hot": 0,
+    "list": [],
+    "relays": [
+      {
+        "error": "QUIC connection error: timed out",
+        "host": "relay1.example.net:9474",
+        "key": null,
+        "last_tried_secs": 0,
+        "state": "unreachable",
+        "unreachable_secs": 2
+      }
+    ],
+    "warm": 0
+  },
+  "outbox_waiting": 0,
+  "sync": {
+    "all": false,
+    "available": [],
+    "conflicts": [],
+    "dir": "/home/alex/.claude",
+    "enabled": true,
+    "errors": [],
+    "exclude": [],
+    "folders": 1,
+    "home": true,
+    "home_name": "~",
+    "last_change_at": "2026-10-09T04:47:19.617854781+00:00",
+    "last_cycle_at": "2026-10-09T04:47:19.617854781+00:00",
+    "mappings": [
+      {
+        "folder": "/home/alex",
+        "name": "~"
+      }
+    ],
+    "projects": [
+      {
+        "channel": "cordelia_ch1002r22xkplqvtehp65qkzj0c8dqshvymnlrrjeylrp66xq5gy7eslxvwyt",
+        "conflicts": [],
+        "cwd": "/home/alex",
+        "error": null,
+        "failed": [],
+        "failed_more": 0,
+        "folder": "/home/alex/.claude/projects/-home-alex",
+        "last_published_at": "2026-10-09T04:47:19.599860753+00:00",
+        "last_pulled_at": "2026-10-09T04:47:04.564365098+00:00",
+        "mapped": true,
+        "project": "~",
+        "too_large": [],
+        "waiting": false
+      }
+    ],
+    "projects_waiting": 0,
+    "publishes_nothing": null,
+    "stands": "applied",
+    "unmapped": [],
+    "unsynced": []
+  },
+  "person": {
+    "accepting": [
+      {
+        "asking": false,
+        "key": "cordelia_pk1egu3chk4dfya2k543surpsk8rfsw0cmkjk8zzu9gy0ngk95hjaxs8mvtul",
+        "said": "this device has joined: it follows the recovery phrase of the device whose key was typed, and has applied change 1",
+        "taken": true,
+        "taken_at": 1791521203,
+        "typed_at": 1791521203,
+        "until": 1791524803,
+        "words": "worth ghost decide live"
+      }
+    ],
+    "added": [
+      {
+        "applied": 1,
+        "at": 1791521203,
+        "by": {
+          "key": "cordelia_pk1egu3chk4dfya2k543surpsk8rfsw0cmkjk8zzu9gy0ngk95hjaxs8mvtul",
+          "label": "desktop",
+          "words": "worth ghost decide live"
+        },
+        "counted": true,
+        "key": "cordelia_pk1x3cnmryxw44rtks4fryncnyh9lj67dh4ry0dlastucc7dn4fuulszllma2",
+        "label": "laptop",
+        "left": false,
+        "sent": true,
+        "this_device": true,
+        "why_not": null,
+        "words": "room muffin pink reject"
+      }
+    ],
+    "among": "several",
+    "apart": null,
+    "applied_at": null,
+    "cannot_go_on": null,
+    "change": 1,
+    "devices": [
+      {
+        "applied": 1,
+        "key": "cordelia_pk1egu3chk4dfya2k543surpsk8rfsw0cmkjk8zzu9gy0ngk95hjaxs8mvtul",
+        "label": "desktop",
+        "left": false,
+        "maker": true,
+        "sent": true,
+        "this_device": false,
+        "words": "worth ghost decide live"
+      }
+    ],
+    "folders": 1,
+    "latest": "fc1422d2fc62d1fcfd69a5cece2804d8815675cc39adc1f5457402bff246fcb6",
+    "left_out": [],
+    "may_add": true,
+    "names": {
+      "carried_to_go": [],
+      "carried_to_go_since": null,
+      "sent": [
+        "~"
+      ],
+      "to_go": [],
+      "to_go_since": null
+    },
+    "names_not_listed": [],
+    "names_not_shown": 0,
+    "not_carried": [],
+    "not_reached": [
+      "relay1.example.net:9474"
+    ],
+    "notices": [
+      {
+        "id": "156fd31cfdf0127fc5e5f0682bb8acc9613e190c9fdceae6554c4e05b32f54bf",
+        "kind": "added",
+        "says": "this device was added from (worth ghost decide live) \"desktop\""
+      }
+    ],
+    "others": 1,
+    "phrase_words": "answer civil fortune price",
+    "relays": [
+      {
+        "another_form": 0,
+        "connected_secs": null,
+        "heard_since_woke": false,
+        "holds_latest": true,
+        "no_room": null,
+        "no_room_at": null,
+        "refuses": null,
+        "relay": "relay1.example.net:9474"
+      }
+    ],
+    "removed": [],
+    "removed_a_key": false,
+    "says": [
+      "this device was added from (worth ghost decide live) \"desktop\"",
+      "has not heard from relay1.example.net:9474 since it woke: a change made while it was off may not have reached it",
+      "accepted the device (worth ghost decide live): this device has joined: it follows the recovery phrase of the device whose key was typed, and has applied change 1"
+    ],
+    "short": null,
+    "state": "applied",
+    "statements_left": null,
+    "sync_on": true,
+    "this_device": "cordelia_pk1x3cnmryxw44rtks4fryncnyh9lj67dh4ry0dlastucc7dn4fuulszllma2",
+    "waiting": []
+  }
+}

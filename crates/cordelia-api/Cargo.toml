@@ -25,6 +25,8 @@ zeroize = { workspace = true }
 # The seven categories of characters that the messages' commands take out
 # of a name, a label, a subject or a link, and escape in a body.
 unicode-general-category = { workspace = true }
+# The never-sync list takes two ways to write an accent for one.
+icu_normalizer = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 # To kill git's process group at its deadline. Tokio already brings it:
