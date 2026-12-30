@@ -3144,8 +3144,10 @@ fn a_relay_that_stalls_costs_a_recovery_time_and_nothing_else() {
     let to_the_first_question = began.elapsed();
     answers_and_yes_from_the_first(&mut at, &["lost", "lost"]);
     let began = std::time::Instant::now();
+    // It counts the channels that it waits for: the two names, and the names of
+    // secrets, which every recovery asks for (decision 2026-12-22 (secrets), rule 8).
     at.says(&waits)
-        .says(" KB sent, 0 of 2 read): ")
+        .says(" KB sent, 0 of 3 read): ")
         .says(" seconds so far, 120 at most.")
         .says("The change is made (change 2)");
     let to_the_change = began.elapsed();
