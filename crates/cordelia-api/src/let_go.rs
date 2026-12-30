@@ -543,14 +543,10 @@ pub fn stopped_says(name: &str, state: held_rows::State, not_held: usize) -> Str
                                          of each change that lists it"
         }
     };
-    let versions = match not_held {
-        1 => "1 version".to_string(),
-        n => format!("{n} versions"),
-    };
     let mut said = format!(
         "This device has stopped ({why}), and sends nothing more. It cannot read the relays to \
-         learn if they have {name}. Its own notes say that it sent {versions} of {name}, which \
-         it wrote or copied over, to no relay."
+         learn if they have {name}. {}",
+        its_notes_say(&name, not_held)
     );
     if matches!(state, State::NotListed | State::NotOpened) {
         said.push_str(
@@ -559,6 +555,28 @@ pub fn stopped_says(name: &str, state: held_rows::State, not_held: usize) -> Str
         );
     }
     said
+}
+
+/// What the notes of a device that reads no relay say.
+fn its_notes_say(name: &str, not_held: usize) -> String {
+    let versions = match not_held {
+        1 => "1 version".to_string(),
+        n => format!("{n} versions"),
+    };
+    format!(
+        "Its own notes say that it sent {versions} of {name}, which it wrote or copied over, to \
+         no relay."
+    )
+}
+
+/// [`stopped_says`], of a name that the never-sync list holds, by `why`
+/// (cordelia-node#50): it is neither sent nor read.
+pub fn held_back_says(name: &str, why: &str, not_held: usize) -> String {
+    let name = shown(name);
+    format!(
+        "This device sends nothing of {name}, and asks no relay for it: {why}. {}",
+        its_notes_say(&name, not_held)
+    )
 }
 
 /// For how many more days, at most, this device holds the secret of a

@@ -420,6 +420,17 @@ pub(crate) fn still_held_says(after: &serde_json::Value) -> Option<String> {
             shell_word(name)
         ));
     }
+    let mut held = after["never"]["held"].as_array().into_iter().flatten();
+    if held.any(|held| held["name"] == name) {
+        return Some(format!(
+            "This device still has {0}, because sync carry or a recovery copied versions into \
+             it. It sends nothing of it. To remove {0} from this device, run cordelia sync unmap \
+             {1}. Where this device's notes say that a version of {0} went to no relay, that \
+             command asks first.",
+            sync_label(name),
+            shell_word(name)
+        ));
+    }
     Some(format!(
         "This device still has {}, because sync carry or a recovery copied versions into it. To \
          remove it from this device, run cordelia sync unmap {}. That command removes it once a \
@@ -495,6 +506,11 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
             let from = (!from.is_empty()).then_some(from);
             return carry_cmd::carry(config_path, name, from, phrase);
         }
+        // It asks the node's version at its own moment too: what takes
+        // something off the list asks its terminal first.
+        SyncCommand::Never { what, not, clear } => {
+            return never_cmd::never(config_path, &what, not, clear);
+        }
         other => other,
     };
 
@@ -520,7 +536,7 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
     let since: Option<u64>;
     match what {
         // Taken up above.
-        SyncCommand::Carry { .. } => return Ok(()),
+        SyncCommand::Carry { .. } | SyncCommand::Never { .. } => return Ok(()),
         SyncCommand::Claude {
             dir,
             mapped_only,
@@ -834,10 +850,6 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                     return Ok(());
                 }
             }
-            // A folder is unmapped with sync on.
-            if settings["enabled"].as_bool() != Some(true) {
-                anyhow::bail!("Sync is off. Run cordelia sync claude to turn it on.");
-            }
             // A word that ends in `/` is a folder. If it is not a mapped
             // one, and is a mapping's name without the `/`, say so.
             if by_folder.is_none()
@@ -866,6 +878,9 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
             );
             if let Some(still_held) = still_held_says(&after) {
                 println!("{still_held}");
+            }
+            if never_cmd::is_held(&settings, mapped) {
+                println!("{}", never_cmd::SENT_BEFORE_STAYS);
             }
             // It returns once the node has looked under the change, as
             // it always has: what is asked next sees the folder gone.
@@ -907,12 +922,15 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                     name: name.into(),
                     home: true,
                 };
-                maps(config_path, &request).map_err(|e| {
-                    anyhow::anyhow!(
+                maps(config_path, &request).map_err(|e| match e.to_string() {
+                    // No other name would help where the never-sync list
+                    // rules home memory out.
+                    says if says.starts_with(cordelia_api::never::NOTHING_MAPPED) => e,
+                    _ => anyhow::anyhow!(
                         "home memory was not mapped as {}: {e}\nTo map it under a name: \
                          cordelia sync map ~ <name> --home",
                         sync_label(name)
-                    )
+                    ),
                 })?
             } else {
                 // Off unmaps it as well.
@@ -982,7 +1000,8 @@ pub(crate) const ONLY_MAPPED_FOLDERS_SYNC: &str =
 /// What is said in the place of an exclusion, where one is asked for.
 pub(crate) const NOTHING_LEFT_TO_EXCLUDE: &str = "there is nothing to exclude. Only mapped folders \
     sync, and nothing changed. To stop the sync of a mapped folder: cordelia sync unmap \
-    <folder>. To sync one: cordelia sync map <folder>.";
+    <folder>. To sync one: cordelia sync map <folder>. To say what must never sync: cordelia sync \
+    never <folder>.";
 
 /// What a `sync` command asks for that is no more, where it does
 /// (decision 2026-10-04 §10.1): the words it is refused with, before
@@ -1365,8 +1384,19 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
         let folder = config.data_dir().join("secrets");
         println!("{}", no_check_key_says(&folder, std::env::consts::OS));
     }
+    // What never syncs here, last: it stands with sync off too.
+    let never = || {
+        let lines = never_cmd::list_lines(&resp, &real_home());
+        if !lines.is_empty() {
+            println!();
+        }
+        for line in lines {
+            println!("{line}");
+        }
+    };
     if resp["enabled"].as_bool() != Some(true) {
         println!("Sync is off. Run cordelia sync claude to turn it on.");
+        never();
         return Ok(());
     }
 
@@ -1499,7 +1529,9 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
                 .any(|u| u["name"].as_str() == Some(name.as_str()))
         })
         .map(|name| {
-            let command = if name == cordelia_sync::claude::HOME_NAME {
+            let command = if strings(&resp["never"]["names"]).contains(name) {
+                "it is on your never-sync list".to_string()
+            } else if name == cordelia_sync::claude::HOME_NAME {
                 home_memory_elsewhere(home_here.as_deref(), resp["home_name"].as_str())
             } else {
                 format!("cordelia sync map <folder> {}", shell_word(name))
@@ -1519,6 +1551,7 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
         println!();
         println!("Only mapped folders sync. Run cordelia sync map <folder> to sync one.");
     }
+    never();
     for e in list(&report["errors"]) {
         println!("error: {}", named(&e));
     }

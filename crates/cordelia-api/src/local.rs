@@ -68,6 +68,9 @@ fn refused(e: PersonError) -> ApiError {
             "this device does not hold the name {name:?}: a name is held once a folder is \
              mapped to it (`cordelia sync map <folder> {name}`)."
         )),
+        why @ PersonError::NeverSyncs(..) => {
+            ApiError::Conflict(format!("{why}. Nothing was written."))
+        }
         PersonError::Derive(_) => {
             ApiError::BadRequest("that is no name in its one spelling.".into())
         }
@@ -150,6 +153,8 @@ fn publish_over(
             "the key and what is published under it may together be 60 KB".into(),
         ));
     }
+    // Whether the name's folder may sync is asked anew, with the lock let go.
+    crate::never::looks(state, crate::sync::home_dir().ok().as_deref())?;
     let (planned, rev, entry) = {
         let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
         let read = publish::read(&db, name, key).map_err(refused)?;

@@ -6,14 +6,72 @@ The adapter is `crates/cordelia-sync/src/claude.rs`; the commands are in
 
 ## Folders mapped
 
-**Only what you map syncs** (decision 2026-10-04 §10.1). There is no list of
-exclusions and no scan that picks folders for you. Turn it on with
-`cordelia sync claude`, then map a folder:
+**Only what you map syncs** (decision 2026-10-04 §10.1). No scan picks
+folders for you. Turn it on with `cordelia sync claude`, then map a folder:
 
 - `cordelia sync map <folder> [name]`: Claude's memory for the folder syncs under a name. A git project gets its name from its remote (`github.com/owner/repo`); another folder needs a name; your home directory needs `--home`, and its name is `~`.
 - The name is what your devices share. Map the same name on each device and the folders stay in step, whatever each machine calls its folder.
 - A mapped folder syncs exactly Claude Code's folder for it, `~/.claude/projects/<folder-slug>/memory` (`crates/cordelia-sync/src/discover.rs`). Claude Code keeps one memory per repository, so mapping any folder of a repository maps the whole repository.
 - `cordelia sync status` lists what syncs, memory folders found that do not, and names your other devices sync that this one does not. `unmap` leaves files where they are. `sync off` turns it all off.
+
+**What must never sync from a device** goes on its never-sync list, with
+`cordelia sync never <folder or name>` (`crates/cordelia-api/src/never.rs`).
+`map` then refuses it, in a menu, at a terminal and for an agent. A folder
+that is mapped already is held: nothing of it is sealed, sent, asked for or
+written, by a cycle, by a pass or by the local API. It stays mapped, nothing in
+it is deleted, and it goes on from where it was once it is off the list. The
+status is red until you unmap it or take it off the list. Your other devices
+go on, and what was sent before stays with them and at the relays. What was
+sealed before and not sent yet stays here. Unmapped, a name into which a carry
+or a recovery brought something stays on this device: nothing of it is sent
+then either, until the list lets it go. `cordelia sync unmap <name>` removes it
+from the device, and asks for a word where a version went to no relay.
+
+One function answers whether a folder may sync (`Asks::rules_out`), and
+everything goes by its answer. It asks the disk, git and Claude Code's own
+folders, since one folder has many names:
+
+- An entry that is a folder covers every folder in it, by whatever path or
+  link it is reached, also a link that leads below it. It also covers the repository that it is in: Claude Code
+  keeps one memory for a repository.
+- An entry that is a name covers every name under it. A project goes by each
+  remote of its repository, whatever the host is called there, so a clone
+  through an ssh alias counts. An entry that is a host alone goes by the host.
+- Claude Code can keep the memory of two directories in one folder. An entry
+  for either covers both.
+- Where nothing is on the disk yet, or an entry ends in a `*`, only the text
+  can answer. Upper and lower case are then the same, and so are two ways to
+  write an accent. On Linux this can hold a folder whose name differs from the
+  entry by case alone.
+
+**What is not certain does not sync.** If git does not say which project a
+repository is, and a name is on the list, the folder is held, and the line says
+what git said. A plain folder needs no git. That is asked again every 30
+seconds, and turns red after a minute, so a git that is slow at a start is no
+alarm. A git that hangs holds its own repository and no other: those that did
+not answer are asked last. If the list cannot be read, no folder syncs. An
+empty list costs nothing: neither the disk nor git is asked.
+
+**What cannot be asked now stands as it was answered.** If git has no time
+left, the last answer under the same list stands. If a folder is not there, as
+on a disk that is away, it stays held while the list has what covered it. One
+that was not held is not held for that.
+
+The limits of the list:
+
+- It goes by the folder where a session began. A session that began elsewhere
+  keeps its memory there, also when it moves to a folder on the list.
+- A copy or a local clone of a folder is a folder of its own. So is a folder
+  that you gave another name. Put it on the list too.
+- Two folders that share one Claude Code folder are known by its 20 newest
+  sessions. What was seen once is kept.
+- A remote that another file gives a repository, such as `~/.gitconfig`, is
+  seen within an hour. One in the repository's own configuration is seen at
+  once.
+
+What loosens the list asks you for a yes at a terminal (`--not`, `--clear`),
+and what tightens it does not. It is no lock: a program of yours can give the
+command a terminal.
 
 A device that follows no phrase has no secret and publishes nothing. Its
 files stay on the machine.

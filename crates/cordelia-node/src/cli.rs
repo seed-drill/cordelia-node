@@ -1057,6 +1057,52 @@ pub(crate) enum SyncCommand {
         /// The folder, or the name it syncs under
         folder: String,
     },
+    /// Say what never syncs on this device
+    ///
+    /// `cordelia sync map` then refuses it, whoever runs it. A folder that is
+    /// mapped already stops at once, and the status is red. It stays mapped,
+    /// and goes on from there once it is off the list.
+    ///
+    /// Give one or more of these:
+    ///
+    /// - a folder, as ~/folder or /folder. It stands for every folder in
+    ///   it too.
+    ///
+    /// - a name, as github.com/owner/repo or github.com/owner. It stands
+    ///   for every name under it too, and for each folder whose git
+    ///   repository has such a remote.
+    ///
+    /// - `~`, which is home memory alone.
+    ///
+    /// A `*` at the end stands for any ending: '~/client*'. Put it in
+    /// quotes. Upper and lower case do not count, also on Linux.
+    ///
+    /// With none of them, it shows the list.
+    ///
+    /// The list is for the folders on this device. Your other devices go on.
+    /// `cordelia sync carry` and a recovery still bring in a name that no
+    /// folder here has, and send it on.
+    ///
+    /// A copy or a local clone of a folder is a folder of its own. Put it on
+    /// the list too. So is a folder that you gave another name.
+    ///
+    /// Start a session in the folder that must not sync, so that what it
+    /// learns is kept there. A session that begins elsewhere keeps its
+    /// memory where it began. Where two folders share one Claude Code
+    /// folder, only the 20 newest sessions there show it.
+    Never {
+        /// A folder or a name
+        #[arg(value_name = "FOLDER_OR_NAME")]
+        what: Vec<String>,
+        /// Take these off the list. It maps nothing. Run it in a terminal:
+        /// it asks you to type yes
+        #[arg(long, requires = "what")]
+        not: bool,
+        /// Empty the list, also where this version cannot read it. Run it
+        /// in a terminal: it asks you to type yes
+        #[arg(long, conflicts_with_all = ["what", "not"])]
+        clear: bool,
+    },
     /// Bring in what a change left behind at the relays
     ///
     /// After a change, such as a removal, your devices move to a new
@@ -1121,7 +1167,9 @@ pub(crate) enum SyncCommand {
     ///
     /// - the memory folders found on this machine that do not sync;
     ///
-    /// - the names that your other devices sync and this one does not.
+    /// - the names that your other devices sync and this one does not;
+    ///
+    /// - what never syncs on this device (`cordelia sync never`).
     Status,
     /// Sync home-folder memory on this device, or not: `on` maps the home
     /// directory, and `off` unmaps it

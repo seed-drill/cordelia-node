@@ -16,8 +16,18 @@ pub const SYNC_CLAUDE_LAST_DIR: &str = "sync.claude.last_dir";
 /// JSON report of the last sync cycle.
 pub const SYNC_CLAUDE_REPORT: &str = "sync.claude.report";
 
-/// JSON array of project remotes this device never syncs.
+/// JSON array of what was kept off this device while everything found
+/// synced. Nothing reads it to say what syncs: what never syncs is under
+/// [`SYNC_NEVER`].
 pub const SYNC_CLAUDE_EXCLUDE: &str = "sync.claude.exclude";
+
+/// JSON array of the folders and names that never sync on this device
+/// (cordelia-node#50): `cordelia sync map` refuses them.
+pub const SYNC_NEVER: &str = "sync.never";
+
+/// JSON of what was answered of each mapped folder under that list: whether
+/// it may sync, and why not (`cordelia_api::never`). It goes with the list.
+pub const SYNC_NEVER_TOLD: &str = "sync.never.told";
 
 /// `"off"` when this device does not sync home-folder memory.
 pub const SYNC_CLAUDE_HOME: &str = "sync.claude.home";

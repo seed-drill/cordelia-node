@@ -1217,6 +1217,7 @@ pub fn stop(
         kept_rows::forget_channel(conn, &channel)?;
         sync_state::forget_channel(conn, &encode_channel_id(&channel)?)?;
         held_rows::drop_name(conn, name)?;
+        crate::never::forget(conn, name)?;
         Ok(Some(channel))
     })
 }

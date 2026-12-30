@@ -643,6 +643,40 @@ pub(crate) fn folder_facts(facts: &mut indicator::Facts, report: &serde_json::Va
     }
 }
 
+/// What the node says of its never-sync list, for the level
+/// (cordelia-node#50), at `now` in seconds: it says itself which folders the
+/// list holds, and why. A node that says nothing of a list has none.
+///
+/// **A folder that git does not tell of is held at once, and red only once
+/// that has lasted for a minute,** as long as a status waits before it says
+/// that sync has stalled: a git that is slow as the machine starts turns
+/// nothing red.
+pub(crate) fn never_facts(facts: &mut indicator::Facts, never: &serde_json::Value, now: i64) {
+    facts.never_not_read = never["read"] == false;
+    for held in never["held"].as_array().into_iter().flatten() {
+        // Unmapped, it is as a person was told to have it.
+        if held["mapped"] == false {
+            continue;
+        }
+        let is_on_it = held["why"]["by"].is_array();
+        let lasted = now - held["since"].as_i64().unwrap_or(now);
+        if held["why"] == "not_read" {
+            continue;
+        }
+        let git = held["why"]["not_told"][0].as_str();
+        if !(is_on_it || git.is_some() && lasted > indicator::STALE_REPORT_SECS) {
+            facts.never_waits += 1;
+            continue;
+        }
+        let text = |key: &str| history_cmd::printable(held[key].as_str().unwrap_or_default());
+        facts.never_held.push(indicator::NeverHeld {
+            folder: shell_arg(&text("folder")),
+            says: text("says"),
+            git: git.map(|at| shell_arg(&history_cmd::printable(at))),
+        });
+    }
+}
+
 /// The strings of a list, where it is one.
 pub(crate) fn strings(v: &serde_json::Value) -> Vec<String> {
     v.as_array()
@@ -787,6 +821,8 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
     if let Err(why) = &answered {
         out.facts.slow = out.facts.role == "personal" && is_slow(&config, why);
     }
+    let is_error = answered.as_ref().is_ok_and(|sync| !sync.is_success());
+    out.facts.sync_not_told = is_error && out.held().is_none();
     let sync = answered.ok().filter(|sync| sync.is_success());
     if let Some(sync) = sync.and_then(|sync| sync.json()) {
         let report = &sync["report"];
@@ -802,6 +838,8 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
         out.facts.no_check_key = sync["no_check_key"] == true;
         out.facts.errors = strings(&report["errors"]);
         folder_facts(&mut out.facts, report);
+        let now = chrono::Utc::now().timestamp();
+        never_facts(&mut out.facts, &sync["never"], now);
         out.sync = Some(sync);
     }
     // What the node holds of this person's devices (decision 2026-10-04

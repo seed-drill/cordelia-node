@@ -388,9 +388,12 @@ fn from_holds_a_name_only_once_something_is_taken_and_unmap_lets_go_of_it() {
         "{said}"
     );
     assert!(names_held(&laptop).is_empty(), "{:?}", names_held(&laptop));
-    // Nor is there anything to let go of: the laptop syncs nothing.
+    // Nor is there anything to let go of: the laptop has nothing mapped.
     let unmapped = laptop.refused(&["sync", "unmap", "lab"]);
-    assert!(unmapped.contains("Sync is off."), "{unmapped}");
+    assert!(
+        unmapped.contains("lab is not mapped on this device."),
+        "{unmapped}"
+    );
 
     // With a yes and the phrase the files come in, and the laptop holds
     // the name and lists it.
@@ -462,7 +465,10 @@ fn from_holds_a_name_only_once_something_is_taken_and_unmap_lets_go_of_it() {
     );
     assert!(names_held(&laptop).is_empty(), "{:?}", names_held(&laptop));
     let again = laptop.refused(&["sync", "unmap", "lab"]);
-    assert!(again.contains("Sync is off."), "{again}");
+    assert!(
+        again.contains("lab is not mapped on this device."),
+        "{again}"
+    );
 }
 
 /// The copies that a folder keeps beside its files.

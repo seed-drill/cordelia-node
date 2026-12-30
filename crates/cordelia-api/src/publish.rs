@@ -226,8 +226,9 @@ pub enum Published {
 /// over what the caller planned against (see the module's documentation).
 ///
 /// Refused, with nothing written: on a device that follows no phrase, or
-/// has stopped; a name the device does not hold; a file's name of no
-/// bytes; and a name and a value over their bound together.
+/// has stopped; a name the device does not hold, or whose folder the
+/// never-sync list holds; a file's name of no bytes; and a name and a value
+/// over their bound together.
 pub fn publish(
     conn: &Connection,
     identity: &NodeIdentity,
@@ -235,6 +236,12 @@ pub fn publish(
     now: i64,
 ) -> Result<Published, PersonError> {
     in_one(conn, || {
+        // Nothing of a folder that the never-sync list holds is sealed: this
+        // is the one path of every entry in a name.
+        let mut held = crate::never::held(conn)?.into_iter();
+        if let Some(held) = held.find(|held| held.name == write.name) {
+            return Err(PersonError::NeverSyncs(held.name, held.says));
+        }
         let standing = Standing::to_write(conn)?;
         let channel = standing.name_secret(conn, write.name)?;
         let slot = standing.slot(conn, &channel, write.file)?;

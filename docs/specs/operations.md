@@ -384,6 +384,7 @@ Phase 4: device management UI, selective revocation via key rotation.
 > | `cordelia sync claude [--dir <path>] [--mapped-only] [--no-home] [--reset]` | Turn on Claude Code memory sync. Nothing syncs until a folder is mapped. `--dir` sets the Claude Code directory, and `--reset` goes back to `~/.claude`; `--no-home` unmaps the home directory; `--mapped-only` is taken, and is the only scope there is. `--all` and `--exclude` are refused | |
 > | `cordelia sync map <folder> [name] [--home]`, `cordelia sync unmap <folder or name>` | Sync Claude's memory for a folder under a name, and stop. `--home` maps the home directory itself | |
 > | `cordelia sync home on\|off` | Map the home directory, or unmap it | |
+> | `cordelia sync never [<folder or name>...] [--not] [--clear]` | Put folders and names on this device's never-sync list, which `sync map` refuses (cordelia-node#50). A mapped folder that is on it stops at once, and stays mapped. `--not` takes them off, and `--clear` empties the list. With none, it shows the list and each folder that it holds. It maps and unmaps nothing | `--not` and `--clear` do |
 > | `cordelia sync off` | Stop syncing | |
 > | `cordelia sync status` | Show what syncs, what was found and what your other devices sync | |
 > | `cordelia sync carry [name]` | Bring into the channels of the last change what your devices that count had sent to the relays before it, in each generation that this device left in the last 90 days; with no name, for every name this device holds | |

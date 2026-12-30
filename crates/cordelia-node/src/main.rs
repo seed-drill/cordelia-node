@@ -36,6 +36,7 @@ mod local_api;
 #[cfg(unix)]
 mod log_cut;
 mod msg_cmd;
+mod never_cmd;
 mod p2p;
 mod person_cmd;
 mod recover_cmd;
@@ -490,6 +491,37 @@ mod tests {
         assert_eq!((facts.folders, facts.projects_waiting), (2, 1));
         // Those of no known name are counted too.
         assert_eq!(facts.unread_files, 5);
+    }
+
+    /// A folder on the never-sync list is said at once. One that git does not
+    /// tell of is held from the start, and is said only once that has lasted:
+    /// git can be slow while a computer starts (cordelia-node#50). One that
+    /// was unmapped is said by no status.
+    #[test]
+    fn a_git_that_is_slow_at_a_start_is_no_alarm() {
+        use serde_json::json;
+        let of = |why: serde_json::Value, since: i64, mapped: bool| {
+            let held = json!({ "folder": "/srv/app", "name": "app", "mapped": mapped,
+                "why": why, "says": "it is so", "since": since });
+            let mut facts = super::indicator::Facts::default();
+            let never = json!({ "read": true, "held": [held] });
+            super::never_facts(&mut facts, &never, 1_000);
+            assert!(!facts.never_not_read);
+            (
+                facts.never_held.pop().map(|held| held.git),
+                facts.never_waits,
+            )
+        };
+        let by = json!({ "by": ["app", null] });
+        let not_told = json!({ "not_told": ["/srv/a b", "late"] });
+        let lasted = 1_000 - super::indicator::STALE_REPORT_SECS;
+        assert_eq!(of(by.clone(), 1_000, true), (Some(None), 0));
+        assert_eq!(of(by, 1_000, false), (None, 0));
+        assert_eq!(of(not_told.clone(), lasted, true), (None, 1));
+        let git = Some(Some("'/srv/a b'".to_string()));
+        assert_eq!(of(not_told, lasted - 1, true), (git, 0));
+        assert_eq!(of("not_asked".into(), 0, true), (None, 1));
+        assert_eq!(of("not_read".into(), 0, true), (None, 0));
     }
 
     /// A folder's row says why it does not sync, or that it does and how
@@ -4159,6 +4191,7 @@ mod tests {
                 "fn stopped_says(",
                 "fn held_says(",
                 "const NO_PHRASE_SAYS",
+                "const NEVER_NOT_READ_SAYS",
                 "const NOT_APPLIED_SAYS",
                 "const NOT_READ_SAYS",
                 "const TAKES_NO_WRITE_SAYS",
@@ -4183,6 +4216,36 @@ mod tests {
                 "pub fn line(",
                 "pub fn bar(",
                 "pub fn ago(",
+            ],
+        ),
+        // The never-sync list (cordelia-node#50).
+        (
+            "cordelia-api/src/never.rs",
+            include_str!("../../cordelia-api/src/never.rs"),
+            &[
+                "pub const NOT_READ",
+                "pub fn entry(",
+                "impl RuledOut {",
+                "pub fn rules_out(",
+                "pub fn shown(",
+                "pub fn change(",
+            ],
+        ),
+        (
+            "cordelia-node/src/never_cmd.rs",
+            include_str!("never_cmd.rs"),
+            &[
+                "fn given(",
+                "fn covers_says(",
+                "const SENT_BEFORE_STAYS",
+                "pub(crate) fn list_lines(",
+                "pub(crate) fn never(",
+                "fn puts_on(",
+                "fn at_a_terminal_says(",
+                "fn takes_off(",
+                "const EMPTIES_UNREAD",
+                "fn on_the_list(",
+                "fn takes_off_says(",
             ],
         ),
         // Shared channels and repositories (decision 2026-12-19 (one
@@ -4514,6 +4577,7 @@ mod tests {
             include_str!("../../cordelia-api/src/found.rs"),
             &[
                 "pub fn git_run_by(",
+                "impl std::fmt::Display for NoAnswer {",
                 "impl WhyNot {",
                 "impl WhyAName {",
                 "pub fn map_refused(",
@@ -4536,6 +4600,8 @@ mod tests {
                 "pub fn at_a_terminal_says(",
                 "pub fn not_held_lines(",
                 "pub fn stopped_says(",
+                "fn its_notes_say(",
+                "pub fn held_back_says(",
                 "pub fn where_says(",
             ],
         ),
