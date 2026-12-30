@@ -109,8 +109,8 @@ jobs:
   # There ml-kem, ring, sha2 and curve25519-dalek compile other code: the
   # vectors of FIPS 203, and the check of one ML-KEM against another, say
   # nothing of it unless they run there. Linux only: GitHub has few macOS
-  # machines to give, and a pull request would wait for one. So no job runs
-  # what is compiled for a Mac.
+  # machines to give, and a pull request would wait for one. So what is
+  # compiled for a Mac runs in macos.yml, each night and by hand.
   crypto-on-arm:
     name: cryptography on ARM
     runs-on: ubuntu-24.04-arm
@@ -216,8 +216,20 @@ jobs:
           tool: nextest@${{ env.NEXTEST_VERSION }}
 
       - name: Download the archive
+        # It takes 5 to 70 seconds, and GitHub's storage hung for ten
+        # minutes on 20 and 27 December 2026. Then no test had run, and the
+        # run was red. So one more try, and no loop.
+        id: archive
+        continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        timeout-minutes: 10
+        timeout-minutes: 3
+        with:
+          name: nextest-archive
+
+      - name: Download the archive again
+        if: steps.archive.outcome == 'failure'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        timeout-minutes: 5
         with:
           name: nextest-archive
 
@@ -310,8 +322,18 @@ jobs:
           tool: nextest@${{ env.NEXTEST_VERSION }}
 
       - name: Download the archive
+        # One more try where it hangs: see the job "shards".
+        id: archive
+        continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        timeout-minutes: 10
+        timeout-minutes: 3
+        with:
+          name: nextest-archive
+
+      - name: Download the archive again
+        if: steps.archive.outcome == 'failure'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        timeout-minutes: 5
         with:
           name: nextest-archive
 
@@ -405,8 +427,18 @@ jobs:
           tool: nextest@${{ env.NEXTEST_VERSION }}
 
       - name: Download the archive
+        # One more try where it hangs: see the job "shards".
+        id: archive
+        continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        timeout-minutes: 10
+        timeout-minutes: 3
+        with:
+          name: nextest-archive
+
+      - name: Download the archive again
+        if: steps.archive.outcome == 'failure'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        timeout-minutes: 5
         with:
           name: nextest-archive
 

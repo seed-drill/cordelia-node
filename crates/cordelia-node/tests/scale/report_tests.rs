@@ -159,6 +159,72 @@ fn an_edit_is_replaced_by_intent_only_where_the_device_was_off_between() {
     }
 }
 
+/// The second relay stops at 400 and starts at 520, and a split person's
+/// device 1 has that one alone. It writes edit 10, and then edit 11 over it,
+/// which reaches device 0. Edit 10 never does. It was replaced by intent where
+/// it could not leave its writer before; and it is lost where it could: the
+/// writer was connected again for 20 s, or wrote it before the outage, or has
+/// the relay that ran. (Seen at stage 100, seed 2, on 25 December 2026.)
+#[test]
+fn an_edit_that_could_not_leave_its_writer_before_the_next_is_replaced_by_intent() {
+    // The writer, when it wrote the two, when it was connected again, and
+    // whether the first is replaced by intent.
+    let cases: [(usize, f64, f64, Option<f64>, bool); 7] = [
+        (1, 450.0, 515.0, Some(530.0), true),
+        (1, 450.0, 549.0, Some(530.0), true),
+        (1, 450.0, 551.0, Some(530.0), false),
+        (1, 450.0, 600.0, None, true),
+        (1, 450.0, 700.0, None, false),
+        (1, 300.0, 515.0, Some(530.0), false),
+        (0, 450.0, 515.0, Some(530.0), false),
+    ];
+    for (writer, first, second, back, replaced) in cases {
+        let what = format!("by {writer} at {first} and {second}, back {back:?}");
+        let receiver = 1 - writer;
+        let (_dir, run) = made_up();
+        all_running(&run, 0.0);
+        window(&run, 0.0, 2500.0);
+        let people = &run.plan.population.people;
+        let person = people.iter().position(|p| p.split && !p.office).unwrap();
+        *run.outage.lock().unwrap() = Outage {
+            stopped: Some(400.0),
+            started: Some(520.0),
+            back: vec![(run.fleet.device(person, 1), back)],
+        };
+        {
+            let mut o = run.observer.lock().unwrap();
+            for (number, at, over) in [(10, first, None), (11, second, Some(10))] {
+                let edit = Written {
+                    number,
+                    person,
+                    writer,
+                    name: 0,
+                    file: "f001.md".into(),
+                    size: 600,
+                    at,
+                    burst: false,
+                    new: false,
+                    replaced: over,
+                };
+                o.wrote(edit, vec![(receiver, run.out.clone())]);
+            }
+            let at = second.max(530.0) + 8.0;
+            o.arrivals
+                .insert((11, receiver), Arrival { at, in_copy: false });
+        }
+        let read = read_of(&run);
+        let edits = edits_of(&read);
+        let first = edits.pairs.iter().find(|p| p.edit.number == 10).unwrap();
+        assert_eq!(first.replaced, replaced, "{what}");
+        let want = match replaced {
+            true => Verdict::Pass,
+            false => Verdict::Fail,
+        };
+        let bar = bar_3(&read, &edits);
+        assert_eq!(bar.verdict, want, "{what}: {}", bar.figure);
+    }
+}
+
 // ── Medium 4: a failed read loses nothing, and a start counts from zero ──
 
 /// A relay's read that failed (a sample of /proc alone) lies between two
@@ -255,6 +321,7 @@ struct Takes<'a> {
     wait_over: &'a [(u64, f64)],
     wait_most: Option<f64>,
     holds: &'a [(u64, f64)],
+    hold_over: &'a [(u64, f64)],
     hold_most: Option<f64>,
 }
 
@@ -268,29 +335,38 @@ impl Default for Takes<'_> {
             wait_over: &[(5, 0.0), (10, 0.0), (50, 0.0)],
             wait_most: None,
             holds: &FAST,
+            // A node that does not count its holds over 1 ms.
+            hold_over: &[(5, 0.0), (10, 0.0), (50, 0.0)],
             hold_most: None,
         }
     }
 }
 
 fn bar_4_with(takes: Takes) -> Line {
+    bar_4_of_kinds(&[takes])
+}
+
+fn bar_4_of_kinds(kinds: &[Takes]) -> Line {
     let (_dir, run) = made_up();
     all_running(&run, 0.0);
     window(&run, 0.0, 200.0);
-    let mut lines = histogram(
-        &format!("{LOCK}_wait_microseconds"),
-        takes.kind,
-        takes.waits,
-        takes.wait_over,
-        takes.wait_most,
-    );
-    lines.extend(histogram(
-        &format!("{LOCK}_hold_microseconds"),
-        takes.kind,
-        takes.holds,
-        &[(5, 0.0), (10, 0.0), (50, 0.0)],
-        takes.hold_most,
-    ));
+    let mut lines = Vec::new();
+    for takes in kinds {
+        lines.extend(histogram(
+            &format!("{LOCK}_wait_microseconds"),
+            takes.kind,
+            takes.waits,
+            takes.wait_over,
+            takes.wait_most,
+        ));
+        lines.extend(histogram(
+            &format!("{LOCK}_hold_microseconds"),
+            takes.kind,
+            takes.holds,
+            takes.hold_over,
+            takes.hold_most,
+        ));
+    }
     let zero: Vec<(&str, f64)> = lines.iter().map(|(k, _)| (k.as_str(), 0.0)).collect();
     let after: Vec<(&str, f64)> = lines.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     relay_at(&run, 0, 0.0, Some(&zero));
@@ -390,10 +466,71 @@ fn the_count_over_10_ms_is_read_against_1_percent_of_the_kinds_waits() {
     assert_eq!(at(2.0).verdict, Verdict::Fail, "{}", at(2.0).figure);
 }
 
-/// The most held settles a read's hold p99 in the bucket of 513 to 1,024
-/// µs where it is at most 1 ms (bar 4 (b)), and nothing else does: with
-/// the most at 1,000 µs it passes, at 1,001 µs it is NOT RESOLVED. A wait
-/// of a node that does not count over 10 ms is settled so too.
+/// The count over 1 ms settles a read's hold p99 in the bucket of 513 to
+/// 1,024 µs (bar 4 (b)), whatever the most held: with one hold in 100 over
+/// 1 ms the p99 is within the bar, and with two it is over it. The line
+/// says the count.
+#[test]
+fn the_count_over_1_ms_settles_a_hold_p99_in_the_bucket_that_holds_the_bar() {
+    let at = |one: f64| {
+        bar_4_with(Takes {
+            holds: &[(64, 98.0), (1024, 2.0)],
+            hold_over: &[(1, one), (5, 0.0), (10, 0.0), (50, 0.0)],
+            hold_most: Some(2_333.0),
+            ..Takes::default()
+        })
+    };
+    let one = at(1.0);
+    assert_eq!(one.verdict, Verdict::Pass, "{}", one.figure);
+    assert!(one.figure.contains("1 of 100 over 1 ms"), "{}", one.figure);
+    let two = at(2.0);
+    assert_eq!(two.verdict, Verdict::Fail, "{}", two.figure);
+    assert!(two.figure.contains("2 of 100 over 1 ms"), "{}", two.figure);
+}
+
+/// Of two kinds with their p99 in one bucket, the line names the one that
+/// fails, whichever is read first (short shows are, before pulls): of holds,
+/// with one in 100 over 1 ms and two; of waits, over 10 ms.
+#[test]
+fn a_line_that_fails_names_the_kind_that_does() {
+    const ONE: [(u64, f64); 2] = [(1, 1.0), (10, 1.0)];
+    const TWO: [(u64, f64); 2] = [(1, 2.0), (10, 2.0)];
+    let holds = |kind, over: &'static [(u64, f64)]| Takes {
+        kind,
+        holds: &[(64, 98.0), (1024, 2.0)],
+        hold_over: over,
+        ..Takes::default()
+    };
+    let waits = |kind, over: &'static [(u64, f64)]| Takes {
+        kind,
+        waits: &[(4096, 98.0), (16384, 2.0)],
+        wait_over: over,
+        ..Takes::default()
+    };
+    for (fails, short_show, pull) in [("pull", &ONE, &TWO), ("show_short", &TWO, &ONE)] {
+        let lines = [
+            (
+                bar_4_of_kinds(&[holds("show_short", short_show), holds("pull", pull)]),
+                1,
+            ),
+            (
+                bar_4_of_kinds(&[waits("show_short", short_show), waits("pull", pull)]),
+                10,
+            ),
+        ];
+        for (line, ms) in lines {
+            assert_eq!(line.verdict, Verdict::Fail, "{}", line.figure);
+            let named = format!("({fails}, fail; 2 of 100 over {ms} ms)");
+            assert!(line.figure.contains(&named), "{named}: {}", line.figure);
+        }
+    }
+}
+
+/// Of a node that does not count over 1 ms, the most held settles a read's
+/// hold p99 in the bucket of 513 to 1,024 µs where it is at most 1 ms (bar
+/// 4 (b)), and nothing else does: with the most at 1,000 µs it passes, at
+/// 1,001 µs it is NOT RESOLVED. A wait of a node that does not count over
+/// 10 ms is settled so too.
 #[test]
 fn the_most_held_settles_a_p99_in_the_bucket_that_holds_the_bar_where_it_is_within() {
     let holds = [(64, 98.0), (1024, 2.0)];

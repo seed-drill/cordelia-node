@@ -20,6 +20,7 @@ use cordelia_core::protocol::{
 use crate::CryptoError;
 use crate::ecies::hkdf_sha256_parts_wiped;
 use crate::hybrid::{KemPublicKey, KemSecretKey};
+use crate::remembered;
 
 /// Node identity wrapping an Ed25519 keypair.
 ///
@@ -72,11 +73,15 @@ impl NodeIdentity {
     /// overwritten when it is dropped: the seed is copied into the
     /// identity, which is overwritten likewise, and its encoded form, which
     /// the signing code is given, is overwritten here.
+    ///
+    /// The pair is built from the encoded form once. That is the check of
+    /// the form too: one that the signing code refuses is an error here.
     pub fn from_wiped_seed(seed: &Zeroizing<[u8; 32]>) -> Result<Self, CryptoError> {
+        KEY_PAIRS.with(|n| n.set(n.get() + 1));
         // ring requires PKCS#8 DER, so we wrap the seed
-        let pkcs8 = seed_to_pkcs8(seed)?;
+        let pkcs8 = seed_to_pkcs8(seed);
         let keypair = Ed25519KeyPair::from_pkcs8_maybe_unchecked(&pkcs8)
-            .map_err(|e| CryptoError::IdentityError(e.to_string()))?;
+            .map_err(|e| CryptoError::IdentityError(format!("PKCS#8 construction failed: {e}")))?;
         let mut identity = Self {
             keypair,
             seed: [0u8; 32],
@@ -401,8 +406,15 @@ pub fn x25519_from_ed25519_seed(seed: &[u8]) -> ([u8; 32], [u8; 32]) {
 ///   `docs/reference/encryption-test-vectors.md` have one of each kind.
 ///
 /// The check costs a multiplication on the curve. What a stranger sends
-/// must not be put through it key by key (see [`key_checks`]).
+/// must not be put through it key by key (see [`key_checks`]). A key that
+/// passed is remembered with its X25519 form, and is not worked out again
+/// while it is ([`crate::remembered`]).
 pub fn x25519_pub_from_ed25519_pub(ed_pk: &[u8; 32]) -> Option<[u8; 32]> {
+    remembered::x25519_form(ed_pk, || x25519_form_worked_out(ed_pk))
+}
+
+/// [`x25519_pub_from_ed25519_pub`], worked out from the key's bytes alone.
+fn x25519_form_worked_out(ed_pk: &[u8; 32]) -> Option<[u8; 32]> {
     use curve25519_dalek::edwards::CompressedEdwardsY;
     use curve25519_dalek::traits::IsIdentity;
     KEY_CHECKS.with(|n| n.set(n.get() + 1));
@@ -412,15 +424,33 @@ pub fn x25519_pub_from_ed25519_pub(ed_pk: &[u8; 32]) -> Option<[u8; 32]> {
 
 thread_local! {
     static KEY_CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static SIGNATURE_CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static KEY_PAIRS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// How many keys the calling thread has put through
-/// [`x25519_pub_from_ed25519_pub`]. It is here for tests of what a
-/// stranger can make a device spend: a count is exact where a clock is
-/// not.
+/// How many keys the calling thread has worked out on the curve
+/// ([`x25519_pub_from_ed25519_pub`]): one that is remembered is not
+/// counted. It is here for tests of what a stranger, or a status, can make
+/// a device spend: a count is exact where a clock is not.
 #[doc(hidden)]
 pub fn key_checks() -> u64 {
     KEY_CHECKS.with(std::cell::Cell::get)
+}
+
+/// How many signatures the calling thread has checked on the curve
+/// ([`verify_signature`]): one that is remembered is not counted. It is
+/// here for the same tests as [`key_checks`].
+#[doc(hidden)]
+pub fn signature_checks() -> u64 {
+    SIGNATURE_CHECKS.with(std::cell::Cell::get)
+}
+
+/// How many key pairs the calling thread has worked out from their seeds
+/// ([`NodeIdentity::from_wiped_seed`]), a channel's among them. It is here
+/// for the same tests as [`key_checks`].
+#[doc(hidden)]
+pub fn key_pairs() -> u64 {
+    KEY_PAIRS.with(std::cell::Cell::get)
 }
 
 /// Whether `ed_pk` can be a device's public key: a point on the curve of
@@ -555,9 +585,10 @@ impl FromIterator<[u8; 32]> for Holders {
 ///
 /// ring doesn't accept raw seeds directly -- it requires PKCS#8 DER.
 /// This constructs the minimal v1 DER envelope around the seed.
-/// We use `from_pkcs8_maybe_unchecked` since ring 0.17's `from_pkcs8`
-/// requires v2 (with public key embedded).
-fn seed_to_pkcs8(seed: &[u8; 32]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+/// Whoever builds the pair uses `from_pkcs8_maybe_unchecked`, since ring
+/// 0.17's `from_pkcs8` requires v2 (with public key embedded). It is what
+/// checks this form.
+fn seed_to_pkcs8(seed: &[u8; 32]) -> Zeroizing<Vec<u8>> {
     // It holds the seed: it is overwritten when it is dropped, and has
     // its whole size from the start, so that it is never moved as it
     // grows.
@@ -572,19 +603,19 @@ fn seed_to_pkcs8(seed: &[u8; 32]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     // OCTET STRING { OCTET STRING { 32-byte seed } }
     der.extend_from_slice(&[0x04, 0x22, 0x04, 0x20]);
     der.extend_from_slice(seed);
-
-    // Verify ring accepts this (v1 requires maybe_unchecked)
-    Ed25519KeyPair::from_pkcs8_maybe_unchecked(&der)
-        .map_err(|e| CryptoError::IdentityError(format!("PKCS#8 construction failed: {e}")))?;
-
-    Ok(der)
+    der
 }
 
-/// Verify an Ed25519 signature against a public key.
+/// Verify an Ed25519 signature against a public key. One that held is
+/// remembered, and is not checked again while it is
+/// ([`crate::remembered`]). One that does not hold is checked each time.
 pub fn verify_signature(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
-    use ring::signature::{ED25519, UnparsedPublicKey};
-    let peer_pk = UnparsedPublicKey::new(&ED25519, public_key);
-    peer_pk.verify(message, signature).is_ok()
+    remembered::signature_holds(public_key, message, signature, || {
+        use ring::signature::{ED25519, UnparsedPublicKey};
+        SIGNATURE_CHECKS.with(|n| n.set(n.get() + 1));
+        let peer_pk = UnparsedPublicKey::new(&ED25519, public_key);
+        peer_pk.verify(message, signature).is_ok()
+    })
 }
 
 #[cfg(test)]
@@ -865,6 +896,72 @@ mod tests {
                     "S raised {times} times"
                 );
             }
+        }
+    }
+
+    /// A signature that held is checked on the curve once
+    /// ([`crate::remembered`]); a changed byte in the key, the message or
+    /// the signature is checked, and refused; and one that does not hold is
+    /// checked each time. So it is of a key: one that is usable is worked
+    /// out once, and one that is not each time.
+    #[test]
+    fn what_held_is_checked_once_and_what_does_not_hold_each_time() {
+        // Under `cargo test` other tests fill the same memory, and it can be
+        // dropped between two checks: not in three in a row.
+        let again = |check: &dyn Fn() -> bool, count: fn() -> u64| {
+            let checks = (0..3).map(|_| {
+                let before = count();
+                assert!(check());
+                count() - before
+            });
+            checks.min().unwrap()
+        };
+        let id = NodeIdentity::generate().unwrap();
+        let (key, message) = (id.public_key(), [7u8; 90]);
+        let signature = id.sign(&message);
+        let before = signature_checks();
+        assert!(verify_signature(&key, &message, &signature));
+        assert_eq!(signature_checks() - before, 1);
+        let holds = || verify_signature(&key, &message, &signature);
+        assert_eq!(again(&holds, signature_checks), 0);
+        let refused = |key: &[u8; 32], message: &[u8], signature: &[u8; 64]| {
+            for _ in 0..2 {
+                let before = signature_checks();
+                assert!(!verify_signature(key, message, signature));
+                assert_eq!(signature_checks() - before, 1);
+            }
+        };
+        for at in 0..32 {
+            let mut other = key;
+            other[at] ^= 1;
+            refused(&other, &message, &signature);
+        }
+        for at in 0..message.len() {
+            let mut other = message;
+            other[at] ^= 1;
+            refused(&key, &other, &signature);
+        }
+        for at in 0..64 {
+            let mut other = signature;
+            other[at] ^= 1;
+            refused(&key, &message, &other);
+        }
+
+        let before = key_checks();
+        assert!(is_usable_public_key(&key));
+        assert_eq!(key_checks() - before, 1);
+        assert_eq!(again(&|| is_usable_public_key(&key), key_checks), 0);
+        assert_eq!(
+            x25519_pub_from_ed25519_pub(&key),
+            Some(id.x25519_public_key())
+        );
+        // The identity, a point of small order.
+        let mut unusable = [0; 32];
+        unusable[0] = 1;
+        for _ in 0..2 {
+            let before = key_checks();
+            assert!(!is_usable_public_key(&unusable));
+            assert_eq!(key_checks() - before, 1);
         }
     }
 

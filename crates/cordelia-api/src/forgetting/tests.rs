@@ -558,3 +558,215 @@ fn the_hourly_task_forgets_what_a_sweep_kept_with_the_secret_it_left() {
     hourly(&s[0], left_at + kept_for);
     assert_eq!(kept(), (0, 1));
 }
+
+// ── The copy from before an upgrade ──────────────────────────────────
+
+/// Each route that takes something away from this device, on a person's word
+/// or by a change of their devices, and what the taking comes through: each
+/// of those calls [`cordelia_storage::before_step::taken_away`].
+const TAKES_AWAY: &[(&str, &str)] = &[
+    (
+        "commands::accept",
+        "person::forget_secrets, person::apply_secret",
+    ),
+    (
+        "commands::phrase_make",
+        "person::forget_secrets, person::apply_secret",
+    ),
+    ("commands::forget", "person::forget_secrets"),
+    ("commands::change_make", "person::apply_secret"),
+    ("recover::make", "person::apply_secret"),
+    ("sharing_routes::drop", "shared::set_state"),
+    ("sharing_routes::anew", "shared::set_state"),
+    ("sharing_routes::move_to", "shared::set_state"),
+    ("sync::claude", "person::drop_name, where home memory goes"),
+    ("sync::unmap", "person::drop_name"),
+    ("history::drop_handler", "history::drop_with"),
+    ("secrets::remove", "secrets::remove itself"),
+];
+
+/// Each other route: it reads, adds, sets something, or sends. What a person
+/// takes back by one of these (a label, a subscription, a repository
+/// followed) is no text, no secret and no channel of theirs. A key that is
+/// deleted is written over in its slot, and local history keeps its text
+/// until `history drop`, which is above. A file that `secrets::clear` lets go
+/// syncs again: nothing of it is taken.
+const TAKES_NOTHING_AWAY: &[&str] = &[
+    "carrying::carry",
+    "carrying::from_look",
+    "carrying::from_take",
+    "carrying::handed_take",
+    "carrying::phrase_look",
+    "carrying::read_part",
+    "carrying::read_proved",
+    "carrying::sessions_now",
+    "commands::add",
+    "commands::add_look",
+    "commands::change_prepare",
+    "commands::clear",
+    "commands::leave",
+    "commands::leave_back",
+    "commands::leave_sent",
+    "commands::list",
+    "display::log",
+    "display::mark",
+    "display::switch",
+    "handlers::health",
+    "handlers::identity",
+    "handlers::metrics",
+    "handlers::metrics_load",
+    "handlers::peers",
+    "handlers::status",
+    "history::list_handler",
+    "history::restore_handler",
+    "history::show_handler",
+    "local::delete_key",
+    "local::entries",
+    "local::identity",
+    "local::metrics",
+    "local::publish",
+    "local::status",
+    "messages::allow",
+    "messages::announced",
+    "messages::log",
+    "messages::read",
+    "messages::send",
+    "messages::summary",
+    "recover::look",
+    "recover::progress",
+    "secrets::accept",
+    "secrets::add",
+    "secrets::clear",
+    "secrets::is_done",
+    "secrets::know",
+    "secrets::list",
+    "secrets::names",
+    "secrets::ran",
+    "secrets::references",
+    "secrets::stopped",
+    "secrets::to_do",
+    "shared_routes::follow",
+    "shared_routes::log",
+    "shared_routes::read",
+    "shared_routes::send",
+    "shared_routes::subscribe",
+    "shared_routes::summary",
+    "shared_routes::unfollow",
+    "shared_routes::unsubscribe",
+    "sharing_routes::accept",
+    "sharing_routes::label",
+    "sharing_routes::list",
+    "sharing_routes::new",
+    "sharing_routes::rename",
+    "sharing_routes::seen",
+    "sharing_routes::share",
+    "sharing_routes::stay",
+    "sync::map",
+    "sync::sync_status",
+];
+
+/// **A new route says whether it takes something away** (decision 2026-12-24
+/// (a copy before a step), rule 3). One that does deletes the copy of the
+/// database from before an upgrade, or going back would bring back what was
+/// taken: it calls `before_step::taken_away`, itself or by what is named
+/// above, and has its act in the test below.
+#[test]
+fn what_takes_something_away_is_listed() {
+    let routes = include_str!("../lib.rs").split(".to(").skip(1);
+    let mut served: Vec<&str> = routes
+        .map(|rest| rest.split(')').next().unwrap())
+        .map(|handler| handler.trim_start_matches("crate::"))
+        .collect();
+    served.sort_unstable();
+    served.dedup();
+    let mut listed: Vec<&str> = TAKES_AWAY.iter().map(|(route, _)| *route).collect();
+    listed.extend(TAKES_NOTHING_AWAY);
+    listed.sort_unstable();
+    assert_eq!(served, listed);
+}
+
+/// Rule 3, each act on the device that makes it and on another device of the
+/// person's that applies it: the copy is there before, and gone after. A
+/// write, a file deleted, a new device and an hourly task leave it.
+#[test]
+fn each_act_that_takes_something_away_deletes_the_copy_on_each_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Several::new(3);
+    for (n, machine) in s.machines.iter_mut().enumerate() {
+        let at = dir.path().join(format!("{n}")).join("cordelia.db");
+        machine.conn = cordelia_storage::db::open_as(&at, true).unwrap();
+    }
+    let copy_of = |n: usize| dir.path().join(format!("{n}/cordelia.db.before-9.9.9"));
+    let plant = || {
+        for n in 0..3 {
+            std::fs::write(copy_of(n), "what it had").unwrap();
+        }
+    };
+    // Which devices have a copy, after which it has one again.
+    let have = || {
+        let have = [0, 1, 2].map(|n| copy_of(n).exists());
+        plant();
+        have
+    };
+    plant();
+
+    s.make_phrase(0);
+    assert_eq!(have(), [false, true, true], "a phrase made");
+    s.add(0, 1);
+    assert_eq!(have(), [true, false, true], "joined by a new device");
+    s.meet(&[0, 1]);
+    s.hold(&[0, 1], "lab");
+    s.write(0, "lab", "a.md", "a text");
+    s.meet(&[0, 1]);
+    let now = s.tick();
+    for on in &s.machines[..2] {
+        meta::set(&on.conn, meta::SYNC_CLAUDE_DIR, "/home/bob/.claude").unwrap();
+        hourly(on, now);
+    }
+    let channel = holds(&s, 0, 0x71, "review", now);
+    let other = holds(&s, 0, 0x73, "design", now);
+    s.meet(&[0, 1]);
+    let reads = |s: &Several, n: usize, now: i64| {
+        crate::lists::fetched_whole(&s[n].conn, &s[n].identity, now).unwrap();
+    };
+    reads(&s, 1, now);
+    alice_offers(&s, 0, &channel, 0x72, now);
+    assert_eq!(have(), [true; 3], "nothing was taken away");
+
+    // A shared channel moved from, and one dropped.
+    moves(&s, 0, "review", now + 1);
+    assert_eq!(have(), [false, true, true], "moved");
+    s.pass(0, 1);
+    reads(&s, 1, now + 2);
+    assert_eq!(have(), [true, false, true], "moved, by the lists");
+    does(&s, 0, Do::Drop(other.id), now + 3);
+    assert_eq!(have(), [false, true, true], "dropped");
+    s.pass(0, 1);
+    reads(&s, 1, now + 4);
+    assert_eq!(have(), [true, false, true], "dropped, by the lists");
+
+    // A name let go.
+    let now = s.tick();
+    crate::names::stop(&s[1].conn, &s[1].identity, "lab", now).unwrap();
+    assert_eq!(have(), [true, false, true], "a name let go");
+
+    // A change of the devices: a renewal, and a removal.
+    s.change(0, &[0, 1], &[]);
+    assert_eq!(have(), [false, true, true], "renewed");
+    s.pass(0, 1);
+    assert_eq!(have(), [true, false, true], "renewed, by the change");
+    s.change(0, &[0], &[1]);
+    assert_eq!(have(), [false, true, true], "a device removed");
+
+    // A phrase left, for another and for a new key.
+    let other = Phrase::parse(OTHER_WORDS).unwrap();
+    let (now, on) = (s.tick(), &s[2]);
+    first_statement(&on.conn, &on.identity, &other, &on.label, now).unwrap();
+    plant();
+    let accepted = s.add(0, 2);
+    assert!(matches!(accepted, Accepted::Moved(_)), "{accepted:?}");
+    assert_eq!(have(), [true, true, false], "moved to another phrase");
+    let (now, on) = (s.tick(), &s[2]);
+    assert!(crate::leaving::forget(&on.conn, &on.identity, false, now).unwrap());
+    assert_eq!(have(), [true, true, false], "forgotten, for a new key");
+}

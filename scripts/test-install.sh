@@ -81,6 +81,12 @@ case "$1" in
                 exit 0
             fi
         fi
+        # A node that runs and is too busy to answer in time.
+        if [ -f "$HOME/.fake/busy" ]; then
+            echo '{ "state": "busy", "summary": "memory: the node is busy", "version": "@NEW@",'
+            echo '  "running": null, "slow": true }'
+            exit 0
+        fi
         # A node of a version before the socket, until it is restarted: it
         # runs, and the command installed cannot ask it anything.
         if [ -f "$HOME/.fake/no_socket" ] && [ ! -f "$HOME/.fake/restarted" ]; then
@@ -847,6 +853,13 @@ run "a-node-that-does-not-answer"
 expect "installed=$NEW running=unknown restart=needed" 3 0
 has "it may still be"
 
+# Nor is one that says it is busy restarted: it is waited for, as one that
+# says nothing is, though the command says of it that it took the connection.
+setup() { service; echo "$OLD" > "$HOME/.fake/node_version"; : > "$HOME/.fake/busy"; }
+run "a-node-that-is-busy"
+expect "installed=$NEW running=unknown restart=needed" 3 0
+has "it may still be"
+
 # One that answers late, and is on this version already, is not restarted.
 setup() { service; echo "$NEW" > "$HOME/.fake/node_version"; echo 2 > "$HOME/.fake/late"; }
 run "a-node-on-this-version-that-answers-late" CORDELIA_ANSWER_WAIT_SECS=5
@@ -917,13 +930,14 @@ has "Next steps, one of these three:"
 has_not "Open a new terminal"
 has_not "to PATH in"
 
-# A user who does not linger is told, after the start, that the node stops
-# at logout, with the one command that keeps it running.
+# A user who does not linger is told, after the start, that the node runs
+# only while they are logged in, with the one command that changes it.
 setup() { touch "$HOME/.fake/no_linger"; }
 run "a-first-install-of-a-user-who-does-not-linger"
 expect "installed=$NEW running=$NEW restart=not-needed" 0 0
 has "The node runs as a background service.
-The node stops when you log out. To keep it running after you log out, run:
+The node runs only while you are logged in. To start it with the machine, and
+to keep it running after you log out, run:
   sudo loginctl enable-linger $(whoami)"
 
 # A data directory that an earlier run left open to others, and the

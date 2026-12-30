@@ -525,6 +525,10 @@ pub enum NotHanding {
     /// (decision 2026-10-24, rule 26): only one that is no reset does not
     /// count, as one by a device that the person removed.
     MadeAnew { maker: [u8; 32] },
+    /// A reset by `maker` that this version cannot read was seen there
+    /// (decision 2026-12-24 (no clean break), rule 6): it counts as one that
+    /// was read, also after a stay.
+    NotRead { maker: [u8; 32] },
     /// None of its relays is one of this device's.
     NotReached,
     /// It shows 64 keys on this device.
@@ -541,6 +545,7 @@ impl NotHanding {
             NotHanding::MovedFrom => "moved",
             NotHanding::NotClean(_) => "not_clean",
             NotHanding::MadeAnew { .. } => "offer_read",
+            NotHanding::NotRead { .. } => "reset_not_read",
             NotHanding::NotReached => "not_reached",
             NotHanding::Full => "channel_full",
         }
@@ -624,6 +629,12 @@ pub(crate) fn acts_in_with<'a>(
         return Ok(Err(NotHanding::MadeAnew {
             maker: judged.offer.maker,
         }));
+    }
+    // And one that this version could not read, whom it leaves out not known.
+    let not_read =
+        crate::shared_anew::unread::seen_by(conn, &identity.public_key(), &line.channel)?;
+    if let Some(maker) = not_read.by.first() {
+        return Ok(Err(NotHanding::NotRead { maker: *maker }));
     }
     if !sharing::any_own(own_relays, &filing.card) {
         return Ok(Err(NotHanding::NotReached));

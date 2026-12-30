@@ -1039,7 +1039,9 @@ struct Counted {
 /// ran a minute while `n` was the newest had its chance, and is owed it;
 /// and so is one that ran all through from `n` to M where M came
 /// [`HELD_BY_A_RUNNING_DEVICE_SECS`] or more after `n`: a running device
-/// holds an edit within that, and the record calls `n` lost (bar 3).
+/// holds an edit within that, and the record calls `n` lost (bar 3). But an
+/// edit that could not leave its writer ([`could_not_leave`]) before the
+/// same writer wrote over it is owed to nobody: no device could take it.
 fn replaced_at(
     read: &Read,
     n: &crate::observer::Written,
@@ -1053,13 +1055,35 @@ fn replaced_at(
         return false;
     }
     by.get(&n.number).into_iter().flatten().any(|m| {
-        m.writer != device
-            && read.lives.longest_run_within(node, n.at, m.at) < CATCH_UP_SECS
+        let had_no_time = read.lives.longest_run_within(node, n.at, m.at) < CATCH_UP_SECS
             && !(read.lives.ran_through(node, n.at, m.at)
-                && m.at - n.at >= HELD_BY_A_RUNNING_DEVICE_SECS)
+                && m.at - n.at >= HELD_BY_A_RUNNING_DEVICE_SECS);
+        m.writer != device
+            && (had_no_time || (m.writer == n.writer && could_not_leave(read, n, m.at)))
             && (arrivals.contains_key(&(m.number, device))
                 || replaced_at(read, m, device, node, by, arrivals, depth + 1))
     })
+}
+
+/// Whether edit `n` could not leave its writer by `until`: the one relay that
+/// the writer is set up with is the second, which was stopped as `n` was
+/// written (step 7), and the writer was not connected to it again, or for less
+/// than [`HELD_BY_A_RUNNING_DEVICE_SECS`]. One not seen connected again is
+/// taken to be so 120 s after the start, as bar 15 has it.
+fn could_not_leave(read: &Read, n: &crate::observer::Written, until: f64) -> bool {
+    let person = &read.run.plan.population.people[n.person];
+    let outage = &read.run.outage;
+    let (Some(stopped), Some(started)) = (outage.stopped, outage.started) else {
+        return false;
+    };
+    if person.relays_of(n.writer, read.run.plan.relays) != [1] || n.at < stopped || n.at >= started
+    {
+        return false;
+    }
+    let writer = read.run.fleet.device(n.person, n.writer);
+    let back = outage.back.iter().find(|(node, _)| *node == writer);
+    let back = back.and_then(|(_, at)| *at).unwrap_or(started + 120.0);
+    until < back + HELD_BY_A_RUNNING_DEVICE_SECS
 }
 
 /// The time a device that runs is given to take an edit it lacks (bar 3:
@@ -1702,8 +1726,8 @@ fn most_up_to(series: &Series, key: &str, b: f64) -> Option<f64> {
 /// settles it: the p99 is within the bar where at most 1% of the takes are
 /// over it, and over the bar where more are. Otherwise the p99 is read as
 /// its bucket's bound, `bound` ([`against`]); where that bucket holds the
-/// bar, the most held, `most`, settles it where it is within the bar, and
-/// nothing else does.
+/// bar, the most, `most`, settles it where it is within the bar, and nothing
+/// else does.
 fn p99_against(
     n: f64,
     bound: Option<u64>,
@@ -1732,6 +1756,13 @@ fn worse(a: Verdict, b: Verdict) -> Verdict {
     }
 }
 
+/// Whether a kind's p99 and its verdict are to be named before those named
+/// so far: the longer p99, and of two in one bucket the worse verdict, so
+/// that a line that fails at a p99 names a kind that does.
+fn is_worse((p99, judged): (u64, Verdict), (named, verdict): (u64, Verdict)) -> bool {
+    p99 > named || (p99 == named && worse(verdict, judged) != verdict)
+}
+
 fn bar_4(read: &Read) -> Line {
     let keep = |t0: f64, t1: f64| !read.is_apart(t0, t1);
     let mut said = Vec::new();
@@ -1743,7 +1774,7 @@ fn bar_4(read: &Read) -> Line {
         // verdict and its count over 10 ms of its waits.
         let mut worst_wait = (0u64, "", Verdict::Pass, None);
         let mut worst_own = (0u64, "", Verdict::Pass, None);
-        let mut worst_read = (0u64, "", Verdict::Pass);
+        let mut worst_read = (0u64, "", Verdict::Pass, None);
         let (mut over_250, mut over_50) = (0.0, 0.0);
         for kind in RELAY_TAKES {
             let label = format!("kind=\"{kind}\"");
@@ -1793,7 +1824,7 @@ fn bar_4(read: &Read) -> Line {
                     true => &mut worst_wait,
                     false => &mut worst_own,
                 };
-                if w99 > worst.0 {
+                if is_worse((w99, judged), (worst.0, worst.2)) {
                     *worst = (w99, kind, judged, over_10.map(|ten| (ten, n)));
                 }
                 // Only a request's wait is barred (bar 4 (a)): nothing
@@ -1819,10 +1850,17 @@ fn bar_4(read: &Read) -> Line {
                         &format!("{LOCK}_hold_microseconds_max{{{label}}}"),
                         read.end,
                     );
-                    let judged = p99_against(n, h[0], 1_000, None, most);
+                    let over_1 = rise_counted(
+                        &series,
+                        &format!("{LOCK}_hold_microseconds_over{{{label},ms=\"1\"}}"),
+                        read.start,
+                        read.end,
+                        &keep,
+                    );
+                    let judged = p99_against(n, h[0], 1_000, over_1, most);
                     let h99 = h[0].unwrap_or(u64::MAX);
-                    if h99 > worst_read.0 {
-                        worst_read = (h99, kind, judged);
+                    if is_worse((h99, judged), (worst_read.0, worst_read.2)) {
+                        worst_read = (h99, kind, judged, over_1.map(|one| (one, n)));
                     }
                     verdict = worse(verdict, judged);
                 }
@@ -1840,24 +1878,25 @@ fn bar_4(read: &Read) -> Line {
             true => "none".to_string(),
             false => format!("{kind}, {}", verdict.word().to_lowercase()),
         };
-        let counted = |over_10: Option<(f64, f64)>| match over_10 {
-            Some((ten, n)) => format!("; {ten:.0} of {n:.0} over 10 ms"),
+        let counted = |over: Option<(f64, f64)>, ms: u64| match over {
+            Some((over, n)) => format!("; {over:.0} of {n:.0} over {ms} ms"),
             None => String::new(),
         };
         said.push(format!(
             "relay {}: a request's wait p99 at most {} ({}{}), the relay's own wait p99 at most {} \
-             ({}{}; reported, not barred), a read's hold p99 at most {} ({}), {over_250:.0} other \
+             ({}{}; reported, not barred), a read's hold p99 at most {} ({}{}), {over_250:.0} other \
              holds over 250 ms and {over_50:.0} over 50 ms, the lock held at most {:.1}% of a \
              minute",
             r + 1,
             us(Some(worst_wait.0)),
             named(worst_wait.1, worst_wait.2),
-            counted(worst_wait.3),
+            counted(worst_wait.3, 10),
             us(Some(worst_own.0)),
             named(worst_own.1, worst_own.2),
-            counted(worst_own.3),
+            counted(worst_own.3, 10),
             us(Some(worst_read.0)),
             named(worst_read.1, worst_read.2),
+            counted(worst_read.3, 1),
             most_share * 100.0
         ));
     }
@@ -1868,10 +1907,9 @@ fn bar_4(read: &Read) -> Line {
               pull, push) at most 10 ms, the relay's own kinds' waits reported and not barred; a \
               read's hold p99 at most 1 ms; every other hold under 250 ms and at most 10 over 50 \
               ms; held at most a quarter of any minute (a p99 is read as its bucket's bound, a \
-              power of two of µs; where its bucket holds the bar, a wait's p99 is settled by the \
-              count over 10 ms, within the bar where at most 1% are over it, and a read's hold by \
-              its most, where that is at most 1 ms; NOT RESOLVED only where nothing counted \
-              settles it)"
+              power of two of µs; where its bucket holds the bar, it is settled by the count over \
+              the bar, 10 ms for a wait and 1 ms for a read's hold: within the bar where at most \
+              1% are over it; NOT RESOLVED only where nothing counted settles it)"
             .into(),
         verdict,
     }
@@ -3476,35 +3514,33 @@ fn measures(s: &mut String, read: &Read, edits: &Edits) {
                 .last()
                 .and_then(|x| metric(x, &format!("{LOCK}_hold_microseconds_max{{{label}}}")))
                 .unwrap_or(0.0);
-            let over = |ms: &str| {
-                rise(
+            // A count that a node of an earlier version does not make is no
+            // count of nothing: "-", and not 0.
+            let over = |what: &str, ms: u64| {
+                rise_counted(
                     &series,
-                    &format!("{LOCK}_hold_microseconds_over{{{label},ms=\"{ms}\"}}"),
+                    &format!("{LOCK}_{what}_microseconds_over{{{label},ms=\"{ms}\"}}"),
                     read.start,
                     read.end,
                     &keep,
                 )
+                .map_or("-".to_string(), |n| format!("{n:.0}"))
             };
             lock.push(format!(
                 "{kind}: {n:.0} takes, wait p50/p99/p99.9 {}/{}/{}, hold p50/p99/p99.9 {}/{}/{}, \
-                 the most held {most:.0} µs, {:.0} over 5 ms, {:.0} over 10 ms and {:.0} over 50 \
-                 ms; {:.0} waits over 10 ms",
+                 the most held {most:.0} µs, {} over 1 ms, {} over 5 ms, {} over 10 ms and {} \
+                 over 50 ms; {} waits over 10 ms",
                 us(w[0]),
                 us(w[1]),
                 us(w[2]),
                 us(h[0]),
                 us(h[1]),
                 us(h[2]),
-                over("5"),
-                over("10"),
-                over("50"),
-                rise(
-                    &series,
-                    &format!("{LOCK}_wait_microseconds_over{{{label},ms=\"10\"}}"),
-                    read.start,
-                    read.end,
-                    &keep,
-                )
+                over("hold", 1),
+                over("hold", 5),
+                over("hold", 10),
+                over("hold", 50),
+                over("wait", 10),
             ));
         }
         let _ = writeln!(

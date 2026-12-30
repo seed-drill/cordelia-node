@@ -42,11 +42,13 @@ use cordelia_crypto::identity::{Holder, NodeIdentity, is_usable_public_key};
 use cordelia_crypto::share::{Card, Relays, Share, share_name};
 use cordelia_crypto::shared::{Anew, anew_name};
 use cordelia_crypto::slots::slot_id;
+use cordelia_storage::db::one_read;
 use cordelia_storage::entries;
 use cordelia_storage::shared as kept;
 use cordelia_storage::shared_sharing::{self as rows, ShareRow, TypedForChannel};
 
 use crate::lists::{self, Do, Done, Part, Refused};
+use crate::members::Members;
 use crate::person::{Held, PersonError, held, in_one};
 use crate::shared_pass::{NotUsable, may_open, share_pair};
 
@@ -345,22 +347,30 @@ pub(crate) fn quoted(label: &str) -> String {
     format!("{:?}", crate::messages::cleaned(label))
 }
 
-/// After the six words of another person's key: its label, quoted, or "with
-/// no name from you" (§5.2, §5.3; decision 2026-11-11 (plain words), §2).
-fn label_part(conn: &Connection, key: &[u8; 32]) -> Result<String, PersonError> {
-    Ok(match label_given(conn, key)? {
-        Some(label) => quoted(&label),
-        None => "with no name from you".into(),
-    })
+/// After the six words of another person's key: the name `given`, which the
+/// person gave it, quoted, or "with no name from you" (§5.2, §5.3; decision
+/// 2026-11-11 (plain words), §2). In the second case the name `listed`, which
+/// the repository's list gives it, comes after, where there is one. **Whoever
+/// can change that list chooses that name, and an agent reads it:** so it
+/// never stands without whose word it is (§5.3, amended 30 December 2026).
+pub(crate) fn name_part(given: Option<&str>, listed: Option<&str>) -> String {
+    match (given, listed) {
+        (Some(label), _) => quoted(label),
+        (None, Some(label)) => format!(
+            "with no name from you, {} in the repository's list",
+            quoted(label)
+        ),
+        (None, None) => "with no name from you".into(),
+    }
 }
 
-/// [`label_part`], where a device that still counts gave the name
-/// ([`lists::anothers`]): where a command or a line asks whom to let into a
-/// channel, a name that a removed device gave says nothing of whose the key
-/// is (decision 2026-10-24 (removal), rule 24).
+/// [`name_part`], where a device that still counts gave the name
+/// ([`lists::anothers`]), and with nothing of a repository's list: where a
+/// command or a line asks whom to let into a channel, a name that a removed
+/// device gave says nothing of whose the key is (decision 2026-10-24
+/// (removal), rule 24).
 pub(crate) fn name_that_counts(conn: &Connection, key: &[u8; 32]) -> Result<String, PersonError> {
-    let named = name_given(conn, key)?;
-    Ok(named.map_or("with no name from you".into(), |label| quoted(&label)))
+    Ok(name_part(name_given(conn, key)?.as_deref(), None))
 }
 
 /// The name that a device of the person's that still counts gave the other
@@ -383,7 +393,26 @@ pub fn sender_form(
     own: &[u8; 32],
     key: &[u8; 32],
 ) -> Result<String, PersonError> {
-    form_of(conn, held, own, key, label_part)
+    writer_form(conn, held, own, None, key)
+}
+
+/// [`sender_form`] of a key that wrote in a shared channel, where `list` is
+/// that channel's own list, as this device last read it
+/// ([`crate::following::list_of`]). Another person's device that the person
+/// gave no name has the name that the list gives it (§5.3, amended 30
+/// December 2026; cordelia-node#461). Another repository's list says nothing
+/// here.
+pub(crate) fn writer_form(
+    conn: &Connection,
+    held: &Held,
+    own: &[u8; 32],
+    list: Option<&Members>,
+    key: &[u8; 32],
+) -> Result<String, PersonError> {
+    form_of(conn, held, own, key, |conn, key| {
+        let listed = list.and_then(|list| list.label_of(key));
+        Ok(name_part(label_given(conn, key)?.as_deref(), listed))
+    })
 }
 
 /// [`sender_form`], where a person decides something by who a device is: whom
@@ -405,7 +434,7 @@ fn form_of(
     held: &Held,
     own: &[u8; 32],
     key: &[u8; 32],
-    name: fn(&Connection, &[u8; 32]) -> Result<String, PersonError>,
+    name: impl Fn(&Connection, &[u8; 32]) -> Result<String, PersonError>,
 ) -> Result<String, PersonError> {
     if key == own {
         return Ok("this device".into());
@@ -424,6 +453,44 @@ fn form_of(
         ));
     }
     Ok(format!("({}) {}", six_words(key), name(conn, key)?))
+}
+
+/// The name that [`writer_form`] quotes, by itself, and whose word it is.
+/// A display titles a message by it (decision 2026-12-26 (a display), section
+/// 2). It says less than the form: two devices can have one name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct WriterName {
+    /// What the person called the device.
+    pub given: Option<String>,
+    /// What the channel's own list calls another person's device that the
+    /// person gave no name. So there is never one of each.
+    pub listed: Option<String>,
+}
+
+/// The [`WriterName`] of `key`, where `list` is the channel's own list: of
+/// neither kind for this device, and where the form quotes no name.
+pub(crate) fn writer_name(
+    conn: &Connection,
+    held: &Held,
+    own: &[u8; 32],
+    list: Option<&Members>,
+    key: &[u8; 32],
+) -> Result<WriterName, PersonError> {
+    if key == own {
+        return Ok(WriterName::default());
+    }
+    let statement = &held.statement.statement;
+    let additions = cordelia_storage::person::additions(conn)?;
+    let counts = crate::person::counting(conn, statement, &additions)?.counts(key);
+    let given = match counts {
+        true => Some(crate::reader::label_of(conn, statement, key)?),
+        false => label_given(conn, key)?,
+    };
+    let listed = match given {
+        Some(_) => None,
+        None => list.and_then(|list| list.label_of(key)).map(str::to_string),
+    };
+    Ok(WriterName { given, listed })
 }
 
 /// The key is another person's device: not this device or one of the
@@ -1052,9 +1119,9 @@ pub fn share_plan(
     );
     let own = identity.public_key();
     let ways = crate::shared_anew::ways_to(conn, &filing.channel)?;
-    if crate::shared_anew::a_reset_left_out(conn, &own, &ways, &key)? {
+    if let Some(said) = crate::shared_anew::said_of_letting_in(conn, &own, &ways, &key)? {
         asks.push('\n');
-        asks.push_str(crate::shared_anew::LEFT_OUT_THIS_DEVICE);
+        asks.push_str(said);
     }
     Ok(Plan {
         asks,
@@ -1505,9 +1572,9 @@ pub fn accept_plan(
     for row in kept::channels(conn).map_err(PersonError::Storage)? {
         held_here.push(row.channel);
     }
-    if crate::shared_anew::a_reset_left_out(conn, &own, &held_here, &key)? {
+    if let Some(said) = crate::shared_anew::said_of_letting_in(conn, &own, &held_here, &key)? {
         asks.push('\n');
-        asks.push_str(crate::shared_anew::LEFT_OUT_THIS_DEVICE);
+        asks.push_str(said);
     }
     Ok(Plan {
         asks,
@@ -1769,6 +1836,7 @@ pub fn shares_to_push(
     identity: &NodeIdentity,
     relay: &[u8; 32],
 ) -> Result<Vec<ShareToPush>, PersonError> {
+    let _one = one_read(conn);
     let own = identity.public_key();
     let mut waiting = Vec::new();
     for row in rows::shares(conn)? {
@@ -1776,6 +1844,16 @@ pub fn shares_to_push(
             Relays::from_bytes(&row.relays).is_ok_and(|relays| relays.keys().contains(relay));
         if !at_relay {
             continue;
+        }
+        // One that the relay answered at the highest revision written in its
+        // channel waits no more, and is told by that alone: its secret takes
+        // a key agreement, and an old share is asked of at every pass.
+        let answered = rows::share_answer(conn, &row.key, &row.channel, relay)?;
+        if let Some(answered) = answered {
+            let written = entries::author_entries(conn, &row.pair, &own)?;
+            if written.iter().all(|held| held.entry.rev <= answered) {
+                continue;
+            }
         }
         let Some((pair, secret)) = share_pair(identity, &row.key) else {
             continue;
@@ -1787,7 +1865,6 @@ pub fn shares_to_push(
         let Some(held) = entries::author_entry(conn, &pair, &slot, &own)? else {
             continue;
         };
-        let answered = rows::share_answer(conn, &row.key, &row.channel, relay)?;
         if answered.is_some_and(|rev| rev >= held.entry.rev) {
             continue;
         }

@@ -798,6 +798,7 @@ mod tests {
             per_folder_per_hour: AGENT_MESSAGES_PER_FOLDER_PER_HOUR,
             shared_fetched: false,
             shared_reached: false,
+            held_back: None,
         };
         let request = Request {
             from: from.into(),
@@ -1223,9 +1224,7 @@ mod tests {
         let held_now = |at: i64| held_pairs_on(&s, 0, at);
         let status_now = |at: i64| {
             let channels = crate::state::OwnChannels::default();
-            crate::messages::status_of(&s[0].conn, &s[0].identity, &channels, at)
-                .unwrap()
-                .unwrap()
+            crate::several::status_of_messages(&s[0], &channels, at).unwrap()
         };
         let held_send = |at: i64| {
             matches!(

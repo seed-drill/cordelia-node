@@ -750,6 +750,13 @@ pub const INDEX_LINE_MAX_PUT_BACKS: u32 = 3;
 pub const INDEX_LINE_LOOK_SECS: i64 = 60;
 pub const INDEX_LINE_LOOK_GAP_SECS: i64 = 30;
 
+/// The most files that a device keeps by name, for each device's key, of
+/// those under an entry that no version of Cordelia writes (decision
+/// 2026-10-04 §2.3). Primitive: 64. The person acts on the device, and not
+/// on each file: past it the notice says that there are more.
+/// Rationale: parameter-rationale.md §12.
+pub const PLANTED_NOTED_MAX: usize = 64;
+
 /// The largest revision an entry may carry: 2^53 - 1.
 /// A revision is chosen by whoever writes the entry. Unbounded, one writer
 /// could set it so high that the next revision overflows and the name can
@@ -1542,6 +1549,11 @@ pub const MAX_FILE_ARRIVALS: usize = 1024;
 /// 2). It is for a carry that a person asks for.
 pub const LEFT_SECRET_KEPT_DAYS: u32 = 90;
 
+/// How long a node keeps the copy of its database from before an upgrade
+/// changed it (decision 2026-12-24 (a copy before a step), rule 2): 7 days,
+/// by a time that another node agreed to (parameter-rationale.md §16).
+pub const COPY_BEFORE_A_STEP_SECS: i64 = 7 * 24 * 60 * 60;
+
 /// The first part of the name, in the personal channel, of a device's word
 /// that it has applied a statement (decision 2026-10-04 §8). The device's
 /// key follows it, as a device's key is written: each device has a slot of
@@ -1842,7 +1854,9 @@ pub const RELAY_NO_ROOM_WARN_INTERVAL_SECS: u64 = ENTRY_CHANNEL_SWEEP_INTERVAL_S
 /// shorter interval writes no more rows in an hour, in smaller batches. A
 /// time on disk, and what a listed relay is told of it, lags the last use
 /// by at most this and the step; a relay that stops uncleanly loses at
-/// most this much of its uses, against ENTRY_CHANNEL_UNUSED_DAYS.
+/// most this much of its uses, against ENTRY_CHANNEL_UNUSED_DAYS. In the
+/// same hold of the lock it counts what it holds, for the metrics listener
+/// (#105).
 pub const RELAY_USES_WRITE_INTERVAL_SECS: u64 = 60;
 
 /// How often a relay looks at its store's write-ahead log, in a take of
@@ -2668,6 +2682,11 @@ pub const AGENT_MESSAGE_SUBJECT_CHARS: usize = 80;
 /// and an owner and a repository of usual lengths.
 pub const AGENT_MESSAGE_AGENT_NAME_CHARS: usize = 48;
 
+/// The `schema` of the object that a person's display reads (decision
+/// 2026-12-26 (a display), section 2). It goes up where a field goes away
+/// or comes to mean something else, and stays where one is added.
+pub const AGENT_MESSAGE_DISPLAY_SCHEMA: u32 = 1;
+
 /// How long `cordelia msg summary` has, in all, from the moment it reads
 /// its clock (decision 2026-10-09 §4.1): a hook runs on every prompt, and
 /// must never hold an agent up.
@@ -2789,12 +2808,12 @@ const _: () = assert!(2 * AGENT_MESSAGE_NUMBER_MAX + 1 < REV_BAND_HALF);
 pub const LOAD_HISTOGRAM_BUCKETS: usize = 25;
 
 /// The lengths, in milliseconds, past which a wait or a hold of the lock
-/// is counted apart (decision 2026-10-22 §1.2, §7.3): 5 and 50 ms, the
-/// counts of §1.2 and bar 4 (c); 10 ms, bar 4 (a)'s wait at p99, which a
-/// kind meets where at most 1% of its waits are over 10 ms; 100 ms, a
-/// device's waits of bar 5; and 250 ms, which bar 4 (c) holds every write
-/// under.
-pub const LOCK_COUNTED_OVER_MS: [u64; 5] = [5, 10, 50, 100, 250];
+/// is counted apart (decision 2026-10-22 §1.2, §7.3): 1 ms, bar 4 (b)'s
+/// hold at p99, and 10 ms, bar 4 (a)'s wait at p99, each of which a kind
+/// meets where at most 1% of its takes are over it; 5 and 50 ms, the
+/// counts of §1.2 and bar 4 (c); 100 ms, a device's waits of bar 5; and
+/// 250 ms, which bar 4 (c) holds every write under.
+pub const LOCK_COUNTED_OVER_MS: [u64; 6] = [1, 5, 10, 50, 100, 250];
 
 /// The relays that a node counts apart, each by its key (decision
 /// 2026-10-22 §1.2): a device's requests to each relay, and the closures
@@ -2816,6 +2835,95 @@ pub const LOCK_TIMING_COST_MAX_NANOS: u64 = LOCK_HOLD_MEDIAN_NANOS / 100;
 // is over 16 s, and 2^23 µs is not.
 const _: () = assert!(1u64 << (LOAD_HISTOGRAM_BUCKETS - 1) >= 16_000_000);
 const _: () = assert!(1u64 << (LOAD_HISTOGRAM_BUCKETS - 2) < 16_000_000);
+
+// ── The checks that passed, remembered (parameter-rationale.md §16) ──
+
+/// The label under which a signature that held is remembered: a hash of
+/// this label, the key, the length of the message, the message and the
+/// signature. Each kind of thing remembered has a label of its own, so that
+/// no two kinds are ever one hash. It is of this program's memory alone:
+/// nothing is sent, stored or signed under it, or under the two after it.
+pub const LABEL_REMEMBERED_SIGNATURE: &[u8] = b"cordelia remembered signature";
+
+/// The label under which a usable public key is remembered: a hash of this
+/// label and the key.
+pub const LABEL_REMEMBERED_KEY: &[u8] = b"cordelia remembered key";
+
+/// The label under which a channel's ID is remembered: a hash of this label
+/// and the channel's secret.
+pub const LABEL_REMEMBERED_CHANNEL: &[u8] = b"cordelia remembered channel";
+
+/// The label under which the ID of an entry is remembered: a hash of this
+/// label and every part of the entry but its content, both its signatures
+/// among them.
+pub const LABEL_REMEMBERED_ENTRY: &[u8] = b"cordelia remembered entry";
+
+/// The signatures that held, remembered by a hash each while the program
+/// runs, so that the same one is not checked again. Where there is no room
+/// for one more, all are dropped, and each is checked again when asked.
+/// Derived: seven eighths of 2^14, as many as a table of 2^14 places takes:
+/// about 540 KB.
+pub const SIGNATURES_REMEMBERED: usize = (1 << 14) / 8 * 7;
+
+/// The usable public keys remembered so, each with its X25519 form: the
+/// keys of devices, and the IDs of channels, which are keys.
+/// Derived: seven eighths of 2^12, as many as a table of 2^12 places takes:
+/// about 270 KB.
+pub const KEYS_REMEMBERED: usize = (1 << 12) / 8 * 7;
+
+/// The channel IDs remembered so, each by a hash of the channel's secret.
+/// Derived: seven eighths of 2^10, as many as a table of 2^10 places takes:
+/// about 70 KB.
+pub const CHANNEL_IDS_REMEMBERED: usize = (1 << 10) / 8 * 7;
+
+/// The IDs of entries remembered so: those of the change entries that a
+/// device keeps, of which there are eight at the most.
+/// Derived: seven eighths of 2^4, as many as a table of 2^4 places takes:
+/// about 1 KB.
+pub const ENTRY_IDS_REMEMBERED: usize = (1 << 4) / 8 * 7;
+
+/// The long contents of entries whose SHA-256 is remembered so, each by its
+/// very bytes: the change entries that a device keeps, of which there are eight
+/// at the most, and as many long files again. The one asked for longest ago
+/// goes first.
+/// Derived: at most CHANGE_ENTRY_BYTES each, 1 MB in all.
+pub const CONTENTS_REMEMBERED: usize = 16;
+
+/// The shortest content that is remembered so: a change entry of the old
+/// layout. To hash a shorter one costs little.
+pub const LONG_CONTENT_BYTES: usize = OLD_CHANGE_ENTRY_BYTES;
+
+/// The most seconds between two writes of a sync cycle's report to the
+/// database while the node runs, where the cycles say the same: a report
+/// that says something else is written at once. So after a restart the last
+/// cycle's time is at most this much older than it was.
+pub const SYNC_REPORT_WRITE_SECS: i64 = 60;
+
+/// For how long, in seconds, a personal node gives again an answer to a
+/// status that it worked out, while no row of its database has changed and
+/// nothing else that the answer is made of but the clock. So an age or an
+/// uptime in it is this much old at the most.
+pub const STATUS_ANSWER_KEPT_SECS: u64 = 2;
+
+/// For how long, in seconds, a personal node gives again three parts of a
+/// status that it worked out (what waits at the relays, the messages and the
+/// shared channels), while no row of its database has changed and nothing else
+/// that they are made of but the clock. So what the clock alone changes in them
+/// is this much late at the most, and STATUS_ANSWER_KEPT_SECS more.
+pub const STATUS_PARTS_STAND_SECS: u64 = 60;
+
+/// The statements that a connection to the database keeps prepared, by
+/// their text: SQLite would work each out again at each read. Past it the
+/// one that was used longest ago goes.
+pub const STATEMENTS_KEPT_PREPARED: usize = 128;
+
+// Every key of every shared channel that a device can hold is remembered
+// at once, with as many again for its own channels and devices.
+const _: () = assert!(KEYS_REMEMBERED >= 2 * SHARED_MAX_CHANNELS * SHARED_MAX_KEYS);
+// Both signatures of one entry of each of those keys are, and more than
+// as many again.
+const _: () = assert!(SIGNATURES_REMEMBERED >= 2 * 2 * SHARED_MAX_CHANNELS * SHARED_MAX_KEYS);
+
 // ── A shared channel, for messages between people (decision 2026-10-10) ─
 
 /// The label a shared channel's secret is derived under, from its seed
@@ -3254,9 +3362,9 @@ const _: () = {
         i += 1;
     }
 };
-// Bar 4 (a)'s 10 ms is counted: it falls inside the bucket of 8,193 to
-// 16,384 µs, which the histogram cannot read against it (decision
-// 2026-10-22 §3, bar 4).
+// Bar 4 (a)'s 10 ms and (b)'s 1 ms are counted: each falls inside a bucket
+// (8,193 to 16,384 µs, and 513 to 1,024 µs), which the histogram cannot
+// read against it (decision 2026-10-22 §3, bar 4).
 const _: () = {
     let mut i = 0;
     while LOCK_COUNTED_OVER_MS[i] != 10 {
@@ -3264,6 +3372,7 @@ const _: () = {
     }
     assert!(LOCK_COUNTED_OVER_MS[i] * 1000 > 1 << 13);
     assert!(LOCK_COUNTED_OVER_MS[i] * 1000 < 1 << 14);
+    assert!(LOCK_COUNTED_OVER_MS[0] == 1);
 };
 
 // ── The hybrid seal (decision 2026-12-16 (post-quantum seals)) ─────────
@@ -3392,7 +3501,7 @@ const _: () = assert!(KEM_ENTRY_CONTENT_BYTES.is_power_of_two());
 const _: () = assert!(KEM_KEYS_READ_PER_PASS >= 1);
 
 /// Every label above, for the tests that set one against another.
-pub const LABELS: [&[u8]; 41] = [
+pub const LABELS: [&[u8]; 45] = [
     LABEL_ENTRY_KEY,
     LABEL_SLOT_KEY,
     LABEL_CHANNEL_SIGN,
@@ -3434,6 +3543,10 @@ pub const LABELS: [&[u8]; 41] = [
     LABEL_KEM_SEED,
     LABEL_KEM_KEY,
     LABEL_KEY_CHANNEL,
+    LABEL_REMEMBERED_SIGNATURE,
+    LABEL_REMEMBERED_KEY,
+    LABEL_REMEMBERED_CHANNEL,
+    LABEL_REMEMBERED_ENTRY,
 ];
 
 // ── Secrets (decision 2026-12-22 (secrets)) ─────────────────────────
@@ -4393,7 +4506,7 @@ mod tests {
         assert_eq!(LABEL_CHANNEL_PROOF, b"cordelia v2 proof");
         assert_eq!(SESSION_VALUE_BYTES, 32);
         assert!(LABELS.contains(&LABEL_CHANNEL_PROOF));
-        assert_eq!(LABELS.len(), 41);
+        assert_eq!(LABELS.len(), 45);
     }
 
     /// What the commands a person types go by: the place of a device's
@@ -5101,6 +5214,7 @@ mod tests {
         assert_eq!(AGENT_MESSAGE_SUBJECT_CHARS, 80);
         assert_eq!(AGENT_MESSAGE_AGENT_NAME_CHARS, 48);
         assert_eq!(AGENT_MESSAGE_SUMMARY_WAIT_MS, 100);
+        assert_eq!(AGENT_MESSAGE_DISPLAY_SCHEMA, 1);
         assert_eq!(AGENT_MESSAGE_HOOK_INPUT_WAIT_MS, 20);
         assert_eq!(AGENT_MESSAGE_HOOK_INPUT_MAX_BYTES, 65_536);
         // The wait for a hook's input is within the summary's time.
@@ -5113,14 +5227,39 @@ mod tests {
         );
     }
 
+    /// The checks that passed, remembered (parameter-rationale.md §16): each
+    /// bound fills a table of a power of two to seven eighths, past which
+    /// the table would grow to twice its size.
+    #[test]
+    fn test_the_checks_that_are_remembered() {
+        assert_eq!(SIGNATURES_REMEMBERED, 14_336);
+        assert_eq!(KEYS_REMEMBERED, 3_584);
+        assert_eq!(CHANNEL_IDS_REMEMBERED, 896);
+        assert_eq!(ENTRY_IDS_REMEMBERED, 14);
+        assert_eq!(CONTENTS_REMEMBERED * CHANGE_ENTRY_BYTES, 1 << 20);
+        assert_eq!(LONG_CONTENT_BYTES, 32 * 1024);
+        assert_eq!(STATEMENTS_KEPT_PREPARED, 128);
+        assert_eq!(STATUS_ANSWER_KEPT_SECS, 2);
+        assert_eq!(STATUS_PARTS_STAND_SECS, 60);
+        assert_eq!(SYNC_REPORT_WRITE_SECS, 60);
+        for label in [
+            LABEL_REMEMBERED_SIGNATURE,
+            LABEL_REMEMBERED_KEY,
+            LABEL_REMEMBERED_CHANNEL,
+            LABEL_REMEMBERED_ENTRY,
+        ] {
+            assert_eq!(LABELS.iter().filter(|one| **one == label).count(), 1);
+        }
+    }
+
     /// The counters of the scale test (decision 2026-10-22 §1.1, §1.2):
     /// histograms from 1 µs to 16 s by powers of two; the waits and holds
-    /// counted past 5, 10, 50, 100 and 250 ms; the relays counted apart; and
-    /// the bar on what timing a take costs, 1% of the median hold.
+    /// counted past 1, 5, 10, 50, 100 and 250 ms; the relays counted apart;
+    /// and the bar on what timing a take costs, 1% of the median hold.
     #[test]
     fn test_the_counters_of_the_scale_test_decision_2026_10_22_1_2() {
         assert_eq!(LOAD_HISTOGRAM_BUCKETS, 25);
-        assert_eq!(LOCK_COUNTED_OVER_MS, [5, 10, 50, 100, 250]);
+        assert_eq!(LOCK_COUNTED_OVER_MS, [1, 5, 10, 50, 100, 250]);
         assert_eq!(LOAD_RELAYS_COUNTED, 16);
         assert_eq!(LOCK_HOLD_MEDIAN_NANOS, 12_000);
         assert_eq!(LOCK_TIMING_COST_MAX_NANOS, 120);
@@ -5130,10 +5269,13 @@ mod tests {
             assert!(ms * 1000 < 1 << (LOAD_HISTOGRAM_BUCKETS - 1));
         }
         assert!(LOCK_COUNTED_OVER_MS.windows(2).all(|w| w[0] < w[1]));
-        // Bar 4 (a)'s 10 ms is counted, and lies inside a bucket (from
-        // 8,193 to 16,384 µs) that cannot be read against it.
-        assert!(LOCK_COUNTED_OVER_MS.contains(&10));
-        assert!(!(10_000u64).is_power_of_two());
+        // Bar 4 (a)'s 10 ms and (b)'s 1 ms are counted, and lie inside
+        // buckets (from 8,193 to 16,384 µs, and from 513 to 1,024 µs) that
+        // cannot be read against them.
+        for (ms, bucket) in [(10u64, 8_193..16_384), (1, 513..1_024)] {
+            assert!(LOCK_COUNTED_OVER_MS.contains(&ms));
+            assert!(bucket.contains(&(ms * 1000)));
+        }
         // A device's relays by default, and those a word names, are
         // counted apart.
         const { assert!(REACHED_WORD_MAX_RELAYS < LOAD_RELAYS_COUNTED) };
@@ -5161,7 +5303,7 @@ mod tests {
                 String::from_utf8_lossy(label)
             );
         }
-        assert_eq!(LABELS.len(), 41);
+        assert_eq!(LABELS.len(), 45);
     }
 
     /// The five labels of the hybrid seal and a device's ML-KEM key are

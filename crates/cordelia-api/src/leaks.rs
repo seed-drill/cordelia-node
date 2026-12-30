@@ -389,6 +389,20 @@ impl Leaks {
         (since.elapsed() >= LONG).then(|| file.path().display().to_string())
     }
 
+    /// What an answer to a status reads of this that is in no row: whether
+    /// there is no key, and [`Self::checking_long`]. How long ago a file was
+    /// checked is the clock's.
+    pub(crate) fn said_now(&self) -> (bool, Option<String>) {
+        let no_key = self.inner().key.is_none();
+        (no_key, self.checking_long())
+    }
+
+    /// The check of `file` began a while ago, and goes on.
+    #[cfg(test)]
+    pub(crate) fn checks_for_long(&self, file: &File) {
+        self.inner().checking = Some((file.clone(), Instant::now() - LONG));
+    }
+
     /// For how long no memory file was checked: none while one is, and `None`
     /// where none was since the node started. A cycle that checks many files
     /// takes its time, and has not stalled.

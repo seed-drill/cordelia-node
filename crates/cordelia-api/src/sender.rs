@@ -66,6 +66,13 @@ pub enum Refused {
     /// The device does not stand applied (step 4).
     #[error("this device is not one of the person's devices now")]
     NotApplied,
+    /// The device stands applied, and sends nothing until it has dealt with a
+    /// change that it was answered with (step 4; decision 2026-12-24 (no clean
+    /// break), rule 9). A message is refused, and not kept for later: it would
+    /// wait in the channel of the change that the device then leaves, and a
+    /// change carries no message over.
+    #[error(transparent)]
+    HeldBack(crate::state::HeldBack),
     /// Sync is off, and so are messages (step 5, C12).
     #[error("sync is off on this device, and so are messages")]
     SyncOff,
@@ -181,7 +188,7 @@ pub enum Refused {
     /// A reset of the shared channel was read there, and the person has
     /// neither left it nor stayed (decision 2026-10-24, rule 26).
     #[error("the shared channel was reset")]
-    Paused(crate::shared_anew::Pause),
+    Paused(Box<crate::shared_anew::Pause>),
     /// A reply to a message of a channel this person moved away from
     /// (decision 2026-10-10 §5.5).
     #[error("message {id} is from a channel that was reset")]
@@ -193,6 +200,7 @@ impl Refused {
     pub fn word(&self) -> &'static str {
         match self {
             Self::NotApplied => "not_applied",
+            Self::HeldBack(_) => "held_back",
             Self::SyncOff => "sync_off",
             Self::NoPlace => "no_place",
             Self::NotMapped => "not_mapped",
@@ -263,6 +271,9 @@ pub struct At {
     /// For a send to a shared channel: whether any relay of its card is, by
     /// key, one of the device's own (§8.3).
     pub shared_reached: bool,
+    /// Why the device sends nothing now, where a change waits to be dealt with
+    /// (`OwnChannels::held_back`).
+    pub held_back: Option<crate::state::HeldBack>,
 }
 
 /// Where a message goes (decision 2026-10-10 §4.2): one of two kinds, and
@@ -501,6 +512,9 @@ fn sends(
     // 4. The device.
     if stands(conn)? != Stands::Applied {
         return refused(Refused::NotApplied);
+    }
+    if let Some(why) = at.held_back {
+        return refused(Refused::HeldBack(why));
     }
     // 5. Sync.
     if meta::get(conn, meta::SYNC_CLAUDE_DIR)
@@ -1199,6 +1213,7 @@ mod tests {
             per_folder_per_hour: AGENT_MESSAGES_PER_FOLDER_PER_HOUR,
             shared_fetched: false,
             shared_reached: false,
+            held_back: None,
         }
     }
 
@@ -1252,6 +1267,7 @@ mod tests {
         let asked = crate::messages::LogAsked {
             folder: None,
             since: None,
+            read: false,
             mark,
             fetched: true,
         };
@@ -1780,6 +1796,7 @@ mod tests {
             per_folder_per_hour: 0,
             shared_fetched: false,
             shared_reached: false,
+            held_back: None,
         };
         // Step 9's own words are a later slice's: the lookup of a reply
         // here refuses with this, which `send` gives back as it is.
@@ -2731,14 +2748,8 @@ mod tests {
             .unwrap();
         assert_eq!(counted.not_messages, 79);
         // The status says the same, from the same count (§8).
-        let status = crate::messages::status_of(
-            &s[2].conn,
-            &s[2].identity,
-            &crate::state::OwnChannels::default(),
-            later,
-        )
-        .unwrap()
-        .unwrap();
+        let channels = crate::state::OwnChannels::default();
+        let status = crate::several::status_of_messages(&s[2], &channels, later).unwrap();
         assert_eq!(status.refused_for_room, 1);
         assert_eq!(status.filled_by, Some(("device 1".into(), 81)));
 

@@ -598,7 +598,11 @@ mod tests {
             let _pull = taking(Kind::Pull);
             drop(lock.lock().unwrap());
         }
-        let said = crate::load::render(&crate::load::Load::default(), lock.times(), 0.0);
+        let said = crate::load::render(
+            &crate::load::Load::default(),
+            lock.times(),
+            crate::load::Ran::default(),
+        );
         let value = |key: &str| {
             said.lines()
                 .find_map(|line| line.strip_prefix(key)?.strip_prefix(' '))
@@ -666,11 +670,10 @@ mod tests {
         let wait = lock.times().wait(Kind::Api);
         assert_eq!(wait.count, 1);
         assert!(wait.max_micros >= 100_000, "{wait:?}");
-        assert_eq!(
-            wait.over,
-            [1, 1, 1, 1, 0],
-            "a wait over 100 ms, as bar 5 counts"
-        );
+        // Over 100 ms, as bar 5 counts. By how much is the machine's to
+        // say: a sleep can last longer than was asked, and on GitHub's Macs
+        // this wait was over 250 ms each time.
+        assert_eq!(wait.over_ms(100), Some(1), "{wait:?}");
         assert_eq!(lock.times().given_up(Kind::Api), 0);
 
         let holder = held_for(&lock, 400);

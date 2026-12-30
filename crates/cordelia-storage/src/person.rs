@@ -49,9 +49,11 @@ use std::fmt;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::db::Prepared;
+
 use cordelia_core::CordeliaError;
 use cordelia_core::protocol::{LEFT_SECRET_KEPT_DAYS, MAX_KNOWN_HOLDERS, MAX_KNOWN_REMOVED};
-use cordelia_crypto::entry::{CheckedEntry, Entry};
+use cordelia_crypto::entry::{CheckedEntry, Entry, Outside};
 
 /// How long a secret that was left is kept, in seconds.
 const KEPT_SECS: i64 = LEFT_SECRET_KEPT_DAYS as i64 * 24 * 60 * 60;
@@ -185,7 +187,7 @@ pub struct HeldName {
 /// `None` where it follows no phrase.
 pub fn person(conn: &Connection) -> Result<Option<Person>, CordeliaError> {
     let row: Option<(String, Following, Vec<u8>)> = conn
-        .query_row(
+        .one_row(
             "SELECT state, phrase_key, statement_key, phrase_channel, statement FROM person",
             [],
             |row| {
@@ -277,7 +279,7 @@ pub fn forget_person(conn: &Connection) -> Result<bool, CordeliaError> {
 /// ahead of a newer one.
 pub fn secrets(conn: &Connection) -> Result<Vec<Secret>, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT number, secret, left_at FROM person_secrets
              ORDER BY left_at IS NOT NULL, number DESC, secret DESC",
         )
@@ -303,13 +305,16 @@ pub fn applied_secret(conn: &Connection) -> Result<Option<Secret>, CordeliaError
 
 /// The device applies the secret of statement `number`: the one it had
 /// applied is kept as left at `now`, and this one is the applied one. Both
-/// happen, or neither.
+/// happen, or neither. Each change of the person's devices that this device
+/// applies comes through here, so the copy from before an upgrade goes
+/// (decision 2026-12-24 (a copy before a step), rule 3).
 pub fn apply_secret(
     conn: &Connection,
     number: u64,
     secret: &[u8; 32],
     now: i64,
 ) -> Result<(), CordeliaError> {
+    crate::before_step::taken_away(conn);
     conn.execute_batch("SAVEPOINT person_secret")
         .map_err(storage)?;
     let applied = (|| {
@@ -330,11 +335,7 @@ pub fn apply_secret(
     })()
     .map(|_| ())
     .map_err(storage);
-    let end = match applied {
-        Ok(()) => "RELEASE person_secret",
-        Err(_) => "ROLLBACK TO person_secret; RELEASE person_secret",
-    };
-    conn.execute_batch(end).map_err(storage)?;
+    crate::db::end_savepoint(conn, "person_secret", applied.is_ok()).map_err(storage)?;
     applied
 }
 
@@ -382,6 +383,7 @@ pub fn forget_left_secrets(conn: &Connection, now: i64) -> Result<usize, Cordeli
 /// leaves the phrase it followed, and starts afresh under another
 /// (decision 2026-10-04 §4.2, §5.1). Returns how many were forgotten.
 pub fn forget_secrets(conn: &Connection) -> Result<usize, CordeliaError> {
+    crate::before_step::taken_away(conn);
     crate::entries::forget_all_swept(conn)?;
     conn.execute("DELETE FROM person_secrets", [])
         .map_err(storage)
@@ -393,11 +395,34 @@ pub fn forget_secrets(conn: &Connection) -> Result<usize, CordeliaError> {
 /// whoever reads it checks it. On a device that has stopped, the entry
 /// that stopped it; on a closed one, the change it applied last.
 pub fn followed_entry(conn: &Connection) -> Result<Option<Entry>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT channel, slot, author, rev, content, author_sig, channel_sig
          FROM person_change_entries WHERE followed = 1",
         [],
         entry_from_row,
+    )
+    .optional()
+    .map_err(storage)
+}
+
+/// [`followed_entry`], but for its content, which is not read.
+pub fn followed_outside(conn: &Connection) -> Result<Option<Outside>, CordeliaError> {
+    conn.one_row(
+        "SELECT channel, slot, author, rev, length(content), author_sig, channel_sig
+         FROM person_change_entries WHERE followed = 1",
+        [],
+        |row| {
+            Ok(Outside {
+                channel: row.get(0)?,
+                slot: row.get(1)?,
+                author: row.get(2)?,
+                rev: row.get::<_, i64>(3)?.max(0) as u64,
+                delete: false,
+                content_bytes: row.get::<_, i64>(4)?.max(0) as u64,
+                author_signature: row.get(5)?,
+                channel_signature: row.get(6)?,
+            })
+        },
     )
     .optional()
     .map_err(storage)
@@ -431,11 +456,7 @@ pub fn keep_followed(conn: &Connection, entry: &CheckedEntry) -> Result<(), Cord
     let kept = conn
         .execute("DELETE FROM person_change_entries WHERE followed = 1", [])
         .and_then(|_| insert_entry(conn, entry, None));
-    let end = match kept {
-        Ok(()) => "RELEASE person_followed",
-        Err(_) => "ROLLBACK TO person_followed; RELEASE person_followed",
-    };
-    conn.execute_batch(end).map_err(storage)?;
+    crate::db::end_savepoint(conn, "person_followed", kept.is_ok()).map_err(storage)?;
     kept.map_err(storage)
 }
 
@@ -468,7 +489,7 @@ fn insert_entry(
 /// of two at one number the one set aside first.
 pub fn set_aside_entries(conn: &Connection) -> Result<Vec<SetAside>, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT place, set_aside_at, channel, slot, author, rev, content, author_sig,
                     channel_sig
              FROM person_change_entries WHERE followed = 0
@@ -508,7 +529,7 @@ pub fn set_aside(conn: &Connection, entry: &CheckedEntry, now: i64) -> Result<i6
         ));
     }
     let kept: bool = conn
-        .query_row(
+        .one_row(
             "SELECT EXISTS(SELECT 1 FROM person_change_entries
                            WHERE author_sig = ?1 AND channel_sig = ?2)",
             params![
@@ -607,7 +628,7 @@ pub fn note_change(
 ) -> Result<bool, CordeliaError> {
     let number = i64::try_from(number).unwrap_or(i64::MAX);
     let had: Option<Option<i64>> = conn
-        .query_row(
+        .one_row(
             "SELECT made_at FROM person_change_times WHERE number = ?1 AND hash = ?2",
             params![number, hash.as_slice()],
             |row| row.get(0),
@@ -657,7 +678,7 @@ pub fn note_change(
 /// and hash. A list that does not read as one is taken as not noted.
 pub fn changes_noted(conn: &Connection) -> Result<Vec<NotedChange>, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT t.number, t.hash, t.made_at, l.removed, l.chain, l.devices, l.commitment
              FROM person_change_times t
              LEFT JOIN person_change_times_lists l ON l.number = t.number AND l.hash = t.hash
@@ -725,7 +746,7 @@ pub fn change_time(
     number: u64,
     hash: &[u8; 16],
 ) -> Result<Option<Option<i64>>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT made_at FROM person_change_times WHERE number = ?1 AND hash = ?2",
         params![i64::try_from(number).unwrap_or(i64::MAX), hash.as_slice()],
         |row| row.get(0),
@@ -761,7 +782,7 @@ pub fn judged_kept(conn: &Connection) -> Result<(), CordeliaError> {
 /// them.
 pub fn additions(conn: &Connection) -> Result<Vec<KeptAddition>, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT seen, record, key, adder, counted, seen_at FROM person_additions
              ORDER BY seen ASC",
         )
@@ -883,7 +904,7 @@ pub fn keep_removed(
     let mut kept = 0;
     for key in keys {
         let held: bool = conn
-            .query_row(
+            .one_row(
                 "SELECT EXISTS(SELECT 1 FROM person_removed_keys WHERE key = ?1)",
                 params![key.as_slice()],
                 |row| row.get(0),
@@ -947,7 +968,7 @@ pub fn keep_by_answer(conn: &Connection, key: &[u8; 32], number: u64) -> Result<
 /// Whether the person said, at the terminal of a recovery made on this
 /// device, that `key` is a device they still have ([`keep_by_answer`]).
 pub fn is_kept_by_answer(conn: &Connection, key: &[u8; 32]) -> Result<bool, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT EXISTS(SELECT 1 FROM person_removed_keys_spared WHERE key = ?1)",
         params![key.as_slice()],
         |row| row.get(0),
@@ -963,7 +984,7 @@ pub type RemovedBy = ([u8; 32], Option<[u8; 32]>);
 /// removed key whose record added it where rule 6 removed it.
 pub fn removed_with_adders(conn: &Connection) -> Result<Vec<RemovedBy>, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT k.key, b.added_by FROM person_removed_keys k
              LEFT JOIN person_removed_keys_by b ON b.key = k.key ORDER BY k.key ASC",
         )
@@ -976,7 +997,7 @@ pub fn removed_with_adders(conn: &Connection) -> Result<Vec<RemovedBy>, Cordelia
 
 /// How many keys the device keeps as removed.
 fn removed_count(conn: &Connection) -> Result<usize, CordeliaError> {
-    conn.query_row("SELECT COUNT(*) FROM person_removed_keys", [], |row| {
+    conn.one_row("SELECT COUNT(*) FROM person_removed_keys", [], |row| {
         row.get::<_, i64>(0)
     })
     .map(|count| count.max(0) as usize)
@@ -986,7 +1007,7 @@ fn removed_count(conn: &Connection) -> Result<usize, CordeliaError> {
 /// Every key the device keeps as removed, in order of key.
 pub fn removed_keys(conn: &Connection) -> Result<Vec<[u8; 32]>, CordeliaError> {
     let mut stmt = conn
-        .prepare("SELECT key FROM person_removed_keys ORDER BY key ASC")
+        .prepare_cached("SELECT key FROM person_removed_keys ORDER BY key ASC")
         .map_err(storage)?;
     let rows = stmt.query_map([], |row| row.get(0)).map_err(storage)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(storage)
@@ -996,7 +1017,7 @@ pub fn removed_keys(conn: &Connection) -> Result<Vec<[u8; 32]>, CordeliaError> {
 /// came to know that it was.
 pub fn removed_keys_seen(conn: &Connection) -> Result<Vec<([u8; 32], i64)>, CordeliaError> {
     let mut stmt = conn
-        .prepare("SELECT key, seen_at FROM person_removed_keys ORDER BY key ASC")
+        .prepare_cached("SELECT key, seen_at FROM person_removed_keys ORDER BY key ASC")
         .map_err(storage)?;
     let rows = stmt
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -1024,7 +1045,7 @@ pub fn keep_holder(
 ) -> Result<bool, CordeliaError> {
     let number = i64::try_from(number).unwrap_or(i64::MAX);
     let held: bool = conn
-        .query_row(
+        .one_row(
             "SELECT EXISTS(SELECT 1 FROM person_holders
                            WHERE number = ?1 AND hash = ?2 AND key = ?3)",
             params![number, hash.as_slice(), key.as_slice()],
@@ -1035,7 +1056,7 @@ pub fn keep_holder(
         return Ok(false);
     }
     let count: i64 = conn
-        .query_row(
+        .one_row(
             "SELECT COUNT(*) FROM person_holders WHERE number = ?1 AND hash = ?2",
             params![number, hash.as_slice()],
             |row| row.get(0),
@@ -1067,7 +1088,9 @@ pub fn holders(
     hash: &[u8; 16],
 ) -> Result<Vec<[u8; 32]>, CordeliaError> {
     let mut stmt = conn
-        .prepare("SELECT key FROM person_holders WHERE number = ?1 AND hash = ?2 ORDER BY key ASC")
+        .prepare_cached(
+            "SELECT key FROM person_holders WHERE number = ?1 AND hash = ?2 ORDER BY key ASC",
+        )
         .map_err(storage)?;
     let rows = stmt
         .query_map(
@@ -1086,7 +1109,7 @@ pub fn holders_past_bound(
     number: u64,
     hash: &[u8; 16],
 ) -> Result<bool, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT EXISTS(SELECT 1 FROM person_holders_past WHERE number = ?1 AND hash = ?2)",
         params![i64::try_from(number).unwrap_or(i64::MAX), hash.as_slice()],
         |row| row.get(0),
@@ -1111,7 +1134,7 @@ pub fn forget_holders_but(
     let mut gone = 0;
     for table in ["person_holders", "person_holders_past"] {
         let mut stmt = conn
-            .prepare(&format!("SELECT DISTINCT number, hash FROM {table}"))
+            .prepare_cached(&format!("SELECT DISTINCT number, hash FROM {table}"))
             .map_err(storage)?;
         let held = stmt
             .query_map([], |row| {
@@ -1178,7 +1201,7 @@ pub fn forget_removals(conn: &Connection) -> Result<(), CordeliaError> {
 /// Every name the device holds, in order of name.
 pub fn names(conn: &Connection) -> Result<Vec<HeldName>, CordeliaError> {
     let mut stmt = conn
-        .prepare("SELECT name, channel, held_at FROM person_names ORDER BY name ASC")
+        .prepare_cached("SELECT name, channel, held_at FROM person_names ORDER BY name ASC")
         .map_err(storage)?;
     let rows = stmt
         .query_map([], |row| {
@@ -1232,14 +1255,19 @@ pub fn move_name(conn: &Connection, name: &str, channel: &[u8; 32]) -> Result<()
 
 /// Hold a name no longer. Returns whether it was held.
 pub fn drop_name(conn: &Connection, name: &str) -> Result<bool, CordeliaError> {
-    conn.execute("DELETE FROM person_names WHERE name = ?1", params![name])
-        .map(|rows| rows > 0)
-        .map_err(storage)
+    let held = conn
+        .execute("DELETE FROM person_names WHERE name = ?1", params![name])
+        .map_err(storage)?
+        > 0;
+    if held {
+        crate::before_step::taken_away(conn);
+    }
+    Ok(held)
 }
 
 /// The channel, in the current generation, of a name the device holds.
 pub fn channel_of_name(conn: &Connection, name: &str) -> Result<Option<[u8; 32]>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT channel FROM person_names WHERE name = ?1",
         params![name],
         |row| row.get(0),
@@ -1253,7 +1281,7 @@ pub fn name_of_channel(
     conn: &Connection,
     channel: &[u8; 32],
 ) -> Result<Option<String>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT name FROM person_names WHERE channel = ?1",
         params![channel.as_slice()],
         |row| row.get(0),
@@ -1280,7 +1308,9 @@ pub struct NameBefore {
 /// key that had listed it, in order of name and then of key.
 pub fn names_before(conn: &Connection) -> Result<Vec<NameBefore>, CordeliaError> {
     let mut stmt = conn
-        .prepare("SELECT name, said_by, left_at FROM person_names_before ORDER BY name, said_by")
+        .prepare_cached(
+            "SELECT name, said_by, left_at FROM person_names_before ORDER BY name, said_by",
+        )
         .map_err(storage)?;
     let rows = stmt
         .query_map([], |row| {
@@ -1395,7 +1425,7 @@ fn handed_over_from_row(row: &rusqlite::Row) -> rusqlite::Result<HandedOver> {
 /// What the device keeps of the last hand-over it made for `key`. `None`
 /// where it has made none for it.
 pub fn handed_over(conn: &Connection, key: &[u8; 32]) -> Result<Option<HandedOver>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT key, channel, rev, made_at, held, parts_of FROM person_hand_overs WHERE key = ?1",
         params![key.as_slice()],
         handed_over_from_row,
@@ -1408,7 +1438,7 @@ pub fn handed_over(conn: &Connection, key: &[u8; 32]) -> Result<Option<HandedOve
 /// order of the time each says it was made.
 pub fn hand_overs_held(conn: &Connection) -> Result<Vec<HandedOver>, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT key, channel, rev, made_at, held, parts_of FROM person_hand_overs
              WHERE held = 1 ORDER BY made_at ASC, key ASC",
         )
@@ -1421,7 +1451,7 @@ pub fn hand_overs_held(conn: &Connection) -> Result<Vec<HandedOver>, CordeliaErr
 /// in order of key.
 pub fn hand_overs_gone(conn: &Connection) -> Result<Vec<HandedOver>, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT key, channel, rev, made_at, held, parts_of FROM person_hand_overs
              WHERE held = 0 ORDER BY key ASC",
         )

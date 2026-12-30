@@ -39,6 +39,8 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::db::Prepared;
+
 use cordelia_core::CordeliaError;
 use cordelia_core::protocol::{ENTRY_OVERHEAD_BYTES, entry_cost};
 use cordelia_crypto::entry::{CheckedEntry, Entry};
@@ -91,11 +93,7 @@ pub fn store(conn: &Connection, entry: &CheckedEntry, now: i64) -> Result<Outcom
     conn.execute_batch("SAVEPOINT store_entry")
         .map_err(storage)?;
     let stored = stored(conn, entry, now);
-    let end = match stored {
-        Ok(_) => "RELEASE store_entry",
-        Err(_) => "ROLLBACK TO store_entry; RELEASE store_entry",
-    };
-    conn.execute_batch(end).map_err(storage)?;
+    crate::db::end_savepoint(conn, "store_entry", stored.is_ok()).map_err(storage)?;
     stored
 }
 
@@ -161,7 +159,7 @@ fn stored(conn: &Connection, entry: &CheckedEntry, now: i64) -> Result<Outcome, 
     // other writer has changed since: the statement took the database for
     // writing.
     let held: Option<i64> = conn
-        .query_row(
+        .one_row(
             "SELECT rev FROM entries
              WHERE channel_id = ?1 AND slot = ?2 AND author = ?3 AND head = x''",
             params![
@@ -213,7 +211,7 @@ pub fn channel_stored(
     channel: &[u8; 32],
 ) -> Result<Vec<StoredEntry>, CordeliaError> {
     let mut stmt = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT {ENTRY_COLUMNS} FROM entries
              WHERE channel_id = ?1
              ORDER BY seq ASC"
@@ -234,7 +232,7 @@ pub fn channel_slots(
     channel: &[u8; 32],
 ) -> Result<Vec<[u8; 32]>, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT slot FROM entries WHERE channel_id = ?1
              GROUP BY slot
              ORDER BY MIN(seq)",
@@ -285,7 +283,7 @@ pub fn channel_entries_after(
     limit: u32,
 ) -> Result<Vec<StoredEntry>, CordeliaError> {
     let mut stmt = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT {ENTRY_COLUMNS} FROM entries
              WHERE channel_id = ?1 AND seq > ?2
              ORDER BY seq ASC
@@ -308,7 +306,7 @@ pub fn only_deletes_up_to(
     conn: &Connection,
     channel: &[u8; 32],
 ) -> Result<Option<i64>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT CASE WHEN COUNT(*) > 0 AND MIN(is_delete = 1) THEN MAX(seq) END
          FROM entries WHERE channel_id = ?1",
         params![channel.as_slice()],
@@ -322,7 +320,7 @@ pub fn only_deletes_up_to(
 /// higher revision has gone from that place: the one that replaced it has
 /// a later one.
 pub fn holds_at(conn: &Connection, channel: &[u8; 32], seq: i64) -> Result<bool, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT 1 FROM entries WHERE channel_id = ?1 AND seq = ?2",
         params![channel.as_slice(), seq],
         |_| Ok(()),
@@ -349,7 +347,7 @@ pub fn channel_entries_after_place(
     limit: u32,
 ) -> Result<Vec<StoredEntry>, CordeliaError> {
     let mut stmt = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT {ENTRY_COLUMNS} FROM entries
              WHERE channel_id = ?1 AND channel_place > ?2
              ORDER BY channel_place ASC
@@ -370,7 +368,7 @@ pub fn channel_entries_after_place(
 /// next entry that is stored of the channel takes the place above it
 /// ([`store`]).
 pub fn highest_place(conn: &Connection, channel: &[u8; 32]) -> Result<i64, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT COALESCE(MAX(channel_place), 0) FROM entries WHERE channel_id = ?1",
         params![channel.as_slice()],
         |row| row.get(0),
@@ -401,7 +399,7 @@ pub fn named_by(
     author: &[u8; 32],
 ) -> Result<Vec<Named>, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT seq, slot, rev, is_delete, (
                  SELECT MAX(others.rev) FROM entries AS others
                  WHERE others.channel_id = held.channel_id AND others.slot = held.slot
@@ -470,7 +468,7 @@ pub fn slot_stored(
     slot: &[u8; 32],
 ) -> Result<Vec<StoredEntry>, CordeliaError> {
     let mut stmt = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT {ENTRY_COLUMNS} FROM entries
              WHERE channel_id = ?1 AND slot = ?2
              ORDER BY seq ASC"
@@ -498,7 +496,7 @@ pub fn slots_with_a_delete_stored(
     by: i64,
 ) -> Result<Vec<SlotOf>, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT DISTINCT channel_id, slot FROM entries
              WHERE is_delete = 1 AND stored_at <= ?1
              ORDER BY channel_id, slot",
@@ -524,7 +522,7 @@ pub fn holds_only_deletes_stored(
     slot: &[u8; 32],
     by: i64,
 ) -> Result<bool, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT COUNT(*) > 0 AND COALESCE(MIN(is_delete = 1 AND stored_at <= ?3), 0)
          FROM entries WHERE channel_id = ?1 AND slot = ?2",
         params![channel.as_slice(), slot.as_slice(), by],
@@ -619,7 +617,7 @@ pub fn swept_up_to(
     channel: &[u8; 32],
     slot: &[u8; 32],
 ) -> Result<Option<u64>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT MAX(rev) FROM swept_revisions WHERE channel_id = ?1 AND slot = ?2",
         params![channel.as_slice(), slot.as_slice()],
         |row| row.get::<_, Option<i64>>(0),
@@ -661,7 +659,7 @@ pub fn forget_all_swept(conn: &Connection) -> Result<usize, CordeliaError> {
 /// this, so that an entry which replaces one of its size changes nothing
 /// (decision 2026-10-04 §16).
 pub fn channel_cost(conn: &Connection, channel: &[u8; 32]) -> Result<u64, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT COALESCE(SUM(length(content)), 0) + COUNT(*) * ?2 FROM entries
          WHERE channel_id = ?1",
         params![channel.as_slice(), ENTRY_OVERHEAD_BYTES as i64],
@@ -681,7 +679,7 @@ pub fn author_entry(
     slot: &[u8; 32],
     author: &[u8; 32],
 ) -> Result<Option<StoredEntry>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         &format!(
             "SELECT {ENTRY_COLUMNS} FROM entries
              WHERE channel_id = ?1 AND slot = ?2 AND author = ?3 AND head = x''"
@@ -702,7 +700,7 @@ pub fn author_entries(
     author: &[u8; 32],
 ) -> Result<Vec<StoredEntry>, CordeliaError> {
     let rows = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "SELECT {ENTRY_COLUMNS} FROM entries
              WHERE channel_id = ?1 AND author = ?2 ORDER BY seq"
         ))
@@ -728,7 +726,7 @@ pub fn author_cost(
     slot: &[u8; 32],
     author: &[u8; 32],
 ) -> Result<Option<(u64, u64)>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT rev, length(content) FROM entries
          WHERE channel_id = ?1 AND slot = ?2 AND author = ?3 AND head = x''",
         params![channel.as_slice(), slot.as_slice(), author.as_slice()],
@@ -819,11 +817,7 @@ pub fn store_head(conn: &Connection, entry: &CheckedEntry, now: i64) -> Result<(
             )
         })
         .map_err(storage);
-    let end = match stored {
-        Ok(_) => "RELEASE store_head",
-        Err(_) => "ROLLBACK TO store_head; RELEASE store_head",
-    };
-    conn.execute_batch(end).map_err(storage)?;
+    crate::db::end_savepoint(conn, "store_head", stored.is_ok()).map_err(storage)?;
     stored.map(|_| ())
 }
 

@@ -388,7 +388,13 @@ pub(crate) fn taken_as_shared(
 /// Read the offer in `entry`, an anew record of the shared channel of `row`
 /// whose secret is `secret`, where it holds one (decision 2026-10-10 §7). It
 /// is read each time that a relay hands it: what is kept of it stays as it
-/// was read first.
+/// was read first. The caller has found that it is in its signer's own slot,
+/// and of a record's size.
+///
+/// **One that cannot be read is no empty record, and is not passed over**
+/// (decision 2026-12-24 (no clean break), rule 6): a later version wrote it,
+/// and it can be a reset that leaves out a removed device. It pauses the
+/// channel ([`crate::shared_anew::not_read`]).
 fn read_offer(
     conn: &Connection,
     own: &[u8; 32],
@@ -397,14 +403,16 @@ fn read_offer(
     entry: &CheckedEntry,
     now: i64,
 ) -> Result<(), PersonError> {
-    let Ok(inside) = entry.open(secret) else {
-        return Ok(());
-    };
-    match forms::take(&inside.name, &entry.author, entry.rev, &inside.value) {
-        Ok(SharedTaken::Anew(record)) => {
-            crate::shared_anew::read(conn, own, row, &entry.author, &record, now)
+    let inside = entry.open(secret).ok();
+    let value = inside.as_ref().map(|inside| &inside.value);
+    let read = inside
+        .as_ref()
+        .and_then(|inside| forms::take(&inside.name, &entry.author, entry.rev, &inside.value).ok());
+    match read {
+        Some(SharedTaken::Anew(record)) => {
+            crate::shared_anew::read(conn, own, row, entry, &record, now)
         }
-        _ => Ok(()),
+        _ => crate::shared_anew::not_read(conn, own, entry, value),
     }
 }
 
@@ -1351,6 +1359,7 @@ pub fn take_out_step(conn: &Connection, now: i64) -> Result<Stepped, PersonError
                 if how == ChannelOut::Dropped {
                     cordelia_storage::shared_anew::forget_offers_in(conn, &row.channel)
                         .map_err(anew)?;
+                    crate::shared_anew::unread::forget_in(conn, &row.channel)?;
                     cordelia_storage::shared_anew::forget_made(conn, &row.channel).map_err(anew)?;
                 }
                 // Its seed goes, and each seal of a seed read there; a
@@ -1374,6 +1383,7 @@ pub fn take_out_step(conn: &Connection, now: i64) -> Result<Stepped, PersonError
         }
         cordelia_storage::shared_anew::clean(conn, &row.channel).map_err(anew)?;
         cordelia_storage::shared_anew::forget_offers_in(conn, &row.channel).map_err(anew)?;
+        crate::shared_anew::unread::forget_in(conn, &row.channel)?;
         cordelia_storage::shared_anew::forget_made(conn, &row.channel).map_err(anew)?;
         kept::forget(conn, id)?;
         Ok(Stepped::Ended(row.channel))
@@ -3384,6 +3394,10 @@ pub(crate) mod tests {
         ignore = "under coverage, its counters are in the holds it bounds"
     )]
     fn a_take_out_holds_the_lock_one_key_at_a_time() {
+        // On GitHub's Macs a thread can stand still for over 250 ms: one
+        // hold of 5,300 did, in one run of three (24 December 2026). So this
+        // guard is held on Linux, where every pull request runs it.
+        const SLEEPS_LONG: bool = cfg!(target_os = "macos");
         use cordelia_core::load::Kind;
         use cordelia_core::lock::{LockWhole, TimedLock, taking};
         use cordelia_core::protocol::{
@@ -3447,7 +3461,10 @@ pub(crate) mod tests {
         }
         let (takes, over) = holds_since(&db, Kind::Pass, &before);
         assert!(takes >= unknown + u64::from(most), "{takes}");
-        assert_eq!(over, 0, "a hold of the take-out was over 250 ms");
+        assert!(
+            over == 0 || SLEEPS_LONG,
+            "a hold of the take-out was over 250 ms"
+        );
         let conn = db.lock_whole();
         assert_eq!(entries::channel_cost(&conn, &channel.id).unwrap(), 0);
         assert!(!pass_rows::any_going(&conn).unwrap());
@@ -3578,7 +3595,10 @@ pub(crate) mod tests {
         }
         let (takes, over) = holds_since(&db, Kind::Checkpoint, &before);
         assert!(takes >= unknown - 100, "{takes}");
-        assert_eq!(over, 0, "a hold of the take-out was over 250 ms");
+        assert!(
+            over == 0 || SLEEPS_LONG,
+            "a hold of the take-out was over 250 ms"
+        );
         let conn = db.lock_whole();
         assert_eq!(entries::channel_cost(&conn, &channel.id).unwrap(), 0);
         assert!(!pass_rows::any_going(&conn).unwrap());

@@ -379,12 +379,24 @@ pub fn waits_at(
     identity: &NodeIdentity,
     relay: &[u8; 32],
 ) -> Result<usize, PersonError> {
+    let channels = crate::at_relays::channels(conn, identity)?;
+    waits_of(conn, identity, relay, &channels)
+}
+
+/// [`waits_at`], of `channels`, this device's own: worked out once by whoever
+/// asks of several relays.
+pub(crate) fn waits_of(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    relay: &[u8; 32],
+    channels: &[Own],
+) -> Result<usize, PersonError> {
     let mut waiting = 0;
-    for channel in crate::at_relays::channels(conn, identity)? {
+    for channel in channels {
         if !channel.kind.is_memory() {
             continue;
         }
-        let waits = waits_in(conn, identity, relay, &channel)?;
+        let waits = waits_in(conn, identity, relay, channel)?;
         let refused = !kept_rows::waiting_refused(conn, relay, &channel.id)?.is_empty();
         waiting += usize::from(waits || refused);
     }
@@ -737,6 +749,9 @@ mod tests {
         acts::note_left_out(&on.conn, &[7; 32], "laptop", 1, now).unwrap();
         crate::look::note_not_shown(&on.conn, &[[7; 32]]).unwrap();
         assert_eq!(crate::look::not_shown(&on.conn).unwrap(), [[7; 32]]);
+        // A device of that person's that signed what no version writes.
+        crate::planted::note_refused(&on.conn, &[5; 32], &[4; 32], 9, None).unwrap();
+        assert_eq!(crate::planted::all(&on.conn).unwrap().len(), 1);
         // A word of its phrase that it took.
         let under = on.latest().id();
         let word = crate::carry::Word::give(&s.phrase, &on.key(), &under, "said".into(), now);
@@ -808,6 +823,11 @@ mod tests {
         );
         assert!(on.stored_in(&shared.secret).is_empty());
         assert!(crate::look::not_shown(&on.conn).unwrap().is_empty());
+        let planted = cordelia_storage::meta::PERSON_PLANTED;
+        assert_eq!(
+            cordelia_storage::meta::get(&on.conn, planted).unwrap(),
+            None
+        );
         assert!(!crate::carry::is_taken(&on.conn, &word, now).unwrap());
         assert!(held_rows::secrets(&on.conn).unwrap().is_empty());
         assert_eq!(

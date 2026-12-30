@@ -37,14 +37,16 @@ See `memory-sync.md`.
 
 See `messages.md`.
 
-- `msg summary`, `msg read <id>`, `msg send`, `msg log`, `msg allow`.
+- `msg summary`, `msg read <id>`, `msg send`, `msg log`, `msg log --read` (what you have read), `msg allow`; and for a menu that shows you your messages, `msg display [on|off]`, `msg log --json` (with `--read` too) and `msg mark <value>`.
 - `share <name> <key>`, `accept <key> --channel <name>`, `label <key> <label>`.
 - `subscribe [name]`, `unsubscribe [name]`, in a folder, with `--new`, `--remote`, `--agent`.
 - `shared new | list | seen | rename | anew | move | stay | drop`.
 
 What a command prints shows control characters, and others that cannot be
 seen, as escapes (`\u{1b}`), whoever chose the text: a file's name from
-another device cannot hide a line. `--json` holds each name as it is.
+another device cannot hide a line. `--json` holds each name as it is, but for
+`msg log --json`: there such characters are taken out of a name, and are
+escapes in a message's text (decision 2026-12-26 (a display), rule 2).
 
 ## `status`
 
@@ -58,13 +60,35 @@ icon, a tooltip and a class for a bar, the tooltip as Waybar's markup, in
 which a name's `<` is `&lt;`. A relay or bootnode says its role and its peer
 count.
 
+While the data directory has a copy of the database from before an upgrade, one
+more line says so, and until when; `--json` has it as `database_copy`. It sets no
+level. The node makes that copy when it starts and changes the database, where the
+disk has room for twice the database. No command changes a database that an
+earlier version left. The copy goes after 7 days, when less than the database's
+size is left on the disk, and at once when something is taken away from the device
+(`crates/cordelia-storage/src/before_step.rs`; decision 2026-12-24 (a copy before
+a step)).
+
 The state and the level are worked out in the command and nowhere else
 (`crates/cordelia-node/src/indicator.rs`, functions `derive` and `holds`).
 
-- **State**: `synced`, `syncing` (sending, fetching or starting), `offline` (no relay connected), `attention`, `off` (sync off or nothing mapped), `stopped` (node not running), `uninitialised`.
+- **State**: `synced`, `syncing` (sending, fetching or starting), `offline` (no relay connected), `attention`, `off` (sync off or nothing mapped), `busy` (the node did not answer in time), `stopped` (node not running), `uninitialised`.
 - **Red** is what you should act on now: a device that stopped (removed, not listed, a fork, a change that could not be opened or is not clear), a node held up (a database from another version), a device still on a change of alpha.23 (`memory: finish the update: run cordelia renew`), no phrase with folders mapped, a sync error or stall, a conflict file, a file too large, a file that a secret's value stops, no key to look for the values of secrets with (`memory: not checked for the values of secrets: run cordelia sync status`).
-- **Amber** is what you should know of: a relay out of reach, with no room, that never gives this device everything, or that may not have the last change; no relay for over five minutes; a device added, or one that left, and not yet cleared; a removal not every device knows yet; a change set aside; the personal channel nearly full; a removed device that still holds a shared channel; a device of yours that has not updated (`memory: <device> has not updated yet`), and a shared channel you made that waits for one before it is reset; names copied over and not yet sent; the node is another version; a repository's notices.
+- **Amber** is what you should know of: a relay whose version does not work with this one; a relay out of reach, with no room, that never gives this device everything, or that may not have the last change; no relay for over five minutes; a device added, or one that left, and not yet cleared; a removal not every device knows yet; a change set aside; the personal channel nearly full; a removed device that still holds a shared channel; a device of yours that has not updated (`memory: <device> has not updated yet`), and a shared channel you made that waits for one before it is reset; names copied over and not yet sent; the node is another version; a repository's notices.
 - The level is the gravest that holds, and the line shows the first thing of that level. Messages never set a level.
+
+**For a reader of `--json`: go by `state`.** `running` is true where the node
+answered, false where none runs, and null where the node did not say.
+`slow: true` says that it took the connection and did not answer in time. The
+field is absent otherwise.
+
+- **A node that does not say its status in time** has the state `busy`,
+  `running` null and no level. Do not start it, and do not restart it.
+- **One that says its status, and not in time whether sync is on,** is `busy`
+  too, with `running` true.
+- **`not_asked`** says why a node could not be asked at all, as one of a
+  version before the socket. `running` is then true where it holds the lock
+  on its data directory, and null otherwise.
 
 ## The status line
 
@@ -76,7 +100,7 @@ status line: a mark and a few words, coloured unless told not to.
 | `▲` red | act now | `memory: 2 conflicts`, `memory sync stopped: this device was removed` |
 | `◆` amber | know of it | `memory: a relay is out of reach and may not have the latest change to your devices` |
 | `●` green | synced | `memory synced` |
-| `◐` yellow | working | `memory sending 3`, `memory fetching 1 folder` |
+| `◐` yellow | working | `memory sending 3`, `memory fetching 1 folder`, `memory: the node is busy` |
 | `○` dim | nothing moving | `memory offline`, `memory sync off`, `memory: node stopped` |
 
 It prints nothing before `cordelia init`. After the words it adds what

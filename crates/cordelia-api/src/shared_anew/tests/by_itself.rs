@@ -726,6 +726,40 @@ fn a_device_that_joined_after_a_reset_is_said_to_be_left_out() {
     }
 }
 
+/// And where this device could not read the reset, the same is said of whom it
+/// can have left out (decision 2026-12-24 (no clean break), rule 6). The list
+/// names Bob's own devices too: they stay whatever a reset says, and are not
+/// among them.
+#[test]
+fn a_device_that_an_unread_reset_can_have_left_out_is_said_to_be_left_out() {
+    let reset = Reset::new("team/project");
+    let (s, channel) = (&reset.s, &reset.channel);
+    let dave = member(4).public_key();
+    let mut devices = reset.own().to_vec();
+    devices.extend([&reset.alice, &reset.tablet, &reset.carol].map(NodeIdentity::public_key));
+    devices.push(dave);
+    let now = reset.s.now + 2;
+    follows_a_list(s, LAPTOP, REPOSITORY, &channel.id, &[], &devices, now);
+    let mut value = {
+        let kem = crate::several::kem_for(&[s.key(LAPTOP)]);
+        let card = card_at_line_at(21);
+        let offer = Offer::make(now as u64, &channel.id, &card, &[s.key(LAPTOP)], &kem).unwrap();
+        Anew::Offer(offer).to_value().unwrap()
+    };
+    value[0] = 7;
+    stores(s, LAPTOP, &anew_of(&reset.alice, channel, 2, value), now);
+    let keep = [reset.alice.public_key(), reset.carol.public_key()];
+    let said = anew_keeping(s, LAPTOP, "team/project", &keep, now + 1).0;
+    let of_it: Vec<&String> = said
+        .iter()
+        .filter(|one| one.contains("The list names"))
+        .collect();
+    let says = "The list names these devices, and a reset that this device could not read can have \
+                left them out: d5. The new channel line leaves them out. If one joined after that \
+                reset, take its device ID out of that line.";
+    assert_eq!(of_it, [says], "{said:?}");
+}
+
 /// With more resets at the relay than this device keeps, a stay lasts until the
 /// channel is read again: one that was let go then pauses it. So it is each
 /// time, with nothing new written. It fails safe.

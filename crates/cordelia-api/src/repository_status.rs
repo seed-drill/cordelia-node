@@ -348,6 +348,21 @@ fn not_handing_line(why: &NotHanding, name: &str, list: &Members, identity: &str
                  device. Reset it yourself, and put the line that it prints in the list."
             ),
         },
+        // Any device that holds the channel can write one, here too.
+        NotHanding::NotRead { maker } => {
+            let (who, ask) = match list.label_of(maker) {
+                Some(label) => (label, "ask them for the new channel line"),
+                None => (
+                    "A device that is not on the list",
+                    "reset it yourself, and put the line that it prints in the list",
+                ),
+            };
+            format!(
+                "{who} reset {name} in a form that this version cannot read. This device shares \
+                 it with no one new. Update Cordelia on this device. If that does not change \
+                 this, {ask}."
+            )
+        }
         NotHanding::NotReached => format!("This device cannot reach {name} at its relays. {until}"),
         NotHanding::Full => format!("{name} is full. {until}"),
     }
@@ -641,7 +656,9 @@ fn handing(
             // A reset lasts until the list names another channel, which a
             // person sees to.
             return Ok(vec![match why {
-                NotHanding::MadeAnew { .. } => Said::amber(why.word(), says),
+                NotHanding::MadeAnew { .. } | NotHanding::NotRead { .. } => {
+                    Said::amber(why.word(), says)
+                }
                 _ => Said::plain(why.word(), says),
             }]);
         }
@@ -811,21 +828,37 @@ pub fn views(
     next_read: Option<i64>,
     now: i64,
 ) -> Vec<Value> {
+    views_read(conn, identity, own_relays, unread, next_read, now).0
+}
+
+/// [`views`], and whether each could be worked out.
+pub(crate) fn views_read(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    own_relays: &[OwnRelay],
+    unread: Option<&Unread>,
+    next_read: Option<i64>,
+    now: i64,
+) -> (Vec<Value>, bool) {
     let followed = match follows::follows(conn) {
         Ok(followed) => followed,
         Err(e) => {
             tracing::warn!("the repositories followed were not read: {e}");
-            return Vec::new();
+            return (Vec::new(), false);
         }
     };
     let known = Known::of(conn);
     let mut subscriptions = None;
-    followed
+    let mut whole = true;
+    let views = followed
         .iter()
         .map(|follow| {
             let known = match &known {
                 Ok(known) => known,
-                Err(e) => return not_worked_out(follow, &e.to_string()),
+                Err(e) => {
+                    whole = false;
+                    return not_worked_out(follow, &e.to_string());
+                }
             };
             let view = view_of(
                 conn,
@@ -838,9 +871,13 @@ pub fn views(
                 next_read,
                 now,
             );
-            view.unwrap_or_else(|e| not_worked_out(follow, &e.to_string()))
+            view.unwrap_or_else(|e| {
+                whole = false;
+                not_worked_out(follow, &e.to_string())
+            })
         })
-        .collect()
+        .collect();
+    (views, whole)
 }
 
 /// The view of a follow whose view could not be worked out: its identity,
@@ -936,7 +973,8 @@ fn view_of(
                 .filter(|(of, _)| *of == row.channel)
                 .map(|(_, agent)| agent.as_str())
                 .collect();
-            crate::shared_status::unread_in(conn, identity, row, &subscribed, now)?
+            let mut unread_by = crate::shared_status::UnreadBy::new();
+            crate::shared_status::unread_in(conn, identity, row, &subscribed, &mut unread_by, now)?
         }
         (None, _) => (0, 0),
     };

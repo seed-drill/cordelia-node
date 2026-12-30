@@ -1,7 +1,7 @@
 #!/bin/sh
 # Cordelia install script
 # Usage: curl -fsSL https://github.com/seed-drill/cordelia-node/releases/latest/download/install.sh | sh
-#        Pre-release: CORDELIA_VERSION=v0.2.0-alpha.29 sh install.sh
+#        Pre-release: CORDELIA_VERSION=v0.2.0-beta.1 sh install.sh
 #
 # Detects platform/architecture, downloads binary from GitHub Releases,
 # verifies SHA-256 checksum, installs to ~/.cordelia/bin/, sets up
@@ -103,7 +103,7 @@ resolve_version() {
             | grep '"tag_name"' | head -1 | cut -d'"' -f4) || true
         if [ -z "$VERSION" ]; then
             echo "Error: could not determine the latest release of ${REPO}."
-            echo "  If only pre-releases exist, pin one: CORDELIA_VERSION=v0.2.0-alpha.29 sh install.sh"
+            echo "  If only pre-releases exist, pin one: CORDELIA_VERSION=v0.2.0-beta.1 sh install.sh"
             echo "  Releases: https://github.com/${REPO}/releases"
             exit 1
         fi
@@ -705,12 +705,15 @@ SERVICE
     fi
 }
 
-# On Linux, where the user does not linger, the node stops at logout. Said
+# On Linux, where the user does not linger, the node stops at logout. It
+# also does not start where the system starts with no user session: in WSL2,
+# a slow start of WSL can leave none (issue #458). Said
 # after the start, with the one command that keeps it running.
 NO_LINGER=""
 linger_says() {
     [ -n "$NO_LINGER" ] || return 0
-    echo "The node stops when you log out. To keep it running after you log out, run:"
+    echo "The node runs only while you are logged in. To start it with the machine, and"
+    echo "to keep it running after you log out, run:"
     echo "  sudo loginctl enable-linger $(whoami)"
 }
 

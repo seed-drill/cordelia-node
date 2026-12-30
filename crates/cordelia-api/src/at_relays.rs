@@ -86,13 +86,15 @@ use cordelia_core::protocol::{
 };
 use cordelia_core::revision::next_under;
 use cordelia_crypto::derive;
-use cordelia_crypto::entry::{CheckedEntry, Entry, Inside, Value};
+use cordelia_crypto::entry::{CheckedEntry, Entry, Inside, Value, known_to_follow};
 use cordelia_crypto::identity::NodeIdentity;
 use cordelia_crypto::proof;
 use cordelia_crypto::reached::CarriedWord;
 use cordelia_crypto::slots::slot_id;
-use cordelia_crypto::version;
+use cordelia_crypto::version::{self, Version};
+use cordelia_storage::arrivals;
 use cordelia_storage::at_relays::{self as kept_rows};
+use cordelia_storage::db::one_read;
 use cordelia_storage::entries;
 use cordelia_storage::meta;
 use cordelia_storage::person::{self as held_rows, State};
@@ -138,6 +140,7 @@ pub enum Stands {
 /// statement is not checked again here: whoever goes on to read a channel
 /// checks what it reads.
 pub fn stands(conn: &Connection) -> Result<Stands, PersonError> {
+    let _one = one_read(conn);
     Ok(match held_rows::person(conn)? {
         None => Stands::NoPhrase,
         Some(person) if person.state == State::Applied => {
@@ -193,6 +196,7 @@ impl Shows {
 /// What this device shows a relay. `None` where it follows no phrase: it
 /// has nothing to show.
 pub fn to_show(conn: &Connection) -> Result<Option<Shows>, PersonError> {
+    let _one = one_read(conn);
     if held_rows::person(conn)?.is_none() {
         return Ok(None);
     }
@@ -220,8 +224,26 @@ pub fn set_aside_ids(conn: &Connection) -> Result<Vec<[u8; 32]>, PersonError> {
 /// What the change entry of the change this device follows is named by:
 /// what a leave to use a connection was given for. `None` where the device
 /// follows no phrase. The entry is not checked: only its name is asked.
+///
+/// **The row is read each time,** in whatever transaction the caller is, so
+/// what it says is what the database says then: after a change is applied,
+/// where it is undone, and in the transaction that writes it. Of the row, the
+/// content alone is not read again: the name of an entry with this channel,
+/// slot, author, revision and both these signatures is remembered
+/// ([`Entry::id_by_its_outside`]). A device stores no change entry that did
+/// not pass its check (`held_rows::keep_followed`).
 pub fn kept_id(conn: &Connection) -> Result<Option<[u8; 32]>, PersonError> {
-    Ok(held_rows::followed_entry(conn)?.map(|entry| entry.id()))
+    Ok(kept_id_and_rev(conn)?.map(|(id, _)| id))
+}
+
+/// [`kept_id`], with the entry's revision, which is its statement's number:
+/// both of one reading of the row.
+pub(crate) fn kept_id_and_rev(conn: &Connection) -> Result<Option<([u8; 32], u64)>, PersonError> {
+    let Some(outside) = held_rows::followed_outside(conn)? else {
+        return Ok(None);
+    };
+    let id = Entry::id_by_its_outside(&outside, || held_rows::followed_entry(conn))?;
+    Ok(id.map(|id| (id, outside.rev)))
 }
 
 /// Where a device stands, the change it follows and each head it sets
@@ -234,6 +256,7 @@ pub type Keeps = (Stands, Option<[u8; 32]>, Vec<[u8; 32]>);
 /// where any of it cannot be read: whoever compares it then takes it to
 /// have changed.
 pub fn what_it_keeps(conn: &Connection) -> Option<Keeps> {
+    let _one = one_read(conn);
     Some((
         stands(conn).ok()?,
         kept_id(conn).ok()?,
@@ -398,6 +421,7 @@ impl Own {
 /// one, and sends nothing it wrote in a pair channel (decision 2026-10-24
 /// (removal), rule 5).
 pub fn channels(conn: &Connection, identity: &NodeIdentity) -> Result<Vec<Own>, PersonError> {
+    let _one = one_read(conn);
     if stands(conn)? != Stands::Applied {
         return Ok(Vec::new());
     }
@@ -539,6 +563,7 @@ pub fn messages_channel(conn: &Connection) -> Result<Option<[u8; 32]>, PersonErr
 /// ([`crate::names::is_a_name`]), is passed over (decision 2026-10-04
 /// §16).
 pub fn listed(conn: &Connection, most: usize) -> Result<Vec<Own>, PersonError> {
+    let _one = one_read(conn);
     if stands(conn)? != Stands::Applied {
         return Ok(Vec::new());
     }
@@ -667,7 +692,7 @@ pub enum PageTaken {
 ///   answered with the mark that was asked with.)
 /// - An entry of this device's own that it carried is not sent to this
 ///   relay where the relay hands another key's entry of that version, or
-///   one at a higher revision: that is decided where the carried entries
+///   a version at a higher revision: that is decided where the carried entries
 ///   are sent ([`to_send`]), from what the store holds once the channel
 ///   was fetched.
 /// - What the page brought is not sent back to the relay it came from,
@@ -721,6 +746,11 @@ pub fn take_page(
         // page: where nothing does, nothing does after it.
         let waiting = kept_rows::last_taken(conn, channel)? > sent_from(conn, page.channel, &kept)?;
 
+        // What the door has sent to each relay goes to this one too, also
+        // where this is the first page that it hands of the channel.
+        if !page.entries.is_empty() {
+            kept_rows::sending(conn, page.relay, channel)?;
+        }
         let (each, read_again) = through_the_door(conn, identity, page, now)?;
 
         if page.mark != NO_MARK {
@@ -790,7 +820,9 @@ pub fn not_held_at(
 /// ([`crate::swept::sweep_deletes`]). A relay sweeps each hour, and may
 /// have dropped the channel because its deletes went. Sent again, they
 /// would start their 90 days there again. A sweep that fails is undone,
-/// and the channel is sent as it is.
+/// and the channel is sent as it is. Where a full disk had SQLite undo the
+/// caller's whole transaction with it, this fails: what is written next would
+/// be kept alone.
 ///
 /// They go by `by_age`, the time that another node agreed to
 /// ([`crate::state::SyncControl::by_age`]; decision 2026-12-23
@@ -803,8 +835,13 @@ fn start_again(
     channel: &[u8; 32],
     by_age: Option<i64>,
 ) -> Result<(), PersonError> {
-    if let Some(now) = by_age {
-        let _ = crate::swept::sweep_deletes(conn, own, now);
+    let in_the_callers = !conn.is_autocommit();
+    if let Some(now) = by_age
+        && let Err(e) = crate::swept::sweep_deletes(conn, own, now)
+        && in_the_callers
+        && conn.is_autocommit()
+    {
+        return Err(e);
     }
     kept_rows::start_again(conn, relay, channel)?;
     Ok(())
@@ -1450,6 +1487,7 @@ pub fn to_send(
     most: Most,
     again: bool,
 ) -> Result<Batch, PersonError> {
+    let _one = one_read(conn);
     let mut batch = Batch {
         which,
         items: Vec::new(),
@@ -1580,35 +1618,122 @@ fn batch_of(
 
 /// Whether an entry that this device carried into the channel of a name
 /// is held back from a relay (decision 2026-10-04 §7.3): the device
-/// holds, in that slot, another key's entry of that version, or an entry
+/// holds, in that slot, another key's entry of that version, or a version
 /// at a higher revision. Once the channel was fetched from the relay, and
 /// what came since was sent there, that is what the relay's copy has.
+///
+/// **An entry that is no version holds nothing back** (§2.3), whatever its
+/// revision: nobody reads the file there. What was carried is sent at its
+/// own revision, below such an entry, and is what every device reads.
 fn held_back(
     conn: &Connection,
     channel: &Own,
     carried: &Entry,
     own: &[u8; 32],
 ) -> Result<bool, PersonError> {
-    let Some(secret) = &channel.secret else {
-        return Ok(false);
-    };
+    match &channel.secret {
+        Some(secret) => covered(conn, &channel.id, secret, carried, own, Came::Carried),
+        None => Ok(false),
+    }
+}
+
+/// How an entry of this device's own came to be in the channel of a name, for
+/// what a relay needs of it ([`covered`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Came {
+    /// It was written here.
+    Written,
+    /// It was carried.
+    Carried,
+    /// It was carried, and the relays lack an entry of the file that another
+    /// key signed and that the store still has: so no such entry of that very
+    /// version says that a relay has it.
+    CarriedAlone,
+}
+
+/// Whether what stands over `entry`, this device's own in a slot of the
+/// channel of a name, is why a relay needs it no more:
+///
+/// - a version at a higher revision. An entry that is no version stands over
+///   nothing;
+/// - where it was carried, that version in another key's entry;
+/// - where it was carried and an entry that is no version stands in the slot, a
+///   later version that stood here before that one took its place. Sent then,
+///   the copy would bring back a text that was deleted or written over.
+///
+/// **The last holds back no text that this device alone has.** Whoever wrote the
+/// later version names in its chain the text that it was written over, by its
+/// hash, and so had it. A version made apart names it not, and the copy goes. So
+/// does a copy of the very text that the later version brought back, and a
+/// delete, which brings nothing back.
+fn covered(
+    conn: &Connection,
+    channel: &[u8; 32],
+    secret: &[u8; 32],
+    entry: &Entry,
+    own: &[u8; 32],
+    came: Came,
+) -> Result<bool, PersonError> {
     let standing = Standing::of(conn)?;
-    let held = entries::slot_entries(conn, &channel.id, &carried.slot)?;
+    let held = entries::slot_entries(conn, channel, &entry.slot)?;
     let slot = version::current(&held, secret, standing.number(), |key| {
         standing.counting.counts(key)
     })?;
-    // An entry at a higher revision, whatever it holds: of a key that
-    // counts, in a band that the statement has.
-    if slot.highest.is_some_and(|highest| highest > carried.rev) {
+    let above = slot.current.as_ref().is_some_and(|it| it.rev > entry.rev);
+    if above || came == Came::Written {
+        return Ok(above);
+    }
+    let id = entry.id();
+    let is_it = |current: &Version| current.entries.iter().any(|one| one.id == id);
+    let Some(its) = slot.current.filter(is_it) else {
+        return Ok(false);
+    };
+    if came == Came::Carried && its.entries.iter().any(|one| one.author != *own) {
         return Ok(true);
     }
-    // That version, in another key's entry.
-    let id = carried.id();
-    Ok(slot.current.is_some_and(|current| {
-        current.rev == carried.rev
-            && current.entries.iter().any(|one| one.id == id)
-            && current.entries.iter().any(|one| one.author != *own)
+    if slot.unread.is_empty() || entry.delete {
+        return Ok(false);
+    }
+    let under = standing.held.statement.statement.link()?;
+    let under = (under.number, &under.hash);
+    let stood = arrivals::stood_above(conn, channel, &entry.slot, under, entry.rev)?;
+    let said = stood.and_then(|stood| stood.check().ok()?.open(secret).ok());
+    let counts = |signer: &[u8; 16]| standing.counting.signer_counts(signer);
+    let this = its.value.chain_hash();
+    Ok(said.is_some_and(|said| {
+        said.value.chain_hash() != this && known_to_follow(said.chain.as_deref(), &this, counts)
     }))
+}
+
+/// What this device, whose key is `own`, carried into the slot `slot` of the
+/// channel of a name goes to the relays now, where it was held back
+/// ([`held_back`]) for another device's entry that stands there no more:
+/// one that is no version took its place (decision 2026-10-04 §7.3). It is
+/// that very entry, at its own revision: nothing is written.
+///
+/// `refused`: this device refused the one that took its place, so that only the
+/// relays lack the other. The copy then goes to each relay.
+pub(crate) fn sent_after_all(
+    conn: &Connection,
+    channel: &[u8; 32],
+    secret: &[u8; 32],
+    slot: &[u8; 32],
+    own: &[u8; 32],
+    refused: bool,
+) -> Result<(), PersonError> {
+    let Some(mine) = entries::author_entry(conn, channel, slot, own)? else {
+        return Ok(());
+    };
+    let came = match refused {
+        true => Came::CarriedAlone,
+        false => Came::Carried,
+    };
+    if mine.seq <= kept_rows::carried_up_to(conn)?
+        && !covered(conn, channel, secret, &mine.entry, own, came)?
+    {
+        kept_rows::sent_after_all(conn, channel, mine.seq, refused)?;
+    }
+    Ok(())
 }
 
 /// Nothing of `batch` was sent to the relay: every entry in it was passed
@@ -1936,6 +2061,110 @@ mod tests {
     }
 
     // ── Where a device stands, and what it shows ─────────────────────
+
+    thread_local! {
+        /// The statements that ran while [`traced`] was the connection's.
+        static RAN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn traced(sql: &str) {
+        RAN.with(|ran| ran.borrow_mut().push(sql.into()));
+    }
+
+    /// What the kept change entry is named by is what the database says at
+    /// each asking, though the hash of its content is remembered: after each
+    /// way that the change moves, and in the midst of it. It is held against
+    /// the hash of the entry as it is stored, worked out anew: with no
+    /// phrase; with one made here; with a change made here; with one taken
+    /// from another device; in the transaction that writes it, and in a
+    /// savepoint; once either is undone, and once it is committed; and with
+    /// none kept any more.
+    #[test]
+    fn the_kept_entry_is_named_by_what_the_database_says_at_each_asking() {
+        let named = |conn: &Connection| {
+            let stored = held_rows::followed_entry(conn).unwrap();
+            let stored = stored.map(|entry| entry.id());
+            // Twice: the second goes by what was remembered.
+            for _ in 0..2 {
+                assert_eq!(kept_id(conn).unwrap(), stored);
+            }
+            stored
+        };
+        assert_eq!(named(&Several::new(1)[0].conn), None);
+        let mut s = Several::of_one_person(2);
+        let first = named(&s[0].conn);
+        assert_eq!(named(&s[1].conn), first);
+        // A change made on the one device, and taken by the other.
+        let change = s.change(0, &[0, 1], &[]);
+        assert_eq!(named(&s[0].conn), Some(change.id()));
+        assert_eq!(named(&s[1].conn), first);
+        s.pass(0, 1);
+        assert_eq!(named(&s[1].conn), Some(change.id()));
+
+        // Another entry is written in the place of it, and the writing is
+        // undone, or not.
+        let conn = &s[1].conn;
+        let mut other = Several::new(1);
+        other.make_phrase(0);
+        let another = other[0].latest();
+        for (begin, end, stays) in [
+            ("BEGIN IMMEDIATE", "ROLLBACK", false),
+            ("SAVEPOINT one", "ROLLBACK TO one; RELEASE one", false),
+            ("BEGIN IMMEDIATE", "COMMIT", true),
+        ] {
+            assert_eq!(named(conn), Some(change.id()));
+            conn.execute_batch(begin).unwrap();
+            assert_eq!(named(conn), Some(change.id()), "{begin}");
+            held_rows::keep_followed(conn, &another).unwrap();
+            assert_eq!(named(conn), Some(another.id()), "{begin}");
+            conn.execute_batch(end).unwrap();
+            let kept = if stays { &another } else { &change };
+            assert_eq!(named(conn), Some(kept.id()), "{end}");
+        }
+        held_rows::drop_change_entries(conn).unwrap();
+        assert_eq!(named(conn), None);
+    }
+
+    /// The same of an entry that another connection writes, which no count
+    /// on this one would show.
+    #[test]
+    fn the_kept_entry_is_named_by_what_another_connection_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || cordelia_storage::db::open(&dir.path().join("cordelia.db")).unwrap();
+        let (here, there) = (open(), open());
+        assert_eq!(kept_id(&here).unwrap(), None);
+        for _ in 0..3 {
+            let mut one = Several::new(1);
+            one.make_phrase(0);
+            let entry = one[0].latest();
+            held_rows::keep_followed(&there, &entry).unwrap();
+            assert_eq!(kept_id(&here).unwrap(), Some(entry.id()));
+        }
+        held_rows::drop_change_entries(&there).unwrap();
+        assert_eq!(kept_id(&here).unwrap(), None);
+    }
+
+    /// Asked again, the name reads the row and not its content: the content
+    /// is long, and a device asks at each request that it makes.
+    #[test]
+    fn the_kept_entry_named_again_reads_no_content() {
+        let mut s = Several::of_one_person(2);
+        s.change(0, &[0, 1], &[]);
+        let on = &mut s.machines[0];
+        let named = kept_id(&on.conn).unwrap();
+        // Under `cargo test` other tests of this process fill the same
+        // memory, which is small: not in three in a row.
+        let reads = (0..3).map(|_| {
+            RAN.with(|ran| ran.borrow_mut().clear());
+            on.conn.trace(Some(traced));
+            assert_eq!(kept_id(&on.conn).unwrap(), named);
+            on.conn.trace(None);
+            RAN.with(|ran| ran.borrow().clone())
+        });
+        let reads: Vec<Vec<String>> = reads.collect();
+        assert!(reads.iter().all(|ran| ran[0].contains("length(content)")));
+        assert!(reads.iter().any(|ran| ran.len() == 1), "{reads:?}");
+    }
 
     /// A device shows the latest change entry it keeps. One that follows
     /// no phrase has nothing to show, and no channel. In a fork it shows
@@ -2588,8 +2817,33 @@ mod tests {
             sent_again(&OTHER_RELAY),
             BTreeSet::from([stays.id(), young.id()])
         );
-        // And at its 90 days, it goes and is not sent.
+        // At its 90 days, with the disk full, so that SQLite undoes the whole
+        // page as the delete goes: the page fails, and says why. Nothing is
+        // written alone, and nothing is sent again.
         at_both();
+        let all = "SELECT group_concat(mark || place || sent_to || carried_to) FROM at_relays";
+        let kept = || -> Option<String> { on.conn.query_row(all, [], |row| row.get(0)).unwrap() };
+        let before = kept();
+        on.conn
+            .execute_batch(
+                "CREATE TRIGGER is_full BEFORE DELETE ON entries
+                 BEGIN SELECT RAISE(ROLLBACK, 'database or disk is full'); END",
+            )
+            .unwrap();
+        let page = Page {
+            relay: &OTHER_RELAY,
+            channel: &notes,
+            entries: &[],
+            mark: NO_MARK,
+            next: 0,
+        };
+        let at = young_at + 90 * DAY;
+        let full = take_page(&on.conn, &on.identity, &page, Places::Kept, at, Some(at));
+        assert!(full.unwrap_err().to_string().contains("disk is full"));
+        assert_eq!(kept(), before);
+        assert!(held().contains(&young.id()));
+        on.conn.execute_batch("DROP TRIGGER is_full").unwrap();
+        // And at its 90 days, it goes and is not sent.
         no_holding(&OTHER_RELAY, young_at + 90 * DAY);
         assert!(!held().contains(&young.id()));
         assert_eq!(sent_again(&OTHER_RELAY), BTreeSet::from([stays.id()]));
@@ -3534,7 +3788,7 @@ mod tests {
     /// What a device carried into the channel of a name when it applied a
     /// statement is sent apart from what came since, and not where the
     /// device holds, in that slot, another key's entry of that version or
-    /// an entry at a higher revision. In the personal channel a device's
+    /// a version at a higher revision. In the personal channel a device's
     /// own word is sent with everything else.
     #[test]
     fn test_what_was_carried_is_held_back_where_the_relay_has_that_version_or_a_later_one() {
