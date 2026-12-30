@@ -930,13 +930,14 @@ has "Next steps, one of these three:"
 has_not "Open a new terminal"
 has_not "to PATH in"
 
-# A user who does not linger is told, after the start, that the node stops
-# at logout, with the one command that keeps it running.
+# A user who does not linger is told, after the start, that the node runs
+# only while they are logged in, with the one command that changes it.
 setup() { touch "$HOME/.fake/no_linger"; }
 run "a-first-install-of-a-user-who-does-not-linger"
 expect "installed=$NEW running=$NEW restart=not-needed" 0 0
 has "The node runs as a background service.
-The node stops when you log out. To keep it running after you log out, run:
+The node runs only while you are logged in. To start it with the machine, and
+to keep it running after you log out, run:
   sudo loginctl enable-linger $(whoami)"
 
 # A data directory that an earlier run left open to others, and the

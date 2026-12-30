@@ -34,8 +34,9 @@ curl -fsSL https://seeddrill.ai/install.sh | CORDELIA_VERSION=v0.2.0-alpha.31 sh
 The script checks the download and installs `cordelia` in
 `~/.cordelia/bin`. It makes the machine's key, then sets up the node as a
 background service (launchd or systemd) and starts it. On a Mac it then
-starts each time you log in. On Linux it starts at each login, and runs
-after you log out only with `sudo loginctl enable-linger $USER`. Set
+starts each time you log in. On Linux it runs only while you are logged in.
+`sudo loginctl enable-linger $USER` starts it with the machine, and keeps it
+running after you log out. Set
 `CORDELIA_NO_START=1` to start it yourself, with the command that the
 script prints under "Next steps". On Linux with no systemd user session, as
 in a container, the script cannot start the service. Run `cordelia start`
@@ -110,7 +111,11 @@ ourselves, so if something goes wrong, please tell us in an issue.
 3. Run Claude Code inside WSL too. In VS Code, open your folder from a WSL
    terminal with `code .`. The node in WSL sees only the memory of a Claude
    Code that runs there, and `cordelia msg` works only there.
-4. A widget in Windows runs outside WSL, so it reads the status through
+4. If WSL is slow to start, it can start without your user session, and then
+   the node does not start. Run `sudo loginctl enable-linger $USER` once, so
+   that the node does not need that session. This should work, but it is
+   untried in WSL.
+5. A widget in Windows runs outside WSL, so it reads the status through
    `wsl.exe`. This should work, but it is untried:
    ```
    wsl.exe -e sh -c '~/.cordelia/bin/cordelia status --json'

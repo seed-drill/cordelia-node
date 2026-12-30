@@ -141,10 +141,22 @@ pub fn stop_command(os: &str) -> &'static str {
 /// not run as that service. A node that does not stay up says why in its
 /// log, and nowhere else. Every command that names a way to start the node
 /// says this.
+///
+/// **On Linux the service needs the user's own service manager,** and a
+/// machine can start without one, as WSL2 does where it is slow to start
+/// (issue #458). Then `systemctl --user` cannot connect, and a user who
+/// lingers has the manager from the start of the machine.
 pub fn start_says(os: &str) -> String {
+    let no_manager = match os {
+        "macos" => "",
+        _ => {
+            " If systemctl cannot connect to the bus, run sudo loginctl enable-linger $USER, \
+             then restart the machine."
+        }
+    };
     format!(
         "Start it with {}. Where it does not run as the service that the install script set \
-         up, run cordelia start. If it stops again, its log says why.",
+         up, run cordelia start. If it stops again, its log says why.{no_manager}",
         start_command(os)
     )
 }
@@ -2101,19 +2113,26 @@ exit 0"#,
     #[test]
     fn test_the_sentence_that_starts_a_node_names_the_service_of_each_system() {
         let systems = [
-            ("linux", "systemctl --user start cordelia"),
+            (
+                "linux",
+                "systemctl --user start cordelia",
+                " If systemctl cannot connect to the bus, run sudo loginctl enable-linger $USER, \
+                 then restart the machine.",
+            ),
             (
                 "macos",
                 "launchctl load ~/Library/LaunchAgents/ai.seeddrill.cordelia.plist",
+                "",
             ),
         ];
-        for (os, start) in systems {
+        for (os, start, no_manager) in systems {
             assert_eq!(start_command(os), start);
             assert_eq!(
                 start_says(os),
                 format!(
                     "Start it with {start}. Where it does not run as the service that the install \
-                     script set up, run cordelia start. If it stops again, its log says why."
+                     script set up, run cordelia start. If it stops again, its log says \
+                     why.{no_manager}"
                 )
             );
             assert!(!start_says(os).starts_with("Start it with cordelia start"));

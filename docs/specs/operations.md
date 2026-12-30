@@ -71,8 +71,8 @@ The install script:
 > (socket), rule 1).
 >
 > On Linux, where the user does not linger, the script says after the
-> start that the node stops at logout. It names the one command that keeps
-> it running: `sudo loginctl enable-linger <user>`. On macOS, where Login
+> start that the node runs only while they are logged in. It names the one
+> command that starts it with the machine and keeps it running: `sudo loginctl enable-linger <user>`. On macOS, where Login
 > Items has the node switched off, the script says so after the start
 > (§7.1). The script refuses to run under `sudo` (`SUDO_USER` set): it sets
 > the node up for the user who runs it.
