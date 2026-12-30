@@ -14,12 +14,14 @@
 //! refuses the rest (rule 10): so a person who ends the trial can still put away
 //! what is left.
 
+use std::collections::BTreeSet;
+
 use actix_web::{HttpRequest, HttpResponse, web};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use cordelia_core::protocol::{SECRET_SESSION_NAMES_MAX, SECRETS_MAX};
+use cordelia_core::protocol::{SECRET_DONE_LOGINS_MAX, SECRET_SESSION_NAMES_MAX, SECRETS_MAX};
 use cordelia_core::secrets::{Kept, NotOfItsSet, Reference, SecretName, VaultName, is_an_accessor};
 use cordelia_crypto::bech32::decode_public_key;
 
@@ -29,7 +31,7 @@ use crate::held;
 use crate::leaks::{Given, Row, Whose, Why};
 use crate::look;
 use crate::person::PersonError;
-use crate::secret_devices;
+use crate::secret_devices::{self, AtAPlace};
 use crate::secret_names::{self as names, Done, Named};
 use crate::state::AppState;
 
@@ -134,6 +136,8 @@ pub struct IsDone {
     /// The devices that the person was shown there, each by its key as `to-do`
     /// gave it.
     pub devices: Vec<String>,
+    /// The accessor of each login that they were shown there.
+    pub logins: Vec<String>,
 }
 
 /// What the leak check is to know values by (rule 7): a row of each, and
@@ -500,17 +504,19 @@ pub async fn know(
 
 // ── What a removal asks (rule 9) ─────────────────────────────────────
 
-/// Each vault that a removed device used and that nobody marked as done, with
-/// those devices: what a status says of it, and what a change of devices ends
-/// with. Nothing where there is none, which is nearly always.
+/// Each vault that a removed device used, or may have used, and that nobody
+/// marked as done, with those devices and whether this one saw them use it: what
+/// a status says of it, and what a change of devices ends with. Nothing where
+/// there is none, which is nearly always.
 pub fn used_by_the_removed(conn: &Connection) -> Result<Vec<Value>, PersonError> {
     let mut vaults = Vec::new();
-    for (vault, devices) in secret_devices::to_do(conn)? {
+    for (vault, devices) in secret_devices::to_do(conn, now())? {
+        let used = devices.iter().all(|of| of.used);
         let devices = devices
             .iter()
-            .map(|device| look::device_shown(conn, device));
+            .map(|of| look::device_shown(conn, &of.device));
         let devices = devices.collect::<Result<Vec<_>, _>>()?;
-        vaults.push(json!({ "vault": vault.as_str(), "devices": devices }));
+        vaults.push(json!({ "vault": vault.as_str(), "devices": devices, "used": used }));
     }
     Ok(vaults)
 }
@@ -536,19 +542,23 @@ pub async fn to_do(
             let also = also.collect::<Result<Vec<_>, _>>()?;
             logins.push(json!({ "accessor": login.accessor, "also": also }));
         }
-        let devices = at
-            .devices
-            .iter()
-            .map(named)
-            .collect::<Result<Vec<_>, _>>()?;
-        let one = |name: &SecretName, to: Option<&Reference>| json!({ "name": name.as_str(), "at": to.map(Parts::of) });
-        let all = |names: &[(SecretName, Reference)]| -> Vec<Value> {
-            names.iter().map(|(name, to)| one(name, Some(to))).collect()
+        let devices = at.devices.iter().map(|of| named(&of.device));
+        let devices = devices.collect::<Result<Vec<_>, _>>()?;
+        let used = at.devices.iter().all(|of| of.used);
+        let each = |names: &[AtAPlace]| -> Vec<Value> {
+            let one = |of: &AtAPlace| {
+                let to = of.at.as_ref().map(Parts::of);
+                json!({ "name": of.name.as_str(), "at": to, "gone": of.gone })
+            };
+            names.iter().map(one).collect()
         };
-        let ran = at.ran.iter().map(|(name, to)| one(name, to.as_ref()));
+        let all = |names: &[(SecretName, Reference)]| -> Vec<Value> {
+            let one = |(name, to): &(SecretName, Reference)| json!({ "name": name.as_str(), "at": Parts::of(to) });
+            names.iter().map(one).collect()
+        };
         vaults.push(json!({
-            "vault": at.vault.as_str(), "devices": devices, "logins": logins,
-            "ran": ran.collect::<Vec<_>>(), "others": all(&at.others),
+            "vault": at.vault.as_str(), "devices": devices, "used": used, "logins": logins,
+            "ran": each(&at.ran), "others": each(&at.others), "more": at.more,
             "check": all(&at.check), "not_copied": all(&at.not_copied),
         }));
     }
@@ -556,8 +566,9 @@ pub async fn to_do(
 }
 
 /// `POST /api/v1/secrets/done`: a person says that everything is done at a vault
-/// for the devices that they were shown there. Every device of theirs then shows
-/// it no more. It is answered with secrets off too (rule 10).
+/// for the devices, and the logins, that they were shown there. Every device of
+/// theirs then shows it no more, but for a login that is none of those. It is
+/// answered with secrets off too (rule 10).
 pub async fn is_done(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -569,8 +580,12 @@ pub async fn is_done(
     let devices: Vec<[u8; 32]> = devices
         .collect::<Result<_, _>>()
         .map_err(|_| ApiError::BadRequest(NOT_A_DEVICE.into()))?;
+    let logins: BTreeSet<String> = asked.logins.iter().cloned().collect();
+    if logins.len() > SECRET_DONE_LOGINS_MAX || !logins.iter().all(|one| is_an_accessor(one)) {
+        return Err(ApiError::BadRequest(NOT_A_LOGIN.into()));
+    }
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-    let marked = secret_devices::done(&db, &state.identity, &vault, &devices, now());
+    let marked = secret_devices::done(&db, &state.identity, &vault, &devices, &logins, now());
     written(&state, &db, marked.map_err(refused)?)
 }
 
@@ -1299,29 +1314,44 @@ mod tests {
 
         node.secrets.set(false);
         let (status, answer) = asks(&node, "to-do", json!({})).await;
-        let one = json!([{ "name": "github", "at": at("a") }]);
+        let one = json!([{ "name": "github", "at": at("a"), "gone": false }]);
         assert_eq!(
             (status, &answer["vaults"]),
             (
                 200,
                 &json!([{
-                    "vault": "work", "devices": [laptop],
+                    "vault": "work", "devices": [laptop], "used": true,
                     "logins": [
                         { "accessor": "Laptop1", "also": [null] },
                         { "accessor": "Phone1", "also": [phone.named()] },
                     ],
-                    "ran": [], "others": one, "check": [], "not_copied": [],
+                    "ran": [], "others": one, "more": 0, "check": [], "not_copied": [],
                 }])
             )
         );
         let used = || used_by_the_removed(&node.db.lock().unwrap()).unwrap();
-        assert_eq!(used(), [json!({ "vault": "work", "devices": [laptop] })]);
-        let done = |vault: &str, key: &str| json!({ "vault": vault, "devices": [key] });
+        let shown = json!({ "vault": "work", "devices": [laptop], "used": true });
+        assert_eq!(used(), [shown]);
+        let of = |vault: &str, key: &str, logins: Value| json!({ "vault": vault, "devices": [key], "logins": logins });
+        let done = |vault: &str, key: &str| of(vault, key, json!(["Laptop1", "Phone1"]));
+        let many: Vec<String> = (0..=SECRET_DONE_LOGINS_MAX)
+            .map(|n| format!("A{n}"))
+            .collect();
+        for bad in [json!(["a;id"]), json!(many), json!("Laptop1")] {
+            let bad = of("work", &laptop.key, bad);
+            assert_eq!(asks(&node, "done", bad).await.0, 400);
+        }
         assert_eq!(asks(&node, "done", done("Work", &laptop.key)).await.0, 400);
         assert_eq!(asks(&node, "done", done("work", "nobody")).await.0, 400);
         // Of a device that is not removed nothing is marked.
         assert_eq!(asks(&node, "done", done("work", &phone.key)).await.0, 200);
         assert_eq!(used().len(), 1);
+        // One that was not shown is asked for still.
+        let one = of("work", &laptop.key, json!(["Laptop1"]));
+        assert_eq!(asks(&node, "done", one).await.0, 200);
+        let (_, answer) = asks(&node, "to-do", json!({})).await;
+        assert_eq!(answer["vaults"][0]["logins"][0]["accessor"], "Phone1");
+        assert_eq!(answer["vaults"][0]["others"], json!([]));
         let marked = asks(&node, "done", done("work", &laptop.key)).await;
         assert_eq!(marked, (200, json!({ "sync": true })));
         assert!(used().is_empty());

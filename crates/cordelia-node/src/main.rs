@@ -1578,7 +1578,7 @@ mod tests {
             "relays_known_since": now - 7_200,
             // A vault with no device beside it says nothing.
             "secrets_to_do": [
-                { "vault": "work", "devices": [
+                { "vault": "work", "used": true, "devices": [
                     { "key": "j", "label": "laptop", "words": "e f g h" },
                     { "key": "k", "label": "", "words": "i j k l" },
                 ] },
@@ -1655,6 +1655,7 @@ mod tests {
                 reset_not_read: Vec::new(),
                 used_a_vault: vec![indicator::UsedAVault {
                     vault: "work".into(),
+                    used: true,
                     devices: vec!["(e f g h) \"laptop\"".into(), "the device (i j k l)".into(),],
                 }],
             }
@@ -5051,6 +5052,7 @@ mod tests {
                 "fn is_it_done(",
                 "fn to_do_lines(",
                 "fn at_its_place(",
+                "fn where_it_points(",
             ],
         ),
         (

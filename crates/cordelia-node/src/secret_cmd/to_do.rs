@@ -5,12 +5,16 @@
 //! **One question for each vault, and not one for each name.** The person ends
 //! the logins, changes the values and says yes once. So Cordelia does not know
 //! which of the names of a vault are changed, where somebody stops half way: the
-//! whole vault stays in the list.
+//! whole vault stays in the list. **A yes is for the logins that were shown.**
+//! Another device that knows of one more goes on asking for that.
+//!
+//! **Nothing here says as a fact that there is nothing to do.** It says what this
+//! device knows of.
 
 use cordelia_api::secrets::Parts;
 use serde_json::{Value, json};
 
-use super::{asks, device_says, place_in_the_vault};
+use super::{asks, device_says, place_in_the_vault, place_of};
 use crate::local_api::{note_another_version, refuse_another_version};
 use crate::person_cmd::list;
 use crate::terminal::Terminal;
@@ -47,15 +51,18 @@ pub fn removed(config_path: &str) -> anyhow::Result<()> {
         let devices: Vec<&Value> = list(vault, "devices")
             .map(|device| &device["key"])
             .collect();
-        let done = json!({ "vault": name, "devices": devices });
+        let logins: Vec<&Value> = list(vault, "logins")
+            .map(|login| &login["accessor"])
+            .collect();
+        let done = json!({ "vault": name, "devices": devices, "logins": logins });
         asks(config_path, "done", done)?;
         println!("{MARKED}\n");
     }
     Ok(())
 }
 
-const NOTHING_TO_DO: &str =
-    "There is nothing to do. No device that you removed used a vault, or all of it is done.";
+const NOTHING_TO_DO: &str = "This device knows of nothing to do. No device that you removed used a \
+                             vault that it knows of, or you said that it is done.";
 
 const A_PERSON_SAYS_SO: &str = "\nWhen all of it is done, a person says so at a terminal: \
                                 cordelia secret removed";
@@ -81,8 +88,12 @@ fn to_do_lines(vault: &Value) -> Vec<String> {
         true => ("it", "that device"),
         false => ("them", "those devices"),
     };
+    let used = match vault["used"] == true {
+        true => "used",
+        false => "may have used",
+    };
     let mut lines = vec![format!(
-        "The vault {name}: {} used it before you removed {them}.",
+        "The vault {name}: {} {used} it before you removed {them}.",
         cordelia_api::look::joined(&devices)
     )];
     let mut steps = 0;
@@ -96,8 +107,8 @@ fn to_do_lines(vault: &Value) -> Vec<String> {
         step(
             &mut lines,
             format!(
-                "Look at the vault for any login of {device}, and end it. Cordelia knows of none \
-                 that can still work, but it does not see them all."
+                "Look at the vault for any login of {device}, and end it. This device knows of \
+                 none that can still work, but it does not see them all."
             ),
         );
     } else {
@@ -119,13 +130,13 @@ fn to_do_lines(vault: &Value) -> Vec<String> {
             }
         }
         lines.push(format!(
-            "   If the vault does not know one, it has ended already. Cordelia does not see every \
-             login. So look at the vault for any other login of {device}, and end it too."
+            "   The newest is first. If the vault does not know one, it has ended already. This \
+             device does not see every login. So look at the vault for any other login of \
+             {device}, and end it too."
         ));
     }
-    let names = |field: &str| -> Vec<String> { list(vault, field).map(at_its_place).collect() };
-    let mut all_of = |lines: &mut Vec<String>, field: &str, says: String| {
-        let names = names(field);
+    let each = |field: &str| -> Vec<String> { list(vault, field).map(at_its_place).collect() };
+    let mut all_of = |lines: &mut Vec<String>, names: Vec<String>, says: String| {
         if !names.is_empty() {
             step(lines, says);
             lines.extend(names);
@@ -133,7 +144,7 @@ fn to_do_lines(vault: &Value) -> Vec<String> {
     };
     all_of(
         &mut lines,
-        "ran",
+        each("ran"),
         format!(
             "Change each of these values where it comes from, and write the new one to the vault. \
              A program on {device} had it:"
@@ -141,23 +152,28 @@ fn to_do_lines(vault: &Value) -> Vec<String> {
     );
     all_of(
         &mut lines,
-        "others",
+        each("others"),
         format!(
-            "Change these too. The login of {device} could read them, if its policy at the vault \
-             let it:"
+            "Change these too. A login of {device} could read them, if its policy at the vault let \
+             it:"
+        ),
+    );
+    if let Some(more @ 1..) = vault["more"].as_u64() {
+        lines.push(format!(
+            "     and {more} more. Look in the vault for each other value that is there."
+        ));
+    }
+    all_of(
+        &mut lines,
+        list(vault, "check").map(where_it_points).collect(),
+        format!(
+            "Check that each of these names points to the right place. This device has the place \
+             from {device}:"
         ),
     );
     all_of(
         &mut lines,
-        "check",
-        format!(
-            "Check that each of these names points to the right place. The last to set it was \
-             {device}:"
-        ),
-    );
-    all_of(
-        &mut lines,
-        "not_copied",
+        each("not_copied"),
         format!(
             "These names are not on this machine, because {device} set them. Check each place. If \
              it is right, add the name again with cordelia secret add:"
@@ -173,12 +189,28 @@ fn named(device: &Value) -> String {
     cordelia_api::look::named_device(&crate::history_cmd::printable(text("label")), text("words"))
 }
 
-/// A name with where its value is, on a line of a list.
+/// A name with where its value is, on a line of a list. A device that was taken
+/// over can have deleted the name, or pointed it elsewhere: the value is where it
+/// was all the same.
 fn at_its_place(one: &Value) -> String {
     let name = one["name"].as_str().unwrap_or_default();
-    match serde_json::from_value::<Parts>(one["at"].clone()) {
+    let is = match serde_json::from_value::<Parts>(one["at"].clone()) {
         Ok(at) => format!("     {name}: {}", place_in_the_vault(&at)),
-        Err(_) => format!("     {name} (no name points to it any more)"),
+        Err(_) => return format!("     {name} (this device does not know where its value is)"),
+    };
+    match one["gone"] == true {
+        true => format!("{is} (the name is gone, or points elsewhere now)"),
+        false => is,
+    }
+}
+
+/// A name with where it points now, which can be another vault than the one of
+/// the list.
+fn where_it_points(one: &Value) -> String {
+    let name = one["name"].as_str().unwrap_or_default();
+    match serde_json::from_value::<Parts>(one["at"].clone()) {
+        Ok(at) => format!("     {name}: {}", place_of(&at)),
+        Err(_) => format!("     {name}"),
     }
 }
 
@@ -201,14 +233,18 @@ mod tests {
     /// one line with its place, and a part with nothing in it is not there.
     #[test]
     fn a_vault_says_what_to_do_in_the_order_to_do_it() {
+        let mut moved = one("old");
+        moved["gone"] = true.into();
+        let mut elsewhere = one("api");
+        elsewhere["at"]["vault"] = "home".into();
         let vault = json!({
-            "vault": "work", "devices": [laptop()],
+            "vault": "work", "used": true, "devices": [laptop()],
             "logins": [
                 { "accessor": "Ab.1", "also": [] },
                 { "accessor": "Cd-2", "also": [null, "(e f g h) \"desktop\""] },
             ],
-            "ran": [one("github"), { "name": "gone", "at": null }],
-            "others": [one("db")], "check": [one("api")], "not_copied": [],
+            "ran": [one("github"), { "name": "lost", "at": null, "gone": true }],
+            "others": [one("db"), moved], "more": 3, "check": [elsewhere], "not_copied": [],
         });
         let lines = to_do_lines(&vault);
         let whole = lines.join("\n");
@@ -232,9 +268,14 @@ mod tests {
                 again there.",
             ),
             at("     github: mount secret, path team/github, field token"),
-            at("     gone (no name points to it any more)"),
+            at("     lost (this device does not know where its value is)"),
             at("     db: mount secret, path team/db, field token"),
-            at("     api: mount secret, path team/api, field token"),
+            at(
+                "     old: mount secret, path team/old, field token (the name is gone, or points \
+                elsewhere now)",
+            ),
+            at("     and 3 more. Look in the vault for each other value that is there."),
+            at("     api: vault home, mount secret, path team/api, field token"),
         ];
         assert!(in_order.is_sorted(), "{whole}");
         let steps = |lines: &[String]| -> Vec<String> {
@@ -258,7 +299,8 @@ mod tests {
         let whole = lines.join("\n");
         assert_eq!(steps(&lines), ["1.", "2."]);
         for says in [
-            "(a b c d) \"laptop\" and the device (i j k l) used it before you removed them.",
+            "(a b c d) \"laptop\" and the device (i j k l) may have used it before you removed \
+             them.",
             "1. Look at the vault for any login of those devices, and end it.",
             "2. These names are not on this machine, because those devices set them.",
             "\n     api: mount secret, path team/api, field token",

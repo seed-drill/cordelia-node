@@ -2734,6 +2734,14 @@ fn lists(device: &Node, what: &str, all: &[&Node]) -> String {
     })
 }
 
+/// Whether `said` is about secrets. Not by one word: `secret` and `vault` are in the
+/// list that the words of a phrase and of a device are from.
+fn is_about_secrets(said: &str) -> bool {
+    let said = said.to_lowercase();
+    let about = ["secrets", "cordelia secret", "the vault"];
+    about.iter().any(|one| said.contains(one))
+}
+
 /// A laptop with the secret `github-token`, whose person has a recovery phrase,
 /// and a desktop added to it, each logged in to the vault by a stand-in of its
 /// own. The phrase.
@@ -2872,7 +2880,7 @@ fn the_names_are_said_by_secret_alone_and_come_back_at_a_recovery() {
     lists(&desktop, "github-token\n", &[&relay, &laptop, &desktop]);
     let says_nothing = |device: &Node, args: &[&str]| {
         let said = device.cli(args);
-        assert!(!said.to_lowercase().contains("secret"), "{args:?}: {said}");
+        assert!(!is_about_secrets(&said), "{args:?}: {said}");
     };
     let channels = laptop.cli(&["channels"]);
     assert!(channels.contains("No names yet."), "{channels}");
@@ -2893,7 +2901,7 @@ fn the_names_are_said_by_secret_alone_and_come_back_at_a_recovery() {
     let mut at = laptop.at_terminal(&["remove-device", &key_of(&desktop)]);
     at.says("Type yes to go on").types("no");
     let said = at.done();
-    assert!(!said.to_lowercase().contains("secret"), "{said}");
+    assert!(!is_about_secrets(&said), "{said}");
     // What no relay has is said by the list of secrets alone.
     relay.stop();
     vault.has("secret/db", serde_json::json!({ "token": VALUE }));
@@ -2937,7 +2945,7 @@ fn the_names_are_said_by_secret_alone_and_come_back_at_a_recovery() {
     assert!(to_do.contains(&revoke), "{to_do}");
     // The laptop added these and ran none.
     assert!(
-        to_do.contains("2. Change these too. The login of that device could read them")
+        to_do.contains("2. Change these too. A login of that device could read them")
             && to_do.contains("\n     db-password: mount secret, path db, field token\n"),
         "{to_do}"
     );
@@ -2958,7 +2966,8 @@ fn seen_of_others(device: &Node) -> i64 {
 /// used, on every device that is left, until a person marks it as done** (rules 9
 /// and 10, S4). `remove-device` ends with it, each status holds it in amber, and
 /// one command shows the login to end, the names to change, and takes the yes:
-/// here on a device where secrets are off. With no terminal, or without a yes, it
+/// here on a device where secrets are off. A name that the device deleted before
+/// is among them, with where its value is. With no terminal, or without a yes, it
 /// stays. The yes ends it on the others too. Before the removal nothing is said.
 #[test]
 fn a_removal_says_what_to_do_at_a_vault_until_a_person_marks_it_as_done() {
@@ -2971,6 +2980,14 @@ fn a_removal_says_what_to_do_at_a_vault_until_a_person_marks_it_as_done() {
     vault.has("secret/github", serde_json::json!({ "token": VALUE }));
     lists(&desktop, "github-token\n", &all);
     desktop.cli(&run_of("true"));
+    vault.has("secret/old", serde_json::json!({ "token": VALUE }));
+    adds(&desktop, "old-token", "old");
+    for device in [&laptop, &tablet] {
+        lists(device, "old-token\n", &all);
+    }
+    let mut at = desktop.at_terminal(&["secret", "rm", "old-token"]);
+    at.says("from all your devices").types("yes");
+    at.done();
     let to_do = ["secret", "removed"];
     for device in [&laptop, &tablet] {
         // The login of each other device, and the name that ran on the desktop.
@@ -2978,9 +2995,13 @@ fn a_removal_says_what_to_do_at_a_vault_until_a_person_marks_it_as_done() {
         wait_for("what the desktop used is seen", &all, 60, || {
             (seen_of_others(device) == of_others).then_some(())
         });
-        assert!(device.cli(&to_do).contains("There is nothing to do."));
+        assert!(
+            device
+                .cli(&to_do)
+                .contains("This device knows of nothing to do.")
+        );
         let status = device.cli(&["status"]);
-        assert!(!status.contains("vault"), "{status}");
+        assert!(!is_about_secrets(&status), "{status}");
     }
 
     let mut at = common::removes(&laptop, &key_of(&desktop), &["stays"], &words);
@@ -3021,6 +3042,7 @@ fn a_removal_says_what_to_do_at_a_vault_until_a_person_marks_it_as_done() {
             &format!("\n     bao token revoke -accessor {ACCESSOR}\n"),
             "\"laptop\"",
             "\n     github-token: mount secret, path github, field token\n",
+            "\n     old-token: mount secret, path old, field token",
             "a person says so at a terminal: cordelia secret removed",
         ] {
             // The laptop has the same login, and says that it is its own.
@@ -3045,7 +3067,11 @@ fn a_removal_says_what_to_do_at_a_vault_until_a_person_marks_it_as_done() {
     wait_for("it is done on the laptop too", &left, 60, || {
         holds(&laptop).0.is_none().then_some(())
     });
-    assert!(laptop.cli(&to_do).contains("There is nothing to do."));
+    assert!(
+        laptop
+            .cli(&to_do)
+            .contains("This device knows of nothing to do.")
+    );
     // It has its own login still, and its name runs.
     laptop.cli(&run_of("true"));
 }
@@ -3115,7 +3141,7 @@ fn a_device_of_beta_1_says_nothing_of_the_names_of_secrets() {
         said.push(at.done());
         for said in said {
             assert!(!said.contains("cannot be shown"), "{said}");
-            assert!(!said.to_lowercase().contains("secret"), "{said}");
+            assert!(!is_about_secrets(&said), "{said}");
         }
         assert_eq!(person_of(&older)["names_not_shown"], 0);
         lists(&laptop, "github-token\n", &all);
@@ -3134,18 +3160,12 @@ fn a_device_of_beta_1_says_nothing_of_the_names_of_secrets() {
     says_nothing("three.md");
     let mut at = common::removes(&older, &key_of(&laptop), &[], &words);
     at.says("The change is made");
-    let said = at.hears_for(Duration::from_secs(5)).to_lowercase();
-    assert!(
-        !said.contains("secret") && !said.contains("vault"),
-        "{said}"
-    );
+    let said = at.hears_for(Duration::from_secs(5));
+    assert!(!is_about_secrets(said), "{said}");
     drop(at);
     for args in [&["status"][..], &["status", "--json"], &["devices"]] {
-        let said = older.cli(args).to_lowercase();
-        assert!(
-            !said.contains("secret") && !said.contains("vault"),
-            "{said}"
-        );
+        let said = older.cli(args);
+        assert!(!is_about_secrets(&said), "{said}");
     }
     assert_eq!(person_of(&older)["names_not_shown"], 0);
 }

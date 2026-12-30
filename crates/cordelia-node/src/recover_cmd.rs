@@ -3011,9 +3011,12 @@ fn look_lines(found: &Value) -> Vec<String> {
 }
 
 /// What is said where the relays had names of the person's secrets, and not all
-/// of them could be read (decision 2026-12-22 (secrets), rule 8).
-const SECRETS_NOT_READ: &str = "  Cordelia could not read the names of all your secrets. To copy in \
-                                the rest, use the recovery phrase: cordelia sync carry :secrets \
+/// that is there could be read (decision 2026-12-22 (secrets), rules 8 and 9): so
+/// this machine cannot know each login of the devices that it removed.
+const SECRETS_NOT_READ: &str = "  Cordelia could not read all that your relays have of your \
+                                secrets. It can lack names, and logins of the devices that you \
+                                removed. Look at each vault for those logins. To copy in the \
+                                names, use the recovery phrase: cordelia sync carry :secrets \
                                 --from <device>";
 
 /// The most names that one line says: twice what a recovery copies over, so
@@ -5462,14 +5465,19 @@ mod tests {
             look_lines(&plain),
             ["The copy is done. Cordelia read 1 name, and copied in 1 version in 1 name."]
         );
-        // Of the names of secrets it says one thing: that some are missing
-        // (decision 2026-12-22 (secrets), rule 8).
+        // Of the names of secrets it says one thing: that names can be missing,
+        // and logins that a person has to end (decision 2026-12-22 (secrets), rules
+        // 8 and 9).
         for not_read in [false, true] {
             let mut found = plain.clone();
             found["secrets_not_read"] = not_read.into();
             let said = look_lines(&found);
             assert_eq!(said.contains(&SECRETS_NOT_READ.to_string()), not_read);
             assert_eq!(said.len(), 1 + usize::from(not_read));
+            let of_logins = said
+                .concat()
+                .contains("logins of the devices that you removed");
+            assert_eq!(of_logins, not_read, "{said:?}");
         }
     }
 

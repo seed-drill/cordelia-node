@@ -3,7 +3,7 @@
 
 use super::*;
 
-use cordelia_core::protocol::SECRETS_CHANNEL_NAME;
+use cordelia_core::protocol::{SECRET_FORM_DEVICE, SECRETS_CHANNEL_NAME};
 use cordelia_crypto::derive;
 
 use crate::several::{Machine, Several, entry_by};
@@ -30,13 +30,24 @@ fn logs_in(s: &mut Several, n: usize, to: &str, accessor: &str) {
     says_its_word(&on.conn, &on.identity, now).unwrap();
 }
 
+/// The place that each name stands for on `on`.
+fn references(on: &Machine) -> BTreeMap<SecretName, Reference> {
+    let channel = Channel::of(&on.conn).unwrap().unwrap();
+    let every = channel.every(&on.conn).unwrap().into_iter();
+    let to = |(name, held): (SecretName, secret_names::InChannel)| match Points::read(
+        held.version.value.bytes(),
+    ) {
+        Ok(Points::Vault(to)) => Some((name, to)),
+        _ => None,
+    };
+    every.filter_map(to).collect()
+}
+
 /// Set `text` on device `n` to `path` in `to`, over what is there.
 fn sets(s: &mut Several, n: usize, text: &str, to: &str, path: &str) {
     let now = s.tick();
     let on = &s[n];
-    let over = secret_names::references(&on.conn)
-        .unwrap()
-        .remove(&name(text));
+    let over = references(on).remove(&name(text));
     let (to, over) = (at(to, path), over.as_ref());
     let done = secret_names::add(&on.conn, &on.identity, &name(text), &to, over, false, now);
     assert_eq!(done.unwrap(), Done::Yes, "{text}");
@@ -46,49 +57,72 @@ fn sets(s: &mut Several, n: usize, text: &str, to: &str, path: &str) {
 fn runs(s: &mut Several, n: usize, text: &str) {
     let now = s.tick();
     let on = &s[n];
-    let to = secret_names::references(&on.conn).unwrap()[&name(text)].clone();
+    let to = references(on)[&name(text)].clone();
     let ran = secret_names::ran(&on.conn, &name(text), &to, false, now).unwrap();
     assert_eq!(ran, Done::Yes, "{text}");
     says_its_word(&on.conn, &on.identity, now).unwrap();
 }
 
-/// What `on` has to do, as text: each vault with its removed devices, the
-/// logins to end, and the names of each part.
+/// What `on` has to do, as text: each vault with its removed devices, and whether
+/// one was seen to use it; the logins to end; and the names of each part, with a
+/// `!` for a place that the name is gone from.
 fn asked(s: &Several, n: usize) -> Vec<String> {
-    let of = |names: Vec<&SecretName>| {
-        let names: Vec<&str> = names.into_iter().map(SecretName::as_str).collect();
+    let places = |all: &[AtAPlace]| {
+        let gone = |one: &AtAPlace| if one.gone { "!" } else { "" };
+        let names = all.iter().map(|one| format!("{}{}", one.name, gone(one)));
+        names.collect::<Vec<_>>().join(" ")
+    };
+    let names = |all: &[(SecretName, Reference)]| {
+        let names: Vec<&str> = all.iter().map(|(name, _)| name.as_str()).collect();
         names.join(" ")
     };
     let every = everything_to_do(&s[n].conn, s.now).unwrap();
     every
         .iter()
         .map(|one| {
-            let number = |key: &[u8; 32]| (0..s.machines.len()).find(|n| s.key(*n) == *key);
+            let number = |of: &ForADevice| (0..s.machines.len()).find(|n| s.key(*n) == of.device);
             let devices: Vec<usize> = one.devices.iter().filter_map(number).collect();
             let logins: Vec<&str> = one.logins.iter().map(|one| one.accessor.as_str()).collect();
+            let used = match one.devices.iter().any(|of| of.used) {
+                true => "used by",
+                false => "open to",
+            };
             format!(
-                "{} of {devices:?}: end {}, ran {}, others {}, check {}, not copied {}",
+                "{} {used} {devices:?}: end {}; ran {}; others {}; check {}",
                 one.vault,
                 logins.join(" "),
-                of(one.ran.iter().map(|(name, _)| name).collect()),
-                of(one.others.iter().map(|(name, _)| name).collect()),
-                of(one.check.iter().map(|(name, _)| name).collect()),
-                of(one.not_copied.iter().map(|(name, _)| name).collect()),
+                places(&one.ran),
+                places(&one.others),
+                names(&one.check),
             )
         })
         .collect()
 }
 
 /// Whether anything is to be done on `on`: what each status asks.
-fn is_asked(on: &Machine) -> bool {
-    !to_do(&on.conn).unwrap().is_empty()
+fn is_asked(s: &Several, n: usize) -> bool {
+    !to_do(&s[n].conn, s.now).unwrap().is_empty()
 }
 
+/// A person says yes on device `n` to what it shows of `to`, for the devices
+/// `of`.
 fn marks(s: &mut Several, n: usize, to: &str, of: &[usize]) -> Done {
     let now = s.tick();
     let of: Vec<[u8; 32]> = of.iter().map(|n| s.key(*n)).collect();
     let on = &s[n];
-    done(&on.conn, &on.identity, &vault(to), &of, now).unwrap()
+    let every = everything_to_do(&on.conn, now).unwrap().into_iter();
+    let here = every.filter(|one| one.vault == vault(to));
+    let shown = here.flat_map(|one| one.logins).map(|one| one.accessor);
+    let shown: BTreeSet<String> = shown.collect();
+    done(&on.conn, &on.identity, &vault(to), &of, &shown, now).unwrap()
+}
+
+/// `text` is removed on device `n`.
+fn deletes(s: &mut Several, n: usize, text: &str) {
+    let now = s.tick();
+    let on = &s[n];
+    let gone = secret_names::remove(&on.conn, &on.identity, &name(text), now);
+    assert_eq!(gone.unwrap(), Done::Yes, "{text}");
 }
 
 /// Device `by` writes `value` in the channel, under `called`, as a program of
@@ -128,14 +162,15 @@ fn a_device_that_used_nothing_says_nothing_and_leaves_nothing_to_do() {
     s.now += DAY;
     s.change(0, &[0, 1], &[2]);
     s.meet(&[0, 1]);
-    assert!(!is_asked(&s[0]) && !is_asked(&s[1]));
+    assert!(!is_asked(&s, 0) && !is_asked(&s, 1));
 }
 
 /// **A removal asks for everything that the device used, on every device that
-/// is left** (S4): each login that any of them saw, each name that ran on it,
-/// each other name in that vault, and each name that it set last. Of a vault
-/// that it did not use it asks nothing. It asks for as long as nobody says that
-/// it is done, also after another change of devices.
+/// is left** (S4): each login that any of them saw, the newest first; each name
+/// that ran on it; each other name that ever had a place in that vault; and each
+/// name whose place is by it. **It asks so at each vault that is known,** also one
+/// that nobody saw it use. It asks for as long as nobody says that it is done,
+/// also after another change of devices.
 #[test]
 fn a_removal_asks_for_what_the_device_used_on_every_device_that_is_left() {
     let mut s = Several::of_one_person(4);
@@ -150,7 +185,7 @@ fn a_removal_asks_for_what_the_device_used_on_every_device_that_is_left() {
     // It sets one anew, long before it is removed.
     sets(&mut s, 2, "api", "work", "b");
     s.meet(&[0, 1, 2, 3]);
-    assert!(!is_asked(&s[0]), "nothing is removed yet");
+    assert!(!is_asked(&s, 0), "nothing is removed yet");
     s.now += DAY;
     // And two just before: the cut takes both back.
     sets(&mut s, 2, "planted", "work", "c");
@@ -158,43 +193,52 @@ fn a_removal_asks_for_what_the_device_used_on_every_device_that_is_left() {
     s.meet(&[0, 1, 2, 3]);
 
     let entry = s.change(0, &[0, 1, 3], &[2]);
-    let is = "work of [2]: end Laptop1 Laptop2, ran github, others api db, check api, not copied ";
-    assert_eq!(asked(&s, 0), [is]);
+    let is = [
+        "home open to [2]: end ; ran ; others blog; check ",
+        "work used by [2]: end Laptop2 Laptop1; ran github; others db db! api planted!; check api",
+    ];
+    assert_eq!(asked(&s, 0), is);
     // The others hear of the change by itself, before they meet the maker.
     for n in [1, 3] {
         let now = s.tick();
         crate::person::shown(&s[n].conn, &s[n].identity, &entry, now).unwrap();
-        assert_eq!(asked(&s, n), [is], "{n}");
+        assert_eq!(asked(&s, n), is, "{n}");
     }
     s.meet(&[0, 1, 3]);
     s.now += 100 * DAY;
     s.change(1, &[0, 1, 3], &[]);
     s.meet(&[0, 1, 3]);
     for n in [0, 1, 3] {
-        assert_eq!(asked(&s, n), [is], "{n}");
+        assert_eq!(asked(&s, n), is, "{n}");
     }
 
-    // A name that somebody set again needs no look any more, and one that is
-    // gone has no place: its value was on that device all the same.
+    // A name that somebody set again needs no look any more, and one that is gone
+    // is there with where its value was.
     sets(&mut s, 0, "api", "work", "d");
-    let now = s.tick();
-    secret_names::remove(&s[0].conn, &s[0].identity, &name("github"), now).unwrap();
+    deletes(&mut s, 0, "github");
     s.meet(&[0, 1, 3]);
     let every = everything_to_do(&s[3].conn, s.now).unwrap();
-    assert_eq!(every[0].ran, [(name("github"), None)]);
-    assert!(every[0].check.is_empty());
+    let github = AtAPlace {
+        name: name("github"),
+        at: Some(at("work", "a")),
+        gone: true,
+    };
+    assert_eq!(every[1].ran, [github]);
+    assert!(every[1].check.is_empty());
     // A login that has ended by itself is not to be ended.
     let later = everything_to_do(&s[3].conn, s.now + 400 * DAY).unwrap();
-    assert!(later[0].logins.is_empty() && !later[0].others.is_empty());
+    assert!(later[1].logins.is_empty() && !later[1].others.is_empty());
 
-    // One yes ends it on all of them.
+    // One yes for each vault ends it on all of them.
     assert_eq!(marks(&mut s, 3, "work", &[2]), Done::Yes);
-    assert!(!is_asked(&s[3]) && is_asked(&s[0]));
+    assert_eq!((asked(&s, 3).len(), asked(&s, 0).len()), (1, 2));
+    assert_eq!(marks(&mut s, 3, "home", &[2]), Done::Yes);
+    assert!(!is_asked(&s, 3) && is_asked(&s, 0));
     s.meet(&[0, 1, 3]);
-    assert!(!is_asked(&s[0]) && !is_asked(&s[1]));
+    assert!(!is_asked(&s, 0) && !is_asked(&s, 1));
     s.change(0, &[0, 1, 3], &[]);
     s.meet(&[0, 1, 3]);
-    assert!([0, 1, 3].iter().all(|n| !is_asked(&s[*n])));
+    assert!([0, 1, 3].iter().all(|n| !is_asked(&s, *n)));
 }
 
 /// **A thief hides nothing that another device saw, and puts nothing into
@@ -252,8 +296,8 @@ fn a_thief_hides_nothing_that_another_device_saw() {
     assert_eq!(
         asked(&s, 1),
         [
-            "else of [2]: end More, ran , others , check , not copied ",
-            "work of [2]: end Laptop1, ran github, others , check , not copied ",
+            "work used by [2]: end Laptop1; ran github; others ; check ",
+            "else used by [2]: end More; ran ; others ; check ",
         ]
     );
 }
@@ -290,7 +334,7 @@ fn a_login_that_another_device_has_too_is_said_so() {
     let one = s.key(1);
     assert_eq!(
         to_end(&s, 0),
-        [login("Alone", &[]), login("Shared", &[None, Some(one)])]
+        [login("Shared", &[None, Some(one)]), login("Alone", &[])]
     );
 }
 
@@ -304,9 +348,12 @@ fn no_device_marks_its_own_removal_as_done() {
     logs_in(&mut s, 2, "work", "Laptop1");
     logs_in(&mut s, 3, "work", "Phone1");
     s.meet(&[0, 1, 2, 3]);
-    let own = mark_name(&s.key(2), &vault("work")).unwrap();
+    let own = mark_name(&s.key(2), &vault("work"), &s.key(2)).unwrap();
+    // Nor under the key of another.
+    let others = mark_name(&s.key(2), &vault("work"), &s.key(0)).unwrap();
     let a_mark = || Value::Other(vec![SECRET_FORM_DEVICE]);
     writes_by_hand(&mut s, 2, &[0, 1, 3], 50, &own, a_mark());
+    writes_by_hand(&mut s, 2, &[0, 1, 3], 50, &others, a_mark());
     // Long before: the cut leaves it alone. And a renewal between, at which each
     // device signs what goes along: that does not.
     s.now += DAY;
@@ -316,7 +363,7 @@ fn no_device_marks_its_own_removal_as_done() {
     let before = s[2].own(SECRETS_CHANNEL_NAME);
     s.change(0, &[0, 1, 3], &[2]);
     s.meet(&[0, 1, 3]);
-    let is = "work of [2]: end Laptop1, ran , others , check , not copied ";
+    let is = "work used by [2]: end Laptop1; ran ; others ; check ";
     for n in [0, 1, 3] {
         assert_eq!(asked(&s, n), [is], "{n}");
     }
@@ -326,36 +373,456 @@ fn no_device_marks_its_own_removal_as_done() {
     let _ = crate::take::take(&s[0].conn, &s[0].identity, &entry, now);
     assert_eq!(asked(&s, 0), [is]);
 
-    // The phone marks it as done, and is removed a minute later.
+    // Two mark at once, and one of them for one device alone.
     s.now += DAY;
-    assert_eq!(marks(&mut s, 3, "work", &[2]), Done::Yes);
-    s.meet(&[0, 1, 3]);
-    assert!(!is_asked(&s[0]) && !is_asked(&s[1]));
     s.change(0, &[0, 1], &[3]);
     s.meet(&[0, 1]);
-    let both = "work of [2, 3]: end Laptop1 Phone1, ran , others , check , not copied ";
-    let sorted = |s: &Several, n: usize| asked(s, n)[0].replace("[3, 2]", "[2, 3]");
+    let both = "work used by [2, 3]: end Laptop1 Phone1; ran ; others ; check ";
+    let sorted = |s: &Several, n: usize| {
+        let asked = asked(s, n)[0].replace("[3, 2]", "[2, 3]");
+        asked.replace("Phone1 Laptop1", "Laptop1 Phone1")
+    };
     assert_eq!((sorted(&s, 0), sorted(&s, 1)), (both.into(), both.into()));
-
-    // Two at once, and one of them for one device alone.
     assert_eq!(marks(&mut s, 0, "work", &[2, 3]), Done::Yes);
     assert_eq!(marks(&mut s, 1, "work", &[2]), Done::Yes);
     assert_eq!(asked(&s, 1).len(), 1);
     s.meet(&[0, 1]);
-    assert!(!is_asked(&s[0]) && !is_asked(&s[1]));
+    assert!(!is_asked(&s, 0) && !is_asked(&s, 1));
     // A second yes changes nothing, and what is not to do is not marked.
     assert_eq!(marks(&mut s, 1, "work", &[2, 3]), Done::Yes);
     assert_eq!(marks(&mut s, 1, "home", &[0]), Done::Yes);
     let channel = Channel::of(&s[1].conn).unwrap().unwrap();
-    let none = mark_name(&s.key(0), &vault("home")).unwrap();
+    let none = mark_name(&s.key(0), &vault("home"), &s.key(1)).unwrap();
     assert!(channel.under(&s[1].conn, &none).unwrap().is_none());
+}
 
-    // What is done is forgotten, once no removal can cut the mark.
-    let at_once = s.now;
-    forget_what_is_done(&s[1].conn, at_once).unwrap();
-    assert_eq!(kept::others(&s[1].conn).unwrap().len(), 2);
-    forget_what_is_done(&s[1].conn, at_once + DAY).unwrap();
-    assert!(kept::others(&s[1].conn).unwrap().is_empty());
+/// **A second stolen device cannot end the list of the first** (S4): what it
+/// marked goes with it, a minute after or a month after, and where another change
+/// of devices came between and every device signed the mark again. *Cost:* so it
+/// does where the device that the person said yes on is removed later. What
+/// another device marked too stays.
+#[test]
+fn a_mark_goes_with_the_device_that_made_it() {
+    for (later, between, both) in [
+        (60, false, false),
+        (30 * DAY, false, false),
+        (DAY, true, false),
+        (DAY, true, true),
+    ] {
+        let mut s = Several::of_one_person(5);
+        logs_in(&mut s, 2, "work", "Laptop1");
+        s.meet(&[0, 1, 2, 3, 4]);
+        s.now += DAY;
+        s.change(0, &[0, 1, 3, 4], &[2]);
+        s.meet(&[0, 1, 3, 4]);
+        assert_eq!(marks(&mut s, 3, "work", &[2]), Done::Yes);
+        if both {
+            assert_eq!(marks(&mut s, 1, "work", &[2]), Done::Yes);
+        }
+        s.meet(&[0, 1, 3, 4]);
+        assert!(!is_asked(&s, 0));
+        s.now += later;
+        if between {
+            s.change(0, &[0, 1, 3], &[4]);
+            s.meet(&[0, 1, 3]);
+            assert!(!is_asked(&s, 0), "it goes along");
+            s.now += DAY;
+        }
+        let gone: &[usize] = if between { &[3] } else { &[3, 4] };
+        s.change(0, &[0, 1], gone);
+        s.meet(&[0, 1]);
+        for n in [0, 1] {
+            assert_eq!(is_asked(&s, n), !both, "{later} {between} {both}");
+        }
+    }
+}
+
+/// **A yes is for the logins that were shown** (S4). A device that was off while
+/// the laptop logged in, and then emptied its word, does not know of that login.
+/// A yes there ends what it showed. The other device, which saw it, goes on
+/// asking for that login alone, until a yes there.
+#[test]
+fn a_yes_ends_only_what_it_showed() {
+    let mut s = Several::of_one_person(3);
+    sets(&mut s, 0, "github", "work", "a");
+    logs_in(&mut s, 2, "work", "Older");
+    s.meet(&[0, 1, 2]);
+    // Device 0 is off from here.
+    s.now += 20 * DAY;
+    logs_in(&mut s, 2, "work", "Live");
+    s.meet(&[1, 2]);
+    let thief = word_name(&s.key(2)).unwrap();
+    writes_by_hand(&mut s, 2, &[2, 1], 100, &thief, Value::Other(vec![1]));
+    s.now += DAY;
+    s.pass(2, 0);
+    s.change(0, &[0, 1], &[2]);
+    s.meet(&[0, 1]);
+    let of = |logins: &str| format!("work used by [2]: end {logins}; ran ; others github; check ");
+    assert_eq!(asked(&s, 0), [of("Older")]);
+    assert_eq!(asked(&s, 1), [of("Live Older")]);
+    assert_eq!(marks(&mut s, 0, "work", &[2]), Done::Yes);
+    s.meet(&[0, 1]);
+    assert!(!is_asked(&s, 0));
+    // The names are done, and that login is not.
+    let left = "work used by [2]: end Live; ran ; others ; check ";
+    assert_eq!(asked(&s, 1), [left]);
+    assert_eq!(marks(&mut s, 1, "work", &[2]), Done::Yes);
+    s.meet(&[0, 1]);
+    assert!(!is_asked(&s, 0) && !is_asked(&s, 1));
+}
+
+/// **Two devices that say yes at once each end what they showed** (S4): no yes
+/// takes the place of another. And a second yes of a device keeps what its first
+/// was for.
+#[test]
+fn a_yes_on_two_devices_at_once_ends_what_either_showed() {
+    let mut s = Several::of_one_person(3);
+    logs_in(&mut s, 2, "work", "One");
+    s.meet(&[0, 1, 2]);
+    let thief = word_name(&s.key(2)).unwrap();
+    let word = |login: &str| {
+        let text = format!("\x01vault work\nlogin {login} 99999999999\n");
+        Value::Other(text.into_bytes())
+    };
+    // Each hears of a login that the other does not.
+    writes_by_hand(&mut s, 2, &[0], 100, &thief, word("Zero0"));
+    writes_by_hand(&mut s, 2, &[1], 101, &thief, word("One1"));
+    s.now += DAY;
+    s.change(0, &[0, 1], &[2]);
+    s.pass(0, 1);
+    for n in [0, 1] {
+        assert_eq!(marks(&mut s, n, "work", &[2]), Done::Yes);
+    }
+    s.meet(&[0, 1]);
+    assert!(!is_asked(&s, 0) && !is_asked(&s, 1));
+}
+
+/// **A vault that is new after a removal is none of the removed device's** (S4):
+/// a person who adds one a month later is not asked about a laptop that is long
+/// gone. What another device brings along right after the change is of before.
+#[test]
+fn a_vault_that_is_new_after_a_removal_is_not_asked_for() {
+    let mut s = Several::of_one_person(3);
+    sets(&mut s, 0, "github", "work", "a");
+    logs_in(&mut s, 2, "work", "Laptop1");
+    s.meet(&[0, 1, 2]);
+    // Device 1 is off, and does not hear of this vault before the change.
+    sets(&mut s, 0, "blog", "home", "a");
+    s.now += DAY;
+    s.change(0, &[0, 1], &[2]);
+    s.meet(&[0, 1]);
+    let is = [
+        "home open to [2]: end ; ran ; others blog; check ",
+        "work used by [2]: end Laptop1; ran ; others github; check ",
+    ];
+    assert_eq!(
+        (asked(&s, 0), asked(&s, 1)),
+        (is.map(String::from).to_vec(), is.map(String::from).to_vec())
+    );
+    s.now += DAY;
+    sets(&mut s, 1, "new", "prod", "a");
+    logs_in(&mut s, 1, "later", "Phone1");
+    s.meet(&[0, 1]);
+    for n in [0, 1] {
+        assert_eq!(asked(&s, n), is, "{n}");
+    }
+    // It is asked for once the device that used it goes.
+    s.now += DAY;
+    s.change(0, &[0], &[1]);
+    let of = |one: &str| asked(&s, 0).iter().any(|line| line.starts_with(one));
+    assert!(of("prod open to [1]") && of("later used by [1]") && of("work"));
+}
+
+/// **A removed device that has a word at all can have had a login at each vault
+/// that is known** (S4), whatever that word says: it writes it itself. Here it is
+/// emptied, deleted, or names a vault that is none, before the device that makes
+/// the removal ever read it. One that never had a word used none.
+#[test]
+fn a_word_that_says_nothing_says_that_there_was_a_login() {
+    let word = |text: &str| Value::Other([b"\x01", text.as_bytes()].concat());
+    let fake = "vault zz\nlogin Fake 99999999999\n";
+    let known = "work open to [2]: end ; ran ; others github; check ";
+    for (says, then) in [
+        (Some(word("")), vec![known]),
+        (Some(Value::Delete), vec![known]),
+        (Some(Value::Other(vec![9])), vec![known]),
+        (
+            Some(word(fake)),
+            vec![known, "zz used by [2]: end Fake; ran ; others ; check "],
+        ),
+        (None, vec![]),
+    ] {
+        let mut s = Several::of_one_person(3);
+        sets(&mut s, 0, "github", "work", "a");
+        s.meet(&[0, 1, 2]);
+        if let Some(says) = says {
+            let thief = word_name(&s.key(2)).unwrap();
+            writes_by_hand(&mut s, 2, &[0], 100, &thief, says);
+        }
+        s.now += DAY;
+        s.change(0, &[0, 1], &[2]);
+        assert_eq!(asked(&s, 0), then);
+    }
+}
+
+/// **A vault that only a removed device ever named comes last, and has a bound**
+/// (S4): eight vaults that are none push out neither the one that is known, nor
+/// the name in it that the thief pointed elsewhere.
+#[test]
+fn vaults_that_are_none_push_out_no_vault_that_is_known() {
+    let mut s = Several::of_one_person(4);
+    sets(&mut s, 0, "deploy", "prod", "a");
+    s.meet(&[0, 1, 2, 3]);
+    let thief = word_name(&s.key(2)).unwrap();
+    let text: String = (0..8)
+        .map(|n| format!("vault a{n}\nlogin Fake{n} 99999999999\n"))
+        .collect();
+    let word = Value::Other([b"\x01", text.as_bytes()].concat());
+    writes_by_hand(&mut s, 2, &[2, 0, 1], 100, &thief, word);
+    for n in 0..20 {
+        sets(&mut s, 2, &format!("n{n}"), &format!("b{n}"), "x");
+    }
+    sets(&mut s, 2, "deploy", "zz", "thief");
+    s.meet(&[0, 1, 2]);
+    // Another change comes between: every device signs all of it again.
+    s.now += DAY;
+    s.change(0, &[0, 1, 2], &[3]);
+    s.meet(&[0, 1, 2]);
+    s.now += DAY;
+    s.change(0, &[0, 1], &[2]);
+    s.meet(&[0, 1]);
+    for n in [0, 1] {
+        let asked = asked(&s, n);
+        assert_eq!(asked.len(), 1 + SECRET_DEVICE_VAULTS_MAX);
+        assert_eq!(
+            asked[0],
+            "prod open to [2]: end ; ran ; others deploy!; check deploy"
+        );
+    }
+    // The name to check is there with where it points now.
+    let every = everything_to_do(&s[0].conn, s.now).unwrap();
+    assert_eq!(every[0].check, [(name("deploy"), at("zz", "thief"))]);
+}
+
+/// **What a thief deletes or points elsewhere is in the list with where its value
+/// is** (S4): its login could read it there.
+#[test]
+fn a_name_that_a_thief_deletes_or_moves_is_still_to_be_changed() {
+    for how in ["nothing", "deletes", "moves", "moves often"] {
+        let mut s = Several::of_one_person(3);
+        for one in ["db", "github", "prod"] {
+            sets(&mut s, 0, one, "work", one);
+        }
+        s.meet(&[0, 1, 2]);
+        logs_in(&mut s, 2, "work", "Laptop1");
+        runs(&mut s, 2, "github");
+        s.meet(&[0, 1, 2]);
+        s.now += DAY;
+        for one in ["db", "github", "prod"] {
+            match how {
+                "deletes" => deletes(&mut s, 2, one),
+                "moves" => sets(&mut s, 2, one, "zz", one),
+                // More often than places are kept of one key.
+                "moves often" => {
+                    for n in 0..10 {
+                        sets(&mut s, 2, one, "zz", &format!("{one}{n}"));
+                        s.meet(&[0, 1, 2]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        s.meet(&[0, 1, 2]);
+        s.now += DAY;
+        s.change(0, &[0, 1], &[2]);
+        s.meet(&[0, 1]);
+        for n in [0, 1] {
+            let every = everything_to_do(&s[n].conn, s.now).unwrap();
+            let first = &every[0];
+            let places = first.ran.iter().chain(&first.others);
+            let places: Vec<_> = places
+                .map(|one| (one.at.clone().unwrap(), one.gone))
+                .collect();
+            let gone = how != "nothing";
+            let is = ["github", "db", "prod"].map(|one| (at("work", one), gone));
+            assert_eq!(places, is, "{how} {n}");
+            let check: Vec<&str> = first.check.iter().map(|(name, _)| name.as_str()).collect();
+            let moved = how.starts_with("moves");
+            assert_eq!(check.len(), if moved { 3 } else { 0 }, "{how} {n}");
+        }
+    }
+}
+
+/// **Who set a place goes by the devices that are left** (S4). What the thief
+/// repointed is to be checked, also where another change of devices came between
+/// and every device signed it again. What a person mended is not. A thief that
+/// says that it brought its place along from another device is not believed.
+#[test]
+fn what_the_thief_set_is_to_be_checked_whatever_came_between() {
+    for (how, checks) in [
+        ("plain", true),
+        ("a change between", true),
+        ("says it brought it", true),
+        ("mended", false),
+        ("mended on another", false),
+        ("a thief with no word", true),
+    ] {
+        let mut s = Several::of_one_person(4);
+        sets(&mut s, 0, "github", "work", "a");
+        sets(&mut s, 0, "db", "work", "b");
+        if how != "a thief with no word" {
+            logs_in(&mut s, 2, "work", "Laptop1");
+        }
+        s.meet(&[0, 1, 2, 3]);
+        s.now += DAY;
+        let thief = Value::Other(at("work", "thief").to_entry());
+        if how == "says it brought it" {
+            let channel = s[2].own(SECRETS_CHANNEL_NAME);
+            let link = Link::of(&thief, s.key(1));
+            let entry = entry_by(&s[2].identity, &channel, 9, "github", thief, &[link]);
+            for n in [0, 1, 3] {
+                let now = s.tick();
+                crate::take::take(&s[n].conn, &s[n].identity, &entry, now).unwrap();
+            }
+        } else {
+            sets(&mut s, 2, "github", "work", "thief");
+            s.meet(&[0, 1, 2, 3]);
+        }
+        s.now += DAY;
+        match how {
+            "a change between" | "says it brought it" => {
+                s.change(0, &[0, 1, 2], &[3]);
+                s.meet(&[0, 1, 2]);
+                s.now += DAY;
+            }
+            "mended" => {
+                sets(&mut s, 0, "github", "work", "a");
+                s.meet(&[0, 1, 2, 3]);
+            }
+            "mended on another" => {
+                sets(&mut s, 1, "github", "work", "a");
+                s.meet(&[0, 1, 2, 3]);
+            }
+            _ => {}
+        }
+        s.now += DAY;
+        s.change(0, &[0, 1], &[2]);
+        s.meet(&[0, 1]);
+        for n in [0, 1] {
+            let every = everything_to_do(&s[n].conn, s.now).unwrap();
+            let check: Vec<&str> = every[0].check.iter().map(|(one, _)| one.as_str()).collect();
+            let is: &[&str] = if checks { &["github"] } else { &[] };
+            assert_eq!(check, is, "{how} {n}");
+        }
+    }
+}
+
+/// A device that joins after a change of devices has every name from whichever
+/// device it hears first, and each signed them all. **It blames none of them for
+/// what another set:** one that is left was seen to have it of itself. That holds
+/// on the device that makes the change too, before it hears from any other.
+#[test]
+fn a_device_that_joined_late_blames_nobody_for_a_name_that_was_brought_along() {
+    let mut s = Several::of_one_person(5);
+    for one in ["a", "b", "c", "d"] {
+        sets(&mut s, 0, one, "work", one);
+    }
+    logs_in(&mut s, 2, "work", "Laptop1");
+    s.meet(&[0, 1, 2, 3]);
+    s.now += DAY;
+    s.change(0, &[0, 1, 2, 4], &[3]);
+    s.meet(&[0, 1, 2]);
+    // The new device hears the laptop first, and then the phone.
+    s.pass(2, 4);
+    s.pass(1, 4);
+    s.meet(&[0, 1, 2, 4]);
+    s.now += DAY;
+    // The phone never had a login. The laptop had one, and set none of them.
+    s.change(4, &[0, 4], &[1, 2]);
+    let is = "work used by [2]: end Laptop1; ran ; others a b c d; check ";
+    assert_eq!(asked(&s, 4), [is]);
+    s.meet(&[0, 4]);
+    assert_eq!(
+        (asked(&s, 0), asked(&s, 4)),
+        (vec![is.into()], vec![is.into()])
+    );
+}
+
+/// **The login that works is in the list, and first** (S4). A person logs in each
+/// day with a token that lasts a month: the first sixteen that were seen are kept,
+/// whatever is written later, and beside them each in the latest word.
+#[test]
+fn a_login_a_day_leaves_the_latest_in_the_list_and_first() {
+    for days in [3, 17, 31, 60] {
+        let mut s = Several::of_one_person(3);
+        for day in 0..days {
+            s.now += DAY;
+            let now = s.tick();
+            let (on, one) = (&s[2], format!("Day{day:02}"));
+            logged_in(&on.conn, &vault("work"), &one, now + 30 * DAY, now).unwrap();
+            says_its_word(&on.conn, &on.identity, now).unwrap();
+            s.meet(&[0, 1, 2]);
+        }
+        s.now += 3600;
+        s.change(0, &[0, 1], &[2]);
+        let every = everything_to_do(&s[0].conn, s.now).unwrap();
+        let logins: Vec<&str> = every[0]
+            .logins
+            .iter()
+            .map(|one| one.accessor.as_str())
+            .collect();
+        assert_eq!(logins[0], format!("Day{:02}", days - 1), "{days}");
+        assert!(logins.len() <= 2 * SECRET_DEVICE_ACCESSORS_MAX);
+        let mut newest_first = logins.clone();
+        newest_first.sort_by(|a, b| b.cmp(a));
+        assert_eq!(logins, newest_first, "{days}");
+    }
+}
+
+/// **A flood goes with its maker** (S1, S4), also where another change came
+/// between and every device signed it again: so no mark is pushed out by it, now
+/// or a month later.
+#[test]
+fn a_flood_goes_with_its_maker_and_pushes_out_no_mark() {
+    for between in [false, true] {
+        let mut s = Several::of_one_person(5);
+        logs_in(&mut s, 2, "work", "Laptop1");
+        s.meet(&[0, 1, 2, 3, 4]);
+        s.now += DAY;
+        s.change(0, &[0, 1, 3, 4], &[2]);
+        s.meet(&[0, 1, 3, 4]);
+        let channel = s[3].own(SECRETS_CHANNEL_NAME);
+        for n in 0..700 {
+            let (called, value) = (format!("x/{n:04}"), Value::Other(vec![9]));
+            let entry = entry_by(&s[3].identity, &channel, 1, &called, value, &[]);
+            for to in [0, 1] {
+                let now = s.now;
+                crate::take::take(&s[to].conn, &s[to].identity, &entry, now).unwrap();
+            }
+        }
+        // It comes after the flood.
+        assert_eq!(marks(&mut s, 0, "work", &[2]), Done::Yes);
+        s.meet(&[0, 1]);
+        s.now += DAY;
+        if between {
+            s.change(0, &[0, 1, 3], &[4]);
+            s.meet(&[0, 1]);
+            assert!(!is_asked(&s, 0) && !is_asked(&s, 1));
+            s.now += DAY;
+        }
+        let gone: &[usize] = if between { &[3] } else { &[3, 4] };
+        s.change(0, &[0, 1], gone);
+        s.meet(&[0, 1]);
+        for n in [0, 1] {
+            let id = derive::channel_id(&s[n].own(SECRETS_CHANNEL_NAME)).unwrap();
+            assert_eq!(
+                entries::slots_held(&s[n].conn, &id).unwrap(),
+                1,
+                "{between}"
+            );
+            assert!(!is_asked(&s, n), "the one mark is there");
+        }
+    }
 }
 
 /// **A device that comes back has a new key, and is another device:** what is
@@ -371,15 +838,15 @@ fn a_device_that_comes_back_and_goes_again_is_asked_for_again() {
     s.meet(&[0, 1, 3]);
     assert_eq!(marks(&mut s, 0, "work", &[2]), Done::Yes);
     s.meet(&[0, 1, 3]);
-    assert!(!is_asked(&s[1]));
+    assert!(!is_asked(&s, 1));
     // The same machine under a new key has the same login still.
     logs_in(&mut s, 3, "work", "Before");
     s.meet(&[0, 1, 3]);
-    assert!(!is_asked(&s[1]));
+    assert!(!is_asked(&s, 1));
     s.now += DAY;
     s.change(0, &[0, 1], &[3]);
     s.meet(&[0, 1]);
-    let is = "work of [3]: end Before, ran , others , check , not copied ";
+    let is = "work used by [3]: end Before; ran ; others ; check ";
     assert_eq!(
         (asked(&s, 0), asked(&s, 1)),
         (vec![is.into()], vec![is.into()])
@@ -431,28 +898,22 @@ fn a_word_past_its_bounds_leaves_out_what_was_used_longest_ago() {
     assert!(word.vaults.values().all(|at| at.logins.is_empty()));
 }
 
-/// **A fault in what is noted at a removal undoes no removal,** and what each
-/// device saw before is there all the same.
+/// **A fault in writing this device's own word undoes no removal** (rule 8), and
+/// what a removal asks rests on nothing that is done at it.
 #[test]
-fn a_removal_is_applied_though_nothing_can_be_noted_of_it() {
+fn a_removal_is_applied_though_no_word_can_be_written() {
     let mut s = Several::of_one_person(3);
     sets(&mut s, 0, "github", "work", "a");
+    logs_in(&mut s, 0, "work", "Desktop1");
     logs_in(&mut s, 2, "work", "Laptop1");
-    sets(&mut s, 2, "api", "work", "b");
     s.meet(&[0, 1, 2]);
     s.now += DAY;
-    for n in [0, 1] {
-        let refuses = "CREATE TEMP TRIGGER no BEFORE INSERT ON secret_devices
-             BEGIN SELECT RAISE(ABORT, 'invented'); END;";
-        s[n].conn.execute_batch(refuses).unwrap();
-    }
+    let away = "ALTER TABLE secrets_here RENAME TO away;";
+    s[0].conn.execute_batch(away).unwrap();
     s.change(0, &[0, 1], &[2]);
-    s.meet(&[0, 1]);
-    for n in [0, 1] {
-        assert!(!s[n].counts(&s.key(2)), "{n}");
-        let is = "work of [2]: end Laptop1, ran , others api github, check , not copied ";
-        assert_eq!(asked(&s, n), [is], "{n}");
-    }
+    assert!(!s[0].counts(&s.key(2)));
+    let is = "work used by [2]: end Laptop1; ran ; others github; check ";
+    assert_eq!(asked(&s, 0), [is]);
 }
 
 /// A device that leaves its phrase keeps its own logins for its next word, and
@@ -471,11 +932,14 @@ fn a_device_that_leaves_keeps_its_own_logins_alone() {
     assert_eq!(all[0].device, None);
 }
 
-/// Only a word and a mark stay behind at a change. What a later version writes
+/// Only a word and a mark stay behind at a change: a mark goes along where its
+/// device was removed before, and its maker was not. What a later version writes
 /// beside them goes along, in the forms that are planned and in any other.
 #[test]
 fn what_this_version_does_not_know_goes_along() {
-    let key = encode_public_key(&crate::several::identity_of(3).public_key()).unwrap();
+    let key = |n: u16| crate::several::identity_of(n).public_key();
+    let named = |n: u16| encode_public_key(&key(n)).unwrap();
+    let mark = mark_name(&key(3), &vault("work"), &key(4)).unwrap();
     for (called, goes) in [
         ("github", true),
         ("value/github", true),
@@ -483,14 +947,17 @@ fn what_this_version_does_not_know_goes_along() {
         ("policy/github", true),
         ("device/", true),
         ("device/x", true),
-        (&format!("device/{key}/more"), true),
-        (&format!("device/{key}"), false),
+        (&format!("device/{}/more", named(3)), true),
+        (&format!("device/{}", named(3)), false),
         ("done/x/work", true),
-        (&format!("done/{key}/Work"), true),
-        (&format!("done/{key}/work"), false),
+        (&format!("done/{}/work", named(3)), true),
+        (&format!("done/{}/Work/{}", named(3), named(4)), true),
+        (&mark, false),
     ] {
         assert_eq!(is_carried(called, |_| false), goes, "{called}");
-        let of_a_mark = called.ends_with("/work");
-        assert_eq!(is_carried(called, |_| true), goes || of_a_mark, "{called}");
+        assert_eq!(is_carried(called, |_| true), goes, "{called}");
+        assert_eq!(is_a_mark(called), *called == mark, "{called}");
     }
+    assert!(is_carried(&mark, |device| *device == key(3)));
+    assert!(!is_carried(&mark, |device| *device == key(4)));
 }

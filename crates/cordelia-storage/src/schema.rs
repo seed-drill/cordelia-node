@@ -382,27 +382,50 @@ ALTER TABLE secrets DROP COLUMN ran_at;
 ALTER TABLE secrets DROP COLUMN short;
 "#;
 
-/// Step 44, decision 2026-12-22 (secrets), rule 9: what each of the person's
-/// devices used at a vault, as this one first saw it, for when that one is
-/// removed. `device` is its key, or no bytes for this device. `kind` says what
-/// `part` is: the accessor of a login, with when it `ends`; a name that ran
-/// there; a name that the device was the last to set, with the `entry` that it
-/// set; one that a recovery did not copy in; or no part, for a login that
-/// nothing is known of. No token and no value is in it.
+/// Step 44, decision 2026-12-22 (secrets), rule 9: what a device keeps for when
+/// another one of its person's is removed.
+///
+/// `secret_devices` has what each of them used at a vault, as this one first saw
+/// it. `device` is its key, or no bytes for this device. `kind` says what `part`
+/// is: the accessor of a login, with when it `ends`; a name that ran there; or a
+/// name that a recovery did not copy in, with its `entry`. `secret_words` has the
+/// latest word of each other device, as it is. `secret_places` has each place
+/// that a name was seen to stand for: its `entry`, a form byte and a reference,
+/// the key that signed that, and whom it came `through`, 16 bytes for each. No
+/// token and no value is in any of them.
 pub const STEP_44: &str = r#"
 CREATE TABLE secret_devices (
     device   BLOB NOT NULL CHECK(typeof(device) = 'blob' AND length(device) IN (0, 32)),
     vault    TEXT NOT NULL CHECK(typeof(vault) = 'text'),
     kind     TEXT NOT NULL
-             CHECK(kind IN ('login', 'ran', 'set', 'not_copied', 'may_have_login')),
+             CHECK(kind IN ('login', 'ran', 'not_copied')),
     part     TEXT NOT NULL CHECK(typeof(part) = 'text'),
     ends     INTEGER CHECK(ends IS NULL OR typeof(ends) = 'integer'),
     entry    BLOB CHECK(entry IS NULL OR typeof(entry) = 'blob'),
     seen_at  INTEGER NOT NULL CHECK(typeof(seen_at) = 'integer'),
     PRIMARY KEY (device, vault, kind, part),
     CHECK((ends IS NOT NULL) = (kind = 'login')),
-    CHECK((entry IS NOT NULL) = (kind IN ('set', 'not_copied')))
+    CHECK((entry IS NOT NULL) = (kind = 'not_copied'))
 ) WITHOUT ROWID;
+
+CREATE TABLE secret_words (
+    device   BLOB PRIMARY KEY NOT NULL
+             CHECK(typeof(device) = 'blob' AND length(device) = 32),
+    word     BLOB NOT NULL CHECK(typeof(word) = 'blob'),
+    seen_at  INTEGER NOT NULL CHECK(typeof(seen_at) = 'integer'),
+    removed_at INTEGER CHECK(removed_at IS NULL OR typeof(removed_at) = 'integer')
+) WITHOUT ROWID;
+
+CREATE TABLE secret_places (
+    id       INTEGER PRIMARY KEY,
+    name     TEXT NOT NULL CHECK(typeof(name) = 'text'),
+    signer   BLOB NOT NULL CHECK(typeof(signer) = 'blob' AND length(signer) = 32),
+    entry    BLOB NOT NULL CHECK(typeof(entry) = 'blob'),
+    through  BLOB NOT NULL CHECK(typeof(through) = 'blob' AND length(through) % 16 = 0),
+    seen_at  INTEGER NOT NULL CHECK(typeof(seen_at) = 'integer'),
+    UNIQUE (name, signer, entry)
+);
+CREATE INDEX secret_places_by_signer ON secret_places(signer);
 "#;
 
 /// Run `sql` and set the schema version to `version` as one transaction:
@@ -731,6 +754,8 @@ mod tests {
                             | "secrets"
                             | "secrets_here"
                             | "secret_devices"
+                            | "secret_words"
+                            | "secret_places"
                             | "secret_rows"
                             | "secret_refused"
                             | "secret_cleared"
@@ -1051,7 +1076,7 @@ mod tests {
             .filter(|definition| !of_the_older_kind(definition))
             .collect();
         let added = kem_keys_table(&new);
-        assert_eq!(added.len(), 14, "{added:?}");
+        assert_eq!(added.len(), 18, "{added:?}");
         assert!(
             added
                 .iter()

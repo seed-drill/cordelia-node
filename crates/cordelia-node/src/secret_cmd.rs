@@ -272,23 +272,10 @@ pub fn login(config_path: &str, vault: &str) -> anyhow::Result<()> {
         anyhow::bail!("{why}\n{}", not_kept_says(&login));
     }
     println!("{}", logged_in_says(&name, &login, now()));
-    let is = LoginTo {
-        ends: can_last_until(&looked, &login, asked),
-        ..login.named(&name)
-    };
-    if knows_a_login(config_path, &device, &logged_in, &is).is_err() {
+    if knows_a_login(config_path, &device, &logged_in, &login.named(&name)).is_err() {
         println!("{LOGIN_NOT_KNOWN_YET}");
     }
     Ok(())
-}
-
-/// When a login can last end, that was `looked` up at `asked`: whoever renews
-/// its token gets no further than `explicit_max_ttl`. Of a token that has none
-/// it is its own end, though it can be renewed past that: `login` warns of it.
-/// The person's other devices name the login until then (rule 9).
-fn can_last_until(looked: &Looked, login: &Login, asked: i64) -> i64 {
-    let most = i64::try_from(looked.explicit_max_ttl).unwrap_or(i64::MAX);
-    login.ends.max(asked.saturating_add(most))
 }
 
 /// Have the node's leak check know the login's token (rule 7), and this device's

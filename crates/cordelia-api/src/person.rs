@@ -3059,7 +3059,6 @@ fn come_to(
     // The carry, from the generation the device is leaving, channel by
     // channel: after it the store holds nothing of that generation.
     let names = held_rows::names(conn)?;
-    let mut set_by_the_removed = Vec::new();
     let mut applied = Applied {
         number: to.number,
         left: None,
@@ -3148,21 +3147,12 @@ fn come_to(
                 applied.no_version.push(name.name.clone());
             }
         }
-        // The names of the person's secrets, by themselves. What a device that
-        // goes now was the last to set is read first (decision 2026-12-22
-        // (secrets), rule 9).
+        // The names of the person's secrets, by themselves.
         let goes_now = |key: &&[u8; 32]| !leaving.removes(key);
         let removes = Removes {
             before: leaving.removed.clone(),
             now: statement.removed.iter().filter(goes_now).copied().collect(),
         };
-        set_by_the_removed = by_itself(conn, || {
-            crate::secret_devices::set_by(conn, &removes.now, &counting)
-        })?
-        .unwrap_or_else(|e| {
-            tracing::error!(error = %e, "secrets: could not read what a removed device set");
-            Vec::new()
-        });
         secrets_come_along(conn, &carry, (&from, &to), &counting, &removes, &cuts)?;
         // Nothing of messages is carried (decision 2026-10-09 §9.1): what
         // the store holds of the messages channel that is left goes, as
@@ -3288,15 +3278,21 @@ fn come_to(
     // The look of a recovery was of the statement that is left: under
     // this one the device carried what it holds, in this transaction.
     meta::remove(conn, meta::PERSON_LOOK_PENDING)?;
-    // What the removed devices used at a vault, and this device's own word of
-    // that, in the new generation (decision 2026-12-22 (secrets), rule 9). As
-    // the carry of the names, it undoes no change.
+    // When each device was removed, beside what it used at a vault, and this
+    // device's own word of that, in the new generation (decision 2026-12-22
+    // (secrets), rule 9). As the carry of the names, neither undoes a change.
     let noted = by_itself(conn, || {
-        let (removed, set) = (&removed_now, set_by_the_removed);
-        crate::secret_devices::after_a_change(conn, identity, removed, set, now)
+        Ok(cordelia_storage::secret_devices::removed(
+            conn,
+            &removed_now,
+            now,
+        )?)
     })?;
-    if let Err(e) = noted {
-        tracing::error!(error = %e, "secrets: could not note what the removed devices used");
+    let said = by_itself(conn, || {
+        crate::secret_devices::says_its_word(conn, identity, now)
+    })?;
+    if let Err(e) = noted.and(said) {
+        tracing::error!(error = %e, "secrets: could not write what the devices used");
     }
     Ok(applied)
 }

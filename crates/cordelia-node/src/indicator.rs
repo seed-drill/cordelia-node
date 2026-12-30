@@ -316,17 +316,20 @@ pub struct Devices {
     /// What the node says of each reset that this device made and that no
     /// relay stored, so that nobody else read it (rule 23).
     pub reset_not_read: Vec<SharedSays>,
-    /// Each vault that a removed device used, with those devices as a line
-    /// names them ([`device_named`]), until the person marks it as done
+    /// Each vault that a removed device used, or may have used, with those
+    /// devices as a line names them ([`device_named`]), until the person marks it as done
     /// (decision 2026-12-22 (secrets), rule 9).
     pub used_a_vault: Vec<UsedAVault>,
 }
 
-/// A vault that removed devices used.
+/// A vault that removed devices used, or may have used.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UsedAVault {
     pub vault: String,
     pub devices: Vec<String>,
+    /// Whether this device saw one of them use it. A device that used a vault can
+    /// have hidden which: then each one that is known is said.
+    pub used: bool,
 }
 
 /// What the node says of a shared channel, for a hold that the person ends.
@@ -585,8 +588,12 @@ pub fn used_a_vault_says(used: &UsedAVault) -> String {
             "them",
         ),
     };
+    let used_it = match used.used {
+        true => "used",
+        false => "may have used",
+    };
     format!(
-        "{devices} used the vault {} before you removed {them}. To see what to do there, run \
+        "{devices} {used_it} the vault {} before you removed {them}. To see what to do there, run \
          {SHOWS_WHAT_TO_DO}.",
         used.vault
     )
@@ -2563,6 +2570,7 @@ mod tests {
         UsedAVault {
             vault: vault.into(),
             devices: (0..devices).map(|n| format!("(a b c d) \"{n}\"")).collect(),
+            used: vault != "home",
         }
     }
 
@@ -2590,8 +2598,8 @@ mod tests {
             assert_eq!(shown.level, Some(Level::Amber), "{sync}");
             assert_eq!(
                 shown.summary,
-                "secrets: (a b c d) \"0\" used the vault home before you removed it. To see what \
-                 to do there, run cordelia secret removed."
+                "secrets: (a b c d) \"0\" may have used the vault home before you removed it. To \
+                 see what to do there, run cordelia secret removed."
             );
             let what: Vec<&str> = shown.holds.iter().map(|holds| holds.what).collect();
             assert_eq!(what, [USED_A_VAULT_HOLD, USED_A_VAULT_HOLD, SHARED_HOLD]);

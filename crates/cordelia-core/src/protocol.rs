@@ -3488,6 +3488,24 @@ pub const SECRET_REFERENCE_MAX_BYTES: usize = 512;
 /// one is not kept: it could not be named at a removal.
 pub const SECRET_ACCESSOR_MAX_BYTES: usize = 64;
 
+/// The most marks that go along at a change of devices beside the names of
+/// secrets (decision 2026-12-22 (secrets), rules 8 and 9), each of one removed
+/// device and one vault.
+pub const SECRETS_MARKS_CARRIED_MAX: usize = 128;
+
+/// The most logins that a mark lists, and that a removal shows at one vault
+/// (decision 2026-12-22 (secrets), rule 9).
+pub const SECRET_DONE_LOGINS_MAX: usize = 128;
+
+/// Of each secret's name, how many of the last places that one key pointed it to a
+/// device keeps, beside the first (decision 2026-12-22 (secrets), rule 9).
+pub const SECRET_PLACES_PER_KEY: usize = 4;
+
+/// How long after a device applied a removal a vault that it first hears of may
+/// have been there before (decision 2026-12-22 (secrets), rule 9), in seconds: the
+/// names come in behind the change.
+pub const SECRET_VAULT_HEARD_SECS: i64 = 60 * 60;
+
 /// The first byte of the word that a device writes of itself in the channel of
 /// the names of secrets (decision 2026-12-22 (secrets), rule 9), and of the
 /// mark that what a removal asks is done.
@@ -5449,6 +5467,10 @@ mod tests {
         assert_eq!(SECRET_SEGMENT_MAX_BYTES, 64);
         assert_eq!(SECRET_REFERENCE_MAX_BYTES, 512);
         assert_eq!(SECRET_ACCESSOR_MAX_BYTES, 64);
+        assert_eq!(SECRETS_MARKS_CARRIED_MAX, 128);
+        assert_eq!(SECRET_DONE_LOGINS_MAX, 128);
+        assert_eq!(SECRET_PLACES_PER_KEY, 4);
+        assert_eq!(SECRET_VAULT_HEARD_SECS, 3600);
         assert_eq!(SECRET_FORM_DEVICE, 1);
         assert_eq!(SECRET_DEVICE_ACCESSORS_MAX, 16);
         assert_eq!(SECRET_DEVICE_VAULTS_MAX, 8);
@@ -5480,7 +5502,11 @@ mod tests {
             assert!(word == 20_793 && 2 * word < MAX_ENTRY_NAME_AND_VALUE_BYTES);
             // After a change there is room again, whatever a device that was
             // taken over wrote before it: for as many names as there can be.
-            assert!(2 * SECRETS_MAX + SECRETS_OTHERS_CARRIED_MAX + SECRETS_MAX < SECRETS_HELD_MAX);
+            let carried = 2 * SECRETS_MAX + SECRETS_OTHERS_CARRIED_MAX + SECRETS_MARKS_CARRIED_MAX;
+            assert!(carried + SECRETS_MAX <= SECRETS_HELD_MAX);
+            // A removal shows each login that is kept of a device at one vault,
+            // and each in its latest word.
+            assert!(3 * SECRET_DEVICE_ACCESSORS_MAX <= SECRET_DONE_LOGINS_MAX);
             // The names of a session are among those a device reads.
             assert!(SECRET_SESSION_NAMES_MAX <= SECRETS_MAX);
         }

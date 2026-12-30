@@ -47,6 +47,11 @@ pub struct Login {
     pub accessor: String,
     /// When the login ends, in seconds, by this device's clock.
     pub ends: i64,
+    /// When it can last end: whoever renews its token gets no further than
+    /// `explicit_max_ttl`. Of a token that has none it is its own end, though it
+    /// can be renewed past that: `login` warns of it. The person's other devices
+    /// name the login until then (rule 9).
+    pub lasts: i64,
 }
 
 impl Login {
@@ -54,13 +59,14 @@ impl Login {
     /// in it: each was checked where it was set.
     fn lines(&self) -> String {
         format!(
-            "{HEAD}\naddress {}\nnamespace {}\nca_cert {}\nbao {}\naccessor {}\nends {}\n",
+            "{HEAD}\naddress {}\nnamespace {}\nca_cert {}\nbao {}\naccessor {}\nends {}\nlasts {}\n",
             self.address,
             self.namespace.as_deref().unwrap_or_default(),
             self.ca_cert.map(hex::encode).unwrap_or_default(),
             self.bao.display(),
             self.accessor,
-            self.ends
+            self.ends,
+            self.lasts
         )
     }
 
@@ -93,6 +99,7 @@ impl Login {
             bao: some(next("bao ")?)?.into(),
             accessor: some(next("accessor ")?).filter(|a| is_an_accessor(a))?,
             ends: next("ends ")?.parse().ok()?,
+            lasts: next("lasts ")?.parse().ok()?,
         };
         // Nothing more, and nothing spelled in another way.
         (each.next().is_none() && login.lines() == lines).then_some(())?;
@@ -122,13 +129,16 @@ impl Login {
         if looked.ttl == 0 {
             return Err(Refusal::NoLifeLeft(vault.name.clone()));
         }
+        let after = |secs: u64| asked.saturating_add(i64::try_from(secs).unwrap_or(i64::MAX));
+        let ends = after(looked.ttl);
         Ok(Self {
             address: vault.address.clone(),
             namespace: vault.namespace.clone(),
             ca_cert: vault.ca_cert.as_ref().map(Ca::hash),
             bao: vault.bao.clone(),
             accessor: looked.accessor.clone(),
-            ends: asked.saturating_add(i64::try_from(looked.ttl).unwrap_or(i64::MAX)),
+            ends,
+            lasts: ends.max(after(looked.explicit_max_ttl)),
         })
     }
 
@@ -138,7 +148,7 @@ impl Login {
         LoginTo {
             vault: vault.to_string(),
             accessor: self.accessor.clone(),
-            ends: self.ends,
+            ends: self.lasts,
         }
     }
 
@@ -326,6 +336,7 @@ mod tests {
             bao: "/usr/bin/bao".into(),
             accessor: "6YFGRzJWW2GbCiimOinppJC5".into(),
             ends: NOW + 3600,
+            lasts: NOW + 7200,
         }
     }
 
@@ -675,7 +686,8 @@ mod tests {
 
     /// A root token, a batch token, one with no accessor that can be named,
     /// and one with no life left are not kept (rule 2). Any other is, with
-    /// when it ends.
+    /// when it ends, and when it can last end: the file has that too, so a login
+    /// that no node knew of is named with it later (rule 9).
     #[test]
     fn a_root_token_and_a_batch_token_are_not_kept() {
         let vault = StandIn::answering("", "", 0).logged_in().vault;
@@ -697,6 +709,16 @@ mod tests {
         assert_eq!((kept.ends, &kept.accessor), (NOW + 3600, &login().accessor));
         assert_eq!(kept.ca_cert, vault.ca_cert.as_ref().map(Ca::hash));
         let name = vault.name.clone();
+        for (most, lasts) in [(0, 3600), (60, 3600), (86_400, 86_400)] {
+            let kept = of(&|l| l.explicit_max_ttl = most).unwrap();
+            let (from_its_file, _) = Login::read(kept.written(TOKEN).as_bytes(), TOKEN).unwrap();
+            assert_eq!(from_its_file.ends, NOW + 3600);
+            assert_eq!(from_its_file.named(&name).ends, NOW + lasts, "{most}");
+        }
+        assert_eq!(
+            of(&|l| l.explicit_max_ttl = u64::MAX).unwrap().lasts,
+            i64::MAX
+        );
         let root = Err(Refusal::RootToken(name.clone()));
         assert_eq!(of(&|l| l.policies = vec!["root".into()]), root);
         assert_eq!(of(&|l| l.policies.push("root".into())), root);

@@ -35,7 +35,8 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use rusqlite::Connection;
 
 use cordelia_core::protocol::{
-    SECRETS_CHANNEL_NAME, SECRETS_HELD_MAX, SECRETS_MAX, SECRETS_OTHERS_CARRIED_MAX,
+    SECRETS_CHANNEL_NAME, SECRETS_HELD_MAX, SECRETS_MARKS_CARRIED_MAX, SECRETS_MAX,
+    SECRETS_OTHERS_CARRIED_MAX,
 };
 use cordelia_core::secrets::{Kept, NotOfItsSet, Reference, SecretName};
 use cordelia_crypto::derive;
@@ -176,12 +177,6 @@ impl Channel {
             secret,
             id,
         }))
-    }
-
-    /// The same channel, read by who counts in `counting`.
-    pub(crate) fn read_by(mut self, counting: crate::person::Counting) -> Self {
-        self.standing.counting = counting;
-        self
     }
 
     fn read(&self, conn: &Connection, slot: &[u8; 32]) -> Result<Option<InChannel>, PersonError> {
@@ -329,19 +324,6 @@ pub fn of(conn: &Connection, name: &SecretName) -> Result<Option<Named>, PersonE
         .map(|one| of_apart(one, here)))
 }
 
-/// The place that each name points to, as this version reads them.
-pub(crate) fn references(
-    conn: &Connection,
-) -> Result<BTreeMap<SecretName, Reference>, PersonError> {
-    let named = all(conn)?.into_iter();
-    Ok(named
-        .filter_map(|one| match one.kept() {
-            Ok(Kept::Vault(to)) => Some((one.name, to)),
-            _ => None,
-        })
-        .collect())
-}
-
 /// Write `value` under `name` in the channel, over what it holds there. **No
 /// value of a secret is looked for in it** (rule 7): what is written is where a
 /// value lives, and `secret add` has read the vault there; or a delete; or a
@@ -362,7 +344,11 @@ pub(crate) fn writes(
         merge: None,
     };
     match publish::publish(conn, identity, &write, now)? {
-        Published::Made(_) => Ok(Done::Yes),
+        Published::Made(_) => {
+            let own = identity.public_key();
+            crate::secret_devices::saw(conn, &own, (name, &write.value, None), now)?;
+            Ok(Done::Yes)
+        }
         Published::OutOfReach => Ok(Done::OutOfReach),
         other => Err(PersonError::Held(format!(
             "a secret's name was read and written in one transaction: {other:?}"
@@ -494,7 +480,7 @@ pub(crate) fn took(
     let Some(channel) = Channel::of(conn)? else {
         return Ok(());
     };
-    crate::secret_devices::heard(conn, identity, &channel, entry, now)?;
+    crate::secret_devices::heard(conn, identity, &channel.secret, entry, now)?;
     let Some(held) = channel.read(conn, &entry.slot)? else {
         return Ok(());
     };
@@ -563,6 +549,14 @@ pub(crate) fn note_brought(
     version: &Version,
     now: i64,
 ) -> Result<(), PersonError> {
+    for entry in &version.entries {
+        let of_it = (
+            version.name.as_str(),
+            &version.value,
+            entry.chain.as_deref(),
+        );
+        crate::secret_devices::saw(conn, &entry.author, of_it, now)?;
+    }
     if let Ok(name) = SecretName::of(&version.name)
         && !version.value.is_delete()
         && let Some(from) = version.entries.first()
@@ -614,12 +608,17 @@ pub fn sync(conn: &Connection) -> Result<bool, PersonError> {
 /// - Of the names of secrets, as many as a reader takes: `SECRETS_MAX`. And as
 ///   many deletes, so that no device that was off brings a name back.
 /// - Of what stands under any other name, which a later version of Cordelia can
-///   have written, at most `SECRETS_OTHERS_CARRIED_MAX`. **Not what only a device
-///   that goes now signed there:** nothing here could delete it.
+///   have written, at most `SECRETS_OTHERS_CARRIED_MAX`.
 /// - No device's word, and a mark only where it is one
-///   ([`crate::secret_devices::is_carried`]).
+///   ([`crate::secret_devices::is_carried`]): at most `SECRETS_MARKS_CARRIED_MAX`,
+///   so that nothing else pushes one out.
+///
+/// **What a device that goes now wrote under a name that is no secret's goes with
+/// it,** whoever signed it again since ([`crate::secret_devices::goes_with`]):
+/// nothing here could delete it. A mark that it made goes too.
 pub(crate) fn goes_along(removes: &Removes) -> impl Fn(&Version) -> bool + '_ {
-    let (names, deletes, others) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let (names, deletes) = (Cell::new(0), Cell::new(0));
+    let (marks, others) = (Cell::new(0), Cell::new(0));
     let one_more = |of: &Cell<usize>, most: usize| {
         of.set(of.get() + 1);
         of.get() <= most
@@ -635,9 +634,11 @@ pub(crate) fn goes_along(removes: &Removes) -> impl Fn(&Version) -> bool + '_ {
             };
             return one_more(of_its_kind, SECRETS_MAX);
         }
-        let mut signers = version.entries.iter().map(|entry| &entry.author);
-        !signers.all(|signer| removes.now.contains(signer))
-            && one_more(&others, SECRETS_OTHERS_CARRIED_MAX)
+        let (of_its_kind, most) = match crate::secret_devices::is_a_mark(&version.name) {
+            true => (&marks, SECRETS_MARKS_CARRIED_MAX),
+            false => (&others, SECRETS_OTHERS_CARRIED_MAX),
+        };
+        !crate::secret_devices::goes_with(version, &removes.now) && one_more(of_its_kind, most)
     }
 }
 
@@ -670,18 +671,16 @@ pub(crate) fn has_room(
     Ok(false)
 }
 
-/// What a node does as it starts: see to this device's word, and forget what is
-/// done ([`crate::secret_devices`]).
+/// What a node does as it starts: see to this device's word
+/// ([`crate::secret_devices::says_its_word`]).
 pub fn at_start(state: &AppState) {
     let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
     let now = chrono::Utc::now().timestamp();
-    let seen_to = crate::secret_devices::says_its_word(&conn, &state.identity, now)
-        .and_then(|says| crate::secret_devices::forget_what_is_done(&conn, now).map(|()| says));
-    match seen_to {
+    match crate::secret_devices::says_its_word(&conn, &state.identity, now) {
         Ok(true) => state.own_channels.written(),
         Ok(false) => {}
         Err(e) => {
-            tracing::warn!(error = %e, "secrets: could not see to what the devices used");
+            tracing::warn!(error = %e, "secrets: could not write what this device used");
         }
     }
 }

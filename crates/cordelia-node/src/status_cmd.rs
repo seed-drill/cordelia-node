@@ -952,6 +952,7 @@ pub(crate) fn used_a_vault(person: &serde_json::Value) -> Vec<indicator::UsedAVa
     vaults
         .map(|used| indicator::UsedAVault {
             vault: used["vault"].as_str().unwrap_or_default().to_string(),
+            used: used["used"] == true,
             devices: list(&used["devices"])
                 .iter()
                 .map(|device| {

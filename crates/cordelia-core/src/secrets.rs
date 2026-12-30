@@ -20,8 +20,8 @@ use std::fmt;
 
 use crate::protocol::{
     SECRET_ACCESSOR_MAX_BYTES, SECRET_DEVICE_ACCESSORS_MAX, SECRET_DEVICE_VAULTS_MAX,
-    SECRET_FORM_DEVICE, SECRET_FORM_VAULT, SECRET_NAME_MAX_BYTES, SECRET_REFERENCE_MAX_BYTES,
-    SECRET_SEGMENT_MAX_BYTES, SECRET_VAULT_NAME_MAX_BYTES, SECRETS_MAX,
+    SECRET_DONE_LOGINS_MAX, SECRET_FORM_DEVICE, SECRET_FORM_VAULT, SECRET_NAME_MAX_BYTES,
+    SECRET_REFERENCE_MAX_BYTES, SECRET_SEGMENT_MAX_BYTES, SECRET_VAULT_NAME_MAX_BYTES, SECRETS_MAX,
 };
 
 /// The part of a secret that was not made of its set, or was too long.
@@ -373,6 +373,28 @@ impl DeviceWord {
     }
 }
 
+/// The bytes of a mark that what a removal asks at a vault is done: its form, and
+/// a line for each login that the person was shown (rule 9).
+pub fn mark_to_entry(logins: &BTreeSet<String>) -> Vec<u8> {
+    let lines: String = logins.iter().map(|one| format!("login {one}\n")).collect();
+    let mut entry = vec![SECRET_FORM_DEVICE];
+    entry.extend_from_slice(lines.as_bytes());
+    entry
+}
+
+/// The logins that a mark lists, by their accessors. `None` for what is no mark:
+/// one with a part outside its set, or spelled in another way.
+pub fn read_mark(entry: &[u8]) -> Option<BTreeSet<String>> {
+    let lines = entry.strip_prefix(&[SECRET_FORM_DEVICE])?;
+    let logins: BTreeSet<String> = std::str::from_utf8(lines)
+        .ok()?
+        .lines()
+        .map(|line| Some(line.strip_prefix("login ")?.to_string()).filter(|a| is_an_accessor(a)))
+        .collect::<Option<_>>()?;
+    let is_one = logins.len() <= SECRET_DONE_LOGINS_MAX && mark_to_entry(&logins) == entry;
+    is_one.then_some(logins)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -707,6 +729,31 @@ mod tests {
         assert_eq!(DeviceWord::read(b""), None);
         assert_eq!(DeviceWord::read(b"\x02vault work\n"), None);
         assert_eq!(DeviceWord::read(b"\x01vault w\xffrk\n"), None);
+    }
+
+    /// A mark lists the logins that were shown, or none. Anything else is no mark.
+    #[test]
+    fn a_mark_lists_the_logins_that_were_shown() {
+        let of = |logins: usize| (0..logins).map(|n| format!("A{n:03}")).collect();
+        for logins in [0, 1, SECRET_DONE_LOGINS_MAX] {
+            let logins: BTreeSet<String> = of(logins);
+            assert_eq!(read_mark(&mark_to_entry(&logins)), Some(logins));
+        }
+        assert_eq!(
+            read_mark(&mark_to_entry(&of(SECRET_DONE_LOGINS_MAX + 1))),
+            None
+        );
+        for bad in [
+            &b""[..],
+            b"\x02",
+            b"\x01\n",
+            b"\x01login A",
+            b"\x01login B\nlogin A\n",
+            b"\x01login a;id\n",
+            b"\x01vault work\n",
+        ] {
+            assert_eq!(read_mark(bad), None, "{bad:?}");
+        }
     }
 
     /// An accessor is of the bytes that a person can copy into a command, with a
