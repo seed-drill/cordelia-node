@@ -279,6 +279,15 @@ async fn each_row_and_each_memory_that_a_kept_part_reads_is_in_the_next_answer()
             }),
         ),
         (
+            "a display that a person turned on",
+            "/messages/display/on",
+            Box::new(|state| {
+                let db = state.db.lock().unwrap();
+                let (display, changed) = crate::display::switched(&db, Some(true)).unwrap();
+                assert!(display.on && changed);
+            }),
+        ),
+        (
             "a removal",
             "/shared/removed_device_holds",
             Box::new(move |state| {
