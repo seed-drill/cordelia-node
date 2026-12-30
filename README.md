@@ -71,10 +71,10 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
   a database that a later one has changed. So the node keeps a copy of the
   database from before the change, for 7 days. Its name is
   `~/.cordelia/cordelia.db.before-<version>`, with the new version in it.
-  `cordelia status` has a line for it while it is there. Do step 2 only where
-  that line is there, and the version in the name is later than the one that you
-  go back to. Otherwise leave it out: the version you had says so if it cannot
-  go on.
+  `cordelia status` has a line for it while it is there. To see it at any time:
+  `ls ~/.cordelia/cordelia.db.before-*`. Do step 2 only where that file is there,
+  and the version in its name is later than the one that you go back to.
+  Otherwise leave it out: the version you had says so if it cannot go on.
   1. Stop the node. On Linux: `systemctl --user stop cordelia`. On macOS:
      `launchctl unload ~/Library/LaunchAgents/ai.seeddrill.cordelia.plist`.
   2. Put the copy in the place of the database:

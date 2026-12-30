@@ -1145,9 +1145,9 @@ restarted) name the same commands.
 > mv cordelia.db.before-<version> cordelia.db
 > ```
 >
-> Do so only where the version in the name is later than the one you go back to.
-> On a relay, give each channel a new mark then (`deploy/relay/README.md` §6).
-> Then install the earlier version, and start the service. The copy goes sooner
+> Do so only where that file is there, and the version in its name is later than
+> the one you go back to. Then install the earlier version, and start the
+> service. The copy goes sooner
 > where something is taken away (rule 3 of that record): there is no way back
 > then.
 >

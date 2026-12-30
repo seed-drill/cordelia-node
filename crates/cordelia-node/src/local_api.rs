@@ -607,8 +607,9 @@ pub(crate) fn not_read_beside_another_version(
         "a node of another version runs on the data directory {}. Its database is at schema \
          version {found}, and this command knows schema version {own}. This command opens the \
          node's database itself. It does not do that while a node of another version runs. \
-         Nothing was opened. Run cordelia status to ask the node itself. Or restart the node, so \
-         that it runs the version of this command:\n  {}",
+         Nothing was opened. Run cordelia status to ask the node itself. If you have just \
+         upgraded, the node may still be at work on its database: try again in a minute. Or \
+         restart the node, so that it runs the version of this command:\n  {}",
         data_dir.display(),
         cordelia_api::commands::restart_command(os)
     )

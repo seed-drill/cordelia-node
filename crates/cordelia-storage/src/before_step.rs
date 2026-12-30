@@ -187,9 +187,11 @@ fn free(db: &Path) -> u64 {
     rustix::fs::statvfs(dir).map_or(u64::MAX, |is| is.f_bavail.saturating_mul(is.f_frsize))
 }
 
-/// How many bytes the database at `db` has.
+/// How many bytes the database at `db` has, with its write-ahead log: what
+/// stands in that is written into the database later.
 fn size(db: &Path) -> u64 {
-    db.metadata().map_or(0, |is| is.len())
+    let bytes = |path: &Path| path.metadata().map_or(0, |is| is.len());
+    bytes(db) + bytes(&with(db, "-wal"))
 }
 
 /// Give the file at `path` the time `at`, in seconds, on the disk.
@@ -567,6 +569,10 @@ mod tests {
             look_with(&db, now, size(&db) - 1);
             assert_eq!(copy(&db), None);
         }
+        // What stands in its log counts too.
+        let without = std::fs::metadata(&db).unwrap().len();
+        std::fs::write(with(&db, "-wal"), vec![0; 5000]).unwrap();
+        assert_eq!(size(&db), without + 5000);
         // This volume has room, and says so.
         assert!(free(&db) > size(&db) && free(&db) < u64::MAX);
     }
