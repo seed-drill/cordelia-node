@@ -464,11 +464,12 @@ fn a_logout_does_not_say_ended_of_a_token_that_still_works() {
     assert!(!vault.asks(&looks_up).status.success());
 }
 
-/// **The commands of a removal end the login at its own vault, and what tells that it
-/// has ended tells the truth** (rule 9, S4). A person has two vaults, and their shell is
-/// set to the other. OpenBao says `Success!` there of an accessor that it does not know,
-/// and the login works on. The line that Cordelia shows names the address, so it goes
-/// to the right one, and the same line with `lookup` says whether the login is there.
+/// **The commands of a removal end the login at its own vault, and a login that was seen
+/// first and is not there after has ended** (rule 9, S4). A person has two vaults, and
+/// their shell is set to the other. OpenBao says `Success!` there of an accessor that it
+/// does not know, and the login works on. It says `invalid accessor` there too, so that
+/// alone proves nothing. The line that Cordelia shows names the address, so it goes to
+/// the right one, and the same line with `lookup` shows the login until it has ended.
 #[test]
 fn the_lines_of_a_removal_end_the_login_at_its_own_vault() {
     let Some(bao) = bao() else { return };
@@ -544,6 +545,8 @@ fn the_lines_of_a_removal_end_the_login_at_its_own_vault() {
     let (done, says) = types(&format!("bao token revoke -accessor {accessor}"));
     assert!(done && says.contains("Success!"), "{says}");
     assert!(works(), "the other vault did not know it");
+    let (there, says) = types(&format!("bao token lookup -accessor {accessor}"));
+    assert!(!there && says.contains("invalid accessor"), "{says}");
     let (there, says) = types(&looks);
     assert!(there && says.contains(&accessor), "{says}");
 

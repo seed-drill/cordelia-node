@@ -868,7 +868,8 @@ fn a_vault_that_is_none_takes_no_line_from_the_names_before_it() {
 
 /// **The device that was removed last comes first, with when that was** (N7 of the
 /// fourth review): on a device that reminds, and on another. One that joined since does
-/// not know when.
+/// not know when. Neither does one that was off for the removal and for a change after
+/// it: it shows no day, and not one from before, and that device comes first there.
 #[test]
 fn the_device_that_was_removed_last_comes_first() {
     let mut s = Several::of_one_person(5);
@@ -894,6 +895,14 @@ fn the_device_that_was_removed_last_comes_first() {
     assert!(matches!(s.add(0, 5), crate::adding::Accepted::Joined(_)));
     s.pass(0, 5);
     assert_eq!(order(&s, 5).len(), 3);
+
+    s.now += 300 * DAY;
+    s.change(0, &[0, 1], &[5]);
+    s.now += DAY;
+    let last = s.change(0, &[0, 1], &[]);
+    let now = s.tick();
+    crate::person::shown(&s[1].conn, &s[1].identity, &last, now).unwrap();
+    assert_eq!(order(&s, 1), [&[(5, None)][..], &is].concat());
 }
 
 /// A device that leaves its phrase keeps its own logins for its next word, and

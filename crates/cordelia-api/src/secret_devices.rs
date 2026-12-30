@@ -32,6 +32,7 @@
 //! Plain functions over the node's database and the device's own key. Nothing
 //! here sends anything.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Connection;
@@ -111,7 +112,7 @@ fn own_word(conn: &Connection, now: i64) -> Result<DeviceWord, PersonError> {
         *last = (*last).max(at);
     }
     let mut latest: Vec<(i64, &VaultName)> = used.into_iter().map(|(v, at)| (at, v)).collect();
-    latest.sort_unstable_by_key(|(at, vault)| (std::cmp::Reverse(*at), *vault));
+    latest.sort_unstable_by_key(|(at, vault)| (Reverse(*at), *vault));
     let within: BTreeSet<VaultName> = latest
         .into_iter()
         .take(SECRET_DEVICE_VAULTS_MAX)
@@ -588,7 +589,7 @@ pub struct ToDo {
     pub device: [u8; 32],
     /// Whether the person removed it on this device, which asks whether all is done.
     pub asks: bool,
-    /// When it was removed, in seconds, where a change that this device has says so.
+    /// When it was removed, in seconds, where this device has that change itself.
     pub removed_at: Option<i64>,
     /// Every vault that this device knows of, those that the other one used first.
     pub vaults: Vec<AtAVault>,
@@ -603,7 +604,8 @@ pub struct ToDo {
 /// What this device knows of for each device that the person removed here and has not
 /// said yes to, also where it knows of nothing: the yes is asked all the same. Where
 /// there is none, for each that was not removed here, if this device knows of any
-/// secret. The one that was removed last comes first.
+/// secret. The one that was removed last comes first, and before it each of which this
+/// device does not know when: that can be later.
 pub fn to_do(conn: &Connection, now: i64) -> Result<Vec<ToDo>, PersonError> {
     let Some(known) = Known::of(conn)? else {
         return Ok(Vec::new());
@@ -617,9 +619,9 @@ pub fn to_do(conn: &Connection, now: i64) -> Result<Vec<ToDo>, PersonError> {
     let cuts = crate::cut::Cuts::read(conn)?;
     let mut newest_first: Vec<(Option<i64>, [u8; 32])> = devices
         .into_iter()
-        .map(|device| (cuts.removed_at(&device), device))
+        .map(|device| (cuts.of_key(&device).and_then(|cut| cut.made_at), device))
         .collect();
-    newest_first.sort_by(|a, b| b.cmp(a));
+    newest_first.sort_by_key(|(at, device)| (at.is_some(), Reverse(*at), *device));
     let list = |(at, device)| known.list(device, asks, at, now);
     Ok(newest_first.into_iter().map(list).collect())
 }

@@ -124,6 +124,9 @@ fn to_do_lines(of: &Value, lacks: bool, vaults: &BTreeMap<String, VaultConfig>) 
     if list(of, "vaults").next().is_some() {
         lines.push("\nTo help you, this is what this device knows of. There can be more:".into());
     }
+    if list(of, "vaults").any(|at| list(at, "logins").next().is_some()) {
+        lines.push(CHECK_THAT_IT_ENDED.into());
+    }
     let part = |lines: &mut Vec<String>, says: &str, of_it: Vec<String>| {
         if !of_it.is_empty() {
             lines.push(says.into());
@@ -162,9 +165,6 @@ fn to_do_lines(of: &Value, lacks: bool, vaults: &BTreeMap<String, VaultConfig>) 
         let vaults = if more == 1 { "vault" } else { "vaults" };
         format!("and {more} more {vaults}")
     }));
-    if list(of, "vaults").any(|at| list(at, "logins").next().is_some()) {
-        lines.push(CHECK_THAT_IT_ENDED.into());
-    }
     part(
         &mut lines,
         "\nCheck these names. The removed device chose where they point. If a place is wrong, \
@@ -187,15 +187,18 @@ fn to_do_lines(of: &Value, lacks: bool, vaults: &BTreeMap<String, VaultConfig>) 
     lines
 }
 
-/// Said once under the vaults: what tells that a login has ended. `bao` says
-/// `Success!` too where it does not find one, as at the wrong vault.
-const CHECK_THAT_IT_ENDED: &str = "\nTo see that a login has ended, run its line with lookup for revoke: bao token lookup \
-     -accessor <accessor>. Once it has ended, bao says: invalid accessor. \"Success!\" does not tell \
-     you that. bao says it too at the wrong vault. So where a line has no address, work with one \
-     vault at a time.";
+/// Said once, before the first login: what tells that a login has ended. **It has to be
+/// seen first.** At a vault that never knew it, as at the wrong one, `bao` says
+/// `Success!` where it ends it, and `invalid accessor` where it looks it up.
+const CHECK_THAT_IT_ENDED: &str = "Look at each login before you end it: run its line with lookup in place of revoke. If bao \
+     shows the login, you are at the right vault. End it, and look again: now bao says \"invalid \
+     accessor\". If bao says that the first time, the login has ended, or this is another vault. \
+     bao says \"Success!\" at another vault too.\n";
 
-/// The address of a vault, and the options with which `bao` goes to it whatever the
-/// shell has set: `None` where the configuration has none that Cordelia takes.
+/// The address of a vault, and the options with which `bao` goes to it, also where the
+/// shell has another address: `None` where the configuration has none that Cordelia
+/// takes. What else that vault needs, as a certificate of its own, is the shell's: `bao`
+/// fails without it, and says so.
 fn options_of(vault: &VaultConfig) -> Option<(String, String)> {
     let settings = vault.checked().ok()?;
     let address = settings.address;
@@ -320,6 +323,7 @@ mod tests {
              write the new one to the vault.",
             "If a vault has an audit log, it shows what those logins read.",
             "\nTo help you, this is what this device knows of. There can be more:",
+            CHECK_THAT_IT_ENDED,
             "The vault work, at https://vault.example.org:8200",
             "   Logins to end, the newest first:",
             "     bao token revoke -address=https://vault.example.org:8200 -accessor Ab.1",
@@ -339,7 +343,6 @@ mod tests {
             "   Logins to end, the newest first:",
             "     bao token revoke -accessor Ef3",
             "and 1 more vault",
-            CHECK_THAT_IT_ENDED,
             "\nCheck these names. The removed device chose where they point. If a place is wrong, \
              set it again: cordelia secret add <name> --vault <vault> --path <path> --field \
              <field>",
