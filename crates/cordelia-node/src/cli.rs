@@ -718,6 +718,11 @@ pub(crate) enum SecretCommand {
         session: bool,
     },
     /// Remove a name from this device. The vault keeps the value
+    ///
+    /// Cordelia then does not look for the value in memory files and messages
+    /// any more. So this is the way out where the value is a common word that
+    /// stops your messages. A file that it stopped waits for `cordelia secret
+    /// clear`.
     Rm {
         /// The name, as `cordelia secret list` shows it
         name: String,
@@ -726,17 +731,21 @@ pub(crate) enum SecretCommand {
     ///
     /// Run it in a terminal. Cordelia does not sync a memory file that has
     /// the value of a secret in it which this device used in the last 30
-    /// days. The file stays as it is here, and your other devices keep its
+    /// days. It knows a value of fewer than 24 bytes only until the node
+    /// restarts. The file stays as it is here, and your other devices keep its
     /// last version. `cordelia sync status` names each such file.
     ///
     /// Write the secret's name in the place of the value, and the file syncs
-    /// again. Where the text only looks like the secret, this command lets
-    /// the file go: Cordelia does not look for that value in it again, until
-    /// the secret gets a new value. For a value of fewer than 24 bytes, that
-    /// holds until the node restarts.
+    /// again. Where Cordelia does not know the value any more, run this command
+    /// too: it cannot see that the value is out of the file.
+    ///
+    /// Where the text only looks like the secret, this command lets the file
+    /// go. Cordelia does not look for that value in it again, until the secret
+    /// gets a new value. For a value of fewer than 24 bytes, that is until
+    /// the node restarts. It is for this device only.
     ///
     /// Cordelia finds the value also in base64, in hex, URL encoded, in JSON,
-    /// and with other spaces at the start of its lines. It does not find a
+    /// and with other spaces and line ends in it. It does not find a
     /// value that was cut or changed, one line of a value of several lines,
     /// or most encodings inside another one. It does not find a value that did
     /// not run on this device. A file with a very long check does not sync

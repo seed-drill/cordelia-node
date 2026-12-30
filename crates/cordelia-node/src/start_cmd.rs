@@ -826,8 +826,9 @@ pub(crate) fn messages_at_start(state: &cordelia_api::state::AppState) {
 
 /// Have the leak check know, from before the first cycle, what is kept of the
 /// values that ran here, and the files that it stops (decision 2026-12-22
-/// (secrets), rule 7). With no key, no run gives it a value, and none starts:
-/// the log says why there is none.
+/// (secrets), rule 7). With no key, no run gives it a value, and none starts.
+/// The log says why there is none, and the status is red where the check knew
+/// a value or stops a file.
 fn open_leaks(state: &cordelia_api::state::AppState, data_dir: &std::path::Path, on: bool) {
     let key = secret_cmd::key_at_start(data_dir, on).unwrap_or_else(|e| {
         tracing::warn!(error = %e, "secrets: the key of the leak check could not be read or made");

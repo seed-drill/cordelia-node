@@ -345,7 +345,7 @@ pub async fn stopped(
             json!({
                 "file": file.path().display().to_string(), "whose": refused.whose.kept(),
                 "took_too_long": refused.why == Why::TookTooLong,
-                "forgotten": refused.hash.is_none(),
+                "needs_clear": state.secrets.needs_clear(&refused),
             })
         })
         .collect();
@@ -379,7 +379,9 @@ pub async fn clear(
 }
 
 /// `POST /api/v1/secrets/remove`: delete a name, and answer with where it
-/// pointed. It is answered with secrets off too.
+/// pointed. **The leak check forgets its values with it** (rule 7): so a
+/// message with a common word in it that was a value goes out again. It is
+/// answered with secrets off too.
 pub async fn remove(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -389,7 +391,13 @@ pub async fn remove(
     let name = SecretName::of(&asked.name).map_err(not_of_its_set)?;
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
     let was = kept::of(&db, &name)?.as_ref().map(shown);
-    match kept::remove(&db, &name)? {
+    let removed = kept::remove(&db, &name)?;
+    // Also where there is no such name: the check knows the value of an `add`
+    // that then set none.
+    if removed != Done::Newer {
+        state.secrets.leaks.forget(&db, &Whose::Secret(name))?;
+    }
+    match removed {
         Done::Yes => {
             let at = was.and_then(|was| was.get("at").cloned());
             Ok(HttpResponse::Ok().json(json!({ "at": at })))
@@ -693,10 +701,7 @@ mod tests {
         let known = rows(&["login/work"]);
         assert_eq!(asks(&node, "known", json!(known)).await.0, 200);
         for (name, whose) in [("a.md", "github"), ("b.md", "login/work")] {
-            let file = crate::leaks::File {
-                folder: "/memory".into(),
-                name: name.into(),
-            };
+            let file = crate::leaks::File::of("/memory", name);
             let text = format!("{whose}, an invented value of 24 bytes or more");
             let refused = node.secrets.leaks.file(&node.db, &file, &text).unwrap();
             assert_eq!(refused.unwrap().whose.kept(), whose);
@@ -709,7 +714,8 @@ mod tests {
         ];
         for file in &mut both {
             file["took_too_long"] = false.into();
-            file["forgotten"] = false.into();
+            // With secrets off, no other way is named.
+            file["needs_clear"] = true.into();
         }
         let (status, answer) = asks(&node, "stopped", json!({})).await;
         assert_eq!((status, &answer["files"]), (200, &json!(both)));
@@ -725,6 +731,64 @@ mod tests {
         assert_eq!(asks(&node, "clear", clears).await.0, 409);
         let (_, answer) = asks(&node, "stopped", json!({})).await;
         assert_eq!(answer["files"], json!(both[1..]));
+    }
+
+    /// **`rm` forgets the values of the name with it** (rule 7), with secrets off
+    /// too: a message with a common word in it goes out again. A file that one
+    /// of them stopped waits for a person, and the other names are still looked
+    /// for.
+    #[actix_web::test]
+    async fn a_name_that_is_removed_takes_its_values_with_it() {
+        let (node, _dir) = node(true);
+        let mut add = adds("database", "a");
+        let word = Row::of(&key(), b"postgres").unwrap();
+        let own = RowOf::of(&Whose::read("database").unwrap(), &word);
+        let mut both = rows(&["database"]);
+        both.rows.push(own);
+        add["rows"] = json!(both);
+        assert_eq!(asks(&node, "add", add).await.0, 200);
+        assert_eq!(asks(&node, "add", adds("github", "b")).await.0, 200);
+        let leaks = &node.secrets.leaks;
+        let stops = |text: &str| {
+            let found = leaks.texts(&[text.as_bytes()]);
+            found.map(|(whose, _)| whose.kept())
+        };
+        let message = "start postgres first";
+        let long = "database, an invented value of 24 bytes or more";
+        assert_eq!(stops(message).as_deref(), Some("database"));
+        assert_eq!(stops(long).as_deref(), Some("database"));
+        let file = crate::leaks::File::of("/memory", "a.md");
+        assert!(leaks.file(&node.db, &file, message).unwrap().is_some());
+
+        node.secrets.set(false);
+        let name = json!({ "name": "database" });
+        assert_eq!(asks(&node, "remove", name).await.0, 200);
+        assert_eq!((stops(message), stops(long)), (None, None));
+        assert_eq!(
+            cordelia_storage::leaks::rows(&node.db.lock().unwrap())
+                .unwrap()
+                .len(),
+            1
+        );
+        let other = "github, an invented value of 24 bytes or more";
+        assert_eq!(stops(other).as_deref(), Some("github"));
+        node.secrets.set(true);
+        let (_, answer) = asks(&node, "stopped", json!({})).await;
+        let waits = json!([{
+            "file": "/memory/a.md", "whose": "database", "took_too_long": false,
+            "needs_clear": true,
+        }]);
+        assert_eq!(answer["files"], waits);
+
+        // A name that is not removed keeps its values.
+        node.db
+            .lock()
+            .unwrap()
+            .execute("UPDATE secrets SET entry = X'02' WHERE name = 'github'", [])
+            .unwrap();
+        let name = json!({ "name": "github" });
+        assert_eq!(asks(&node, "remove", name).await.0, 409);
+        assert_eq!(stops(other).as_deref(), Some("github"));
     }
 
     /// The names that a session starts with are 20 at most, those that ran

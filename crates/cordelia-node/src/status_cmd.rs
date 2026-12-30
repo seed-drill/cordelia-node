@@ -734,6 +734,7 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
             .map(|at| (chrono::Utc::now() - at.with_timezone(&chrono::Utc)).num_seconds());
         // For how long the node has stored none, by its own clock.
         out.facts.no_report_secs = sync["no_report_secs"].as_u64();
+        out.facts.no_check_key = sync["no_check_key"] == true;
         out.facts.errors = strings(&report["errors"]);
         folder_facts(&mut out.facts, report);
         out.sync = Some(sync);

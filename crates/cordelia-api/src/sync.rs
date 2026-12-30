@@ -97,6 +97,7 @@ fn status(state: &AppState) -> Result<SyncStatusResponse, ApiError> {
             .min(leaks.since_a_check().unwrap_or(std::time::Duration::MAX))
             .as_secs(),
         checking: leaks.checking_long(),
+        no_check_key: state.secrets.on() && leaks.has_no_key(&db)?,
         last_change_at,
         stands,
         held: state.held.why().map(|held| held.says().to_string()),

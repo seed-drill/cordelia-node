@@ -1148,7 +1148,8 @@ fn a_name_is_added_shown_and_removed_and_its_value_is_kept_nowhere() {
     let said = device.cli(&["secret", "rm", "pin"]);
     assert!(
         said.contains("Removed the name pin from this device.")
-            && said.contains("vault work, mount kv, path pin, field code"),
+            && said.contains("vault work, mount kv, path pin, field code")
+            && said.contains("Cordelia does not look for this value"),
         "{said}"
     );
     let said = device.refused(&["secret", "rm", "pin"]);
@@ -2420,7 +2421,8 @@ fn published(device: &Node) -> Vec<String> {
 /// published, and `cordelia sync status` says whose value stops each. So it is
 /// after a restart, also for the value that is too short for the disk. The
 /// files lose nothing. A message with the value in it is not sent. And a
-/// person at a terminal lets a file go.
+/// person at a terminal lets a file go: where the restart forgot the value, no
+/// edit and no run does.
 #[test]
 fn a_value_that_ran_stays_out_of_memory_and_messages() {
     let relay = relay_started();
@@ -2502,8 +2504,19 @@ fn a_value_that_ran_stays_out_of_memory_and_messages() {
         said.contains("(it had the value of the secret github-token in it)"),
         "{said}"
     );
+    assert!(
+        said.contains("take it out. Then run cordelia secret clear "),
+        "{said}"
+    );
     let kept = std::fs::read_to_string(memory.join("short.md")).unwrap();
     assert_eq!(kept, edited, "nothing of it is lost");
+    std::fs::write(memory.join("short.md"), "the token is out\n").unwrap();
+    device.cli(&run_of("true"));
+    std::fs::write(memory.join("last.md"), "ordinary as well\n").unwrap();
+    let mut others = vec!["last.md", "more.md", "ordinary.md"];
+    wait_for("the rest syncs", &[&device], 60, || {
+        (published(&device) == others).then_some(())
+    });
 
     // A person lets a file go, at a terminal and by its path.
     let file = memory.join("long.md").display().to_string();
@@ -2521,12 +2534,20 @@ fn a_value_that_ran_stays_out_of_memory_and_messages() {
     at.says("the value of the secret long-token in it")
         .types("no");
     assert!(at.refused().contains("Nothing was changed."));
-    assert_eq!(published(&device), ["more.md", "ordinary.md"]);
+    assert_eq!(published(&device), others);
     let mut at = device.at_terminal(&["secret", "clear", &file]);
     at.says("Type yes to go on").types("yes");
     assert!(at.done().contains("The file syncs again"));
-    wait_for("the file that was let go syncs", &[&device], 60, || {
-        (published(&device) == ["long.md", "more.md", "ordinary.md"]).then_some(())
+    let file = memory.join("short.md").display().to_string();
+    let mut at = device.at_terminal(&["secret", "clear", &file]);
+    at.says("The file had the value of the secret github-token in it")
+        .says("Look at the file first.")
+        .types("yes");
+    assert!(at.done().contains("That is for this device only."));
+    others.extend(["long.md", "short.md"]);
+    others.sort();
+    wait_for("the files that were let go sync", &[&device], 60, || {
+        (published(&device) == others).then_some(())
     });
 
     // The values are in the memory files alone.
@@ -2577,4 +2598,37 @@ fn a_run_that_cannot_give_its_rows_starts_nothing() {
     wait_for("healthy", &[&device], 30, || healthy(&device));
     device.cli(&run_of(&start));
     assert!(mark.exists());
+}
+
+/// **A node that knew values and cannot read its key says so in red** (rule 7),
+/// and what a person does: it looks for nothing. Here the folder of the logins
+/// was opened to others while the node was stopped. Once the folder is closed
+/// and the node restarted, all is well.
+#[test]
+fn a_node_that_cannot_read_its_key_says_so_in_red() {
+    let relay = relay_started();
+    let (mut device, _vault, _memory) = a_device_that_syncs(&relay);
+    let folder = device.data_dir().join("secrets");
+    let mut starts_again_with = |mode: u32| {
+        device.stop();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        device.start();
+        wait_for("healthy", &[&device], 30, || healthy(&device));
+        let line = device.cli(&["status", "--line"]);
+        (line, device.cli(&["sync", "status"]))
+    };
+    let red = "memory: not checked for the values of secrets: run cordelia sync status";
+    let (line, says) = starts_again_with(0o755);
+    assert!(line.contains(red), "{line}");
+    for said in [
+        "Cordelia does not look for the values of your secrets",
+        &folder.display().to_string(),
+        "closed to all other users",
+        "Then restart the node:",
+    ] {
+        assert!(says.contains(said), "{said}: {says}");
+    }
+    let (line, says) = starts_again_with(0o700);
+    assert!(!line.contains("not checked"), "{line}");
+    assert!(!says.contains("does not look for"), "{says}");
 }

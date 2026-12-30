@@ -59,10 +59,7 @@ impl Node {
     }
 
     fn at(&self, name: &str) -> File {
-        File {
-            folder: self.dir.path().display().to_string(),
-            name: name.into(),
-        }
+        File::of(&self.dir.path().display().to_string(), name)
     }
 
     fn path(&self, name: &str) -> String {
@@ -87,6 +84,20 @@ impl Node {
             let cleared = self.leaks.clear(&conn, &path, &refused.whose);
             cleared.unwrap() == Some(refused)
         })
+    }
+
+    /// Whether the row of what stops the file `name` is forgotten. No hash is
+    /// on disk whose row is not.
+    fn is_forgotten(&self, name: &str) -> bool {
+        let conn = self.db.lock().unwrap();
+        let rows: Vec<_> = kept::rows(&conn).unwrap();
+        let on_disk = kept::refused(&conn).unwrap().into_iter();
+        for hash in on_disk.filter_map(|(_, refused)| refused.hash) {
+            assert!(rows.iter().any(|known| known.row.hash == hash));
+        }
+        let mut stopped = self.leaks.stopped().into_iter();
+        let (_, refused) = stopped.find(|(file, _)| file.name == name).unwrap();
+        refused.hash.is_none()
     }
 
     fn sweeps(&self, by_age: Option<i64>) {
@@ -150,8 +161,8 @@ fn neither_a_value_nor_the_row_of_a_short_one_is_on_disk() {
 }
 
 /// **A file that is stopped stays so across a restart** (rule 7), also for a
-/// value whose row the restart forgot. It passes once a version of it was
-/// checked with that value known.
+/// value whose row the restart forgot. One whose row came back passes once the
+/// value is out of it.
 #[test]
 fn a_stopped_file_stays_stopped_across_a_restart() {
     let node = Node::new();
@@ -166,8 +177,6 @@ fn a_stopped_file_stays_stopped_across_a_restart() {
     for (name, holds, of) in texts {
         assert_eq!(node.stops(name, holds).as_deref(), Some(of));
     }
-    // The long value's row came back with the restart, and the short one's
-    // did not: without it nobody knows whether the new text holds it.
     assert_eq!(node.stops("long.md", "it is gone"), None);
     assert_eq!(node.stops("short.md", "it is gone").as_deref(), Some("pin"));
     // Another file with the short value passes until the next run: the cost
@@ -175,70 +184,123 @@ fn a_stopped_file_stays_stopped_across_a_restart() {
     assert_eq!(node.stops("other.md", PIN), None);
     node.ran("pin", PIN);
     assert_eq!(node.stops("other.md", PIN).as_deref(), Some("pin"));
-    assert_eq!(node.stops("short.md", PIN).as_deref(), Some("pin"));
-    assert_eq!(node.stops("short.md", "it is gone"), None);
-    node.starts();
-    let stopped = node.leaks.stopped();
-    let stopped: Vec<&str> = stopped.iter().map(|(file, _)| file.name.as_str()).collect();
-    assert_eq!(stopped, ["other.md"]);
 }
 
-/// A forgotten value goes on to stop its file though an older value of the same
-/// secret is on disk: that one says nothing of it. The secret runs again, and
-/// the file is checked again, unchanged as it is.
+/// **A file whose value is forgotten waits for a person** (rule 7), however it
+/// was forgotten: no text of it passes, and no run lets it go, of the value
+/// itself or of another one of the secret. A person's `clear` does, and then
+/// the file is checked as any other.
 #[test]
-fn an_older_value_on_disk_does_not_let_a_forgotten_one_pass() {
-    let node = Node::new();
-    node.ran("pin", TOKEN);
-    node.ran("pin", PIN);
-    assert_eq!(node.stops("a.md", PIN).as_deref(), Some("pin"));
-    node.starts();
-    let forgotten = |node: &Node| node.leaks.stopped()[0].1.hash.is_none();
-    for text in [PIN, "an edit that nobody can judge", PIN] {
-        assert_eq!(node.stops("a.md", text).as_deref(), Some("pin"));
-        assert!(forgotten(&node));
+fn a_file_whose_value_is_forgotten_waits_for_a_person() {
+    type Forgets = fn(&Node);
+    let ways: [(&str, &str, Forgets); 6] = [
+        ("a restart", PIN, |node| node.starts()),
+        ("30 days", TOKEN, |node| {
+            node.sweeps(Some(NOW + 30 * DAY + 1))
+        }),
+        ("a ninth value", TOKEN, |node| {
+            for n in 1..9 {
+                node.ran_at("one", &format!("an-invented-value-number-{n:02}"), NOW + n);
+            }
+        }),
+        ("the secret is removed", TOKEN, |node| {
+            let conn = node.db.lock().unwrap();
+            node.leaks.forget(&conn, &whose("one")).unwrap();
+        }),
+        ("another key, and the first again", TOKEN, |node| {
+            let conn = node.db.lock().unwrap();
+            node.leaks.open(&conn, Some(key_of(8))).unwrap();
+            node.leaks.open(&conn, Some(key_of(7))).unwrap();
+        }),
+        ("no key", TOKEN, |node| {
+            let conn = node.db.lock().unwrap();
+            node.leaks.open(&conn, None).unwrap();
+        }),
+    ];
+    for (way, value, forgets) in ways {
+        let node = Node::new();
+        node.ran_at("one", value, NOW);
+        assert_eq!(node.stops("a.md", value).as_deref(), Some("one"));
+        assert!(!node.is_forgotten("a.md"));
+        forgets(&node);
+        let waits = |text: &str| {
+            assert_eq!(node.stops("a.md", text).as_deref(), Some("one"), "{way}");
+            assert!(node.is_forgotten("a.md"), "{way}");
+        };
+        waits(value);
+        waits("it is gone");
+        if way != "no key" {
+            node.ran("one", LATER);
+            waits(value);
+            node.ran("one", value);
+            waits("it is gone");
+            // Another value in it does not take the place of what stops it.
+            waits(&format!("{value} and {LATER}"));
+        }
+        assert!(node.clears("a.md"), "{way}");
+        assert_eq!(node.stops("a.md", "it is gone"), None, "{way}");
+        let known = (way != "no key").then_some("one");
+        assert_eq!(node.stops("a.md", value).as_deref(), known, "{way}");
     }
-    node.ran("pin", PIN);
-    assert_eq!(node.stops("a.md", PIN).as_deref(), Some("pin"));
-    assert!(!forgotten(&node));
 }
 
-/// With another key every row is forgotten, and what they stopped stays so
-/// until the secret runs again.
+/// A file that is as the channel has it, or is gone, is stopped no more, after
+/// a restart too. And the text of one that is stopped is stopped under another
+/// name, where the node writes it there itself: also for a value that is
+/// forgotten.
 #[test]
-fn what_is_stopped_stays_so_under_another_key() {
+fn what_stops_a_file_goes_with_it_and_to_its_copy() {
     let node = Node::new();
+    node.ran("pin", PIN);
+    assert_eq!(node.stops("a.md", PIN).as_deref(), Some("pin"));
+    let copied = |to: &str| {
+        let conn = node.db.lock().unwrap();
+        node.leaks.copied(&conn, &node.at("a.md"), to).unwrap();
+        let ordinary = node.at("ordinary.md");
+        node.leaks.copied(&conn, &ordinary, "no.md").unwrap();
+    };
+    copied("known.md");
+    assert_eq!(node.stops("known.md", "it is gone"), None);
+    node.starts();
+    copied("copy.md");
+    node.leaks.agrees(&node.db, &node.at("a.md")).unwrap();
+    for restarts in [false, true] {
+        if restarts {
+            node.starts();
+        }
+        assert_eq!(node.stops("a.md", "an ordinary edit"), None);
+        assert_eq!(node.stops("copy.md", PIN).as_deref(), Some("pin"));
+        assert_eq!(node.leaks.stopped().len(), 1);
+    }
+}
+
+/// A node that knew values and has no key says so, since it looks for nothing:
+/// by its rows, or by what is stopped. One that knew none does not, nor one
+/// that has its key again.
+#[test]
+fn a_node_with_rows_and_no_key_says_so() {
+    let node = Node::new();
+    let has_no_key = || node.leaks.has_no_key(&node.db.lock().unwrap()).unwrap();
+    let opens = |key| node.leaks.open(&node.db.lock().unwrap(), key).unwrap();
+    opens(None);
+    assert!(!has_no_key(), "it knew nothing");
+    opens(Some(key_of(7)));
     node.ran("one", TOKEN);
+    assert!(!has_no_key());
+    opens(None);
+    assert!(has_no_key());
+    assert_eq!(node.stops("a.md", TOKEN), None, "it looks for nothing");
+    opens(Some(key_of(7)));
+    assert!(!has_no_key());
     assert_eq!(node.stops("a.md", TOKEN).as_deref(), Some("one"));
-    let key = key_of(8);
-    {
-        let conn = node.db.lock().unwrap();
-        node.leaks.open(&conn, Some(key_of(8))).unwrap();
-    }
-    assert_eq!(node.stops("a.md", "it is gone").as_deref(), Some("one"));
-    {
-        let conn = node.db.lock().unwrap();
-        let rows = [(whose("one"), Row::of(&key, TOKEN.as_bytes()).unwrap())];
-        let given = node.leaks.given(&conn, &key.id(), &rows, NOW).unwrap();
-        assert_eq!(given, Given::Taken);
-    }
-    assert_eq!(node.stops("a.md", TOKEN).as_deref(), Some("one"));
-    assert_eq!(node.stops("a.md", "it is gone"), None);
-}
-
-/// Newer values of a secret push out first those that stop no file.
-#[test]
-fn a_value_that_stops_a_file_is_pushed_out_last() {
-    let node = Node::new();
-    let value = |n: i64| format!("an-invented-value-number-{n:02}");
-    node.ran_at("one", &value(0), NOW);
-    assert_eq!(node.stops("a.md", &value(0)).as_deref(), Some("one"));
-    for n in 1..12 {
-        node.ran_at("one", &value(n), NOW + n);
-    }
-    assert_eq!(node.stops("a.md", &value(0)).as_deref(), Some("one"));
-    assert_eq!(node.stops("b.md", &value(4)), None, "pushed out");
-    assert_eq!(node.stops("a.md", "it is gone"), None);
+    // The row is gone from the disk also where there is no key.
+    opens(None);
+    let forget = |whose: &Whose| node.leaks.forget(&node.db.lock().unwrap(), whose).unwrap();
+    forget(&whose("one"));
+    assert!(!kept::any(&node.db.lock().unwrap()).unwrap());
+    assert!(has_no_key(), "a file is stopped");
+    assert!(node.clears("a.md"));
+    assert!(!has_no_key());
 }
 
 /// **A person lets a file go,** and the value that stopped it is not looked
@@ -263,19 +325,6 @@ fn a_file_that_was_let_go_stays_so_until_the_value_changes() {
     assert_eq!(node.stops("a.md", TOKEN), None);
     let both = format!("{TOKEN} and {LATER}");
     assert_eq!(node.stops("a.md", &both).as_deref(), Some("github"));
-}
-
-/// A file that a value stopped which nobody knows now can be let go too: so
-/// there is always a way out.
-#[test]
-fn a_file_is_let_go_also_where_its_value_is_known_no_more() {
-    let node = Node::new();
-    node.ran("pin", PIN);
-    assert_eq!(node.stops("a.md", PIN).as_deref(), Some("pin"));
-    node.starts();
-    assert_eq!(node.stops("a.md", "edited").as_deref(), Some("pin"));
-    assert!(node.clears("a.md"));
-    assert_eq!(node.stops("a.md", "edited"), None);
 }
 
 /// Each secret keeps 8 values, and its ninth pushes out the one that ran
@@ -305,14 +354,13 @@ fn a_new_value_pushes_out_its_own_secrets_oldest() {
     }
 }
 
-/// A value is forgotten 30 days after it last ran, by a time that another
-/// node agreed to, and not while it stops a file: that file could not pass.
+/// A value is forgotten 30 days after it last ran, by a time that another node
+/// agreed to, whatever it stopped: no stopped file keeps a row longer.
 #[test]
 fn a_value_is_forgotten_30_days_after_it_last_ran() {
     let node = Node::new();
-    std::fs::write(node.path("a.md"), TOKEN).unwrap();
     node.ran_at("one", TOKEN, NOW);
-    node.ran_at("two", LATER, NOW);
+    node.ran_at("two", LATER, NOW + 1);
     node.ran_at("pin", PIN, NOW);
     assert_eq!(node.stops("a.md", TOKEN).as_deref(), Some("one"));
     let known = || {
@@ -324,35 +372,12 @@ fn a_value_is_forgotten_30_days_after_it_last_ran() {
     node.sweeps(None);
     node.sweeps(Some(NOW + 30 * DAY));
     assert_eq!(known(), ["one", "pin", "two"]);
+    assert!(!node.is_forgotten("a.md"));
     node.sweeps(Some(NOW + 30 * DAY + 1));
-    assert_eq!(known(), ["one"]);
+    assert_eq!(known(), ["two"]);
+    assert!(node.is_forgotten("a.md"));
     node.starts();
-    assert_eq!(known(), ["one"]);
-    assert_eq!(node.stops("a.md", "it is gone"), None);
-    node.sweeps(Some(NOW + 30 * DAY + 1));
-    node.starts();
-    assert_eq!(known(), [""; 0]);
-}
-
-/// That a file is stopped is forgotten once it is not in its folder any more,
-/// and not where the folder itself is away: a disk that is not attached.
-#[test]
-fn a_file_that_is_gone_is_stopped_no_more() {
-    let node = Node::new();
-    node.ran("one", TOKEN);
-    std::fs::write(node.path("a.md"), TOKEN).unwrap();
-    let away = File {
-        folder: node.path("away"),
-        name: "c.md".into(),
-    };
-    for file in [&node.at("a.md"), &node.at("b.md"), &away] {
-        let refused = node.leaks.file(&node.db, file, TOKEN).unwrap();
-        assert!(refused.is_some());
-    }
-    node.sweeps(None);
-    let stopped = node.leaks.stopped();
-    let stopped: Vec<&str> = stopped.iter().map(|(file, _)| file.name.as_str()).collect();
-    assert_eq!(stopped, ["a.md", "c.md"]);
+    assert_eq!(known(), ["two"]);
 }
 
 /// Rows of another key find nothing: a run that has one is told, and those on
@@ -397,7 +422,7 @@ fn an_unchanged_text_is_not_checked_again() {
     node.ran("two", LATER);
     assert_eq!(node.stops("a.md", TOKEN).as_deref(), Some("one"));
     assert_ne!(checked(), once, "checked again with the new value");
-    node.leaks.published(&node.at("a.md"));
+    node.leaks.agrees(&node.db, &node.at("a.md")).unwrap();
     assert!(!node.leaks.inner().looked.contains_key(&node.at("a.md")));
 }
 
@@ -441,6 +466,30 @@ fn a_text_that_takes_too_long_is_stopped_and_can_be_let_go() {
     assert_eq!(refused.why, Why::TookTooLong);
     assert!(node.clears("a.md"));
     assert_eq!(node.stops("a.md", &page), None);
+}
+
+/// Where the check of a text takes too long for each of a secret's values, one
+/// `clear` lets it go for all of them. Another secret's value still stops it.
+#[test]
+fn one_clear_lets_a_text_go_that_takes_too_long_for_each_value() {
+    let node = Node::new();
+    for n in 0..5 {
+        node.ran(
+            "site",
+            &format!("https://invented-user-{n}{n}@errors.example.com"),
+        );
+    }
+    let page: String = (0..1200)
+        .map(|n| format!("- a link to a page of https://{n:06}.example.com\n"))
+        .collect();
+    assert_eq!(node.stops("a.md", &page).as_deref(), Some("site"));
+    assert!(node.clears("a.md"));
+    assert_eq!(node.stops("a.md", &page), None);
+    node.starts();
+    assert_eq!(node.stops("a.md", &page), None);
+    node.ran("github", TOKEN);
+    let holds = format!("{page}{TOKEN}");
+    assert_eq!(node.stops("a.md", &holds).as_deref(), Some("github"));
 }
 
 /// Ask `path` of a node where `TOKEN` ran as `github`: its status and answer.
@@ -701,8 +750,8 @@ fn each_place_that_seals_text_checks_it_or_says_why_not() {
                 ),
                 (
                     "cordelia-sync/src/claude.rs",
-                    "sync: `Leaks::file` in `apply`, before the lock. A line of the index that \
-                     is put back is not checked: it was sealed before",
+                    "sync: `Leaks::file` in a folder's cycle, before anything is applied. A line \
+                     of the index that is put back is not checked: it was sealed before",
                 ),
             ],
         ),

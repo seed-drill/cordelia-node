@@ -514,7 +514,8 @@ mod tests {
                 { "file": "a.md", "whose": "github-token", "took_too_long": false },
                 { "file": "b c.md", "whose": "login/work", "took_too_long": true },
                 { "file": "d.md", "whose": "later/kind", "took_too_long": false },
-                { "file": "e.md", "whose": "pin", "took_too_long": false, "forgotten": true },
+                { "file": "e.md", "whose": "pin", "took_too_long": false, "needs_clear": true },
+                { "file": "f.md", "whose": "pin", "took_too_long": true, "needs_clear": true },
             ],
         });
         let lines = super::stopped_by_secrets(&folder);
@@ -537,15 +538,18 @@ mod tests {
             "{}",
             lines[2]
         );
-        assert!(
-            lines[3].contains("Use the secret pin with cordelia secret run once more."),
-            "{}",
-            lines[3]
+        // Of one that the node cannot check again, `clear` is the only way.
+        assert_eq!(
+            lines[3],
+            "not synced (it had the value of the secret pin in it): /data/-work/memory/e.md\n    \
+             If the value is still in the file, take it out. Then run cordelia secret clear \
+             /data/-work/memory/e.md"
         );
-        assert!(
-            lines[3].ends_with("run cordelia secret clear /data/-work/memory/e.md"),
-            "{}",
-            lines[3]
+        assert_eq!(
+            lines[4],
+            "not synced (the check for secrets took too long): /data/-work/memory/f.md\n    Most \
+             of that time was for the secret pin. If a secret is in the file, take it out. Then \
+             run cordelia secret clear /data/-work/memory/f.md"
         );
         assert_eq!(super::stopped_by_secrets(&json!({})), [""; 0]);
         let mut facts = super::indicator::Facts::default();
@@ -4113,6 +4117,8 @@ mod tests {
                 "fn folders_after(",
                 "pub fn derive(",
                 "fn of_its_folders(",
+                "fn holds_a_secret_says(",
+                "const NO_CHECK_KEY_SAYS",
                 "pub fn unread_shared_says(",
                 "pub fn unread_says(",
                 "pub fn with_unread(",
@@ -4686,7 +4692,8 @@ mod tests {
                 "fn print_sync_scope(",
                 "fn stopped_by_secrets(",
                 "fn stopped_says(",
-                "fn forgotten_says(",
+                "fn needs_clear_says(",
+                "fn no_check_key_says(",
                 "fn checking_says(",
                 "fn folder_state(",
             ],
@@ -5526,6 +5533,7 @@ mod tests {
             Box::new(|f| f.conflicts = vec!["notes.md".into()]),
             Box::new(|f| f.too_large = vec!["big.md".into()]),
             Box::new(|f| f.holds_a_secret = vec!["notes.md".into()]),
+            Box::new(|f| f.no_check_key = true),
             Box::new(move |f| f.channel = Some(filled(mib, mib, 12 * mib, "laptop"))),
             Box::new(move |f| f.channel = Some(filled(mib, mib, 12 * mib, ""))),
             Box::new(move |f| f.channel = Some(filled(mib, 12 * mib, mib, "laptop"))),

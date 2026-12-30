@@ -120,21 +120,30 @@ pub fn keep(conn: &Connection, known: &Known) -> Result<(), CordeliaError> {
     .map_err(storage)
 }
 
-/// Forget one row.
-pub fn forget(conn: &Connection, whose: &Whose, row: &Row) -> Result<(), CordeliaError> {
-    conn.execute(
-        "DELETE FROM secret_rows WHERE whose = ?1 AND hash = ?2",
-        params![whose.kept(), row.hash],
-    )
-    .map(|_| ())
+/// Whether any row is kept.
+pub fn any(conn: &Connection) -> Result<bool, CordeliaError> {
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM secret_rows)", [], |row| {
+        row.get(0)
+    })
     .map_err(storage)
 }
 
-/// Forget every row: they are of a key that this device has no more.
-pub fn forget_all(conn: &Connection) -> Result<(), CordeliaError> {
-    conn.execute("DELETE FROM secret_rows", [])
-        .map(|_| ())
-        .map_err(storage)
+/// Forget each row that is `gone`, and its hash with it: a file that it stops
+/// stays stopped, for the value of that secret, and what a person let go of it
+/// is forgotten.
+pub fn forget(conn: &Connection, gone: impl Fn(&Known) -> bool) -> Result<(), CordeliaError> {
+    for one in rows(conn)?.iter().filter(|one| gone(one)) {
+        conn.execute(
+            "DELETE FROM secret_rows WHERE whose = ?1 AND hash = ?2",
+            params![one.whose.kept(), one.row.hash],
+        )
+        .map_err(storage)?;
+    }
+    conn.execute_batch(
+        "UPDATE secret_refused SET hash = NULL WHERE hash NOT IN (SELECT hash FROM secret_rows);
+         DELETE FROM secret_cleared WHERE hash NOT IN (SELECT hash FROM secret_rows);",
+    )
+    .map_err(storage)
 }
 
 /// A memory file, by its folder and its name there.
@@ -145,6 +154,13 @@ pub struct File {
 }
 
 impl File {
+    pub fn of(folder: &str, name: &str) -> Self {
+        Self {
+            folder: folder.into(),
+            name: name.into(),
+        }
+    }
+
     pub fn path(&self) -> PathBuf {
         Path::new(&self.folder).join(&self.name)
     }
@@ -163,9 +179,9 @@ pub enum Why {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
     pub whose: Whose,
-    /// The hash of the value's row. `None` where the row is known no more: the
-    /// value is too short for a row on disk and the node restarted since, or
-    /// the check has another key now, or newer values pushed it out.
+    /// The hash of the value's row. `None` where the row is forgotten: then
+    /// nobody can see that the value is out of the file, and it waits for a
+    /// person (`cordelia secret clear`).
     pub hash: Option<[u8; 32]>,
     pub why: Why,
 }
@@ -218,12 +234,13 @@ pub fn refuse(
     .map_err(storage)
 }
 
-/// The row of `hash` is known no more, or none is where `hash` is `None`: a
-/// file that it stops stays stopped, for the value of that secret.
-pub fn forget_what_stops(conn: &Connection, hash: Option<&[u8; 32]>) -> Result<(), CordeliaError> {
+/// The node writes the text of `file` beside it as `copy`: what stops the one
+/// stops the other too.
+pub fn refuse_copy(conn: &Connection, file: &File, copy: &str) -> Result<(), CordeliaError> {
     conn.execute(
-        "UPDATE secret_refused SET hash = NULL WHERE ?1 IS NULL OR hash = ?1",
-        params![hash],
+        "INSERT OR REPLACE INTO secret_refused (folder, file, whose, hash, why)
+         SELECT folder, ?3, whose, hash, why FROM secret_refused WHERE folder = ?1 AND file = ?2",
+        params![file.folder, file.name, copy],
     )
     .map(|_| ())
     .map_err(storage)
@@ -264,16 +281,6 @@ pub fn clear(conn: &Connection, file: &File, row: &Row) -> Result<(), CordeliaEr
     conn.execute(
         "INSERT OR REPLACE INTO secret_cleared (folder, file, hash) VALUES (?1, ?2, ?3)",
         params![file.folder, file.name, row.hash],
-    )
-    .map(|_| ())
-    .map_err(storage)
-}
-
-/// Forget what a person let go of each row that is kept no more.
-pub fn forget_cleared(conn: &Connection) -> Result<(), CordeliaError> {
-    conn.execute(
-        "DELETE FROM secret_cleared WHERE hash NOT IN (SELECT hash FROM secret_rows)",
-        [],
     )
     .map(|_| ())
     .map_err(storage)
@@ -348,10 +355,12 @@ mod tests {
         let again = known("one", row(24, 1), 12);
         keep(&conn, &again).unwrap();
         assert_eq!(rows(&conn).unwrap(), [two.clone(), again]);
-        forget(&conn, &one.whose, &one.row).unwrap();
+        assert!(any(&conn).unwrap());
+        forget(&conn, |known| known.whose == one.whose).unwrap();
         assert_eq!(rows(&conn).unwrap(), [two]);
-        forget_all(&conn).unwrap();
+        forget(&conn, |_| true).unwrap();
         assert_eq!(rows(&conn).unwrap(), []);
+        assert!(!any(&conn).unwrap());
     }
 
     /// **No row of a value under 24 bytes reaches the disk,** by any function
@@ -401,17 +410,38 @@ mod tests {
             };
             assert_eq!(refused(&conn).unwrap(), [(file("a.md"), stops)]);
         }
+        refuse_copy(&conn, &file("a.md"), "copy.md").unwrap();
+        refuse_copy(&conn, &file("ordinary.md"), "b.md").unwrap();
+        let both = refused(&conn).unwrap();
+        assert_eq!(both.len(), 2);
+        assert_eq!((&both[1].0, &both[0].1), (&file("copy.md"), &both[1].1));
+        let_go(&conn, &file("copy.md")).unwrap();
         let_go(&conn, &file("b.md")).unwrap();
         assert_eq!(count(&conn, "secret_refused"), 1);
         let_go(&conn, &file("a.md")).unwrap();
         assert_eq!(count(&conn, "secret_refused"), 0);
 
+        keep(&conn, &two).unwrap();
         clear(&conn, &file("a.md"), &one.row).unwrap();
         clear(&conn, &file("a.md"), &two.row).unwrap();
-        forget_cleared(&conn).unwrap();
+        for of in [&one, &two] {
+            refuse(
+                &conn,
+                &file(&of.whose.kept()),
+                &of.whose,
+                &of.row,
+                Why::Holds,
+            )
+            .unwrap();
+        }
+        // Of a row that is forgotten, no table has the hash.
+        forget(&conn, |known| known.whose == two.whose).unwrap();
         assert_eq!(cleared(&conn).unwrap(), [(file("a.md"), one.row.hash)]);
-        forget(&conn, &one.whose, &one.row).unwrap();
-        forget_cleared(&conn).unwrap();
-        assert_eq!(cleared(&conn).unwrap(), []);
+        let hashes: Vec<_> = refused(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|(_, r)| r.hash)
+            .collect();
+        assert_eq!(hashes, [Some(one.row.hash), None]);
     }
 }

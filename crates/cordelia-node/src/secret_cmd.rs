@@ -714,14 +714,18 @@ pub fn rm(config_path: &str, name: &str) -> anyhow::Result<()> {
 }
 
 /// What is said of a name that was removed: with where it pointed, so that a
-/// person who removed the wrong one can add it again.
+/// person who removed the wrong one can add it again. The leak check forgets
+/// its values with it (rule 7).
 fn removed_says(name: &SecretName, at: Option<&Parts>) -> String {
-    let removed =
-        format!("Removed the name {name} from this device. The vault still has the value");
-    match at {
-        Some(at) => format!("{removed}:\n  {}", place_of(at)),
-        None => format!("{removed}."),
-    }
+    let at = match at {
+        Some(at) => format!(":\n  {}\n", place_of(at)),
+        None => ". ".into(),
+    };
+    format!(
+        "Removed the name {name} from this device. The vault still has the value{at}Cordelia does \
+         not look for this value in your memory files and messages any more. If it stopped a \
+         file, cordelia sync status says what to do."
+    )
 }
 
 /// `cordelia secret list`: each name, and where its value lives. Never a
@@ -815,8 +819,8 @@ pub fn clear(config_path: &str, file: &Path) -> anyhow::Result<()> {
     let path = path_of(one);
     let kept = one["whose"].as_str().unwrap_or_default();
     let whose = Whose::read(kept).ok_or_else(|| anyhow::anyhow!(NODE_NOT_UNDERSTOOD))?;
-    let took_too_long = one["took_too_long"] == true;
-    if !at.yes(&clears_says(&path, &whose, took_too_long))? {
+    let (took_too_long, needs_clear) = (one["took_too_long"] == true, one["needs_clear"] == true);
+    if !at.yes(&clears_says(&path, &whose, took_too_long, needs_clear))? {
         anyhow::bail!(NOT_CLEARED);
     }
     asks(
@@ -845,26 +849,38 @@ fn not_stopped_says(typed: &Path, others: &[PathBuf]) -> String {
     says
 }
 
-/// What a person says yes to where a file is let go.
-fn clears_says(path: &Path, whose: &Whose, took_too_long: bool) -> String {
+/// What a person says yes to where a file is let go: of a file that the node
+/// cannot check again (`needs_clear`), to see that the value is out of it.
+fn clears_says(path: &Path, whose: &Whose, took_too_long: bool, needs_clear: bool) -> String {
     let path = printable(&path.display().to_string());
-    let why = match took_too_long {
-        false => format!("The file has the value of {whose} in it, so Cordelia does not sync it"),
-        true => {
-            format!("The check of the file for {whose} took too long, so Cordelia does not sync it")
-        }
+    let why = match (took_too_long, needs_clear) {
+        (true, _) => format!("The check of the file for {whose} took too long"),
+        (false, true) => format!("The file had the value of {whose} in it"),
+        (false, false) => format!("The file has the value of {whose} in it"),
+    };
+    let then = match (took_too_long, needs_clear) {
+        (_, true) => "Look at the file first. If a secret is still in it, answer no, and take it \
+                      out."
+            .into(),
+        (true, false) => format!(
+            "Cordelia does not look for {whose} in this file again. If a secret is in it, answer \
+             no, and take it out."
+        ),
+        (false, false) => "Cordelia does not look for this value in this file again. If this is \
+                           the secret, answer no, and write its name in the place of the value."
+            .into(),
     };
     format!(
-        "{why}:\n  {path}\nIf you say yes, the file goes to every device of yours as it is. \
-         Cordelia does not look for this value in this file again. If this is the secret, answer \
-         no, and write its name in the place of the value."
+        "{why}, so Cordelia does not sync it:\n  {path}\nIf you say yes, the file goes to every \
+         device of yours as it is. {then}"
     )
 }
 
 fn cleared_says(path: &Path, whose: &Whose) -> String {
     format!(
         "The file syncs again in a few seconds, unless another secret stops it:\n  {}\nWhen \
-         {whose} gets a new value, Cordelia looks for that one in this file too.",
+         {whose} gets a new value, Cordelia looks for that one in this file too. That is for \
+         this device only. On another device that used the value, an edit of this file stops.",
         printable(&path.display().to_string())
     )
 }

@@ -10,6 +10,8 @@ use cordelia_api::leaks::{Given, Whose};
 use cordelia_crypto::leak::{CheckKey, Row};
 
 const TOKEN: &str = "ghx_1b9Zk3vQe7RtYw2MnP5sLd8Hf0JcAuXg4TiO";
+/// Too short for a row on disk: a restart forgets it.
+const PIN: &str = "invented-pin-7319";
 
 fn key() -> CheckKey {
     CheckKey::of([7; 32])
@@ -43,6 +45,31 @@ fn stopped(report: &FolderReport) -> Vec<(&str, &str)> {
     let each = report.holds_a_secret.iter();
     each.map(|one| (one.file.as_str(), one.whose.as_str()))
         .collect()
+}
+
+/// A person lets `file` go.
+fn clears(p: &Pair, file: &str, whose: &str) {
+    let db = p.st.db.lock().unwrap();
+    let path = p.mem.join(file).display().to_string();
+    let whose = Whose::read(whose).unwrap();
+    let cleared = p.st.secrets.leaks.clear(&db, &path, &whose).unwrap();
+    assert!(cleared.is_some());
+}
+
+/// The conflict copies in the folder, each with its text.
+fn copies(p: &Pair) -> Vec<(String, String)> {
+    let mut copies = files_in(&p.mem);
+    copies.retain(|(name, _)| name.contains(".conflict-"));
+    copies
+}
+
+/// No entry that the device holds of the folder has `value` in it.
+fn nothing_holds(p: &Pair, value: &str) {
+    for entry in held(&p.st, NAME) {
+        let inside = entry.open(&name_secret(&p.st, NAME)).unwrap();
+        let bytes = String::from_utf8_lossy(inside.value.bytes()).into_owned();
+        assert!(!bytes.contains(value), "{inside:?}");
+    }
 }
 
 /// What the other device has of `file`.
@@ -104,13 +131,7 @@ fn a_stopped_file_is_let_go_or_deleted() {
         p.file(file, TOKEN);
     }
     assert_eq!(stopped(&p.cycle()).len(), 2);
-    {
-        let db = p.st.db.lock().unwrap();
-        let path = p.mem.join("go.md").display().to_string();
-        let whose = Whose::read("github-token").unwrap();
-        let cleared = p.st.secrets.leaks.clear(&db, &path, &whose).unwrap();
-        assert!(cleared.is_some());
-    }
+    clears(&p, "go.md", "github-token");
     std::fs::remove_file(p.mem.join("gone.md")).unwrap();
     let after = p.cycle();
     assert_eq!((after.published, stopped(&after)), (2, vec![]));
@@ -139,10 +160,7 @@ fn a_secret_goes_out_by_no_merge_and_no_conflict_copy() {
     }
     assert_eq!(p.read(INDEX).as_deref(), Some(index.as_str()));
     assert_eq!(p.read("notes.md").as_deref(), Some("theirs\n"));
-    let copies: Vec<(String, String)> = files_in(&p.mem)
-        .into_iter()
-        .filter(|(name, _)| name.contains(".conflict-"))
-        .collect();
+    let copies = copies(&p);
     assert_eq!(copies.len(), 1, "{copies:?}");
     assert_eq!(copies[0].1, TOKEN, "nothing of it is lost");
     let report = p.cycle();
@@ -151,11 +169,136 @@ fn a_secret_goes_out_by_no_merge_and_no_conflict_copy() {
     let mut says = stopped(&report);
     says.sort();
     assert_eq!(says, both);
-    for entry in held(&p.st, NAME) {
-        let inside = entry.open(&name_secret(&p.st, NAME)).unwrap();
-        let bytes = String::from_utf8_lossy(inside.value.bytes()).into_owned();
-        assert!(!bytes.contains(TOKEN), "{inside:?}");
+    nothing_holds(&p, TOKEN);
+}
+
+/// **A conflict copy of a stopped file is stopped too** (rule 7), also where
+/// the value is forgotten: a restart, and then another device's edit, bring it
+/// to no other device. The file that it came from has the other device's text,
+/// and is judged by that: its next edit syncs, and the copy waits for a person.
+#[test]
+fn a_conflict_copy_of_a_forgotten_value_is_stopped_too() {
+    let p = pair();
+    p.file("notes.md", "one\n");
+    assert_eq!(p.cycle().published, 1);
+    ran(&p.st, "pin", PIN);
+    let holds = format!("the pin is {PIN}\n");
+    p.file("notes.md", &holds);
+    assert_eq!(stopped(&p.cycle()), [("notes.md", "pin")]);
+    starts(&p.st);
+    p.other_writes("notes.md", Some("theirs\n"));
+    let report = p.cycle();
+    assert_eq!((report.published, stopped(&report)), (0, vec![]));
+    let copy = &copies(&p)[0];
+    assert_eq!(copy.1, holds, "nothing of it is lost");
+    for _ in 0..2 {
+        let report = p.cycle();
+        assert_eq!(stopped(&report), [(copy.0.as_str(), "pin")]);
+        assert!(report.holds_a_secret[0].needs_clear);
+        assert_eq!(report.published, 0);
+        starts(&p.st);
     }
+    nothing_holds(&p, PIN);
+
+    p.file("notes.md", "theirs\nand an edit\n");
+    p.file(&copy.0, "the pin is written down\n");
+    let report = p.cycle();
+    assert_eq!((report.published, stopped(&report).len()), (1, 1));
+    assert_eq!(
+        other_has(&p, "notes.md"),
+        Some(text("theirs\nand an edit\n"))
+    );
+    clears(&p, &copy.0, "pin");
+    let report = p.cycle();
+    assert_eq!((report.published, stopped(&report)), (1, vec![]));
+}
+
+/// A file that went back to the channel's text, or that is gone, is stopped no
+/// more: after a restart an ordinary edit of it syncs. So it is of one that
+/// was never published, and of one that the other device deleted.
+#[test]
+fn a_file_that_is_as_the_channel_has_it_is_stopped_no_more() {
+    let p = pair();
+    p.file("back.md", "one\n");
+    p.file("theirs.md", "one\n");
+    assert_eq!(p.cycle().published, 2);
+    ran(&p.st, "pin", PIN);
+    for file in ["back.md", "new.md", "theirs.md"] {
+        p.file(file, PIN);
+    }
+    assert_eq!(stopped(&p.cycle()).len(), 3);
+    p.file("back.md", "one\n");
+    std::fs::remove_file(p.mem.join("new.md")).unwrap();
+    p.file("theirs.md", "two\n");
+    p.other_writes("theirs.md", Some("two\n"));
+    assert_eq!(stopped(&p.cycle()), [("", ""); 0]);
+    assert_eq!(p.st.secrets.leaks.stopped(), []);
+    starts(&p.st);
+    for file in ["back.md", "new.md", "theirs.md"] {
+        p.file(file, "an ordinary edit\n");
+    }
+    let report = p.cycle();
+    assert_eq!((report.published, stopped(&report)), (3, vec![]));
+}
+
+/// A stopped file that takes no part in a cycle is still there, and stays
+/// stopped: one that is no text for a while, and one whose folder is away.
+#[test]
+fn a_stopped_file_that_takes_no_part_stays_stopped() {
+    let p = pair();
+    ran(&p.st, "pin", PIN);
+    p.file("notes.md", PIN);
+    assert_eq!(stopped(&p.cycle()), [("notes.md", "pin")]);
+    starts(&p.st);
+    std::fs::write(p.mem.join("notes.md"), [0xff, 0xfe]).unwrap();
+    assert_eq!(p.cycle().skipped, ["notes.md"]);
+    p.file("notes.md", PIN);
+    assert_eq!(stopped(&p.cycle()), [("notes.md", "pin")]);
+}
+
+/// **A merge of the index looks at this device's own text** (rule 7). A value
+/// that only the channel's version has was sealed before, so it stops nothing
+/// here, and this device's lines go out. The next edit here is stopped, and
+/// then the file has the value.
+#[test]
+fn a_value_that_only_the_channel_has_stops_no_merge() {
+    let p = pair();
+    p.file(INDEX, "- [A](a.md) one\n");
+    assert_eq!(p.cycle().published, 1);
+    ran(&p.st, "github-token", TOKEN);
+    p.file(INDEX, "- [A](a.md) one\n- mine\n");
+    p.other_writes(INDEX, Some(&format!("- [A](a.md) one\n- {TOKEN}\n")));
+    let report = p.cycle();
+    assert_eq!((report.published, stopped(&report)), (1, vec![]));
+    let here = p.read(INDEX).unwrap();
+    assert!(here.contains("- mine") && here.contains(TOKEN), "{here}");
+    assert_eq!(other_has(&p, INDEX), Some(text(&here)));
+    assert_eq!(stopped(&p.cycle()), [("", ""); 0]);
+    p.file(INDEX, &format!("{here}- more\n"));
+    assert_eq!(stopped(&p.cycle()), [(INDEX, "github-token")]);
+}
+
+/// The row of a value whose file took another device's text goes 30 days after
+/// the value last ran, as any other.
+#[test]
+fn no_row_stays_for_a_file_that_was_replaced() {
+    let p = pair();
+    p.file("notes.md", "one\n");
+    assert_eq!(p.cycle().published, 1);
+    ran(&p.st, "github-token", TOKEN);
+    p.file("notes.md", TOKEN);
+    p.cycle();
+    p.other_writes("notes.md", Some("theirs\n"));
+    p.cycle();
+    let copy = &copies(&p)[0].0;
+    assert_eq!(stopped(&p.cycle()), [(copy.as_str(), "github-token")]);
+    let db = p.st.db.lock().unwrap();
+    let later = now() + 31 * 86_400;
+    p.st.secrets.leaks.sweep(&db, Some(later)).unwrap();
+    assert_eq!(cordelia_storage::leaks::rows(&db).unwrap(), []);
+    let refused = cordelia_storage::leaks::refused(&db).unwrap();
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].1.hash, None);
 }
 
 /// **A carry is not checked, on purpose:** a text that was sealed before its

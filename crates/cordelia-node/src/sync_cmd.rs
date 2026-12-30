@@ -1349,6 +1349,13 @@ pub(crate) fn sync_status_since(
 /// ([`sync_status_since`]).
 pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow::Result<()> {
     let resp = sync_status_since(config_path, since)?;
+    // First, and with sync off too: a message is checked as a file is.
+    if resp["no_check_key"] == true {
+        let mut config = Config::load(&config::expand_tilde(config_path))?;
+        config.apply_env_overrides();
+        let folder = config.data_dir().join("secrets");
+        println!("{}", no_check_key_says(&folder, std::env::consts::OS));
+    }
     if resp["enabled"].as_bool() != Some(true) {
         println!("Sync is off. Run cordelia sync claude to turn it on.");
         return Ok(());
@@ -1510,9 +1517,10 @@ pub(crate) fn stopped_by_secrets(folder: &serde_json::Value) -> Vec<String> {
                 Some(whose) => whose.to_string(),
                 None => format!("the secret {}", history_cmd::printable(kept)),
             };
-            match one["forgotten"] == true {
-                true => forgotten_says(&path, &whose),
-                false => stopped_says(&path, &whose, one["took_too_long"] == true),
+            let too_long = one["took_too_long"] == true;
+            match one["needs_clear"] == true {
+                true => needs_clear_says(&path, &whose, too_long),
+                false => stopped_says(&path, &whose, too_long),
             }
         })
         .collect()
@@ -1536,16 +1544,37 @@ fn stopped_says(path: &str, whose: &str, took_too_long: bool) -> String {
     }
 }
 
-/// What the status says of a file that a value stopped which the node has
-/// forgotten since, by a restart: it cannot see whether the value is out of it.
-fn forgotten_says(path: &str, whose: &str) -> String {
+/// What the status says of a file that only a person lets go: the node cannot
+/// see that the value is out of it, since it has forgotten the value, or it
+/// says so because secrets are off.
+fn needs_clear_says(path: &str, whose: &str, took_too_long: bool) -> String {
+    let (shown, let_go) = (short_path(path), shell_arg(path));
+    match took_too_long {
+        false => format!(
+            "not synced (it had the value of {whose} in it): {shown}\n    If the value is still \
+             in the file, take it out. Then run cordelia secret clear {let_go}"
+        ),
+        true => format!(
+            "not synced (the check for secrets took too long): {shown}\n    Most of that time was \
+             for {whose}. If a secret is in the file, take it out. Then run cordelia secret clear \
+             {let_go}"
+        ),
+    }
+}
+
+/// What the status says where the node should look for the values of secrets
+/// and has no key to do so (the same rule), and what a person does about it.
+/// `folder` is where the key is. No command puts it right: an agent runs what
+/// it reads, and the folder can be somebody else's trap.
+fn no_check_key_says(folder: &std::path::Path, os: &str) -> String {
     format!(
-        "not synced (it had the value of {whose} in it): {}\n    The node cannot check the file \
-         again, because it does not know the value any more.\n    Use {whose} with cordelia \
-         secret run once more. If the value is not in the file any more, it syncs then.\n    Or \
-         run cordelia secret clear {}",
-        short_path(path),
-        shell_arg(path)
+        "Cordelia does not look for the values of your secrets in memory files and messages now. \
+         The node could not read what it needs for that when it started, and its log says why.\n\
+         A person must look at this folder, and an agent must not change it:\n  {}\nIt must be \
+         your own folder, closed to all other users, and not a link. So must each file in it. \
+         Then restart the node:\n{}\n",
+        history_cmd::printable(&folder.display().to_string()),
+        cordelia_api::commands::restart_says(os)
     )
 }
 

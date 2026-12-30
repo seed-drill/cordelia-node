@@ -128,6 +128,11 @@ pub struct SyncStatusResponse {
     /// the cycle waits for it, and has not stalled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checking: Option<String>,
+    /// Whether secrets are on, and the node has no key to look for their
+    /// values with, though it knew some (the same rule): then a memory file
+    /// or a message with one in it goes out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_check_key: bool,
     /// When a cycle last sent or received a memory (RFC 3339).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_change_at: Option<String>,
