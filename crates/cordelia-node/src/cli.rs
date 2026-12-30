@@ -609,8 +609,8 @@ pub(crate) enum MsgCommand {
         #[arg(long)]
         since: Option<String>,
         /// At a terminal too, show the lines an agent sees around each
-        /// message. Also list the messages of this device that no agent is
-        /// known to have read since the last change of your devices
+        /// message. Also list the messages from this device that may not have
+        /// reached an agent, where the log counts any
         #[arg(short = 'v', long)]
         verbose: bool,
         /// For a person's display, such as a menu. It prints every message

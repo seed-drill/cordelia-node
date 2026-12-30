@@ -3812,6 +3812,24 @@ mod tests {
         says(&s, now, &[on_2, nobody], "after a person read it");
     }
 
+    /// **A device goes on sending under the old change until it hears of the
+    /// new one**, and `log` counts those messages too (issue #431). So its
+    /// line says that they were sent before this device had the change, and
+    /// not before the person made it: here the message goes an hour after.
+    #[test]
+    fn log_counts_what_was_sent_after_a_change_that_this_device_had_not_heard_of() {
+        let mut s = devices(2);
+        s.change(1, &[0, 1], &[]);
+        let sent_at = s.now + 60 * MINUTE;
+        let late = sent(&s, 0, &asking("notes", Some("work"), "late"), sent_at);
+        let before = log_on(&s, 0, None, &[], sent_at).unwrap();
+        assert!(before.not_known_read.is_empty());
+        s.now = sent_at;
+        s.meet(&[0, 1]);
+        let log = log_on(&s, 0, None, &[], sent_at + MINUTE).unwrap();
+        assert_eq!(not_known_read(&log), [late]);
+    }
+
     /// A message that has no place yet is listed by its ID and its sender,
     /// as held back, with nothing of what it says, and counted as held back
     /// for its signer (decision 2026-10-09 §4.1, §6).

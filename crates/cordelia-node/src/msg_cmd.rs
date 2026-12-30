@@ -2311,17 +2311,22 @@ pub fn log_says(
 
 /// The one line of `log` of this device's own messages from before the last
 /// change of the person's devices: how many of them no agent is known to
-/// have read. Nothing where there are none (issue #431). It says "no agent",
-/// and not that nobody read them: a person may have, at `log`.
+/// have read, and how to see which. Nothing where there are none (issue
+/// #431).
+///
+/// - It says "an agent", and not that nobody read them: a person may have, at
+///   `log`.
+/// - It says when this device knew of the change, and not when the person made it.
+///   A device goes on sending under the old one until it hears of the new.
 fn not_known_read_says(count: usize) -> String {
-    let messages = match count {
+    let (messages, they_were) = match count {
         0 => return String::new(),
-        1 => "1 message".to_string(),
-        n => format!("{n} messages"),
+        1 => ("1 message".to_string(), "It was"),
+        n => (format!("{n} messages"), "They were"),
     };
     format!(
-        "No agent is known to have read {messages} that this device sent before the last change \
-         of your devices.\n"
+        "{messages} from this device may not have reached an agent. {they_were} sent before this \
+         device knew of the last change to your devices. To see which: cordelia msg log -v\n"
     )
 }
 
@@ -3419,8 +3424,9 @@ mod tests {
                 "Message eeeeeeee from this device did not go to a relay, because the relay has no \
                  room for it. \"tablet\" fills that room with 5461 entries.",
                 "Message ffffffff from this device may not have reached every relay.",
-                "No agent is known to have read 1 message that this device sent before the last \
-                 change of your devices.",
+                "1 message from this device may not have reached an agent. It was sent before \
+                 this device knew of the last change to your devices. To see which: cordelia msg log \
+                 -v",
             ]
         );
         // At a terminal, the bare fence: the marker and nothing more.
@@ -3575,8 +3581,9 @@ mod tests {
                  limit has room.\nMessage dddddddd from this device waits to be sent.\nMessage \
                  eeeeeeee from this device did not go to a relay, because the relay has no room \
                  for it. \"tablet\" fills that room with 5461 entries.\nMessage ffffffff from \
-                 this device may not have reached every relay.\nNo agent is known to have read 1 \
-                 message that this device sent before the last change of your devices.\n"
+                 this device may not have reached every relay.\n1 message from this device may \
+                 not have reached an agent. It was sent before this device knew of the last change to \
+                 your devices. To see which: cordelia msg log -v\n"
             )
         };
 
@@ -3714,7 +3721,7 @@ mod tests {
         log["not_known_read"] = json!([]);
         let (said, _) = log_says(&log, Fence::Bare, marker);
         assert!(!said.contains("from this device is from before"), "{said}");
-        assert!(!said.contains("No agent is known"), "{said}");
+        assert!(!said.contains("have reached an agent"), "{said}");
         assert!(!said.contains("77777777"), "{said}");
         assert_eq!(not_known_read_list(&log), "");
 
@@ -3724,10 +3731,11 @@ mod tests {
             old(3, json!("pl\u{202e}ans"), "\u{202e}", false),
         ]);
         let (said, _) = log_says(&log, Fence::Bare, marker);
-        let line = "No agent is known to have read 3 messages that this device sent before the \
-                    last change of your devices.\n";
+        let line = "\n3 messages from this device may not have reached an agent. They were sent \
+                    before this device knew of the last change to your devices. To see which: \
+                    cordelia msg log -v\n";
         assert!(said.ends_with(line), "{said}");
-        assert_eq!(said.matches("No agent is known").count(), 1, "{said}");
+        assert_eq!(said.matches("have reached an agent").count(), 1, "{said}");
         // The IDs and the subjects are for `-v`.
         assert!(!said.contains("look at the build"), "{said}");
         assert_eq!(
