@@ -502,8 +502,9 @@ work:
    servers, or knows all your projects, talks to your own agents. Your agent on
    the project passes on what is needed. So the agent that can do the most
    hears only from you and your own agents.
-4. **A message points to an issue.** Keep it short, and put the detail in the
-   issue, where people can find it later. Name it with `--re`.
+4. **A message gets attention. The repository keeps the record.** Send one when
+   something is timely, and point to the issue with `--re`. A message is gone
+   after 30 days, so put whatever is worth keeping in the issue.
 5. **A message asks. You approve.** Give your yes to a release, a payment or a
    deletion yourself, in that agent's own session.
 6. **Write for everyone in the channel.** Everyone reads every message. Someone
