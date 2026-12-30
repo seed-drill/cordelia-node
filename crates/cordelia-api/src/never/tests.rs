@@ -411,8 +411,14 @@ struct Asked {
 
 impl Asked {
     fn new(home: Home, folders: &[&str]) -> Self {
+        Self::of(home, folders, true)
+    }
+
+    fn of(home: Home, folders: &[&str], has_a_phrase: bool) -> Self {
         let mut s = crate::several::Several::new(1);
-        s.make_phrase(0);
+        if has_a_phrase {
+            s.make_phrase(0);
+        }
         let state = crate::several::state_of(s.machines.remove(0));
         let on = Self { home, state };
         on.maps(folders);
@@ -608,6 +614,29 @@ async fn a_held_name_is_sent_as_nothing_until_the_list_lets_it_go() {
         assert_eq!(on.sends(), others);
         on.looks();
     }
+    // Another folder is not mapped under that name: what is left there would
+    // go into it, and out, once the entry is off the list.
+    on.home.folder("notes");
+    let maps = |name: &str| {
+        let request = crate::types::SyncMapRequest {
+            folder: on.home.path("notes"),
+            name: name.into(),
+            home: false,
+        };
+        let control = &on.state.sync_control;
+        crate::sync::add_mapping(control, &on.db(), &request, &on.home.at)
+    };
+    let refused = maps("brought").unwrap_err().to_string();
+    assert!(refused.contains("Nothing was mapped. "), "{refused}");
+    assert!(
+        refused.contains("something of ~/brought under"),
+        "{refused}"
+    );
+    assert!(
+        refused.contains("run cordelia sync unmap brought. "),
+        "{refused}"
+    );
+    assert!(refused.ends_with("sync never --not ~/brought"), "{refused}");
     let asked = crate::types::SyncUnmapRequest {
         folder: "brought".into(),
         asks: true,
@@ -626,6 +655,21 @@ async fn a_held_name_is_sent_as_nothing_until_the_list_lets_it_go() {
         on.sends(),
         [Kind::Personal, name("brought"), Kind::Messages]
     );
+    maps("brought").unwrap();
+}
+
+/// A folder that is unmapped is held no more on a device with no phrase too,
+/// where no name was ever made of it, and with sync off, where no cycle asks.
+#[test]
+fn an_unmapped_folder_goes_on_a_device_with_no_phrase() {
+    let home = Home::new();
+    home.folder("client");
+    let on = Asked::of(home, &["client"], false);
+    on.never(&[&on.home.path("client")]);
+    assert_eq!(on.held_after_a_look(), ["client"]);
+    on.maps(&[]);
+    crate::sync::names_follow(&on.state, &on.db(), &["client".to_string()]);
+    assert_eq!(on.held(), []);
 }
 
 /// Who has no list pays nothing for it: of the database it is read that there

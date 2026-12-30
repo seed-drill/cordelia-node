@@ -4228,6 +4228,7 @@ mod tests {
                 "pub const NOT_READ",
                 "pub fn entry(",
                 "impl RuledOut {",
+                "pub fn refuses_its_name(",
                 "pub fn rules_out(",
                 "pub fn shown(",
                 "pub fn change(",

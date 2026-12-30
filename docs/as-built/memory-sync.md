@@ -24,8 +24,9 @@ status is red until you unmap it or take it off the list. Your other devices
 go on, and what was sent before stays with them and at the relays. What was
 sealed before and not sent yet stays here. Unmapped, a name into which a carry
 or a recovery brought something stays on this device: nothing of it is sent
-then either, until the list lets it go. `cordelia sync unmap <name>` removes it
-from the device, and asks for a word where a version went to no relay.
+then either, until the list lets it go. Until then `map` refuses the name for
+another folder. `cordelia sync unmap <name>` removes it from the device, and
+asks for a word where a version went to no relay.
 
 One function answers whether a folder may sync (`Asks::rules_out`), and
 everything goes by its answer. It asks the disk, git and Claude Code's own
@@ -65,6 +66,12 @@ The limits of the list:
   that you gave another name. Put it on the list too.
 - Two folders that share one Claude Code folder are known by its 20 newest
   sessions. What was seen once is kept.
+- A device with a held folder still tells the others that it has sent what it
+  carried. So a recovery after the loss of that device, where it was the only
+  one, lists the name empty, with no warning.
+- `cordelia sync unmap` of a held name asks no relay. It goes by what this
+  device noted that it sent. If it noted that all was sent, it asks for no word,
+  and a relay that lost its store since is not noticed.
 - A remote that another file gives a repository, such as `~/.gitconfig`, is
   seen within an hour. One in the repository's own configuration is seen at
   once.

@@ -666,7 +666,8 @@ never held, comes in only under **a word that the phrase signed:**
   - A request is done whole or refused whole. To add what is there changes
     nothing, so a bar can hand over a list of its own again.
   - The list unmaps nothing. The status is red while it holds a folder
-    (`never_held`, below).
+    (`never_held`, below). Where a folder was unmapped and its name is still
+    held, `map` refuses that name for another folder.
   - The route asks no yes, as no route does. The command does: `cordelia sync
     never --not` and `--clear` ask one at a terminal, and refuse without one.
     What loosens a guard of the person's asks, and what tightens it does not.

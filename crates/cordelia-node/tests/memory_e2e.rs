@@ -2015,7 +2015,8 @@ fn a_folder_on_the_never_sync_list_is_held_until_it_is_taken_off() {
     assert_eq!(s["sync"]["mappings"].as_array().unwrap().len(), 1, "{s}");
 
     let mut at = laptop.at_terminal(&["sync", "never", "--not", "~/notes"]);
-    at.says("sync again at once:").says("~/notes");
+    at.says("goes to your other devices at once:")
+        .says("~/notes");
     at.says("Type yes to go on").types("yes");
     at.done();
     let all = ["desktop.md", "laptop.md", "late.md", "shared.md"];

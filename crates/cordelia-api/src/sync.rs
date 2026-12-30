@@ -808,6 +808,9 @@ pub struct MapAsked {
     mappings: Vec<SyncMapping>,
     /// What never syncs.
     never: Never,
+    /// Another folder, mapped no more, that the never-sync list holds under
+    /// the mapping's name.
+    held: Option<HeldFolder>,
     /// What was found ([`found_and_named`]).
     entries: Vec<(String, String, Option<String>)>,
     /// Whether a report of a cycle is stored: what was found is read
@@ -847,12 +850,16 @@ pub fn map_asked(
     let Ok(Some(mapping)) = check_mapping(body, home_dir, &mappings) else {
         return Ok(None);
     };
+    let mut held = never::held(db)?.into_iter();
+    let held = held
+        .find(|held| !held.mapped && held.name == mapping.name && held.folder != mapping.folder);
     Ok(Some(MapAsked {
         generation: control.generation_under(db),
         claude_dir,
         mapping,
         mappings,
         never,
+        held,
         entries: found_and_named(db)?,
         report_stored: meta::get(db, meta::SYNC_CLAUDE_REPORT)?.is_some(),
     }))
@@ -894,6 +901,9 @@ pub fn map_looked(asked: &MapAsked, home_dir: &std::path::Path) -> MapLooked {
         };
         if let Some(by) = ruled_out {
             return Some(by.refuses(&asked.mapping.folder, Some(home_dir)));
+        }
+        if let Some(held) = &asked.held {
+            return Some(never::refuses_its_name(held, Some(home_dir)));
         }
         let would_sync = found::claude_folder(claude_dir, given)?;
         let to_map = found::ToMap {

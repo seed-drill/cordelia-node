@@ -187,8 +187,20 @@ impl RuledOut {
 
     /// What a mapping of `folder` is refused with.
     pub fn refuses(&self, folder: &str, home: Option<&Path>) -> String {
-        let way_on = match self {
-            Self::NotRead => return format!("{NOTHING_MAPPED} {NOT_READ}"),
+        if *self == Self::NotRead {
+            return format!("{NOTHING_MAPPED} {NOT_READ}");
+        }
+        format!(
+            "{NOTHING_MAPPED} {} does not sync on this device: {}. {}",
+            from_home(Path::new(folder), home),
+            self.says(home),
+            self.way_on(home)
+        )
+    }
+
+    /// What to do where it is to sync.
+    fn way_on(&self, home: Option<&Path>) -> String {
+        match self {
             Self::By(entry, _) => format!(
                 "If you want it to sync, a person has to take that off the list first. Run this at \
                  a terminal: cordelia sync never --not {}",
@@ -198,14 +210,25 @@ impl RuledOut {
                 "To see what git says, run git -C {} remote -v",
                 as_an_argument(at, home)
             ),
-            Self::NotAsked => "Try again in a moment.".into(),
-        };
-        format!(
-            "{NOTHING_MAPPED} {} does not sync on this device: {}. {way_on}",
-            from_home(Path::new(folder), home),
-            self.says(home)
-        )
+            Self::NotRead | Self::NotAsked => "Try again in a moment.".into(),
+        }
     }
+}
+
+/// What a mapping of another folder under the name of `held` is refused with:
+/// a folder that is mapped no more, and of which this device still has
+/// something under that name. It would go into the other folder, and out,
+/// once the list lets it go.
+pub fn refuses_its_name(held: &HeldFolder, home: Option<&Path>) -> String {
+    let folder = from_home(Path::new(&held.folder), home);
+    format!(
+        "{NOTHING_MAPPED} This device still has something of {folder} under the name {}, and does \
+         not send it: {}. To remove it from this device, run cordelia sync unmap {}. {}",
+        held.name,
+        held.says,
+        shell_word(&held.name),
+        held.why.way_on(home)
+    )
 }
 
 /// How each refusal of a mapping by the list begins.
