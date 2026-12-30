@@ -107,8 +107,8 @@
       "detail": "laptop, and also desktop",
       "rows": [
         {
-          "title": "laptop (this device)",
-          "detail": "amber lake quiet stone. Copies its device ID",
+          "title": "laptop",
+          "detail": "This device. amber lake quiet stone. Copies its device ID",
           "do": {
             "copy": "cordelia_pk1thisoneqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
           }

@@ -75,8 +75,8 @@
           "title": "Added since the last change"
         },
         {
-          "title": "laptop (this device)",
-          "detail": "room muffin pink reject. Added from desktop. Copies its device ID",
+          "title": "laptop",
+          "detail": "This device. room muffin pink reject. Added from desktop. Copies its device ID",
           "do": {
             "copy": "cordelia_pk1x3cnmryxw44rtks4fryncnyh9lj67dh4ry0dlastucc7dn4fuulszllma2"
           }

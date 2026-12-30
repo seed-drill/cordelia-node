@@ -103,9 +103,11 @@ pub(crate) const ACTS: &[Act] = &[
 ];
 
 /// Whether `text` is shown as it is: a path or a name of which a part
-/// cannot be seen is in no act, for a person would say yes to another.
+/// cannot be seen, or reads as a space and is none, is in no act, for a
+/// person would say yes to another.
 fn is_shown_whole(text: &str) -> bool {
-    cordelia_api::messages::cleaned(text) == text
+    let no_space = |c: char| c.is_whitespace() && c != ' ';
+    cordelia_api::messages::cleaned(text) == text && !text.contains(no_space)
 }
 
 impl Word {

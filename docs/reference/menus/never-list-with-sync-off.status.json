@@ -1,17 +1,8 @@
 {
-  "state": "synced",
-  "level": "red",
-  "summary": "memory: ~/work/app syncs, but it is on your never-sync list. To stop it, run cordelia sync unmap ~/work/app.",
-  "holds": [
-    {
-      "level": "red",
-      "what": "never_syncs",
-      "says": "memory: ~/work/app syncs, but it is on your never-sync list. To stop it, run cordelia sync unmap ~/work/app.",
-      "acts": "you",
-      "others": [],
-      "command": "cordelia sync unmap ~/work/app"
-    }
-  ],
+  "state": "off",
+  "level": null,
+  "summary": "memory sync off",
+  "holds": [],
   "notes": [],
   "version": "0.2.0-beta.1",
   "running": true,
@@ -62,7 +53,7 @@
   },
   "outbox_waiting": 0,
   "sync": {
-    "enabled": true,
+    "enabled": false,
     "all": false,
     "home": false,
     "home_name": null,
@@ -84,23 +75,7 @@
         "name": "github.com/example/app"
       }
     ],
-    "projects": [
-      {
-        "project": "github.com/example/app",
-        "cwd": "/home/alex/work/app",
-        "folder": "/home/alex/.claude/projects/-home-alex-work-app",
-        "mapped": true,
-        "error": null,
-        "waiting": false,
-        "channel": "grp_00000000-0000-0000-0000-000000000000",
-        "conflicts": [],
-        "failed": [],
-        "failed_more": 0,
-        "too_large": [],
-        "last_published_at": "2026-10-08T09:00:00Z",
-        "last_pulled_at": "2026-10-08T09:00:05Z"
-      }
-    ],
+    "projects": [],
     "unmapped": [
       {
         "cwd": null,

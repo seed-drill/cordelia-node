@@ -62,7 +62,8 @@
     "publishes_nothing": null,
     "available": [
       "~",
-      "github.com/example/notes"
+      "github.com/example/notes",
+      "github.com/your-company/tools"
     ],
     "conflicts": [],
     "errors": [],
@@ -112,7 +113,7 @@
         "folder": "/home/alex/.claude/projects/-home-alex-Client-Work",
         "name": null,
         "mappable": false,
-        "says": "it is on your never-sync list",
+        "says": "your never-sync list has ~/Client Work",
         "directory": "/home/alex/Client Work",
         "why_not": "never"
       },
@@ -123,7 +124,7 @@
         "mappable": false,
         "directory": "/home/alex/client-work/acme",
         "why_not": "never",
-        "says": "it is on your never-sync list"
+        "says": "your never-sync list has github.com/your-company/*"
       },
       {
         "cwd": null,

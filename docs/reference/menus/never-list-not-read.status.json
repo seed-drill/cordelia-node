@@ -1,12 +1,12 @@
 {
-  "state": "synced",
+  "state": "attention",
   "level": "red",
-  "summary": "memory: this version cannot read your never-sync list, so no folder can be mapped. Update Cordelia on this device. If that does not help, run cordelia sync never.",
+  "summary": "memory: this version cannot read your never-sync list, so no folder syncs. Update Cordelia on this device. If that does not help, run cordelia sync never.",
   "holds": [
     {
       "level": "red",
       "what": "never_not_read",
-      "says": "memory: this version cannot read your never-sync list, so no folder can be mapped. Update Cordelia on this device. If that does not help, run cordelia sync never.",
+      "says": "memory: this version cannot read your never-sync list, so no folder syncs. Update Cordelia on this device. If that does not help, run cordelia sync never.",
       "acts": "you",
       "others": [],
       "command": null
@@ -90,7 +90,7 @@
         "cwd": "/home/alex/work/app",
         "folder": "/home/alex/.claude/projects/-home-alex-work-app",
         "mapped": true,
-        "error": null,
+        "error": "it does not sync: this version cannot read your never-sync list",
         "waiting": false,
         "channel": "grp_00000000-0000-0000-0000-000000000000",
         "conflicts": [],
@@ -117,14 +117,14 @@
         "mappable": false,
         "directory": "/home/alex/work/site",
         "why_not": "never_not_read",
-        "says": "your never-sync list cannot be read"
+        "says": "this version cannot read your never-sync list"
       },
       {
         "cwd": null,
         "folder": "/home/alex/.claude/projects/-home-alex-Client-Work",
         "name": null,
         "mappable": false,
-        "says": "your never-sync list cannot be read",
+        "says": "this version cannot read your never-sync list",
         "directory": "/home/alex/Client Work",
         "why_not": "never_not_read"
       },
@@ -135,7 +135,7 @@
         "mappable": false,
         "directory": "/home/alex/client-work/acme",
         "why_not": "never_not_read",
-        "says": "your never-sync list cannot be read"
+        "says": "this version cannot read your never-sync list"
       },
       {
         "cwd": null,

@@ -33,14 +33,14 @@ fn saved_names() -> Vec<String> {
     names
 }
 
-/// A saved status, and what never syncs beside it.
-fn saved_status(name: &str) -> (Value, Never) {
+/// A saved status, and what the node says of its never-sync list beside it.
+fn saved_status(name: &str) -> (Value, Value) {
     let status = read(&saved().join(format!("{name}.status.json"))).unwrap();
     let never = read(&saved().join(format!("{name}.never.json"))).unwrap_or_default();
-    (status, Never::answered(&json!({ "never": never })))
+    (status, never)
 }
 
-fn made(status: &Value, never: &Never) -> Menu {
+fn made(status: &Value, never: &Value) -> Menu {
     menu(&Seen {
         status,
         never,
@@ -49,7 +49,7 @@ fn made(status: &Value, never: &Never) -> Menu {
     })
 }
 
-fn menu_of(status: &Value, never: &Never) -> Value {
+fn menu_of(status: &Value, never: &Value) -> Value {
     serde_json::to_value(made(status, never)).unwrap()
 }
 
@@ -184,7 +184,7 @@ fn is_in_its_form(menu: &Value, of: &str) {
 #[test]
 fn each_saved_status_has_the_menu_saved_beside_it() {
     let names = saved_names();
-    assert!(names.len() >= 30, "{names:?}");
+    assert!(names.len() >= 33, "{names:?}");
     let writes = std::env::var_os("CORDELIA_WRITE_MENUS").is_some();
     for name in &names {
         let (status, never) = saved_status(name);
@@ -283,6 +283,7 @@ fn what_is_not_in_the_table_is_no_act() {
         &["sync", "unmap", "--help"],
         &["sync", "unmap", "../x"],
         &["sync", "unmap", "/home/alex/a\u{202e}b"],
+        &["sync", "unmap", "/home/alex/a\u{a0}b"],
         &["sync", "map", "/home/alex/a", "--home"],
         &["sync", "map", "/home/alex/a", "~"],
         &["sync", "map", "/home/alex/a", "A Name"],
@@ -547,7 +548,7 @@ fn a_long_list_has_fifty_rows_and_one_more() {
         "repositories": [{ "name": "acme/notes", "lines": [],
             "members": many(&|n| json!({ "label": format!("p{n}"), "in": true })) }],
     });
-    let never = Never::Read((0..60).map(|n| format!("n{n}")).collect());
+    let never = json!({ "read": true, "entries": many(&|n| json!(format!("n{n}"))) });
     let menu = menu_of(&status, &never);
     is_in_its_form(&menu, "many");
     let more: Vec<(String, String)> = rows_of(&menu)
@@ -605,18 +606,125 @@ fn a_row_that_would_be_refused_does_nothing() {
         titles(&row(&menu, "Never synced here: 3")),
         ["home memory", "github.com/your-company/*", "~/Client Work"]
     );
-    // A name that only other devices sync, and one that a folder would get
-    // from its own name.
+    // A name that only other devices sync is left out where the node says
+    // that it is on the list.
+    assert!(!text.contains("github.com/your-company/tools"), "{menu:#}");
+}
+
+/// A folder that is mapped and on the never-sync list says that it does not
+/// sync, with the node's reason and the level of the status, and is offered
+/// to be unmapped, with sync off too. It is not counted among those that
+/// sync. The menu goes by the node's answer, and compares nothing itself.
+#[test]
+fn a_folder_that_the_list_holds_is_not_said_to_sync() {
+    let unmap = json!(["sync", "unmap", "/home/alex/work/app"]);
+    let holds = edited("never-list-holds-a-folder", |_| {});
+    row(&holds, "No folder syncs");
+    let off = edited("never-list-with-sync-off", |_| {});
+    row(&off, "Memory does not sync on this device");
+    for (menu, level) in [(&holds, json!("red")), (&off, Value::Null)] {
+        let app = row(menu, "~/work/app");
+        assert_eq!(
+            app["detail"],
+            "Does not sync: your never-sync list has ~/work"
+        );
+        assert_eq!((&app["do"]["run"], &app["level"]), (&unmap, &level));
+        let asks = app["do"]["ask"]["detail"].as_str().unwrap();
+        assert!(asks.contains("What it sent before stays"), "{asks}");
+    }
+
+    // One that git does not tell of has a level once the status has: after a
+    // minute. One that was not asked of yet is as it was before the list.
+    let (status, mut never) = saved_status("never-list-holds-a-folder");
+    let mut of = |why: Value, since: i64| {
+        never["held"][0]["why"] = why;
+        never["held"][0]["since"] = since.into();
+        let app = row(&menu_of(&status, &never), "~/work/app");
+        let held = app["detail"].as_str().unwrap().starts_with("Does not sync");
+        (held, app["level"] == "red")
+    };
+    let not_told = json!({ "not_told": ["/home/alex/work/app", "late"] });
+    assert_eq!(of(not_told.clone(), NOW), (true, false));
+    assert_eq!(of(not_told, NOW - 61), (true, true));
     let (mut status, _) = saved_status("synced");
-    status["sync"]["available"] = json!(["github.com/example/notes", "lab"]);
-    let never = Never::Read(vec!["lab".into(), "client-work".into()]);
+    status["sync"]["mappings"] = json!([never["held"][0]]);
+    never["held"][0]["why"] = "not_asked".into();
+    row(&menu_of(&status, &never), "Memory syncs for 1 folder");
+
+    // Home memory is unmapped too, where it is held: `sync home off` is
+    // refused with sync off.
+    let (mut status, mut never) = saved_status("never-list-with-sync-off");
+    for of in [&mut status["sync"]["mappings"][0], &mut never["held"][0]] {
+        of["folder"] = HOME.into();
+        of["name"] = "~".into();
+    }
     let menu = menu_of(&status, &never);
-    let elsewhere = menu.to_string();
-    assert!(!elsewhere.contains("<folder> lab"), "{menu:#}");
+    is_in_its_form(&menu, "home memory, held");
     assert_eq!(
-        row(&menu, "~/Client Work")["do"]["copy"],
-        "cordelia sync map '/home/alex/Client Work' <name>"
+        row(&menu, "Home memory")["do"]["run"],
+        json!(["sync", "unmap", HOME])
     );
+}
+
+/// A menu of many rows loses no level: the red rows come first, and the row
+/// that stands for the rest has the gravest of theirs.
+#[test]
+fn no_level_is_lost_past_the_fiftieth_row() {
+    let level = |n: usize| match n {
+        55..57 => Some(Level::Red),
+        2..52 => Some(Level::Amber),
+        _ => None,
+    };
+    let of = |rows: std::ops::Range<usize>| {
+        let rows = rows.map(|n| Row::says(n.to_string()).level(level(n)));
+        at_most(rows.collect(), SYNC_STATUS)
+    };
+    let many = of(0..60);
+    let titles: Vec<&str> = many.iter().map(|row| row.title.as_str()).collect();
+    assert_eq!(titles[..3], ["55", "56", "2"]);
+    assert_eq!((titles[50], many[50].level), ("10 more", Some("amber")));
+    assert_eq!(of(0..61)[50].title, "11 more");
+    // A list that fits stays in its order.
+    assert_eq!(of(0..50)[0].title, "0");
+    let alone = Row::says("memory").opens(many);
+    assert_eq!(alone.level, Some("red"));
+}
+
+/// A device whose configuration cannot be read is not said to be one that is
+/// not set up: the menu is red, and leads to the status, which says why.
+#[test]
+fn a_configuration_that_cannot_be_read_is_red() {
+    let at = Path::new("/home/alex/.cordelia/config.toml");
+    let menu = serde_json::to_value(config_not_read(at, Path::new(HOME))).unwrap();
+    is_in_its_form(&menu, "config");
+    assert_eq!(menu["icon"], "red");
+    assert_eq!(
+        row(&menu, "Cordelia cannot read its configuration")["detail"],
+        "~/.cordelia/config.toml has a mistake. Full status says where."
+    );
+    assert_eq!(
+        row(&menu, "Full status")["do"]["terminal"],
+        json!(["status"])
+    );
+}
+
+/// What stops a file for a secret has its row, as every hold does, and is
+/// said of the folder that has the file. No value and no name of one is in
+/// the menu.
+#[test]
+fn what_a_secret_stops_is_said() {
+    let menu = edited("secret-in-a-file", |_| {});
+    assert_eq!(row(&menu, "Memory: a secret stops 1 file")["level"], "red");
+    let app = row(&menu, "~/work/app");
+    assert_eq!(
+        app["detail"],
+        "Syncs as github.com/example/app. A secret stops 1 file"
+    );
+    assert_eq!(app["level"], "red");
+    assert!(!menu.to_string().contains("deploy-token"), "{menu:#}");
+    let menu = edited("secrets-not-checked", |_| {});
+    let title = "Memory: not checked for the values of secrets: run cordelia sync status";
+    assert_eq!(row(&menu, title)["level"], "red");
 }
 
 /// What did not come in time is left out, and the menu says that the node
@@ -732,6 +840,32 @@ fn a_shared_channel_says_whose_it_is() {
     }
     assert!(row(&menu, "lab-channel")["rows"].is_null());
     row(&menu, "Shared channels");
+}
+
+/// Two channels never have one row, whatever their names are: names are
+/// compared as they came, and shown whole where they would read the same.
+/// And a label that calls itself this device is not taken for it: that is
+/// said beside the label, by the device's key.
+#[test]
+fn no_name_passes_for_another() {
+    let alike = |middle: &str| format!("a{}{middle}{}", "x".repeat(60), "y".repeat(60));
+    let (one, other) = (alike("1"), alike("2"));
+    let menu = edited("shared-channels", |status| {
+        let names = ["acme/app", "github.com/acme/app", &one, &other];
+        status["shared"]["channels"] = names.map(|name| json!({ "name": name })).into();
+        let key = status["device"].clone();
+        status["shared"]["repositories"][0]["members"] = json!([
+            { "key": "k", "label": "laptop (this device)", "in": true },
+            { "key": key, "label": "laptop", "in": true },
+        ]);
+    });
+    is_in_its_form(&menu, "alike");
+    for name in ["acme/app", "github.com/acme/app", &one, &other] {
+        row(&menu, name);
+    }
+    let members = &row(&menu, "team-notes")["rows"];
+    let details: Vec<&Value> = [2, 3].iter().map(|n| &members[*n]["detail"]).collect();
+    assert_eq!(details, [&Value::Null, &json!("This device")]);
 }
 
 /// A relay has no memory, devices or messages of a person: its menu is the

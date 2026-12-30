@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "icon": "red",
-  "tip": "Cordelia: memory: this version cannot read your never-sync list, so no folder can be mapped. Update Cordelia on this device. If that does not help, run cordelia sync never",
+  "tip": "Cordelia: memory: this version cannot read your never-sync list, so no folder syncs. Update Cordelia on this device. If that does not help, run cordelia sync never",
   "rows": [
     {
-      "title": "Memory: this version cannot read your never-sync list, so no folder can be mapped.",
+      "title": "Memory: this version cannot read your never-sync list, so no folder syncs.",
       "detail": "Update Cordelia on this device. If that does not help, run cordelia sync never.",
       "level": "red"
     },
@@ -12,7 +12,8 @@
       "line": true
     },
     {
-      "title": "Memory syncs for 1 folder",
+      "title": "No folder syncs",
+      "level": "red",
       "icon": "memory",
       "rows": [
         {
@@ -30,8 +31,9 @@
         },
         {
           "title": "~/work/app",
-          "detail": "Syncs as github.com/example/app",
+          "detail": "Does not sync: this version cannot read your never-sync list",
           "checked": true,
+          "level": "red",
           "do": {
             "run": [
               "sync",
@@ -39,9 +41,9 @@
               "/home/alex/work/app"
             ],
             "ask": {
-              "question": "Stop the sync of this folder here?",
-              "detail": "~/work/app. Its files stay.",
-              "yes": "Stop the sync"
+              "question": "Unmap this folder here?",
+              "detail": "~/work/app. Its files stay. What it sent before stays on your other devices and at the relays. No command takes that back.",
+              "yes": "Unmap it"
             }
           }
         },
@@ -86,8 +88,8 @@
       "detail": "laptop, and also desktop",
       "rows": [
         {
-          "title": "laptop (this device)",
-          "detail": "amber lake quiet stone. Copies its device ID",
+          "title": "laptop",
+          "detail": "This device. amber lake quiet stone. Copies its device ID",
           "do": {
             "copy": "cordelia_pk1thisoneqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
           }

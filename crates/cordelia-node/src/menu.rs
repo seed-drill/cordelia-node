@@ -10,7 +10,7 @@
 //!
 //! It holds no message's text, sender, time or ID, and no secret.
 //!
-//! The form is in `docs/specs/channels-api.md` §3.21. A field of it is
+//! The form is in `docs/specs/channels-api.md` §3.22. A field of it is
 //! never taken away, and never comes to mean something else.
 
 pub(crate) mod acts;
@@ -23,10 +23,11 @@ use serde::Serialize;
 use serde_json::Value;
 
 use cordelia_api::messages::{cleaned, cut};
-use cordelia_api::never::{self, Never};
+use cordelia_api::never;
 use cordelia_core::protocol::{MENU_ASKS_MILLIS, MENU_LIST_ROWS, MENU_NAME_CHARS};
 
 use crate::indicator::{self, Level, State};
+use crate::never_cmd::SENT_BEFORE_STAYS;
 use crate::{
     Waits, folder_state, format_uptime, gather_status_by, real_home, status_json, sync_label,
 };
@@ -40,8 +41,9 @@ const SCHEMA: u32 = 1;
 pub(crate) struct Seen<'a> {
     /// What `cordelia status --json` says.
     pub(crate) status: &'a Value,
-    /// What never syncs on this device, which that does not carry.
-    pub(crate) never: &'a Never,
+    /// What the node says of its never-sync list, which that does not carry:
+    /// the entries, and what they rule out. Nothing is compared here.
+    pub(crate) never: &'a Value,
     /// The home directory, a real path.
     pub(crate) home: &'a Path,
     /// The time, in seconds.
@@ -54,17 +56,44 @@ pub(crate) struct Seen<'a> {
 /// a menu to print, and no error.
 pub(crate) fn cmd_menu(config_path: &str) -> anyhow::Result<()> {
     let until = std::time::Instant::now() + std::time::Duration::from_millis(MENU_ASKS_MILLIS);
+    let config = cordelia_core::config::expand_tilde(config_path);
+    let home = real_home();
+    // A device that is not set up has none. One that cannot be read is said:
+    // nobody should be told to set up a device that is.
+    if config.exists() && cordelia_core::config::Config::load(&config).is_err() {
+        println!("{}", crate::out::json(&config_not_read(&config, &home))?);
+        return Ok(());
+    }
     let gathered = gather_status_by(config_path, Waits::ForAll(until));
     let shown = indicator::shown(&gathered.facts);
-    let never = gathered.sync.as_ref().map(Never::answered);
+    let never = gathered.sync.as_ref().map(|sync| &sync["never"]);
     let menu = menu(&Seen {
         status: &status_json(&gathered, &shown, gathered.peers.as_ref()),
-        never: &never.unwrap_or_default(),
-        home: &real_home(),
+        never: never.unwrap_or(&Value::Null),
+        home: &home,
         now: chrono::Utc::now().timestamp(),
     });
     println!("{}", crate::out::json(&menu)?);
     Ok(())
+}
+
+/// The menu of a device whose configuration, at `config`, cannot be read.
+/// The full status says why.
+fn config_not_read(config: &Path, home: &Path) -> Menu {
+    const SAYS: &str = "Cordelia cannot read its configuration";
+    let at = plain(&cordelia_api::found::from_home(config, Some(home)));
+    Menu {
+        schema: SCHEMA,
+        icon: indicator::icon(State::Attention, Some(Level::Red), false),
+        tip: SAYS.into(),
+        rows: vec![
+            Row::says(SAYS)
+                .detail(format!("{at} has a mistake. Full status says where."))
+                .level(Some(Level::Red)),
+            Row::line(),
+            full_status(),
+        ],
+    }
 }
 
 /// The whole menu.
@@ -151,11 +180,9 @@ impl Row {
     /// The row opens `rows`, and has the gravest level in them, so that it
     /// hides nothing.
     fn opens(self, rows: Vec<Row>) -> Self {
-        let within = |level: Level| rows.iter().any(|row| row.level == Some(level.as_str()));
-        let gravest = [Level::Red, Level::Amber].into_iter().find(|l| within(*l));
         let level = match self.level {
             Some(own) if own == Level::Red.as_str() => Some(own),
-            own => gravest.map(Level::as_str).or(own),
+            own => gravest(&rows).map(Level::as_str).or(own),
         };
         Self {
             rows,
@@ -163,6 +190,12 @@ impl Row {
             ..self
         }
     }
+}
+
+/// The gravest level in `rows`.
+fn gravest(rows: &[Row]) -> Option<Level> {
+    let within = |level: &Level| rows.iter().any(|row| row.level == Some(level.as_str()));
+    [Level::Red, Level::Amber].into_iter().find(within)
 }
 
 // ── Text, as a row holds it ──────────────────────────────────────────
@@ -245,17 +278,25 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 }
 
 /// At most [`MENU_LIST_ROWS`] of `rows`, and then one that opens all of
-/// them in a terminal, by `command`.
+/// them in a terminal, by `command`. Where some are left out, the red come
+/// first and then the amber, and that one has the gravest level of those that
+/// it stands for: no level is lost.
 fn at_most(mut rows: Vec<Row>, command: &[&str]) -> Vec<Row> {
-    let more = rows.len().saturating_sub(MENU_LIST_ROWS);
-    if more > 0 {
-        rows.truncate(MENU_LIST_ROWS);
-        rows.push(
-            Row::says(format!("{more} more"))
-                .detail("Shows the whole list in a terminal")
-                .does(Do::terminal(command)),
-        );
+    if rows.len() <= MENU_LIST_ROWS {
+        return rows;
     }
+    rows.sort_by_key(|row| match row.level.and_then(Level::named) {
+        Some(Level::Red) => 0,
+        Some(Level::Amber) => 1,
+        None => 2,
+    });
+    let left_out = rows.split_off(MENU_LIST_ROWS);
+    rows.push(
+        Row::says(format!("{} more", left_out.len()))
+            .detail("Shows the whole list in a terminal")
+            .level(gravest(&left_out))
+            .does(Do::terminal(command)),
+    );
     rows
 }
 
@@ -267,6 +308,13 @@ const DEVICES: &[&str] = &["devices"];
 const PEERS: &[&str] = &["peers"];
 /// It names each member of a repository's channel, and each channel.
 const SHARED_LIST: &[&str] = &["shared", "list"];
+
+/// The way to all that the status says.
+fn full_status() -> Row {
+    Row::says("Full status")
+        .detail("Opens a terminal that runs cordelia status")
+        .does(Do::terminal(STATUS))
+}
 
 /// The menu of what `seen` says.
 pub(crate) fn menu(seen: &Seen) -> Menu {
@@ -344,9 +392,6 @@ impl Seen<'_> {
 
     fn rows(&self, state: State, level: Option<Level>, waits: u64) -> Vec<Row> {
         let mut rows = self.head(state, level);
-        let full_status = Row::says("Full status")
-            .detail("Opens a terminal that runs cordelia status")
-            .does(Do::terminal(STATUS));
         if state == State::Uninitialised {
             return rows;
         }
@@ -368,7 +413,7 @@ impl Seen<'_> {
             }
         }
         rows.push(Row::line());
-        rows.push(full_status);
+        rows.push(full_status());
         rows
     }
 
@@ -491,6 +536,15 @@ impl Seen<'_> {
                 .does(switch),
         );
         let mappings: Vec<&Value> = list(sync, "mappings").collect();
+        let held = mappings.iter().filter(|m| self.held(m).is_some());
+        let held: Vec<&Value> = held.copied().collect();
+        // With sync off nothing syncs. What the list holds is still mapped,
+        // and would be held once sync is on.
+        if !on && !held.is_empty() {
+            rows.push(Row::line());
+            let rows_of_held = held.iter().map(|mapping| self.mapped(mapping));
+            rows.extend(at_most(rows_of_held.collect(), SYNC_STATUS));
+        }
         if on {
             rows.push(Row::line());
             rows.extend(self.folders(&mappings));
@@ -505,9 +559,11 @@ impl Seen<'_> {
             }
         }
         rows.extend(self.never_synced());
-        let folders = counted(mappings.len(), "folder");
-        let title = match (on, mappings.len()) {
+        let syncs = mappings.len() - held.len();
+        let folders = counted(syncs, "folder");
+        let title = match (on, syncs) {
             (false, _) => "Memory does not sync on this device".to_string(),
+            (true, 0) if !held.is_empty() => "No folder syncs".into(),
             (true, 0) => "No folder syncs yet".into(),
             (true, 1) if self.sends_nothing() => format!("{folders} is mapped, and stays here"),
             (true, _) if self.sends_nothing() => format!("{folders} are mapped, and stay here"),
@@ -528,25 +584,25 @@ impl Seen<'_> {
         Path::new(text(mapping, "folder")) == self.home
     }
 
+    /// What the never-sync list holds `mapping` for, where it does: the
+    /// node's own answer. One that it has not asked of yet is shown as one
+    /// that had no cycle yet.
+    fn held(&self, mapping: &Value) -> Option<&Value> {
+        let is_it = |held: &&Value| {
+            ["folder", "name"].iter().all(|of| held[of] == mapping[of])
+                && held["why"] != "not_asked"
+        };
+        list(self.never, "held").find(is_it)
+    }
+
     /// Home memory, with a switch, and then each folder that is mapped.
     fn folders(&self, mappings: &[&Value]) -> Vec<Row> {
-        let change = |does: Option<Do>| does.filter(|_| self.takes_changes());
         let sync = &self.status["sync"];
         let mut rows = Vec::new();
         match mappings.iter().find(|mapping| self.is_home(mapping)) {
-            Some(mapping) => {
-                let ask = Ask {
-                    question: "Stop the sync of home memory here?".into(),
-                    detail: "Its files stay.".into(),
-                    yes: "Stop the sync".into(),
-                };
-                rows.push(
-                    self.folder("Home memory".into(), mapping)
-                        .does(change(Do::run_after(&["sync", "home", "off"], ask))),
-                );
-            }
+            Some(mapping) => rows.push(self.mapped(mapping)),
             // Nothing offers what the list rules out: the list says it.
-            None if self.never_has(Some(self.home), text(sync, "home_name")) => {}
+            None if self.never["home"] == true || self.never["read"] == false => {}
             None => {
                 let elsewhere = list(sync, "available").any(|name| name == "~");
                 let ask = Ask {
@@ -554,6 +610,7 @@ impl Seen<'_> {
                     detail: format!("{ABOUT_HOME}. It goes to your other devices that sync it."),
                     yes: "Sync it".into(),
                 };
+                let does = Do::run_after(&["sync", "home", "on"], ask);
                 rows.push(
                     Row::says("Home memory")
                         .detail(match elsewhere {
@@ -561,24 +618,53 @@ impl Seen<'_> {
                             false => ABOUT_HOME,
                         })
                         .checked(false)
-                        .does(change(Do::run_after(&["sync", "home", "on"], ask))),
+                        .does(does.filter(|_| self.takes_changes())),
                 );
             }
         }
         let others = mappings.iter().filter(|mapping| !self.is_home(mapping));
-        let folders = others.map(|mapping| {
-            let folder = text(mapping, "folder");
-            let shown = self.short(folder);
-            let ask = Ask {
-                question: "Stop the sync of this folder here?".into(),
-                detail: format!("{shown}. Its files stay."),
-                yes: "Stop the sync".into(),
-            };
-            self.folder(named(&shown), mapping)
-                .does(change(Do::run_after(&["sync", "unmap", folder], ask)))
-        });
+        let folders = others.map(|mapping| self.mapped(mapping));
         rows.extend(at_most(folders.collect(), SYNC_STATUS));
         rows
+    }
+
+    /// A folder that is mapped, with what stops it here.
+    fn mapped(&self, mapping: &Value) -> Row {
+        let folder = text(mapping, "folder");
+        let shown = self.short(folder);
+        let unmap = &["sync", "unmap", folder][..];
+        let (title, what, command) = match self.is_home(mapping) {
+            true => (
+                "Home memory".into(),
+                "home memory",
+                &["sync", "home", "off"][..],
+            ),
+            false => (named(&shown), "this folder", unmap),
+        };
+        let mut detail = match self.is_home(mapping) {
+            true => "Its files stay.".to_string(),
+            false => format!("{shown}. Its files stay."),
+        };
+        // One that is held does not sync: it is unmapped, which works with
+        // sync off too, as `sync home off` does not.
+        let (question, yes, command) = match self.held(mapping) {
+            Some(_) => {
+                detail = format!("{detail} {SENT_BEFORE_STAYS}");
+                (format!("Unmap {what} here?"), "Unmap it", unmap)
+            }
+            None => (
+                format!("Stop the sync of {what} here?"),
+                "Stop the sync",
+                command,
+            ),
+        };
+        let ask = Ask {
+            question,
+            detail,
+            yes: yes.into(),
+        };
+        self.folder(title, mapping)
+            .does(Do::run_after(command, ask).filter(|_| self.takes_changes()))
     }
 
     /// A folder that is mapped, with what the last cycle said of it, and
@@ -590,7 +676,21 @@ impl Seen<'_> {
         let report = report
             .find(|project| project["project"] == name)
             .unwrap_or(&Value::Null);
+        if let Some(held) = self.held(mapping) {
+            let what = match held["why"] == "not_read" {
+                true => "never_not_read",
+                // For a moment git may not have said which project it is: the
+                // status then has no level for it either.
+                false => "never_held",
+            };
+            let is_said = what == "never_not_read" || crate::never_shows(held, self.now);
+            return Row::says(title)
+                .detail(format!("Does not sync: {}", plain(text(held, "says"))))
+                .checked(true)
+                .level(self.level_of(&[what]).filter(|_| is_said));
+        }
         let too_large = list(report, "too_large").count();
+        let secrets = list(report, "holds_a_secret").count();
         let stands = folder_state(report);
         let mut says = vec![match (self.sends_nothing(), stands.as_str()) {
             (true, _) => format!("Mapped as {label}. It stays on this device"),
@@ -601,14 +701,16 @@ impl Seen<'_> {
         if too_large > 0 {
             says.push(format!("{} too large to sync", counted(too_large, "file")));
         }
-        let ruled_out = self.never_has(Some(Path::new(text(mapping, "folder"))), name);
+        if secrets > 0 {
+            says.push(format!("A secret stops {}", counted(secrets, "file")));
+        }
         // The status's word for each thing that is so of this folder.
         let whats: Vec<&str> = [
             (report["error"].is_string(), "errors"),
             (list(report, "failed").count() > 0, "errors"),
             (too_large > 0, "too_large"),
+            (secrets > 0, "holds_a_secret"),
             (list(report, "conflicts").count() > 0, "conflicts"),
-            (ruled_out, "never_syncs"),
         ]
         .into_iter()
         .filter_map(|(is_so, what)| is_so.then_some(what))
@@ -619,31 +721,23 @@ impl Seen<'_> {
             .level(self.level_of(&whats))
     }
 
-    /// Whether the never-sync list rules out `folder`, or the name `name`.
-    fn never_has(&self, folder: Option<&Path>, name: &str) -> bool {
-        let folder = folder.map(|folder| folder.display().to_string());
-        let name = (!name.is_empty()).then_some(name);
-        self.never
-            .rules_out(folder.as_deref(), name, Some(self.home))
-            .is_some()
-    }
-
     /// The folders found here that do not sync, and the names that only
-    /// other devices sync: one row that opens them. What the never-sync
-    /// list rules out is in neither.
+    /// other devices sync: one row that opens them. What the node says that
+    /// the never-sync list rules out is in neither.
     fn other_folders(&self) -> Vec<Row> {
         let sync = &self.status["sync"];
         // Home memory has a row of its own, and what never syncs is listed.
         let found: Vec<&Value> = list(sync, "unmapped")
             .filter(|found| found["home"] != true && found["name"] != "~")
-            .filter(|found| !text(found, "why_not").starts_with("never"))
+            .filter(|found| !["never", "never_not_read"].contains(&text(found, "why_not")))
             .collect();
         let can = |found: &&&Value| found["mappable"] == true && found["cwd"].is_string();
         let mut rows: Vec<Row> = found.iter().filter(can).map(|f| self.offered(f)).collect();
         rows = at_most(rows, SYNC_STATUS);
         let elsewhere: Vec<Row> = list(sync, "available")
             .filter_map(Value::as_str)
-            .filter(|name| *name != "~" && !self.never_has(None, name))
+            .filter(|name| *name != "~" && self.never["read"] != false)
+            .filter(|name| !list(self.never, "names").any(|never| never == name))
             .filter(|name| !found.iter().any(|found| found["name"] == *name))
             .map(|name| {
                 Row::says(named(name))
@@ -722,7 +816,7 @@ impl Seen<'_> {
 
     /// The name that a folder with none is offered under: its own, in the
     /// characters that a name may have. None where nothing is left, or
-    /// where the node would refuse it here.
+    /// where another folder here has it.
     fn name_of_its_own(&self, folder: &str) -> Option<String> {
         let own = Path::new(folder).file_name()?.to_str()?.to_lowercase();
         let kept = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "._".contains(c);
@@ -735,19 +829,19 @@ impl Seen<'_> {
         let usable = has_a_letter
             && cordelia_core::sync_name::tidy(&name) == name
             && cordelia_api::sync::valid_sync_name(&name);
-        (usable && !taken && !self.never_has(None, &name)).then_some(name)
+        (usable && !taken).then_some(name)
     }
 
     /// The never-sync list, to read. The menu changes nothing in it.
     fn never_synced(&self) -> Vec<Row> {
-        let Never::Read(entries) = self.never else {
-            // What holds says so.
-            return Vec::new();
-        };
+        // Where it cannot be read, what holds says so.
+        let entries: Vec<&str> = list(self.never, "entries")
+            .filter_map(Value::as_str)
+            .collect();
         if entries.is_empty() {
             return Vec::new();
         }
-        let shown = |entry: &String| Row::says(named(&never::shown(entry, Some(self.home))));
+        let shown = |entry: &&str| Row::says(named(&never::shown(entry, Some(self.home))));
         let rows = at_most(entries.iter().map(shown).collect(), SYNC_STATUS);
         vec![
             Row::line(),
@@ -784,10 +878,11 @@ impl Seen<'_> {
             rows.push(self.followed(repository, name, &all));
         }
         for name in others {
-            let row = Row::says(short_name(name, &all)).icon("channel");
-            rows.push(match whole_name(name) {
-                whole if whole == row.title => row,
-                whole => row.opens(vec![Row::says(whole)]),
+            let (short, whole) = both_names(name, &all);
+            let row = Row::says(&short).icon("channel");
+            rows.push(match whole == short {
+                true => row,
+                false => row.opens(vec![Row::says(whole)]),
             });
         }
         if rows.is_empty() {
@@ -808,18 +903,20 @@ impl Seen<'_> {
                 label if label.is_empty() => plain(text(member, "words")),
                 label => label,
             };
-            let mut title = named(&label);
-            if !own_key.is_empty() && member["key"] == own_key {
-                title.push_str(" (this device)");
-            }
-            let row = Row::says(title);
-            match member["in"].as_bool() {
-                Some(true) => row.checked(true),
-                Some(false) => row.detail("Not in the channel yet"),
-                None => row,
+            // Whoever can change the list chooses the label: which one is this
+            // device is said beside it, by the key.
+            let is_own = !own_key.is_empty() && member["key"] == own_key;
+            let mut says = vec![is_own.then_some("This device")];
+            says.push((member["in"] == false).then_some("Not in the channel yet"));
+            let says: Vec<String> = says.into_iter().flatten().map(str::to_string).collect();
+            let row = Row::says(named(&label)).detail(sentences(&says));
+            match member["in"] == true {
+                true => row.checked(true),
+                false => row,
             }
         });
-        let mut rows = vec![Row::says(whole_name(name)), Row::line()];
+        let (short, whole) = both_names(name, all);
+        let mut rows = vec![Row::says(whole), Row::line()];
         rows.extend(at_most(each.collect(), SHARED_LIST));
         // The status says which of its lines are amber: each is a hold, but
         // those that only other people end.
@@ -844,7 +941,7 @@ impl Seen<'_> {
         if not_in > 0 {
             detail.push(format!("{not_in} not in yet"));
         }
-        Row::says(short_name(name, all))
+        Row::says(short)
             .detail(sentences(&detail))
             .icon("channel")
             .opens(rows)
@@ -961,6 +1058,7 @@ impl Seen<'_> {
         let one = |device: &&Value| {
             // The words as they are read out, with no capital.
             let words = plain(text(device, "words"));
+            let own = device["this_device"] == true;
             let mut says = Vec::new();
             if device["left"] == true {
                 says.push("Has left".into());
@@ -974,20 +1072,19 @@ impl Seen<'_> {
             if device["counted"] == false {
                 says.push(format!("Not counted: {}", plain(text(device, "why_not"))));
             }
-            let own = device["this_device"] == true;
             if own {
                 says.push("Copies its device ID".into());
             }
-            let name = device_name(device);
-            Row::says(match own {
-                true => format!("{name} (this device)"),
-                false => name,
-            })
-            .detail(match says.is_empty() {
-                true => words,
-                false => format!("{words}. {}", sentences(&says)),
-            })
-            .does(Do::copy_key(key).filter(|_| own))
+            let words = match own {
+                true => format!("This device. {words}"),
+                false => words,
+            };
+            Row::says(device_name(device))
+                .detail(match says.is_empty() {
+                    true => words,
+                    false => format!("{words}. {}", sentences(&says)),
+                })
+                .does(Do::copy_key(key).filter(|_| own))
         };
         rows.extend(at_most(listed.iter().map(one).collect(), DEVICES));
         if !added.is_empty() {
@@ -1054,18 +1151,24 @@ fn whole_name(name: &str) -> String {
     named(whole.unwrap_or(&name))
 }
 
-/// The last part of a shared channel's name, or the whole of it where two
-/// of `all` would read the same.
-fn short_name(name: &str, all: &[&str]) -> String {
-    let last = |whole: &str| whole.rsplit('/').next().unwrap_or(whole).to_string();
-    let whole = whole_name(name);
-    let short = last(&whole);
-    let same = |other: &&str| {
-        let other = whole_name(other);
-        other != whole && last(&other) == short
+/// The short name of a shared channel, its last part, and its whole one.
+/// Where two of `all`, as they came, would read the same, more is shown: the
+/// whole for the short, and for the whole the name with its host, not cut.
+fn both_names(name: &str, all: &[&str]) -> (String, String) {
+    let last = |name: &str| {
+        let whole = whole_name(name);
+        whole.rsplit('/').next().unwrap_or(&whole).to_string()
     };
-    match short.is_empty() || all.iter().any(same) {
-        true => whole,
-        false => short,
+    let is_alone = |shown: &dyn Fn(&str) -> String| {
+        let mut others = all.iter().filter(|other| **other != name);
+        !shown(name).is_empty() && !others.any(|other| shown(other) == shown(name))
+    };
+    let whole = match is_alone(&whole_name) {
+        true => whole_name(name),
+        false => plain(name),
+    };
+    match is_alone(&last) {
+        true => (last(name), whole),
+        false => (whole.clone(), whole),
     }
 }

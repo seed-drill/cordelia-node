@@ -43,8 +43,8 @@
       "detail": "laptop, and also desktop",
       "rows": [
         {
-          "title": "laptop (this device)",
-          "detail": "quit argue arrow opera. Copies its device ID",
+          "title": "laptop",
+          "detail": "This device. quit argue arrow opera. Copies its device ID",
           "do": {
             "copy": "cordelia_pk1tczk7w4nasvqv43knhe4s5h3gnh08ql0a3800y4wveqtz6yl3yes304fuu"
           }

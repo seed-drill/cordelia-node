@@ -61,8 +61,8 @@
           "title": "Added since the last change"
         },
         {
-          "title": "desktop (this device)",
-          "detail": "arch actress nominee task. Added from laptop. Copies its device ID",
+          "title": "desktop",
+          "detail": "This device. arch actress nominee task. Added from laptop. Copies its device ID",
           "do": {
             "copy": "cordelia_pk1f78yce5c6z5ww89qy42rkdf6nv8tpg8cuvnada74rksfrfwmtces2ex2fu"
           }

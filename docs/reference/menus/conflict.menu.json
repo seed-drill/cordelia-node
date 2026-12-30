@@ -132,8 +132,8 @@
       "detail": "desktop, and also laptop",
       "rows": [
         {
-          "title": "desktop (this device)",
-          "detail": "later super when city. Copies its device ID",
+          "title": "desktop",
+          "detail": "This device. later super when city. Copies its device ID",
           "do": {
             "copy": "cordelia_pk1k70a8pkd204xv7vz6t5l69243wmjlt0u8q5z87aqtxvces06wfss3hay95"
           }

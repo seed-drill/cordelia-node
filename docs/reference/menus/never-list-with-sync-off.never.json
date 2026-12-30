@@ -1,0 +1,22 @@
+{
+  "read": true,
+  "entries": [
+    "/home/alex/work"
+  ],
+  "held": [
+    {
+      "folder": "/home/alex/work/app",
+      "name": "github.com/example/app",
+      "why": {
+        "by": [
+          "/home/alex/work",
+          null
+        ]
+      },
+      "says": "your never-sync list has ~/work",
+      "since": 1797850800
+    }
+  ],
+  "home": false,
+  "names": []
+}

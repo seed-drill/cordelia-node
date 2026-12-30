@@ -83,6 +83,14 @@ fn each_row_that_a_bar_runs_does_what_it_says() {
     assert!(out.status.success(), "{out:?}");
     let not_set_up: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(not_set_up["tip"], "Cordelia is not set up on this device");
+    // A slip in the configuration is said, and is not a device that is not set
+    // up.
+    let config = std::fs::read_to_string(n.config()).unwrap();
+    std::fs::write(n.config(), format!("{config}\n[a slip\n")).unwrap();
+    let slip = menu(&n);
+    assert_eq!(slip["icon"], "red", "{slip:#}");
+    assert_eq!(slip["tip"], "Cordelia cannot read its configuration");
+    std::fs::write(n.config(), config).unwrap();
     let stopped = menu(&n);
     assert_eq!(stopped["icon"], "stopped", "{stopped:#}");
     let start = row(&n, "Start Cordelia").unwrap();
@@ -129,6 +137,19 @@ fn each_row_that_a_bar_runs_does_what_it_says() {
     let read = String::from_utf8(read.stdout).unwrap();
     let read: Vec<&str> = read.lines().collect();
     assert_eq!(read, ["sync", "map", &path(&odd)], "{copied}");
+
+    // Mapped, and then put on the never-sync list with sync off: the menu says
+    // that it does not sync, and its row unmaps it, and leaves sync off.
+    clicks(&n, "~/notes", true);
+    clicks(&n, SWITCH, false);
+    n.cli(&["sync", "never", "~/notes"]);
+    let held = shown(&n, "~/notes");
+    let says = "Does not sync: your never-sync list has ~/notes";
+    assert_eq!(held["detail"], says, "{held}");
+    clicks(&n, "~/notes", true);
+    assert_eq!(row(&n, "~/notes").unwrap()["do"], Value::Null);
+    assert_eq!(is_checked(&n, SWITCH), Some(false));
+    clicks(&n, SWITCH, false);
 
     // On the never-sync list, neither is offered, and the list is there to
     // read.

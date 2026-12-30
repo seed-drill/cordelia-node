@@ -127,8 +127,8 @@
           "title": "Added since the last change"
         },
         {
-          "title": "laptop (this device)",
-          "detail": "produce equip idle logic. Added from desktop. Copies its device ID",
+          "title": "laptop",
+          "detail": "This device. produce equip idle logic. Added from desktop. Copies its device ID",
           "do": {
             "copy": "cordelia_pk1cjq8d7eejumugt6ujve4sxs774wswt848df8q2t0fegghr0646zs0znwtm"
           }
