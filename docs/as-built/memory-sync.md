@@ -21,14 +21,18 @@ that is mapped already is held: nothing of it is sealed, sent, asked for or
 written, by a cycle, by a pass or by the local API. It stays mapped, nothing in
 it is deleted, and it goes on from where it was once it is off the list. The
 status is red until you unmap it or take it off the list. Your other devices
-go on, and what was sent before stays with them and at the relays.
+go on, and what was sent before stays with them and at the relays. What was
+sealed before and not sent yet stays here. Unmapped, a name into which a carry
+or a recovery brought something stays on this device: nothing of it is sent
+then either, until the list lets it go. `cordelia sync unmap <name>` removes it
+from the device, and asks for a word where a version went to no relay.
 
 One function answers whether a folder may sync (`Asks::rules_out`), and
 everything goes by its answer. It asks the disk, git and Claude Code's own
 folders, since one folder has many names:
 
 - An entry that is a folder covers every folder in it, by whatever path or
-  link it is reached. It also covers the repository that it is in: Claude Code
+  link it is reached, also a link that leads below it. It also covers the repository that it is in: Claude Code
   keeps one memory for a repository.
 - An entry that is a name covers every name under it. A project goes by each
   remote of its repository, whatever the host is called there, so a clone
@@ -44,11 +48,26 @@ folders, since one folder has many names:
 repository is, and a name is on the list, the folder is held, and the line says
 what git said. A plain folder needs no git. That is asked again every 30
 seconds, and turns red after a minute, so a git that is slow at a start is no
-alarm. If the list cannot be read, no folder syncs. An empty list costs
-nothing: neither the disk nor git is asked.
+alarm. A git that hangs holds its own repository and no other: those that did
+not answer are asked last. If the list cannot be read, no folder syncs. An
+empty list costs nothing: neither the disk nor git is asked.
 
-The list goes by the folder where a session began. A session that began
-elsewhere keeps its memory there, also when it moves to a folder on the list.
+**What cannot be asked now stands as it was answered.** If git has no time
+left, the last answer under the same list stands. If a folder is not there, as
+on a disk that is away, it stays held while the list has what covered it. One
+that was not held is not held for that.
+
+The limits of the list:
+
+- It goes by the folder where a session began. A session that began elsewhere
+  keeps its memory there, also when it moves to a folder on the list.
+- A copy or a local clone of a folder is a folder of its own. So is a folder
+  that you gave another name. Put it on the list too.
+- Two folders that share one Claude Code folder are known by its 20 newest
+  sessions. What was seen once is kept.
+- A remote that another file gives a repository, such as `~/.gitconfig`, is
+  seen within an hour. One in the repository's own configuration is seen at
+  once.
 
 What loosens the list asks you for a yes at a terminal (`--not`, `--clear`),
 and what tightens it does not. It is no lock: a program of yours can give the

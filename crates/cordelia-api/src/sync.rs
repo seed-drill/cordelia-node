@@ -156,7 +156,7 @@ fn status(state: &AppState) -> Result<SyncStatusResponse, ApiError> {
         .iter()
         .flat_map(|report| report["available"].as_array());
     let elsewhere = elsewhere.flatten().filter_map(|name| name.as_str());
-    let never = never::status(&db, home_dir().ok().as_deref(), elsewhere)?;
+    let never = never::status(&db, elsewhere)?;
     let leaks = &state.secrets.leaks;
     Ok(SyncStatusResponse {
         enabled: dir.is_some(),
@@ -1408,23 +1408,36 @@ pub async fn unmapped(
                     return Err(not_mapped);
                 }
                 // A device that has stopped reads no relay: its own notes
-                // decide (decision 2026-10-17 §4.4).
+                // decide (decision 2026-10-17 §4.4). So they do of a name that
+                // the never-sync list holds (cordelia-node#50).
+                use crate::at_relays::Stands;
                 let stands = crate::at_relays::stands(&db).map_err(refused)?;
-                if let crate::at_relays::Stands::Stopped(stopped) = stands {
+                let mut never = never::held(&db)?.into_iter();
+                let never = never.find(|held| held.name == *name);
+                if never.is_some() || matches!(stands, Stands::Stopped(_)) {
                     let reads = state.own_channels.reads();
                     let now = std::time::Instant::now();
                     let noted = crate::let_go::noted(&db, &state.identity, reads, name, now)
                         .map_err(refused)?;
                     if let Some((read, found)) = noted {
                         let n = found.not_held.len();
-                        let said = crate::let_go::stopped_says(name, stopped, n);
+                        let said = match (stands, &never) {
+                            (Stands::Applied, Some(held)) => {
+                                crate::let_go::held_back_says(name, &held.says, n)
+                            }
+                            (Stands::Stopped(stopped), _) => {
+                                crate::let_go::stopped_says(name, stopped, n)
+                            }
+                            _ => return Err(not_mapped),
+                        };
                         if !body.asks {
                             let terminal = crate::let_go::at_a_terminal_says(name, n);
                             return Err(ApiError::Conflict(format!("{said} {terminal}")));
                         }
                         let wall = chrono::Utc::now().timestamp();
+                        let stopped = stands != Stands::Applied;
                         let asked =
-                            crate::let_go::word_asked(&db, name, &read, n, said, wall, true)
+                            crate::let_go::word_asked(&db, name, &read, n, said, wall, stopped)
                                 .map_err(refused)?;
                         drop(db);
                         let mut status = status(None, None)?;
@@ -1432,7 +1445,7 @@ pub async fn unmapped(
                         return Ok(status);
                     }
                 }
-                if stands != crate::at_relays::Stands::Applied {
+                if never.is_some() || stands != Stands::Applied {
                     let_go_of_a_carried_name(state, &db, name, None)?;
                     let alone = listed_alone(state, &db);
                     drop(db);

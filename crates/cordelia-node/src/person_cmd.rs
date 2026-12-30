@@ -3910,6 +3910,10 @@ trait AfterAChange {
     /// Why the node is of another version than this command, where it is
     /// ([`crate::node_of_another_version`]).
     fn another_version(&self) -> anyhow::Result<Option<String>>;
+    /// What is said of each folder that the never-sync list holds.
+    fn not_sent(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// The time between two askings.
     fn pause(&self);
     /// The time of day, in seconds, that each line is said at: the wall
@@ -3931,6 +3935,11 @@ impl AfterAChange for TheNode<'_> {
 
     fn another_version(&self) -> anyhow::Result<Option<String>> {
         crate::node_of_another_version(self.0)
+    }
+
+    fn not_sent(&self) -> Vec<String> {
+        let status = crate::never_cmd::never_status(self.0);
+        crate::never_cmd::not_sent_lines(&status.unwrap_or_default())
     }
 
     fn pause(&self) {
@@ -4014,6 +4023,7 @@ fn waits_after(
             for line in wait::end_lines(end, &relays, word, at) {
                 say(line);
             }
+            node.not_sent().into_iter().for_each(&mut say);
             // Each shared channel the removal made anew (decision
             // 2026-10-10 §3.5), among the lines of its end.
             for line in list(&seen, "shared_made_anew").filter_map(Value::as_str) {

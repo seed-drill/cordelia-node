@@ -2918,9 +2918,14 @@ pub const MENU_NAME_CHARS: usize = 64;
 /// How long a folder is held by the never-sync list before git is asked
 /// again, where it did not say which project the folder is
 /// (cordelia-node#50); and how long what a Claude Code folder records is
-/// kept. Where git answered, it is asked again only once the repository's
-/// configuration file has changed.
+/// kept. Where git answered, it is asked again once the repository's
+/// configuration file has changed, or after NEVER_REMOTES_STAND_SECS.
 pub const NEVER_ASKED_AGAIN_SECS: u64 = 30;
+
+/// How long what git said of a repository's remotes stands for the never-sync
+/// list, where its configuration file is as it was (cordelia-node#50): that
+/// file can read others, and so can the person's own.
+pub const NEVER_REMOTES_STAND_SECS: u64 = 3600;
 
 /// For how long, in seconds, a personal node gives again an answer to a
 /// status that it worked out, while no row of its database has changed and

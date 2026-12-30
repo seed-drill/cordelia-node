@@ -78,12 +78,27 @@ fn covers_says(entry: &str, home: &Path) -> String {
     }
 }
 
-/// The mapped folders that the list holds, each with why, from the node's
-/// answer.
+/// The folders that the list holds, mapped or not, from the node's answer.
+fn all_held(status: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+    status["never"]["held"].as_array().into_iter().flatten()
+}
+
+/// The mapped folders that the list holds, each with why.
 fn held(status: &serde_json::Value) -> Vec<(&str, &str)> {
-    let held = status["never"]["held"].as_array().into_iter().flatten();
+    let held = all_held(status).filter(|held| held["mapped"] == true);
     held.filter_map(|held| Some((held["folder"].as_str()?, held["says"].as_str()?)))
         .collect()
+}
+
+/// What is said of each folder that the list holds, by the node's answer,
+/// where a command says that this device has sent what it has to send.
+pub(crate) fn not_sent_lines(status: &serde_json::Value) -> Vec<String> {
+    let each = all_held(status).map(|held| {
+        let text = |of: &str| held[of].as_str().unwrap_or_default();
+        let (folder, says) = (short_path(text("folder")), text("says"));
+        history_cmd::printable(&format!("{folder} was not sent: {says}."))
+    });
+    each.collect()
 }
 
 /// Whether the list holds the mapped folder `folder`.
@@ -108,10 +123,19 @@ pub(crate) fn list_lines(status: &serde_json::Value, home: &Path) -> Vec<String>
         let each = entries.iter();
         lines.extend(each.map(|entry| format!("  {}", covers_says(entry, home))));
     }
-    for (folder, says) in held(status) {
-        let folder = short_path(folder);
-        let says = format!("{folder} is mapped, and does not sync: {says}.");
-        lines.push(history_cmd::printable(&says));
+    for held in all_held(status) {
+        let text = |of: &str| held[of].as_str().unwrap_or_default();
+        let (folder, name) = (short_path(text("folder")), sync_label(text("name")));
+        let stands = match held["mapped"] == true {
+            true => format!("{folder} is mapped, and does not sync"),
+            false => format!(
+                "{folder} is not mapped. This device still has {name}, and does not send it"
+            ),
+        };
+        lines.push(history_cmd::printable(&format!(
+            "{stands}: {}.",
+            text("says")
+        )));
     }
     lines
 }
@@ -320,7 +344,7 @@ fn takes_off_says(entries: &[String], held: &[String], home: &Path) -> String {
 }
 
 /// What the node says of sync, the list in it.
-fn never_status(config_path: &str) -> anyhow::Result<serde_json::Value> {
+pub(crate) fn never_status(config_path: &str) -> anyhow::Result<serde_json::Value> {
     api_post(config_path, "/api/v1/sync/status", serde_json::json!({}))
 }
 
@@ -431,7 +455,10 @@ mod tests {
         ];
         let status = serde_json::json!({ "never": {
             "read": true, "entries": entries,
-            "held": [{ "folder": "/srv/client/a b", "name": "x", "says": "it is so" }],
+            "held": [
+                { "folder": "/srv/client/a b", "name": "x", "mapped": true, "says": "it is so" },
+                { "folder": "/srv/client/c", "name": "y", "mapped": false, "says": "it is so" },
+            ],
         } });
         assert_eq!(
             list_lines(&status, home),
@@ -443,6 +470,8 @@ mod tests {
                 "  whatever starts with github.com/client-co/",
                 "  everything",
                 "/srv/client/a b is mapped, and does not sync: it is so.",
+                "/srv/client/c is not mapped. This device still has y, and does not send it: it \
+                 is so.",
             ]
         );
         assert!(list_lines(&serde_json::json!({}), home).is_empty());

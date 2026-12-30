@@ -1159,7 +1159,7 @@ fn a_device_is_removed_with_the_phrase_and_stops_and_the_others_apply() {
     );
     assert!(said.contains("has the change"), "{said}");
     assert!(
-        said.contains("has sent all that it has. You can close this machine"),
+        said.contains("has sent all that it has to send. You can close this machine"),
         "{said}"
     );
     let own_words: Vec<&str> = words.split(' ').collect();
@@ -1348,7 +1348,7 @@ fn a_key_that_no_device_knows_is_removed_by_key_and_refused_for_good() {
         "{said}"
     );
     assert!(
-        said.contains("has sent all that it has. You can close this machine"),
+        said.contains("has sent all that it has to send. You can close this machine"),
         "{said}"
     );
 
@@ -2205,7 +2205,7 @@ fn two_changes_made_apart_are_settled_with_the_phrase() {
         // no relay holds the change.
         let said = at.hears_for(std::time::Duration::from_secs(3));
         assert!(
-            !said.contains("has sent all that it has. You can close this machine"),
+            !said.contains("has sent all that it has to send. You can close this machine"),
             "{said}"
         );
         drop(at);
@@ -4368,7 +4368,7 @@ fn a_process_that_holds_the_phrase_cannot_be_dumped_and_the_wait_is_in_another_i
     at.says("This command waits until every relay has the change");
     let said = at.done();
     assert!(
-        said.contains("has sent all that it has. You can close this machine"),
+        said.contains("has sent all that it has to send. You can close this machine"),
         "{said}"
     );
 }
@@ -5701,7 +5701,7 @@ fn amber_with(node: &Node, says: &str) -> Option<()> {
 /// machine may be closed, at end 1 or at end 2.
 fn says_not_that_it_may_be_closed(said: &str) {
     assert!(
-        !said.contains("has sent all that it has. You can close this machine"),
+        !said.contains("has sent all that it has to send. You can close this machine"),
         "{said}"
     );
     assert!(!said.contains("You can close this machine."), "{said}");
@@ -5981,7 +5981,7 @@ fn a_relay_that_comes_back_within_five_minutes_does_not_end_the_wait() {
     let (status, said) = at.ends_with_status_within(OUT_OF_REACH_WAITED);
     assert_eq!(status, Some(0), "{said}");
     assert!(
-        said.contains("has sent all that it has. You can close this machine"),
+        said.contains("has sent all that it has to send. You can close this machine"),
         "{said}"
     );
     assert!(!said.contains("This command ends here"), "{said}");
@@ -6016,7 +6016,7 @@ fn a_relay_that_holds_the_change_and_cannot_be_reached_ends_at_end_two() {
     );
     let said = renews(&laptop, &[], &words).done();
     assert!(
-        said.contains("has sent all that it has. You can close this machine"),
+        said.contains("has sent all that it has to send. You can close this machine"),
         "{said}"
     );
     b.stop();

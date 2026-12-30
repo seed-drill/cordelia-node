@@ -92,7 +92,7 @@ pub struct NeverStatus {
     pub stored: Option<String>,
     /// What is on it ([`crate::never`]).
     pub entries: Vec<String>,
-    /// Each mapped folder that does not sync for it.
+    /// Each folder that does not sync for it.
     pub held: Vec<HeldFolder>,
     /// Whether it rules out home memory, mapped or not.
     pub home: bool,
@@ -100,11 +100,14 @@ pub struct NeverStatus {
     pub names: Vec<String>,
 }
 
-/// A mapped folder that the never-sync list holds.
+/// A folder that the never-sync list holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HeldFolder {
     pub folder: String,
     pub name: String,
+    /// Whether it is mapped. One that is not was, and this device still has
+    /// its name, of which nothing is sent.
+    pub mapped: bool,
     pub why: crate::never::RuledOut,
     /// The same in words that end a sentence.
     pub says: String,

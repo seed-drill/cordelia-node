@@ -392,10 +392,10 @@ impl Own {
 /// where the node's settings hold no Claude Code directory, nothing of it
 /// is proved, pulled or pushed.
 ///
-/// **The channel of a name whose folder the never-sync list holds is not in
-/// the list** (cordelia-node#50): nothing of it is proved, pulled or pushed,
-/// and nothing waits there. What the device has of it stays, with how far
-/// each relay was sent it.
+/// **The channel of a name that the never-sync list holds is not in the
+/// list, as no kind of channel** (cordelia-node#50): nothing of it is proved,
+/// pulled or pushed, and nothing waits there. What the device has of it
+/// stays, with how far each relay was sent it.
 ///
 /// None for a device that follows no phrase, has stopped, is in a fork,
 /// or is closed: it neither sends in a channel of its own nor takes from
@@ -414,8 +414,10 @@ pub fn channels(conn: &Connection, identity: &NodeIdentity) -> Result<Vec<Own>, 
         secret: Some(personal),
     }];
     let never = crate::never::held(conn)?;
+    let mut not_sent: Vec<[u8; 32]> = Vec::new();
     for name in held_rows::names(conn)? {
         if never.iter().any(|held| held.name == name.name) {
+            not_sent.push(name.channel);
             continue;
         }
         let secret = standing.name_secret(conn, &name.name)?;
@@ -436,7 +438,7 @@ pub fn channels(conn: &Connection, identity: &NodeIdentity) -> Result<Vec<Own>, 
     // device what it needs, and in the shared channels, which have a pass
     // of their own (decision 2026-10-10 §8.4). The messages channel is
     // never one, with sync off as with it on, and nor is a shared channel
-    // or a share pair channel.
+    // or a share pair channel, or the channel of a name that is held back.
     // A share pair channel is no pair channel either: its shares go only
     // to their cards' relays, through a door of their own (§3.1, §8.4).
     let share_pairs: Vec<[u8; 32]> = cordelia_storage::shared_sharing::shares(conn)?
@@ -447,6 +449,7 @@ pub fn channels(conn: &Connection, identity: &NodeIdentity) -> Result<Vec<Own>, 
     for id in kept_rows::channels_written_by(conn, &identity.public_key())? {
         if id == messages.id
             || own.iter().any(|channel| channel.id == id)
+            || not_sent.contains(&id)
             || cordelia_storage::shared::channel(conn, &id)?.is_some()
             || share_pairs.contains(&id)
         {

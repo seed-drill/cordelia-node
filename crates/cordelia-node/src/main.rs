@@ -495,6 +495,37 @@ mod tests {
         assert_eq!(facts.unread_files, 5);
     }
 
+    /// A folder on the never-sync list is said at once. One that git does not
+    /// tell of is held from the start, and is said only once that has lasted:
+    /// git can be slow while a computer starts (cordelia-node#50). One that
+    /// was unmapped is said by no status.
+    #[test]
+    fn a_git_that_is_slow_at_a_start_is_no_alarm() {
+        use serde_json::json;
+        let of = |why: serde_json::Value, since: i64, mapped: bool| {
+            let held = json!({ "folder": "/srv/app", "name": "app", "mapped": mapped,
+                "why": why, "says": "it is so", "since": since });
+            let mut facts = super::indicator::Facts::default();
+            let never = json!({ "read": true, "held": [held] });
+            super::never_facts(&mut facts, &never, 1_000);
+            assert!(!facts.never_not_read);
+            (
+                facts.never_held.pop().map(|held| held.git),
+                facts.never_waits,
+            )
+        };
+        let by = json!({ "by": ["app", null] });
+        let not_told = json!({ "not_told": ["/srv/a b", "late"] });
+        let lasted = 1_000 - super::indicator::STALE_REPORT_SECS;
+        assert_eq!(of(by.clone(), 1_000, true), (Some(None), 0));
+        assert_eq!(of(by, 1_000, false), (None, 0));
+        assert_eq!(of(not_told.clone(), lasted, true), (None, 1));
+        let git = Some(Some("'/srv/a b'".to_string()));
+        assert_eq!(of(not_told, lasted - 1, true), (git, 0));
+        assert_eq!(of("not_asked".into(), 0, true), (None, 1));
+        assert_eq!(of("not_read".into(), 0, true), (None, 0));
+    }
+
     /// A folder's row says why it does not sync, or that it does and how
     /// many of its files failed in the last cycle: those listed, and those
     /// only counted.
@@ -4586,6 +4617,8 @@ mod tests {
                 "pub fn at_a_terminal_says(",
                 "pub fn not_held_lines(",
                 "pub fn stopped_says(",
+                "fn its_notes_say(",
+                "pub fn held_back_says(",
                 "pub fn where_says(",
             ],
         ),

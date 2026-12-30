@@ -4444,13 +4444,28 @@ seconds, and git is given up to `STREAM_TIMEOUT_SECS` (10 s) for all the
 folders together. Asked in each cycle, a git that hangs would take most of the
 cycles' time from the folders that may sync. Asked 30 seconds after it failed,
 it takes a quarter at the most, and a folder goes on within half a minute once
-git answers. The status turns red after `STALE_REPORT_SECS` (60 s), so git was
-then asked at least twice. Where git answered, it is asked again only once the
-repository's configuration file has changed.
+git answers. Where git hangs for several repositories, each uses up the time of
+one cycle, in turn: the others are asked first, and sync all the same. The
+status turns red after `STALE_REPORT_SECS` (60 s), so git was then asked at
+least twice.
 
 What a Claude Code folder records is read again after the same time, or once a
 file came to it or left it: a session that has just begun writes its directory
 a moment later.
+
+### NEVER_REMOTES_STAND_SECS = 3600
+
+**Location:** `cordelia-core/src/protocol.rs`
+
+**Rationale:** Where git said what a repository's remotes are, it is asked again
+once the repository's configuration file has changed (cordelia-node#50). That
+file can read others, and so can `~/.gitconfig`, which gives a remote another
+address by `insteadOf`. Nothing here sees those change, so an answer stands for
+an hour at the most. For 30 repositories that is 77 ms of git an hour, which a
+laptop's battery does not notice.
+
+**If you lower it:** git runs more often. **If you raise it:** a remote that
+came by another file is seen later.
 
 ### STATUS_ANSWER_KEPT_SECS = 2
 

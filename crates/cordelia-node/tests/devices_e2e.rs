@@ -2045,6 +2045,20 @@ fn a_project_mapped_under_another_name_is_held_by_its_own() {
     assert_eq!(held(&state(&laptop)), None);
 }
 
+/// A path in which `git` runs the shell lines `first`, and then the real one.
+#[cfg(unix)]
+fn git_in_the_path(home: &std::path::Path, first: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let real = Command::new("sh").args(["-c", "command -v git"]).output();
+    let real = String::from_utf8(real.unwrap().stdout).unwrap();
+    let script = format!("#!/bin/sh\n{first}\nexec {} \"$@\"\n", real.trim());
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("git"), script).unwrap();
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:{}", path(&bin), std::env::var("PATH").unwrap())
+}
+
 /// A node whose `git` does not work, as on a Mac with no developer tools
 /// (cordelia-node#50): with a project on the never-sync list, a repository
 /// that is mapped is held at once and says why, and no other can be mapped.
@@ -2054,25 +2068,16 @@ fn a_project_mapped_under_another_name_is_held_by_its_own() {
 #[cfg(unix)]
 #[test]
 fn a_repository_is_held_while_git_does_not_tell_of_it() {
-    use std::os::unix::fs::PermissionsExt;
     let mut laptop = node("laptop", "personal", None);
     let home = laptop.home();
-    // First in the node's path: a git that fails while `broken` is there.
-    let bin = home.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
+    // It fails while `broken` is there, and says what it was run with.
     let (broken, ran) = (home.join("broken"), home.join("ran"));
-    let real = Command::new("sh").args(["-c", "command -v git"]).output();
-    let real = String::from_utf8(real.unwrap().stdout).unwrap();
-    let script = format!(
-        "#!/bin/sh\necho \"$@\" >> {}\n[ -e {} ] && {{ echo 'no developer tools' >&2; exit 1; }}\n\
-         exec {} \"$@\"\n",
+    let first = format!(
+        "echo \"$@\" >> {}\n[ -e {} ] && {{ echo 'no developer tools' >&2; exit 1; }}",
         path(&ran),
-        path(&broken),
-        real.trim()
+        path(&broken)
     );
-    std::fs::write(bin.join("git"), script).unwrap();
-    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let in_path = format!("{}:{}", path(&bin), std::env::var("PATH").unwrap());
+    let in_path = git_in_the_path(&home, &first);
     laptop.start_given(&[("PATH", &in_path)]);
     wait_for("laptop healthy", &[&laptop], 30, || healthy(&laptop));
     sync_on(&laptop);
@@ -2117,6 +2122,51 @@ fn a_repository_is_held_while_git_does_not_tell_of_it() {
     wait_for("git is asked again", &[&laptop], 60, || {
         held().is_empty().then_some(())
     });
+}
+
+/// A `git` that hangs, for four repositories, holds those four and no other
+/// (cordelia-node#50): they use up the time that git is given for all of
+/// them, and a fifth is asked all the same, and stays free while they are
+/// asked again. It is not red meanwhile, and a plain folder syncs from the
+/// start.
+#[cfg(unix)]
+#[test]
+fn a_git_that_hangs_holds_its_own_repositories_alone() {
+    let mut laptop = node("laptop", "personal", None);
+    let home = laptop.home();
+    let in_path = git_in_the_path(&home, "case \"$*\" in *slow*remote\\ -v*) sleep 100;; esac");
+    laptop.start_given(&[("PATH", &in_path)]);
+    wait_for("laptop healthy", &[&laptop], 30, || healthy(&laptop));
+    sync_on(&laptop);
+    let slow = ["a-slow", "b-slow", "c-slow", "d-slow"];
+    for name in slow.iter().chain(&["fine"]) {
+        let at = clone_at(&home, name);
+        laptop.cli(&["sync", "map", &path(&at), name]);
+    }
+    let notes = home.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    laptop.cli(&["sync", "map", &path(&notes), "notes"]);
+    let began = Instant::now();
+    laptop.cli(&["sync", "never", "github.com/client-co"]);
+    let held = || -> Vec<(String, bool)> {
+        let status = laptop.post("/api/v1/sync/status", serde_json::json!({}));
+        let held = status["never"]["held"].as_array().cloned().unwrap();
+        let each = held.iter().map(|held| {
+            let name = held["name"].as_str().unwrap();
+            (name.to_string(), held["why"]["not_told"].is_array())
+        });
+        each.collect()
+    };
+    let only_the_slow = || held() == slow.map(|name| (name.to_string(), true));
+    assert!(held().iter().all(|(name, _)| name != "notes"));
+    wait_for("the fifth is asked", &[&laptop], 90, || {
+        only_the_slow().then_some(())
+    });
+    // Each of the four is asked again meanwhile.
+    while began.elapsed() < Duration::from_secs(150) {
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(only_the_slow(), "{:?} after {:?}", held(), began.elapsed());
+    }
 }
 
 /// A `git` that answers nothing, first in the path: `cordelia sync map`

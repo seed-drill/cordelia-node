@@ -423,7 +423,7 @@ pub fn remote_name_by(cwd: &Path, deadline: std::time::Instant) -> Option<Option
 /// A repository, as the disk shows it, with no git run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Repository {
-    /// The folder that has the `.git`.
+    /// The folder that has the `.git`, or a bare repository.
     pub top: PathBuf,
     /// Where Claude Code keeps the memory of the whole of it, as
     /// [`memory_root_known`] says: the main working tree, for a linked one.
@@ -432,12 +432,24 @@ pub struct Repository {
     pub config: PathBuf,
 }
 
-/// The repository that `dir` is in: that of the first `.git`, a folder or a
-/// file, there or above. `dir` need not be there itself.
+/// The real path of `dir`, or of the nearest folder above it that is there.
+pub fn real(dir: &Path) -> PathBuf {
+    let mut above = dir.ancestors();
+    let real = above.find_map(|at| at.canonicalize().ok());
+    real.unwrap_or_default()
+}
+
+/// The repository that `dir` is in, by its [`real`] path: that of the first
+/// `.git`, a folder or a file, there or above; or of a folder that is a git
+/// directory itself, as a bare repository is.
 pub fn repository_at(dir: &Path) -> Option<Repository> {
-    let has_one = |dir: &&Path| dir.join(".git").symlink_metadata().is_ok();
-    let top = dir.ancestors().find(has_one)?;
-    let git = top.join(".git");
+    let dir = real(dir);
+    let git_of = |top: &Path| {
+        let git = Some(top.join(".git")).filter(|git| git.symlink_metadata().is_ok());
+        let is_git = || top.join("HEAD").is_file() && top.join("objects").is_dir();
+        git.or_else(|| is_git().then(|| top.into()))
+    };
+    let (top, git) = dir.ancestors().find_map(|top| Some((top, git_of(top)?)))?;
     // A file leads to the repository's own folder; and in a linked working
     // tree that leads on to the one it shares.
     let of_a_file = std::fs::read_to_string(&git).ok().and_then(|text| {

@@ -420,6 +420,17 @@ pub(crate) fn still_held_says(after: &serde_json::Value) -> Option<String> {
             shell_word(name)
         ));
     }
+    let mut held = after["never"]["held"].as_array().into_iter().flatten();
+    if held.any(|held| held["name"] == name) {
+        return Some(format!(
+            "This device still has {0}, because sync carry or a recovery copied versions into \
+             it. It sends nothing of it. To remove {0} from this device, run cordelia sync unmap \
+             {1}. Where this device's notes say that a version of {0} went to no relay, that \
+             command asks first.",
+            sync_label(name),
+            shell_word(name)
+        ));
+    }
     Some(format!(
         "This device still has {}, because sync carry or a recovery copied versions into it. To \
          remove it from this device, run cordelia sync unmap {}. That command removes it once a \
