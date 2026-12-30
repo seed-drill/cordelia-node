@@ -3147,6 +3147,22 @@ fn come_to(
         // The names of the person's secrets, by themselves.
         let goes_now = |key: &&[u8; 32]| !leaving.removes(key);
         let removes: Vec<[u8; 32]> = statement.removed.iter().filter(goes_now).copied().collect();
+        // Where the person removed devices here, this device reminds them of what to
+        // do at their vaults, and no other does (decision 2026-12-22 (secrets), rule
+        // 9): of each, where it knows of any secret now. A fault in that undoes no
+        // removal.
+        if statement.maker == own && !removes.is_empty() {
+            let noted = by_itself(conn, || {
+                let secrets = derive::own_secret(&from.secret, SECRETS_CHANNEL_NAME)?;
+                match crate::secret_devices::knows_any(conn, &derive::channel_id(&secrets)?)? {
+                    true => crate::secret_devices::removed_here(conn, &removes, &[]),
+                    false => Ok(()),
+                }
+            })?;
+            if let Err(e) = noted {
+                tracing::error!(error = %e, "secrets: could not note of which devices to remind");
+            }
+        }
         let to_come = (&to, statement);
         secrets_come_along(conn, &carry, (&from, to_come), &counting, &removes, &cuts)?;
         // Nothing of messages is carried (decision 2026-10-09 §9.1): what
@@ -3284,11 +3300,6 @@ fn come_to(
     })?;
     if let Err(e) = said {
         tracing::error!(error = %e, "secrets: could not write what this device used");
-    }
-    // The person removed devices here: this device reminds them of what to do at
-    // their vaults, and no other does.
-    if removes_a_key && statement.maker == identity.public_key() {
-        crate::secret_devices::removed_here(conn, &removed_now, now)?;
     }
     Ok(applied)
 }

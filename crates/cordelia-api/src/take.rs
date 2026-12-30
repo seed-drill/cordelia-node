@@ -382,17 +382,6 @@ fn taken_as_its_own(
         (Taker::Device, Some(name)) => Some((name.clone(), derive::own_secret(&secret, name)?)),
         _ => None,
     };
-    // That a device used secrets is heard whatever becomes of the entry below
-    // (decision 2026-12-22 (secrets), rule 9). An error there is logged.
-    if let Some((name, channel)) = &of_a_name
-        && name == SECRETS_CHANNEL_NAME
-    {
-        let mut others = counting.keys();
-        others.retain(|key| *key != own);
-        if let Err(e) = crate::secret_devices::heard(conn, channel, &others, entry, now) {
-            tracing::warn!(error = %e, "secrets: could not note what a device used");
-        }
-    }
     // A value of a secret, or an opener, goes by the native lock's one judge
     // (decision 2026-12-22 (native lock), rule 4).
     let lock = match &of_a_name {
@@ -474,13 +463,14 @@ fn taken_as_its_own(
     }
     // A secret's name that came to stand for something else is noted with
     // this signer (decision 2026-12-22 (secrets), rule 8): a carry signs it
-    // again. An error there is logged, and takes back nothing of the entry.
+    // again. And what a device's own word says is kept (rule 9). An error there
+    // is logged, and takes back nothing of the entry.
     if stored == Outcome::Stored
         && taker == Taker::Device
         && its_name.as_deref() == Some(SECRETS_CHANNEL_NAME)
-        && let Err(e) = crate::secret_names::took(conn, entry, now)
+        && let Err(e) = crate::secret_names::took(conn, identity, entry, now)
     {
-        tracing::warn!(error = %e, "secrets: could not note who changed a name");
+        tracing::warn!(error = %e, "secrets: could not note who changed a name, or what a device used");
     }
     // What the store kept of the messages channel the reader reads in
     // this write (decision 2026-10-09 §7.1): an entry it held already, or

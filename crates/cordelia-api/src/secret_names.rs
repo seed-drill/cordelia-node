@@ -468,15 +468,19 @@ pub fn accept(conn: &Connection, name: &SecretName, to: &Reference) -> Result<Do
 /// The door just stored `entry` in the channel. Where a name that this device
 /// knows stands for another thing by it, that is noted with the key that this
 /// device sees it under. **The first is kept,** so it is asked here, at the door:
-/// a carry signs every name again, with the key of the device that carries. The
-/// place that a name stands for is kept too ([`crate::secret_devices::saw`]).
-pub(crate) fn took(conn: &Connection, entry: &CheckedEntry, now: i64) -> Result<(), PersonError> {
+/// a carry signs every name again, with the key of the device that carries. What
+/// the entry says for a removal is kept too ([`crate::secret_devices::heard`]).
+pub(crate) fn took(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    entry: &CheckedEntry,
+    now: i64,
+) -> Result<(), PersonError> {
     let Some(channel) = Channel::of(conn)? else {
         return Ok(());
     };
-    if let Ok(inside) = entry.open(&channel.secret) {
-        let of_it = (inside.name.as_str(), &inside.value, inside.chain.as_deref());
-        crate::secret_devices::saw(conn, &entry.author, of_it)?;
+    if entry.author != identity.public_key() {
+        crate::secret_devices::heard(conn, &channel.secret, entry, now)?;
     }
     let Some(held) = channel.read(conn, &entry.slot)? else {
         return Ok(());

@@ -498,8 +498,8 @@ pub async fn know(
 
 // ── What a removal asks (rule 9) ─────────────────────────────────────
 
-/// Each device that the person removed here, and may have used a vault, until they say
-/// that all is done: what a status says, and what a change of devices ends with. **One
+/// Each device that the person removed here, where this one knows of any secret, until
+/// they say that all is done: what a status says, and what a change of devices ends with. **One
 /// small look,** and nearly always there is none.
 pub fn used_by_the_removed(conn: &Connection) -> Result<Vec<Value>, PersonError> {
     let waits = cordelia_storage::secret_devices::waits(conn)?;
@@ -547,7 +547,8 @@ pub async fn to_do(
         }
         devices.push(json!({
             "device": look::device_shown(&db, &of.device).map_err(refused)?,
-            "asks": of.asks, "vaults": vaults, "more_vaults": of.more_vaults,
+            "asks": of.asks, "removed_at": of.removed_at,
+            "vaults": vaults, "more_vaults": of.more_vaults,
             "check": names(&of.check), "not_copied": names(&of.not_copied),
         }));
     }
@@ -1293,6 +1294,7 @@ mod tests {
         s.meet(&[0, 1, 2]);
         s.now += 24 * 60 * 60;
         s.change(0, &[0, 1], &[2]);
+        let removed_at = s.now;
         let named = |s: &Several, n: usize| look::device_shown(&s[0].conn, &s.key(n)).unwrap();
         let (phone, laptop) = (named(&s, 1), named(&s, 2));
         let state = crate::several::state_of(s.machines.remove(0));
@@ -1328,7 +1330,7 @@ mod tests {
         let is = json!({
             "lacks": false,
             "devices": [{
-                "device": laptop, "asks": true,
+                "device": laptop, "asks": true, "removed_at": removed_at,
                 "vaults": [{
                     "vault": "work",
                     "logins": [

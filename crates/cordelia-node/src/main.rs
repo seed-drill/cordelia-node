@@ -5136,6 +5136,7 @@ mod tests {
                 "const MARKED:",
                 "fn is_it_done(",
                 "fn to_do_lines(",
+                "const CHECK_THAT_IT_ENDED:",
                 "fn login_lines(",
                 "fn at_its_place(",
                 "fn where_it_points(",

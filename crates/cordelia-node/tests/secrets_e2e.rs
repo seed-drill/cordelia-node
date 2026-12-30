@@ -2945,7 +2945,9 @@ fn the_names_are_said_by_secret_alone_and_come_back_at_a_recovery() {
     );
     assert!(!said.contains("could not read all"), "{said}");
     assert!(
-        said.contains("\"laptop\" may have used your vaults before you removed it."),
+        said.contains("\"laptop\"")
+            && said.contains("\"desktop\" may have used your vaults before you removed them.")
+            || said.contains("\"laptop\" may have used your vaults before you removed them."),
         "{said}"
     );
     lists(&new, "db-password\n", &[&relay, &new]);
@@ -3072,13 +3074,14 @@ fn a_removal_says_what_to_do_and_reminds_where_it_was_made_until_a_yes() {
         (
             &laptop,
             "This is also the login of this device.",
-            "You removed it on another device. That one reminds you",
+            "Only the device where you removed it can remind you.",
         ),
     ] {
         let says = device.cli(&to_do);
         for one in [
             "1. End every login of that device.",
-            &format!("\n     bao token revoke -accessor {ACCESSOR}\n"),
+            &format!("-accessor {ACCESSOR}\n"),
+            "Once it has ended, bao says: invalid accessor.",
             "\n     github-token: mount secret, path github, field token\n",
             "\n     old-token: mount secret, path old, field token",
             also,

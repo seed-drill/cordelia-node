@@ -1445,7 +1445,7 @@ pub fn follow(
     statement_key: &[u8; 32],
     left: &[(u64, [u8; 32])],
     shown: &Shown,
-    word: &Word,
+    (word, read): (&Word, &ReadBefore),
     shared_lists: &[([u8; 32], cordelia_crypto::acts::SharedList)],
 ) -> Result<(u64, ToLook), PersonError> {
     let gone = shown.gone.iter().chain(&shown.removed_apart);
@@ -1509,6 +1509,24 @@ pub fn follow(
             meta::set(conn, meta::PERSON_LOOK_PENDING, "1")?;
             meta::set(conn, meta::PERSON_RECOVERED, &applied.number.to_string())?;
             shared_recovered(conn, identity, shared_lists, shown, at)?;
+            // This machine reminds of what to do at the vaults for each device that it
+            // removes, where it or any relay has a secret (decision 2026-12-22
+            // (secrets), rule 9): from now on, though its look is cut. A fault in that
+            // undoes no recovery.
+            let noted = person::by_itself(conn, || {
+                let at_a_relay = read.secrets.iter().any(|of| !of.entries.is_empty());
+                let here = crate::secret_names::Channel::of(conn)?.map(|channel| channel.id);
+                let here = here.map(|id| crate::secret_devices::knows_any(conn, &id));
+                match at_a_relay || here.transpose()?.unwrap_or(false) {
+                    true => {
+                        crate::secret_devices::removed_here(conn, &to_look.gone, &to_look.takes)
+                    }
+                    false => Ok(()),
+                }
+            })?;
+            if let Err(e) = noted {
+                tracing::error!(error = %e, "secrets: could not note of which devices to remind");
+            }
             Ok(applied.number)
         });
         if applied.is_ok() {
@@ -1775,7 +1793,7 @@ pub async fn make(
             &statement_key,
             &left,
             &shown,
-            &body.word,
+            (&body.word, &read),
             &shared_lists,
         )?;
         Ok((made, read))
@@ -2274,7 +2292,7 @@ fn looks_at_secrets(
     })();
     let there = read.iter().any(|generation| !generation.entries.is_empty());
     let cut = there && (!to_its_end || brought.is_err());
-    if let Err(e) = notes_what_they_used(state, to_look, &read, cut) {
+    if let Err(e) = notes_what_they_used(state, to_look, &read) {
         tracing::error!(error = %e, "secrets: the recovery could not note what the devices used");
     }
     if !left_out.is_empty() {
@@ -2293,9 +2311,8 @@ fn looks_at_secrets(
     (cut, !to_its_end, left_out)
 }
 
-/// Note what each device that a recovery removes used at a vault, from `read`, and of
-/// which of them this machine reminds the person (decision 2026-12-22 (secrets), rule
-/// 9): of each, where the look was `cut`.
+/// Note what each device that a recovery removes used at a vault, from `read`, for its
+/// list (decision 2026-12-22 (secrets), rule 9).
 ///
 /// What was written first is noted first, and the devices whose word is taken before
 /// the others. The store is let go between entries: a thief can have written many.
@@ -2303,14 +2320,11 @@ fn notes_what_they_used(
     state: &AppState,
     to_look: &ToLook,
     read: &[carrying::Generation],
-    cut: bool,
 ) -> Result<(), PersonError> {
     let (gone, takes) = (&to_look.gone, &to_look.takes);
     let mut oldest_first: Vec<&carrying::Generation> = read.iter().collect();
     oldest_first.sort_by_key(|generation| generation.number);
     let mut store = Store::of(state);
-    // What could not be noted was not read either.
-    let mut cut = cut;
     for generation in oldest_first {
         // Whoever knows the secret can have signed with a key that is nobody's.
         let is_a_device = |key: &[u8; 32]| takes.contains(key) || gone.contains(key);
@@ -2318,14 +2332,14 @@ fn notes_what_they_used(
         entries.retain(|entry| is_a_device(&entry.author));
         entries.sort_by_key(|entry| (!takes.contains(&entry.author), entry.rev));
         for entry in entries {
-            let (conn, secret) = (store.held(), &generation.secret);
-            let noted = crate::secret_devices::read_by_a_recovery(conn, secret, gone, entry, now());
-            cut |= noted.is_err();
+            crate::secret_devices::heard(store.held(), &generation.secret, entry, now())?;
         }
     }
+    let of_nobody = gone.iter().filter(|key| !takes.contains(key));
+    let of_nobody: Vec<[u8; 32]> = of_nobody.copied().collect();
     let conn = store.held();
     in_one(conn, || {
-        crate::secret_devices::recovered(conn, read, (gone, takes), cut, now())
+        crate::secret_devices::not_copied_in(conn, read, &of_nobody, now())
     })
 }
 
@@ -3517,13 +3531,21 @@ mod tests {
     }
 
     fn follows(node: &Node, made: &Made) -> Result<(u64, ToLook), PersonError> {
+        follows_after(node, made, &ReadBefore::nothing())
+    }
+
+    fn follows_after(
+        node: &Node,
+        made: &Made,
+        read: &ReadBefore,
+    ) -> Result<(u64, ToLook), PersonError> {
         follow(
             &node.state,
             &made.entry,
             &made.statement_key,
             &made.left,
             &made.shown,
-            &made.word,
+            (&made.word, read),
             &made.shared_lists,
         )
     }
@@ -3534,7 +3556,7 @@ mod tests {
     async fn recovered(node: &Node, made: &Made) -> (u64, ToLook, ReadBefore) {
         let looked = to_look(&node.state, &made.entry, &made.word).unwrap();
         let read = read_before(&node.state, &looked, &made.left).await;
-        let (number, to_look) = follows(node, made).unwrap();
+        let (number, to_look) = follows_after(node, made, &read).unwrap();
         (number, to_look, read)
     }
 
@@ -5475,22 +5497,30 @@ mod tests {
             );
             let (number, to_look, read) = recovered(&node, &made).await;
             assert!(to_look.secrets && !to_look.names.iter().any(|name| name.starts_with(':')));
+            let waits_for =
+                |node: &Node| cordelia_storage::secret_devices::waits(&db(&node.state)).unwrap();
+            let mut reminded = match secrets {
+                true => vec![gone.s.key(0), gone.s.key(1)],
+                false => Vec::new(),
+            };
+            reminded.sort_unstable();
+            assert_eq!(
+                waits_for(&node),
+                reminded,
+                "{secrets} {in_part}: before the look"
+            );
+            // The person can say yes though the look never runs.
+            let lists = crate::secret_devices::to_do(&db(&node.state), now()).unwrap();
+            assert_eq!(lists.len(), reminded.len());
+            assert!(lists.iter().all(|of| of.asks));
             let found = the_look(&node.state, number, &to_look, read);
             assert_eq!(found["secrets_not_read"], secrets && in_part, "{found}");
             assert_eq!(points(&node, "github"), secrets.then(|| to("a")));
             assert_eq!(points(&node, "older"), secrets.then(|| to("c")));
             assert_eq!(points(&node, "planted"), None);
-            // The one in someone else's hands set a name that did not come in. And
-            // where the look was cut, any of them may have used a vault. A person who
-            // has no secrets is reminded of none, and told that it was cut.
-            let mut reminded = match (secrets, in_part) {
-                (false, _) => Vec::new(),
-                (true, false) => vec![gone.s.key(1)],
-                (true, true) => vec![gone.s.key(0), gone.s.key(1)],
-            };
-            reminded.sort_unstable();
-            let waits = cordelia_storage::secret_devices::waits(&db(&node.state)).unwrap();
-            assert_eq!(waits, reminded, "{secrets} {in_part}");
+            // Each device that it removes, where a relay had any secret: from before the
+            // look began, so also where that never ends.
+            assert_eq!(waits_for(&node), reminded, "{secrets} {in_part}");
             assert_eq!(found["cut_short"], secrets && in_part);
             let mut found = found;
             found["secrets_not_read"].take();
@@ -5766,8 +5796,7 @@ mod tests {
     }
 
     /// **A recovery reminds of no device that was removed before it** (rule 9), though
-    /// an older generation has its word. And a lost device that never had one asks
-    /// nothing. A name that is no secret's goes with its maker, also where the lost
+    /// an older generation has its word. A name that is no secret's goes with its maker, also where the lost
     /// device signed it again.
     #[actix_web::test]
     async fn a_recovery_reminds_of_no_device_that_was_removed_long_before() {
@@ -5807,12 +5836,10 @@ mod tests {
         let (number, to_look, read) = recovered(&node, &made).await;
         the_look(&node.state, number, &to_look, read);
         let db = db(&node.state);
-        assert_eq!(crate::secret_devices::to_do(&db, now()).unwrap(), []);
-        assert!(
-            cordelia_storage::secret_devices::waits(&db)
-                .unwrap()
-                .is_empty()
-        );
+        let mut both = vec![gone.s.key(0), gone.s.key(1)];
+        both.sort_unstable();
+        let waits = cordelia_storage::secret_devices::waits(&db).unwrap();
+        assert_eq!(waits, both);
         let channel = crate::secret_names::Channel::of(&db).unwrap().unwrap();
         let has = |name: &str| channel.under(&db, name).unwrap().is_some();
         assert!(has("github") && has("later/one") && !has("x/flood") && !has("gone"));

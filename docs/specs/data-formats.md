@@ -78,15 +78,15 @@
 >   person's own, `:secrets`. `secrets` has only those that are in no channel
 >   (the same record, rule 8).
 > - **Step 44 keeps what each of the person's devices used at a vault**
->   (`secret_devices`), as this one first saw it, for when that one is removed: the
->   accessor of each login with when it ends, each name that ran there, and each
->   name that a recovery did not copy in. A row with no device is of this
->   device's own logins. `secret_words` has each other device that ever had a word.
->   `secret_places` has each place that a name was seen to stand for, with the key
->   that signed it and the keys that it came through, 16 bytes of each.
->   `secret_reminders` has each device that the person removed on this one and that
->   may have used a vault: whether a recovery took its word, and when they said that
->   all is done. No token and no value is in any of them (the same record, rule 9).
+>   (`secret_devices`), as this one first saw it, for when that one is removed:
+>   the accessor of each login with when it ends, each name that ran there, and
+>   each name that a recovery did not copy in. A row with no device is of this
+>   device's own logins. `secret_places` has each place that a name was seen to
+>   stand for, with the key that signed it and the keys that it came through, 16
+>   bytes of each. `secret_reminders` has each device that the person removed on
+>   this one, where it knew of any secret: whether a recovery took its word, and
+>   when they said that all is done. No token and no value is in any of them
+>   (the same record, rule 9).
 > - **A new database** runs the baseline, in one transaction that reads the
 >   version again, and then every step after it. **A database at step 33**,
 >   as alpha.19 left it, or at a later one, runs the steps after its own.
