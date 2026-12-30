@@ -31,7 +31,8 @@ But a copy holds what the device had: its secrets, and every text. A device that
 - **For 7 days the copy holds what the device forgot by age in that time.** What a person asked it to forget is covered by rule 3.
 - **Going back loses the days since the upgrade** in the database: settings, history, and what was not sent. The memory files stay as they are, and sync goes on from there.
 - **Free room of about the database's size,** for a week.
-- **Zeros written over a file do not reach every old block** on a solid-state disk, or on a file system that writes each change to a new place. The device's own database has the same limit.
+- **Zeros written over a file do not reach every old block** on a solid-state disk, or on a file system that writes each change to a new place, as APFS on a Mac does. The disk's own encryption is what helps there. The device's own database has the same limit.
+- **A backup of the machine is not the node's to clean.** On a Mac the copy is marked so that Time Machine leaves it out (section 4). The database itself is in a backup, as the person's other files are, and what the device forgot since stands there. A backup that a person makes in another way has both.
 - **After a removal there is no way back** to the older version. That is meant.
 
 ## 3. The tests that hold it
@@ -60,5 +61,6 @@ But a copy holds what the device had: its secrets, and every text. A device that
 - **A node that is held up** (over a database from a later version) deletes nothing by age: its copy is the way back.
 - **An older version does not know of the copy.** Going back moves it into the place of the database, so none is left. Whoever copies it there instead must delete it by hand.
 - **The copy gives each channel of a relay a new mark** (decision 2026-10-04 §16). A database that is put back is behind what the devices know the relay to hold. With the old marks they would send it what it lacks only over a week, and an operator would have to know a command.
+- **On a Mac the copy is in no backup of Time Machine:** its part has the mark that `tmutil addexclusion` sets from before its first byte, and a file keeps that under another name. Without it a copy that went here after a removal could stand in a backup for months. A snapshot that macOS keeps on the disk itself is of the whole volume, and may hold the copy for about a day (added 30 December 2026).
 - **Local history is in files of its own,** not in the database, so going back does not lose it (section 2 says that it does).
 - **A relay starts later by the time that the copy takes,** and its log says so before. A database of 1.09 GB, as alpha.23 left it with 223,882 entries: the relay answered 2.5 seconds after its start, and after 0.06 seconds with no step to come. It held 23 MB of memory at most. That was a virtual machine with a fast disk, and the database was in the system's memory already. On a slow disk it is the time to read that much and write it.

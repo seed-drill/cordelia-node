@@ -242,6 +242,30 @@ pub(crate) fn init_db(
     done
 }
 
+/// The mark that has macOS leave a file out of its backups, wherever the file
+/// is moved to and whatever it is called: what `tmutil addexclusion` sets.
+/// Its value is the text `com.apple.backupd`, as a binary property list.
+#[cfg(any(target_os = "macos", test))]
+const NO_BACKUP: (&str, &[u8; 61]) = (
+    "com.apple.metadata:com_apple_backup_excludeItem",
+    b"bplist00\x5f\x10\x11com.apple.backupd\x08\0\0\0\0\0\0\x01\x01\0\0\0\0\0\0\0\x01\
+      \0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x1c",
+);
+
+/// Leave the file at `path` out of the backups that macOS makes by itself. A
+/// backup keeps a file for months after it was deleted here, so what the copy
+/// holds would outlive the act that took it away (rule 3). Other systems make
+/// no backup by themselves.
+fn left_out_of_backups(path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let (name, value) = NO_BACKUP;
+        rustix::fs::setxattr(path, name, value, rustix::fs::XattrFlags::empty())?;
+    }
+    let _ = path;
+    Ok(())
+}
+
 /// Make the copy of the database at `db`, whose last commit left it at `step`,
 /// on a volume with `free` bytes: its owner's alone from its first byte, read
 /// back whole, and on the disk before it has its name.
@@ -253,6 +277,9 @@ fn make(db: &Path, version: &str, step: u32, free: u64) -> Result<(), StorageErr
     let path = with(db, &format!(".before-{version}"));
     let part = with(&path, PART);
     crate::db::make_private(&part)?;
+    if let Err(e) = left_out_of_backups(&part) {
+        tracing::warn!(error = %e, "a backup of this machine can hold the copy of the database");
+    }
     let reading = |db| Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY);
     reading(db)?.execute("VACUUM INTO ?1", [part.to_string_lossy()])?;
     // A relay that goes back is behind what its devices know it to hold. With a
@@ -359,6 +386,38 @@ mod tests {
             assert!(!waits_for_a_step(&new));
             drop(open_at_start(&new, personal, "9.9.9").unwrap());
             assert!(names(&dir).is_empty());
+        }
+    }
+
+    /// The mark that has macOS leave the copy out of its backups is a binary
+    /// property list of one text, and the copy has it under its own name.
+    #[test]
+    fn the_copy_is_left_out_of_the_backups_of_a_mac() {
+        let (_, value) = NO_BACKUP;
+        let (head, rest) = value.split_at(8);
+        let (text, rest) = rest.split_at(3 + 17);
+        assert_eq!(
+            (head, &text[3..]),
+            (&b"bplist00"[..], &b"com.apple.backupd"[..])
+        );
+        // A text of 17 letters, and where it stands: 8 bytes from the start,
+        // with the table of places after it, at 28.
+        assert_eq!((&text[..3], rest[0]), (&[0x5f, 0x10, 17][..], 8));
+        assert_eq!(rest[rest.len() - 1], 28);
+
+        #[cfg(target_os = "macos")]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let db = as_alpha_23(dir.path(), "from before");
+            drop(open_at_start(&db, true, "9.9.9").unwrap());
+            let made = copy(&db).unwrap().path;
+            let said = std::process::Command::new("tmutil")
+                .arg("isexcluded")
+                .arg(&made)
+                .output()
+                .unwrap();
+            let said = String::from_utf8(said.stdout).unwrap();
+            assert!(said.starts_with("[Excluded]"), "{said}");
         }
     }
 
