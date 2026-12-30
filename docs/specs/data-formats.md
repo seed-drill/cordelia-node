@@ -1096,43 +1096,54 @@ kem        1249 the opener's ML-KEM key, signed by the opener as a device
                 signs its own (§9.7, `kem/`)
 ```
 
-**The record of a value,** 212 to 42,436 bytes
+**The record of a value,** 245 to 14,097 bytes
 (`SECRET_NATIVE_RECORD_MAX_BYTES`):
 
 ```text
 form       1    1
-word       138  the phrase's word for the opener that wrote it
+word       138  the phrase's word for the opener that signed the record
+set by     32   the key of the device that set the value
+asks       1    what the secret asks before it opens: 1 is nothing
 date       8    when the value was set, in seconds since 1970
-count      1    how many copies, from 0 to 8. None is a name that was removed
-copies          for each: the opener's key (32), a length (2), and the value,
-                1 to 4,096 bytes, in a hybrid seal to that opener (1,148 more)
-signature  64   the writer's, over `cordelia v2 secret signed`, the hash of the
+count      1    how many copies: 1 to 8. 0 is a name that was removed, and then
+                the signature follows
+key hash   32   SHA-256 of the value's key, 32 random bytes
+value           what is left: AES-256-GCM under that key, a nonce (12), the
+                ciphertext of the value (1 to 4,096) and a tag (16)
+copies          for each: the opener's key (32), and the value's key in a
+                hybrid seal to that opener (1,180)
+signature  64   the opener's, over `cordelia v2 secret signed`, the hash of the
                 name (32), and all of the above
 ```
 
 - **The hash of the name** is SHA-256 of the entry's whole name, `value/` with
-  it. The seal's purpose is `cordelia v2 secret value`, the opener's key and
-  the same hash.
+  it. The seal of the value has as its additional data `cordelia v2 secret
+  value`, the same hash and the 213 bytes above the value. The purpose of a
+  copy's seal is `cordelia v2 secret key`, the opener's key and the same hash.
+- **No length is written:** the copies are the last 1,212 bytes for each, and the
+  value is what is between them and the hash of its key.
+- **Whoever opens a copy checks the hash of the key,** and then opens the value.
 - **An opener's record stands** where the phrase signed the word, the word is
   for the name that the record is under, and the opener signed the ML-KEM key.
   The name is `opener/phrase` where `whose` is the phrase's key, and else
   `opener/` and `whose`, written `cordelia_pk1...`.
 - **A value stands** where the phrase signed the word, and the opener of that
-  word signed the record for this name. So whoever has the phrase's public key
-  can judge it. What comes after `value/` is a secret's name.
-- **Refused:** a form that is not 1, an opener's key that is not a usable
-  public key, two copies for one opener, and a copy of no bytes. A value of
-  `of` or `keeper` that a reader does not know is not refused: the phrase signed
-  it.
+  word signed the record for this name. Where `of` is 1, `set by` is `whose`, and
+  else what the record says. So whoever has the phrase's public key can judge it.
+  What comes after `value/` is a secret's name.
+- **Refused:** a form that is not 1, `asks` 0, an opener's key that is not a
+  usable public key, two copies for one opener, and a value of no bytes. A value
+  of `of` or `keeper` that a reader does not know is not refused: the phrase
+  signed it. Nor is one of `asks`: it is judged, kept and carried, and not opened.
 - **Of two that stand under one name,** the one with the later date counts, then
   the one whose word is later, and then the one whose bytes have the higher
   hash. The entry's revision says nothing of it. An opener's record has the date
   of its word alone. One with a date more than a day after the time that another
   node agreed to (`SECRET_DATE_AHEAD_MAX_SECS`) does not count yet
   (`native_lock::judge`).
-- **A device's store keeps, of what other keys signed under such a name, only the
-  entries that say the value that counts.** Under any other name it keeps the
-  last entry of each key (§10.1).
+- **A device's store keeps one entry under such a name,** that says the value that
+  counts, and at most an older one of its own below it. Under any other name it
+  keeps the last entry of each key (§10.1).
 
 ---
 
