@@ -40,7 +40,7 @@ at='{at}'
 call="$1-$2"
 if [ -r /proc/$$/environ ]
 then /bin/cat /proc/$$/environ > "$at/env.$call"
-else /usr/bin/env | /usr/bin/tr '\n' '\0' > "$at/env.$call"
+else /usr/bin/env -0 > "$at/env.$call"
 fi
 echo "$*" >> "$at/calls"
 if [ -r /proc/$$/limits ]
@@ -1492,7 +1492,7 @@ fn a_run_gives_the_program_the_value_and_the_agent_its_name() {
         printf 'user:%s' "$T" | base64
         printf '%s' "$T" | od -An -v -tx1 | tr -d ' \n'; echo
         env | grep ^T=
-        printf %s "$T" | rev; echo
+        printf %s "$T" | rev | tr -d '\n'; echo
         exit 7
     "#;
     let output = device.command(&run_of(script));
@@ -2153,14 +2153,21 @@ struct Started {
 }
 
 impl Started {
+    /// It has no terminal, wherever the tests are run: at one, a Mac cannot tell
+    /// an interrupt that a program sends from one that was typed.
     fn of(device: &Node, script: &str) -> Self {
         use std::io::BufRead;
-        let mut child = device
-            .command_for(&[], &run_of(script))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        use std::os::unix::process::CommandExt;
+        let mut command = device.command_for(&[], &run_of(script));
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
+        // SAFETY: a call that may be made between a fork and the program.
+        unsafe {
+            command.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
+        let mut child = command.spawn().unwrap();
         let out = child.stdout.take().unwrap();
         let lines = std::io::BufReader::new(out).lines();
         Self { child, lines }
@@ -2284,12 +2291,16 @@ fn an_interrupt_that_is_typed_reaches_the_program() {
 /// programs, the order to leave their work undone. Two that come at once are
 /// one to a shell, so this is seen of a program that the terminal does not
 /// reach, in a session of its own: it gets none.
-#[cfg(target_os = "linux")]
 #[test]
 fn an_interrupt_that_is_typed_is_not_sent_a_second_time() {
     let (device, _vault) = a_device_with_a_secret();
-    let apart = format!("exec setsid /bin/sh -c \"{SAYS_INTERRUPTS}\"").replace("$i", "\\$i");
-    let apart = apart.replace("$((", "\\$((");
+    // macOS has no program `setsid`, and has Perl.
+    let in_its_own = match cfg!(target_os = "macos") {
+        true => "/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV'",
+        false => "setsid",
+    };
+    let apart = format!("/bin/sh -c \"{SAYS_INTERRUPTS}\"").replace("$i", "\\$i");
+    let apart = format!("exec {in_its_own} {}", apart.replace("$((", "\\$(("));
     for key in [INTERRUPT, QUIT] {
         let (said, code) = typed_at_a_terminal(&device, &apart, key);
         assert_eq!(code, Some(0), "{said}");

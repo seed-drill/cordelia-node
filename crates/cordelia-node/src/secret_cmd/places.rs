@@ -348,6 +348,9 @@ mod tests {
         let held = places.locked(&work()).unwrap();
         assert_eq!(places.locked(&work()).err(), Some(Refusal::Busy(work())));
         assert!(places.locked(&VaultName::of("home").unwrap()).is_ok());
+        // Let go by hand: the lock is of the open file, and a program that a test
+        // beside this one is starting holds a copy of it for a moment.
+        held.unlock().unwrap();
         drop(held);
         assert!(places.locked(&work()).is_ok());
         // Not through a link.
