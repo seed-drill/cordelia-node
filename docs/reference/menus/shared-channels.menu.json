@@ -1,0 +1,208 @@
+{
+  "schema": 1,
+  "icon": "synced",
+  "tip": "Cordelia: memory synced",
+  "rows": [
+    {
+      "title": "Everything is in sync"
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Memory syncs for 3 folders",
+      "icon": "memory",
+      "rows": [
+        {
+          "title": "Last change: 73d ago"
+        },
+        {
+          "title": "Sync memory on this device",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "off"
+            ]
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Home memory",
+          "detail": "What Claude remembers outside any project",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "home",
+              "off"
+            ],
+            "ask": {
+              "question": "Stop the sync of home memory here?",
+              "detail": "Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        },
+        {
+          "title": "~/code/cn",
+          "detail": "Syncs as github.com/example/tools",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "unmap",
+              "/home/alex/code/cn"
+            ],
+            "ask": {
+              "question": "Stop the sync of this folder here?",
+              "detail": "~/code/cn. Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        },
+        {
+          "title": "~/Documents/lab",
+          "detail": "Syncs as lab-notes",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "unmap",
+              "/home/alex/Documents/lab"
+            ],
+            "ask": {
+              "question": "Stop the sync of this folder here?",
+              "detail": "~/Documents/lab. Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Shared channels"
+    },
+    {
+      "title": "team-notes",
+      "detail": "3 devices. 1 not in yet",
+      "level": "amber",
+      "icon": "channel",
+      "rows": [
+        {
+          "title": "example/team-notes"
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "laptop",
+          "detail": "This device",
+          "checked": true
+        },
+        {
+          "title": "carol-laptop",
+          "checked": true
+        },
+        {
+          "title": "dan-desktop",
+          "detail": "Not in the channel yet"
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "dan-desktop is listed and not in the channel yet",
+          "level": "amber"
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "List of github.com/example/team-notes read from your clone, fetched 3h ago.",
+          "detail": "Read 1d ago, at commit abc1234."
+        }
+      ]
+    },
+    {
+      "title": "lab-channel",
+      "icon": "channel"
+    },
+    {
+      "title": "acme/notes",
+      "icon": "channel"
+    },
+    {
+      "title": "globex/notes",
+      "icon": "channel"
+    },
+    {
+      "title": "garden",
+      "icon": "channel",
+      "rows": [
+        {
+          "title": "acme/garden"
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Connected",
+      "rows": [
+        {
+          "title": "relay1.example.net:9474",
+          "detail": "Connected for 42s. Has the latest change to your devices"
+        }
+      ]
+    },
+    {
+      "title": "Your devices",
+      "detail": "laptop, and also desktop",
+      "rows": [
+        {
+          "title": "desktop",
+          "detail": "later super when city"
+        },
+        {
+          "title": "Added since the last change"
+        },
+        {
+          "title": "laptop",
+          "detail": "This device. produce equip idle logic. Added from desktop. Copies its device ID",
+          "do": {
+            "copy": "cordelia_pk1cjq8d7eejumugt6ujve4sxs774wswt848df8q2t0fegghr0646zs0znwtm"
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Add a device",
+          "detail": "Copies the command. Put in its device ID and a name, and run it.",
+          "do": {
+            "copy": "cordelia add-device <device ID> --name <name>"
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

@@ -135,6 +135,9 @@ pub enum PersonError {
     )]
     NotARecovery,
 
+    #[error("the name {0} does not sync on this device: {1}")]
+    NeverSyncs(String, String),
+
     #[error("this device has stopped ({0:?}). Only a person can make it go on")]
     Stopped(State),
 

@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "icon": "amber",
+  "tip": "Cordelia: memory: no relay for 6 minutes",
+  "rows": [
+    {
+      "title": "Memory: no relay for 6 minutes",
+      "level": "amber"
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Memory syncs for 1 folder",
+      "icon": "memory",
+      "rows": [
+        {
+          "title": "Last change: 73d ago"
+        },
+        {
+          "title": "Sync memory on this device",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "off"
+            ]
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Home memory",
+          "detail": "What Claude remembers outside any project",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "home",
+              "off"
+            ],
+            "ask": {
+              "question": "Stop the sync of home memory here?",
+              "detail": "Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Not connected",
+      "level": "amber",
+      "rows": [
+        {
+          "title": "relay1.example.net:9474",
+          "detail": "Unreachable. QUIC connection error: timed out. Has the latest change to your devices",
+          "level": "amber"
+        }
+      ]
+    },
+    {
+      "title": "Your devices",
+      "detail": "laptop, and also desktop",
+      "rows": [
+        {
+          "title": "desktop",
+          "detail": "worth ghost decide live"
+        },
+        {
+          "title": "Added since the last change"
+        },
+        {
+          "title": "laptop",
+          "detail": "This device. room muffin pink reject. Added from desktop. Copies its device ID",
+          "do": {
+            "copy": "cordelia_pk1x3cnmryxw44rtks4fryncnyh9lj67dh4ry0dlastucc7dn4fuulszllma2"
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "This device was added from (worth ghost decide live) \"desktop\""
+        },
+        {
+          "title": "Clear these notices",
+          "detail": "Copies the command. Run it in a terminal.",
+          "do": {
+            "copy": "cordelia devices --clear"
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Add a device",
+          "detail": "Copies the command. Put in its device ID and a name, and run it.",
+          "do": {
+            "copy": "cordelia add-device <device ID> --name <name>"
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "state": "attention",
+  "level": "red",
+  "summary": "memory sync stopped: the database is from a later version",
+  "holds": [
+    {
+      "level": "red",
+      "what": "held",
+      "says": "memory sync stopped: the database is from a later version",
+      "acts": "you",
+      "others": [],
+      "command": null
+    }
+  ],
+  "notes": [],
+  "version": "0.2.0-beta.1",
+  "running": true,
+  "device": "cordelia_pk1ejed3shvax5vryr5wud4e7ujghzzkg2e9vrfh4tvkr0kakxkk5kq0449n4",
+  "role": "personal",
+  "held": {
+    "by": "later_database",
+    "why": "the database at /home/alex/.cordelia/cordelia.db is from a later version of Cordelia than this one: it is at schema version 21, and this is Cordelia 0.2.0-alpha.10, which knows schema version 18 and none after. Nothing was changed. Install the later version again; or, to go back to this one, put back the copy that the later version made, as its release notes say."
+  },
+  "node_version": "0.2.0-beta.1",
+  "uptime_secs": 6,
+  "no_relay_secs": 2,
+  "peers": {
+    "hot": 0,
+    "list": [],
+    "relays": [
+      {
+        "error": null,
+        "host": "relay1.example.net:9474",
+        "key": null,
+        "last_tried_secs": 1,
+        "state": "connecting",
+        "unreachable_secs": null
+      }
+    ],
+    "warm": 0
+  },
+  "outbox_waiting": 0
+}

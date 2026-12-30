@@ -68,6 +68,53 @@ pub struct SyncMapRequest {
     pub home: bool,
 }
 
+/// A change of the never-sync list (cordelia-node#50): one of the three. No
+/// route asks a yes: the command asks one, at a terminal, where something
+/// goes from the list.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncNeverRequest {
+    /// Put these on it: folders by their whole paths, and names.
+    Add(Vec<String>),
+    /// Take these off it.
+    Remove(Vec<String>),
+    /// Empty it.
+    Clear,
+}
+
+/// The never-sync list, as a status says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct NeverStatus {
+    /// Whether the list could be read. Where it could not, no folder syncs
+    /// and none can be mapped, and `stored` is what stands there.
+    pub read: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stored: Option<String>,
+    /// What is on it ([`crate::never`]).
+    pub entries: Vec<String>,
+    /// Each folder that does not sync for it.
+    pub held: Vec<HeldFolder>,
+    /// Whether it rules out home memory, mapped or not.
+    pub home: bool,
+    /// The names that only other devices sync and that it covers.
+    pub names: Vec<String>,
+}
+
+/// A folder that the never-sync list holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HeldFolder {
+    pub folder: String,
+    pub name: String,
+    /// Whether it is mapped. One that is not was, and this device still has
+    /// its name, of which nothing is sent.
+    pub mapped: bool,
+    pub why: crate::never::RuledOut,
+    /// The same in words that end a sentence.
+    pub says: String,
+    /// Since when, in seconds, by the wall clock.
+    pub since: i64,
+}
+
 #[derive(Deserialize, Default)]
 pub struct SyncUnmapRequest {
     pub folder: String,
@@ -104,6 +151,8 @@ pub struct SyncStatusResponse {
     /// The list of exclusions that is stored, as a panel sent it:
     /// nothing reads it to say what syncs.
     pub exclude: Vec<String>,
+    /// What never syncs on this device.
+    pub never: NeverStatus,
     /// The switch for home memory, as it is stored.
     pub home: bool,
     /// The name home memory syncs under on this device, or last did: the

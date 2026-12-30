@@ -84,6 +84,7 @@ pub mod messages;
 pub mod metrics_listener;
 pub mod names;
 pub mod native_lock;
+pub mod never;
 pub mod own_read;
 pub mod person;
 pub(crate) mod planted;
@@ -292,6 +293,7 @@ fn shared_routes(cfg: &mut web::ServiceConfig) {
             .route("/claude", web::post().to(sync::claude))
             .route("/map", web::post().to(sync::map))
             .route("/unmap", web::post().to(sync::unmap))
+            .route("/never", web::post().to(sync::never))
             .route("/status", web::post().to(sync::sync_status)),
     );
     // Local history (decision 2026-09-30-agent-memory-sync §4.5b)

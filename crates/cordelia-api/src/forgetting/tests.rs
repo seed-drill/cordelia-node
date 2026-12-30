@@ -662,6 +662,7 @@ const TAKES_NOTHING_AWAY: &[&str] = &[
     "sharing_routes::share",
     "sharing_routes::stay",
     "sync::map",
+    "sync::never",
     "sync::sync_status",
 ];
 

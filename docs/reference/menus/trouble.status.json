@@ -1,0 +1,286 @@
+{
+  "state": "attention",
+  "level": "red",
+  "summary": "memory sync error",
+  "holds": [
+    {
+      "level": "red",
+      "what": "errors",
+      "says": "memory sync error",
+      "acts": "you",
+      "others": [],
+      "command": null
+    },
+    {
+      "level": "red",
+      "what": "conflicts",
+      "says": "memory: 1 conflict",
+      "acts": "you",
+      "others": [],
+      "command": null
+    },
+    {
+      "level": "red",
+      "what": "too_large",
+      "says": "memory: 1 file too large",
+      "acts": "you",
+      "others": [],
+      "command": null
+    },
+    {
+      "level": "amber",
+      "what": "relay_out_of_reach",
+      "says": "memory: a relay out of reach for 10 minutes",
+      "acts": "you",
+      "others": [],
+      "command": null
+    }
+  ],
+  "notes": [],
+  "version": "0.2.0-beta.1",
+  "running": true,
+  "device": "cordelia_pk1thisoneqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+  "role": "personal",
+  "node_version": "0.2.0-beta.1",
+  "uptime_secs": 86400,
+  "no_relay_secs": null,
+  "peers": {
+    "hot": 1,
+    "warm": 0,
+    "list": [
+      {
+        "key": "cordelia_pk1relayoneqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+        "role": "relay",
+        "state": "hot",
+        "address": "203.0.113.10:9474",
+        "connected_secs": 4740,
+        "idle_secs": 0
+      }
+    ],
+    "relays": [
+      {
+        "host": "relay1.example.net:9474",
+        "key": "cordelia_pk1relayoneqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+        "state": "connected",
+        "error": null,
+        "last_tried_secs": null,
+        "unreachable_secs": null
+      },
+      {
+        "host": "relay2.example.net:9474",
+        "key": "cordelia_pk1relaytwoqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+        "state": "unreachable",
+        "error": "timed out",
+        "last_tried_secs": 20,
+        "unreachable_secs": 600
+      }
+    ]
+  },
+  "outbox_waiting": 3,
+  "sync": {
+    "enabled": true,
+    "all": false,
+    "home": false,
+    "home_name": null,
+    "dir": "/home/alex/.claude",
+    "stands": "applied",
+    "publishes_nothing": null,
+    "available": [
+      "~",
+      "github.com/example/notes"
+    ],
+    "conflicts": [
+      "/home/alex/.claude/projects/-home-alex-work-app/memory/MEMORY.conflict-3f9a0b1c.md"
+    ],
+    "errors": [],
+    "exclude": [],
+    "folders": 1,
+    "projects_waiting": 0,
+    "mappings": [
+      {
+        "folder": "/home/alex",
+        "name": "alex-home"
+      },
+      {
+        "folder": "/home/alex/work/app",
+        "name": "github.com/example/app"
+      },
+      {
+        "folder": "/home/alex/work/big",
+        "name": "github.com/example/big"
+      },
+      {
+        "folder": "/home/alex/work/docs",
+        "name": "github.com/example/docs"
+      }
+    ],
+    "projects": [
+      {
+        "project": "alex-home",
+        "cwd": "/home/alex",
+        "folder": "/home/alex/.claude/projects/-home-alex",
+        "mapped": true,
+        "error": null,
+        "waiting": false,
+        "channel": "grp_00000000-0000-0000-0000-000000000000",
+        "conflicts": [],
+        "failed": [],
+        "failed_more": 0,
+        "too_large": [],
+        "last_published_at": "2026-10-08T09:00:00Z",
+        "last_pulled_at": "2026-10-08T09:00:05Z"
+      },
+      {
+        "project": "github.com/example/app",
+        "cwd": "/home/alex/work/app",
+        "folder": "/home/alex/.claude/projects/-home-alex-work-app",
+        "mapped": true,
+        "error": "channel key missing",
+        "waiting": false,
+        "channel": "grp_00000000-0000-0000-0000-000000000000",
+        "conflicts": [],
+        "failed": [],
+        "failed_more": 0,
+        "too_large": [],
+        "last_published_at": "2026-10-08T09:00:00Z",
+        "last_pulled_at": "2026-10-08T09:00:05Z"
+      },
+      {
+        "project": "github.com/example/lib",
+        "cwd": null,
+        "folder": "/home/alex/.claude/projects/-github.com-example-lib",
+        "mapped": true,
+        "error": null,
+        "waiting": true,
+        "channel": "grp_00000000-0000-0000-0000-000000000000",
+        "conflicts": [],
+        "failed": [],
+        "failed_more": 0,
+        "too_large": [],
+        "last_published_at": "2026-10-08T09:00:00Z",
+        "last_pulled_at": "2026-10-08T09:00:05Z"
+      },
+      {
+        "project": "github.com/example/big",
+        "cwd": "/home/alex/work/big",
+        "folder": "/home/alex/.claude/projects/-home-alex-work-big",
+        "mapped": true,
+        "error": null,
+        "waiting": false,
+        "channel": "grp_00000000-0000-0000-0000-000000000000",
+        "conflicts": [],
+        "failed": [],
+        "failed_more": 0,
+        "too_large": [
+          "notes/everything.md"
+        ],
+        "last_published_at": "2026-10-08T09:00:00Z",
+        "last_pulled_at": "2026-10-08T09:00:05Z"
+      },
+      {
+        "project": "github.com/example/docs",
+        "cwd": "/home/alex/work/docs",
+        "folder": "/home/alex/.claude/projects/-home-alex-work-docs",
+        "mapped": true,
+        "error": null,
+        "waiting": false,
+        "channel": "grp_00000000-0000-0000-0000-000000000000",
+        "conflicts": [],
+        "failed": [
+          "a.md",
+          "b.md"
+        ],
+        "failed_more": 3,
+        "too_large": [],
+        "last_published_at": "2026-10-08T09:00:00Z",
+        "last_pulled_at": "2026-10-08T09:00:05Z"
+      }
+    ],
+    "unmapped": [
+      {
+        "cwd": null,
+        "folder": "/home/alex/.claude/projects/-home-alex",
+        "name": null,
+        "mappable": false,
+        "says": "its directory is not known",
+        "why_not": "no_directory"
+      },
+      {
+        "cwd": "/home/alex/work/site",
+        "folder": "/home/alex/.claude/projects/-home-alex-work-site",
+        "name": "github.com/example/site",
+        "mappable": true
+      },
+      {
+        "cwd": "/home/alex/Client Work",
+        "folder": "/home/alex/.claude/projects/-home-alex-Client-Work",
+        "name": null,
+        "mappable": true,
+        "needs_name": true,
+        "says": "needs a name (not a git project)"
+      },
+      {
+        "cwd": "/home/alex/client-work/acme",
+        "folder": "/home/alex/.claude/projects/-home-alex-client-work-acme",
+        "name": "github.com/your-company/acme",
+        "mappable": true
+      },
+      {
+        "cwd": null,
+        "directory": "/opt/outside",
+        "folder": "/home/alex/.claude/projects/-opt-outside",
+        "name": null,
+        "mappable": false,
+        "says": "outside your home directory: it cannot be mapped",
+        "why_not": "outside_home"
+      }
+    ],
+    "unsynced": []
+  },
+  "person": {
+    "state": "applied",
+    "short": null,
+    "change": 3,
+    "may_add": true,
+    "cannot_go_on": null,
+    "devices": [
+      {
+        "key": "cordelia_pk1thisoneqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+        "label": "laptop",
+        "words": "amber lake quiet stone",
+        "this_device": true,
+        "left": false,
+        "maker": true,
+        "applied": 3,
+        "sent": true
+      },
+      {
+        "key": "cordelia_pk1desktopqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+        "label": "desktop",
+        "words": "river maple candle north",
+        "this_device": false,
+        "left": false,
+        "maker": false,
+        "applied": 3,
+        "sent": true
+      }
+    ],
+    "added": [],
+    "removed": [],
+    "notices": [],
+    "relays": [
+      {
+        "relay": "relay1.example.net:9474",
+        "holds_latest": false,
+        "connected_secs": 4740,
+        "no_room": "refused 2 entries for room"
+      },
+      {
+        "relay": "relay2.example.net:9474",
+        "holds_latest": null,
+        "connected_secs": null,
+        "no_room": null
+      }
+    ]
+  }
+}

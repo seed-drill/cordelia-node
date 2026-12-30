@@ -113,6 +113,10 @@ chrono = { version = "0.4", features = ["serde"] }
 # The general category of a character: what a command takes out of, or
 # escapes in, text that another device chose (decision 2026-10-09 §4.1).
 unicode-general-category = "1.1"
+# Two spellings of one folder's name can write an accent in two ways: the
+# never-sync list takes them for one (cordelia-node#50). It is in the lock
+# file already: actix-web reads a URL with it (url, idna).
+icu_normalizer = { version = "2.1", default-features = false, features = ["compiled_data"] }
 
 # Testing
 tempfile = "3"

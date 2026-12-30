@@ -180,169 +180,15 @@ pub(crate) fn cmd_status(
         return Ok(());
     }
     if json {
-        let holds: Vec<serde_json::Value> = shown.holds.iter().map(holds_json).collect();
-        let notes: Vec<serde_json::Value> = shown.notes.iter().map(holds_json).collect();
-        let mut out = serde_json::json!({
-            "state": state.as_str(),
-            // The level: `red`, `amber`, or null where none holds. A
-            // panel draws it, and works nothing out itself.
-            "level": level.map(indicator::Level::as_str),
-            // The first thing of that level; with no level, what the
-            // state says.
-            "summary": summary,
-            // Everything that holds, red first, each with its level.
-            "holds": holds,
-            // What only other people end, with no level: no part of
-            // `level` or `summary`.
-            "notes": notes,
-            "version": env!("CARGO_PKG_VERSION"),
-            "running": status.facts.running,
-        });
-        if let Some(device) = &status.device {
-            out["device"] = device.clone().into();
-            out["role"] = status.facts.role.clone().into();
-        }
-        // A node that could not be asked runs where it holds the data
-        // directory's lock, as one of a version before the socket does:
-        // the install script restarts a node that runs and says no version
-        // (decision 2026-12-23 (socket), rule 7). Where the lock does not
-        // say, `running` says neither. `not_asked` says why.
-        if let Some(why) = &status.not_asked {
-            out["running"] = match status.holds_the_lock {
-                true => true.into(),
-                false => serde_json::Value::Null,
-            };
-            out["not_asked"] = why.clone().into();
-        }
-        // A node that did not answer in time is not said to be stopped, nor
-        // to run: `running` is what the node said, so it is null where it
-        // did not say its status (decision 2026-12-23 (socket), rule 8).
-        if status.facts.slow {
-            out["slow"] = true.into();
-            if !status.facts.running {
-                out["running"] = serde_json::Value::Null;
-            }
-        }
-        // The same as the plain status's line of it ([`copy_line`]).
-        if let Some(copy) = &status.copy {
-            let until = copy
-                .until
-                .and_then(|at| chrono::DateTime::from_timestamp(at, 0));
-            out["database_copy"] = serde_json::json!({
-                "path": copy.path,
-                "before": copy.before,
-                "until": until.map(|at| at.to_rfc3339()),
-            });
-        }
-        if let Some(live) = &status.live {
-            // Why the node is held up, where it is: by what, and why.
-            if !live["held"].is_null() {
-                out["held"] = live["held"].clone();
-            }
-            // The node's own version: `version` above is this command's.
-            out["node_version"] = live["version"].clone();
-            out["uptime_secs"] = live["uptime_secs"].clone();
-            // For how long no relay has been connected, by the node's
-            // own clock: null while one is (decision 2026-10-04 §10.1).
-            out["no_relay_secs"] = live["no_relay_secs"].clone();
-            out["peers"] = serde_json::json!({
-                "hot": live["peers_hot"],
-                "warm": live["peers_warm"],
-            });
-            out["outbox_waiting"] = live["outbox_waiting"].clone();
-            // What the node says of messages between its person's agents,
-            // as it gave it, where it gives it (decision 2026-10-09 §8):
-            // here alone, and in nothing the level is worked out from.
-            if live["messages"].is_object() {
-                out["messages"] = live["messages"].clone();
-            }
-            // What the node says of the shared channels, as it gave it,
-            // where it gives it (decision 2026-10-10 §9): apart from
-            // `messages`, never mixed in one count. The holds and notes
-            // read a few facts of it alone: a removed device that holds a
-            // channel, a reset after the update, and each amber line of a
-            // repository followed (decision 2026-11-06 (joining), rule 7;
-            // [`indicator::shared`]).
-            if live["shared"].is_object() {
-                out["shared"] = live["shared"].clone();
-            }
-        }
-        if let Some(sync) = &status.sync {
-            let report = &sync["report"];
-            // One entry per synced folder: what a panel lists and toggles
-            // ([`folders_that_sync`]).
-            let projects: Vec<serde_json::Value> = folders_that_sync(report)
-                .map(|f| {
-                    serde_json::json!({
-                        "project": f["project"],
-                        "folder": f["folder"],
-                        "cwd": f["cwd"],
-                        "mapped": f["mapped"],
-                        "channel": f["channel_id"],
-                        "waiting": f["waiting"],
-                        "last_pulled_at": f["last_pulled_at"],
-                        "last_published_at": f["last_published_at"],
-                        "error": f["error"],
-                        "conflicts": f["conflict_files"],
-                        "too_large": f["too_large"],
-                        // Files that a later version of Cordelia may have
-                        // written: those known by name, and how many more.
-                        "unread": strings(&f["unread"]),
-                        "unread_more": f["unread_more"].as_u64().unwrap_or(0),
-                        "holds_a_secret": f["holds_a_secret"],
-                        // Files that could not be synced in the last
-                        // cycle, each with why: always a list. Past the
-                        // first hundred they are only counted.
-                        "failed": f["failed"].as_array().cloned().unwrap_or_default(),
-                        "failed_more": f["failed_more"].as_u64().unwrap_or(0),
-                    })
-                })
-                .collect();
-            out["sync"] = serde_json::json!({
-                "enabled": sync["enabled"],
-                "dir": sync["dir"],
-                "all": sync["all"],
-                "mappings": sync["mappings"],
-                "home": sync["home"],
-                "home_name": sync["home_name"],
-                "exclude": sync["exclude"],
-                "unmapped": report["unmapped"],
-                "available": report["available"],
-                "last_cycle_at": report["at"],
-                "last_change_at": sync["last_change_at"],
-                "folders": folders_that_sync(report).count(),
-                "projects": projects,
-                "projects_waiting": status.facts.projects_waiting,
-                "conflicts": status.facts.conflicts,
-                // Why nothing is published from this device, where
-                // nothing is, and where it stands under a phrase.
-                "publishes_nothing": report["publishes_nothing"],
-                "stands": sync["stands"],
-                "unsynced": report["unsynced"],
-                "excluded": report["excluded"],
-                "errors": status.facts.errors,
-            });
-        }
-        // The connected peers and this person's devices, for panels.
-        if status.facts.running
-            && let Ok(config) = Config::load(&config::expand_tilde(config_path)).map(|mut c| {
-                c.apply_env_overrides();
-                c
-            })
-        {
-            let timeout = std::time::Duration::from_secs(1);
-            if let Ok(peers) = local_api(&config, false, "/api/v1/peers", timeout) {
-                out["peers"]["list"] = peers["peers"].clone();
-                out["peers"]["relays"] = peers["relays"].clone();
-            }
-        }
-        // What this device holds of its person, under a recovery phrase
-        // (decision 2026-10-04 §8): where it stands, what it says in
-        // words, and what it is to tell a person.
-        if let Some(person) = &status.person {
-            out["person"] = person.clone();
-        }
-        println!("{}", out::json(&out)?);
+        // The connected peers and the relays, for panels.
+        let peers = match status.facts.running {
+            true => peers_now(config_path),
+            false => None,
+        };
+        println!(
+            "{}",
+            out::json(&status_json(&status, &shown, peers.as_ref()))?
+        );
         return Ok(());
     }
 
@@ -472,6 +318,179 @@ pub(crate) fn cmd_status(
     }
 
     Ok(())
+}
+
+/// What `cordelia status --json` says, from what was gathered: what a panel
+/// draws, and what the menu is made from ([`crate::menu`]). `peers` is the
+/// node's answer about its peers and relays, where it gave one.
+pub(crate) fn status_json(
+    status: &GatheredStatus,
+    shown: &indicator::Shown,
+    peers: Option<&serde_json::Value>,
+) -> serde_json::Value {
+    let holds: Vec<serde_json::Value> = shown.holds.iter().map(holds_json).collect();
+    let notes: Vec<serde_json::Value> = shown.notes.iter().map(holds_json).collect();
+    let mut out = serde_json::json!({
+        "state": shown.state.as_str(),
+        // The level: `red`, `amber`, or null where none holds. A
+        // panel draws it, and works nothing out itself.
+        "level": shown.level.map(indicator::Level::as_str),
+        // The first thing of that level; with no level, what the
+        // state says.
+        "summary": shown.summary,
+        // Everything that holds, red first, each with its level.
+        "holds": holds,
+        // What only other people end, with no level: no part of
+        // `level` or `summary`.
+        "notes": notes,
+        "version": env!("CARGO_PKG_VERSION"),
+        "running": status.facts.running,
+    });
+    if let Some(device) = &status.device {
+        out["device"] = device.clone().into();
+        out["role"] = status.facts.role.clone().into();
+    }
+    // A node that could not be asked runs where it holds the data
+    // directory's lock, as one of a version before the socket does:
+    // the install script restarts a node that runs and says no version
+    // (decision 2026-12-23 (socket), rule 7). Where the lock does not
+    // say, `running` says neither. `not_asked` says why.
+    if let Some(why) = &status.not_asked {
+        out["running"] = match status.holds_the_lock {
+            true => true.into(),
+            false => serde_json::Value::Null,
+        };
+        out["not_asked"] = why.clone().into();
+    }
+    // A node that did not answer in time is not said to be stopped, nor
+    // to run: `running` is what the node said, so it is null where it
+    // did not say its status (decision 2026-12-23 (socket), rule 8).
+    if status.facts.slow {
+        out["slow"] = true.into();
+        if !status.facts.running {
+            out["running"] = serde_json::Value::Null;
+        }
+    }
+    // The same as the plain status's line of it ([`copy_line`]).
+    if let Some(copy) = &status.copy {
+        let until = copy
+            .until
+            .and_then(|at| chrono::DateTime::from_timestamp(at, 0));
+        out["database_copy"] = serde_json::json!({
+            "path": copy.path,
+            "before": copy.before,
+            "until": until.map(|at| at.to_rfc3339()),
+        });
+    }
+    if let Some(live) = &status.live {
+        // Why the node is held up, where it is: by what, and why.
+        if !live["held"].is_null() {
+            out["held"] = live["held"].clone();
+        }
+        // The node's own version: `version` above is this command's.
+        out["node_version"] = live["version"].clone();
+        out["uptime_secs"] = live["uptime_secs"].clone();
+        // For how long no relay has been connected, by the node's
+        // own clock: null while one is (decision 2026-10-04 §10.1).
+        out["no_relay_secs"] = live["no_relay_secs"].clone();
+        out["peers"] = serde_json::json!({
+            "hot": live["peers_hot"],
+            "warm": live["peers_warm"],
+        });
+        out["outbox_waiting"] = live["outbox_waiting"].clone();
+        // What the node says of messages between its person's agents,
+        // as it gave it, where it gives it (decision 2026-10-09 §8):
+        // here alone, and in nothing the level is worked out from.
+        if live["messages"].is_object() {
+            out["messages"] = live["messages"].clone();
+        }
+        // What the node says of the shared channels, as it gave it,
+        // where it gives it (decision 2026-10-10 §9): apart from
+        // `messages`, never mixed in one count. The holds and notes
+        // read a few facts of it alone: a removed device that holds a
+        // channel, a reset after the update, and each amber line of a
+        // repository followed (decision 2026-11-06 (joining), rule 7;
+        // [`indicator::shared`]).
+        if live["shared"].is_object() {
+            out["shared"] = live["shared"].clone();
+        }
+    }
+    if let Some(sync) = &status.sync {
+        let report = &sync["report"];
+        // One entry per synced folder: what a panel lists and toggles
+        // ([`folders_that_sync`]).
+        let projects: Vec<serde_json::Value> = folders_that_sync(report)
+            .map(|f| {
+                serde_json::json!({
+                    "project": f["project"],
+                    "folder": f["folder"],
+                    "cwd": f["cwd"],
+                    "mapped": f["mapped"],
+                    "channel": f["channel_id"],
+                    "waiting": f["waiting"],
+                    "last_pulled_at": f["last_pulled_at"],
+                    "last_published_at": f["last_published_at"],
+                    "error": f["error"],
+                    "conflicts": f["conflict_files"],
+                    "too_large": f["too_large"],
+                    // Files that a later version of Cordelia may have
+                    // written: those known by name, and how many more.
+                    "unread": strings(&f["unread"]),
+                    "unread_more": f["unread_more"].as_u64().unwrap_or(0),
+                    "holds_a_secret": f["holds_a_secret"],
+                    // Files that could not be synced in the last
+                    // cycle, each with why: always a list. Past the
+                    // first hundred they are only counted.
+                    "failed": f["failed"].as_array().cloned().unwrap_or_default(),
+                    "failed_more": f["failed_more"].as_u64().unwrap_or(0),
+                })
+            })
+            .collect();
+        out["sync"] = serde_json::json!({
+            "enabled": sync["enabled"],
+            "dir": sync["dir"],
+            "all": sync["all"],
+            "mappings": sync["mappings"],
+            "home": sync["home"],
+            "home_name": sync["home_name"],
+            "exclude": sync["exclude"],
+            "unmapped": report["unmapped"],
+            "available": report["available"],
+            "last_cycle_at": report["at"],
+            "last_change_at": sync["last_change_at"],
+            "folders": folders_that_sync(report).count(),
+            "projects": projects,
+            "projects_waiting": status.facts.projects_waiting,
+            "conflicts": status.facts.conflicts,
+            // Why nothing is published from this device, where
+            // nothing is, and where it stands under a phrase.
+            "publishes_nothing": report["publishes_nothing"],
+            "stands": sync["stands"],
+            "unsynced": report["unsynced"],
+            "excluded": report["excluded"],
+            "errors": status.facts.errors,
+        });
+    }
+    // The connected peers and this person's devices, for panels.
+    if let Some(peers) = peers {
+        out["peers"]["list"] = peers["peers"].clone();
+        out["peers"]["relays"] = peers["relays"].clone();
+    }
+    // What this device holds of its person, under a recovery phrase
+    // (decision 2026-10-04 §8): where it stands, what it says in
+    // words, and what it is to tell a person.
+    if let Some(person) = &status.person {
+        out["person"] = person.clone();
+    }
+    out
+}
+
+/// The node's peers, and the relays it is set up with, where it answers in
+/// time.
+fn peers_now(config_path: &str) -> Option<serde_json::Value> {
+    let mut config = Config::load(&config::expand_tilde(config_path)).ok()?;
+    config.apply_env_overrides();
+    local_api(&config, false, "/api/v1/peers", ASKED_FOR).ok()
 }
 
 /// The lines of `cordelia status` of a node that runs, as it answered
@@ -657,6 +676,43 @@ pub(crate) fn folder_facts(facts: &mut indicator::Facts, report: &serde_json::Va
     }
 }
 
+/// What the node says of its never-sync list, for the level
+/// (cordelia-node#50), at `now` in seconds: it says itself which folders the
+/// list holds, and why. A node that says nothing of a list has none.
+///
+/// **A folder that git does not tell of is held at once, and red only once
+/// that has lasted for a minute,** as long as a status waits before it says
+/// that sync has stalled: a git that is slow as the machine starts turns
+/// nothing red.
+pub(crate) fn never_facts(facts: &mut indicator::Facts, never: &serde_json::Value, now: i64) {
+    facts.never_not_read = never["read"] == false;
+    for held in never["held"].as_array().into_iter().flatten() {
+        // Unmapped, it is as a person was told to have it.
+        if held["mapped"] == false || held["why"] == "not_read" {
+            continue;
+        }
+        if !never_shows(held, now) {
+            facts.never_waits += 1;
+            continue;
+        }
+        let text = |key: &str| history_cmd::printable(held[key].as_str().unwrap_or_default());
+        facts.never_held.push(indicator::NeverHeld {
+            folder: shell_arg(&text("folder")),
+            says: text("says"),
+            git: held["why"]["not_told"][0]
+                .as_str()
+                .map(|at| shell_arg(&history_cmd::printable(at))),
+        });
+    }
+}
+
+/// Whether a folder that the never-sync list holds is red ([`never_facts`]).
+pub(crate) fn never_shows(held: &serde_json::Value, now: i64) -> bool {
+    let lasted = now - held["since"].as_i64().unwrap_or(now);
+    let not_told = held["why"]["not_told"].is_array();
+    held["why"]["by"].is_array() || not_told && lasted > indicator::STALE_REPORT_SECS
+}
+
 /// The strings of a list, where it is one.
 pub(crate) fn strings(v: &serde_json::Value) -> Vec<String> {
     v.as_array()
@@ -723,9 +779,36 @@ pub(crate) struct GatheredStatus {
     /// `POST /api/v1/devices/list` from the running node, where it is a
     /// personal one: what it holds of its person.
     pub(crate) person: Option<serde_json::Value>,
+    /// `GET /api/v1/peers`, where the menu gathers.
+    pub(crate) peers: Option<serde_json::Value>,
     /// The copy of the database from before an upgrade, as the data directory
     /// has it, whether or not a node runs.
     pub(crate) copy: Option<cordelia_storage::before_step::Copy>,
+}
+
+/// How long a status waits for each answer of the node.
+const ASKED_FOR: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long a gathering waits for the node.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Waits {
+    /// So long for each answer: `cordelia status`.
+    ForEach(std::time::Duration),
+    /// Until then for all the answers together: the menu
+    /// (cordelia-node#50, point 2). It asks for the peers too, and each
+    /// answer that did not come makes the node a busy one. So does each that
+    /// is an error, but from a node that is held up, which refuses some.
+    ForAll(std::time::Instant),
+}
+
+impl Waits {
+    /// How long the next answer may take.
+    fn left(self) -> std::time::Duration {
+        match self {
+            Waits::ForEach(limit) => limit,
+            Waits::ForAll(until) => until.saturating_duration_since(std::time::Instant::now()),
+        }
+    }
 }
 
 impl GatheredStatus {
@@ -741,6 +824,12 @@ impl GatheredStatus {
 /// not errors. Status bars call this often, so the node gets a short
 /// timeout.
 pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
+    gather_status_by(config_path, Waits::ForEach(ASKED_FOR))
+}
+
+/// [`gather_status`], with as long as `waits` gives the node.
+pub(crate) fn gather_status_by(config_path: &str, waits: Waits) -> GatheredStatus {
+    let for_all = matches!(waits, Waits::ForAll(_));
     let mut out = GatheredStatus {
         facts: indicator::Facts::default(),
         device: None,
@@ -749,6 +838,7 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
         not_asked: None,
         holds_the_lock: false,
         person: None,
+        peers: None,
         copy: None,
     };
     let Ok(mut config) = Config::load(&config::expand_tilde(config_path)) else {
@@ -763,14 +853,14 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
     out.copy = cordelia_storage::before_step::copy(&config.data_dir().join("cordelia.db"));
     out.device = encode_public_key(&identity.public_key()).ok();
 
-    let timeout = std::time::Duration::from_secs(1);
-    let answered = api_socket::ask(
-        &config.data_dir(),
-        "GET",
-        "/api/v1/status",
-        None,
-        Some(timeout),
-    );
+    // Ask for `path`, for as long as is left.
+    let ask = |path: &str, body: Option<serde_json::Value>| {
+        let method = if body.is_some() { "POST" } else { "GET" };
+        let limit = Some(waits.left());
+        api_socket::ask(&config.data_dir(), method, path, body.as_ref(), limit)
+    };
+    let nothing = || Some(serde_json::json!({}));
+    let answered = ask("/api/v1/status", None);
     let live = match answered.map(|answered| (answered.is_success(), answered.json())) {
         Ok((true, Some(live))) => live,
         // It runs, since it answered, and did not say its status.
@@ -789,18 +879,22 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
     indicator::running(&mut out.facts, &live);
     out.live = Some(live);
 
-    let answered = api_socket::ask(
-        &config.data_dir(),
-        "POST",
-        "/api/v1/sync/status",
-        Some(&serde_json::json!({})),
-        Some(timeout),
-    );
+    let answers_all = out.held().is_none();
+    let did_not_come = |answered: &Result<api_socket::Answered, _>| match answered {
+        Ok(answered) => for_all && answers_all && !answered.is_success(),
+        Err(_) => for_all,
+    };
+    let answered = ask("/api/v1/sync/status", nothing());
     // Where it answered its status and not this in time, sync is not said
     // to be off: whether it is on is not known.
-    if let Err(why) = &answered {
-        out.facts.slow = out.facts.role == "personal" && is_slow(&config, why);
-    }
+    let personal = out.facts.role == "personal";
+    out.facts.slow = personal
+        && match &answered {
+            Err(why) if !for_all => is_slow(&config, why),
+            answered => did_not_come(answered),
+        };
+    let is_error = answered.as_ref().is_ok_and(|sync| !sync.is_success());
+    out.facts.sync_not_told = is_error && answers_all;
     let sync = answered.ok().filter(|sync| sync.is_success());
     if let Some(sync) = sync.and_then(|sync| sync.json()) {
         let report = &sync["report"];
@@ -816,6 +910,8 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
         out.facts.no_check_key = sync["no_check_key"] == true;
         out.facts.errors = strings(&report["errors"]);
         folder_facts(&mut out.facts, report);
+        let now = chrono::Utc::now().timestamp();
+        never_facts(&mut out.facts, &sync["never"], now);
         out.sync = Some(sync);
     }
     // What the node holds of this person's devices (decision 2026-10-04
@@ -823,11 +919,20 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
     // nothing more: how much the device has sent to no relay is worked
     // out by the node only where a request asks for it, and a status is
     // run every few seconds (§16).
-    if out.facts.role == "personal"
-        && let Ok(person) = local_api(&config, true, "/api/v1/devices/list", timeout)
-    {
-        out.facts.devices = devices_facts(&person, chrono::Utc::now().timestamp());
-        out.person = Some(person);
+    if personal {
+        let answered = ask("/api/v1/devices/list", nothing());
+        out.facts.slow |= did_not_come(&answered);
+        let person = answered.ok().filter(|answered| answered.is_success());
+        if let Some(person) = person.and_then(|answered| answered.json()) {
+            out.facts.devices = devices_facts(&person, chrono::Utc::now().timestamp());
+            out.person = Some(person);
+        }
+    }
+    if for_all && personal {
+        let answered = ask("/api/v1/peers", None);
+        out.facts.slow |= did_not_come(&answered);
+        let peers = answered.ok().filter(|answered| answered.is_success());
+        out.peers = peers.and_then(|answered| answered.json());
     }
     // The one fact of the shared channels that sets a level: a removed
     // device that still holds one (decision 2026-10-10 §9, property 16).

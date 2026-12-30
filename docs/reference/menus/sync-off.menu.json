@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "icon": "stopped",
+  "tip": "Cordelia: memory sync off",
+  "rows": [
+    {
+      "title": "Memory sync off"
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Memory does not sync on this device",
+      "icon": "memory",
+      "rows": [
+        {
+          "title": "Sync memory on this device",
+          "checked": false,
+          "do": {
+            "run": [
+              "sync",
+              "claude"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Connected",
+      "rows": [
+        {
+          "title": "relay1.example.net:9474",
+          "detail": "Connected for 1h 19m. Has the latest change to your devices"
+        },
+        {
+          "title": "relay2.example.net:9474",
+          "detail": "Connected for 1m 35s. Has the latest change to your devices"
+        }
+      ]
+    },
+    {
+      "title": "Your devices",
+      "detail": "laptop, and also desktop",
+      "rows": [
+        {
+          "title": "laptop",
+          "detail": "This device. amber lake quiet stone. Copies its device ID",
+          "do": {
+            "copy": "cordelia_pk1thisoneqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+          }
+        },
+        {
+          "title": "desktop",
+          "detail": "river maple candle north"
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Add a device",
+          "detail": "Copies the command. Put in its device ID and a name, and run it.",
+          "do": {
+            "copy": "cordelia add-device <device ID> --name <name>"
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

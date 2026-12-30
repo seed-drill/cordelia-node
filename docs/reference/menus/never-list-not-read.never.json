@@ -1,0 +1,17 @@
+{
+  "read": false,
+  "stored": "{\"entries\":[\"/home/alex/work\"]}",
+  "entries": [],
+  "held": [
+    {
+      "folder": "/home/alex/work/app",
+      "name": "github.com/example/app",
+      "mapped": true,
+      "why": "not_read",
+      "says": "this version cannot read your never-sync list",
+      "since": 0
+    }
+  ],
+  "home": false,
+  "names": []
+}

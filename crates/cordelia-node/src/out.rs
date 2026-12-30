@@ -54,7 +54,7 @@ pub fn shown(said: fmt::Arguments<'_>) -> String {
 
 /// `value` as `--json` prints it: every string in it is what it is, with
 /// what could act on a terminal written as JSON escapes it.
-pub fn json(value: &serde_json::Value) -> serde_json::Result<String> {
+pub fn json(value: &impl serde::Serialize) -> serde_json::Result<String> {
     Ok(json_for_a_terminal(&serde_json::to_string_pretty(value)?))
 }
 

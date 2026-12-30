@@ -13,6 +13,7 @@ version than its own, with the note that says how to restart it.
 - `init`: make this device's key and database. Run it once; the installer does. `--new-key` gives the device a new key and it leaves your other devices. `--force` writes the configuration again.
 - `start`, `stop`: run or stop the node. It does the syncing.
 - `status`: see below.
+- `menu --json`: the whole menu for a bar, made from what `status --json` says (`crates/cordelia-node/src/menu.rs`): its rows, how each stands, and what a click does. The form is in `docs/specs/channels-api.md`, section 3.22.
 - `peers`, `channels`, `stats`: what the node is connected to, what names this device holds (or, on a relay, its channels), and counts of what it stores. `--json` where offered.
 - `id [--words]`: print this device's key (alias `pubkey`). `--words` adds six words of its fingerprint, to read to another person by another way than the one the key came by.
 
@@ -30,6 +31,7 @@ See `devices.md`.
 See `memory-sync.md`.
 
 - `sync claude` turns memory sync on; `sync map <folder> [name]` and `sync unmap` choose folders; `sync status`, `sync off`, `sync home on|off`.
+- `sync never <folder or name>`: what never syncs on this device; `sync map` refuses it, and a mapped folder that is on it stops at once and stays mapped. With none it shows the list, and each folder that it holds. `--not` takes one off and `--clear` empties the list: both ask a yes at a terminal.
 - `sync carry [name] [--from <device>] [--phrase]`: bring in what a change left behind at the relays.
 - `history [name]` (`--removed`, `--since`), `history show <id>`, `history drop`, and `restore <id>...`.
 
@@ -72,8 +74,8 @@ a step)).
 The state and the level are worked out in the command and nowhere else
 (`crates/cordelia-node/src/indicator.rs`, functions `derive` and `holds`).
 
-- **State**: `synced`, `syncing` (sending, fetching or starting), `offline` (no relay connected), `attention`, `off` (sync off or nothing mapped), `busy` (the node did not answer in time), `stopped` (node not running), `uninitialised`.
-- **Red** is what you should act on now: a device that stopped (removed, not listed, a fork, a change that could not be opened or is not clear), a node held up (a database from another version), a device still on a change of alpha.23 (`memory: finish the update: run cordelia renew`), no phrase with folders mapped, a sync error or stall, a conflict file, a file too large, a file that a secret's value stops, no key to look for the values of secrets with (`memory: not checked for the values of secrets: run cordelia sync status`).
+- **State**: `synced`, `syncing` (sending, fetching or starting), `offline` (no relay connected), `attention`, `off` (sync off or nothing mapped), `busy` (the node did not answer in time, or not how sync stands), `stopped` (node not running), `uninitialised`.
+- **Red** is what you should act on now: a device that stopped (removed, not listed, a fork, a change that could not be opened or is not clear), a node held up (a database from another version), a device still on a change of alpha.23 (`memory: finish the update: run cordelia renew`), no phrase with folders mapped, a mapped folder that the never-sync list holds, and that list where it cannot be read, a sync error or stall, a conflict file, a file too large, a file that a secret's value stops, no key to look for the values of secrets with (`memory: not checked for the values of secrets: run cordelia sync status`).
 - **Amber** is what you should know of: a relay whose version does not work with this one; a relay out of reach, with no room, that never gives this device everything, or that may not have the last change; no relay for over five minutes; a device added, or one that left, and not yet cleared; a removal not every device knows yet; a change set aside; the personal channel nearly full; a removed device that still holds a shared channel; a device of yours that has not updated (`memory: <device> has not updated yet`), and a shared channel you made that waits for one before it is reset; names copied over and not yet sent; the node is another version; a repository's notices.
 - The level is the gravest that holds, and the line shows the first thing of that level. Messages never set a level.
 

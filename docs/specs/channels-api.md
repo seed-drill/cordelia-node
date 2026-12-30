@@ -628,7 +628,7 @@ never held, comes in only under **a word that the phrase signed:**
 
 ### 3.18 Sync, and a Node That Is Held Up
 
-> **v1 status.** `/api/v1/sync/{claude,map,unmap,status}`, per the
+> **v1 status.** `/api/v1/sync/{claude,map,unmap,never,status}`, per the
 > decision record of 2026-09-30 §4.5, with what the decision record of
 > 2026-10-04 §10.1 changes. `/api/v1/sync/seen` is gone, with the notice of
 > the folders that stopped syncing at an earlier version's first start, and
@@ -645,7 +645,33 @@ never held, comes in only under **a word that the phrase signed:**
   the device comes to hold the name by it, it carries the name first
   (decision 2026-10-04 §7.3), and the answer has what was carried under
   `carried`, in the form that `/api/v1/carry` answers.
-- **`sync/status`** answers, as `claude`, `map` and `unmap` do:
+- **`never`** changes the never-sync list, the folders and the names that
+  this device never syncs (cordelia-node#50). The body is `{"add": [...]}`,
+  `{"remove": [...]}` or `"clear"`. **`map` refuses what is on the list,**
+  whoever asks. **A mapped folder that is on it is held at once:** nothing of
+  it is sealed, sent, asked for or written, and `/api/v1/channels/publish`
+  answers 409 for its name. It stays mapped, and goes on from where it was once
+  it is off the list. Other devices are told nothing.
+  - An entry is `~` for home memory; a folder by its whole path, with every
+    folder in it; or a name, with every name under it. A `*` at the end
+    stands for any ending, and `*` alone for everything.
+  - Whether a folder may sync is answered by one function of the node
+    (`never::Asks::rules_out`), at a `map`, before each cycle seals anything,
+    and before a publish. It asks the disk about the folder and each one
+    above it, and goes by the repository's root, by each of its remotes, and
+    by every directory whose memory Claude Code keeps in the same folder
+    (`docs/as-built/memory-sync.md`). A name goes by its path, whatever the
+    host. **Where that cannot be told, the folder does not sync.** A list that
+    cannot be read holds every folder.
+  - A request is done whole or refused whole. To add what is there changes
+    nothing, so a bar can hand over a list of its own again.
+  - The list unmaps nothing. The status is red while it holds a folder
+    (`never_held`, below). Where a folder was unmapped and its name is still
+    held, `map` refuses that name for another folder.
+  - The route asks no yes, as no route does. The command does: `cordelia sync
+    never --not` and `--clear` ask one at a terminal, and refuse without one.
+    What loosens a guard of the person's asks, and what tightens it does not.
+- **`sync/status`** answers, as `claude`, `map`, `unmap` and `never` do:
 
   | Field | What it is |
   |-------|------------|
@@ -653,6 +679,7 @@ never held, comes in only under **a word that the phrase signed:**
   | `all` | Always `false`: only the declared mappings sync |
   | `mappings` | The declared mappings, each a `folder` and a `name` |
   | `exclude`, `home`, `home_name` | The stored list of exclusions, which nothing reads to say what syncs; the switch for home memory; and the name that home memory syncs under, or last did |
+  | `never` | The never-sync list: `read`, false where this version cannot read it; its `entries`; `held`, each folder that does not sync here for it (below); `home`, whether it covers home memory, mapped or not; and `names`, those that only other devices sync and that it covers. Where it cannot be read, `stored` is what stands there. Whoever shows the list compares nothing by itself. A node before 0.2.0-beta.2 does not give it |
   | `generation` | How many times the settings have changed since the node started. A report carries the generation it was made under |
   | `report` | The last cycle's report, once one has run: each folder that syncs, what was found and is not mapped (`unmapped`, each a found entry, below), and the cycle's errors |
   | `no_report_secs` | For how long the node has stored no report, by its own clock, which does not run while the machine sleeps: since the later of its start and the last report. A status says by it that the cycle has stalled |
@@ -662,6 +689,15 @@ never held, comes in only under **a word that the phrase signed:**
 
   `moved_on` and `notice` are gone with the first start (decision
   2026-11-10 (older kind), rule 9).
+
+  **A folder that the never-sync list holds** has its `folder` and `name`;
+  `mapped`, false for one that was unmapped and whose name this device still
+  has, of which nothing is sent either; `why`; `says`, the same in words; and
+  `since`, in seconds since 1970. No level goes by one that is not mapped. `why` is `{"by":
+  [entry, what]}` where an entry covers it, with `what` else than the folder and
+  its name it goes by, or null; `{"not_told": [repository, reason]}` where git
+  did not say which project it is; `"not_read"` where the list cannot be read;
+  or `"not_asked"` for the moment until it was asked.
 
   **A found entry** is a folder that was found and is not mapped:
 
@@ -675,7 +711,7 @@ never held, comes in only under **a word that the phrase signed:**
   | `needs_name` | Present and true where it can be mapped only under a name that a person gives it |
   | `home` | Present and true where it is the home directory's own folder |
   | `mapped` | Present and true where a mapping syncs it now. What a cycle's report lists as found never is |
-  | `why_not` | Why `map` would not sync it, in a word: `another_claude_dir`, `laid_out_by_hand`, `no_directory`, `home_not_set`, `outside_home`, `path_too_long`, `directory_gone`, `through_a_link`, `git_not_run` or `memory_elsewhere` |
+  | `why_not` | Why `map` would not sync it, in a word: `another_claude_dir`, `laid_out_by_hand`, `no_directory`, `home_not_set`, `outside_home`, `path_too_long`, `directory_gone`, `through_a_link`, `git_not_run`, `memory_elsewhere`, `never` (it is on the never-sync list), `never_not_told` (it may be: git did not say which project it is) or `never_not_read` (that list cannot be read) |
   | `says` | Why not, or why a name is needed, in words |
 - **`GET /api/v1/status`** answers `status`; `version`, so that a command
   can tell a node of another version; `uptime_secs`; `peers_hot` and
@@ -740,6 +776,11 @@ never held, comes in only under **a word that the phrase signed:**
       2026-10-04 §2.3).
     - `no_phrase`: a folder is mapped, and this device has no recovery
       phrase yet.
+    - `never_held`: a mapped folder does not sync, since it is on this
+      device's never-sync list, or since git has not said for a minute which
+      project it is (§3.18). One hold for them all, with the command where one
+      folder is on the list.
+    - `never_not_read`: this version cannot read that list.
     - `errors`: memory sync has an error.
     - `stalled`: memory sync has stopped reporting.
     - `conflicts`: a memory folder holds conflict copies.
@@ -1005,6 +1046,91 @@ none, and with 409 where the node has another key.
 | `/api/v1/secrets/clear` | `file` and `whose`, as `stopped` gave them | `{}`; 409 where that value does not stop that file now |
 | `/api/v1/secrets/names` | `{}` | `names`, 20 at most, those that ran last first, and none that waits for a yes; and `more` |
 
+### 3.22 The Menu of a Bar
+
+`cordelia menu --json` gives the whole menu: its rows, how each stands, and
+what a click does. A bar draws it and works nothing out (cordelia-node#50). The
+command makes it (`cordelia-node/src/menu.rs`), from what `cordelia status
+--json` says and what the node says of the never-sync list, and compares
+nothing itself. There is no route for it: only the command can answer while the
+node is stopped.
+
+It holds no message's text, sender, time or ID, and no secret.
+
+| Field | What it is |
+|-------|------------|
+| `schema` | 1. It goes up only for a break that security forces. A bar that meets a higher number says that it is too old |
+| `icon` | `red`, `amber`, `message`, `syncing`, `offline`, `stopped` or `synced`. A bar that does not know one draws `amber`, with the `tip` |
+| `tip` | The icon's words |
+| `rows` | The menu. A row can open `rows` of its own, and one of those can too, but no deeper |
+
+**A row:**
+
+| Field | What it is |
+|-------|------------|
+| `title`, `detail` | Its words, and its second line |
+| `checked` | A tick or a switch: on or off |
+| `level` | `red` or `amber`. A row that opens others has the gravest in them |
+| `icon` | `messages`, `memory` or `channel` |
+| `line` | A line between rows, and nothing else |
+| `do` | What a click does. Without it, nothing |
+| `rows` | What the row opens. Such a row has no `do` |
+
+**In `do`,** one of these:
+
+| Field | What the bar does |
+|-------|-------------------|
+| `run` | Runs `cordelia` with this list, with no shell, no terminal and no input. With `ask` beside it (`question`, `detail`, `yes`), only after a yes, and Cancel is the default. It then shows what the command printed, up to its first empty line: standard output where the exit code is 0, and standard error where it is not, since a refusal is printed there. `sync map` can take 210 seconds: a bar does not end it sooner |
+| `terminal` | Opens a terminal that runs `cordelia` with this list |
+| `copy` | Copies this text, and says what it copied |
+| `open` | Opens this file in the text editor, and never by what the file's name says it is |
+| `start` | `true`: starts the node, as its system does |
+| `messages` | `true`: opens its own window of messages, or a terminal with `msg log` |
+
+**What may be there** is one table (`cordelia-node/src/menu/acts.rs`). `run` is
+for `sync claude`, `sync off`, `sync home`, `sync map` and `sync unmap` alone,
+and all but the first two ask first. `terminal` is for `msg log`, and for
+`status`, `sync status`, `devices`, `peers` and `shared list`, which only read.
+`open` is for a conflict copy in the memory folder of a folder
+that is mapped. A command that asks for the recovery phrase or adds a device is
+only copied. The menu shows the never-sync list and changes nothing in it: what
+takes an entry off asks a yes at a terminal (§3.18).
+
+**What a bar does not know:**
+
+- It passes over a field or a word that it does not know, but an `icon` (above).
+- **In `do` it is the other way round:** a bar that does not know all of it does
+  nothing, and draws the row grey. So an older bar never skips a new question.
+- No field is ever taken away, and none comes to mean something else.
+
+**The rest of the rules:**
+
+- **The texts are plain text.** Other people choose some of the names in them.
+  Each is cleaned and cut, and quoted for a shell in a `copy`. A name is never
+  able to be an option in a `run`. "This device" stands in `detail`, before
+  anything that another person chose, and never in a `title`.
+- **The answer comes within 1.5 seconds** (`MENU_ASKS_MILLIS`). What the node did
+  not say in time is left out, and a row says that the node is busy. So is what
+  it answered with an error, unless it is held up. A bar that
+  has no answer in 2 seconds keeps the last menu, and its first row says so.
+- **A node that is stopped, held up, not set up or of another version** is a menu
+  too, and no error. Where the node would refuse a change, no row offers one but
+  sync off. A configuration that cannot be read is a red menu.
+- **A folder that the never-sync list holds** says that it does not sync, and
+  why, in the node's words. Its row unmaps it, with sync off too.
+- **Each list has at most 50 rows** (`MENU_LIST_ROWS`), and then one that opens
+  the whole of it in a terminal: `devices` for the devices, `peers` for the
+  relays, `shared list` for the channels and their members, and `sync status` for
+  what is about folders. Where some are left out, red rows come first and then
+  amber ones, and the last row has the gravest level of what it stands for.
+- **The status decides what holds.** The menu takes each level from it.
+
+**The saved menus** are in [`docs/reference/menus`](../reference/menus): for each
+`<name>.status.json`, what `cordelia status --json` said, the menu that is made of
+it is `<name>.menu.json`. A `<name>.never.json` beside them is the `never` of
+`sync/status` (§3.18). Each was made for the home directory `/home/alex` at 12:00
+UTC on 21 December 2026. A bar tests its drawing against them. The names, paths
+and keys in them are made up.
 
 ---
 

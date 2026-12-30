@@ -1,0 +1,173 @@
+{
+  "schema": 1,
+  "icon": "red",
+  "tip": "Cordelia: memory: 1 conflict",
+  "rows": [
+    {
+      "title": "Memory: 1 conflict",
+      "level": "red",
+      "rows": [
+        {
+          "title": "decision.conflict-0123abcd.md",
+          "detail": "In github.com/example/tools. Merge it into the file, then delete this copy.",
+          "do": {
+            "open": "/home/alex/.claude/projects/-home-alex-work-tools/memory/decision.conflict-0123abcd.md"
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Memory syncs for 2 folders",
+      "level": "red",
+      "icon": "memory",
+      "rows": [
+        {
+          "title": "Last change: 73d ago"
+        },
+        {
+          "title": "Sync memory on this device",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "off"
+            ]
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Home memory",
+          "detail": "What Claude remembers outside any project",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "home",
+              "off"
+            ],
+            "ask": {
+              "question": "Stop the sync of home memory here?",
+              "detail": "Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        },
+        {
+          "title": "~/work/tools",
+          "detail": "Syncs as github.com/example/tools",
+          "checked": true,
+          "level": "red",
+          "do": {
+            "run": [
+              "sync",
+              "unmap",
+              "/home/alex/work/tools"
+            ],
+            "ask": {
+              "question": "Stop the sync of this folder here?",
+              "detail": "~/work/tools. Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "1 other folder does not sync",
+          "rows": [
+            {
+              "title": "~/notes",
+              "detail": "Would sync as notes",
+              "do": {
+                "run": [
+                  "sync",
+                  "map",
+                  "/home/alex/notes",
+                  "notes"
+                ],
+                "ask": {
+                  "question": "Sync this folder here?",
+                  "detail": "~/notes, as notes. It goes to your other devices that sync that name.",
+                  "yes": "Sync it"
+                }
+              }
+            },
+            {
+              "line": true
+            },
+            {
+              "title": "On your other devices"
+            },
+            {
+              "title": "lab-notes",
+              "detail": "Put a folder in the command. Run it in a terminal.",
+              "do": {
+                "copy": "cordelia sync map <folder> lab-notes"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Connected",
+      "rows": [
+        {
+          "title": "relay1.example.net:9474",
+          "detail": "Connected for 1m 01s. Has the latest change to your devices"
+        }
+      ]
+    },
+    {
+      "title": "Your devices",
+      "detail": "desktop, and also laptop",
+      "rows": [
+        {
+          "title": "desktop",
+          "detail": "This device. later super when city. Copies its device ID",
+          "do": {
+            "copy": "cordelia_pk1k70a8pkd204xv7vz6t5l69243wmjlt0u8q5z87aqtxvces06wfss3hay95"
+          }
+        },
+        {
+          "title": "Added since the last change"
+        },
+        {
+          "title": "laptop",
+          "detail": "produce equip idle logic. Added from desktop"
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Add a device",
+          "detail": "Copies the command. Put in its device ID and a name, and run it.",
+          "do": {
+            "copy": "cordelia add-device <device ID> --name <name>"
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

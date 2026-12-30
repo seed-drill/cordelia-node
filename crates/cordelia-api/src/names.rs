@@ -1236,6 +1236,8 @@ pub fn stop(
         if brought.remove(name) {
             keep_brought_in(conn, &brought)?;
         }
+        // Nor by the never-sync list, on a device with no phrase too.
+        crate::never::forget(conn, name)?;
         let Some(channel) = held_rows::channel_of_name(conn, name)? else {
             return Ok(None);
         };
