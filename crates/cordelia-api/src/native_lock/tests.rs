@@ -728,6 +728,27 @@ fn a_removal_does_not_cut_what_the_person_brought_in() {
     assert_eq!(openers.counts(&s[0], TOKEN), some(date + 1, "brought in"));
 }
 
+/// **A value that Cordelia keeps asks for nothing at a vault** (rule 6). So where a
+/// person has no name in one, a removal reminds of no device, and else of each.
+#[test]
+fn a_native_value_alone_reminds_of_nothing_at_a_vault() {
+    for has_a_name in [false, true] {
+        let mut s = Several::of_one_person(3);
+        let openers = Openers::of(&s, 1);
+        keeps(&mut s, 0, TOKEN, openers.value(0, TOKEN, 90, "it"));
+        let (name, record) = openers.record(2);
+        keeps(&mut s, 0, &name, record);
+        if has_a_name {
+            let place = Value::Other(b"a place".to_vec());
+            given(&s, 0, &planted(&s, 0, 1, 1, "github", place));
+        }
+        s.change(0, &[0, 1], &[2]);
+        let reminds = cordelia_storage::secret_devices::waits(&s[0].conn).unwrap();
+        let of_it = [s.key(2)];
+        assert_eq!(reminds, of_it[..usize::from(has_a_name)]);
+    }
+}
+
 /// So many of them that the device forgets the first ones hide nothing: the value
 /// from before is kept with what it forgot. And one that was set long before stays,
 /// however often its device signs it again in those minutes.

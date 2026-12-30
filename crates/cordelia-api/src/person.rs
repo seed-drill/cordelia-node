@@ -3154,7 +3154,7 @@ fn come_to(
         if statement.maker == own && !removes.is_empty() {
             let noted = by_itself(conn, || {
                 let secrets = derive::own_secret(&from.secret, SECRETS_CHANNEL_NAME)?;
-                match crate::secret_devices::knows_any(conn, &derive::channel_id(&secrets)?)? {
+                match crate::secret_devices::knows_any(conn, &secrets)? {
                     true => crate::secret_devices::removed_here(conn, &removes, &[]),
                     false => Ok(()),
                 }

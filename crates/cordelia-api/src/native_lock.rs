@@ -669,6 +669,25 @@ pub(crate) fn is_of(name: &str, version: &Version) -> bool {
     name == SECRETS_CHANNEL_NAME && is_judged(&version.name)
 }
 
+/// Whether `entry`, of the channel whose secret is `secret`, is under a name that is
+/// not the lock's. So is one that nobody can read.
+pub(crate) fn is_another(secret: &[u8; 32], entry: &CheckedEntry) -> bool {
+    let inside = entry.open(secret).ok();
+    inside.is_none_or(|inside| !is_judged(&inside.name))
+}
+
+/// Whether this device has such an entry in the channel whose secret is `secret`.
+pub(crate) fn has_another(conn: &Connection, secret: &[u8; 32]) -> Result<bool, PersonError> {
+    let channel = derive::channel_id(secret)?;
+    for slot in entries::channel_slots(conn, &channel)? {
+        let there = entries::slot_entries(conn, &channel, &slot)?;
+        if there.iter().any(|entry| is_another(secret, entry)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// What sets two versions of one name apart where a carry takes the newest of each
 /// name: under a name of the lock's nothing but the judge says which that is.
 pub(crate) fn apart(version: &Version) -> Option<[u8; 32]> {

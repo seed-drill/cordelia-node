@@ -282,3 +282,5 @@ Slice 1 was built on 30 December 2026: first the records and the judge (`native_
 **P. The cut goes back from one value to the one before it,** for as long as the removed device's opener wrote them in its last ten minutes. **What another opener set over them stays:** who loses a laptop sets new values first, and then removes it. *Cost:* what a thief sets with the stolen opener of a device that is not removed is not cut.
 
 **Q. What a recovery left out is in the answer of its look** (`values_left_out`): the name, the date, the device, and whether an earlier value of another device came in. There `--from` brings nothing, since its one yes is for a name with no value: the person sets that value anew. The words for it come with slice 4.
+
+**R. A native value alone does not remind of a vault** (decision 2026-12-22 (secrets), rule 9). That reminder asks for logins to end and for values to change at a vault, and a person who has none can do neither. *Until slice 4* the removal of a device that was an opener therefore says nothing of the values to change (rule 6).

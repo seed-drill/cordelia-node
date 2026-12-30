@@ -1510,13 +1510,16 @@ pub fn follow(
             meta::set(conn, meta::PERSON_RECOVERED, &applied.number.to_string())?;
             shared_recovered(conn, identity, shared_lists, shown, at)?;
             // This machine reminds of what to do at the vaults for each device that it
-            // removes, where it or any relay has a secret (decision 2026-12-22
+            // removes, where it or any relay has a name in a vault (decision 2026-12-22
             // (secrets), rule 9): from now on, though its look is cut. A fault in that
             // undoes no recovery.
             let noted = person::by_itself(conn, || {
-                let at_a_relay = read.secrets.iter().any(|of| !of.entries.is_empty());
-                let here = crate::secret_names::Channel::of(conn)?.map(|channel| channel.id);
-                let here = here.map(|id| crate::secret_devices::knows_any(conn, &id));
+                let at_a_relay = read.secrets.iter().any(|of| {
+                    let mut entries = of.entries.iter();
+                    entries.any(|entry| native_lock::is_another(&of.secret, entry))
+                });
+                let here = crate::secret_names::Channel::of(conn)?;
+                let here = here.map(|here| crate::secret_devices::knows_any(conn, &here.secret));
                 match at_a_relay || here.transpose()?.unwrap_or(false) {
                     true => {
                         crate::secret_devices::removed_here(conn, &to_look.gone, &to_look.takes)
@@ -5662,6 +5665,9 @@ mod tests {
         // Not that of `value/d`, which is earlier than what came in.
         let left: Vec<_> = left.collect();
         assert_eq!(left, [("value/a", at + 9, true), ("value/its", at, false)]);
+        // Nobody had a name in a vault: there is nothing to do at one.
+        let reminds = cordelia_storage::secret_devices::waits(&conn).unwrap();
+        assert!(reminds.is_empty(), "{reminds:?}");
         let openers = crate::native_lock::openers(&conn).unwrap();
         assert!(openers.len() == 1 && openers[0].is_the_phrase());
         let held = crate::native_lock::record(&conn, &of_a_device.0).unwrap();
