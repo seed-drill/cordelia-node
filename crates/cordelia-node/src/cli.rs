@@ -54,8 +54,8 @@ pub(crate) enum Commands {
         /// Give this device a new key
         ///
         /// The device leaves your other devices and then has no recovery
-        /// phrase. It keeps its memory folders and their mappings. You
-        /// then add it as a new device.
+        /// phrase. It keeps its memory folders and their mappings, and what
+        /// `cordelia secret` keeps. You then add it as a new device.
         ///
         /// Run it in a terminal: it asks you to type yes.
         #[arg(long, conflicts_with_all = ["name", "force"])]

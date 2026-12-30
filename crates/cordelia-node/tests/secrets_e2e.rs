@@ -2632,3 +2632,25 @@ fn a_node_that_cannot_read_its_key_says_so_in_red() {
     assert!(!line.contains("not checked"), "{line}");
     assert!(!says.contains("does not look for"), "{says}");
 }
+
+/// `cordelia init --new-key` says that it keeps the names and the logins of
+/// `cordelia secret`, and does: a run works as before.
+#[test]
+fn a_new_key_keeps_what_secret_keeps() {
+    let (mut device, _vault) = a_device_with_a_secret();
+    let mut at = device.at_terminal(&["init", "--new-key"]);
+    at.says("It keeps the names that cordelia secret list shows, and its logins to vaults.")
+        .types("yes");
+    let said = at.done();
+    assert!(!said.contains("every secret"), "{said}");
+    device.stop();
+    device.start();
+    wait_for("healthy", &[&device], 30, || healthy(&device));
+    assert!(
+        device
+            .cli(&["secret", "list"])
+            .contains("path github, field token")
+    );
+    assert_eq!(login_files(&device), ["work.login", "work.token"]);
+    device.cli(&run_of("true"));
+}

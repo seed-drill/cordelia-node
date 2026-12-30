@@ -4038,9 +4038,10 @@ fn waits_after(
 
 /// `cordelia init --new-key`: give this device a new key (decision
 /// 2026-10-04 §5.2). Where it is one of several it first says that it
-/// has left. It keeps its memory folders and their mappings, and forgets
-/// everything else that it held of its person. It then follows no
-/// phrase.
+/// has left. It keeps its memory folders and their mappings, and what
+/// `cordelia secret` keeps (decision 2026-12-22 (secrets)): that is of this
+/// device and its vaults, and not of the phrase. It forgets everything else
+/// that it held of its person. It then follows no phrase.
 pub fn new_key(config_path: &str) -> anyhow::Result<()> {
     let at = Terminal::at()?;
     refuse_another_version(config_path)?;
@@ -4075,9 +4076,10 @@ pub fn new_key(config_path: &str) -> anyhow::Result<()> {
     }
     let agreed = at.yes(&format!(
         "This gives this device a new device ID. {leaves}\nIt keeps its memory folders and their \
-         mappings. It forgets all else that it knew of your devices. That includes the recovery \
-         phrase that it was under, every secret, and what its folders had agreed. Then it is \
-         under no recovery phrase, and you can add it as a new device."
+         mappings. It keeps the names that cordelia secret list shows, and its logins to vaults. \
+         It forgets all else that it knew of your devices. That includes the recovery phrase that \
+         it was under, and what its folders had agreed. Then it is under no recovery phrase, and \
+         you can add it as a new device."
     ))?;
     if !agreed {
         println!("{NOT_A_YES}");
