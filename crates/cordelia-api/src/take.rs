@@ -160,6 +160,10 @@ pub enum NotTaken {
     /// keys; or an entry of a key the table let go, at or below what its
     /// row kept (§2.3, rule 4; §6.3).
     SharedFull,
+    /// It is of the channel of the names of secrets, under a name that this
+    /// device holds nothing under, and it holds as many as it takes (decision
+    /// 2026-12-22 (secrets), rule 8).
+    SecretsFull,
 }
 
 /// What an entry in the personal channel, under a record's name, was as a
@@ -376,6 +380,12 @@ fn taken_as_its_own(
         },
         _ => None,
     };
+    if taker == Taker::Device
+        && its_name.as_deref() == Some(SECRETS_CHANNEL_NAME)
+        && !crate::secret_names::has_room(conn, &entry.channel, &entry.slot)?
+    {
+        return Ok(Some(Taken::Refused(NotTaken::SecretsFull)));
+    }
     let stored = entries::store(conn, entry, now)?;
     if stored == Outcome::Stored
         && let Some((secret, before)) = &file

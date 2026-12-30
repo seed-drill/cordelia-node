@@ -1059,7 +1059,7 @@ pub(crate) async fn fetch(state: &AppState, again: bool, deadline: Instant) -> W
     }
     let (mut begun, _) = state.own_channels.whole_passes();
     let mut ended_early = 0;
-    state.own_channels.asks_for_everything();
+    let _wants = state.own_channels.wants_everything();
     state.own_channels.ask_whole();
     loop {
         tokio::time::sleep(Duration::from_millis(100)).await;

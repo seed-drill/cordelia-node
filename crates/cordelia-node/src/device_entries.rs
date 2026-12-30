@@ -473,10 +473,9 @@ struct OfLink {
     /// When the channels of the names that the personal channel lists
     /// were last proved on it, all of them.
     listed_proved: Option<Instant>,
-    /// When the names of the person's secrets were last pulled on it, and how
-    /// many times a command had asked for everything by then
+    /// When the names of the person's secrets were last pulled on it
     /// ([`DeviceEntries::leaves_secrets_alone`]).
-    secrets_pulled: Option<(Instant, u64)>,
+    secrets_pulled: Option<Instant>,
     /// Whether the node was asked to make it again, because channels that
     /// the device no longer proves hold places there that its own need
     /// ([`DeviceEntries::make_again_where_full`]), and what it answered.
@@ -3426,8 +3425,13 @@ impl DeviceEntries {
         for channel in own {
             let messages = channel.kind == Kind::Messages;
             // The messages channel, or the names of the person's secrets: a
-            // pass that does not read one is as good as one that does.
-            let aside = !channel.kind.is_memory();
+            // pass that does not read one is as good as one that does. But
+            // where a change of devices waits for the pass, the names count as
+            // any channel of the person's: what this relay alone has of them
+            // would stay behind, with no word of it.
+            let counts =
+                channel.kind == Kind::Secrets && self.state.own_channels.everything_is_wanted();
+            let aside = !channel.kind.is_memory() && !counts;
             // What a pass that stops at this channel says, where the
             // device still keeps the change entry it began under.
             let stopped = aside && read_all;
@@ -3520,7 +3524,7 @@ impl DeviceEntries {
                 && channel.kind.has_versions()
                 && matches!(self.push(at, channel, Which::Carried).await, Step::Stop)
             {
-                return false;
+                return self.stopped(at, stopped);
             }
         }
         if whole {
@@ -3545,13 +3549,13 @@ impl DeviceEntries {
     /// 2026-12-22 (secrets), rule 8). **So whoever never turns secrets on pays
     /// for the proof on each connection, and for one pull in
     /// SECRETS_ASK_AGAIN_SECS,** by which a device hears of the first secret
-    /// that another device sets. A command that wants all that the relays have,
-    /// as a removal does, has it pulled in the next pass.
+    /// that another device sets. While a command waits for all that the relays
+    /// have, as a removal does, it is pulled in each pass.
     fn leaves_secrets_alone(&self, link: &Link, channel: &Own) -> bool {
-        if self.state.secrets.on() {
+        if self.state.secrets.on() || self.state.own_channels.everything_is_wanted() {
             return false;
         }
-        let (now, asked) = (self.clock.now(), self.state.own_channels.everything_asked());
+        let now = self.clock.now();
         let mut kept = lock(&self.kept);
         let of = kept.links.entry(link.id()).or_default();
         // The proof was made with nothing to send: a "no" to it stands there.
@@ -3561,13 +3565,10 @@ impl DeviceEntries {
         let alone = match of.secrets_pulled {
             // The proof was made just now, and says as much as a pull.
             None => true,
-            Some((at, then)) if then == asked => {
-                now.saturating_duration_since(at) < SECRETS_ASK_AGAIN
-            }
-            Some(_) => false,
+            Some(at) => now.saturating_duration_since(at) < SECRETS_ASK_AGAIN,
         };
         if !alone || of.secrets_pulled.is_none() {
-            of.secrets_pulled = Some((now, asked));
+            of.secrets_pulled = Some(now);
         }
         alone
     }

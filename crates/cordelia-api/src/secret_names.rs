@@ -28,21 +28,25 @@
 //! Plain functions over the node's database and the device's own key. Nothing
 //! here sends anything.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use rusqlite::Connection;
 
-use cordelia_core::protocol::{SECRETS_CHANNEL_NAME, SECRETS_MAX};
+use cordelia_core::protocol::{
+    SECRETS_CHANNEL_NAME, SECRETS_HELD_MAX, SECRETS_MAX, SECRETS_OTHERS_CARRIED_MAX,
+};
 use cordelia_core::secrets::{Kept, NotOfItsSet, Reference, SecretName};
 use cordelia_crypto::derive;
 use cordelia_crypto::entry::{CheckedEntry, Value};
 use cordelia_crypto::identity::NodeIdentity;
-use cordelia_crypto::version::Version;
+use cordelia_crypto::version::{Version, VersionEntry};
 use cordelia_storage::entries;
 use cordelia_storage::meta;
 use cordelia_storage::secrets::{self as kept, Here};
 
-use crate::person::{PersonError, in_one};
+use crate::person::{PersonError, Removes, in_one};
 use crate::publish::{self, PlannedAgainst, Published, Standing, Write};
 use crate::state::AppState;
 
@@ -57,6 +61,9 @@ pub struct Named {
     /// The key that signed it. After a change of the person's devices, that of
     /// the device that carried it. `None` for a name that is in no channel.
     pub set_by: Option<[u8; 32]>,
+    /// Whether that key brought it along from elsewhere, at a change or by a
+    /// command, and so did not set it.
+    pub brought: bool,
     /// What this device alone knows of it, where it ran or was added here.
     pub here: Option<Here>,
 }
@@ -74,6 +81,43 @@ impl Named {
             .as_ref()
             .is_some_and(|here| here.entry != self.entry)
     }
+
+    /// Whom this device has what it stands for now from. **Only a key whose own
+    /// entry says that:** where a later change of it was cut, the key that this
+    /// device saw last set another thing, and the one that signs it now brought
+    /// it along.
+    pub fn from(&self) -> Option<From> {
+        let seen = self.here.as_ref().and_then(|here| here.new.as_ref());
+        match seen.filter(|seen| seen.entry == self.entry) {
+            Some(seen) => Some(From {
+                device: seen.by,
+                at: seen.at,
+                brought: seen.brought,
+            }),
+            None => self.set_by.map(|device| From {
+                device,
+                at: self.set_at,
+                brought: self.brought,
+            }),
+        }
+    }
+}
+
+/// The device that this one has something from, and when it came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct From {
+    pub device: [u8; 32],
+    pub at: i64,
+    /// Whether that device brought it along, and did not set it.
+    pub brought: bool,
+}
+
+/// Whether `entry` brings `value` along from another entry, and did not set it:
+/// the chain of an entry that is carried begins with the value that it carries
+/// (decision 2026-10-04 §7.3).
+fn brings_along(entry: &VersionEntry, value: &Value) -> bool {
+    let first = entry.chain.iter().flatten().next();
+    first.is_some_and(|link| link.hash == value.chain_hash())
 }
 
 /// The secrets that a reader takes, and how many it passed over (rule 1).
@@ -106,6 +150,8 @@ pub(crate) struct InChannel {
     /// which key.
     pub(crate) at: i64,
     pub(crate) by: [u8; 32],
+    /// Whether that key brought it along ([`brings_along`]).
+    brought: bool,
 }
 
 /// The channel as this device stands in it, or `None` where it follows no
@@ -150,12 +196,17 @@ impl Channel {
             return Ok(None);
         };
         // They are in the order in which the store took them.
-        let first = stored.iter().find(|(entry, _)| {
+        let first = stored.iter().find_map(|(entry, at)| {
             let id = entry.id();
-            version.entries.iter().any(|one| one.id == id)
+            let one = version.entries.iter().find(|one| one.id == id)?;
+            Some((one.author, *at, brings_along(one, &version.value)))
         });
-        let first = first.map(|(entry, at)| (entry.author, *at));
-        Ok(first.map(|(by, at)| InChannel { version, at, by }))
+        Ok(first.map(|(by, at, brought)| InChannel {
+            version,
+            at,
+            by,
+            brought,
+        }))
     }
 
     pub(crate) fn slot_of(&self, name: &str) -> Result<[u8; 32], PersonError> {
@@ -198,6 +249,7 @@ impl InChannel {
             entry: self.version.value.bytes().to_vec(),
             set_at: self.at,
             set_by: Some(self.by),
+            brought: self.brought,
             here,
         })
     }
@@ -209,6 +261,7 @@ fn of_apart(apart: kept::Apart, here: Option<Here>) -> Named {
         entry: apart.entry,
         set_at: apart.set_at,
         set_by: None,
+        brought: false,
         here,
     }
 }
@@ -447,7 +500,8 @@ pub(crate) fn took(
     };
     match SecretName::of(&held.version.name) {
         Ok(name) if !held.version.value.is_delete() => {
-            kept::saw(conn, &name, held.version.value.bytes(), &held.by, now)?;
+            let from = (&held.by, held.brought);
+            kept::saw(conn, &name, held.version.value.bytes(), from, now)?;
             Ok(())
         }
         _ => Ok(()),
@@ -513,7 +567,8 @@ pub(crate) fn note_brought(
         && !version.value.is_delete()
         && let Some(from) = version.entries.first()
     {
-        kept::saw(conn, &name, version.value.bytes(), &from.author, now)?;
+        let from = (&from.author, brings_along(from, &version.value));
+        kept::saw(conn, &name, version.value.bytes(), from, now)?;
     }
     Ok(())
 }
@@ -552,34 +607,82 @@ pub fn sync(conn: &Connection) -> Result<bool, PersonError> {
     Ok(Channel::of(conn)?.is_some())
 }
 
-/// What a node does as it starts, and once an hour: bring in what a change of
-/// devices could not carry ([`crate::person::carry_secrets_again`]), and see to
-/// this device's word and to what is done ([`crate::secret_devices`]).
-pub fn try_again(state: &AppState) {
+/// What goes along with the names at a change of devices that removes
+/// `removes`, as the carry asks of each version, those held longest first
+/// (`Carry::channel`): **what came first is never pushed out by what came later.**
+///
+/// - Of the names of secrets, as many as a reader takes: `SECRETS_MAX`. And as
+///   many deletes, so that no device that was off brings a name back.
+/// - Of what stands under any other name, which a later version of Cordelia can
+///   have written, at most `SECRETS_OTHERS_CARRIED_MAX`. **Not what only a device
+///   that goes now signed there:** nothing here could delete it.
+/// - No device's word, and a mark only where it is one
+///   ([`crate::secret_devices::is_carried`]).
+pub(crate) fn goes_along(removes: &Removes) -> impl Fn(&Version) -> bool + '_ {
+    let (names, deletes, others) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let one_more = |of: &Cell<usize>, most: usize| {
+        of.set(of.get() + 1);
+        of.get() <= most
+    };
+    move |version| {
+        if !crate::secret_devices::is_carried(&version.name, |key| removes.before.contains(key)) {
+            return false;
+        }
+        if SecretName::of(&version.name).is_ok() {
+            let of_its_kind = match version.value.is_delete() {
+                true => &deletes,
+                false => &names,
+            };
+            return one_more(of_its_kind, SECRETS_MAX);
+        }
+        let mut signers = version.entries.iter().map(|entry| &entry.author);
+        !signers.all(|signer| removes.now.contains(signer))
+            && one_more(&others, SECRETS_OTHERS_CARRIED_MAX)
+    }
+}
+
+/// Whether the store takes one more name into the channel whose ID is `channel`,
+/// in `slot`: it holds something there already, or fewer than `SECRETS_HELD_MAX`
+/// names in all. A device that was taken over can sign as many as it likes, and
+/// each costs every reader. What came first is never pushed out.
+///
+/// It counts names and not entries: at a change every device signs each name
+/// again, so ten devices with a hundred names have a thousand entries.
+pub(crate) fn has_room(
+    conn: &Connection,
+    channel: &[u8; 32],
+    slot: &[u8; 32],
+) -> Result<bool, PersonError> {
+    if entries::slot_is_held(conn, channel, slot)?
+        || entries::slots_held(conn, channel)? < SECRETS_HELD_MAX
+    {
+        return Ok(true);
+    }
+    // Once a minute: there can be thousands.
+    static SAID: AtomicI64 = AtomicI64::new(0);
+    let now = chrono::Utc::now().timestamp();
+    if now.saturating_sub(SAID.swap(now, Ordering::Relaxed)) >= 60 {
+        tracing::warn!(
+            most = SECRETS_HELD_MAX,
+            "secrets: another device wrote more names than this one takes: what is above that is not kept. Run cordelia devices, and remove a device that is not yours"
+        );
+    }
+    Ok(false)
+}
+
+/// What a node does as it starts: see to this device's word, and forget what is
+/// done ([`crate::secret_devices`]).
+pub fn at_start(state: &AppState) {
     let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
     let now = chrono::Utc::now().timestamp();
-    let of_devices = crate::secret_devices::says_its_word(&conn, &state.identity, now)
+    let seen_to = crate::secret_devices::says_its_word(&conn, &state.identity, now)
         .and_then(|says| crate::secret_devices::forget_what_is_done(&conn, now).map(|()| says));
-    match of_devices {
+    match seen_to {
         Ok(true) => state.own_channels.written(),
         Ok(false) => {}
         Err(e) => {
             tracing::warn!(error = %e, "secrets: could not see to what the devices used");
         }
-    }
-    match crate::person::carry_secrets_again(&conn, &state.identity, now) {
-        Ok(0) => {}
-        Ok(names) => {
-            tracing::info!(
-                names,
-                "secrets: the names that a change left behind came over"
-            );
-            state.own_channels.written();
-        }
-        Err(e) => tracing::warn!(
-            error = %e,
-            "secrets: the names that a change left behind could not be carried"
-        ),
     }
 }
 

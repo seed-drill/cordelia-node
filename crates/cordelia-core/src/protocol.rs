@@ -3462,6 +3462,16 @@ pub const SECRETS_CHANNEL_NAME: &str = ":secrets";
 /// each connection, and one pull in ten minutes.
 pub const SECRETS_ASK_AGAIN_SECS: u64 = 600;
 
+/// The most names in [`SECRETS_CHANNEL_NAME`] that a device holds, of whatever
+/// kind (rule 8). What another device writes above that is not stored: one that
+/// was taken over can sign as many as it likes.
+pub const SECRETS_HELD_MAX: usize = 1024;
+
+/// The most that goes along at a change of devices of what stands under a name
+/// that is no secret's (rule 8). Of the names of secrets [`SECRETS_MAX`] go, and
+/// as many deletes.
+pub const SECRETS_OTHERS_CARRIED_MAX: usize = 512;
+
 /// The most bytes of a vault's name (rule 1). It names two files of the
 /// data directory.
 pub const SECRET_VAULT_NAME_MAX_BYTES: usize = 32;
@@ -5433,6 +5443,8 @@ mod tests {
         assert_eq!(SECRETS_MAX, 128);
         assert_eq!(SECRETS_CHANNEL_NAME, ":secrets");
         assert_eq!(SECRETS_ASK_AGAIN_SECS, 600);
+        assert_eq!(SECRETS_HELD_MAX, 1024);
+        assert_eq!(SECRETS_OTHERS_CARRIED_MAX, 512);
         assert_eq!(SECRET_VAULT_NAME_MAX_BYTES, 32);
         assert_eq!(SECRET_SEGMENT_MAX_BYTES, 64);
         assert_eq!(SECRET_REFERENCE_MAX_BYTES, 512);
@@ -5466,6 +5478,9 @@ mod tests {
             let names = SECRETS_MAX * ("ran ".len() + SECRET_NAME_MAX_BYTES + 1);
             let word = 1 + SECRET_DEVICE_VAULTS_MAX * vault + names;
             assert!(word == 20_793 && 2 * word < MAX_ENTRY_NAME_AND_VALUE_BYTES);
+            // After a change there is room again, whatever a device that was
+            // taken over wrote before it: for as many names as there can be.
+            assert!(2 * SECRETS_MAX + SECRETS_OTHERS_CARRIED_MAX + SECRETS_MAX < SECRETS_HELD_MAX);
             // The names of a session are among those a device reads.
             assert!(SECRET_SESSION_NAMES_MAX <= SECRETS_MAX);
         }

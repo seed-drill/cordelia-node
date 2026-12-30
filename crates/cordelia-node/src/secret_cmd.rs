@@ -123,10 +123,12 @@ struct Waits {
     to: Reference,
     /// Where it led before: `None` where that cannot be read.
     was: Option<Reference>,
-    /// The device that this one first saw the new place from, in words, and
-    /// when.
+    /// The device that this one has the new place from, in words, and when.
     by: Option<String>,
     since: Option<i64>,
+    /// Whether that device brought it along at a change of devices, and did not
+    /// set it.
+    brought: bool,
 }
 
 /// Ask the node `body` at a route of secrets, or say why it refuses, in its
@@ -183,6 +185,7 @@ fn kept_of(secret: &Value) -> Kept {
             to,
             was: place(waits),
             by: waits.get("by").map(device_says),
+            brought: waits["brought"] == true,
             since: waits["since"].as_i64(),
         }),
     }
@@ -740,12 +743,15 @@ fn accepts_says(name: &SecretName, waits: &Waits, now: i64) -> String {
         None => "a place that this version cannot read".into(),
     };
     let from = match (&waits.by, waits.since) {
-        (Some(by), Some(since)) => {
-            format!(
-                "This device first saw the new place at {}, from {by}.",
-                when(since, now)
-            )
-        }
+        (Some(by), Some(since)) if waits.brought => format!(
+            "This was brought along by {by} at {}, at a change of your devices. This device does \
+             not know which device set it.",
+            when(since, now)
+        ),
+        (Some(by), Some(since)) => format!(
+            "This device first saw the new place at {}, from {by}.",
+            when(since, now)
+        ),
         _ => "This device does not know which device changed it.".into(),
     };
     format!(
@@ -980,11 +986,16 @@ fn list_lines(answer: &Value, now: i64, written_down: bool) -> Vec<String> {
             ),
         }
         let set = when(secret["set_at"].as_i64().unwrap_or_default(), now);
+        // A device that brought it along at a change did not set it.
+        let how = match secret["brought"] == true {
+            true => "brought along",
+            false => "set",
+        };
         let set = match secret.get("set_by") {
             Some(by) if by.is_string() => {
-                format!("set by {}, on this device since {set}", device_says(by))
+                format!("{how} by {}, on this device since {set}", device_says(by))
             }
-            _ => format!("set by this device at {set}"),
+            _ => format!("{how} by this device at {set}"),
         };
         lines.push(match secret["ran_at"].as_i64() {
             Some(ran) => format!("  {set}, last used here at {}", when(ran, now)),

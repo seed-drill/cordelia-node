@@ -15274,8 +15274,8 @@ impl StandIn {
 /// **What everybody pays who never turns secrets on:** one proof on each
 /// connection, and one pull in ten minutes at a relay that holds none. Any
 /// other channel is pulled in each pass, and so is this one where secrets are
-/// on. A command that wants everything, as a removal does, has it pulled at
-/// once. No relay holds a channel for it.
+/// on. While a command waits for everything, as a removal does, it is pulled in
+/// each pass too. No relay holds a channel for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_person_with_no_secrets_pays_for_a_proof_and_little_more() {
     let (stand_in, relay) = (StandIn::started().await, relay_started("relay", None));
@@ -15299,11 +15299,14 @@ async fn a_person_with_no_secrets_pays_for_a_proof_and_little_more() {
         }
         assert_eq!(stand_in.asked_of(&secrets), (1, pulls));
     }
-    device.state.own_channels.asks_for_everything();
+    let wants = device.state.own_channels.wants_everything();
     for _ in 0..3 {
         device.passes().await;
     }
-    assert_eq!(stand_in.asked_of(&secrets), (1, 3));
+    assert_eq!(stand_in.asked_of(&secrets), (1, 5));
+    drop(wants);
+    device.passes().await;
+    assert_eq!(stand_in.asked_of(&secrets), (1, 5));
     // On a real relay: the phrase's channel, the personal channel, and the one
     // of this device's own key.
     assert_eq!(channels_at(&relay), 3);
@@ -15315,7 +15318,54 @@ async fn a_person_with_no_secrets_pays_for_a_proof_and_little_more() {
     for _ in 0..3 {
         device.passes().await;
     }
-    assert_eq!(stand_in.asked_of(&secrets), (1, 6));
+    assert_eq!(stand_in.asked_of(&secrets), (1, 8));
+}
+
+/// **In a pass that a change of devices waits for, the names of secrets count as
+/// any channel of the person's** (rule 8): where a relay does not hand them, or
+/// stops before what was carried there is sent, the pass is short, and the
+/// command says so. In any other pass neither makes it short: no status turns on
+/// them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_that_a_change_waits_for_counts_the_names_of_secrets() {
+    for (stops, wanted) in [(false, false), (false, true), (true, false), (true, true)] {
+        let relay = StandIn::started().await;
+        let mut device = Device::new("laptop");
+        device.makes_the_phrase(&phrase());
+        device.state.secrets.set(true);
+        device.adds_a_secret("github");
+        device.changes(&phrase(), &[&device], &[]);
+        let secrets = device.channel(SECRETS_CHANNEL_NAME);
+        let (clock, mut pushed) = (device.clock.clone(), false);
+        relay.hook(move |request| match request {
+            WireMessage::EntryPull(pull) if pull.channel == secrets && !stops => Some(Say::Reset),
+            WireMessage::EntryPush(_)
+                if of_channels(std::slice::from_ref(request)) == [secrets] =>
+            {
+                // The leave runs out as it is in hand, and no show gives another.
+                pushed = true;
+                clock.run_ahead(Duration::from_secs(SHOW_LEAVE_SECS));
+                Some(Say::Reset)
+            }
+            WireMessage::EntryShow(_) | WireMessage::EntryShowShort(_) if pushed => {
+                Some(Say::NotAShow)
+            }
+            _ => None,
+        });
+        device.connects_to("relay", relay.port, relay.key).await;
+        let wants = wanted.then(|| device.state.own_channels.wants_everything());
+        device.passes().await;
+        assert_eq!(asked_of(&relay, &secrets), (1, 1, usize::from(stops)));
+        let own = &device.state.own_channels;
+        assert_eq!(own.whole_passes().1, 1);
+        assert_eq!(own.last_short_pass() > 0, wanted, "{stops} {wanted}");
+        assert_eq!(
+            own.last_pass_read_all_at("relay") == 0,
+            wanted,
+            "{stops} {wanted}"
+        );
+        drop(wants);
+    }
 }
 
 /// **A device with secrets off holds the names all the same** (rules 8 and 10).

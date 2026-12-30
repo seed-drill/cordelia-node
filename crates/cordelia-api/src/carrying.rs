@@ -584,7 +584,7 @@ pub(crate) async fn fetched_new(state: &AppState, deadline: Instant) -> NewRead 
     }
     let (begun, _) = own.whole_passes();
     let mut asked_after = begun;
-    own.asks_for_everything();
+    let _wants = own.wants_everything();
     own.ask_whole();
     let mut until = deadline;
     let mut again = Instant::now() + Duration::from_secs(OUTBOX_FLUSH_INTERVAL_SECS);
@@ -1020,14 +1020,14 @@ pub async fn carry_name(
         (left_secrets(&conn)?, person::who_counts(&conn)?)
     };
     if left.is_empty() {
+        // Nothing can be read of what a change left behind any more.
+        if name == SECRETS_CHANNEL_NAME {
+            person::secrets_were_carried(&db(state))?;
+        }
         done.nothing = Some(HOLDS_NO_LEFT_SECRET.into());
         return Ok(done);
     }
     done.held_anew = holds(state, name)?;
-    // What a change left behind in this device's own store comes first.
-    if name == SECRETS_CHANNEL_NAME {
-        crate::secret_names::try_again(state);
-    }
 
     // What the relays hold of the new channel is fetched first: what a
     // version is judged against is what the new channel holds now. Where
@@ -1047,6 +1047,13 @@ pub async fn carry_name(
     let mut read: Vec<(WasRead, Option<carry::Generation>)> = Vec::new();
     let generations = read_generations(state, name, &left, deadline).await?;
     done.short = fell_short(generations.iter().flat_map(|of| &of.said));
+    // Each generation was handed to its end by a relay, or no relay holds any
+    // of it: what a change left behind is as well here as it can be.
+    let was_read = |of: &Generation| {
+        let mut said = of.said.iter().map(|at| at["read"].as_str());
+        said.any(|read| matches!(read, Some("whole" | NOT_HELD)))
+    };
+    let all_were_read = generations.iter().all(was_read);
     for generation in generations {
         done.read_all &= generation.read_all();
         let was = carry::read(
@@ -1091,6 +1098,9 @@ pub async fn carry_name(
                 done.tally.count(&version.name, brought);
             }
         }
+    }
+    if name == SECRETS_CHANNEL_NAME && all_were_read {
+        person::secrets_were_carried(&db(state))?;
     }
     if done.tally.carried > 0 {
         state.own_channels.written();

@@ -79,7 +79,7 @@
 //! to a relay by a rule of its own (§7.3). What it kept of each relay for
 //! a channel that it left goes with the channel.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Connection;
 use zeroize::{Zeroize, Zeroizing};
@@ -3104,7 +3104,6 @@ fn come_to(
             statement: from.number,
             to: to.number,
             now,
-            again: false,
         };
         // What the personal channel that is left lists, as this device
         // held it, is noted before the store drops it: a name that no
@@ -3152,17 +3151,19 @@ fn come_to(
         // The names of the person's secrets, by themselves. What a device that
         // goes now was the last to set is read first (decision 2026-12-22
         // (secrets), rule 9).
+        let goes_now = |key: &&[u8; 32]| !leaving.removes(key);
+        let removes = Removes {
+            before: leaving.removed.clone(),
+            now: statement.removed.iter().filter(goes_now).copied().collect(),
+        };
         set_by_the_removed = by_itself(conn, || {
-            let goes = |key: &&[u8; 32]| !leaving.removes(key);
-            let removed: Vec<[u8; 32]> = statement.removed.iter().filter(goes).copied().collect();
-            crate::secret_devices::set_by(conn, &removed, &counting)
+            crate::secret_devices::set_by(conn, &removes.now, &counting)
         })?
         .unwrap_or_else(|e| {
             tracing::error!(error = %e, "secrets: could not read what a removed device set");
             Vec::new()
         });
-        let removed = |key: &[u8; 32]| leaving.removes(key);
-        secrets_come_along(conn, &carry, (&from, &to), &counting, removed, &cuts)?;
+        secrets_come_along(conn, &carry, (&from, &to), &counting, &removes, &cuts)?;
         // Nothing of messages is carried (decision 2026-10-09 §9.1): what
         // the store holds of the messages channel that is left goes, as
         // every old channel's does, and what was kept of each relay for it.
@@ -3529,29 +3530,12 @@ struct Carry<'a> {
     /// a move, the same or below it.
     to: u64,
     now: i64,
-    /// Whether the device came to the new generation before, and may hold
-    /// something of the new channel ([`carry_secrets_again`]).
-    again: bool,
 }
 
 impl Carry<'_> {
     /// `rev` as this carry carries it ([`carried_rev`]).
     fn renumbered(&self, rev: u64) -> Option<u64> {
         carried_rev(rev, self.statement, self.to)
-    }
-
-    /// Store `entry`, which carries a version. Says whether the store took it:
-    /// where the device came to this generation before, what it wrote there
-    /// itself since stays.
-    fn stores(&self, conn: &Connection, entry: &CheckedEntry) -> Result<bool, PersonError> {
-        match entries::store(conn, entry, self.now)? {
-            Outcome::Stored => Ok(true),
-            _ if self.again => Ok(false),
-            _ => Err(PersonError::Held(
-                "the store holds an entry of this device's in a generation it has not come to"
-                    .into(),
-            )),
-        }
     }
 
     /// Carry one channel: each slot's current version, as the device's
@@ -3606,8 +3590,11 @@ impl Carry<'_> {
                     continue;
                 };
                 let entry = carried_entry_at(self.identity, to, target, rev)?;
-                if !self.stores(conn, &entry)? {
-                    continue;
+                if entries::store(conn, &entry, self.now)? != Outcome::Stored {
+                    return Err(PersonError::Held(
+                        "the store holds an entry of this device's in a generation it has not come to"
+                            .into(),
+                    ));
                 }
                 self.arrivals_carried(conn, from, to, &slot, (target, &entry))?;
                 carried += 1;
@@ -3628,8 +3615,11 @@ impl Carry<'_> {
                 continue;
             };
             let entry = carried_entry_at(self.identity, to, &version, rev)?;
-            if !self.stores(conn, &entry)? {
-                continue;
+            if entries::store(conn, &entry, self.now)? != Outcome::Stored {
+                return Err(PersonError::Held(
+                    "the store holds an entry of this device's in a generation it has not come to"
+                        .into(),
+                ));
             }
             if cut.is_some() {
                 self.arrivals_carried(conn, from, to, &slot, (&version, &entry))?;
@@ -3736,39 +3726,29 @@ impl Carry<'_> {
 
 // ── The names of a person's secrets ──────────────────────────────────
 
-/// A channel of `:secrets` that a change of devices left behind.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct LeftBehind {
-    /// The channel's ID, in hex.
-    channel: String,
-    /// The keys that counted under the statement that was left, in hex.
-    counted: Vec<String>,
-    /// The keys that it listed as removed, in hex.
-    removed: Vec<String>,
-}
-
-fn left_behind(conn: &Connection) -> Result<Vec<LeftBehind>, PersonError> {
-    Ok(meta::get(conn, meta::SECRETS_NOT_CARRIED)?
-        .and_then(|kept| serde_json::from_str(&kept).ok())
-        .unwrap_or_default())
-}
-
-fn keep_left_behind(conn: &Connection, all: &[LeftBehind]) -> Result<(), PersonError> {
-    if all.is_empty() {
-        meta::remove(conn, meta::SECRETS_NOT_CARRIED)?;
-        return Ok(());
-    }
-    let kept = serde_json::to_string(all)
-        .map_err(|e| PersonError::Held(format!("the secrets left behind: {e}")))?;
-    meta::set(conn, meta::SECRETS_NOT_CARRIED, &kept)?;
-    Ok(())
-}
-
-/// The channels of `:secrets` that a change of devices left behind, by their
-/// IDs: this device tries to carry them again.
+/// The channels of `:secrets` that a change of devices could not bring along, by
+/// their IDs. **Nothing is sent of one:** its secret is of a generation that was
+/// left, and a removed device can hold it.
 pub fn secrets_left_behind(conn: &Connection) -> Result<Vec<[u8; 32]>, PersonError> {
-    let id = |one: LeftBehind| hex::decode(one.channel).ok()?.try_into().ok();
-    Ok(left_behind(conn)?.into_iter().filter_map(id).collect())
+    let left: Vec<String> = meta::get(conn, meta::SECRETS_NOT_CARRIED)?
+        .and_then(|kept| serde_json::from_str(&kept).ok())
+        .unwrap_or_default();
+    let id = |one: &String| hex::decode(one).ok()?.try_into().ok();
+    Ok(left.iter().filter_map(id).collect())
+}
+
+/// A person had `:secrets` carried by command, and what the relays have of it
+/// was read: nothing more is said of what a change left behind, and it goes from
+/// the store.
+pub(crate) fn secrets_were_carried(conn: &Connection) -> Result<(), PersonError> {
+    in_one(conn, || {
+        for channel in secrets_left_behind(conn)? {
+            entries::remove_channel(conn, &channel)?;
+            kept_rows::forget_channel(conn, &channel)?;
+        }
+        meta::remove(conn, meta::SECRETS_NOT_CARRIED)?;
+        Ok(())
+    })
 }
 
 /// Do `work` by itself, inside a transaction of the caller's: where it fails,
@@ -3794,128 +3774,57 @@ fn by_itself<T>(
 ///
 /// **A fault in them holds up no change:** a change can be a removal. Where the
 /// carry of this one channel fails, it is undone, and the change is applied all
-/// the same. What the store holds of the channel then stays, with who counted,
-/// and is carried later ([`carry_secrets_again`]).
+/// the same. **Nothing tries again by itself:** what was added since could be
+/// put back to what it was. A status and `cordelia secret list` say so, and name
+/// the command that copies the names from the relays. A name that no relay had
+/// is lost then.
 fn secrets_come_along(
     conn: &Connection,
     carry: &Carry,
     (from, to): (&Generation, &Generation),
     counting: &Counting,
-    was_removed: impl Fn(&[u8; 32]) -> bool,
+    removes: &Removes,
     cuts: &crate::cut::Cuts,
 ) -> Result<(), PersonError> {
     let counts = |key: &[u8; 32]| counting.counts(key);
     let carried = by_itself(conn, || {
-        carry_secrets(conn, carry, (from, to), counts, &was_removed, cuts)
+        let old = derive::own_secret(&from.secret, SECRETS_CHANNEL_NAME)?;
+        let new = derive::own_secret(&to.secret, SECRETS_CHANNEL_NAME)?;
+        let own = carry.identity.public_key();
+        let cut = crate::arrivals::cut_of_channel(conn, &own, &old, cuts)?;
+        let goes = crate::secret_names::goes_along(removes);
+        carry.channel(conn, &old, &new, counts, goes, Some(&cut))
     })?;
     let Err(why) = carried else {
         return Ok(());
     };
     tracing::error!(
         error = %why,
-        "secrets: a change of devices is applied, and the names of the secrets did not come along: they are tried again"
+        "secrets: a change of devices is applied, and the names of the secrets did not come along: copy them from the relays with cordelia sync carry :secrets"
     );
-    let left = by_itself(conn, || {
-        let mut all = left_behind(conn)?;
-        let secret = derive::own_secret(&from.secret, SECRETS_CHANNEL_NAME)?;
-        let counted = counting.known().into_iter().filter(|key| counts(key));
-        let removed = held_rows::removed_keys(conn)?
-            .into_iter()
-            .filter(|key| was_removed(key));
-        all.push(LeftBehind {
-            channel: hex::encode(derive::channel_id(&secret)?),
-            counted: counted.map(hex::encode).collect(),
-            removed: removed.map(hex::encode).collect(),
-        });
-        keep_left_behind(conn, &all)
+    let channel = derive::channel_id(&derive::own_secret(&from.secret, SECRETS_CHANNEL_NAME)?)?;
+    let noted = by_itself(conn, || {
+        let mut all = secrets_left_behind(conn)?;
+        all.push(channel);
+        let all: Vec<String> = all.iter().map(hex::encode).collect();
+        let all = serde_json::to_string(&all)
+            .map_err(|e| PersonError::Held(format!("the secrets left behind: {e}")))?;
+        meta::set(conn, meta::SECRETS_NOT_CARRIED, &all)?;
+        Ok(())
     })?;
-    if let Err(e) = left {
-        tracing::error!(error = %e, "secrets: could not note that they are to be tried again");
+    if let Err(e) = noted {
+        tracing::error!(error = %e, "secrets: could not note that the names were left behind");
     }
     Ok(())
 }
 
-/// The one carry of the names of secrets. `was_removed` says whether a key was
-/// listed as removed already in the generation that is left: a mark of another
-/// is none ([`crate::secret_devices::is_carried`]).
-fn carry_secrets(
-    conn: &Connection,
-    carry: &Carry,
-    (from, to): (&Generation, &Generation),
-    counts: impl Fn(&[u8; 32]) -> bool,
-    was_removed: impl Fn(&[u8; 32]) -> bool,
-    cuts: &crate::cut::Cuts,
-) -> Result<usize, PersonError> {
-    let old = derive::own_secret(&from.secret, SECRETS_CHANNEL_NAME)?;
-    let new = derive::own_secret(&to.secret, SECRETS_CHANNEL_NAME)?;
-    let own = carry.identity.public_key();
-    let cut = crate::arrivals::cut_of_channel(conn, &own, &old, cuts)?;
-    let goes = |version: &Version| crate::secret_devices::is_carried(&version.name, &was_removed);
-    let (carried, _) = carry.channel(conn, &old, &new, counts, goes, Some(&cut))?;
-    Ok(carried)
-}
-
-/// Carry the names of secrets that a change of devices left behind
-/// ([`secrets_come_along`]), into the generation that the device is in now.
-/// Returns how many came. What the device wrote under a name since stays.
-///
-/// Where the secret of that change is forgotten, after 90 days, nothing can be
-/// read of it any more, and it goes.
-pub fn carry_secrets_again(
-    conn: &Connection,
-    identity: &NodeIdentity,
-    now: i64,
-) -> Result<usize, PersonError> {
-    let mut all = left_behind(conn)?;
-    if all.is_empty() {
-        return Ok(0);
-    }
-    let Ok(standing) = crate::publish::Standing::to_write(conn) else {
-        return Ok(0);
-    };
-    in_one(conn, || {
-        let to = Generation {
-            number: standing.number(),
-            secret: standing.secret,
-        };
-        let cuts = crate::cut::Cuts::read(conn)?;
-        let mut left: HashMap<String, Generation> = HashMap::new();
-        for one in held_rows::secrets(conn)? {
-            let secret = derive::own_secret(&one.secret, SECRETS_CHANNEL_NAME)?;
-            let from = Generation {
-                number: one.number,
-                secret: one.secret,
-            };
-            left.insert(hex::encode(derive::channel_id(&secret)?), from);
-        }
-        let mut carried = 0;
-        for one in all.drain(..) {
-            match left.get(&one.channel) {
-                Some(from) => {
-                    let carry = Carry {
-                        identity,
-                        statement: from.number,
-                        to: to.number,
-                        now,
-                        again: true,
-                    };
-                    let counts = |key: &[u8; 32]| one.counted.contains(&hex::encode(key));
-                    let was_removed = |key: &[u8; 32]| one.removed.contains(&hex::encode(key));
-                    let between = (from, &to);
-                    carried += carry_secrets(conn, &carry, between, counts, was_removed, &cuts)?;
-                }
-                None => {
-                    let channel = hex::decode(&one.channel).ok();
-                    if let Some(channel) = channel.and_then(|id| id.try_into().ok()) {
-                        entries::remove_channel(conn, &channel)?;
-                        kept_rows::forget_channel(conn, &channel)?;
-                    }
-                }
-            }
-        }
-        keep_left_behind(conn, &[])?;
-        Ok(carried)
-    })
+/// What a change removes, for what goes along with the names of secrets.
+pub(crate) struct Removes {
+    /// The keys that were listed as removed already in the generation that is
+    /// left.
+    pub(crate) before: Vec<[u8; 32]>,
+    /// Those that this change removes.
+    pub(crate) now: Vec<[u8; 32]>,
 }
 
 /// The entry that carries `version` into the channel whose secret is `to`

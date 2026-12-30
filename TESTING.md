@@ -189,7 +189,9 @@ version that knows nothing of the channel of the names of secrets.
 `secrets_e2e.rs` runs it beside this build in
 `a_device_of_beta_1_says_nothing_of_the_names_of_secrets` (decision 2026-12-22
 (secrets), rule 8). Where it is not set, the test says so and passes without
-running, in CI too.
+running, and in CI it fails. CI downloads the release's binary and checks its
+SHA-256, which stand in `VERSION_BETA_1` and `VERSION_BETA_1_SHA256` in
+`.github/workflows/ci.yml`. They stay as they are at a release.
 
 The two values change together: when the version before is to be
 another, set `VERSION_BEFORE` to its tag and `VERSION_BEFORE_SHA256` to

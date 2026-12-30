@@ -149,11 +149,8 @@ pub(crate) fn carry(
 }
 
 /// `cordelia sync carry [<name>]`: with a name, that name; with none,
-/// every name that this device holds, and last the names of the person's
-/// secrets (decision 2026-12-22 (secrets), rule 8). Of those it says nothing,
-/// and nothing fails by them: `cordelia secret list` has them.
+/// every name that this device holds.
 fn of_the_keys_that_count(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
-    let every = name.is_none();
     let names: Vec<String> = match name {
         Some(name) => vec![name],
         None => {
@@ -169,30 +166,27 @@ fn of_the_keys_that_count(config_path: &str, name: Option<String>) -> anyhow::Re
                     "This device has no name. Run cordelia sync carry <name> to copy one over by \
                      its name. Run cordelia devices to see the names that no device lists yet."
                 );
+                return Ok(());
             }
             held
         }
     };
-    if !names.is_empty() {
-        println!(
-            "Cordelia now asks the relays for what your devices sent before each change of the last \
+    println!(
+        "Cordelia now asks the relays for what your devices sent before each change of the last \
          90 days. It reads only the changes that this device was in. This takes up to {} for \
          each name...",
-            minutes(CARRY_READ_MAX_SECS)
-        );
-    }
-    let carries = |name: &str| {
-        let asked = json!({ "name": name });
-        api_post_within(config_path, "/api/v1/carry", asked, Some(CARRY_WAITS))
-    };
+        minutes(CARRY_READ_MAX_SECS)
+    );
     for name in names {
-        let done = carries(&name)?;
+        let done = api_post_within(
+            config_path,
+            "/api/v1/carry",
+            json!({ "name": name }),
+            Some(CARRY_WAITS),
+        )?;
         for line in carried_lines(&done).into_iter().chain(the_rest_says(&done)) {
             println!("{line}");
         }
-    }
-    if every && let Err(e) = carries(SECRETS_CHANNEL_NAME) {
-        tracing::debug!(error = %e, "the names of secrets were not carried");
     }
     Ok(())
 }

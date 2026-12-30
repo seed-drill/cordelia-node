@@ -207,9 +207,9 @@ const OUT_OF_REACH: &str = "Cordelia can write nothing more under that name unti
 
 /// What is said where a change of the person's devices did not bring the names
 /// of their secrets along (rule 8).
-pub const LEFT_BEHIND: &str = "The names of your secrets did not all come along at the last change \
-                               of your devices. Cordelia tries again each hour. To copy them from \
-                               your relays now, run cordelia sync carry :secrets.";
+pub const LEFT_BEHIND: &str = "The names of your secrets did not come along at a change of your \
+                               devices. To copy them from your relays, run cordelia sync carry \
+                               :secrets.";
 
 const NOT_AS_SHOWN: &str = "The secret changed while this command ran, so nothing was changed. \
                             Run the same command again, and look at what it shows.";
@@ -262,7 +262,7 @@ fn known(state: &AppState, conn: &Connection, rows: &Rows) -> Result<(), ApiErro
 /// name that ran here (rule 9). Returns whether there is a word to send.
 ///
 /// A fault in writing the word stops nothing: it is logged, and the node writes
-/// it later ([`names::try_again`]).
+/// it with the next, or as it starts ([`names::at_start`]).
 fn has_logins(state: &AppState, conn: &Connection, logins: &[LoginTo]) -> Result<bool, ApiError> {
     for login in logins {
         let vault = VaultName::of(&login.vault).map_err(not_of_its_set)?;
@@ -326,7 +326,8 @@ fn device(state: &AppState, conn: &Connection, key: &[u8; 32]) -> Result<Value, 
 
 /// One secret, as a command shows it or runs it. **One that waits for a yes
 /// says so** (rule 8), with what it stood for when it last ran or was added
-/// here, and the device that this one first saw the new under.
+/// here, and the device that this one has the new from: that set it, or that
+/// `brought` it along ([`Named::from`]).
 fn shown(state: &AppState, conn: &Connection, secret: &Named) -> Result<Value, ApiError> {
     let here = secret.here.as_ref();
     let mut shown = json!({
@@ -337,13 +338,15 @@ fn shown(state: &AppState, conn: &Connection, secret: &Named) -> Result<Value, A
     stands_for(&mut shown, &secret.kept());
     if let Some(by) = &secret.set_by {
         shown["set_by"] = device(state, conn, by)?;
+        shown["brought"] = secret.brought.into();
     }
     if let Some(here) = here.filter(|_| secret.waits()) {
         let mut waits = json!({});
         stands_for(&mut waits, &Kept::read(&here.entry));
-        if let Some(new) = &here.new {
-            waits["by"] = device(state, conn, &new.by)?;
-            waits["since"] = new.at.into();
+        if let Some(from) = secret.from() {
+            waits["by"] = device(state, conn, &from.device)?;
+            waits["since"] = from.at.into();
+            waits["brought"] = from.brought.into();
         }
         shown["waits"] = waits;
     }
@@ -695,7 +698,8 @@ pub async fn ran(
 
 /// `POST /api/v1/secrets/names`: the names that a session starts with, at
 /// most `SECRET_SESSION_NAMES_MAX`, and how many more there are (rule 6).
-/// Only those that this version runs.
+/// Only those that this version runs, and that wait for no yes: a run gets none
+/// of the others.
 pub async fn names(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -708,7 +712,7 @@ pub async fn names(
     let runs: Vec<&str> = listed
         .secrets
         .iter()
-        .filter(|secret| matches!(secret.kept(), Ok(Kept::Vault(_))))
+        .filter(|secret| matches!(secret.kept(), Ok(Kept::Vault(_))) && !secret.waits())
         .map(|secret| secret.name.as_str())
         .collect();
     let first = &runs[..runs.len().min(SECRET_SESSION_NAMES_MAX)];
@@ -780,6 +784,15 @@ mod tests {
 
     fn key() -> CheckKey {
         CheckKey::of([7; 32])
+    }
+
+    /// A login to the vault `work` that was made a moment ago.
+    fn login(accessor: &str) -> Value {
+        json!({ "vault": "work", "accessor": accessor, "ends": now() + 3600 })
+    }
+
+    fn known(accessor: &str, whose: &[&str]) -> Value {
+        json!({ "login": login(accessor), "rows": rows(whose) })
     }
 
     /// The rows of an invented value of each.
@@ -872,7 +885,7 @@ mod tests {
                 }),
             ),
             ("accept", json!({ "name": "github", "to": at("a") })),
-            ("known", json!(rows(&["login/work"]))),
+            ("known", known("A1", &["login/work"])),
             ("names", json!({})),
         ] {
             let (status, answer) = asks(&node, path, body).await;
@@ -971,8 +984,8 @@ mod tests {
     async fn a_stopped_file_is_listed_and_let_go_with_secrets_off_too() {
         let (node, _dir) = node(true);
         assert_eq!(asks(&node, "add", adds("github", "a")).await.0, 200);
-        let known = rows(&["login/work"]);
-        assert_eq!(asks(&node, "known", json!(known)).await.0, 200);
+        let known = known("A1", &["login/work"]);
+        assert_eq!(asks(&node, "known", known).await.0, 200);
         for (name, whose) in [("a.md", "github"), ("b.md", "login/work")] {
             let file = crate::leaks::File::of("/memory", name);
             let text = format!("{whose}, an invented value of 24 bytes or more");
@@ -1147,11 +1160,15 @@ mod tests {
         for path in ["a", "elsewhere"] {
             assert_eq!(asks(&node, "ran", ran(path)).await.0, 409, "{path}");
         }
+        // No session begins with it: an agent could not use it.
+        let session = async || asks(&node, "names", json!({})).await.1;
+        assert_eq!(session().await, json!({ "names": [], "more": 0 }));
         let accept = |path: &str| json!({ "name": "github", "to": at(path) });
         assert_eq!(asks(&node, "accept", accept("a")).await.0, 409);
         assert_eq!(asks(&node, "accept", accept("elsewhere")).await.0, 200);
         assert_eq!(asks(&node, "accept", accept("elsewhere")).await.0, 409);
         assert_eq!(asks(&node, "ran", ran("elsewhere")).await.0, 200);
+        assert_eq!(session().await["names"], json!(["github"]));
         let (_, answer) = asks(&node, "list", json!({})).await;
         assert_eq!(answer["secrets"][0].get("waits"), None, "{answer}");
         // What it has still to send is said here, and nowhere else.
@@ -1230,5 +1247,85 @@ mod tests {
         assert_eq!((status, &answer["sync"]), (200, &json!(true)), "{answer}");
         let (_, answer) = asks(&node, "references", json!({ "names": ["postgres"] })).await;
         assert_eq!(answer["secrets"][0]["at"], at("postgres"));
+    }
+
+    /// **What a removed device used is shown, and marked as done, over the local
+    /// API** (rule 9), with secrets off too (rule 10): each part as the list of a
+    /// person needs it. The status has the vault and the device until then, and
+    /// nothing after. What a run and a login say of themselves is checked, and
+    /// goes into this device's own word.
+    #[actix_web::test]
+    async fn what_a_removed_device_used_is_shown_and_marked_with_secrets_off() {
+        use crate::several::Several;
+        let mut s = Several::of_one_person(3);
+        let work = VaultName::of("work").unwrap();
+        for (n, accessor) in [(1, "Phone1"), (2, "Laptop1"), (2, "Phone1")] {
+            let (now, on) = (s.tick(), &s[n]);
+            let ends = i64::MAX;
+            secret_devices::logged_in(&on.conn, &work, accessor, ends, now).unwrap();
+            secret_devices::says_its_word(&on.conn, &on.identity, now).unwrap();
+        }
+        s.meet(&[0, 1, 2]);
+        s.now += 24 * 60 * 60;
+        s.change(0, &[0, 1], &[2]);
+        let named = |s: &Several, n: usize| look::device_shown(&s[0].conn, &s.key(n)).unwrap();
+        let (phone, laptop) = (named(&s, 1), named(&s, 2));
+        let state = crate::several::state_of(s.machines.remove(0));
+        state.secrets.set(true);
+        state
+            .secrets
+            .leaks
+            .open(&state.db.lock().unwrap(), Some(key()))
+            .unwrap();
+        let node = web::Data::new(state);
+        // A login of its own, a name that is added, and one that ran.
+        assert_eq!(
+            asks(&node, "known", known("Own1", &["login/work"])).await.0,
+            200
+        );
+        assert_eq!(asks(&node, "add", adds("github", "a")).await.0, 200);
+        let ran = |login: Value| {
+            json!({ "names": [{ "name": "github", "at": at("a"), "short": false }],
+                    "logins": [login], "rows": rows(&["github"]) })
+        };
+        for bad in [
+            json!({ "vault": "Work", "accessor": "A1", "ends": 5 }),
+            json!({ "vault": "work", "accessor": "a;id", "ends": 5 }),
+            json!({ "vault": "work", "accessor": "A1", "ends": -5 }),
+        ] {
+            assert_eq!(asks(&node, "ran", ran(bad)).await.0, 400);
+        }
+        assert_eq!(asks(&node, "ran", ran(login("Laptop1"))).await.0, 200);
+
+        node.secrets.set(false);
+        let (status, answer) = asks(&node, "to-do", json!({})).await;
+        let one = json!([{ "name": "github", "at": at("a") }]);
+        assert_eq!(
+            (status, &answer["vaults"]),
+            (
+                200,
+                &json!([{
+                    "vault": "work", "devices": [laptop],
+                    "logins": [
+                        { "accessor": "Laptop1", "also": [null] },
+                        { "accessor": "Phone1", "also": [phone.named()] },
+                    ],
+                    "ran": [], "others": one, "check": [], "not_copied": [],
+                }])
+            )
+        );
+        let used = || used_by_the_removed(&node.db.lock().unwrap()).unwrap();
+        assert_eq!(used(), [json!({ "vault": "work", "devices": [laptop] })]);
+        let done = |vault: &str, key: &str| json!({ "vault": vault, "devices": [key] });
+        assert_eq!(asks(&node, "done", done("Work", &laptop.key)).await.0, 400);
+        assert_eq!(asks(&node, "done", done("work", "nobody")).await.0, 400);
+        // Of a device that is not removed nothing is marked.
+        assert_eq!(asks(&node, "done", done("work", &phone.key)).await.0, 200);
+        assert_eq!(used().len(), 1);
+        let marked = asks(&node, "done", done("work", &laptop.key)).await;
+        assert_eq!(marked, (200, json!({ "sync": true })));
+        assert!(used().is_empty());
+        let (_, answer) = asks(&node, "to-do", json!({})).await;
+        assert_eq!(answer["vaults"], json!([]));
     }
 }

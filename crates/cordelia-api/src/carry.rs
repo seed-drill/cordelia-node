@@ -253,8 +253,8 @@ fn bring_named(
     in_one(conn, || {
         let standing = Standing::to_write(conn)?;
         let secret = standing.name_secret(conn, name)?;
-        if is_of_its_generation(name, version) {
-            return Ok(Brought::Held);
+        if let Some(left) = left_of_the_secrets(conn, name, &standing, &secret, version)? {
+            return Ok(left);
         }
         let judging = Judging { rule, named, now };
         if let Some(left) = judged(conn, identity, &standing, &secret, version, &judging)? {
@@ -314,11 +314,40 @@ pub fn bring_by_word(
     })
 }
 
-/// Whether `version`, in the channel of `name`, is a device's own word of what
-/// it used at a vault, or a mark of what is done there (decision 2026-12-22
-/// (secrets), rule 9): no carry by command, and no look, brings one in.
-fn is_of_its_generation(name: &str, version: &Version) -> bool {
-    name == SECRETS_CHANNEL_NAME && !crate::secret_devices::is_carried(&version.name, |_| false)
+/// Why `version`, of the channel of `name`, stays out, where that is the channel
+/// of the names of secrets and it does (decision 2026-12-22 (secrets), rules 8
+/// and 9):
+/// - a device's own word of what it used at a vault, or a mark of what is done
+///   there: each is of its generation;
+/// - **a name that the new channel has a word on,** a delete too: what a person
+///   set since is not put back to where it pointed before;
+/// - one past what the channel holds.
+fn left_of_the_secrets(
+    conn: &Connection,
+    name: &str,
+    standing: &Standing,
+    secret: &[u8; 32],
+    version: &Version,
+) -> Result<Option<Brought>, PersonError> {
+    if name != SECRETS_CHANNEL_NAME {
+        return Ok(None);
+    }
+    if !crate::secret_devices::is_carried(&version.name, |_| false) {
+        return Ok(Some(Brought::Held));
+    }
+    let slot = standing.slot(conn, secret, &version.name)?;
+    if let Some(is) = &slot.current {
+        return Ok(Some(match is.value == version.value {
+            true => Brought::Held,
+            false => Brought::Higher,
+        }));
+    }
+    let (channel, slot) = (
+        derive::channel_id(secret)?,
+        slot_id(&derive::slot_key(secret)?, &version.name),
+    );
+    let has_room = crate::secret_names::has_room(conn, &channel, &slot)?;
+    Ok((!has_room).then_some(Brought::Held))
 }
 
 /// What [`bring`] would do with `version`, with nothing written: for a
@@ -334,8 +363,8 @@ pub fn would_bring(
 ) -> Result<Brought, PersonError> {
     let standing = Standing::to_write(conn)?;
     let secret = standing.name_secret(conn, name)?;
-    if is_of_its_generation(name, version) {
-        return Ok(Brought::Held);
+    if let Some(left) = left_of_the_secrets(conn, name, &standing, &secret, version)? {
+        return Ok(left);
     }
     // Judged as late as any time: what the cut leaves out then, it leaves
     // out at any later carry.

@@ -98,15 +98,22 @@ pub struct New {
     /// The key that this device first saw it under. A carry signs every name
     /// again, so who signed it last says nothing.
     pub by: [u8; 32],
+    /// Whether that key brought it along from another entry, and did not set it.
+    pub brought: bool,
     /// When, in seconds.
     pub at: i64,
 }
 
-const COLUMNS: &str = "name, entry, ran_at, short, new_entry, new_by, new_at";
+const COLUMNS: &str = "name, entry, ran_at, short, new_entry, new_by, new_brought, new_at";
 
 fn here_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Here)> {
-    let new = match (row.get(4)?, row.get(5)?, row.get(6)?) {
-        (Some(entry), Some(by), Some(at)) => Some(New { entry, by, at }),
+    let new = match (row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?) {
+        (Some(entry), Some(by), Some(brought), Some(at)) => Some(New {
+            entry,
+            by,
+            brought,
+            at,
+        }),
         _ => None,
     };
     let here = Here {
@@ -153,7 +160,7 @@ pub fn stands_for(
         "INSERT INTO secrets_here (name, entry, short) VALUES (?1, ?2, ?3)
          ON CONFLICT (name) DO UPDATE
              SET entry = excluded.entry, short = excluded.short,
-                 new_entry = NULL, new_by = NULL, new_at = NULL",
+                 new_entry = NULL, new_by = NULL, new_brought = NULL, new_at = NULL",
         params![name.as_str(), entry, short],
     )
     .map(|_| ())
@@ -179,19 +186,20 @@ pub fn ran(
 }
 
 /// This device sees at `now` that `name`, which it knows, stands for `new`,
-/// under the key `by`. **The first key is kept:** where it saw the same under
-/// another key before, nothing changes. Returns whether it is new.
+/// under the key `by`, which `brought` it along or set it. **The first key is
+/// kept:** where it saw the same under another key before, nothing changes.
+/// Returns whether it is new.
 pub fn saw(
     conn: &Connection,
     name: &SecretName,
     new: &[u8],
-    by: &[u8; 32],
+    (by, brought): (&[u8; 32], bool),
     now: i64,
 ) -> Result<bool, CordeliaError> {
     conn.execute(
-        "UPDATE secrets_here SET new_entry = ?2, new_by = ?3, new_at = ?4
+        "UPDATE secrets_here SET new_entry = ?2, new_by = ?3, new_brought = ?4, new_at = ?5
          WHERE name = ?1 AND entry != ?2 AND new_entry IS NOT ?2",
-        params![name.as_str(), new, by.as_slice(), now],
+        params![name.as_str(), new, by.as_slice(), brought, now],
     )
     .map(|rows| rows > 0)
     .map_err(storage)
@@ -244,7 +252,7 @@ mod tests {
         let github = name("github");
         let (one, two, three) = (b"\x01one".as_slice(), b"\x01two", b"\x01three");
         // Nothing is kept of a name that this device does not know.
-        assert!(!saw(&conn, &github, two, &[7; 32], NOW).unwrap());
+        assert!(!saw(&conn, &github, two, (&[7; 32], false), NOW).unwrap());
         assert_eq!(here(&conn, &github).unwrap(), None);
 
         stands_for(&conn, &github, one, true).unwrap();
@@ -256,16 +264,17 @@ mod tests {
         };
         assert_eq!(here(&conn, &github).unwrap().as_ref(), Some(&is));
         // The same is nothing new.
-        assert!(!saw(&conn, &github, one, &[7; 32], NOW).unwrap());
-        assert!(saw(&conn, &github, two, &[7; 32], NOW + 1).unwrap());
-        assert!(!saw(&conn, &github, two, &[8; 32], NOW + 2).unwrap());
+        assert!(!saw(&conn, &github, one, (&[7; 32], false), NOW).unwrap());
+        assert!(saw(&conn, &github, two, (&[7; 32], true), NOW + 1).unwrap());
+        assert!(!saw(&conn, &github, two, (&[8; 32], false), NOW + 2).unwrap());
         is.new = Some(New {
             entry: two.to_vec(),
             by: [7; 32],
+            brought: true,
             at: NOW + 1,
         });
         assert_eq!(here(&conn, &github).unwrap().as_ref(), Some(&is));
-        assert!(saw(&conn, &github, three, &[8; 32], NOW + 2).unwrap());
+        assert!(saw(&conn, &github, three, (&[8; 32], false), NOW + 2).unwrap());
         assert_eq!(
             all_here(&conn).unwrap()["github"].new.as_ref().unwrap().by,
             [8; 32]
@@ -305,22 +314,30 @@ mod tests {
             assert!(insert("secrets", bad).is_err(), "{bad}");
         }
         let key = "zeroblob(32)";
-        assert!(insert("secrets_here", "'a', X'01', NULL, 0, NULL, NULL, NULL").is_ok());
         assert!(
             insert(
                 "secrets_here",
-                &format!("'c', X'01', 1, 1, X'02', {key}, 1")
+                "'a', X'01', NULL, 0, NULL, NULL, NULL, NULL"
+            )
+            .is_ok()
+        );
+        assert!(
+            insert(
+                "secrets_here",
+                &format!("'c', X'01', 1, 1, X'02', {key}, 1, 1")
             )
             .is_ok()
         );
         for bad in [
-            "'b', X'01', NULL, 2, NULL, NULL, NULL",
-            "'b', X'', NULL, 0, NULL, NULL, NULL",
-            "'b', X'01', NULL, 0, X'02', NULL, NULL",
-            "'b', X'01', NULL, 0, X'02', zeroblob(31), 1",
-            &format!("'b', X'01', NULL, 0, NULL, {key}, 1"),
-            &format!("'b', X'01', NULL, 0, X'02', {key}, NULL"),
-            &format!("'{long}', X'01', NULL, 0, NULL, NULL, NULL"),
+            "'b', X'01', NULL, 2, NULL, NULL, NULL, NULL",
+            "'b', X'', NULL, 0, NULL, NULL, NULL, NULL",
+            "'b', X'01', NULL, 0, X'02', NULL, NULL, NULL",
+            "'b', X'01', NULL, 0, X'02', zeroblob(31), 0, 1",
+            &format!("'b', X'01', NULL, 0, NULL, {key}, 0, 1"),
+            &format!("'b', X'01', NULL, 0, X'02', {key}, 0, NULL"),
+            &format!("'b', X'01', NULL, 0, X'02', {key}, NULL, 1"),
+            &format!("'b', X'01', NULL, 0, X'02', {key}, 2, 1"),
+            &format!("'{long}', X'01', NULL, 0, NULL, NULL, NULL, NULL"),
         ] {
             assert!(insert("secrets_here", bad).is_err(), "{bad}");
         }

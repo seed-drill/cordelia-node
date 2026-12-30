@@ -7,7 +7,7 @@ use cordelia_storage::person as held_rows;
 
 use crate::adding::Accepted;
 use crate::names;
-use crate::person::{carry_secrets_again, secrets_left_behind};
+use crate::person::secrets_left_behind;
 use crate::several::{Machine, Several, entry_by};
 
 const DAY: i64 = 24 * 60 * 60;
@@ -430,8 +430,9 @@ fn refuses_to_let_go(channel: &[u8; 32], raise: &str) -> String {
 }
 
 /// **A fault in this one channel undoes no removal** (rule 8): the change is
-/// applied, the memory comes along, and the names are carried at the next try,
-/// with what the removed device set in time, and what this device wrote since.
+/// applied, and the memory comes along. The names do not, and nothing brings
+/// them in by itself: not the next start, and not the next change. What a person
+/// sets since is what stands.
 #[test]
 fn a_removal_is_applied_though_the_names_of_secrets_cannot_be_carried() {
     let mut s = Several::of_one_person(3);
@@ -439,11 +440,10 @@ fn a_removal_is_applied_though_the_names_of_secrets_cannot_be_carried() {
     s.write(0, "notes", "a.md", "memory");
     adds(&mut s, 0, "github", "a");
     adds(&mut s, 0, "edited", "a");
-    adds(&mut s, 2, "of-the-removed", "a");
+    adds(&mut s, 0, "edited", "older");
     s.meet(&[0, 1, 2]);
     s.now += DAY;
     let old = s[0].own(SECRETS_CHANNEL_NAME);
-    let held = s[0].stored_in(&old).len();
     // What the carry does last fails, when all of it is written.
     s[0].conn
         .execute_batch(&refuses_to_let_go(&old, "ABORT"))
@@ -454,32 +454,152 @@ fn a_removal_is_applied_though_the_names_of_secrets_cannot_be_carried() {
     assert_eq!(s[0].text("notes", "a.md").as_deref(), Some("memory"));
     let left = derive::channel_id(&old).unwrap();
     assert_eq!(secrets_left_behind(&s[0].conn).unwrap(), [left]);
-    // It waits here, and is sent to no relay under the secret that was left.
+    // Nothing is sent to a relay under the secret that was left.
     let sends = crate::at_relays::channels(&s[0].conn, &s[0].identity).unwrap();
     assert!(!sends.iter().any(|own| own.id == left));
-    assert_eq!(s[0].stored_in(&old).len(), held, "nothing of it is lost");
+    assert!(listed(&s[0]).is_empty());
 
-    // It is tried again, and what is written meanwhile stays.
-    let now = s.tick();
     s[0].conn.execute_batch("DROP TRIGGER refused").unwrap();
-    let on = &s[0];
-    let set = add(
-        &on.conn,
-        &on.identity,
-        &name("edited"),
-        &at("b"),
-        None,
-        false,
-        now,
+    adds(&mut s, 0, "edited", "newest");
+    s.change(0, &[0, 1], &[]);
+    assert_eq!(listed(&s[0]), ["edited"]);
+    assert_eq!(points(&s[0], "edited"), Some((at("newest"), false)));
+    assert_eq!(
+        secrets_left_behind(&s[0].conn).unwrap(),
+        [left],
+        "it is said"
     );
-    assert_eq!(set.unwrap(), Done::Yes);
-    assert!(carry_secrets_again(&on.conn, &on.identity, now).unwrap() >= 2);
-    assert!(secrets_left_behind(&on.conn).unwrap().is_empty());
-    assert!(on.stored_in(&old).is_empty());
-    assert_eq!(points(on, "github"), Some((at("a"), false)));
-    assert_eq!(points(on, "of-the-removed"), Some((at("a"), false)));
-    assert_eq!(points(on, "edited"), Some((at("b"), false)));
-    assert_eq!(carry_secrets_again(&on.conn, &on.identity, now).unwrap(), 0);
+}
+
+// ── The bounds ───────────────────────────────────────────────────────
+
+/// Device `by` signs `many` entries as a program of its own would, each under
+/// `called` and a number, and `to` is handed them. Returns how many it took.
+fn floods(s: &mut Several, by: usize, to: usize, called: &str, many: usize) -> usize {
+    let channel = s[by].own(SECRETS_CHANNEL_NAME);
+    let mut taken = 0;
+    for n in 0..many {
+        let value = Value::Other(at("planted").to_entry());
+        let named = format!("{called}{n:04}");
+        let entry = entry_by(&s[by].identity, &channel, 1, &named, value, &[]);
+        let now = s.tick();
+        let took = crate::take::take(&s[to].conn, &s[to].identity, &entry, now).unwrap();
+        taken += usize::from(!matches!(took, crate::take::Taken::Refused(_)));
+    }
+    taken
+}
+
+/// How many names of any kind `on` holds in the channel.
+fn holds(on: &Machine) -> usize {
+    let channel = derive::channel_id(&on.own(SECRETS_CHANNEL_NAME)).unwrap();
+    entries::slots_held(&on.conn, &channel).unwrap()
+}
+
+/// **A device that was taken over cannot fill the channel** (S1): a device holds
+/// so many names, and what came first is not pushed out by what comes later. A
+/// name that is held is still changed. After its removal nothing is left of what
+/// it wrote under names that are no secret's, which nobody could delete.
+#[test]
+fn a_device_that_was_taken_over_cannot_fill_the_channel() {
+    let mut s = Several::of_one_person(3);
+    adds(&mut s, 0, "github", "a");
+    adds(&mut s, 1, "db", "a");
+    s.meet(&[0, 1, 2]);
+    // What a later version of Cordelia writes beside a name.
+    let later = |s: &Several, n: usize| {
+        let channel = s[n].own(SECRETS_CHANNEL_NAME);
+        let value = Value::Other(b"\x09of a later version".to_vec());
+        entry_by(&s[n].identity, &channel, 1, "value/github", value, &[])
+    };
+    let value = later(&s, 1);
+    for n in [0, 1] {
+        let now = s.tick();
+        crate::take::take(&s[n].conn, &s[n].identity, &value, now).unwrap();
+    }
+    assert_eq!(floods(&mut s, 2, 0, "x/", 1_100), SECRETS_HELD_MAX - 3);
+    assert_eq!(holds(&s[0]), SECRETS_HELD_MAX);
+    adds(&mut s, 1, "db", "b");
+    adds(&mut s, 1, "new", "a");
+    s.pass(1, 0);
+    assert_eq!(points(&s[0], "db"), Some((at("b"), false)));
+    assert_eq!(points(&s[0], "new"), None, "past what it holds");
+    assert_eq!(listed(&s[0]).len(), 2);
+
+    s.now += DAY;
+    s.change(0, &[0, 1], &[2]);
+    assert_eq!(holds(&s[0]), 3);
+    s.meet(&[0, 1]);
+    for n in [0, 1] {
+        assert_eq!(points(&s[n], "new"), Some((at("a"), false)), "{n}");
+        assert_eq!(holds(&s[n]), 4);
+    }
+}
+
+/// **What goes along at a change has bounds, held longest first:** as many names
+/// of secrets as a reader takes, and as many of anything else as leave room for
+/// new names. So the channel is not full after a change, whoever filled it.
+#[test]
+fn what_goes_along_at_a_change_is_what_was_held_longest() {
+    let mut s = Several::of_one_person(2);
+    adds(&mut s, 0, "zoo", "a");
+    s.meet(&[0, 1]);
+    assert_eq!(floods(&mut s, 1, 0, "planted", 200), 200);
+    assert_eq!(floods(&mut s, 1, 0, "x/", 700), 700);
+    // A renewal: both devices stay, and this one signs what goes along.
+    s.now += DAY;
+    s.change(0, &[0, 1], &[]);
+    assert_eq!(holds(&s[0]), SECRETS_MAX + SECRETS_OTHERS_CARRIED_MAX);
+    let names = list(&s[0].conn).unwrap();
+    assert_eq!((names.secrets.len(), names.passed_over), (SECRETS_MAX, 0));
+    assert_eq!(points(&s[0], "zoo"), Some((at("a"), false)));
+    assert!(points(&s[0], "planted0126").is_some());
+    assert!(points(&s[0], "planted0127").is_none());
+    // There is room again: a person removes a name and adds one.
+    let now = s.tick();
+    let gone = remove(&s[0].conn, &s[0].identity, &name("planted0000"), now);
+    assert_eq!(gone.unwrap(), Done::Yes);
+    adds(&mut s, 0, "mine", "a");
+    // Its delete goes along, so that no device brings the name back.
+    s.now += DAY;
+    s.change(0, &[0], &[1]);
+    assert_eq!(points(&s[0], "planted0000"), None);
+    let deleted = Channel::of(&s[0].conn).unwrap().unwrap();
+    let deleted = deleted.under(&s[0].conn, "planted0000").unwrap().unwrap();
+    assert!(deleted.version.value.is_delete());
+}
+
+/// **A yes is asked with the device whose own entry says what stands** (S1). A
+/// thief repoints a name, another device of the person's mends it, and the
+/// removal of the thief cuts the mend: the thief's place is back, and no device
+/// of the person's is said to have set it. A name that a carry brought is said
+/// to be brought.
+#[test]
+fn a_repointed_name_names_no_device_that_did_not_set_it() {
+    let mut s = Several::of_one_person(4);
+    adds(&mut s, 0, "github", "a");
+    s.meet(&[0, 1, 2, 3]);
+    assert_eq!(runs(&mut s, 3, "github", "a"), Done::Yes);
+    let from = |s: &Several, n: usize| {
+        let one = of(&s[n].conn, &name("github")).unwrap().unwrap();
+        assert!(one.waits());
+        let from = one.from().unwrap();
+        let device = (0..4).find(|n| s.key(*n) == from.device).unwrap();
+        (one.kept().unwrap(), device, from.brought)
+    };
+    let to = |path: &str| Kept::Vault(at(path));
+    adds(&mut s, 2, "github", "thief");
+    s.meet(&[0, 1, 2]);
+    assert_eq!(from(&s, 0), (to("thief"), 2, false));
+    s.now += DAY;
+    adds(&mut s, 1, "github", "mended");
+    s.meet(&[0, 1, 2]);
+    assert_eq!(from(&s, 0), (to("mended"), 1, false));
+    s.change(0, &[0, 1, 3], &[2]);
+    // The mend is cut, and this device brought the thief's place along.
+    assert_eq!(from(&s, 0), (to("thief"), 0, true));
+    // One that was off all the while has it from there.
+    s.pass(0, 3);
+    assert_eq!(from(&s, 3), (to("thief"), 0, true));
 }
 
 /// **A fault that has the store undo everything undoes the change too,** as
@@ -542,7 +662,13 @@ mod over_the_api {
                 *text = format!("{} in hex", text.len());
             }
             Json::Array(all) => all.iter_mut().for_each(in_hex),
-            Json::Object(all) => all.values_mut().for_each(in_hex),
+            Json::Object(all) => {
+                // By the wall clock: the two are asked a moment apart.
+                if let Some(at) = all.get_mut("relays_known_since") {
+                    *at = Json::Null;
+                }
+                all.values_mut().for_each(in_hex);
+            }
             _ => {}
         }
     }
@@ -708,12 +834,17 @@ mod over_the_api {
     async fn names_that_a_change_left_behind_are_said_and_come_by_a_command() {
         let mut s = Several::of_one_person(1);
         adds(&mut s, 0, "github", "a");
+        adds(&mut s, 0, "edited", "a");
+        adds(&mut s, 0, "edited", "older");
         let old = s[0].own(SECRETS_CHANNEL_NAME);
+        let at_the_relay = s[0].stored_in(&old);
         s[0].conn
             .execute_batch(&refuses_to_let_go(&old, "ABORT"))
             .unwrap();
         s.change(0, &[0], &[]);
-        let state = web::Data::new(crate::several::state_of(s.machines.remove(0)));
+        let now = s.now;
+        let node = Node::of(s.machines.remove(0));
+        let state = web::Data::from(node.state.clone());
         let says = async || {
             let (_, seen) = asks(&state, "devices/list", Some(json!({}))).await;
             let (_, listed) = asks(&state, "secrets/list", Some(json!({}))).await;
@@ -724,8 +855,8 @@ mod over_the_api {
             )
         };
         assert_eq!(says().await, (true, true));
-        // It fails again, and is still said.
-        try_again(&state);
+        // It is still said after a start.
+        at_start(&state);
         assert_eq!(says().await, (true, true));
         state
             .db
@@ -733,11 +864,24 @@ mod over_the_api {
             .unwrap()
             .execute_batch("DROP TRIGGER refused")
             .unwrap();
+        // One name is set anew since: it stands, though the relay has another
+        // place at a higher revision. The other comes back as it was.
+        {
+            let (db, to) = (state.db.lock().unwrap(), at("newest"));
+            let set = add(&db, &state.identity, &name("edited"), &to, None, false, now);
+            assert_eq!(set.unwrap(), Done::Yes);
+        }
+        node.relay_holds(&old, &at_the_relay);
         let carry = json!({ "name": SECRETS_CHANNEL_NAME });
         assert_eq!(asks(&state, "carry", Some(carry)).await.0, 200);
         assert_eq!(says().await, (false, false));
         let db = state.db.lock().unwrap();
-        assert!(of(&db, &name("github")).unwrap().is_some());
+        let points = |text: &str| of(&db, &name(text)).unwrap().map(|one| one.kept());
+        assert_eq!(points("github"), Some(Ok(Kept::Vault(at("a")))));
+        assert_eq!(points("edited"), Some(Ok(Kept::Vault(at("newest")))));
+        let left = derive::channel_id(&old).unwrap();
+        let of_it = entries::channel_entries_after(&db, &left, 0, 1).unwrap();
+        assert!(of_it.is_empty(), "what was left behind is gone");
     }
 
     // ── A carry by command, and a recovery ───────────────────────────────
@@ -754,7 +898,9 @@ mod over_the_api {
         s.meet(&[0, 1, 2]);
         // These two reached the relay alone.
         adds(&mut s, 1, "github", "b");
-        adds(&mut s, 1, "db", "a");
+        adds(&mut s, 1, "db", "b");
+        cordelia_storage::secrets::stands_for(&s[0].conn, &name("db"), &at("a").to_entry(), false)
+            .unwrap();
         adds(&mut s, 2, "planted", "a");
         let old = s[0].own(SECRETS_CHANNEL_NAME);
         let mut at_the_relay = s[1].stored_in(&old);
@@ -763,16 +909,29 @@ mod over_the_api {
         let (one, two) = (s.key(1), s.key(2));
         let node = Node::of(s.machines.remove(0));
         node.relay_holds(&old, &at_the_relay);
+        // Both wait for a pass that counts this channel: a carry judges against
+        // what it read, and a change against what every relay has.
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let fetched = crate::commands::fetch(&node.state, false, until.into_std()).await;
+        assert_eq!(fetched, crate::commands::Waited::Done);
+        let wanted = || node.wanted.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(wanted(), 1);
         let done = crate::carrying::carry_name(&node.state, SECRETS_CHANNEL_NAME, false).await;
-        assert_eq!(done.unwrap().tally.carried, 2);
+        assert_eq!(wanted(), 2);
+        assert!(!node.state.own_channels.everything_is_wanted());
+        assert_eq!(done.unwrap().tally.carried, 1);
         let state = web::Data::from(node.state.clone());
         {
             let db = state.db.lock().unwrap();
+            // What the new channel has under a name stands.
             let github = of(&db, &name("github")).unwrap().unwrap();
-            assert_eq!(github.kept(), Ok(Kept::Vault(at("b"))));
-            assert!(github.waits());
-            assert_eq!(github.here.unwrap().new.unwrap().by, one);
-            assert!(of(&db, &name("db")).unwrap().is_some());
+            assert_eq!(github.kept(), Ok(Kept::Vault(at("a"))));
+            let brought = of(&db, &name("db")).unwrap().unwrap();
+            assert_eq!(brought.kept(), Ok(Kept::Vault(at("b"))));
+            // This device ran it as something else, long ago.
+            assert!(brought.waits());
+            assert_eq!(brought.from().unwrap().device, one);
+            assert!(!brought.from().unwrap().brought);
             assert_eq!(of(&db, &name("planted")).unwrap(), None);
         }
         let finds = async |body: Json| {

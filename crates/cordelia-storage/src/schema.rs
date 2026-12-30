@@ -357,7 +357,8 @@ CREATE TABLE secret_cleared (
 /// last added here; when it last ran here; and whether its value was then too
 /// short to be looked for. **A name that stands for another entry than this one
 /// waits for a person's yes.** `new_entry` is that other one, with the key that
-/// this device first saw it under and when. No value is in it.
+/// this device first saw it under, whether that key brought it along from
+/// another entry, and when. No value is in it.
 pub const STEP_43: &str = r#"
 CREATE TABLE secrets_here (
     name      TEXT PRIMARY KEY NOT NULL
@@ -368,8 +369,10 @@ CREATE TABLE secrets_here (
     new_entry BLOB CHECK(new_entry IS NULL
                          OR typeof(new_entry) = 'blob' AND length(new_entry) >= 1),
     new_by    BLOB CHECK(new_by IS NULL OR typeof(new_by) = 'blob' AND length(new_by) = 32),
+    new_brought INTEGER CHECK(new_brought IS NULL OR new_brought IN (0, 1)),
     new_at    INTEGER CHECK(new_at IS NULL OR typeof(new_at) = 'integer'),
-    CHECK((new_entry IS NULL) = (new_by IS NULL) AND (new_entry IS NULL) = (new_at IS NULL))
+    CHECK((new_entry IS NULL) = (new_by IS NULL) AND (new_entry IS NULL) = (new_at IS NULL)
+          AND (new_entry IS NULL) = (new_brought IS NULL))
 ) WITHOUT ROWID;
 
 INSERT INTO secrets_here (name, entry, ran_at, short)
