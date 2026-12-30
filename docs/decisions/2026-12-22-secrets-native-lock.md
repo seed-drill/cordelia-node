@@ -1,7 +1,7 @@
 # Decision: secrets, the native lock
 
 **Date**: 2026-12-22, rewritten 2026-12-24 after its proofs
-**Status**: Accepted. The owner ruled on all four questions of section 7 on 24 December. Its first adversarial review, the same day, changed rules 1 and 3 to 6. Its second, on 30 December, changed rules 1 to 7: where a value's row is kept, where an entry is judged, and which of two seals of one value counts. It needs no third look on paper. The review of slice 1 tests rule 4 at each of its three doors. Nothing is built. Section 4 says what was proven, on a software TPM and on one Mac, and what was not.
+**Status**: Accepted. The owner ruled on all four questions of section 7 on 24 December. Its first adversarial review, the same day, changed rules 1 and 3 to 6. Its second, on 30 December, changed rules 1 to 7: where a value's row is kept, where an entry is judged, and which of two seals of one value counts. It needs no third look on paper. The review of slice 1 tests rule 4 at each of its three doors. **Slice 1 is being built:** section 9 says what its records settled. Section 4 says what was proven, on a software TPM and on one Mac, and what was not.
 **Cited as**: "decision 2026-12-22 (native lock), rule 2".
 **Builds on**: decision 2026-12-22 (secrets): the channel `:secrets`, the run, the cleaning, the leak check, the removal's list. Decision 2026-12-16 (post-quantum seals): the hybrid seal. Decision 2026-12-24 (no clean break), rule 2.
 **Would amend**: decision 2026-12-22 (secrets), rule 1 and section 6: a native value gets a name of its own, and not a form of a reference. Decision 2026-10-04 §2.3 (entries under two names are judged as they come in), §5 (one more key from the phrase), and §11 and §14 item 8 (secrets do not use the lock).
@@ -230,3 +230,23 @@ All read on 24 December 2026. "Seen" means that a program of ours did it (sectio
 | `age` 1.4.0 (1 December 2026) seals to hardware keys in a new form, which older plugins do not open | Its release notes. `age-plugin-tpm` 1.1.0 (23 December 2026) and `age-plugin-se` 0.3.0 followed |
 | The released `age-plugin-se` 0.3.0 for the Mac needs macOS 26 | The program's own header |
 | The Rust crate `age` 0.13.0 brings some 50 crates that we do not have | `cargo tree` beside our `Cargo.lock` |
+
+## 9. What the build of slice 1 settled
+
+The records and the judge were built on 30 December 2026 (`native_lock.rs`). Every byte is in data-formats.md §9.14, and `native-lock-test-vectors.json` has one of each.
+
+**A. The sizes.** The phrase's word is 138 bytes, and an opener's record 1,388. A value's is 212 bytes, and for each opener 1,182 and the value again: 3,878 bytes for one of 40 bytes on a laptop, a desktop and the phrase, and 42,436 for the most of everything. A removed name is 212.
+
+**B. The name is the whole name of the entry,** in the signature and in each seal: `value/github-token`, and not `github-token`. So a record that was signed for a later kind of name, as one that asks for a touch (section 5), does not stand under `value/`, where each opener would then read it as an ordinary one.
+
+**C. Neither of the two bytes is ever a reason to refuse** (rule 3): not what keeps the seed, and not whose the opener is. One of a kind that a device does not know goes with no device's removal. Only the phrase has the name `opener/phrase`. A second opener of the person's own stands under `opener/` and the key that its word names.
+
+**D. The phrase's opener may sign a value.** The trial refused that. Whoever has the phrase can make an opener in any case, so the refusal protected nothing.
+
+**E. An opener's key that anybody can sign for makes no opener,** though the phrase signed the word.
+
+**F. The last tie goes by the bytes.** Of two values with one date, one date of the word and one revision, the higher hash counts, as at any tie of an entry (2026-10-04, §2.3).
+
+**G. A word that is dated more than a day ahead makes its value wait too.** A phrase that was typed on a machine with a wrong clock would else give an opener whose seals win every tie of a date. No `setup` could then seal those values to another opener.
+
+**H. The date is asked only of what would count.** What is earlier than what the device holds is earlier, whatever the clock says, and what it holds is not judged by the clock again. **With no agreed time nothing new counts.**

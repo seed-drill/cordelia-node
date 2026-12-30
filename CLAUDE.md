@@ -22,7 +22,7 @@ handshake (decision 2026-12-16 (post-quantum seals)).
 ## Where things are
 
 - `crates/cordelia-core`: shared types, config, errors; `protocol.rs` holds every protocol constant; `secret_forms.rs` the forms that a secret's value is written in.
-- `crates/cordelia-crypto`: keys and what derives from a secret, the phrase, statements, entries sealed and on the wire, shared channels' cards and shares; the leak check of a text for secrets (`leak.rs`).
+- `crates/cordelia-crypto`: keys and what derives from a secret, the phrase, statements, entries sealed and on the wire, shared channels' cards and shares; the leak check of a text for secrets (`leak.rs`); the records of the native lock, and the one function that judges them (`native_lock.rs`).
 - `crates/cordelia-storage`: SQLite; `schema.rs` has the schema: alpha.19's, as one baseline (`baseline.sql`, never edited), and the numbered steps after it.
 - `crates/cordelia-network`: QUIC transport, the codec (framing), the governor, rate limits, the mini-protocols.
 - `crates/cordelia-api`: the local REST API (actix-web) and the logic behind each device command.
