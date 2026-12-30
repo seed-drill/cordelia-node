@@ -10,7 +10,9 @@
 //! - the statement key, which every device that follows the phrase is
 //!   given, and which the part of a change entry for the devices is under;
 //! - the key that seals the part of a change entry that is for the phrase,
-//!   which only the phrase gives.
+//!   which only the phrase gives;
+//! - the seed of the phrase as an opener of secrets (decision 2026-12-22
+//!   (native lock), rule 3), which only the phrase gives too.
 //!
 //! A device keeps none of the words. A [`Phrase`] is held by the command
 //! that was given them, for as long as it signs and seals. It is
@@ -30,8 +32,8 @@ use std::fmt;
 
 use bip39::{Language, Mnemonic};
 use cordelia_core::protocol::{
-    LABEL_PHRASE_SEAL, LABEL_PHRASE_SIGN, LABEL_PHRASE_STATEMENT, LABEL_RECOVERY, PHRASE_BYTES,
-    PHRASE_WORDS,
+    LABEL_PHRASE_OPENER, LABEL_PHRASE_SEAL, LABEL_PHRASE_SIGN, LABEL_PHRASE_STATEMENT,
+    LABEL_RECOVERY, PHRASE_BYTES, PHRASE_WORDS,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use zeroize::{Zeroize, Zeroizing};
@@ -212,6 +214,14 @@ impl Phrase {
     /// phrase (decision 2026-10-04 §4.6). No device is given it.
     pub fn seal_key(&self) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
         self.derived(LABEL_PHRASE_SEAL)
+    }
+
+    /// The phrase as an opener of secrets (decision 2026-12-22 (native lock),
+    /// rule 3): the key pair of a seed of its own. What is sealed to it, whoever
+    /// has the phrase opens. It is never the signing key, which every device
+    /// knows the public half of as the key that it follows.
+    pub fn opener(&self) -> Result<NodeIdentity, CryptoError> {
+        NodeIdentity::from_wiped_seed(&self.derived(LABEL_PHRASE_OPENER)?)
     }
 
     /// What the phrase gives under `label`, in memory that is overwritten
@@ -492,24 +502,29 @@ mod tests {
             under(b"cordelia v2 phrase seal")
         );
         assert_eq!(
+            phrase.opener().unwrap().seed(),
+            &under(b"cordelia v2 phrase opener")
+        );
+        assert_eq!(
             phrase.public_key().unwrap(),
             phrase.signing_key().unwrap().public_key()
         );
 
-        // Four things from one phrase, and four others from another.
+        // Five things from one phrase, and five others from another.
         let of = |phrase: &Phrase| {
             [
                 *phrase.signing_key().unwrap().seed(),
                 *phrase.channel_secret().unwrap(),
                 *phrase.statement_key().unwrap(),
                 *phrase.seal_key().unwrap(),
+                *phrase.opener().unwrap().seed(),
             ]
         };
         let mut all = HashSet::new();
         for (_, words) in VECTORS {
             all.extend(of(&Phrase::parse(words).unwrap()));
         }
-        assert_eq!(all.len(), 16);
+        assert_eq!(all.len(), 20);
     }
 
     /// The phrase's channel has a signing key of its own, as every channel

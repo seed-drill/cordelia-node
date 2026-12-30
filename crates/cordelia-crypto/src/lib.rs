@@ -40,6 +40,11 @@
 //! of each value of the person's secrets, is in [`leak`] (decision
 //! 2026-12-22 (secrets)).
 //!
+//! The records of a secret's value that Cordelia keeps itself, and of the
+//! openers that it is sealed to, are in [`native_lock`], with the one function
+//! that judges them (decision 2026-12-22 (native lock)). They have vectors in
+//! `docs/reference/native-lock-test-vectors.json`.
+//!
 //! What two implementations exchange, whole, has vectors in
 //! `docs/reference/entry-test-vectors.json`: an entry, the proof on a
 //! connection, a hand-over, a share and an offer.
@@ -60,6 +65,7 @@ pub mod identity;
 pub mod key_channel;
 pub mod leak;
 pub mod message;
+pub mod native_lock;
 pub mod phrase;
 pub mod proof;
 pub mod reached;
@@ -79,6 +85,9 @@ mod change_entry_vectors;
 
 #[cfg(test)]
 mod entry_vectors;
+
+#[cfg(test)]
+mod native_lock_vectors;
 
 pub use aes_gcm::{item_decrypt, item_encrypt};
 pub use bech32::{bech32_decode, bech32_encode};

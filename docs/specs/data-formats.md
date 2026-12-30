@@ -493,7 +493,7 @@ this section says what the bytes are. In every form below a number is eight
 bytes and a count or a length is two, the higher byte first, unless the form
 says otherwise. Reading is strict throughout: bytes that end early, bytes
 after the end, and a list over its bound are refused, so each thing has one
-form. The published vectors are in three files, and tests check the code
+form. The published vectors are in four files, and tests check the code
 against each:
 
 - [`step4-test-vectors.json`](../reference/step4-test-vectors.json): the
@@ -504,7 +504,10 @@ against each:
   entries, whole, the proof on a connection, a hand-over, a key channel, a
   share, an offer, an act and a message. It has proofs that must be refused
   too: an implementation that takes one of them checks a signature by another
-  rule than this one.
+  rule than this one;
+- [`native-lock-test-vectors.json`](../reference/native-lock-test-vectors.json):
+  the records of a secret's value and of its openers, and records that must be
+  refused.
 
 A **hybrid seal** below is X25519 and ML-KEM-768 together: an ephemeral
 X25519 key (32), an ML-KEM ciphertext (1,088), a nonce (12), the ciphertext
@@ -539,6 +542,7 @@ label begins another.
 | The seed of the phrase's signing key | the phrase's 16 bytes | `cordelia v2 phrase sign` |
 | The statement key | the phrase's 16 bytes | `cordelia v2 phrase statement` |
 | The key that seals the part of a change entry for the phrase | the phrase's 16 bytes | `cordelia v2 phrase seal` |
+| The seed of the phrase as an opener of secrets (decision 2026-12-22 (native lock), rule 3) | the phrase's 16 bytes | `cordelia v2 phrase opener` |
 
 - **A channel's ID** is the public half of its signing key: 32 bytes. As text
   it is `cordelia_ch1...` (Bech32, 70 characters), beside a device's key,
@@ -867,6 +871,8 @@ Each is the name of an entry, inside the ciphertext, in the channel named.
 | `:secrets` | `<a secret's name>` | A form byte, 1, and where the value is: the vault, the mount, the path and the field, each with a newline after it | 2026-12-22 (secrets), rules 1 and 8 |
 | `:secrets` | `device/<the device's key>` | A form byte, 1, and what the device used, in lines: `vault <name>`, and under it `login <accessor> <when it ends, in seconds>` and `ran <a secret's name>`, each kind in order. A word that is spelled in any other way is no word | 2026-12-22 (secrets), rule 9 |
 | `:secrets` | `done/<a removed device's key>/<vault>/<the device's key>` | A form byte, 1, and a line `login <accessor>` for each login that a person was shown on this device, in order: they said that what the removal asks at that vault is done | 2026-12-22 (secrets), rule 9 |
+| `:secrets` | `value/<a secret's name>` | The record of a value that Cordelia keeps itself, or of its removal (§9.14). Never an ordinary delete | 2026-12-22 (native lock), rules 1 and 4 |
+| `:secrets` | `opener/<a device's key>`, `opener/phrase` | The record of an opener (§9.14). Never an ordinary delete | 2026-12-22 (native lock), rules 3 and 4 |
 | A key channel | `kem` | The same signed ML-KEM key, at revision 1 | 2026-12-16 (post-quantum seals), rule 7 |
 | The phrase's | `change` | The change entry (§9.6). The name gives the slot, and the content holds no name | §2.2, §4.6 |
 | A pair channel | `hand-over` | The hand-over (§9.8) | §2.2, §6 |
@@ -1060,6 +1066,69 @@ body       its length (2), then the text, 1 to 1,024 bytes
 `cordelia v2 message id`, the key of the device that signs it, and the whole
 value, its zeros included. A message in a shared channel is of another form
 (decision 2026-10-10 §6.1), and its ID is made the same way.
+
+### 9.14 A Secret's Value, and its Openers (decision 2026-12-22 (native lock))
+
+A value that Cordelia keeps itself is one entry in `:secrets`, sealed to the
+person's openers: each device whose chip keeps a seed for secrets, and the
+recovery phrase (`native_lock.rs`). Each value below is tagged as other bytes.
+An opener's keys come from its seed as a device's come from `identity.key`.
+
+**The phrase's word for an opener,** 138 bytes, stands inside both records:
+
+```text
+date       8    when the phrase gave it, in seconds since 1970
+whose      32   the key of the device whose the opener is, or the phrase's own
+                signing key for the phrase
+of         1    1 a device's, 2 the person's own
+keeper     1    what keeps the seed: 1 a TPM, 2 a Secure Enclave, 3 the
+                recovery phrase
+opener     32   the opener's key
+signature  64   the phrase's, over `cordelia v2 opener` and the 74 bytes above
+```
+
+**The record of an opener,** 1,388 bytes (`SECRET_OPENER_RECORD_BYTES`):
+
+```text
+form       1    1
+word       138  the phrase's word for it
+kem        1249 the opener's ML-KEM key, signed by the opener as a device
+                signs its own (§9.7, `kem/`)
+```
+
+**The record of a value,** 212 to 42,436 bytes
+(`SECRET_NATIVE_RECORD_MAX_BYTES`):
+
+```text
+form       1    1
+word       138  the phrase's word for the opener that wrote it
+date       8    when the value was set, in seconds since 1970
+count      1    how many copies, from 0 to 8. None is a name that was removed
+copies          for each: the opener's key (32), a length (2), and the value,
+                1 to 4,096 bytes, in a hybrid seal to that opener (1,148 more)
+signature  64   the writer's, over `cordelia v2 secret signed`, the hash of the
+                name (32), and all of the above
+```
+
+- **The hash of the name** is SHA-256 of the entry's whole name, `value/` with
+  it. The seal's purpose is `cordelia v2 secret value`, the opener's key and
+  the same hash.
+- **An opener's record stands** where the phrase signed the word, the word is
+  for the name that the record is under, and the opener signed the ML-KEM key.
+  The name is `opener/phrase` where `whose` is the phrase's key, and else
+  `opener/` and `whose`, written `cordelia_pk1...`.
+- **A value stands** where the phrase signed the word, and the opener of that
+  word signed the record for this name. So whoever has the phrase's public key
+  can judge it. What comes after `value/` is a secret's name.
+- **Refused:** a form that is not 1, an opener's key that is not a usable
+  public key, two copies for one opener, and a copy of no bytes. A value of
+  `of` or `keeper` that a reader does not know is not refused: the phrase signed
+  it.
+- **Of two that stand under one name,** the one with the later date counts, then
+  the one whose word is later, then the higher revision, and then the higher
+  hash of the bytes. An opener's record has the date of its word alone. One with
+  a date more than a day after the time that another node agreed to
+  (`SECRET_DATE_AHEAD_MAX_SECS`) does not count yet (`native_lock::judge`).
 
 ---
 
@@ -1865,6 +1934,7 @@ entries it kept (`person::judge_kept`; decision 2026-10-24 (removal), rule
 | decisions/2026-10-04-a-persons-devices.md | A channel from its secret, the statement, the change entry, adding, removing and recovery: what §9 to §11 are the forms of |
 | decisions/2026-11-10-removing-the-older-kind.md | The baseline, step 34, and the refusal of a database from before alpha.19 (§3, §5) |
 | reference/step4-test-vectors.json | Vectors for the derivations of §9.1 |
+| reference/native-lock-test-vectors.json | Vectors for the records of §9.14 |
 
 ---
 

@@ -320,6 +320,9 @@ written again, on purpose:
 CORDELIA_WRITE_VECTORS=1 cargo test -p cordelia-crypto vectors
 ```
 
+The change entry's, an entry's and the native lock's are in files of their own
+beside it, written by the same command. What is random in them is kept.
+
 **The install script** has tests of its own, which download nothing and
 touch no service: `sh scripts/test-install.sh`. CI runs them.
 

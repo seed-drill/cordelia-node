@@ -13,6 +13,7 @@ use cordelia_crypto::change_entry::{Earlier, ForPhrase, entry_of, open_for_phras
 use cordelia_crypto::ecies::{EciesEnvelope, ecies_decrypt_for, hkdf_sha256};
 use cordelia_crypto::hybrid::{self, KemKeys, Purpose};
 use cordelia_crypto::identity::NodeIdentity;
+use cordelia_crypto::native_lock::{Native, Opener, Whose, Word};
 use cordelia_crypto::phrase::Phrase;
 use cordelia_crypto::share::{Card, Relays, Share};
 use cordelia_crypto::statement::{Device, Statement};
@@ -242,4 +243,31 @@ fn a_share_leaves_no_seed_in_memory_that_is_freed() {
         let left = left_by(|| share.to_value(&[2; 32], &kem).unwrap());
         assert_eq!(left, 0, "{} relays", relays.len());
     }
+}
+
+/// A secret's value is left in no memory that is freed, where it is sealed to
+/// its openers and where one opens it (decision 2026-12-22 (native lock), rule
+/// 1).
+#[test]
+fn a_value_of_the_native_lock_is_left_in_no_memory_that_is_freed() {
+    let phrase = Phrase::generate().unwrap();
+    let (signing, opener) = (phrase.signing_key().unwrap(), phrase.opener().unwrap());
+    let word = Word::by(&signing, 1, Whose::ThePhrase, &opener.public_key());
+    let record = Opener::record(&word, &opener).unwrap();
+    let key = signing.public_key();
+    let to = [Opener::read(&key, "opener/phrase", &record).unwrap()];
+    let mut value = Vec::new();
+    let left = left_by(|| {
+        value = Native::set(&opener, &word, "value/token", 1, &SECRET, &to).unwrap();
+    });
+    assert_eq!(left, 0, "sealing a value");
+    let read = Native::read(&key, "value/token", &value).unwrap();
+    let mut opened = false;
+    let left = left_by(|| {
+        let value = read.open(&opener).unwrap();
+        opened = value[..] == SECRET;
+        value
+    });
+    assert!(opened);
+    assert_eq!(left, 0, "opening a value");
 }
