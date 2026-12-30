@@ -714,6 +714,11 @@ fn each_place_that_seals_text_checks_it_or_says_why_not() {
             "A MEMORY FILE: checked by who calls it, below",
         ),
         (
+            "cordelia-api/src/secret_devices.rs",
+            "a device's word of what it used at a vault: names, and accessors of logins, each of \
+             its set",
+        ),
+        (
             "cordelia-api/src/sender.rs",
             "A MESSAGE: checked by who calls it, below",
         ),

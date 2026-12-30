@@ -22,9 +22,9 @@
 
 use std::path::{Path, PathBuf};
 
+use cordelia_api::secrets::LoginTo;
 use cordelia_core::config::VaultSettings;
-use cordelia_core::protocol::SECRET_ACCESSOR_MAX_BYTES;
-use cordelia_core::secrets::VaultName;
+use cordelia_core::secrets::{VaultName, is_an_accessor};
 use ring::hmac;
 
 use super::answer::Looked;
@@ -132,6 +132,16 @@ impl Login {
         })
     }
 
+    /// The login as this device's own word names it, for when the device is
+    /// removed (rule 9).
+    pub fn named(&self, vault: &VaultName) -> LoginTo {
+        LoginTo {
+            vault: vault.to_string(),
+            accessor: self.accessor.clone(),
+            ends: self.ends,
+        }
+    }
+
     /// Keep the login: write the file that names it, and then the token. Where
     /// this ends between the two, they do not agree, and are no login: but the
     /// file has the accessor, which a `logout` or the next login then names.
@@ -145,18 +155,6 @@ impl Login {
                 let _ = places.forgets(vault);
             })
     }
-}
-
-/// Whether `text` can be an accessor: 1 to 64 bytes of letters, digits, `.`
-/// and `-`, with a letter or digit first (rule 9). It goes on a command line
-/// that a person copies.
-fn is_an_accessor(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    bytes.len() <= SECRET_ACCESSOR_MAX_BYTES
-        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
 }
 
 /// How the login that this device has to a vault stands, by its two files
@@ -206,7 +204,7 @@ pub fn has(places: &Places, vault: &VaultName) -> Result<Has, Refusal> {
 /// The vault that this device's login goes to, with its token, where the
 /// login is bound to the vault that the configuration names now (rule 2): the
 /// same address, namespace, CA file and program. Nothing is sent before this
-/// has said so.
+/// has said so. With it, what names the login at a removal (rule 9).
 ///
 /// The program is the login's. A configuration that names none leaves that
 /// as it is, and one that names another refuses.
@@ -215,7 +213,7 @@ pub fn bound(
     name: &VaultName,
     settings: &VaultSettings,
     now: i64,
-) -> Result<LoggedIn, Refusal> {
+) -> Result<(LoggedIn, LoginTo), Refusal> {
     let (login, token) = match has(places, name)? {
         Has::None => return Err(Refusal::NotLoggedIn(name.clone())),
         Has::Odd(why) => return Err(why),
@@ -242,6 +240,7 @@ pub fn bound(
     if login.ends <= now {
         return Err(Refusal::LoginEnded(name.clone()));
     }
+    let is = login.named(name);
     let vault = Vault {
         name: name.clone(),
         address: login.address,
@@ -249,7 +248,7 @@ pub fn bound(
         ca_cert,
         bao: login.bao,
     };
-    Ok(LoggedIn { vault, token })
+    Ok((LoggedIn { vault, token }, is))
 }
 
 /// The CA of a vault's own, where it has one.
@@ -429,7 +428,7 @@ mod tests {
             bao: login.bao.clone(),
         };
         let of = |settings: &VaultSettings, now| {
-            bound(&places, &name, settings, now).map(|logged_in| {
+            bound(&places, &name, settings, now).map(|(logged_in, _)| {
                 assert_eq!(logged_in.token.bytes(), TOKEN);
                 logged_in.vault
             })

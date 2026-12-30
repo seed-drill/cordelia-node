@@ -1,6 +1,7 @@
 //! The names of a person's secrets, over the local API (decision 2026-12-22
-//! (secrets), rules 1, 4, 6 and 8): what `cordelia secret` asks its node.
-//! [`crate::secret_names`] reads and writes them.
+//! (secrets), rules 1, 4, 6, 8 and 9): what `cordelia secret` asks its node.
+//! [`crate::secret_names`] reads and writes them, and [`crate::secret_devices`]
+//! what each device used at a vault.
 //!
 //! **No route takes a value, and none has one to give.** The node keeps a
 //! name, where its value lives, and two things about the value: whether it
@@ -9,8 +10,9 @@
 //! itself, through the vault's own program, and makes the row.
 //!
 //! With secrets off, the node lists and deletes, lets go of a file that the
-//! leak check stops, and refuses the rest (rule 10): so a person who ends the
-//! trial can still put away what is left.
+//! leak check stops, says what a removal asks and takes that it is done, and
+//! refuses the rest (rule 10): so a person who ends the trial can still put away
+//! what is left.
 
 use actix_web::{HttpRequest, HttpResponse, web};
 use rusqlite::Connection;
@@ -18,13 +20,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use cordelia_core::protocol::{SECRET_SESSION_NAMES_MAX, SECRETS_MAX};
-use cordelia_core::secrets::{Kept, NotOfItsSet, Reference, SecretName};
+use cordelia_core::secrets::{Kept, NotOfItsSet, Reference, SecretName, VaultName, is_an_accessor};
+use cordelia_crypto::bech32::decode_public_key;
 
 use crate::commands::refused;
 use crate::error::ApiError;
 use crate::held;
 use crate::leaks::{Given, Row, Whose, Why};
 use crate::look;
+use crate::person::PersonError;
+use crate::secret_devices;
 use crate::secret_names::{self as names, Done, Named};
 use crate::state::AppState;
 
@@ -89,6 +94,9 @@ pub struct Adds {
     #[serde(default)]
     pub over: Option<Parts>,
     pub short: bool,
+    /// The login to the vault that the value was read from.
+    #[serde(default)]
+    pub logins: Vec<LoginTo>,
     pub rows: Rows,
 }
 
@@ -96,7 +104,36 @@ pub struct Adds {
 #[serde(deny_unknown_fields)]
 pub struct Ran {
     pub names: Vec<RanOne>,
+    /// The login to each vault that a value was read from.
+    #[serde(default)]
+    pub logins: Vec<LoginTo>,
     pub rows: Rows,
+}
+
+/// A login that this device has, for its own word of what it used (rule 9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginTo {
+    pub vault: String,
+    pub accessor: String,
+    /// When it ends, in seconds.
+    pub ends: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Known {
+    pub login: LoginTo,
+    pub rows: Rows,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IsDone {
+    pub vault: String,
+    /// The devices that the person was shown there, each by its key as `to-do`
+    /// gave it.
+    pub devices: Vec<String>,
 }
 
 /// What the leak check is to know values by (rule 7): a row of each, and
@@ -220,6 +257,29 @@ fn known(state: &AppState, conn: &Connection, rows: &Rows) -> Result<(), ApiErro
         Given::OfAnotherKey => Err(ApiError::Conflict(other_key_says(std::env::consts::OS))),
     }
 }
+
+/// This device has these logins, and its word says so from now on, with each
+/// name that ran here (rule 9). Returns whether there is a word to send.
+///
+/// A fault in writing the word stops nothing: it is logged, and the node writes
+/// it later ([`names::try_again`]).
+fn has_logins(state: &AppState, conn: &Connection, logins: &[LoginTo]) -> Result<bool, ApiError> {
+    for login in logins {
+        let vault = VaultName::of(&login.vault).map_err(not_of_its_set)?;
+        if !is_an_accessor(&login.accessor) || login.ends < 0 {
+            return Err(ApiError::BadRequest(NOT_A_LOGIN.into()));
+        }
+        secret_devices::logged_in(conn, &vault, &login.accessor, login.ends, now())
+            .map_err(refused)?;
+    }
+    let said = secret_devices::says_its_word(conn, &state.identity, now());
+    Ok(said.unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "secrets: could not write what this device used");
+        false
+    }))
+}
+
+const NOT_A_LOGIN: &str = "That is not a login that this node can keep.";
 
 fn is_on(state: &AppState) -> Result<(), ApiError> {
     match state.secrets.on() {
@@ -382,6 +442,9 @@ pub async fn add(
     has_a_row(&asked.rows, &name, asked.short)?;
     // Also where the name is then not set: the command has read the value.
     known(&state, &db, &asked.rows)?;
+    if has_logins(&state, &db, &asked.logins)? {
+        state.own_channels.written();
+    }
     let (own, over) = (&state.identity, over.as_ref());
     let added = names::add(&db, own, &name, &to, over, asked.short, now()).map_err(refused)?;
     written(&state, &db, added)
@@ -415,19 +478,100 @@ pub async fn accept(
     done(names::accept(&db, &name, &to).map_err(refused)?)
 }
 
-/// `POST /api/v1/secrets/known`: what the leak check is to know a new login
-/// by (rule 7).
+/// `POST /api/v1/secrets/known`: a new login, what the leak check is to know it
+/// by (rule 7), and what this device's own word says of it (rule 9).
 pub async fn know(
     req: HttpRequest,
     state: web::Data<AppState>,
-    asked: web::Json<Rows>,
+    asked: web::Json<Known>,
 ) -> Result<HttpResponse, ApiError> {
     held::refuse_while_held(&req, &state)?;
     is_on(&state)?;
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-    known(&state, &db, &asked)?;
+    known(&state, &db, &asked.rows)?;
+    if has_logins(&state, &db, std::slice::from_ref(&asked.login))? {
+        state.own_channels.written();
+    }
     done(Done::Yes)
 }
+
+// ── What a removal asks (rule 9) ─────────────────────────────────────
+
+/// Each vault that a removed device used and that nobody marked as done, with
+/// those devices: what a status says of it, and what a change of devices ends
+/// with. Nothing where there is none, which is nearly always.
+pub fn used_by_the_removed(conn: &Connection) -> Result<Vec<Value>, PersonError> {
+    let mut vaults = Vec::new();
+    for (vault, devices) in secret_devices::to_do(conn)? {
+        let devices = devices
+            .iter()
+            .map(|device| look::device_shown(conn, device));
+        let devices = devices.collect::<Result<Vec<_>, _>>()?;
+        vaults.push(json!({ "vault": vault.as_str(), "devices": devices }));
+    }
+    Ok(vaults)
+}
+
+/// `POST /api/v1/secrets/to-do`: everything that there is to do at each vault
+/// that a removed device used. It is answered with secrets off too (rule 10).
+pub async fn to_do(
+    req: HttpRequest,
+    state: web::Data<AppState>,
+    _: web::Json<Nothing>,
+) -> Result<HttpResponse, ApiError> {
+    held::refuse_while_held(&req, &state)?;
+    let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+    let mut vaults = Vec::new();
+    for at in secret_devices::everything_to_do(&db, now()).map_err(refused)? {
+        let named = |device: &[u8; 32]| look::device_shown(&db, device).map_err(refused);
+        let mut logins = Vec::new();
+        for login in &at.logins {
+            let also = login.also.iter().map(|device| match device {
+                Some(device) => self::device(&state, &db, device),
+                None => Ok(Value::Null),
+            });
+            let also = also.collect::<Result<Vec<_>, _>>()?;
+            logins.push(json!({ "accessor": login.accessor, "also": also }));
+        }
+        let devices = at
+            .devices
+            .iter()
+            .map(named)
+            .collect::<Result<Vec<_>, _>>()?;
+        let one = |name: &SecretName, to: Option<&Reference>| json!({ "name": name.as_str(), "at": to.map(Parts::of) });
+        let all = |names: &[(SecretName, Reference)]| -> Vec<Value> {
+            names.iter().map(|(name, to)| one(name, Some(to))).collect()
+        };
+        let ran = at.ran.iter().map(|(name, to)| one(name, to.as_ref()));
+        vaults.push(json!({
+            "vault": at.vault.as_str(), "devices": devices, "logins": logins,
+            "ran": ran.collect::<Vec<_>>(), "others": all(&at.others),
+            "check": all(&at.check), "not_copied": all(&at.not_copied),
+        }));
+    }
+    Ok(HttpResponse::Ok().json(json!({ "vaults": vaults })))
+}
+
+/// `POST /api/v1/secrets/done`: a person says that everything is done at a vault
+/// for the devices that they were shown there. Every device of theirs then shows
+/// it no more. It is answered with secrets off too (rule 10).
+pub async fn is_done(
+    req: HttpRequest,
+    state: web::Data<AppState>,
+    asked: web::Json<IsDone>,
+) -> Result<HttpResponse, ApiError> {
+    held::refuse_while_held(&req, &state)?;
+    let vault = VaultName::of(&asked.vault).map_err(not_of_its_set)?;
+    let devices = asked.devices.iter().map(|key| decode_public_key(key));
+    let devices: Vec<[u8; 32]> = devices
+        .collect::<Result<_, _>>()
+        .map_err(|_| ApiError::BadRequest(NOT_A_DEVICE.into()))?;
+    let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+    let marked = secret_devices::done(&db, &state.identity, &vault, &devices, now());
+    written(&state, &db, marked.map_err(refused)?)
+}
+
+const NOT_A_DEVICE: &str = "That is not a device ID.";
 
 /// `POST /api/v1/secrets/stopped`: each memory file that a secret's value
 /// stops, and whose value it is. It is answered with secrets off too.
@@ -519,6 +663,8 @@ pub async fn remove(
 /// looked for, and the row of each value that is not. **Where the node does not
 /// take the rows, the run starts nothing** (rule 4). Nor does it where a name
 /// stands for something else since the run asked, or waits for a yes (rule 8).
+/// The first time that a name runs here, this device's own word says so (rule
+/// 9), with the login that was used.
 pub async fn ran(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -539,7 +685,11 @@ pub async fn ran(
         has_a_row(&asked.rows, name, one.short)?;
     }
     known(&state, &all, &asked.rows)?;
+    let says = has_logins(&state, &all, &asked.logins)?;
     all.commit().map_err(storage)?;
+    if says {
+        state.own_channels.written();
+    }
     done(Done::Yes)
 }
 

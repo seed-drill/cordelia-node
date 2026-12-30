@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use cordelia_api::look::when;
-use cordelia_api::secrets::Parts;
+use cordelia_api::secrets::{LoginTo, Parts};
 use cordelia_core::config::{self, Config, VaultSettings};
 use cordelia_core::protocol::{
     AGENT_MESSAGE_SUMMARY_WAIT_MS, SECRET_CLEAN_MIN_BYTES, SECRET_VALUE_MAX_BYTES, SECRETS_MAX,
@@ -39,6 +39,7 @@ mod refusal;
 mod rows;
 mod run;
 mod signals;
+mod to_do;
 
 use answer::{Looked, SecretValue};
 use bao::{LoggedIn, Token, Vault};
@@ -48,6 +49,7 @@ use places::Places;
 use refusal::{HOW_A_LOGIN_IS_MADE, Puts, Refusal};
 pub use rows::key_at_start;
 use signals::{NotStarted, Program, Signal, Signals};
+pub use to_do::removed;
 
 /// This device, as a command of secrets sees it: its configuration, read
 /// again by each command, and the places in its data directory.
@@ -98,7 +100,7 @@ impl Device {
 impl Device {
     /// The vault `name`, where this device's login to it is bound to the
     /// settings that the configuration has now ([`login::bound`]).
-    fn bound(&self, name: &VaultName) -> Result<LoggedIn, Refusal> {
+    fn bound(&self, name: &VaultName) -> Result<(LoggedIn, LoginTo), Refusal> {
         login::bound(&self.places, name, &self.settings(name)?, now())
     }
 }
@@ -267,19 +269,39 @@ pub fn login(config_path: &str, vault: &str) -> anyhow::Result<()> {
         anyhow::bail!("{why}\n{}", not_kept_says(&login));
     }
     println!("{}", logged_in_says(&name, &login, now()));
-    if knows_a_login(config_path, &device, &logged_in).is_err() {
+    let is = LoginTo {
+        ends: can_last_until(&looked, &login, asked),
+        ..login.named(&name)
+    };
+    if knows_a_login(config_path, &device, &logged_in, &is).is_err() {
         println!("{LOGIN_NOT_KNOWN_YET}");
     }
     Ok(())
 }
 
-/// Have the node's leak check know the login's token (rule 7). Each run does
-/// so again, and starts nothing where it cannot: so a login that is made with
-/// no node running is a login all the same.
-fn knows_a_login(config_path: &str, device: &Device, login: &LoggedIn) -> anyhow::Result<()> {
+/// When a login can last end, that was `looked` up at `asked`: whoever renews
+/// its token gets no further than `explicit_max_ttl`. Of a token that has none
+/// it is its own end, though it can be renewed past that: `login` warns of it.
+/// The person's other devices name the login until then (rule 9).
+fn can_last_until(looked: &Looked, login: &Login, asked: i64) -> i64 {
+    let most = i64::try_from(looked.explicit_max_ttl).unwrap_or(i64::MAX);
+    login.ends.max(asked.saturating_add(most))
+}
+
+/// Have the node's leak check know the login's token (rule 7), and this device's
+/// own word what names the login, `is` (rule 9). Each run does so again, and
+/// starts nothing where it cannot: so a login that is made with no node running
+/// is a login all the same.
+fn knows_a_login(
+    config_path: &str,
+    device: &Device,
+    login: &LoggedIn,
+    is: &LoginTo,
+) -> anyhow::Result<()> {
     let mut rows = rows::Given::none(&device.places)?;
     rows.has(&Whose::Login(login.vault.name.clone()), login.token.bytes());
-    asks(config_path, "known", serde_json::to_value(rows.all())?).map(|_| ())
+    let known = json!({ "login": is, "rows": rows.all() });
+    asks(config_path, "known", known).map(|_| ())
 }
 
 const LOGIN_NOT_KNOWN_YET: &str = "\
@@ -649,15 +671,15 @@ pub fn add(config_path: &str, adds: &Adds) -> anyhow::Result<()> {
         Some(Kept::Reference(over) | Kept::Waits(Waits { to: over, .. })) => Some(over),
         Some(Kept::Damaged | Kept::None) | None => None,
     };
-    let (short, found, rows) = {
-        let vault = device.bound(to.vault())?;
+    let (short, found, rows, login) = {
+        let (vault, login) = device.bound(to.vault())?;
         let mut rows = rows::Given::none(&device.places)?;
         let value = vault
             .read(&to)
             .map_err(|why| anyhow::anyhow!("{why}\n{NOTHING_ADDED}"))?;
         rows.has(&Whose::Login(to.vault().clone()), vault.token.bytes());
         let is_looked_for = rows.has(&Whose::Secret(name.clone()), value.bytes());
-        (!is_looked_for, found_says(&value, &to), rows)
+        (!is_looked_for, found_says(&value, &to), rows, login)
     };
     println!("{found}");
     if let Some(over) = &over
@@ -670,7 +692,7 @@ pub fn add(config_path: &str, adds: &Adds) -> anyhow::Result<()> {
         "add",
         json!({
             "name": name.as_str(), "to": Parts::of(&to), "over": over.as_ref().map(Parts::of),
-            "short": short, "rows": rows.all(),
+            "short": short, "logins": [login], "rows": rows.all(),
         }),
     )?;
     println!("{}", added_says(&name, added["sync"] == true));
@@ -771,13 +793,14 @@ fn short_says() -> String {
 
 /// Where a value lives, on one line.
 fn place_of(at: &Parts) -> String {
+    format!("vault {}, {}", at.vault, place_in_the_vault(at))
+}
+
+fn place_in_the_vault(at: &Parts) -> String {
     let Parts {
-        vault,
-        mount,
-        path,
-        field,
+        mount, path, field, ..
     } = at;
-    format!("vault {vault}, mount {mount}, path {path}, field {field}")
+    format!("mount {mount}, path {path}, field {field}")
 }
 
 /// What a person says yes to where the name is there already.
@@ -1185,7 +1208,12 @@ pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::R
             Kept::Damaged => return Err(Refusal::Damaged(name.clone()).into()),
         });
     }
-    let (values, addresses, mut rows) = values_of(&device, &names, &references)?;
+    let Read {
+        values,
+        addresses,
+        mut rows,
+        logins,
+    } = values_of(&device, &names, &references)?;
     // With where each was read: the node refuses where a name points elsewhere
     // by now (rule 8).
     let ran: Vec<Value> = names
@@ -1200,7 +1228,7 @@ pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::R
     asks(
         config_path,
         "ran",
-        json!({ "names": ran, "rows": rows.all() }),
+        json!({ "names": ran, "logins": logins, "rows": rows.all() }),
     )?;
 
     // A login that is not in this user's usual place can be one that somebody
@@ -1227,12 +1255,13 @@ pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::R
 }
 
 /// What was read for a run: the value of each name, the address of each vault
-/// that it came from, and the row of each vault's login.
-type Values<'a> = (
-    BTreeMap<&'a SecretName, SecretValue>,
-    BTreeMap<&'a VaultName, String>,
-    rows::Given,
-);
+/// that it came from, the row of each vault's login, and what names that login.
+struct Read<'a> {
+    values: BTreeMap<&'a SecretName, SecretValue>,
+    addresses: BTreeMap<&'a VaultName, String>,
+    rows: rows::Given,
+    logins: Vec<LoginTo>,
+}
 
 /// The value of each of `names`, by the reference that it has, and the address
 /// of each vault that was read.
@@ -1244,13 +1273,16 @@ fn values_of<'a>(
     device: &Device,
     names: &'a [SecretName],
     references: &'a [Reference],
-) -> anyhow::Result<Values<'a>> {
+) -> anyhow::Result<Read<'a>> {
     // Every binding first: nothing is read of one vault where another's
     // settings changed.
     let mut logins: BTreeMap<&VaultName, LoggedIn> = BTreeMap::new();
+    let mut named = Vec::new();
     for reference in references {
         if !logins.contains_key(reference.vault()) {
-            logins.insert(reference.vault(), device.bound(reference.vault())?);
+            let (login, is) = device.bound(reference.vault())?;
+            logins.insert(reference.vault(), login);
+            named.push(is);
         }
     }
     // Before any value is read: without the check's key nothing starts.
@@ -1269,7 +1301,12 @@ fn values_of<'a>(
         .into_iter()
         .map(|(vault, login)| (vault, login.vault.address))
         .collect();
-    Ok((values, addresses, rows))
+    Ok(Read {
+        values,
+        addresses,
+        rows,
+        logins: named,
+    })
 }
 
 /// The variables that a run was asked for, each with the name of a secret.
@@ -1400,7 +1437,10 @@ mod tests {
             [(); 2].map(|()| Reference::of("work", "secret", "team/github", "token").unwrap());
         let ended = || TOKENS_ENDED.with(std::cell::Cell::get);
         let before = ended();
-        let (values, addresses, rows) = values_of(&device, &names, &references).unwrap();
+        let read = values_of(&device, &names, &references).unwrap();
+        let (values, addresses, rows) = (read.values, read.addresses, read.rows);
+        // And what names the login, once for the vault (rule 9).
+        assert_eq!(read.logins, [login.named(&vault.name)]);
         assert_eq!(ended(), before + 1, "one vault, one token");
         assert_eq!(values.len(), 2);
         assert_eq!(values[&names[0]].bytes(), b"invented-value-0001");

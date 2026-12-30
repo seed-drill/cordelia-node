@@ -778,6 +778,18 @@ pub(crate) enum SecretCommand {
         /// The path of the file, as `cordelia sync status` shows it
         file: std::path::PathBuf,
     },
+    /// Show what to do at your vaults after you removed a device
+    ///
+    /// A device that you removed can still have a login to a vault. For each
+    /// vault this shows the logins to end, the values to change, and the names
+    /// to check.
+    ///
+    /// At a terminal it then asks if all of that is done at the vault. If you
+    /// say yes, the status of all your devices shows it no more. Cordelia
+    /// cannot see your vault, so it goes by what you say.
+    ///
+    /// It works with secrets off too.
+    Removed,
     /// Run a program with secrets in its environment, by their names
     ///
     /// cordelia secret run --env GH_TOKEN=github-token -- gh pr list

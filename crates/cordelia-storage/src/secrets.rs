@@ -334,7 +334,8 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         crate::schema::init_db(&conn).unwrap();
         conn.execute_batch(
-            "DROP TABLE secrets; DROP TABLE secrets_here; PRAGMA user_version = 42;",
+            "DROP TABLE secrets; DROP TABLE secrets_here; DROP TABLE secret_devices;
+             PRAGMA user_version = 42;",
         )
         .unwrap();
         conn.execute_batch(crate::schema::STEP_41).unwrap();

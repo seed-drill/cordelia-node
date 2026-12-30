@@ -3249,6 +3249,9 @@ fn after_the_recovery(
     };
     let (sync, seen) = status_then_holds(|| node.sync_status(), || node.look());
     let seen = seen?;
+    for line in crate::person_cmd::used_a_vault_lines(&seen) {
+        say(line);
+    }
     let to_come = match &sync {
         Some(sync) => folders_to_come(sync, &began),
         // The status could not be had: with sync on, each folder that is

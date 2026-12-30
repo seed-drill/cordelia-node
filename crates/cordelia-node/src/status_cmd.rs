@@ -6,8 +6,9 @@ use super::*;
 use cordelia_node::api_socket;
 
 /// What the plain status says under `Memory:`, worked out from `facts`
-/// without the holds of shared channels and without the hold of agents
-/// held for their person; the holds said on the line `Shared:`, one for
+/// without the holds of shared channels, without the hold of agents held for
+/// their person, and without those of vaults that a removed device used
+/// ([`vaults_held`]); the holds said on the line `Shared:`, one for
 /// each channel, where they hold (decision 2026-10-10 §9; decision
 /// 2026-11-11 (plain words), rule 2); and the notes said on that line too,
 /// under them (decision 2026-12-19 (one model), rule 2). The ambers and
@@ -35,6 +36,7 @@ pub(crate) fn memory_and_shared(
     without.devices.paused.clear();
     without.devices.reset_not_read.clear();
     without.devices.repository_ambers.clear();
+    without.devices.used_a_vault.clear();
     without.held_pairs = 0;
     (indicator::shown(&without), shared, notes)
 }
@@ -63,6 +65,15 @@ pub(crate) fn messages_held(facts: &indicator::Facts) -> Option<indicator::Holds
         .holds
         .into_iter()
         .find(indicator::is_messages_held)
+}
+
+/// The hold of each vault that a removed device used (decision 2026-12-22
+/// (secrets), rule 9): each on a line of its own, `Secrets:`.
+pub(crate) fn vaults_held(facts: &indicator::Facts) -> Vec<indicator::Holds> {
+    let holds = indicator::shown(facts).holds.into_iter();
+    holds
+        .filter(|holds| holds.what == indicator::USED_A_VAULT_HOLD)
+        .collect()
 }
 
 pub(crate) fn cmd_status(
@@ -514,6 +525,11 @@ pub(crate) fn node_lines(
             lines.push(format!("    {line}"));
         }
     }
+    // What a removed device used at a vault, right after the devices.
+    for held in vaults_held(&status.facts) {
+        let says = held.says.strip_prefix("secrets: ").unwrap_or(&held.says);
+        lines.push(format!("  Secrets:   {says}"));
+    }
     // What is said of messages, together: agents held for their person,
     // then each bound a person set for a pair that is in force, and is not
     // the usual hold (decision 2026-10-25, rule 4).
@@ -924,7 +940,30 @@ pub(crate) fn devices_facts(person: &serde_json::Value, now: i64) -> indicator::
         reset_by_its_maker: Vec::new(),
         paused: Vec::new(),
         reset_not_read: Vec::new(),
+        used_a_vault: used_a_vault(person),
     }
+}
+
+/// Each vault that a removed device used and that nobody marked as done, as the
+/// node's look gives it (decision 2026-12-22 (secrets), rule 9).
+pub(crate) fn used_a_vault(person: &serde_json::Value) -> Vec<indicator::UsedAVault> {
+    let list = |of: &serde_json::Value| of.as_array().cloned().unwrap_or_default();
+    let vaults = list(&person["secrets_to_do"]).into_iter();
+    vaults
+        .map(|used| indicator::UsedAVault {
+            vault: used["vault"].as_str().unwrap_or_default().to_string(),
+            devices: list(&used["devices"])
+                .iter()
+                .map(|device| {
+                    indicator::device_named(
+                        device["label"].as_str().unwrap_or_default(),
+                        device["words"].as_str().unwrap_or_default(),
+                    )
+                })
+                .collect(),
+        })
+        .filter(|used| !used.devices.is_empty())
+        .collect()
 }
 
 /// `3h 12m`, `4m 05s`, `40s`.

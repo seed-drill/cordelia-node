@@ -3478,6 +3478,19 @@ pub const SECRET_REFERENCE_MAX_BYTES: usize = 512;
 /// one is not kept: it could not be named at a removal.
 pub const SECRET_ACCESSOR_MAX_BYTES: usize = 64;
 
+/// The first byte of the word that a device writes of itself in the channel of
+/// the names of secrets (decision 2026-12-22 (secrets), rule 9), and of the
+/// mark that what a removal asks is done.
+pub const SECRET_FORM_DEVICE: u8 = 1;
+
+/// The most logins to one vault that a device's word has, and that another
+/// device keeps of it (decision 2026-12-22 (secrets), rule 9).
+pub const SECRET_DEVICE_ACCESSORS_MAX: usize = 16;
+
+/// The most vaults that a device's word has, and that another device keeps of
+/// it (decision 2026-12-22 (secrets), rule 9).
+pub const SECRET_DEVICE_VAULTS_MAX: usize = 8;
+
 /// The most that a run reads of an answer of the program `bao` (rule 3),
 /// in memory that is overwritten after.
 pub const SECRET_ANSWER_MAX_BYTES: usize = 262_144;
@@ -5424,6 +5437,9 @@ mod tests {
         assert_eq!(SECRET_SEGMENT_MAX_BYTES, 64);
         assert_eq!(SECRET_REFERENCE_MAX_BYTES, 512);
         assert_eq!(SECRET_ACCESSOR_MAX_BYTES, 64);
+        assert_eq!(SECRET_FORM_DEVICE, 1);
+        assert_eq!(SECRET_DEVICE_ACCESSORS_MAX, 16);
+        assert_eq!(SECRET_DEVICE_VAULTS_MAX, 8);
         assert_eq!(SECRET_ANSWER_MAX_BYTES, 256 * 1024);
         assert_eq!(SECRET_VALUE_MAX_BYTES, 64 * 1024);
         assert_eq!(SECRET_BAO_TIMEOUT_SECS, 10);
@@ -5440,6 +5456,16 @@ mod tests {
             // A value fits in the answer that holds it, with each byte
             // written as two (a line end is), and room beside it.
             assert!(3 * SECRET_VALUE_MAX_BYTES <= SECRET_ANSWER_MAX_BYTES);
+            // A device's word fits in an entry at every bound, with a time of
+            // 19 digits for each login: nothing is ever left out for room.
+            let login = "login ".len() + SECRET_ACCESSOR_MAX_BYTES + 1 + 19 + 1;
+            let vault = "vault ".len()
+                + SECRET_VAULT_NAME_MAX_BYTES
+                + 1
+                + SECRET_DEVICE_ACCESSORS_MAX * login;
+            let names = SECRETS_MAX * ("ran ".len() + SECRET_NAME_MAX_BYTES + 1);
+            let word = 1 + SECRET_DEVICE_VAULTS_MAX * vault + names;
+            assert!(word == 20_793 && 2 * word < MAX_ENTRY_NAME_AND_VALUE_BYTES);
             // The names of a session are among those a device reads.
             assert!(SECRET_SESSION_NAMES_MAX <= SECRETS_MAX);
         }

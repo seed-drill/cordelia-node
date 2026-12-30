@@ -255,6 +255,7 @@ fn main() -> Result<(), Said> {
             }
             SecretCommand::Rm { name } => secret_cmd::rm(&cli.config, &name),
             SecretCommand::Clear { file } => secret_cmd::clear(&cli.config, &file),
+            SecretCommand::Removed => secret_cmd::removed(&cli.config),
         },
         Some(Commands::Msg { what }) => match what {
             // Read before the command line was parsed: here only where
@@ -1575,6 +1576,14 @@ mod tests {
                              "class": null, "out_of_reach_since": now - 60 } },
             ],
             "relays_known_since": now - 7_200,
+            // A vault with no device beside it says nothing.
+            "secrets_to_do": [
+                { "vault": "work", "devices": [
+                    { "key": "j", "label": "laptop", "words": "e f g h" },
+                    { "key": "k", "label": "", "words": "i j k l" },
+                ] },
+                { "vault": "home", "devices": [] },
+            ],
             // Two that a device which still counts had listed, and one
             // that only a device which counts no longer had.
             "names_not_listed": [
@@ -1644,6 +1653,10 @@ mod tests {
                 reset_by_its_maker: Vec::new(),
                 paused: Vec::new(),
                 reset_not_read: Vec::new(),
+                used_a_vault: vec![indicator::UsedAVault {
+                    vault: "work".into(),
+                    devices: vec!["(e f g h) \"laptop\"".into(), "the device (i j k l)".into(),],
+                }],
             }
         );
 
@@ -4101,6 +4114,7 @@ mod tests {
                 "pub fn warning(&self)",
                 "pub fn removed_holds_shared_says(",
                 "pub fn removed_holds_shared_summary(",
+                "pub fn used_a_vault_says(",
                 "pub fn repository_says(",
                 "pub fn detail(&self)",
                 "fn stopped_says(",
@@ -4375,6 +4389,7 @@ mod tests {
                 "const RESETS_YOUR_CHANNELS",
                 "const ANYONE_ELSE",
                 "fn access_says(",
+                "const DO_THAT_FIRST",
                 "fn who_stays(",
                 "const WHO_STAYS",
                 "const ONE_DOES_NOT_BELONG",
@@ -4997,6 +5012,7 @@ mod tests {
                 "fn found_says(",
                 "fn short_says(",
                 "fn place_of(",
+                "fn place_in_the_vault(",
                 "fn points_elsewhere(",
                 "fn added_says(",
                 "fn a_person_removes_says(",
@@ -5023,6 +5039,20 @@ mod tests {
                 "const CRASHES_IN_THE_LIST",
             ],
         ),
+        // What a removal asks at a vault (the same, rule 9).
+        (
+            "cordelia-node/src/secret_cmd/to_do.rs",
+            include_str!("secret_cmd/to_do.rs"),
+            &[
+                "const NOTHING_TO_DO:",
+                "const A_PERSON_SAYS_SO:",
+                "const STAYS:",
+                "const MARKED:",
+                "fn is_it_done(",
+                "fn to_do_lines(",
+                "fn at_its_place(",
+            ],
+        ),
         (
             "cordelia-api/src/secrets.rs",
             include_str!("../../cordelia-api/src/secrets.rs"),
@@ -5036,6 +5066,8 @@ mod tests {
                 "const NO_SUCH_SECRET:",
                 "const TOO_MANY:",
                 "const NOT_A_ROW:",
+                "const NOT_A_LOGIN:",
+                "const NOT_A_DEVICE:",
                 "fn other_key_says(",
             ],
         ),

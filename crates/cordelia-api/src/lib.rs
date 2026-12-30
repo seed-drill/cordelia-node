@@ -85,6 +85,7 @@ pub mod publish;
 pub mod reader;
 pub mod recover;
 pub mod repository_status;
+pub mod secret_devices;
 pub mod secret_names;
 pub mod secrets;
 pub mod sender;
@@ -176,6 +177,8 @@ pub fn configure_device_routes(cfg: &mut web::ServiceConfig) {
             .route("/references", web::post().to(secrets::references))
             .route("/add", web::post().to(secrets::add))
             .route("/accept", web::post().to(secrets::accept))
+            .route("/to-do", web::post().to(secrets::to_do))
+            .route("/done", web::post().to(secrets::is_done))
             .route("/remove", web::post().to(secrets::remove))
             .route("/ran", web::post().to(secrets::ran))
             .route("/known", web::post().to(secrets::know))

@@ -100,24 +100,24 @@ pub enum Done {
 }
 
 /// What the channel holds in one slot.
-struct InChannel {
-    version: Version,
+pub(crate) struct InChannel {
+    pub(crate) version: Version,
     /// The first entry of the version that this device took: when, and under
     /// which key.
-    at: i64,
-    by: [u8; 32],
+    pub(crate) at: i64,
+    pub(crate) by: [u8; 32],
 }
 
 /// The channel as this device stands in it, or `None` where it follows no
 /// phrase.
-struct Channel {
+pub(crate) struct Channel {
     standing: Standing,
-    secret: [u8; 32],
-    id: [u8; 32],
+    pub(crate) secret: [u8; 32],
+    pub(crate) id: [u8; 32],
 }
 
 impl Channel {
-    fn of(conn: &Connection) -> Result<Option<Self>, PersonError> {
+    pub(crate) fn of(conn: &Connection) -> Result<Option<Self>, PersonError> {
         let standing = match Standing::of(conn) {
             Ok(standing) => standing,
             Err(PersonError::FollowsNoPhrase) => return Ok(None),
@@ -130,6 +130,12 @@ impl Channel {
             secret,
             id,
         }))
+    }
+
+    /// The same channel, read by who counts in `counting`.
+    pub(crate) fn read_by(mut self, counting: crate::person::Counting) -> Self {
+        self.standing.counting = counting;
+        self
     }
 
     fn read(&self, conn: &Connection, slot: &[u8; 32]) -> Result<Option<InChannel>, PersonError> {
@@ -152,23 +158,26 @@ impl Channel {
         Ok(first.map(|(by, at)| InChannel { version, at, by }))
     }
 
-    fn slot_of(&self, name: &SecretName) -> Result<[u8; 32], PersonError> {
+    pub(crate) fn slot_of(&self, name: &str) -> Result<[u8; 32], PersonError> {
         let key = derive::slot_key(&self.secret)?;
-        Ok(cordelia_crypto::slots::slot_id(&key, name.as_str()))
+        Ok(cordelia_crypto::slots::slot_id(&key, name))
     }
 
     /// What stands under `name`: a delete too.
-    fn under(
+    pub(crate) fn under(
         &self,
         conn: &Connection,
-        name: &SecretName,
+        name: &str,
     ) -> Result<Option<InChannel>, PersonError> {
         self.read(conn, &self.slot_of(name)?)
     }
 
     /// What stands under each secret's name, deletes among them. Any other name
     /// is passed over.
-    fn every(&self, conn: &Connection) -> Result<BTreeMap<SecretName, InChannel>, PersonError> {
+    pub(crate) fn every(
+        &self,
+        conn: &Connection,
+    ) -> Result<BTreeMap<SecretName, InChannel>, PersonError> {
         let mut every = BTreeMap::new();
         for slot in entries::channel_slots(conn, &self.id)? {
             if let Some(held) = self.read(conn, &slot)?
@@ -257,7 +266,7 @@ pub fn list(conn: &Connection) -> Result<Listed, PersonError> {
 pub fn of(conn: &Connection, name: &SecretName) -> Result<Option<Named>, PersonError> {
     let here = kept::here(conn, name)?;
     if let Some(channel) = Channel::of(conn)?
-        && let Some(held) = channel.under(conn, name)?
+        && let Some(held) = channel.under(conn, name.as_str())?
     {
         return Ok(held.named(name.clone(), here));
     }
@@ -267,20 +276,34 @@ pub fn of(conn: &Connection, name: &SecretName) -> Result<Option<Named>, PersonE
         .map(|one| of_apart(one, here)))
 }
 
+/// The place that each name points to, as this version reads them.
+pub(crate) fn references(
+    conn: &Connection,
+) -> Result<BTreeMap<SecretName, Reference>, PersonError> {
+    let named = all(conn)?.into_iter();
+    Ok(named
+        .filter_map(|one| match one.kept() {
+            Ok(Kept::Vault(to)) => Some((one.name, to)),
+            _ => None,
+        })
+        .collect())
+}
+
 /// Write `value` under `name` in the channel, over what it holds there. **No
 /// value of a secret is looked for in it** (rule 7): what is written is where a
-/// value lives, and `secret add` has read the vault there, or a delete.
-fn writes(
+/// value lives, and `secret add` has read the vault there; or a delete; or a
+/// mark, which holds nothing.
+pub(crate) fn writes(
     conn: &Connection,
     identity: &NodeIdentity,
-    name: &SecretName,
+    name: &str,
     value: Value,
     now: i64,
 ) -> Result<Done, PersonError> {
-    let read = publish::read(conn, SECRETS_CHANNEL_NAME, name.as_str())?;
+    let read = publish::read(conn, SECRETS_CHANNEL_NAME, name)?;
     let write = Write {
         name: SECRETS_CHANNEL_NAME,
-        file: name.as_str(),
+        file: name,
         value,
         planned: PlannedAgainst::what_is_in(&read.slot),
         merge: None,
@@ -295,7 +318,7 @@ fn writes(
 }
 
 /// Undo what `work` wrote where it came to anything but [`Done::Yes`].
-fn or_nothing(
+pub(crate) fn or_nothing(
     conn: &Connection,
     work: impl FnOnce() -> Result<Done, PersonError>,
 ) -> Result<Done, PersonError> {
@@ -336,7 +359,7 @@ pub fn add(
         match Channel::of(conn)? {
             Some(_) => {
                 kept::drop_apart(conn, name)?;
-                writes(conn, identity, name, Value::Other(entry), now)
+                writes(conn, identity, name.as_str(), Value::Other(entry), now)
             }
             None => {
                 kept::keep_apart(conn, name, &entry, now)?;
@@ -363,7 +386,7 @@ pub fn remove(
         };
         kept::drop_apart(conn, name)?;
         match secret.set_by {
-            Some(_) => writes(conn, identity, name, Value::Delete, now),
+            Some(_) => writes(conn, identity, name.as_str(), Value::Delete, now),
             None => Ok(Done::Yes),
         }
     })
@@ -407,11 +430,18 @@ pub fn accept(conn: &Connection, name: &SecretName, to: &Reference) -> Result<Do
 /// The door just stored `entry` in the channel. Where a name that this device
 /// knows stands for another thing by it, that is noted with the key that this
 /// device sees it under. **The first is kept,** so it is asked here, at the door:
-/// a carry signs every name again, with the key of the device that carries.
-pub(crate) fn took(conn: &Connection, entry: &CheckedEntry, now: i64) -> Result<(), PersonError> {
+/// a carry signs every name again, with the key of the device that carries. And
+/// the word of another device is heard ([`crate::secret_devices::heard`]).
+pub(crate) fn took(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    entry: &CheckedEntry,
+    now: i64,
+) -> Result<(), PersonError> {
     let Some(channel) = Channel::of(conn)? else {
         return Ok(());
     };
+    crate::secret_devices::heard(conn, identity, &channel, entry, now)?;
     let Some(held) = channel.read(conn, &entry.slot)? else {
         return Ok(());
     };
@@ -442,10 +472,10 @@ pub fn move_in(conn: &Connection, identity: &NodeIdentity, now: i64) -> Result<u
     in_one(conn, || {
         let mut moved = 0;
         for one in apart {
-            let there = Channel::of(conn)?.map(|channel| channel.under(conn, &one.name));
+            let there = Channel::of(conn)?.map(|channel| channel.under(conn, one.name.as_str()));
             if there.transpose()?.flatten().is_none() {
                 let value = Value::Other(one.entry);
-                if writes(conn, identity, &one.name, value, now)? != Done::Yes {
+                if writes(conn, identity, one.name.as_str(), value, now)? != Done::Yes {
                     continue;
                 }
                 moved += 1;
@@ -499,16 +529,22 @@ pub fn has_any(conn: &Connection, channel: &[u8; 32]) -> Result<bool, PersonErro
 
 /// How many names, and deletes of one, this device wrote in the channel that no
 /// relay was sent: none of the person's other devices has them. What a relay had
-/// no room for is among them.
+/// no room for is among them. This device's word and its marks are not counted.
 pub fn sent_nowhere(conn: &Connection, identity: &NodeIdentity) -> Result<usize, PersonError> {
     let Some(channel) = Channel::of(conn)? else {
         return Ok(0);
     };
-    Ok(cordelia_storage::at_relays::sent_to_no_relay(
-        conn,
-        &channel.id,
-        &identity.public_key(),
-    )?)
+    let own = identity.public_key();
+    let mut names = 0;
+    for place in cordelia_storage::at_relays::places_sent_to_no_relay(conn, &channel.id, &own)? {
+        let stored = entries::channel_entries_after(conn, &channel.id, place - 1, 1)?;
+        let inside = stored.first().and_then(|stored| {
+            let entry = stored.entry.clone().check().ok()?;
+            entry.open(&channel.secret).ok()
+        });
+        names += usize::from(inside.is_some_and(|inside| SecretName::of(&inside.name).is_ok()));
+    }
+    Ok(names)
 }
 
 /// Whether this device follows a phrase: then the names sync.
@@ -517,10 +553,20 @@ pub fn sync(conn: &Connection) -> Result<bool, PersonError> {
 }
 
 /// What a node does as it starts, and once an hour: bring in what a change of
-/// devices could not carry ([`crate::person::carry_secrets_again`]).
+/// devices could not carry ([`crate::person::carry_secrets_again`]), and see to
+/// this device's word and to what is done ([`crate::secret_devices`]).
 pub fn try_again(state: &AppState) {
     let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
     let now = chrono::Utc::now().timestamp();
+    let of_devices = crate::secret_devices::says_its_word(&conn, &state.identity, now)
+        .and_then(|says| crate::secret_devices::forget_what_is_done(&conn, now).map(|()| says));
+    match of_devices {
+        Ok(true) => state.own_channels.written(),
+        Ok(false) => {}
+        Err(e) => {
+            tracing::warn!(error = %e, "secrets: could not see to what the devices used");
+        }
+    }
     match crate::person::carry_secrets_again(&conn, &state.identity, now) {
         Ok(0) => {}
         Ok(names) => {

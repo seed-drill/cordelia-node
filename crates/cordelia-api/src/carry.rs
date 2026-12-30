@@ -253,6 +253,9 @@ fn bring_named(
     in_one(conn, || {
         let standing = Standing::to_write(conn)?;
         let secret = standing.name_secret(conn, name)?;
+        if is_of_its_generation(name, version) {
+            return Ok(Brought::Held);
+        }
         let judging = Judging { rule, named, now };
         if let Some(left) = judged(conn, identity, &standing, &secret, version, &judging)? {
             return Ok(left);
@@ -311,6 +314,13 @@ pub fn bring_by_word(
     })
 }
 
+/// Whether `version`, in the channel of `name`, is a device's own word of what
+/// it used at a vault, or a mark of what is done there (decision 2026-12-22
+/// (secrets), rule 9): no carry by command, and no look, brings one in.
+fn is_of_its_generation(name: &str, version: &Version) -> bool {
+    name == SECRETS_CHANNEL_NAME && !crate::secret_devices::is_carried(&version.name, |_| false)
+}
+
 /// What [`bring`] would do with `version`, with nothing written: for a
 /// command that says what it found before it asks its yes (decision
 /// 2026-10-04 §7.3). [`Brought::Carried`] says that the version would be
@@ -324,6 +334,9 @@ pub fn would_bring(
 ) -> Result<Brought, PersonError> {
     let standing = Standing::to_write(conn)?;
     let secret = standing.name_secret(conn, name)?;
+    if is_of_its_generation(name, version) {
+        return Ok(Brought::Held);
+    }
     // Judged as late as any time: what the cut leaves out then, it leaves
     // out at any later carry.
     let judging = Judging {

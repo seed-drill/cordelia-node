@@ -1523,6 +1523,7 @@ pub(crate) fn leave(
     // The names of its secrets it keeps, in no channel, and what it knew of
     // them (decision 2026-12-22 (secrets), rule 8).
     crate::secret_names::keep_as_it_leaves(conn)?;
+    cordelia_storage::secret_devices::forget_others(conn)?;
     let names = held_rows::names(conn)?;
     for generation in held_rows::secrets(conn)? {
         let personal = derive::personal_secret(&generation.secret)?;

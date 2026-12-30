@@ -11,12 +11,17 @@
 //! `%2e`), or as a shell word, and none holds a control byte. The parts are
 //! checked where they are typed ([`Reference::of`]) and again wherever an
 //! entry is read ([`Kept::read`]).
+//!
+//! And the word that a device writes of itself, for when it is removed (rule
+//! 9): each login that it has, and each name that ran on it ([`DeviceWord`]).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::protocol::{
-    SECRET_FORM_VAULT, SECRET_NAME_MAX_BYTES, SECRET_REFERENCE_MAX_BYTES, SECRET_SEGMENT_MAX_BYTES,
-    SECRET_VAULT_NAME_MAX_BYTES,
+    SECRET_ACCESSOR_MAX_BYTES, SECRET_DEVICE_ACCESSORS_MAX, SECRET_DEVICE_VAULTS_MAX,
+    SECRET_FORM_DEVICE, SECRET_FORM_VAULT, SECRET_NAME_MAX_BYTES, SECRET_REFERENCE_MAX_BYTES,
+    SECRET_SEGMENT_MAX_BYTES, SECRET_VAULT_NAME_MAX_BYTES, SECRETS_MAX,
 };
 
 /// The part of a secret that was not made of its set, or was too long.
@@ -176,6 +181,18 @@ impl fmt::Display for VaultName {
     }
 }
 
+/// Whether `text` can be the accessor of a login: 1 to 64 bytes of letters,
+/// digits, `.` and `-`, with a letter or digit first (rule 9). It goes on a
+/// command line that a person copies.
+pub fn is_an_accessor(text: &str) -> bool {
+    is_of(
+        text,
+        SECRET_ACCESSOR_MAX_BYTES,
+        |b| b.is_ascii_alphanumeric(),
+        |b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'),
+    )
+}
+
 /// Where a value lives: a vault, a mount, a path and a field, each made of
 /// its set, and at most 512 bytes together.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -281,6 +298,78 @@ impl Kept {
             return Err(NotOfItsSet::Entry);
         }
         Reference::of(vault, mount, path, field).map(Self::Vault)
+    }
+}
+
+/// What a device says of itself, for when it is removed (decision 2026-12-22
+/// (secrets), rule 9): for each vault, each login that it has there, and each
+/// name that ran on it with a value from there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceWord {
+    pub vaults: BTreeMap<VaultName, AtVault>,
+}
+
+/// What a device used at one vault.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AtVault {
+    /// Each login's accessor, with when it ends, in seconds.
+    pub logins: BTreeMap<String, i64>,
+    /// Each name that ran.
+    pub ran: BTreeSet<SecretName>,
+}
+
+impl DeviceWord {
+    /// The bytes of the word's entry: its form, and a line for each part.
+    pub fn to_entry(&self) -> Vec<u8> {
+        let mut lines = String::new();
+        for (vault, at) in &self.vaults {
+            lines.push_str(&format!("vault {vault}\n"));
+            for (accessor, ends) in &at.logins {
+                lines.push_str(&format!("login {accessor} {ends}\n"));
+            }
+            for name in &at.ran {
+                lines.push_str(&format!("ran {name}\n"));
+            }
+        }
+        let mut entry = vec![SECRET_FORM_DEVICE];
+        entry.extend_from_slice(lines.as_bytes());
+        entry
+    }
+
+    /// Read a word. **One with any part outside its set is refused whole**,
+    /// and so is one over a bound, of another form, or not as
+    /// [`Self::to_entry`] writes it: what it says goes into a list that a
+    /// person acts on.
+    pub fn read(entry: &[u8]) -> Option<Self> {
+        let (form, lines) = entry.split_first()?;
+        if *form != SECRET_FORM_DEVICE {
+            return None;
+        }
+        let mut word = Self::default();
+        let mut at: Option<&mut AtVault> = None;
+        for line in std::str::from_utf8(lines).ok()?.lines() {
+            let (what, part) = line.split_once(' ')?;
+            match what {
+                "vault" => at = Some(word.vaults.entry(VaultName::of(part).ok()?).or_default()),
+                "login" => {
+                    let (accessor, ends) = part.split_once(' ')?;
+                    let ends = ends.parse().ok().filter(|ends| *ends >= 0)?;
+                    is_an_accessor(accessor).then_some(())?;
+                    at.as_mut()?.logins.insert(accessor.into(), ends);
+                }
+                "ran" => {
+                    at.as_mut()?.ran.insert(SecretName::of(part).ok()?);
+                }
+                _ => return None,
+            }
+        }
+        let is_within = word.vaults.len() <= SECRET_DEVICE_VAULTS_MAX
+            && word.vaults.values().map(|at| at.ran.len()).sum::<usize>() <= SECRETS_MAX
+            && word
+                .vaults
+                .values()
+                .all(|at| at.logins.len() <= SECRET_DEVICE_ACCESSORS_MAX);
+        (is_within && word.to_entry() == entry).then_some(word)
     }
 }
 
@@ -554,5 +643,79 @@ mod tests {
             assert!(!said.contains("Invented"), "{said}");
             assert!(said.contains("characters"), "{said}");
         }
+    }
+
+    /// A device's word reads back as it was written, empty and at every bound.
+    /// One with a part outside its set, over a bound, of another form or spelled
+    /// in another way is refused whole, whoever wrote it (rule 9).
+    #[test]
+    fn a_devices_word_reads_back_and_no_other_does() {
+        let of = |vaults: usize, logins: usize, names: usize| {
+            let mut word = DeviceWord::default();
+            for v in 0..vaults {
+                let vault = VaultName::of(&format!("{}{v:02}", "v".repeat(30))).unwrap();
+                let at = word.vaults.entry(vault).or_default();
+                for n in 0..logins {
+                    at.logins
+                        .insert(format!("{}{n:02}", "A".repeat(62)), i64::MAX);
+                }
+                for n in 0..names / vaults {
+                    let name = format!("{}{n:03}", "n".repeat(61));
+                    at.ran.insert(SecretName::of(&name).unwrap());
+                }
+            }
+            word
+        };
+        let full = of(8, 16, 128);
+        assert_eq!(full.to_entry().len(), 20_793, "as the constants say");
+        for word in [DeviceWord::default(), of(1, 0, 0), full] {
+            assert_eq!(DeviceWord::read(&word.to_entry()), Some(word));
+        }
+        for past in [of(9, 1, 0), of(1, 17, 0), of(1, 0, 129), of(8, 0, 136)] {
+            assert_eq!(DeviceWord::read(&past.to_entry()), None);
+        }
+
+        let taken = |lines: &str| DeviceWord::read(&[b"\x01", lines.as_bytes()].concat()).is_some();
+        assert!(taken("vault work\nlogin Ab.1-2 5\nran github\n"));
+        for bad in [
+            "vault Work\n",
+            "vault work",
+            "vault work\n\n",
+            "vault work\r\n",
+            "login a 5\n",
+            "ran github\n",
+            "vault work\nlogin a\n",
+            "vault work\nlogin a -5\n",
+            "vault work\nlogin a +5\n",
+            "vault work\nlogin a 05\n",
+            "vault work\nlogin a 5 6\n",
+            "vault work\nlogin a 9999999999999999999999\n",
+            "vault work\nlogin -a 5\n",
+            "vault work\nlogin a;id 5\n",
+            "vault work\nlogin $(id) 5\n",
+            "vault work\nran Github\n",
+            "vault work\nran a b\n",
+            "vault work\nran b\nran a\n",
+            "vault work\nran a\nran a\n",
+            "vault work\nran a\nlogin a 5\n",
+            "vault work\nvault home\n",
+            "vault work\nvault work\n",
+            "vault work\nsay Call 0900 1234\n",
+        ] {
+            assert!(!taken(bad), "{bad:?}");
+        }
+        assert_eq!(DeviceWord::read(b""), None);
+        assert_eq!(DeviceWord::read(b"\x02vault work\n"), None);
+        assert_eq!(DeviceWord::read(b"\x01vault w\xffrk\n"), None);
+    }
+
+    /// An accessor is of the bytes that a person can copy into a command, with a
+    /// letter or a digit first.
+    #[test]
+    fn an_accessor_takes_the_bytes_of_its_set_and_no_other() {
+        let first = [UPPER, LOWER, DIGITS].concat();
+        takes_only(is_an_accessor, &first, &[&first, ".-"].concat());
+        assert!(is_an_accessor(&"a".repeat(64)));
+        assert!(!is_an_accessor(&"a".repeat(65)));
     }
 }

@@ -21,8 +21,10 @@
 //! secrets** ([`STEP_41`], decision 2026-12-22 (secrets), rule 1). **Step 42
 //! keeps what the leak check knows a value by, and the files that it stops**
 //! ([`STEP_42`], the same, rule 7). **Step 43 keeps what this device last ran
-//! or added under each secret's name** ([`STEP_43`], the same, rule 8). A new
-//! database runs the baseline, then the steps after it, and owes no reset.
+//! or added under each secret's name** ([`STEP_43`], the same, rule 8). **Step
+//! 44 keeps what each of the person's devices used at a vault** ([`STEP_44`],
+//! the same, rule 9). A new database runs the baseline, then the steps after
+//! it, and owes no reset.
 //!
 //! **Only alpha.19's to alpha.23's database or a new one is taken** (rules
 //! 4 and 6; decision 2026-12-16 (post-quantum seals), rule 10): one at
@@ -39,7 +41,7 @@ use rusqlite::Connection;
 use crate::StorageError;
 
 /// The schema's version: the last step's number.
-pub const SCHEMA_VERSION: u32 = 43;
+pub const SCHEMA_VERSION: u32 = 44;
 
 /// The step that alpha.19's schema, the baseline, is at.
 pub const ALPHA_19_VERSION: u32 = 33;
@@ -377,6 +379,29 @@ ALTER TABLE secrets DROP COLUMN ran_at;
 ALTER TABLE secrets DROP COLUMN short;
 "#;
 
+/// Step 44, decision 2026-12-22 (secrets), rule 9: what each of the person's
+/// devices used at a vault, as this one first saw it, for when that one is
+/// removed. `device` is its key, or no bytes for this device. `kind` says what
+/// `part` is: the accessor of a login, with when it `ends`; a name that ran
+/// there; a name that the device was the last to set, with the `entry` that it
+/// set; one that a recovery did not copy in; or no part, for a login that
+/// nothing is known of. No token and no value is in it.
+pub const STEP_44: &str = r#"
+CREATE TABLE secret_devices (
+    device   BLOB NOT NULL CHECK(typeof(device) = 'blob' AND length(device) IN (0, 32)),
+    vault    TEXT NOT NULL CHECK(typeof(vault) = 'text'),
+    kind     TEXT NOT NULL
+             CHECK(kind IN ('login', 'ran', 'set', 'not_copied', 'may_have_login')),
+    part     TEXT NOT NULL CHECK(typeof(part) = 'text'),
+    ends     INTEGER CHECK(ends IS NULL OR typeof(ends) = 'integer'),
+    entry    BLOB CHECK(entry IS NULL OR typeof(entry) = 'blob'),
+    seen_at  INTEGER NOT NULL CHECK(typeof(seen_at) = 'integer'),
+    PRIMARY KEY (device, vault, kind, part),
+    CHECK((ends IS NOT NULL) = (kind = 'login')),
+    CHECK((entry IS NOT NULL) = (kind IN ('set', 'not_copied')))
+) WITHOUT ROWID;
+"#;
+
 /// Run `sql` and set the schema version to `version` as one transaction:
 /// both happen, or neither. So a start cut short between the two leaves
 /// it to be run again from the beginning.
@@ -475,6 +500,10 @@ pub fn init_db(conn: &Connection) -> Result<(), StorageError> {
     if current < 43 {
         migrate_in_one(conn, STEP_43, 43).map_err(|e| failed(43, e))?;
         tracing::info!("applied schema step 43 (what this device ran under each secret's name)");
+    }
+    if current < 44 {
+        migrate_in_one(conn, STEP_44, 44).map_err(|e| failed(44, e))?;
+        tracing::info!("applied schema step 44 (what each device used at a vault)");
     }
     Ok(())
 }
@@ -698,6 +727,7 @@ mod tests {
                             | "swept_revisions"
                             | "secrets"
                             | "secrets_here"
+                            | "secret_devices"
                             | "secret_rows"
                             | "secret_refused"
                             | "secret_cleared"
@@ -1018,7 +1048,7 @@ mod tests {
             .filter(|definition| !of_the_older_kind(definition))
             .collect();
         let added = kem_keys_table(&new);
-        assert_eq!(added.len(), 13, "{added:?}");
+        assert_eq!(added.len(), 14, "{added:?}");
         assert!(
             added
                 .iter()

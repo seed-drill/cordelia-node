@@ -1954,7 +1954,7 @@ pub fn the_look(
         Err(why) => (Vec::new(), why),
     };
     let mut read_names = read_names.into_iter();
-    let secrets_not_read = looks_at_secrets(state, to_look, read.secrets, &changes);
+    let secrets_not_read = looks_at_secrets(state, to_look, read.secrets, &changes, &removed);
     // What is said of every channel at every relay.
     let mut said: Vec<serde_json::Value> = Vec::new();
     let mut tally = Tally::default();
@@ -2188,6 +2188,7 @@ fn looks_at_secrets(
     to_look: &ToLook,
     mut read: Vec<carrying::Generation>,
     changes: &[Option<carry::Generation>],
+    removed: &[[u8; 32]],
 ) -> bool {
     for (generation, change) in read.iter_mut().zip(changes) {
         generation.change = *change;
@@ -2218,6 +2219,13 @@ fn looks_at_secrets(
                 came += usize::from(brought == carry::Brought::Carried);
             }
         }
+        // What each device that it removes used at a vault (rule 9).
+        let (own, takes) = (state.identity.public_key(), &to_look.takes);
+        let gone: Vec<[u8; 32]> = removed.iter().filter(|key| **key != own).copied().collect();
+        let conn = store.held();
+        in_one(conn, || {
+            crate::secret_devices::read_by_a_recovery(conn, &read, &gone, takes, now())
+        })?;
         Ok(came)
     })();
     let there = read.iter().any(|generation| !generation.entries.is_empty());
