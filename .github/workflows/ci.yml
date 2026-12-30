@@ -47,11 +47,9 @@ env:
   # The last version that knows nothing of the names of secrets in a channel,
   # whose binary a test runs beside this build (decision 2026-12-22 (secrets),
   # rule 8). It stays as it is when VERSION_BEFORE moves on. The SHA-256 is of
-  # its cordelia-linux-amd64, worked out as the one above.
-  # TODO: its SHA-256, once v0.2.0-beta.1 is released. Until then the download
-  # fails, and so does each job here.
+  # its cordelia-linux-amd64, as that of the one above.
   VERSION_BETA_1: v0.2.0-beta.1
-  VERSION_BETA_1_SHA256: ""
+  VERSION_BETA_1_SHA256: 3791738ca4455e904f71c5014f0a6e35240bbb6fd3891b828b2cf14bf5f1a59c
   # OpenBao, which the tests of secrets run: its program and its dev server,
   # on loopback (decision 2026-12-22 (secrets), section 5). The SHA-256 is
   # of its release's openbao_<version>_linux_amd64.tar.gz, as the release's
