@@ -678,7 +678,7 @@ never held, comes in only under **a word that the phrase signed:**
   | `all` | Always `false`: only the declared mappings sync |
   | `mappings` | The declared mappings, each a `folder` and a `name` |
   | `exclude`, `home`, `home_name` | The stored list of exclusions, which nothing reads to say what syncs; the switch for home memory; and the name that home memory syncs under, or last did |
-  | `never` | The never-sync list: `read`, false where this version cannot read it; its `entries`; `held`, each mapped folder that does not sync here for it (below); `home`, whether it covers home memory, mapped or not; and `names`, those that only other devices sync and that it covers. Where it cannot be read, `stored` is what stands there. Whoever shows the list compares nothing by itself. A node before 0.2.0-beta.2 does not give it |
+  | `never` | The never-sync list: `read`, false where this version cannot read it; its `entries`; `held`, each folder that does not sync here for it (below); `home`, whether it covers home memory, mapped or not; and `names`, those that only other devices sync and that it covers. Where it cannot be read, `stored` is what stands there. Whoever shows the list compares nothing by itself. A node before 0.2.0-beta.2 does not give it |
   | `generation` | How many times the settings have changed since the node started. A report carries the generation it was made under |
   | `report` | The last cycle's report, once one has run: each folder that syncs, what was found and is not mapped (`unmapped`, each a found entry, below), and the cycle's errors |
   | `no_report_secs` | For how long the node has stored no report, by its own clock, which does not run while the machine sleeps: since the later of its start and the last report. A status says by it that the cycle has stalled |
@@ -689,8 +689,10 @@ never held, comes in only under **a word that the phrase signed:**
   `moved_on` and `notice` are gone with the first start (decision
   2026-11-10 (older kind), rule 9).
 
-  **A folder that the never-sync list holds** has its `folder` and `name`; `why`;
-  `says`, the same in words; and `since`, in seconds since 1970. `why` is `{"by":
+  **A folder that the never-sync list holds** has its `folder` and `name`;
+  `mapped`, false for one that was unmapped and whose name this device still
+  has, of which nothing is sent either; `why`; `says`, the same in words; and
+  `since`, in seconds since 1970. No level goes by one that is not mapped. `why` is `{"by":
   [entry, what]}` where an entry covers it, with `what` else than the folder and
   its name it goes by, or null; `{"not_told": [repository, reason]}` where git
   did not say which project it is; `"not_read"` where the list cannot be read;

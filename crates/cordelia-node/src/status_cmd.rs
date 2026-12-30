@@ -654,13 +654,17 @@ pub(crate) fn folder_facts(facts: &mut indicator::Facts, report: &serde_json::Va
 pub(crate) fn never_facts(facts: &mut indicator::Facts, never: &serde_json::Value, now: i64) {
     facts.never_not_read = never["read"] == false;
     for held in never["held"].as_array().into_iter().flatten() {
+        // Unmapped, it is as a person was told to have it.
+        if held["mapped"] == false {
+            continue;
+        }
         let is_on_it = held["why"]["by"].is_array();
         let lasted = now - held["since"].as_i64().unwrap_or(now);
         if held["why"] == "not_read" {
             continue;
         }
-        let not_told = held["why"]["not_told"].is_array();
-        if !(is_on_it || not_told && lasted > indicator::STALE_REPORT_SECS) {
+        let git = held["why"]["not_told"][0].as_str();
+        if !(is_on_it || git.is_some() && lasted > indicator::STALE_REPORT_SECS) {
             facts.never_waits += 1;
             continue;
         }
@@ -668,7 +672,7 @@ pub(crate) fn never_facts(facts: &mut indicator::Facts, never: &serde_json::Valu
         facts.never_held.push(indicator::NeverHeld {
             folder: shell_arg(&text("folder")),
             says: text("says"),
-            is_on_it,
+            git: git.map(|at| shell_arg(&history_cmd::printable(at))),
         });
     }
 }
@@ -817,6 +821,8 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
     if let Err(why) = &answered {
         out.facts.slow = out.facts.role == "personal" && is_slow(&config, why);
     }
+    let is_error = answered.as_ref().is_ok_and(|sync| !sync.is_success());
+    out.facts.sync_not_told = is_error && out.held().is_none();
     let sync = answered.ok().filter(|sync| sync.is_success());
     if let Some(sync) = sync.and_then(|sync| sync.json()) {
         let report = &sync["report"];

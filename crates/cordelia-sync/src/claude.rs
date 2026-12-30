@@ -68,7 +68,7 @@ use crate::memory_md;
 use crate::names;
 use crate::plan::{self, Action, Agreed, Content, Counting, Remote};
 use cordelia_api::found;
-use cordelia_api::types::SyncMapping;
+use cordelia_api::types::{HeldFolder, SyncMapping};
 
 /// Seconds between sync cycles.
 pub const CYCLE_SECS: u64 = 5;
@@ -842,7 +842,8 @@ impl ClaudeAdapter {
             let label = target.dir.display().to_string();
             let memory = target.dir.join("memory");
             let folder = memory.display().to_string();
-            let held = held.iter().find(|held| held.folder == target.cwd);
+            let is_it = |held: &&HeldFolder| held.folder == target.cwd && held.name == target.name;
+            let held = held.iter().find(is_it);
             let result = match stands {
                 // Nothing syncs: the folder is listed, and left as it is.
                 // A closed device keeps new content in its folders, and

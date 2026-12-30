@@ -57,6 +57,9 @@ pub struct Facts {
     /// said of it: not that the node stopped, nor that sync is off
     /// (decision 2026-12-23 (socket), rule 8).
     pub slow: bool,
+    /// The node answered that question of its sync with an error: whether sync
+    /// is on is not known then either.
+    pub sync_not_told: bool,
     pub role: String,
     pub peers_hot: u64,
     /// What was written here and a relay has not been sent yet: how many
@@ -147,8 +150,10 @@ pub struct NeverHeld {
     pub folder: String,
     /// Why it does not sync: the entry that covers it is in it.
     pub says: String,
-    /// It is on the list, and not only possibly so: unmapping it ends this.
-    pub is_on_it: bool,
+    /// The repository of which git does not say which project it is, as a
+    /// shell argument, where that is why. Where it is not, the folder is on
+    /// the list, and unmapping it ends this.
+    pub git: Option<String>,
 }
 
 /// What the personal channel holds, as a relay counts it, as the last
@@ -1121,14 +1126,16 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
         // A folder that the never-sync list holds (cordelia-node#50).
         match f.never_held.as_slice() {
             [] => {}
-            [one] => {
-                let NeverHeld { folder, says, .. } = one;
+            [NeverHeld { folder, says, git }] => {
                 let says = format!("memory: {folder} does not sync: {says}.");
                 let command = format!("cordelia sync unmap {folder}");
-                out.push(match one.is_on_it {
-                    true => Holds::red("never_held", format!("{says} To unmap it, run {command}."))
+                out.push(match git {
+                    None => Holds::red("never_held", format!("{says} To unmap it, run {command}."))
                         .ended_by(command),
-                    false => Holds::red("never_held", says),
+                    Some(at) => Holds::red(
+                        "never_held",
+                        format!("{says} To see what git says, run git -C {at} remote -v."),
+                    ),
                 });
             }
             several => out.push(Holds::red(
@@ -1714,6 +1721,9 @@ impl State {
 /// What the line says of a node that did not answer in time.
 const BUSY_SAYS: &str = "memory: the node is busy";
 
+/// And of one that answered with an error where it was asked how sync stands.
+const SYNC_NOT_TOLD_SAYS: &str = "memory: the node did not say if sync is on";
+
 /// The state and a short summary ("memory synced", "memory: 1 conflict"):
 /// the state as a panel that draws from it alone has always been given
 /// it, and what the line says where no level holds ([`shown`]).
@@ -1784,6 +1794,9 @@ fn of_its_folders(f: &Facts) -> (State, String) {
     // It did not say whether sync is on.
     if f.slow {
         return (Busy, BUSY_SAYS.into());
+    }
+    if f.sync_not_told {
+        return (Busy, SYNC_NOT_TOLD_SAYS.into());
     }
     if !f.sync_enabled {
         return (Off, "memory sync off".into());
@@ -2104,7 +2117,7 @@ mod tests {
             "memory stays here because this device has no recovery phrase yet",
         ),
         (
-            &|f| f.never_held = vec![never_held("~/client", true)],
+            &|f| f.never_held = vec![never_held("~/client", None)],
             "never_held",
             "memory: ~/client does not sync: your never-sync list has lab. To unmap it, run \
              cordelia sync unmap ~/client.",
@@ -2332,11 +2345,11 @@ mod tests {
         );
     }
 
-    fn never_held(folder: &str, is_on_it: bool) -> NeverHeld {
+    fn never_held(folder: &str, git: Option<&str>) -> NeverHeld {
         NeverHeld {
             folder: folder.into(),
             says: "your never-sync list has lab".into(),
-            is_on_it,
+            git: git.map(str::to_string),
         }
     }
 
@@ -2348,16 +2361,21 @@ mod tests {
     /// sync off nothing syncs.
     #[test]
     fn a_folder_that_the_never_sync_list_holds_is_red() {
-        let one = |f: &mut Facts| f.never_held = vec![never_held("~/'Client Work'", true)];
+        let one = |f: &mut Facts| f.never_held = vec![never_held("~/'Client Work'", None)];
         let shown_one = with(&one);
         let command = Some("cordelia sync unmap ~/'Client Work'");
         assert_eq!(shown_one.holds[0].command.as_deref(), command);
         assert_eq!(shown_one.holds[0].acts, Acts::You);
         assert_eq!(shown_one.state, State::Attention);
-        let not_told = with(&|f| f.never_held = vec![never_held("a", false)]);
+        let not_told = with(&|f| f.never_held = vec![never_held("a", Some("/srv/a"))]);
         assert_eq!(not_told.level, Some(Level::Red));
         assert_eq!(not_told.holds[0].command, None);
-        let two = with(&|f| f.never_held = vec![never_held("a", true), never_held("b", false)]);
+        assert!(
+            not_told.summary.ends_with("run git -C /srv/a remote -v."),
+            "{}",
+            not_told.summary
+        );
+        let two = with(&|f| f.never_held = vec![never_held("a", None), never_held("b", None)]);
         assert_eq!(two.level, Some(Level::Red));
         assert_eq!(
             two.summary,

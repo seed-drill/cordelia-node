@@ -1298,7 +1298,7 @@ fn a_device_that_the_64_kept_out_and_was_not_asked_about_is_removed_by_its_key()
     at.says("The change is made (change 4).");
     let said = at.done();
     assert!(
-        said.contains("has sent all that it has. You can close this machine"),
+        said.contains("has sent all that it has to send. You can close this machine"),
         "{said}"
     );
     assert_eq!(person_of(&new)["change"], 4);

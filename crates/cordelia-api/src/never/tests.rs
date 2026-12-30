@@ -217,7 +217,18 @@ fn the_disk_says_which_folder_an_entry_is() {
     // And the other way round: a request that names the folder by a link.
     let real = home.path("data/real");
     let by_the_link = home.path("work/app");
-    assert_eq!(by(home.asks(&[&real], &by_the_link, "x")), Some(real));
+    assert_eq!(
+        by(home.asks(&[&real], &by_the_link, "x")),
+        Some(real.clone())
+    );
+    // So it is of a link that leads below it, and into a repository there.
+    let below = home.path("below");
+    std::os::unix::fs::symlink(&app, &below).unwrap();
+    assert_eq!(by(home.asks(&[&real], &below, "x")), Some(real));
+    let project = "https://github.com/client-co/app.git";
+    home.repository("data/real", &[("origin", project)]);
+    let answer = home.asks(&["github.com/client-co"], &below, "x");
+    assert_eq!(by(answer).as_deref(), Some("github.com/client-co"));
 }
 
 /// On a Mac the disk itself takes two spellings for one folder: another
@@ -291,8 +302,14 @@ fn a_project_on_the_list_is_ruled_out_by_each_of_its_remotes() {
         ("c", &[("origin", ours), ("client", theirs)], true),
         ("d", &[("origin", ours)], false),
         ("e", &[], false),
+        ("bare", &[("origin", theirs)], true),
     ] {
-        let at = home.repository(rel, remotes);
+        let mut at = home.repository(rel, remotes);
+        if rel == "bare" {
+            let bare = home.path("app.git");
+            std::fs::rename(format!("{at}/.git"), &bare).unwrap();
+            at = bare;
+        }
         let answer = home.asks(&entries, &at, "another-name");
         assert_eq!(by(answer.clone()).is_some(), covers, "{rel}");
         if let Some(says) = answer.map(|answer| answer.says(None)) {
@@ -352,14 +369,18 @@ fn two_directories_of_one_claude_folder_are_one() {
 }
 
 /// Git is not run again while a repository's configuration stays as it is,
-/// and is run again once that changes, or the list does.
+/// and is run again once that changes, or the list does, or after an hour:
+/// that file can read others.
 #[test]
 fn git_is_asked_again_where_something_changed() {
     let home = Home::new();
     let app = home.repository("app", &[("origin", "https://github.com/me/app.git")]);
     let config = home.at.join("app/.git/config");
     let mut kept = Kept::default();
-    let mut asked = |entries: &[&str]| {
+    let mut asked = |entries: &[&str], secs_later: u64| {
+        if let Some(kept) = kept.remotes.get_mut(&config) {
+            kept.1 -= Duration::from_secs(secs_later);
+        }
         let list = list(entries);
         let claude_dir = home.at.join(".claude");
         let mut asks = Asks::new(&list, Some(&home.at), &claude_dir, &mut kept);
@@ -367,66 +388,244 @@ fn git_is_asked_again_where_something_changed() {
         let when = kept.remotes[&config].1;
         (ruled_out, when)
     };
-    let (_, first) = asked(&["github.com/client-co"]);
-    assert_eq!(asked(&["github.com/client-co"]), (None, first));
-    assert!(asked(&["github.com/other"]).1 > first);
+    let ours = ["github.com/client-co"];
+    let (_, first) = asked(&ours, 0);
+    let later = Duration::from_secs(NEVER_REMOTES_STAND_SECS - 60);
+    assert_eq!(asked(&ours, later.as_secs()), (None, first - later));
+    assert!(asked(&ours, 60).1 > first);
+    assert!(asked(&["github.com/other"], 0).1 > first);
     let renamed = "[remote \"origin\"]\n\turl = https://github.com/other/a-new-home.git\n";
     std::fs::write(&config, renamed).unwrap();
     assert_eq!(
-        by(asked(&["github.com/other"]).0).as_deref(),
+        by(asked(&["github.com/other"], 0).0).as_deref(),
         Some("github.com/other")
     );
 }
 
+/// A node whose folders are asked about, on a disk of its own. It follows a
+/// phrase, and each folder is mapped under its last part.
+struct Asked {
+    home: Home,
+    state: AppState,
+}
+
+impl Asked {
+    fn new(home: Home, folders: &[&str]) -> Self {
+        let mut s = crate::several::Several::new(1);
+        s.make_phrase(0);
+        let state = crate::several::state_of(s.machines.remove(0));
+        let on = Self { home, state };
+        on.maps(folders);
+        let dir = on.home.path(".claude");
+        meta::set(&on.db(), meta::SYNC_CLAUDE_DIR, &dir).unwrap();
+        crate::names::hold_mapped(&on.db(), &on.state.identity, 1).unwrap();
+        on
+    }
+
+    fn db(&self) -> cordelia_core::lock::TimedGuard<'_, Connection> {
+        self.state.db.lock().unwrap()
+    }
+
+    fn maps(&self, folders: &[&str]) {
+        let mapping = |rel: &&str| SyncMapping {
+            folder: self.home.path(rel),
+            name: rel.rsplit('/').next().unwrap().into(),
+        };
+        let mapped: Vec<SyncMapping> = folders.iter().map(mapping).collect();
+        let mapped = serde_json::to_string(&mapped).unwrap();
+        meta::set(&self.db(), meta::SYNC_CLAUDE_MAPPINGS, &mapped).unwrap();
+    }
+
+    fn never(&self, words: &[&str]) {
+        add(&self.db(), words).unwrap();
+    }
+
+    fn looks(&self) -> bool {
+        looks(&self.state, Some(&self.home.at)).unwrap()
+    }
+
+    /// The names that are held, each with why.
+    fn held(&self) -> Vec<(String, RuledOut)> {
+        let held = held(&self.db()).unwrap().into_iter();
+        held.map(|held| (held.name, held.why)).collect()
+    }
+
+    /// The names that are held, after a look.
+    fn held_after_a_look(&self) -> Vec<String> {
+        self.looks();
+        self.held().into_iter().map(|(name, _)| name).collect()
+    }
+
+    /// What a pass sends to a relay, by kind.
+    fn sends(&self) -> Vec<crate::at_relays::Kind> {
+        let own = crate::at_relays::channels(&self.db(), &self.state.identity).unwrap();
+        own.into_iter().map(|own| own.kind).collect()
+    }
+}
+
 /// Every mapped folder is held until it was asked under the list as it
 /// stands, and what was answered stands until the next look. A directory
-/// that a Claude Code folder recorded is kept: a folder does not begin to
-/// sync again since a transcript went.
+/// that a Claude Code folder once recorded is kept, whatever becomes of the
+/// list: a folder does not begin to sync again since a transcript went.
 #[test]
 fn a_folder_is_held_until_it_was_asked() {
     let home = Home::new();
-    let (clash, notes) = (home.folder("acme-app"), home.folder("notes"));
+    home.folder("notes");
+    home.folder("acme-app");
     let transcript = home.session("acme-app", "acme/app");
-    let state = crate::several::state_of(crate::several::Several::new(1).machines.remove(0));
-    let db = || state.db.lock().unwrap();
-    let mapping = |folder: &str, name: &str| serde_json::json!({ "folder": folder, "name": name });
-    let mapped = serde_json::json!([mapping(&clash, "a"), mapping(&notes, "b")]).to_string();
-    let claude_dir = home.path(".claude");
-    meta::set(&db(), meta::SYNC_CLAUDE_MAPPINGS, &mapped).unwrap();
-    meta::set(&db(), meta::SYNC_CLAUDE_DIR, &claude_dir).unwrap();
-    let held_now = || -> Vec<(String, RuledOut)> {
-        let held = held(&db()).unwrap().into_iter();
-        held.map(|held| (held.name, held.why)).collect()
-    };
-    let looks = || looks(&state, Some(&home.at)).unwrap();
-    assert!(!looks());
-    assert_eq!(held_now(), []);
+    let on = Asked::new(home, &["acme-app", "notes"]);
+    assert!(!on.looks());
+    assert_eq!(on.held(), []);
 
-    let entry = home.path("acme");
-    add(&db(), &[&entry]).unwrap();
+    let entry = on.home.path("acme");
+    on.never(&[&entry]);
     let not_asked = |name: &str| (name.to_string(), RuledOut::NotAsked);
-    assert_eq!(held_now(), [not_asked("a"), not_asked("b")]);
-    assert!(looks());
-    let one_is_held = || {
-        let held = held_now();
-        assert_eq!(held.len(), 1, "{held:?}");
-        assert_eq!(
-            (held[0].0.as_str(), by(Some(held[0].1.clone()))),
-            ("a", Some(entry.clone()))
-        );
-    };
-    one_is_held();
+    assert_eq!(on.held(), [not_asked("acme-app"), not_asked("notes")]);
+    assert!(on.looks());
+    let held = on.held();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].0, "acme-app");
+    assert_eq!(by(Some(held[0].1.clone())), Some(entry.clone()));
     // The same again is no change, and is not written.
-    assert!(!looks());
-    std::fs::remove_file(&transcript).unwrap();
-    *state.sync_control.never_kept() = Kept::default();
-    looks();
-    one_is_held();
+    assert!(!on.looks());
 
-    // An empty list holds nothing, and what was answered goes with it.
-    change(&db(), &SyncNeverRequest::Remove(vec![entry.clone()]), None).unwrap();
-    assert_eq!(held_now(), []);
-    assert_eq!(meta::get(&db(), meta::SYNC_NEVER_TOLD).unwrap(), None);
+    std::fs::remove_file(&transcript).unwrap();
+    for add in [None, Some("lab")] {
+        *on.state.sync_control.never_kept() = Kept::default();
+        on.never(
+            add.as_slice()
+                .iter()
+                .chain(&[entry.as_str()])
+                .copied()
+                .collect::<Vec<_>>()
+                .as_slice(),
+        );
+        assert_eq!(on.held_after_a_look(), ["acme-app"], "{add:?}");
+    }
+    change(&on.db(), &SyncNeverRequest::Clear, None).unwrap();
+    assert_eq!(on.held_after_a_look(), [""; 0]);
+}
+
+/// What cannot be asked now stands as it was answered. A folder that is not
+/// there is no repository and in no other folder, and yet is held while the
+/// list has what covered it; one that was not held is not held by its disk
+/// being away. Where git has no time left, any answer under the list stands,
+/// and only what has none is held until it is asked.
+#[test]
+fn what_cannot_be_asked_now_stands_as_it_was_answered() {
+    let home = Home::new();
+    home.repository(
+        "away",
+        &[("origin", "https://github.com/client-co/app.git")],
+    );
+    home.repository("mine", &[("origin", "https://github.com/me/app.git")]);
+    let on = Asked::new(home, &["away", "mine"]);
+    let over = || looks_until(&on.state, Some(&on.home.at), Instant::now()).unwrap();
+    on.never(&["github.com/client-co"]);
+    over();
+    let not_asked = |name: &str| (name.to_string(), RuledOut::NotAsked);
+    assert_eq!(on.held(), [not_asked("away"), not_asked("mine")]);
+    assert_eq!(on.held_after_a_look(), ["away"]);
+    // As after a restart: nothing is kept of what git said.
+    *on.state.sync_control.never_kept() = Kept::default();
+    over();
+    assert_eq!(on.held().len(), 1, "{:?}", on.held());
+    // Under another list a hold stands, and that it may sync does not, however
+    // often there is no time.
+    on.never(&["other"]);
+    for _ in 0..2 {
+        over();
+        let held = on.held();
+        assert_eq!((held.len(), &held[1]), (2, &not_asked("mine")), "{held:?}");
+        assert_eq!(
+            by(Some(held[0].1.clone())).as_deref(),
+            Some("github.com/client-co")
+        );
+    }
+    assert_eq!(on.held_after_a_look(), ["away"]);
+
+    for rel in ["away", "mine"] {
+        std::fs::remove_dir_all(on.home.at.join(rel)).unwrap();
+    }
+    assert_eq!(on.held_after_a_look(), ["away"]);
+    on.never(&["lab"]);
+    assert_eq!(on.held_after_a_look(), ["away"]);
+    let off = SyncNeverRequest::Remove(list(&["github.com/client-co"]));
+    change(&on.db(), &off, None).unwrap();
+    assert_eq!(on.held_after_a_look(), [""; 0]);
+}
+
+/// Nothing is sent under a name that is held, as no kind of channel: not as
+/// a name, and not as a pair channel, though this device wrote in it. So it
+/// is too once the folder is unmapped, as the status says to do, where a
+/// carry brought something into the name, which then stays. It goes from this
+/// device on a word, with no relay asked, or is sent again once it is off the
+/// list. A name that goes with its folder is held no more.
+#[actix_web::test]
+async fn a_held_name_is_sent_as_nothing_until_the_list_lets_it_go() {
+    let home = Home::new();
+    home.folder("client");
+    home.folder("brought");
+    let on = Asked::new(home, &["client", "brought"]);
+    let write = |name: &str| {
+        let write = crate::publish::Write {
+            name,
+            file: "a.md",
+            value: cordelia_crypto::entry::Value::Text("a".into()),
+            planned: crate::publish::PlannedAgainst::NoVersion,
+            merge: None,
+        };
+        crate::publish::publish(&on.db(), &on.state.identity, &write, 2)
+    };
+    write("client").unwrap();
+    write("brought").unwrap();
+    crate::names::note_brought_in(&on.db(), "brought").unwrap();
+    use crate::at_relays::Kind;
+    let name = |name: &str| Kind::Name(name.into());
+    let others = [Kind::Personal, Kind::Messages];
+    assert_eq!(
+        on.sends(),
+        [
+            Kind::Personal,
+            name("brought"),
+            name("client"),
+            Kind::Messages
+        ]
+    );
+    on.never(&[&on.home.path("client"), &on.home.path("brought")]);
+    assert_eq!(on.sends(), others);
+    assert!(write("client").is_err());
+    assert_eq!(on.held_after_a_look(), ["client", "brought"]);
+    assert_eq!(on.sends(), others);
+
+    let before = ["client".to_string(), "brought".into()];
+    on.maps(&[]);
+    crate::sync::names_follow(&on.state, &on.db(), &before);
+    for _ in 0..2 {
+        let held = held(&on.db()).unwrap();
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert_eq!((held[0].name.as_str(), held[0].mapped), ("brought", false));
+        assert_eq!(on.sends(), others);
+        on.looks();
+    }
+    let asked = crate::types::SyncUnmapRequest {
+        folder: "brought".into(),
+        asks: true,
+        ..Default::default()
+    };
+    let answer = crate::sync::unmapped(&on.state, &asked).await.unwrap();
+    let asked = answer.not_let_go.unwrap();
+    assert_eq!(asked["versions"], 1, "{asked}");
+    let said = asked["said"].as_str().unwrap();
+    assert!(
+        said.starts_with("This device sends nothing of brought"),
+        "{said}"
+    );
+    change(&on.db(), &SyncNeverRequest::Clear, None).unwrap();
+    assert_eq!(
+        on.sends(),
+        [Kind::Personal, name("brought"), Kind::Messages]
+    );
 }
 
 /// Who has no list pays nothing for it: of the database it is read that there
@@ -453,17 +652,14 @@ fn an_empty_list_costs_nothing() {
     }
     assert_eq!(asked(&[]), 0);
     assert_eq!(held(&db()).unwrap().len(), 0);
-    assert!(
-        status(&db(), Some(&home.at), ["x"].into_iter())
-            .unwrap()
-            .read
-    );
+    assert!(status(&db(), ["x"].into_iter()).unwrap().read);
     assert_eq!(ASKED.get(), 0);
     assert!(state.sync_control.never_kept().remotes.is_empty());
 
     // One with an entry on it does ask.
     let entry = home.path("other");
     assert!(asked(&[&entry, "lab"]) > 0);
+    meta::set(&db(), meta::SYNC_NEVER_TOLD, "").unwrap();
     add(&db(), &["lab"]).unwrap();
     assert!(held(&db()).is_err());
 }
@@ -489,7 +685,7 @@ fn a_list_that_cannot_be_read_holds_every_folder() {
         let held = held(&db).unwrap();
         assert_eq!(held.len(), 1, "{stored}");
         assert_eq!(held[0].why, RuledOut::NotRead);
-        let status = status(&db, home(), std::iter::empty()).unwrap();
+        let status = status(&db, std::iter::empty()).unwrap();
         assert_eq!(
             (status.read, status.stored.as_deref()),
             (false, Some(stored))
@@ -538,7 +734,7 @@ fn a_status_says_which_names_elsewhere_are_on_the_list() {
     let db = cordelia_storage::db::open_in_memory().unwrap();
     add(&db, &["github.com/client-co", "lab"]).unwrap();
     let elsewhere = ["lab", "notes", "github-work/client-co/app"];
-    let status = status(&db, home(), elsewhere.into_iter()).unwrap();
+    let status = status(&db, elsewhere.into_iter()).unwrap();
     assert_eq!(status.names, ["lab", "github-work/client-co/app"]);
 }
 

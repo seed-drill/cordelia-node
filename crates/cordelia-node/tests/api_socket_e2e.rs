@@ -383,6 +383,26 @@ fn every_output_of_the_status_says_the_same_of_a_slow_node() {
         assert!(!text.contains("sync off"), "{text}");
     }
 
+    // It answers that question with an error: nothing says that sync is off,
+    // and nothing that it is slow.
+    let n = node("laptop", "personal", None);
+    let _lock = stands_in(&n, |asked| match asked.starts_with("GET /api/v1/status ") {
+        true => Does::Answers(200, OF_THIS_VERSION, Duration::ZERO),
+        false => Does::Answers(500, "{}", Duration::ZERO),
+    });
+    let (plain, json, line, bar) = outputs_of(&n);
+    let says = "memory: the node did not say if sync is on";
+    assert_eq!(
+        (&json["state"], &json["summary"]),
+        (&"busy".into(), &says.into()),
+        "{json}"
+    );
+    assert!(json.get("slow").is_none(), "{json}");
+    assert!(line.contains(says), "{line}");
+    for text in [plain, json.to_string(), line, bar.to_string()] {
+        assert!(!text.contains("sync off"), "{text}");
+    }
+
     // Nobody listens on the socket, which is there, or was never made.
     let left = node("laptop", "personal", None);
     drop(cordelia_node::api_socket::listen(&left.data_dir(), true).unwrap());

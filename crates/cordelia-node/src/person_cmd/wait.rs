@@ -646,8 +646,8 @@ fn stuck_line(relay: &RelayAt, now: i64) -> String {
 pub(crate) fn end_lines(end: End, relays: &[RelayAt], word: OwnWord, now: i64) -> Vec<String> {
     match end {
         End::Done => vec![
-            "Every relay has the change, and this device has sent all that it has. You can close \
-             this machine. `cordelia devices` shows which devices are up to date."
+            "Every relay has the change, and this device has sent all that it has to send. You \
+             can close this machine. `cordelia devices` shows which devices are up to date."
                 .into(),
         ],
         End::Warned => warned_lines(relays, word, now),
@@ -2043,8 +2043,9 @@ pub(crate) mod tests {
         assert_eq!(
             end_lines(End::Done, std::slice::from_ref(&ok), OwnWord::Sent, now),
             [
-                "Every relay has the change, and this device has sent all that it has. You can \
-                 close this machine. `cordelia devices` shows which devices are up to date."
+                "Every relay has the change, and this device has sent all that it has to send. \
+                 You can close this machine. `cordelia devices` shows which devices are up to \
+                 date."
             ]
         );
 

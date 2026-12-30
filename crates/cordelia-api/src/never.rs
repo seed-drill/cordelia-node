@@ -21,18 +21,24 @@
 //! publish ([`looks`]). What was answered is kept in the database, and
 //! whoever seals or sends something of a folder goes by that ([`held`]): a
 //! cycle, a publish, and each pass at a relay. A folder with no answer under
-//! the list as it stands is held until there is one.
+//! the list as it stands is held until there is one. **What cannot be asked now
+//! stands as it was answered:** where git has no time left, and a hold of a
+//! folder that is not there.
+//!
+//! An entry for a folder covers that folder, and no copy or clone of it.
 //!
 //! A folder that is held stays mapped. Nothing of it is sent, nothing comes
 //! into it, and nothing is forgotten: it goes on from where it was once it
-//! is off the list.
+//! is off the list. **It is unmapped, and its name may stay on this device,**
+//! with what a carry brought into it: the name is then held as before, until
+//! it is let go here or by the list.
 //!
 //! The list has a place of its own in the database. The list of exclusions
 //! of an earlier version is not used for it: `cordelia sync unmap` of those
 //! versions put every folder that it unmapped there by itself, and any
 //! request to `sync/claude` may write over it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -40,8 +46,8 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use cordelia_core::CordeliaError;
-use cordelia_core::protocol::NEVER_ASKED_AGAIN_SECS;
-use cordelia_storage::meta;
+use cordelia_core::protocol::{NEVER_ASKED_AGAIN_SECS, NEVER_REMOTES_STAND_SECS};
+use cordelia_storage::{meta, person as held_rows};
 
 use crate::error::ApiError;
 use crate::found::{self, NoAnswer, Repository, from_home};
@@ -278,15 +284,21 @@ impl<'a> FolderEntry<'a> {
         }
     }
 
-    /// Whether it covers `dir`, whose memory is kept with `root`: by the
-    /// text; and by the disk, which is asked of `dir` and of each folder
-    /// above it.
-    fn covers(&self, dir: &Path, root: OnDisk) -> bool {
-        let is_it = |folder: &Path| on_disk(folder) == self.at;
-        within(&self.folded, &folded(&dir.to_string_lossy()))
-            || (self.at.is_some() && dir.ancestors().any(is_it))
-            || (self.root.is_some() && self.root == root)
+    /// Whether it covers `place`: by the text, by the disk, or as a folder in
+    /// the same repository.
+    fn covers(&self, place: &Place) -> bool {
+        place.spelt.iter().any(|at| within(&self.folded, at))
+            || self.at.is_some_and(|at| place.at.contains(&at))
+            || (self.root.is_some() && self.root == place.root)
     }
+}
+
+/// What a directory is asked about by: its path as written and its real one,
+/// each folder of either as the disk says, and where its memory is kept.
+struct Place {
+    spelt: [String; 2],
+    at: Vec<(u64, u64)>,
+    root: OnDisk,
 }
 
 /// What tells one state of a file from another.
@@ -302,8 +314,8 @@ type Said<T> = (Stamp, Instant, T);
 
 /// What the disk and git said, kept from one look to the next, so that git
 /// is not run in every cycle: a repository's remotes until its configuration
-/// file changes, and what a Claude Code folder records. All of it goes where
-/// the list changes.
+/// file changes, or an hour went by, since that may read other files; and what
+/// a Claude Code folder records. All of it goes where the list changes.
 #[derive(Debug, Default)]
 pub struct Kept {
     list: Vec<String>,
@@ -312,22 +324,32 @@ pub struct Kept {
 }
 
 impl Kept {
-    /// The names that the remotes of `repository` give it, with git given
-    /// until `until`. Where git did not say, it is asked again only after a
-    /// while: a git that hangs does not hang each cycle.
-    fn remotes(&mut self, at: &Repository, until: Instant) -> Result<Vec<String>, NoAnswer> {
+    /// The names that the remotes of `at` give it, with git given until
+    /// `until`: `None` where that is over, which is no answer. Where git did
+    /// not say, it is asked again only after a while: a git that hangs does
+    /// not hang each cycle.
+    fn remotes(
+        &mut self,
+        at: &Repository,
+        until: Instant,
+    ) -> Option<Result<Vec<String>, NoAnswer>> {
         let now = stamp(&at.config);
-        let again = Duration::from_secs(NEVER_ASKED_AGAIN_SECS);
-        if let Some((then, asked, said)) = self.remotes.get(&at.config)
-            && *then == now
-            && (said.is_ok() || asked.elapsed() < again)
-        {
-            return said.clone();
+        if let Some((then, asked, said)) = self.remotes.get(&at.config) {
+            let stands = match said {
+                Ok(_) => NEVER_REMOTES_STAND_SECS,
+                Err(_) => NEVER_ASKED_AGAIN_SECS,
+            };
+            if *then == now && asked.elapsed() < Duration::from_secs(stands) {
+                return Some(said.clone());
+            }
+        }
+        if Instant::now() >= until {
+            return None;
         }
         let said = found::remote_names_by(&at.top, until);
         let kept = (now, Instant::now(), said.clone());
         self.remotes.insert(at.config.clone(), kept);
-        said
+        Some(said)
     }
 
     /// Each directory whose memory Claude Code keeps in `folder`, its own
@@ -427,62 +449,97 @@ impl<'a> Asks<'a> {
             recorded.sort();
             recorded.dedup();
         }
+        let shares = |dir: &String| {
+            let dir = from_home(Path::new(dir), self.home);
+            Some(format!(
+                "Claude Code keeps the memory of {dir} in the same folder"
+            ))
+        };
+        // Each directory that the folder is, with what makes it so.
+        let mut dirs: Vec<(String, Option<String>)> = vec![(folder.into(), None)];
+        dirs.extend(recorded.iter().map(|dir| (dir.clone(), shares(dir))));
         let mut not_told = None;
-        for dir in std::iter::once(folder).chain(recorded.iter().map(String::as_str)) {
-            let shared = (dir != folder).then(|| {
-                let dir = from_home(Path::new(dir), self.home);
-                format!("Claude Code keeps the memory of {dir} in the same folder")
-            });
-            let repository = found::repository_at(Path::new(dir));
-            let root = repository.as_ref().and_then(|at| on_disk(&at.root));
-            let covers = |entry: &&FolderEntry| entry.covers(Path::new(dir), root);
-            if let Some(by) = self.folders.iter().find(covers) {
-                return Some(RuledOut::By(by.entry.into(), shared));
+        for (dir, says) in dirs {
+            let dir = Path::new(&dir);
+            let repository = found::repository_at(dir);
+            let paths = [dir, &found::real(dir)].map(Path::to_path_buf);
+            let place = Place {
+                spelt: paths.each_ref().map(|at| folded(&at.to_string_lossy())),
+                at: paths
+                    .iter()
+                    .flat_map(|at| at.ancestors())
+                    .filter_map(on_disk)
+                    .collect(),
+                root: repository.as_ref().and_then(|at| on_disk(&at.root)),
+            };
+            if let Some(by) = self.folders.iter().find(|entry| entry.covers(&place)) {
+                return Some(RuledOut::By(by.entry.into(), says));
             }
-            // Only the name of a project on the list asks for the remotes, and
-            // only of a repository: a plain folder needs no git.
-            let asks = self.names.iter().any(|entry| *entry != HOME_NAME);
-            let Some(repository) = repository.filter(|_| asks) else {
+            // Only a repository has remotes: a plain folder needs no git.
+            let Some(repository) = repository.filter(|_| self.asks_git()) else {
                 continue;
             };
-            match self.kept.remotes(&repository, self.until) {
-                Ok(remotes) => {
-                    let by = |remote: &String| self.names.iter().find(|e| covers_name(e, remote));
-                    if let Some((by, remote)) = remotes.iter().find_map(|r| Some((by(r)?, r))) {
-                        let says = shared.unwrap_or(format!("a remote of it is {remote}"));
-                        return Some(RuledOut::By(by.to_string(), Some(says)));
-                    }
-                }
-                Err(why) => {
+            let remotes = match self.kept.remotes(&repository, self.until) {
+                Some(Ok(remotes)) => remotes,
+                Some(Err(why)) => {
                     let at = repository.top.display().to_string();
-                    not_told = not_told.or(Some(RuledOut::NotTold(at, why)));
+                    not_told.get_or_insert(RuledOut::NotTold(at, why));
+                    continue;
                 }
+                None => {
+                    not_told.get_or_insert(RuledOut::NotAsked);
+                    continue;
+                }
+            };
+            let by = |remote: &String| self.names.iter().find(|entry| covers_name(entry, remote));
+            if let Some((by, remote)) = remotes.iter().find_map(|r| Some((by(r)?, r))) {
+                let says = says.unwrap_or(format!("a remote of it is {remote}"));
+                return Some(RuledOut::By(by.to_string(), Some(says)));
             }
         }
         not_told
+    }
+
+    /// Whether git is asked of a repository: where the list has the name of a
+    /// project, and a remote can be it.
+    fn asks_git(&self) -> bool {
+        self.names.iter().any(|entry| *entry != HOME_NAME)
+    }
+
+    /// Whether `hold`, which was answered before, stands where the folder
+    /// cannot be asked about now.
+    fn may_stand(&self, hold: &RuledOut) -> bool {
+        match hold {
+            RuledOut::By(entry, _) => self.kept.list.contains(entry),
+            RuledOut::NotTold(..) => self.asks_git(),
+            RuledOut::NotRead | RuledOut::NotAsked => false,
+        }
     }
 }
 
 // ── What was answered, kept ──────────────────────────────────────────
 
-/// What was answered of each mapped folder, and of home memory, under the
-/// list as it was then.
+/// What was answered under the list as it was then: of each mapped folder,
+/// and of each that was mapped and whose name this device still has.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 struct Told {
     list: Vec<String>,
-    folders: BTreeMap<String, Answer>,
+    /// Whether it rules out home memory, mapped or not.
+    home: bool,
+    answers: Vec<Answer>,
 }
 
-/// What was answered of one folder, under the name it had.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What was answered of one folder, under the name it has or had.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Answer {
-    name: String,
+    mapping: SyncMapping,
     ruled_out: Option<RuledOut>,
     /// Since when, in seconds, by the wall clock.
     since: i64,
-    /// Every other directory that had its memory in the same Claude Code
-    /// folder while the list stood. Claude Code drops old transcripts, and
-    /// a folder does not begin to sync again by that.
+    /// Every other directory that ever had its memory in the same Claude Code
+    /// folder. Claude Code drops old transcripts, and a folder does not begin
+    /// to sync again by that.
     recorded: Vec<String>,
 }
 
@@ -493,10 +550,25 @@ impl Told {
         Ok(read.unwrap_or_default())
     }
 
-    /// What was answered of `mapping` under `list`.
-    fn of(&self, list: &[String], mapping: &SyncMapping) -> Option<&Answer> {
-        let answer = self.folders.get(&mapping.folder)?;
-        (self.list == list && answer.name == mapping.name).then_some(answer)
+    fn store(&self, db: &Connection) -> Result<(), CordeliaError> {
+        let json = serde_json::to_string(self);
+        let json = json.map_err(|e| CordeliaError::Storage(e.to_string()))?;
+        meta::set(db, meta::SYNC_NEVER_TOLD, &json)
+    }
+
+    /// What was last answered of `mapping`, whatever the list was then.
+    fn of(&self, mapping: &SyncMapping) -> Option<&Answer> {
+        self.answers
+            .iter()
+            .find(|answer| answer.mapping == *mapping)
+    }
+
+    /// `mapped`, and then each other folder of which something was answered.
+    fn with(&self, mapped: Vec<SyncMapping>) -> Vec<SyncMapping> {
+        let others = self.answers.iter().map(|answer| answer.mapping.clone());
+        let others = others.filter(|other| !mapped.contains(other));
+        let others: Vec<SyncMapping> = others.collect();
+        [mapped, others].concat()
     }
 }
 
@@ -505,8 +577,10 @@ fn mapped(db: &Connection) -> Result<Vec<SyncMapping>, CordeliaError> {
     mappings(db).map_err(|e| CordeliaError::Storage(e.to_string()))
 }
 
-/// Each mapped folder that does not sync here, with why, as it was last
-/// answered. With no list it reads that there is none, and nothing else.
+/// Each folder that does not sync here, with why, as it was last answered:
+/// those that are mapped, and those that were and whose name is still here.
+/// **Nothing is sealed or sent under any of their names.** With no list it
+/// reads that there is none, and nothing else.
 pub fn held(db: &Connection) -> Result<Vec<HeldFolder>, CordeliaError> {
     let never = Never::stored(db)?;
     if never.is_empty() {
@@ -514,16 +588,18 @@ pub fn held(db: &Connection) -> Result<Vec<HeldFolder>, CordeliaError> {
     }
     let told = Told::stored(db)?;
     let home = crate::sync::home_dir().ok();
-    let each = mapped(db)?.into_iter().filter_map(|mapping| {
+    let mapped = mapped(db)?;
+    let each = told.with(mapped.clone()).into_iter().filter_map(|mapping| {
         let (why, since) = match &never {
             Never::NotRead(_) => (RuledOut::NotRead, 0),
-            Never::Read(list) => match told.of(list, &mapping) {
+            Never::Read(list) => match told.of(&mapping).filter(|_| told.list == *list) {
                 Some(answer) => (answer.ruled_out.clone()?, answer.since),
                 None => (RuledOut::NotAsked, 0),
             },
         };
         Some(HeldFolder {
             says: why.says(home.as_deref()),
+            mapped: mapped.contains(&mapping),
             folder: mapping.folder,
             name: mapping.name,
             why,
@@ -533,77 +609,111 @@ pub fn held(db: &Connection) -> Result<Vec<HeldFolder>, CordeliaError> {
     Ok(each.collect())
 }
 
-/// Ask of every mapped folder, and of home memory, whether it may sync, and
-/// keep the answers ([`held`]). Says whether one changed: the passes at the
+/// This device has the name `name` no more: nothing that was answered of a
+/// folder under it stands.
+pub fn forget(db: &Connection, name: &str) -> Result<(), CordeliaError> {
+    let mut told = Told::stored(db)?;
+    let had = told.answers.len();
+    told.answers.retain(|answer| answer.mapping.name != name);
+    match told.answers.len() == had {
+        true => Ok(()),
+        false => told.store(db),
+    }
+}
+
+/// Ask of every folder that [`held`] goes by, and of home memory, whether it
+/// may sync, and keep the answers. Says whether one changed: the passes at the
 /// relays are then to be woken. With no list it reads that there is none, and
 /// nothing is asked.
 ///
 /// Where the list or a mapping changed meanwhile, nothing is kept, and what
 /// has no answer stays held until the next look.
 pub fn looks(state: &AppState, home: Option<&Path>) -> Result<bool, CordeliaError> {
+    looks_until(state, home, found::git_deadline())
+}
+
+/// [`looks`], with git given until `until` for all of them together.
+fn looks_until(
+    state: &AppState,
+    home: Option<&Path>,
+    until: Instant,
+) -> Result<bool, CordeliaError> {
     let lock = || {
         let db = state.db.lock();
         db.map_err(|e| CordeliaError::Storage(e.to_string()))
     };
-    let (before, told, claude_dir, home_name) = {
+    let (before, told, mut asked, claude_dir, home_name) = {
         let db = lock()?;
         let never = Never::stored(&db)?;
         if never.is_empty() {
             return Ok(false);
         }
         let before = (never, mapped(&db)?);
+        let told = Told::stored(&db)?;
+        let mut asked = Vec::new();
+        for mapping in told.with(before.1.clone()) {
+            let is_here = || held_rows::channel_of_name(&db, &mapping.name);
+            if before.1.contains(&mapping) || is_here()?.is_some() {
+                asked.push(mapping);
+            }
+        }
         let dir = meta::get(&db, meta::SYNC_CLAUDE_DIR)?;
         let dir = dir.or(meta::get(&db, meta::SYNC_CLAUDE_LAST_DIR)?);
         let default = || home.unwrap_or(Path::new("/")).join(".claude");
         let home_name = meta::get(&db, meta::SYNC_CLAUDE_HOME_NAME)?;
-        (
-            before,
-            Told::stored(&db)?,
-            dir.map_or_else(default, PathBuf::from),
-            home_name,
-        )
+        let dir = dir.map_or_else(default, PathBuf::from);
+        (before, told, asked, dir, home_name)
     };
     let Never::Read(list) = &before.0 else {
         return Ok(false);
     };
-    let mut asked = before.1.clone();
-    if let Some(home) = home.map(|home| home.display().to_string())
-        && !asked.iter().any(|mapping| mapping.folder == home)
-    {
-        let name = home_name.unwrap_or_else(|| HOME_NAME.into());
-        asked.push(SyncMapping { folder: home, name });
-    }
+    let had = |mapping: &SyncMapping| told.of(mapping).and_then(|had| had.ruled_out.as_ref());
+    // Last those that git did not tell of the last time: one that hangs uses
+    // up the time of nobody else.
+    asked.sort_by_key(|mapping| matches!(had(mapping), Some(RuledOut::NotTold(..))));
     let now = chrono::Utc::now().timestamp();
     let mut kept = state.sync_control.never_kept();
     let mut asks = Asks::new(list, home, &claude_dir, &mut kept);
+    asks.until = until;
+    let home_is = home.map(|home| home.display().to_string()).map(|home| {
+        let name = home_name.unwrap_or_else(|| HOME_NAME.into());
+        asks.rules_out(&home, Some(&name), &mut Vec::new())
+    });
     let mut answers = Told {
         list: list.clone(),
-        ..Told::default()
+        home: home_is.flatten().is_some(),
+        answers: Vec::new(),
     };
     for mapping in asked {
-        let known = told.of(list, &mapping).map(|had| had.recorded.clone());
-        let mut recorded = known.unwrap_or_default();
-        let ruled_out = asks.rules_out(&mapping.folder, Some(&mapping.name), &mut recorded);
+        let last = told.of(&mapping);
+        let mut recorded = last.map_or(Vec::new(), |last| last.recorded.clone());
+        let mut ruled_out = asks.rules_out(&mapping.folder, Some(&mapping.name), &mut recorded);
+        // Where it cannot be asked now, a hold stands while the list has what
+        // covered it; and that it may sync, while the list is the same.
+        let is_gone = || on_disk(Path::new(&mapping.folder)).is_none();
+        if ruled_out == Some(RuledOut::NotAsked) || ruled_out.is_none() && is_gone() {
+            ruled_out = match last.map(|last| &last.ruled_out) {
+                Some(Some(hold)) if asks.may_stand(hold) => Some(hold.clone()),
+                Some(None) if told.list == *list => None,
+                _ => ruled_out,
+            };
+        }
         // The same kind of answer as before stands since then.
-        let kind = |of: &Option<RuledOut>| of.as_ref().map(std::mem::discriminant);
-        let had = told.folders.get(&mapping.folder);
-        let had = had.filter(|had| kind(&had.ruled_out) == kind(&ruled_out));
-        let answer = Answer {
-            since: had.map_or(now, |had| had.since),
-            name: mapping.name,
+        let kind = |of: Option<&RuledOut>| of.map(std::mem::discriminant);
+        let same = last.filter(|_| kind(had(&mapping)) == kind(ruled_out.as_ref()));
+        answers.answers.push(Answer {
+            since: same.map_or(now, |last| last.since),
+            mapping,
             ruled_out,
             recorded,
-        };
-        answers.folders.insert(mapping.folder, answer);
+        });
     }
     drop(kept);
     let db = lock()?;
     if answers == told || (Never::stored(&db)?, mapped(&db)?) != before {
         return Ok(false);
     }
-    let json =
-        serde_json::to_string(&answers).map_err(|e| CordeliaError::Storage(e.to_string()))?;
-    meta::set(&db, meta::SYNC_NEVER_TOLD, &json)?;
+    answers.store(&db)?;
     Ok(true)
 }
 
@@ -611,7 +721,6 @@ pub fn looks(state: &AppState, home: Option<&Path>) -> Result<bool, CordeliaErro
 /// devices sync.
 pub(crate) fn status<'a>(
     db: &Connection,
-    home: Option<&Path>,
     elsewhere: impl Iterator<Item = &'a str>,
 ) -> Result<NeverStatus, CordeliaError> {
     let never = Never::stored(db)?;
@@ -629,13 +738,11 @@ pub(crate) fn status<'a>(
             ..NeverStatus::default()
         },
         Never::Read(entries) => {
-            let told = Told::stored(db)?;
-            let home = home.and_then(|home| told.folders.get(&home.display().to_string()));
             let covered = |name: &&str| entries.iter().any(|entry| covers_name(entry, name));
             NeverStatus {
                 read: true,
                 stored: None,
-                home: home.is_some_and(|home| home.ruled_out.is_some()),
+                home: Told::stored(db)?.home,
                 names: elsewhere.filter(covered).map(str::to_string).collect(),
                 entries,
                 held,
@@ -676,15 +783,15 @@ pub fn change(
     home: Option<&Path>,
 ) -> Result<(), ApiError> {
     let refused = |why: String| ApiError::BadRequest(format!("Nothing changed. {why}"));
-    let words = match change {
-        SyncNeverRequest::Clear => return emptied(db),
-        SyncNeverRequest::Add(words) | SyncNeverRequest::Remove(words) => words,
-    };
-    if words.is_empty() {
-        return Err(refused("Give a folder or a name.".into()));
-    }
-    let Never::Read(mut list) = Never::stored(db)? else {
-        return Err(ApiError::BadRequest(NOT_READ.into()));
+    let (mut list, words) = match (change, Never::stored(db)?) {
+        (SyncNeverRequest::Clear, _) => (Vec::new(), &Vec::new()),
+        (_, Never::NotRead(_)) => return Err(ApiError::BadRequest(NOT_READ.into())),
+        (SyncNeverRequest::Add(words) | SyncNeverRequest::Remove(words), Never::Read(list)) => {
+            if words.is_empty() {
+                return Err(refused("Give a folder or a name.".into()));
+            }
+            (list, words)
+        }
     };
     let entries: Vec<String> = words
         .iter()
@@ -708,17 +815,12 @@ pub fn change(
             (_, Some(_)) => {}
         }
     }
-    if list.is_empty() {
-        return emptied(db);
-    }
+    // What was answered was so under another list.
+    let mut told = Told::stored(db)?;
+    told.list.clear();
+    told.store(db)?;
     let json = serde_json::to_string(&list).map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(meta::set(db, meta::SYNC_NEVER, &json)?)
-}
-
-/// No list, and nothing that was answered under one.
-fn emptied(db: &Connection) -> Result<(), ApiError> {
-    meta::remove(db, meta::SYNC_NEVER)?;
-    Ok(meta::remove(db, meta::SYNC_NEVER_TOLD)?)
 }
 
 #[cfg(test)]

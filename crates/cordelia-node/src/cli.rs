@@ -1075,16 +1075,21 @@ pub(crate) enum SyncCommand {
     /// - `~`, which is home memory alone.
     ///
     /// A `*` at the end stands for any ending: '~/client*'. Put it in
-    /// quotes.
+    /// quotes. Upper and lower case do not count, also on Linux.
     ///
     /// With none of them, it shows the list.
     ///
-    /// The list is for the folders on this device. Your other devices go on,
-    /// and `cordelia sync carry` still sends what this device has of a name.
+    /// The list is for the folders on this device. Your other devices go on.
+    /// `cordelia sync carry` and a recovery still bring in a name that no
+    /// folder here has, and send it on.
+    ///
+    /// A copy or a local clone of a folder is a folder of its own. Put it on
+    /// the list too. So is a folder that you gave another name.
     ///
     /// Start a session in the folder that must not sync, so that what it
     /// learns is kept there. A session that begins elsewhere keeps its
-    /// memory where it began.
+    /// memory where it began. Where two folders share one Claude Code
+    /// folder, only the 20 newest sessions there show it.
     Never {
         /// A folder or a name
         #[arg(value_name = "FOLDER_OR_NAME")]
