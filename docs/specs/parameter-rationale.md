@@ -4592,7 +4592,7 @@ secret can sit out.
 more often for nothing. **If you raise it:** such a device hears of the first
 secret later.
 
-### SECRETS_HELD_MAX = 1288
+### SECRETS_HELD_MAX = 1296
 
 **Rationale:** the most names of any kind that a device holds in the channel of
 the names (rule 8). A device that was taken over can sign as many as it likes,
@@ -4693,7 +4693,7 @@ time, and leaves as many again.
 **If you lower it:** the login that works can be one that was not noted, for a
 person who logs in often. **If you raise it:** a thief can make the list longer.
 
-### SECRET_PLACES_SEEN_MAX = 1288
+### SECRET_PLACES_SEEN_MAX = 1296
 
 **Rationale:** the most places of the names of secrets that a device keeps of each
 key that signed them, those that it saw first (rule 9). A removal asks to change the
@@ -4904,7 +4904,7 @@ is pushed out stopped waits for a person.
 Decision 2026-12-22 (native lock). The values that Cordelia keeps itself, for a
 person with no vault. The bytes are in data-formats.md §9.14.
 
-#### The five labels
+#### The six labels
 
 **Rationale:** as every label (§12.5): what is signed, sealed or derived for one
 use is good for no other, and no label begins another
@@ -4914,6 +4914,7 @@ use is good for no other, and no label begins another
 |---|---|---|
 | `LABEL_SECRET_VALUE` | `cordelia v2 secret value` | What the seal of a value is bound to |
 | `LABEL_SECRET_KEY` | `cordelia v2 secret key` | The purpose of the seal of a value's key to one opener |
+| `LABEL_SECRET_HASH` | `cordelia v2 secret hash` | The hash of a value's key and the value |
 | `LABEL_SECRET_SIGNED` | `cordelia v2 secret signed` | An opener's signature on a value's record |
 | `LABEL_OPENER` | `cordelia v2 opener` | The recovery phrase's word for an opener |
 | `LABEL_PHRASE_OPENER` | `cordelia v2 phrase opener` | The seed of the phrase as an opener |
@@ -4961,15 +4962,15 @@ refuses a longer one.
 **If you lower it:** `setup` refuses sooner. **If you raise it:** each value is
 longer, and a reader of today refuses a record with more than 8.
 
-#### SECRETS_LOCKED_MAX = 264
+#### SECRETS_LOCKED_MAX = 272
 
 **Rationale:** the places that the names of the lock have for themselves in
 `:secrets`: above `SECRETS_HELD_MAX` at the door of a device, and beside every
 other bound at a change of devices. A value that Cordelia keeps itself stands
 nowhere else, so no flood under another name may keep one out.
 
-**Derivation:** `SECRETS_MAX` values, as many removed names, and
-`SECRET_OPENERS_MAX` openers. Removed names are counted apart, as deletes are among
+**Derivation:** `SECRETS_MAX` values, as many removed names,
+`SECRET_OPENERS_MAX` openers, and as many that are gone. Removed names are counted apart, as deletes are among
 the names of secrets, so that a person who has set and removed 128 names can set
 another.
 
@@ -4989,20 +4990,22 @@ one must count on the other at once.
 what counts. **If you raise it:** who has an opener's seed can hold a value in its
 place for longer.
 
-#### SECRET_OPENER_OF_A_DEVICE = 1, SECRET_OPENER_OF_THE_PERSON = 2
+#### SECRET_OPENER_GONE = 0, SECRET_OPENER_OF_A_DEVICE = 1, SECRET_OPENER_OF_THE_PERSON = 2
 
 **Rationale:** whose an opener is, in the phrase's word (rule 3). A device's
 counts for as long as the device does. The person's own counts for all their
-devices, and no removal of a device takes it out.
+devices, and no removal of a device takes it out. By 0 the phrase says that one is
+gone, and nothing is sealed to it.
 
 **Derivation:** the first numbers. **A reader does not refuse another:** the
 phrase signed it. It takes it for one that goes with no device.
 
 #### SECRET_KEEPER_TPM = 1, SECRET_KEEPER_ENCLAVE = 2, SECRET_KEEPER_PHRASE = 3
 
-**Rationale:** what keeps an opener's seed, in the phrase's word (rule 3). Nothing
-goes by it today. It is in the record from the start, so that a later version can
-seal a value to openers of one kind alone.
+**Rationale:** what keeps an opener's seed, in the phrase's word (rule 3). It is in
+the record from the start, so that a later version can seal a value to openers of one
+kind alone. One thing goes by it: what opens unasked, 1 and 2, may say of a value only
+that it asks nothing (rule 5).
 
 **Derivation:** the first numbers. A reader does not refuse another.
 
@@ -5015,11 +5018,12 @@ name of its own, and no name has two values.
 **Derivation:** the first number. 0 is no value's. A reader judges, keeps and carries a
 value with any other, and opens none.
 
-#### SECRET_WORD_BYTES = 138, SECRET_OPENER_RECORD_BYTES = 1388, SECRET_COPY_BYTES = 1212, SECRET_NATIVE_RECORD_MAX_BYTES = 14097
+#### SECRET_WORD_BYTES = 138, SECRET_OPENER_RECORD_BYTES = 1388, SECRET_GONE_RECORD_BYTES = 139, SECRET_COPY_BYTES = 1212, SECRET_NATIVE_RECORD_MAX_BYTES = 14097
 
 **Derivation:** the sums of their fields. A word is a date (8), whose it is (32),
 two bytes, a key (32) and a signature (64). An opener's record is a form (1), the
-word, and a signed ML-KEM key (`SIGNED_KEM_KEY_BYTES`, 1,249). A copy is an opener's
+word, and a signed ML-KEM key (`SIGNED_KEM_KEY_BYTES`, 1,249). That of one that is gone
+is the form and the word. A copy is an opener's
 key (32) and the value's key under a hybrid seal (32 and 1,148). A value's record is a
 form (1), a word, who set it (32), what it asks (1), a date (8), a count (1), a hash
 (32), the value under its key (4,096 and 28), 8 copies, and a signature (64).

@@ -1080,7 +1080,7 @@ An opener's keys come from its seed as a device's come from `identity.key`.
 date       8    when the phrase gave it, in seconds since 1970
 whose      32   the key of the device whose the opener is, or the phrase's own
                 signing key for the phrase
-of         1    1 a device's, 2 the person's own
+of         1    0 the opener is gone, 1 a device's, 2 the person's own
 keeper     1    what keeps the seed: 1 a TPM, 2 a Secure Enclave, 3 the
                 recovery phrase
 opener     32   the opener's key
@@ -1096,6 +1096,9 @@ kem        1249 the opener's ML-KEM key, signed by the opener as a device
                 signs its own (§9.7, `kem/`)
 ```
 
+**The record that an opener is gone,** 139 bytes, under the same name: the form (1)
+and a later word for it, whose `of` is 0.
+
 **The record of a value,** 245 to 14,097 bytes
 (`SECRET_NATIVE_RECORD_MAX_BYTES`):
 
@@ -1107,7 +1110,8 @@ asks       1    what the secret asks before it opens: 1 is nothing
 date       8    when the value was set, in seconds since 1970
 count      1    how many copies: 1 to 8. 0 is a name that was removed, and then
                 the signature follows
-key hash   32   SHA-256 of the value's key, 32 random bytes
+hash       32   SHA-256 of `cordelia v2 secret hash`, the value's key (32
+                random bytes) and the value
 value           what is left: AES-256-GCM under that key, a nonce (12), the
                 ciphertext of the value (1 to 4,096) and a tag (16)
 copies          for each: the opener's key (32), and the value's key in a
@@ -1121,29 +1125,34 @@ signature  64   the opener's, over `cordelia v2 secret signed`, the hash of the
   value`, the same hash and the 213 bytes above the value. The purpose of a
   copy's seal is `cordelia v2 secret key`, the opener's key and the same hash.
 - **No length is written:** the copies are the last 1,212 bytes for each, and the
-  value is what is between them and the hash of its key.
-- **Whoever opens a copy checks the hash of the key,** and then opens the value.
+  value is what is between them and the hash.
+- **Whoever opens a copy opens the value with that key,** and then checks the hash of
+  both. A value that the phrase seals again keeps its key, and so its hash.
 - **An opener's record stands** where the phrase signed the word, the word is
-  for the name that the record is under, and the opener signed the ML-KEM key.
+  for the name that the record is under, and the opener signed the ML-KEM key. One
+  whose word has `of` 0 has no ML-KEM key, and any other has one.
   The name is `opener/phrase` where `whose` is the phrase's key, and else
   `opener/` and `whose`, written `cordelia_pk1...`.
 - **A value stands** where the phrase signed the word, and the opener of that
-  word signed the record for this name. Where `of` is 1, `set by` is `whose`, and
-  else what the record says. So whoever has the phrase's public key can judge it.
-  What comes after `value/` is a secret's name.
-- **Refused:** a form that is not 1, `asks` 0, an opener's key that is not a
+  word signed the record for this name, and the word's `of` is not 0. `set by` is
+  `whose` of the word, but under the phrase's own, where it is what the record says. So
+  whoever has the phrase's public key can judge it. What comes after `value/` is a
+  secret's name.
+- **Refused:** a form that is not 1, `asks` 0, any `asks` but 1 where the word's
+  `keeper` is 1 or 2, an opener's key that is not a
   usable public key, two copies for one opener, and a value of no bytes. A value
   of `of` or `keeper` that a reader does not know is not refused: the phrase
   signed it. Nor is one of `asks`: it is judged, kept and carried, and not opened.
-- **Of two that stand under one name,** the one with the later date counts, then
+- **Of two that stand under one name,** one that `asks` for something (any but 1)
+  counts over one that does not, then the one with the later date counts, then
   the one whose word is later, and then the one whose bytes have the higher
   hash. The entry's revision says nothing of it. An opener's record has the date
   of its word alone. One with a date more than a day after the time that another
   node agreed to (`SECRET_DATE_AHEAD_MAX_SECS`) does not count yet
   (`native_lock::judge`).
-- **A device's store keeps one entry under such a name,** that says the value that
-  counts, and at most an older one of its own below it. Under any other name it
-  keeps the last entry of each key (§10.1).
+- **A device's store keeps an entry under such a name that says the value that
+  counts,** and at most its own last one beside it. Under any other name it keeps the
+  last entry of each key (§10.1).
 
 ---
 
