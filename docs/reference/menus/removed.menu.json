@@ -1,0 +1,107 @@
+{
+  "schema": 1,
+  "icon": "red",
+  "tip": "Cordelia: memory sync stopped: this device was removed",
+  "rows": [
+    {
+      "title": "Memory sync stopped: this device was removed",
+      "level": "red"
+    },
+    {
+      "title": "Memory: (squeeze nice wait olive) \"tablet\" was added.",
+      "detail": "If you did not add it, remove it. If you did, run cordelia devices --clear.",
+      "level": "amber"
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Memory does not sync on this device",
+      "icon": "memory",
+      "rows": [
+        {
+          "title": "Sync memory on this device",
+          "checked": false,
+          "do": {
+            "run": [
+              "sync",
+              "claude"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Connected",
+      "rows": [
+        {
+          "title": "relay1.example.net:9474",
+          "detail": "Connected for 25s"
+        }
+      ]
+    },
+    {
+      "title": "Your devices",
+      "detail": "desktop, and also laptop and tablet",
+      "level": "red",
+      "rows": [
+        {
+          "title": "This device was removed.",
+          "detail": "`cordelia init --new-key` gives it a new key; it is then added as a new device",
+          "level": "red"
+        },
+        {
+          "title": "laptop",
+          "detail": "gun average pony upset"
+        },
+        {
+          "title": "Added since the last change"
+        },
+        {
+          "title": "desktop",
+          "detail": "This device. arch actress nominee task. Added from laptop. Copies its device ID",
+          "do": {
+            "copy": "cordelia_pk1f78yce5c6z5ww89qy42rkdf6nv8tpg8cuvnada74rksfrfwmtces2ex2fu"
+          }
+        },
+        {
+          "title": "tablet",
+          "detail": "squeeze nice wait olive. Added from desktop"
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "This device was added from (gun average pony upset) \"laptop\"",
+          "level": "amber"
+        },
+        {
+          "title": "New device: (squeeze nice wait olive) \"tablet\", added from (arch actress nominee task) \"desktop\"",
+          "level": "amber"
+        },
+        {
+          "title": "Clear these notices",
+          "detail": "Copies the command. Run it in a terminal.",
+          "do": {
+            "copy": "cordelia devices --clear"
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

@@ -71,5 +71,4 @@ rusqlite = { workspace = true, features = ["trace"] }
 serde_bytes = { workspace = true }
 # What the scale test's report reads, kept in a run's folder so that the
 # report can be made again from it; its floats read back exactly.
-serde = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }

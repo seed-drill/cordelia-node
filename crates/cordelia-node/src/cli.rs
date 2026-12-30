@@ -85,6 +85,16 @@ pub(crate) enum Commands {
         #[arg(short = 'v', long)]
         verbose: bool,
     },
+    /// Give the whole menu for a bar, as JSON
+    ///
+    /// It holds each row, how it stands, and what a click does. A bar draws
+    /// it and works nothing out. It holds no message's text. It answers
+    /// within 1.5 seconds, also where the node is busy or stopped.
+    Menu {
+        /// Print the menu as JSON. There is no other form yet
+        #[arg(long, required = true)]
+        json: bool,
+    },
     /// Run the node on this device
     ///
     /// The node does the syncing, and runs until you stop it. The install

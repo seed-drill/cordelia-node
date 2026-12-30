@@ -1,0 +1,140 @@
+{
+  "state": "off",
+  "level": null,
+  "summary": "memory stays here because this device has no recovery phrase yet",
+  "holds": [],
+  "notes": [],
+  "version": "0.2.0-beta.1",
+  "running": true,
+  "device": "cordelia_pk1s7a52zfxmzru3fhur7qzrk79pqk9d6nhyeu85ftmzj57l09k7fcq3vjc5s",
+  "role": "personal",
+  "node_version": "0.2.0-beta.1",
+  "uptime_secs": 15,
+  "no_relay_secs": null,
+  "peers": {
+    "hot": 1,
+    "list": [
+      {
+        "address": "relay1.example.net:9474",
+        "connected_secs": 9,
+        "idle_secs": 0,
+        "key": "cordelia_pk109nx4elg9q0xawrrdk35ml7kwqt875w2qvug9nw70y9ftat0cnxstjz0y7",
+        "role": "relay",
+        "state": "hot"
+      }
+    ],
+    "relays": [
+      {
+        "error": null,
+        "host": "relay1.example.net:9474",
+        "key": "cordelia_pk109nx4elg9q0xawrrdk35ml7kwqt875w2qvug9nw70y9ftat0cnxstjz0y7",
+        "last_tried_secs": null,
+        "state": "connected",
+        "unreachable_secs": null
+      },
+      {
+        "error": "QUIC connection error: timed out",
+        "host": "relay2.example.net:9474",
+        "key": "cordelia_pk1phh5amnqskyvnucf673fackeq3necwpvjqnkdekxn98zamvwp2vs8var44",
+        "last_tried_secs": 10,
+        "state": "unreachable",
+        "unreachable_secs": 0
+      }
+    ],
+    "warm": 0
+  },
+  "outbox_waiting": 0,
+  "sync": {
+    "all": false,
+    "available": null,
+    "conflicts": [],
+    "dir": null,
+    "enabled": false,
+    "errors": [],
+    "exclude": [],
+    "folders": 0,
+    "home": true,
+    "home_name": null,
+    "last_change_at": null,
+    "last_cycle_at": null,
+    "mappings": [],
+    "projects": [],
+    "projects_waiting": 0,
+    "publishes_nothing": null,
+    "stands": "no_phrase",
+    "unmapped": null,
+    "unsynced": null
+  },
+  "person": {
+    "accepting": [],
+    "added": [],
+    "among": "no_phrase",
+    "apart": null,
+    "applied_at": null,
+    "cannot_go_on": null,
+    "change": null,
+    "devices": [],
+    "folders": 0,
+    "latest": null,
+    "left_out": [],
+    "may_add": false,
+    "names": {
+      "carried_to_go": [],
+      "carried_to_go_since": null,
+      "sent": [],
+      "to_go": [],
+      "to_go_since": null
+    },
+    "names_not_listed": [],
+    "names_not_shown": 0,
+    "not_carried": [],
+    "not_reached": [
+      "relay2.example.net:9474"
+    ],
+    "notices": [],
+    "others": 0,
+    "phrase_words": null,
+    "relays": [
+      {
+        "another_form": 0,
+        "connected_secs": 10,
+        "heard_since_woke": false,
+        "holds_latest": null,
+        "no_room": null,
+        "no_room_at": null,
+        "refuses": null,
+        "relay": "relay1.example.net:9474"
+      },
+      {
+        "another_form": 0,
+        "connected_secs": null,
+        "heard_since_woke": false,
+        "holds_latest": null,
+        "no_room": null,
+        "no_room_at": null,
+        "refuses": null,
+        "relay": "relay2.example.net:9474"
+      }
+    ],
+    "removed": [],
+    "removed_a_key": false,
+    "says": [
+      "no recovery phrase yet: memory stays on this machine.",
+      "  - This is your first machine: make a phrase here (`cordelia phrase`).",
+      "  - Another machine has the phrase: add this one from it (`cordelia add-device` there, `cordelia accept` here).",
+      "  - Every device that has the phrase is lost: recover here with it (`cordelia recover`). Do not make a new phrase first."
+    ],
+    "short": "no recovery phrase yet",
+    "state": "no_phrase",
+    "statements_left": null,
+    "sync_on": false,
+    "this_device": "cordelia_pk1s7a52zfxmzru3fhur7qzrk79pqk9d6nhyeu85ftmzj57l09k7fcq3vjc5s",
+    "waiting": [
+      {
+        "name": "relay1.example.net:9474",
+        "relay": "relay1.example.net:9474",
+        "waits": 0
+      }
+    ]
+  }
+}

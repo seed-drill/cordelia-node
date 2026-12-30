@@ -1,0 +1,127 @@
+{
+  "schema": 1,
+  "icon": "red",
+  "tip": "Cordelia: memory stays here because this device has no recovery phrase yet",
+  "rows": [
+    {
+      "title": "Memory stays here because this device has no recovery phrase yet",
+      "level": "red"
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "1 folder is mapped, and stays here",
+      "icon": "memory",
+      "rows": [
+        {
+          "title": "Sync memory on this device",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "off"
+            ]
+          }
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "Home memory",
+          "detail": "What Claude remembers outside any project",
+          "checked": false,
+          "do": {
+            "run": [
+              "sync",
+              "home",
+              "on"
+            ],
+            "ask": {
+              "question": "Sync home memory here?",
+              "detail": "What Claude remembers outside any project. It goes to your other devices that sync it.",
+              "yes": "Sync it"
+            }
+          }
+        },
+        {
+          "title": "~/notes",
+          "detail": "Mapped as lab. It stays on this device",
+          "checked": true,
+          "do": {
+            "run": [
+              "sync",
+              "unmap",
+              "/home/alex/notes"
+            ],
+            "ask": {
+              "question": "Stop the sync of this folder here?",
+              "detail": "~/notes. Its files stay.",
+              "yes": "Stop the sync"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Connected",
+      "rows": [
+        {
+          "title": "relay1.example.net:9474",
+          "detail": "Connected for 4s"
+        }
+      ]
+    },
+    {
+      "title": "Your devices",
+      "rows": [
+        {
+          "title": "Memory stays on this device until you run one of these:"
+        },
+        {
+          "title": "cordelia phrase",
+          "detail": "Only if you have never made a phrase",
+          "do": {
+            "copy": "cordelia phrase"
+          }
+        },
+        {
+          "title": "cordelia accept <device ID>",
+          "detail": "After add-device on a device that has the phrase",
+          "do": {
+            "copy": "cordelia accept <device ID>"
+          }
+        },
+        {
+          "title": "cordelia recover",
+          "detail": "If you lost every device. Do not make a new phrase.",
+          "do": {
+            "copy": "cordelia recover"
+          }
+        },
+        {
+          "title": "This device's ID",
+          "detail": "For add-device there",
+          "do": {
+            "copy": "cordelia_pk1hzpzd92apwycnw2f0zcdgmfxctg83v4eeqx6d8nt33lncg52hepq7wtvt5"
+          }
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

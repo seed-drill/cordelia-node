@@ -1,0 +1,13 @@
+{
+  "state": "attention",
+  "level": null,
+  "summary": "memory: the node was not asked. Run cordelia status.",
+  "holds": [],
+  "notes": [],
+  "version": "0.2.0-beta.1",
+  "running": true,
+  "device": "cordelia_pk1thisoneqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+  "node_version": null,
+  "sync": {},
+  "not_asked": "The node has no socket at /home/alex/.cordelia/api.sock. Restart the node."
+}

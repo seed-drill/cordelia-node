@@ -1,0 +1,12 @@
+{
+  "state": "stopped",
+  "level": null,
+  "summary": "memory: node stopped",
+  "holds": [],
+  "notes": [],
+  "version": "0.2.0-beta.1",
+  "running": false,
+  "device": "cordelia_pk1thisoneqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+  "node_version": null,
+  "sync": {}
+}

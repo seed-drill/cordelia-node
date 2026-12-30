@@ -17,7 +17,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::*;
 
@@ -453,6 +453,128 @@ fn a_slow_node_of_another_version_is_not_called_another_version() {
     let what = |hold: &serde_json::Value| hold["what"] == "other_version";
     assert!(json["holds"].as_array().unwrap().iter().any(what), "{json}");
     assert!(bar.to_string().contains("another version"), "{bar}");
+}
+
+/// `cordelia menu --json` answers within 1.5 seconds (cordelia-node#50,
+/// point 2), whatever the node does: where it answers nothing, or closes;
+/// where each of the four answers comes late by less than a second, which
+/// `cordelia status` waits for; and where only one of them does not come.
+/// An answer that is an error counts as one that did not come. What did not
+/// come is left out, and the menu says that the node is busy: it says neither
+/// that sync is off, nor that all is in sync, nor that the node stopped.
+#[test]
+fn the_menu_comes_in_time_from_a_node_that_is_busy() {
+    fn answer(asked: &str) -> &'static str {
+        match asked.split(' ').nth(1).unwrap_or_default() {
+            "/api/v1/status" => concat!(
+                r#"{"status":"running","held":null,"version":""#,
+                env!("CARGO_PKG_VERSION"),
+                r#"","uptime_secs":60,"peers_hot":1,"peers_warm":0,"outbox_waiting":0,
+                    "messages":{"unread_by_a_person":2}}"#
+            ),
+            "/api/v1/sync/status" => {
+                r#"{"enabled":true,"stands":"applied","mappings":[{"name":"notes","folder":"/n"}],
+                    "report":{"at":"2126-12-24T00:00:00Z",
+                        "folders":[{"project":"notes","mapped":true}]}}"#
+            }
+            "/api/v1/peers" => {
+                r#"{"peers":[],"relays":[{"host":"relay.example.org:9474","state":"connected"}]}"#
+            }
+            _ => r#"{"state":"applied","devices":[]}"#,
+        }
+    }
+    fn all_late(asked: &str) -> Does {
+        Does::Answers(200, answer(asked), Duration::from_millis(450))
+    }
+    fn one_missing(asked: &str, path: &str) -> Does {
+        match asked.contains(path) {
+            true => Does::Nothing,
+            false => Does::Answers(200, answer(asked), Duration::ZERO),
+        }
+    }
+    fn one_fails(asked: &str, path: &str) -> Does {
+        match asked.contains(path) {
+            true => Does::Answers(500, r#"{"error":"internal"}"#, Duration::ZERO),
+            false => Does::Answers(200, answer(asked), Duration::ZERO),
+        }
+    }
+    const MEMORY: &str = "Memory syncs for 1 folder";
+    const RELAYS: &str = "Connected";
+    const DEVICES: &str = "Your devices";
+    const WAITS: &str = "2 messages wait for you";
+    let cases: [(&str, ByAsked, &[&str], bool); 9] = [
+        ("answers nothing", |_| Does::Nothing, &[], true),
+        ("closes", |_| Does::Closes, &[], true),
+        ("answers late", all_late, &[WAITS, MEMORY], true),
+        (
+            "says nothing of sync",
+            |asked| one_missing(asked, "/sync/status"),
+            &[WAITS],
+            true,
+        ),
+        (
+            "says nothing of its devices",
+            |asked| one_missing(asked, "/devices/list"),
+            &[WAITS, MEMORY],
+            true,
+        ),
+        (
+            "says nothing of its relays",
+            |asked| one_missing(asked, "/peers"),
+            &[WAITS, MEMORY, DEVICES],
+            true,
+        ),
+        (
+            "fails to say how sync stands",
+            |asked| one_fails(asked, "/sync/status"),
+            &[WAITS, RELAYS, DEVICES],
+            true,
+        ),
+        (
+            "fails to say its devices",
+            |asked| one_fails(asked, "/devices/list"),
+            &[WAITS, MEMORY, RELAYS],
+            true,
+        ),
+        (
+            "answers at once",
+            |asked| one_missing(asked, "/nothing"),
+            &[WAITS, MEMORY, RELAYS, DEVICES],
+            false,
+        ),
+    ];
+    for (case, does, there, busy) in cases {
+        let n = node("laptop", "personal", None);
+        let _lock = stands_in(&n, does);
+        // The time is the command's own where the machine is not busy: the
+        // least of three.
+        let mut least = Duration::MAX;
+        for _ in 0..3 {
+            let began = Instant::now();
+            let menu: serde_json::Value =
+                serde_json::from_str(&n.cli(&["menu", "--json"])).unwrap();
+            least = least.min(began.elapsed());
+            let rows = menu["rows"].as_array().unwrap();
+            let titles: Vec<&str> = rows.iter().filter_map(|r| r["title"].as_str()).collect();
+            let (last, between) = titles[1..].split_last().unwrap();
+            assert_eq!(between, there, "{case}: {menu:#}");
+            assert_eq!(*last, "Full status", "{case}: {menu:#}");
+            let first = if busy {
+                "The node is busy"
+            } else {
+                "Everything is in sync"
+            };
+            assert_eq!(titles[0], first, "{case}: {menu:#}");
+            let icon = if there.contains(&WAITS) {
+                "message"
+            } else {
+                "syncing"
+            };
+            assert_eq!(menu["icon"], icon, "{case}: {menu:#}");
+        }
+        println!("{case}: {least:?}");
+        assert!(least < Duration::from_millis(1_500), "{case}: {least:?}");
+    }
 }
 
 /// The update of a machine whose node is of the version before, and back

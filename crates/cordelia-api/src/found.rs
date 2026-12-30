@@ -954,7 +954,7 @@ impl WhyAName {
 }
 
 /// `path` as a person reads it: from `~` where it is under `home`.
-pub(crate) fn from_home(path: &Path, home: Option<&Path>) -> String {
+pub fn from_home(path: &Path, home: Option<&Path>) -> String {
     match home.and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
         Some(rest) => format!("~/{}", rest.display()),

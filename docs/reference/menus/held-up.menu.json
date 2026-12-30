@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "icon": "red",
+  "tip": "Cordelia: memory sync stopped: the database is from a later version",
+  "rows": [
+    {
+      "title": "Memory sync stopped: the database is from a later version",
+      "level": "red"
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Not connected",
+      "rows": [
+        {
+          "title": "relay1.example.net:9474",
+          "detail": "Connecting"
+        }
+      ]
+    },
+    {
+      "line": true
+    },
+    {
+      "title": "Full status",
+      "detail": "Opens a terminal that runs cordelia status",
+      "do": {
+        "terminal": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

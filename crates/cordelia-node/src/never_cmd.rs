@@ -314,7 +314,7 @@ fn on_the_list(what: &[String], had: &[String], home: &Path) -> anyhow::Result<V
     Ok(entries)
 }
 
-/// The mapped folders that one of `entries` holds.
+/// The folders that one of `entries` holds, mapped or not.
 fn held_by(status: &serde_json::Value, entries: &[String]) -> Vec<String> {
     let held = status["never"]["held"].as_array().into_iter().flatten();
     let by_one = held.filter(|held| {
@@ -327,7 +327,7 @@ fn held_by(status: &serde_json::Value, entries: &[String]) -> Vec<String> {
 }
 
 /// What a person says yes to where `entries` go from the list, with the
-/// mapped folders that they hold.
+/// folders that they hold.
 fn takes_off_says(entries: &[String], held: &[String], home: &Path) -> String {
     let each = entries.iter().map(|entry| covers_says(entry, home));
     let mut says = format!(
@@ -337,7 +337,10 @@ fn takes_off_says(entries: &[String], held: &[String], home: &Path) -> String {
     );
     if !held.is_empty() {
         let held = held.iter().map(|folder| history_cmd::printable(folder));
-        says.push_str("\nThese are mapped, and sync again at once:\n  ");
+        says.push_str(
+            "\nThese do not sync now. What this device has of them goes to your other devices at \
+             once:\n  ",
+        );
         says.push_str(&held.collect::<Vec<_>>().join("\n  "));
     }
     says
@@ -434,7 +437,7 @@ mod tests {
             "{asks}"
         );
         assert!(
-            asks.ends_with("sync again at once:\n  ~/client/app"),
+            asks.ends_with("your other devices at once:\n  ~/client/app"),
             "{asks}"
         );
         assert!(!takes_off_says(&entries, &[], home).contains("at once"));

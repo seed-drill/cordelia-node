@@ -392,6 +392,7 @@ Phase 4: device management UI, selective revocation via key rotation.
 > | `cordelia sync carry --from [<label or six words>]` | List the names that a removed device listed, or that each did, in the generations that this device left. It takes nothing | |
 > | `cordelia sync carry <name> --phrase` | Read the generations whose secret this device never held, and take what your devices that count signed there. `--from` and `--phrase` together are refused | Yes, and the phrase |
 > | `cordelia history [<name or folder>] [--removed] [--since <time>]`, `cordelia history show <id>`, `cordelia history drop`, `cordelia restore <id>...` | Local history: the versions that sync replaced or removed here, printing one, removing kept versions, and putting versions back | |
+> | `cordelia menu --json` | The whole menu for a bar: its rows, how each stands, and what a click does (channels-api §3.22) | |
 > | `cordelia peers`, `cordelia channels`, `cordelia stats` | Connected peers; the names this device holds (on a relay, how many channels it holds); what the node stores, as counts | |
 >
 > - **A command that asks at a terminal refuses when its input is not one,**

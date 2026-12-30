@@ -35,6 +35,7 @@ mod init_cmd;
 mod local_api;
 #[cfg(unix)]
 mod log_cut;
+mod menu;
 mod msg_cmd;
 mod never_cmd;
 mod p2p;
@@ -116,6 +117,7 @@ fn main() -> Result<(), Said> {
             waybar,
             verbose,
         }) => cmd_status(&cli.config, line, json, waybar, verbose),
+        Some(Commands::Menu { json: _ }) => menu::cmd_menu(&cli.config),
         Some(Commands::Start) => cmd_start(&cli.config),
         Some(Commands::Stop) => {
             println!("cordelia stop does not work yet. It needs a PID file or a signal.");
@@ -4226,6 +4228,7 @@ mod tests {
                 "pub const NOT_READ",
                 "pub fn entry(",
                 "impl RuledOut {",
+                "pub fn refuses_its_name(",
                 "pub fn rules_out(",
                 "pub fn shown(",
                 "pub fn change(",
@@ -4246,6 +4249,21 @@ mod tests {
                 "const EMPTIES_UNREAD",
                 "fn on_the_list(",
                 "fn takes_off_says(",
+            ],
+        ),
+        // The menu of a bar (cordelia-node#50).
+        (
+            "cordelia-node/src/menu.rs",
+            include_str!("menu.rs"),
+            &[
+                "fn at_most(",
+                "const ABOUT_HOME",
+                "const NOT_SET_UP",
+                "fn config_not_read(",
+                "fn full_status(",
+                "pub(crate) fn menu(",
+                "fn waits_says(",
+                "impl Seen<'_> {",
             ],
         ),
         // Shared channels and repositories (decision 2026-12-19 (one
@@ -5536,6 +5554,7 @@ mod tests {
             not_asked: None,
             holds_the_lock: false,
             person: Some(person.clone()),
+            peers: None,
             copy: None,
         };
         let shown = indicator::shown(&facts);
@@ -6054,6 +6073,7 @@ mod tests {
                 not_asked: None,
                 holds_the_lock: false,
                 person: Some(person.clone()),
+                peers: None,
                 copy: None,
             };
             let person = (role == "personal").then_some(&person);
@@ -6129,6 +6149,7 @@ mod tests {
             not_asked: None,
             holds_the_lock: false,
             person: Some(told.clone()),
+            peers: None,
             copy: None,
         };
         assert_eq!(
