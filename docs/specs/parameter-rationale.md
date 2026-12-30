@@ -4392,6 +4392,24 @@ sync has stalled.
 **If you lower it:** the disk is written more often. **If you raise it:** the
 time shown just after a restart is older.
 
+### NEVER_ASKED_AGAIN_SECS = 30
+
+**Location:** `cordelia-core/src/protocol.rs`
+
+**Rationale:** A folder that the never-sync list may cover does not sync while
+git does not say which project it is (cordelia-node#50). A cycle runs every 5
+seconds, and git is given up to `STREAM_TIMEOUT_SECS` (10 s) for all the
+folders together. Asked in each cycle, a git that hangs would take most of the
+cycles' time from the folders that may sync. Asked 30 seconds after it failed,
+it takes a quarter at the most, and a folder goes on within half a minute once
+git answers. The status turns red after `STALE_REPORT_SECS` (60 s), so git was
+then asked at least twice. Where git answered, it is asked again only once the
+repository's configuration file has changed.
+
+What a Claude Code folder records is read again after the same time, or once a
+file came to it or left it: a session that has just begun writes its directory
+a moment later.
+
 ### STATUS_ANSWER_KEPT_SECS = 2
 
 **Rationale:** a menu asks a personal node for its status every few seconds,

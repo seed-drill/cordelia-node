@@ -152,14 +152,17 @@ fn status(state: &AppState) -> Result<SyncStatusResponse, ApiError> {
         Ok(crate::at_relays::Stands::Stopped(_)) => "not_opened",
         Err(e) => return Err(ApiError::Internal(e.to_string())),
     };
-    let mappings = mappings(&db)?;
-    let never = Never::stored(&db)?.status(&mappings, home_dir().ok().as_deref());
+    let elsewhere = report
+        .iter()
+        .flat_map(|report| report["available"].as_array());
+    let elsewhere = elsewhere.flatten().filter_map(|name| name.as_str());
+    let never = never::status(&db, home_dir().ok().as_deref(), elsewhere)?;
     Ok(SyncStatusResponse {
         enabled: dir.is_some(),
         dir,
         // Whatever is stored: only mapped folders sync.
         all: false,
-        mappings,
+        mappings: mappings(&db)?,
         never,
         exclude: exclusions(&db)?,
         home,
@@ -643,7 +646,7 @@ fn unmap_home(list: &mut Vec<SyncMapping>, home_dir: &std::path::Path) -> Option
 }
 
 /// The home directory as Claude Code sees it: a real path.
-fn home_dir() -> Result<std::path::PathBuf, ApiError> {
+pub(crate) fn home_dir() -> Result<std::path::PathBuf, ApiError> {
     let home = std::env::var("HOME")
         .map(std::path::PathBuf::from)
         .map_err(|_| ApiError::BadRequest("HOME is not set".into()))?;
@@ -707,18 +710,6 @@ pub fn add_mapping_looked(
     let mut list = mappings(db)?;
     let checked = check_mapping(body, home_dir, &list).map_err(ApiError::BadRequest)?;
     if let Some(mapping) = &checked {
-        // What a person ruled out is not mapped, whoever asks
-        // (cordelia-node#50): this is the one place that stores a mapping.
-        let ruled_out = Never::stored(db)?.rules_out(
-            Some(&mapping.folder),
-            Some(&mapping.name),
-            Some(home_dir),
-        );
-        if let Some(by) = ruled_out {
-            return Err(ApiError::BadRequest(
-                by.refuses(&mapping.folder, Some(home_dir)),
-            ));
-        }
         // On one device a name is a name of the person's own or a shared
         // channel's, never both (decision 2026-10-10 §2.2).
         let filed = crate::lists::is_filed_under(db, &mapping.name)
@@ -882,21 +873,21 @@ pub fn map_looked(asked: &MapAsked, home_dir: &std::path::Path) -> MapLooked {
     let claude_dir = Path::new(&asked.claude_dir);
     let given = Path::new(&asked.mapping.folder);
     let refused = || -> Option<String> {
-        // A project whose own name is on the never-sync list is not mapped
-        // under another (cordelia-node#50).
-        if asked.never.has_names() {
-            let Some(own) = found::remote_name_by(given, found::git_deadline()) else {
-                return Some(format!(
-                    "git did not answer in time, so Cordelia cannot tell if {} is on your \
-                     never-sync list. Nothing was mapped.",
-                    given.display()
-                ));
-            };
-            let ruled_out =
-                own.and_then(|own| asked.never.rules_out(None, Some(&own), Some(home_dir)));
-            if let Some(by) = ruled_out {
-                return Some(by.refuses(&asked.mapping.folder, Some(home_dir)));
+        // Nobody maps what the never-sync list rules out, or may
+        // (cordelia-node#50): a mapping is stored only with this check.
+        let ruled_out = match &asked.never {
+            Never::NotRead(_) => Some(never::RuledOut::NotRead),
+            Never::Read(list) => {
+                let mut kept = never::Kept::default();
+                never::Asks::new(list, Some(home_dir), claude_dir, &mut kept).rules_out(
+                    &asked.mapping.folder,
+                    Some(&asked.mapping.name),
+                    &mut Vec::new(),
+                )
             }
+        };
+        if let Some(by) = ruled_out {
+            return Some(by.refuses(&asked.mapping.folder, Some(home_dir)));
         }
         let would_sync = found::claude_folder(claude_dir, given)?;
         let to_map = found::ToMap {
@@ -932,12 +923,12 @@ pub fn map_looked(asked: &MapAsked, home_dir: &std::path::Path) -> MapLooked {
             folder: Path::new(folder),
             directory: Some(Path::new(recorded)),
             name,
+            ruled_out: None,
         };
         let against = found::Against {
             claude_dir,
             home: Some(home_dir),
             mappings: &asked.mappings,
-            never: &asked.never,
         };
         let reason = match found::would_map(&folder_asked, &against, &found::ThisMachine) {
             found::Maps::No(why) => Some(why.says()),
@@ -1071,26 +1062,33 @@ fn carries_first_for(
 
 // ── POST /api/v1/sync/never ────────────────────────────────────────
 
-/// Change the never-sync list ([`crate::never`]), and answer with the
-/// status. It unmaps nothing. The last cycle's report goes, as with every
-/// setting: what it says can be mapped may no longer be so.
+/// Change the never-sync list ([`crate::never`]), ask of each mapped folder
+/// whether it may sync under it, and answer with the status, which says
+/// which are held. **From the change on, each is held until it was asked:**
+/// a cycle that runs ends at its next entry. It unmaps nothing. The last
+/// cycle's report goes, as with every setting.
 pub async fn never(
     req: HttpRequest,
     state: web::Data<AppState>,
     body: web::Json<SyncNeverRequest>,
 ) -> Result<HttpResponse, ApiError> {
     held::refuse_while_held(&req, &state)?;
+    let home = home_dir().ok();
     {
         let db = state
             .db
             .lock()
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        change_never(&state.sync_control, &db, &body, home_dir().ok().as_deref())?;
+        change_never(&state.sync_control, &db, &body, home.as_deref())?;
     }
+    // The disk and git, with the lock let go. The next cycle asks again, and
+    // sooner where this could not.
+    never::looks(&state, home.as_deref())?;
+    state.own_channels.written();
     Ok(HttpResponse::Ok().json(status(&state)?))
 }
 
-/// What [`never`] does, with the database's lock held.
+/// What [`never`] stores, with the database's lock held.
 pub fn change_never(
     control: &SyncControl,
     db: &rusqlite::Connection,

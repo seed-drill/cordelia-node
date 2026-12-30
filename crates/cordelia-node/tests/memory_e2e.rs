@@ -1940,3 +1940,66 @@ fn a_file_name_from_another_device_acts_on_no_terminal() {
         assert!(listed.contains(&as_json(name)), "{listed}");
     }
 }
+
+/// "Never" means it (cordelia-node#50): a folder syncs between two devices,
+/// and is put on the never-sync list of one of them. From then on nothing of
+/// it passes either way: not what is written there, by its folder or by the
+/// local API, nor what the other device sends. It stays mapped, nothing in it
+/// is touched, and the other device is told nothing. A person takes it off at
+/// a terminal, and what each wrote meanwhile arrives.
+#[test]
+fn a_folder_on_the_never_sync_list_is_held_until_it_is_taken_off() {
+    let relay = relay_started();
+    let laptop = device_started("laptop", &relay);
+    let desktop = device_started("desktop", &relay);
+    makes_a_phrase(&laptop, "laptop");
+    adds(&laptop, &desktop, "desktop");
+    let (notes_there, there) = notes_of(&laptop);
+    let (notes_here, here) = notes_of(&desktop);
+    std::fs::write(there.join("shared.md"), "from both\n").unwrap();
+    syncs_notes_as_lab(&laptop, &notes_there);
+    syncs_notes_as_lab(&desktop, &notes_here);
+    let nodes = [&laptop, &desktop, &relay];
+    wait_for("the first file arrives", &nodes, 120, || {
+        read(&here.join("shared.md"))
+    });
+
+    let said = laptop.cli(&["sync", "never", "~/notes"]);
+    assert!(said.contains("~/notes does not sync from now on"), "{said}");
+    std::fs::write(there.join("laptop.md"), "written while it was held\n").unwrap();
+    std::fs::write(here.join("desktop.md"), "sent while it was held\n").unwrap();
+    let publish = json!({ "channel": "lab", "key": "api.md", "content": "by the API\n" });
+    let (status, answer) = laptop.post_told("/api/v1/channels/publish", &publish);
+    assert_eq!(status, 409, "{answer}");
+    assert!(answer.to_string().contains("never-sync list"), "{answer}");
+    wait_for("the desktop has sent its file", &nodes, 60, || {
+        has_sent_everything(&desktop)
+    });
+    // Several cycles and passes of each.
+    std::thread::sleep(std::time::Duration::from_secs(15));
+    let names = |memory: &Path| -> Vec<String> {
+        let files = files(memory).into_iter();
+        files.map(|(name, _)| name).collect()
+    };
+    assert_eq!(names(&there), ["laptop.md", "shared.md"]);
+    assert_eq!(names(&here), ["desktop.md", "shared.md"]);
+    let keys = held(&desktop).into_iter().map(|(key, _, _)| key);
+    let keys: Vec<String> = keys.collect();
+    assert_eq!(keys, ["desktop.md", "shared.md"]);
+    let s = state(&laptop);
+    assert_eq!(s["level"], "red", "{s}");
+    assert_eq!(s["outbox_waiting"], 0, "{s}");
+    assert_eq!(s["sync"]["mappings"].as_array().unwrap().len(), 1, "{s}");
+
+    let mut at = laptop.at_terminal(&["sync", "never", "--not", "~/notes"]);
+    at.says("sync again at once:").says("~/notes");
+    at.says("Type yes to go on").types("yes");
+    at.done();
+    let all = ["desktop.md", "laptop.md", "shared.md"];
+    wait_for("what each wrote arrives", &nodes, 120, || {
+        (names(&there) == all && names(&here) == all).then_some(())
+    });
+    let arrived = read(&here.join("laptop.md"));
+    assert_eq!(arrived.unwrap(), "written while it was held\n");
+    assert!(conflict_files(&there).is_empty() && conflict_files(&here).is_empty());
+}

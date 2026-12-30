@@ -619,16 +619,6 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                 );
                 return Ok(());
             } else {
-                // What never syncs here is refused before any advice on how
-                // to map it. The node refuses it too.
-                let never = cordelia_api::never::Never::answered(&settings);
-                let ruled_out = |name: Option<&str>| {
-                    let by = never.rules_out(Some(&mapped_folder), name, Some(&home_dir))?;
-                    Some(anyhow::anyhow!(by.refuses(&mapped_folder, Some(&home_dir))))
-                };
-                if let Some(refused) = ruled_out(asked.as_deref()) {
-                    return Err(refused);
-                }
                 // `map` checks when it is run: it is not sent where it
                 // would sync another folder than one that was found
                 // (decision 2026-10-04 §10.1).
@@ -733,9 +723,6 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                         }
                     }
                 };
-                if let Some(refused) = ruled_out(Some(&name)) {
-                    return Err(refused);
-                }
                 let request = cordelia_api::types::SyncMapRequest {
                     folder: mapped_folder.clone(),
                     name: name.clone(),
@@ -850,10 +837,6 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                     return Ok(());
                 }
             }
-            // A folder is unmapped with sync on.
-            if settings["enabled"].as_bool() != Some(true) {
-                anyhow::bail!("Sync is off. Run cordelia sync claude to turn it on.");
-            }
             // A word that ends in `/` is a folder. If it is not a mapped
             // one, and is a mapping's name without the `/`, say so.
             if by_folder.is_none()
@@ -882,6 +865,9 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
             );
             if let Some(still_held) = still_held_says(&after) {
                 println!("{still_held}");
+            }
+            if never_cmd::is_held(&settings, mapped) {
+                println!("{}", never_cmd::SENT_BEFORE_STAYS);
             }
             // It returns once the node has looked under the change, as
             // it always has: what is asked next sees the folder gone.
@@ -918,23 +904,20 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                 // Mapping it is also what turns the setting on, in one
                 // step.
                 let name = before["home_name"].as_str().unwrap_or(HOME_NAME);
-                // No other name would help where the list has home memory.
-                let never = cordelia_api::never::Never::answered(&before);
-                let home = real_home();
-                if let Some(by) = never.rules_out(Some(&home_dir), Some(name), Some(&home)) {
-                    anyhow::bail!("{}", by.refuses(&home_dir, Some(&home)));
-                }
                 let request = cordelia_api::types::SyncMapRequest {
                     folder: home_dir.clone(),
                     name: name.into(),
                     home: true,
                 };
-                maps(config_path, &request).map_err(|e| {
-                    anyhow::anyhow!(
+                maps(config_path, &request).map_err(|e| match e.to_string() {
+                    // No other name would help where the never-sync list
+                    // rules home memory out.
+                    says if says.starts_with(cordelia_api::never::NOTHING_MAPPED) => e,
+                    _ => anyhow::anyhow!(
                         "home memory was not mapped as {}: {e}\nTo map it under a name: \
                          cordelia sync map ~ <name> --home",
                         sync_label(name)
-                    )
+                    ),
                 })?
             } else {
                 // Off unmaps it as well.
@@ -1512,7 +1495,6 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
         .into_iter()
         .find(|(folder, _)| *folder == home_dir)
         .map(|(_, name)| name);
-    let never_here = cordelia_api::never::Never::answered(&resp);
     let elsewhere: Vec<Vec<String>> = available
         .iter()
         .filter(|name| {
@@ -1521,8 +1503,7 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
                 .any(|u| u["name"].as_str() == Some(name.as_str()))
         })
         .map(|name| {
-            let ruled_out = never_here.rules_out(None, Some(name), None);
-            let command = if ruled_out.is_some() {
+            let command = if strings(&resp["never"]["names"]).contains(name) {
                 "it is on your never-sync list".to_string()
             } else if name == cordelia_sync::claude::HOME_NAME {
                 home_memory_elsewhere(home_here.as_deref(), resp["home_name"].as_str())

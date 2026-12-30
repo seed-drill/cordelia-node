@@ -1,37 +1,13 @@
 //! `cordelia sync never`: the folders and names that this device never
-//! syncs (cordelia-node#50, point 5). The list is the node's
-//! ([`cordelia_api::never`]): this reads what was typed, and says what
-//! changed.
+//! syncs (cordelia-node#50, point 5). The list and the question of what it
+//! holds are the node's ([`cordelia_api::never`]): this reads what was
+//! typed, and says what the node answered.
 
 use super::*;
 
-use cordelia_api::never::{self, Never};
+use cordelia_api::never;
 use cordelia_sync::claude::HOME_NAME;
-use cordelia_sync::discover;
 use std::path::{Path, PathBuf};
-
-/// What a word that was typed is, for the list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Given {
-    /// What is sent to the node: a name as it was typed, or a folder by
-    /// its whole path. A folder of a repository is the repository, as with
-    /// `sync map`: Claude Code keeps one memory for it.
-    sent: String,
-    /// Each other way that the list may hold it.
-    or: Vec<String>,
-    /// What to say of how the word was taken, where that may surprise.
-    note: Option<String>,
-}
-
-impl Given {
-    fn plain(sent: String) -> Self {
-        Self {
-            sent,
-            or: Vec::new(),
-            note: None,
-        }
-    }
-}
 
 /// Whether `word` is written as a folder is: from the root, from home, or
 /// from here. Any other word is a name, as `sync map` takes one, whatever
@@ -44,76 +20,50 @@ fn is_written_as_a_folder(word: &str) -> bool {
             .any(|from| word.starts_with(from))
 }
 
-/// What `word` stands for, in the directory `here`, with git given until
-/// `deadline`. A folder is taken by its real path where it is there, as
-/// `sync map` takes one.
-fn given(
-    word: &str,
-    here: &Path,
-    home: &Path,
-    deadline: std::time::Instant,
-) -> anyhow::Result<Given> {
-    if word == HOME_NAME {
-        return Ok(Given::plain(word.into()));
-    }
-    if !is_written_as_a_folder(word) {
-        let mut name = Given::plain(word.into());
-        if here.join(word).is_dir() {
-            name.note = Some(format!(
-                "{word} was taken as a name. For the folder of that name here: cordelia sync \
-                 never {}",
-                shell_arg(&here.join(word).display().to_string())
-            ));
-        }
-        return Ok(name);
-    }
-    let whole: PathBuf = match word.strip_prefix("~/") {
+/// `word`, a folder as it was typed in the directory `here`, by its whole
+/// path.
+fn whole(word: &str, here: &Path, home: &Path) -> String {
+    let whole = match word.strip_prefix("~/") {
         Some(rest) => home.join(rest),
         None => here.join(word),
     };
-    let shown = |path: &Path| path.display().to_string();
-    if word.ends_with('*') {
-        // Up to its last `/` it is a folder, taken by its real path.
-        let whole = shown(&whole);
-        let (folder, name) = whole.rsplit_once('/').unwrap_or(("", &whole));
-        let real = match std::fs::canonicalize(format!("{folder}/")) {
-            Ok(real) => shown(&real),
-            Err(_) => folder.to_string(),
-        };
-        let start = real.trim_end_matches('/');
-        return Ok(Given::plain(format!("{start}/{name}")));
+    whole.display().to_string()
+}
+
+/// What `word` is sent to the node as, typed in the directory `here`: a name
+/// as it is, and a folder by its whole path, its real one where it is there.
+/// And what to say of it, where that may surprise.
+fn given(word: &str, here: &Path, home: &Path) -> (String, Option<String>) {
+    if word == HOME_NAME {
+        return (word.into(), None);
     }
-    let Ok(real) = std::fs::canonicalize(&whole) else {
-        let mut gone = Given::plain(shown(&whole));
-        gone.note = Some(format!(
-            "There is no folder {} now. The list has it for when there is.",
-            short_path(&shown(&whole))
-        ));
-        return Ok(gone);
-    };
-    let Some(root) = discover::memory_root_by(&real, deadline) else {
-        anyhow::bail!(
-            "git did not answer in time, so Cordelia cannot find the folder with the memory of \
-             {}. Nothing changed.",
-            short_path(&shown(&real))
-        );
-    };
-    // `sync map` never takes home memory for a folder inside it.
-    if root == real || root == home {
-        return Ok(Given {
-            or: vec![shown(&whole)],
-            ..Given::plain(shown(&real))
+    if !is_written_as_a_folder(word) {
+        let note = here.join(word).is_dir().then(|| {
+            let folder = shell_arg(&here.join(word).display().to_string());
+            format!(
+                "{word} was taken as a name. For the folder of that name here: cordelia sync \
+                 never {folder}"
+            )
         });
+        return (word.into(), note);
     }
-    Ok(Given {
-        sent: shown(&root),
-        or: vec![shown(&real), shown(&whole)],
-        note: Some(format!(
-            "Claude Code keeps one memory for a repository, so {} stands for {}.",
-            short_path(&shown(&real)),
-            short_path(&shown(&root))
-        )),
-    })
+    let whole = whole(word, here, home);
+    // Up to its last `/`, an entry that ends in a `*` is a folder.
+    let (folder, rest) = match word.ends_with('*') {
+        true => whole.rsplit_once('/').unwrap_or(("", &whole)),
+        false => (whole.as_str(), ""),
+    };
+    match std::fs::canonicalize(format!("{folder}/")) {
+        Ok(real) if rest.is_empty() => (real.display().to_string(), None),
+        Ok(real) => (real.join(rest).display().to_string(), None),
+        Err(_) if rest.is_empty() => {
+            let folder = short_path(&whole);
+            let note = "The list has it for when there is.";
+            let note = format!("There is no folder {folder} now. {note}");
+            (whole, Some(note))
+        }
+        Err(_) => (whole, None),
+    }
 }
 
 /// An entry with what it covers, as a person reads it.
@@ -128,36 +78,42 @@ fn covers_says(entry: &str, home: &Path) -> String {
     }
 }
 
+/// The mapped folders that the list holds, each with why, from the node's
+/// answer.
+fn held(status: &serde_json::Value) -> Vec<(&str, &str)> {
+    let held = status["never"]["held"].as_array().into_iter().flatten();
+    held.filter_map(|held| Some((held["folder"].as_str()?, held["says"].as_str()?)))
+        .collect()
+}
+
+/// Whether the list holds the mapped folder `folder`.
+pub(crate) fn is_held(status: &serde_json::Value, folder: &str) -> bool {
+    held(status).iter().any(|(held, _)| *held == folder)
+}
+
+/// What is said of a folder that the list holds, and that may have synced.
+pub(crate) const SENT_BEFORE_STAYS: &str = "What it sent before stays on your other devices and at \
+                                            the relays. No command takes that back.";
+
 /// The lines of the list, from the node's answer: none where it is empty.
 /// `cordelia sync status` prints them too.
 pub(crate) fn list_lines(status: &serde_json::Value, home: &Path) -> Vec<String> {
     let mut lines = Vec::new();
-    match Never::answered(status) {
-        Never::NotRead => lines.push(never::NOT_READ.to_string()),
-        Never::Read(entries) if entries.is_empty() => {}
-        Never::Read(entries) => {
-            lines.push("Never synced on this device:".to_string());
-            let each = entries.iter();
-            lines.extend(each.map(|entry| format!("  {}", covers_says(entry, home))));
-        }
+    if status["never"]["read"] == false {
+        lines.push(never::NOT_READ.to_string());
     }
-    lines.extend(syncs_all_the_same(status));
+    let entries = strings(&status["never"]["entries"]);
+    if !entries.is_empty() {
+        lines.push("Never synced on this device:".to_string());
+        let each = entries.iter();
+        lines.extend(each.map(|entry| format!("  {}", covers_says(entry, home))));
+    }
+    for (folder, says) in held(status) {
+        let folder = short_path(folder);
+        let says = format!("{folder} is mapped, and does not sync: {says}.");
+        lines.push(history_cmd::printable(&says));
+    }
     lines
-}
-
-/// Each folder that the list rules out and that syncs, with what stops it.
-fn syncs_all_the_same(status: &serde_json::Value) -> Vec<String> {
-    let folders = status["never"]["syncs"].as_array().into_iter().flatten();
-    folders
-        .filter_map(|mapping| mapping["folder"].as_str())
-        .map(|folder| {
-            let shown = history_cmd::printable(&short_path(folder));
-            let stops = history_cmd::printable(&shell_arg(folder));
-            format!(
-                "{shown} is on that list, but it syncs. To stop it: cordelia sync unmap {stops}"
-            )
-        })
-        .collect()
 }
 
 /// `cordelia sync never`: show the list, or change it.
@@ -172,16 +128,9 @@ pub(crate) fn never(
     not: bool,
     clear: bool,
 ) -> anyhow::Result<()> {
-    if not || clear {
-        let at = terminal::Terminal::at().map_err(|_| anyhow::anyhow!(at_a_terminal_says(what)))?;
-        refuse_another_version(config_path)?;
-        return match clear {
-            true => empties(config_path, &at),
-            false => takes_off(config_path, &at, what),
-        };
-    }
     let home = real_home();
-    if what.is_empty() {
+    let loosens = not || clear;
+    if !loosens && what.is_empty() {
         note_another_version(config_path);
         let lines = list_lines(&never_status(config_path)?, &home);
         for line in &lines {
@@ -194,29 +143,51 @@ pub(crate) fn never(
         }
         return Ok(());
     }
+    let at = loosens.then(terminal::Terminal::at).transpose();
+    let at = at.map_err(|_| anyhow::anyhow!(at_a_terminal_says(what)))?;
     refuse_another_version(config_path)?;
-    let Never::Read(had) = Never::answered(&never_status(config_path)?) else {
-        anyhow::bail!("{}", never::NOT_READ);
-    };
-    let given = given_here(what, &home)?;
-    let sent: Vec<&String> = given.iter().map(|given| &given.sent).collect();
+    let before = never_status(config_path)?;
+    match at {
+        Some(at) => takes_off(config_path, &at, what, &before, &home),
+        None => puts_on(config_path, what, &before, &home),
+    }
+}
+
+/// Put each of `what` on the list, and name each mapped folder that this
+/// stops, by its path: a person sees at once where an entry covers more than
+/// they meant.
+fn puts_on(
+    config_path: &str,
+    what: &[String],
+    before: &serde_json::Value,
+    home: &Path,
+) -> anyhow::Result<()> {
+    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    let given: Vec<_> = what.iter().map(|word| given(word, &here, home)).collect();
+    let sent: Vec<&String> = given.iter().map(|(sent, _)| sent).collect();
     let after = changes(config_path, serde_json::json!({ "add": sent }))?;
-    for given in &given {
-        let entry = as_listed(&given.sent, &home);
-        let says = covers_says(&entry, &home);
-        println!(
-            "{}: {says}.",
-            match had.contains(&entry) {
-                true => "Already on your never-sync list",
-                false => "Never synced on this device from now on",
-            }
-        );
-        if let Some(note) = &given.note {
+    let had = strings(&before["never"]["entries"]);
+    for (sent, note) in &given {
+        let entry = never::entry(sent, Some(home)).unwrap_or_else(|_| sent.clone());
+        let says = covers_says(&entry, home);
+        match had.contains(&entry) {
+            true => println!("Already on your never-sync list: {says}."),
+            false => println!("Never synced on this device from now on: {says}."),
+        }
+        if let Some(note) = note {
             println!("{}", history_cmd::printable(note));
         }
     }
-    for line in syncs_all_the_same(&after) {
-        println!("{line}");
+    let now = held(&after).into_iter();
+    let stopped: Vec<_> = now.filter(|(folder, _)| !is_held(before, folder)).collect();
+    for (folder, says) in &stopped {
+        let folder = short_path(folder);
+        let says = format!("{folder} does not sync from now on: {says}. It stays mapped.");
+        println!("{}", history_cmd::printable(&says));
+    }
+    if !stopped.is_empty() {
+        println!("The list is for this device alone. Your other devices go on.");
+        println!("{SENT_BEFORE_STAYS}");
     }
     Ok(())
 }
@@ -238,75 +209,42 @@ fn at_a_terminal_says(what: &[String]) -> String {
     )
 }
 
-/// `cordelia sync never --not`: take each entry that `what` names off the
-/// list, after a yes. It says first what is not on the list, and asks
-/// nothing then.
-fn takes_off(config_path: &str, at: &terminal::Terminal, what: &[String]) -> anyhow::Result<()> {
-    let home = real_home();
-    let Never::Read(had) = Never::answered(&never_status(config_path)?) else {
-        anyhow::bail!("{}", never::NOT_READ);
-    };
-    let mut entries: Vec<String> = Vec::new();
-    for given in given_here(what, &home)? {
-        // Whichever way the list has it.
-        let ways = [&given.sent].into_iter().chain(&given.or);
-        let listed = ways.map(|way| as_listed(way, &home));
-        let Some(entry) = listed.into_iter().find(|entry| had.contains(entry)) else {
-            let entry = as_listed(&given.sent, &home);
-            anyhow::bail!(
-                "Nothing changed. {} is not an entry of your never-sync list. To see the list: \
-                 cordelia sync never",
-                history_cmd::printable(&never::shown(&entry, Some(&home)))
-            );
-        };
-        if !entries.contains(&entry) {
-            entries.push(entry);
-        }
-    }
-    asks_and_takes_off(config_path, at, &entries, &home)
-}
-
-/// `cordelia sync never --clear`: empty the list, after a yes. A list that
-/// cannot be read is emptied as it is, and the question says so.
-fn empties(config_path: &str, at: &terminal::Terminal) -> anyhow::Result<()> {
-    let entries = match Never::answered(&never_status(config_path)?) {
-        Never::Read(entries) if entries.is_empty() => {
-            println!("Your never-sync list is empty already. Nothing changed.");
-            return Ok(());
-        }
-        Never::Read(entries) => entries,
-        Never::NotRead => {
-            if !at.yes(EMPTIES_UNREAD)? {
-                anyhow::bail!(STAYS_AS_IT_IS);
-            }
-            changes(config_path, serde_json::json!("clear"))?;
-            println!("Your never-sync list is empty. Nothing was mapped.");
-            return Ok(());
-        }
-    };
-    asks_and_takes_off(config_path, at, &entries, &real_home())
-}
-
-const EMPTIES_UNREAD: &str = "This version cannot read your never-sync list, so it cannot say what \
-                              is on it. If you say yes, the list is empty. Then any folder can be \
-                              mapped, also one that you ruled out.";
-
-const STAYS_AS_IT_IS: &str = "Nothing changed. Your never-sync list stays as it is.";
-
-/// Ask for a yes to take `entries` off the list, and take them off. **What
-/// goes is what was shown:** an entry that came to the list while a person
-/// read stays on it.
-fn asks_and_takes_off(
+/// `cordelia sync never --not`, and `--clear` where `what` is empty: take
+/// entries off the list, after a yes to what is shown. **What goes is what
+/// was shown:** an entry that came to the list while a person read stays on
+/// it. A list that cannot be read is shown as it is stored, and emptied.
+fn takes_off(
     config_path: &str,
     at: &terminal::Terminal,
-    entries: &[String],
+    what: &[String],
+    before: &serde_json::Value,
     home: &Path,
 ) -> anyhow::Result<()> {
-    if !at.yes(&takes_off_says(entries, home))? {
-        anyhow::bail!(STAYS_AS_IT_IS);
+    let had = strings(&before["never"]["entries"]);
+    let (asks, change) = if before["never"]["read"] == false {
+        if !what.is_empty() {
+            anyhow::bail!("{}", never::NOT_READ);
+        }
+        let stored = before["never"]["stored"].as_str().unwrap_or_default();
+        let asks = format!("{EMPTIES_UNREAD}\n  {}", history_cmd::printable(stored));
+        (asks, serde_json::json!("clear"))
+    } else {
+        let entries = match what {
+            [] if had.is_empty() => {
+                println!("Your never-sync list is empty already. Nothing changed.");
+                return Ok(());
+            }
+            [] => had,
+            what => on_the_list(what, &had, home)?,
+        };
+        let asks = takes_off_says(&entries, &held_by(before, &entries), home);
+        (asks, serde_json::json!({ "remove": entries }))
+    };
+    if !at.yes(&asks)? {
+        anyhow::bail!("Nothing changed. Your never-sync list stays as it is.");
     }
-    let after = changes(config_path, serde_json::json!({ "remove": entries }))?;
-    println!("Taken off your never-sync list. Nothing was mapped.");
+    let after = changes(config_path, change)?;
+    println!("Taken off your never-sync list.");
     let left = list_lines(&after, home);
     if left.is_empty() {
         println!("The list is empty now.");
@@ -317,15 +255,68 @@ fn asks_and_takes_off(
     Ok(())
 }
 
-/// What a person says yes to where `entries` go from the list.
-fn takes_off_says(entries: &[String], home: &Path) -> String {
+const EMPTIES_UNREAD: &str = "This version cannot read your never-sync list. If you say yes, the \
+                              list is empty, and every folder that is mapped syncs. Write down \
+                              what you need of it first. This is what it has:";
+
+/// The entries that `what` names, as `had`, the list, has them: by their
+/// spelling, in any case.
+fn on_the_list(what: &[String], had: &[String], home: &Path) -> anyhow::Result<Vec<String>> {
+    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    let mut entries: Vec<String> = Vec::new();
+    for word in what {
+        // As it was typed too: the folder may be there since, through a link.
+        let typed = match is_written_as_a_folder(word) {
+            true => whole(word, &here, home),
+            false => word.clone(),
+        };
+        let ways = [given(word, &here, home).0, typed.clone()];
+        let ways = ways
+            .iter()
+            .filter_map(|way| never::entry(way, Some(home)).ok());
+        let ways: Vec<String> = ways.map(|way| way.to_lowercase()).collect();
+        let is_it = |entry: &&String| ways.contains(&entry.to_lowercase());
+        let Some(entry) = had.iter().find(is_it) else {
+            anyhow::bail!(
+                "Nothing changed. {} is not an entry of your never-sync list. To see the list: \
+                 cordelia sync never",
+                history_cmd::printable(&short_path(&typed))
+            );
+        };
+        if !entries.contains(entry) {
+            entries.push(entry.clone());
+        }
+    }
+    Ok(entries)
+}
+
+/// The mapped folders that one of `entries` holds.
+fn held_by(status: &serde_json::Value, entries: &[String]) -> Vec<String> {
+    let held = status["never"]["held"].as_array().into_iter().flatten();
+    let by_one = held.filter(|held| {
+        let by = held["why"]["by"][0].as_str();
+        by.is_some_and(|by| entries.iter().any(|entry| entry == by))
+    });
+    by_one
+        .filter_map(|held| Some(short_path(held["folder"].as_str()?)))
+        .collect()
+}
+
+/// What a person says yes to where `entries` go from the list, with the
+/// mapped folders that they hold.
+fn takes_off_says(entries: &[String], held: &[String], home: &Path) -> String {
     let each = entries.iter().map(|entry| covers_says(entry, home));
-    format!(
-        "This takes off your never-sync list:\n  {}\nIf you say yes, cordelia sync map takes them \
-         again, from a menu and from an agent too. What is mapped goes to your other devices. \
-         Nothing is mapped now.",
+    let mut says = format!(
+        "This takes off your never-sync list:\n  {}\nIf you say yes, a menu and an agent can map \
+         them again. What is mapped goes to your other devices.",
         each.collect::<Vec<_>>().join("\n  ")
-    )
+    );
+    if !held.is_empty() {
+        let held = held.iter().map(|folder| history_cmd::printable(folder));
+        says.push_str("\nThese are mapped, and sync again at once:\n  ");
+        says.push_str(&held.collect::<Vec<_>>().join("\n  "));
+    }
+    says
 }
 
 /// What the node says of sync, the list in it.
@@ -333,26 +324,12 @@ fn never_status(config_path: &str) -> anyhow::Result<serde_json::Value> {
     api_post(config_path, "/api/v1/sync/status", serde_json::json!({}))
 }
 
-/// Change the list, and give back what the node then says. It returns once
-/// the node has looked under the change, as `unmap` does: what is asked next
-/// sees what can be mapped now.
+/// Change the list, and give back what the node then says. It returns once a
+/// cycle ran under the change, as `unmap` does: what is asked next sees what
+/// can be mapped now.
 fn changes(config_path: &str, change: serde_json::Value) -> anyhow::Result<serde_json::Value> {
     let after = api_post(config_path, "/api/v1/sync/never", change)?;
-    sync_status_since(config_path, after["generation"].as_u64())?;
-    Ok(after)
-}
-
-/// What each of `what` stands for, typed in this directory.
-fn given_here(what: &[String], home: &Path) -> anyhow::Result<Vec<Given>> {
-    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    what.iter()
-        .map(|word| given(word, &here, home, discover::git_deadline()))
-        .collect()
-}
-
-/// `sent` as the list has it; what can be no entry, as it is.
-fn as_listed(sent: &str, home: &Path) -> String {
-    never::entry(sent, Some(home)).unwrap_or_else(|_| sent.to_string())
+    sync_status_since(config_path, after["generation"].as_u64())
 }
 
 #[cfg(test)]
@@ -360,27 +337,16 @@ mod tests {
     use super::*;
 
     /// A word is a folder where it is written as one, and a name
-    /// otherwise, whatever this directory holds. A folder is taken by its
-    /// real path, and a folder of a repository as the repository, as `sync
-    /// map` takes them: or the list would have what no mapping has.
+    /// otherwise, whatever this directory holds. A folder is sent by its
+    /// real path where it is there.
     #[test]
     fn a_word_is_taken_as_sync_map_takes_it() {
         let top = tempfile::tempdir().unwrap();
         let home = top.path().canonicalize().unwrap();
-        let make = |rel: &str| {
-            std::fs::create_dir_all(home.join(rel)).unwrap();
-            home.join(rel).display().to_string()
-        };
-        let (client, repo, inside) = (make("client"), make("repo"), make("repo/src"));
-        let git = std::process::Command::new("git")
-            .args(["-C", &repo, "init", "-q"])
-            .status();
-        assert!(git.unwrap().success());
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&client, home.join("link")).unwrap();
-        let of = |word: &str| given(word, &home, &home, discover::git_deadline()).unwrap();
         let at = |rel: &str| home.join(rel).display().to_string();
-
+        std::fs::create_dir_all(home.join("client")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(home.join("client"), home.join("link")).unwrap();
         for (word, sent, noted) in [
             ("~", "~".to_string(), false),
             (
@@ -391,28 +357,32 @@ mod tests {
             ("lab", "lab".into(), false),
             // A folder of that name is here: it is a name all the same.
             ("client", "client".into(), true),
-            ("./client", client.clone(), false),
-            ("~/client", client.clone(), false),
-            (client.as_str(), client.clone(), false),
-            ("~/link", client.clone(), false),
+            ("./client", at("client"), false),
+            ("~/client", at("client"), false),
+            (&at("client"), at("client"), false),
+            ("~/link", at("client"), false),
             ("~/link/*", at("client/*"), false),
             ("~/cli*", at("cli*"), false),
             ("~/*", at("*"), false),
             ("~/gone", at("gone"), true),
-            ("~/repo/src", repo.clone(), true),
         ] {
-            let given = of(word);
-            assert_eq!(given.sent, sent, "{word}");
-            assert_eq!(given.note.is_some(), noted, "{word}: {given:?}");
+            let (given, note) = given(word, &home, &home);
+            assert_eq!(given, sent, "{word}");
+            assert_eq!(note.is_some(), noted, "{word}: {note:?}");
         }
-        // To take one off, each way that the list may have it.
-        assert!(of("~/repo/src").or.contains(&inside));
-        assert!(of("~/link").or.contains(&at("link")));
+        // To take one off: by what it leads to now, by what was typed, and in
+        // any case.
+        let had = [at("link"), at("client"), "github.com/client-co".into()];
+        let found = |word: &str| on_the_list(&[word.into()], &had, &home).unwrap();
+        assert_eq!(found("~/link"), [at("link")]);
+        assert_eq!(found("~/Client"), [at("client")]);
+        assert_eq!(found("GitHub.com/Client-Co"), ["github.com/client-co"]);
+        assert!(on_the_list(&["lab".into()], &had, &home).is_err());
     }
 
     /// What the command is refused with away from a terminal is the command
     /// to run at one, as a shell reads it; and what a person says yes to is
-    /// each entry, with all that it covers.
+    /// each entry, with all that it covers, and each folder that syncs again.
     #[test]
     fn what_loosens_the_list_is_named_and_shown() {
         for (what, command) in [
@@ -431,17 +401,24 @@ mod tests {
             );
         }
         let entries = ["~".to_string(), "/home/sam/client".into()];
-        let asks = takes_off_says(&entries, Path::new("/home/sam"));
+        let home = Path::new("/home/sam");
+        let asks = takes_off_says(&entries, &["~/client/app".into()], home);
         assert!(
             asks.contains(
                 ":\n  home memory\n  ~/client, with every folder in it\nIf you say yes, "
             ),
             "{asks}"
         );
+        assert!(
+            asks.ends_with("sync again at once:\n  ~/client/app"),
+            "{asks}"
+        );
+        assert!(!takes_off_says(&entries, &[], home).contains("at once"));
     }
 
-    /// The list as `sync never` and `sync status` print it: each entry
-    /// with what it covers, and what syncs all the same with what stops it.
+    /// The list as `sync never` and `sync status` print it: each entry with
+    /// what it covers, and each folder that it holds with why, in the node's
+    /// words.
     #[test]
     fn the_list_says_what_each_entry_covers() {
         let home = Path::new("/home/sam");
@@ -454,7 +431,7 @@ mod tests {
         ];
         let status = serde_json::json!({ "never": {
             "read": true, "entries": entries,
-            "syncs": [{ "folder": "/srv/client/a b", "name": "x" }],
+            "held": [{ "folder": "/srv/client/a b", "name": "x", "says": "it is so" }],
         } });
         assert_eq!(
             list_lines(&status, home),
@@ -465,8 +442,7 @@ mod tests {
                 "  lab, with every name under it",
                 "  whatever starts with github.com/client-co/",
                 "  everything",
-                "/srv/client/a b is on that list, but it syncs. To stop it: cordelia sync unmap \
-                 '/srv/client/a b'",
+                "/srv/client/a b is mapped, and does not sync: it is so.",
             ]
         );
         assert!(list_lines(&serde_json::json!({}), home).is_empty());

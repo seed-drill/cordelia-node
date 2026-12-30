@@ -1713,6 +1713,8 @@ pub struct SyncControl {
     /// record dropped. Held here as `kept` is, and for the same reasons: a
     /// restart, and a settings command, each start the minute again.
     looks: Mutex<Looks>,
+    /// What the disk and git said for the never-sync list.
+    never: Mutex<crate::never::Kept>,
     /// The time the adapter reads for those records, where a test has set
     /// one. Otherwise it is the system's clock.
     clock: Mutex<Option<i64>>,
@@ -1861,6 +1863,12 @@ impl SyncControl {
         *self.clock.lock().unwrap_or_else(|e| e.into_inner()) = now;
     }
 
+    /// What the disk and git said of folders for the never-sync list
+    /// ([`crate::never::looks`]). One look runs at a time.
+    pub fn never_kept(&self) -> std::sync::MutexGuard<'_, crate::never::Kept> {
+        self.never.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn kept(&self) -> std::sync::MutexGuard<'_, KeptByFile> {
         self.kept.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1979,6 +1987,7 @@ impl SyncControl {
             wake: _,
             kept: _,
             looks: _,
+            never: _,
             clock: _,
             cycles_begun: _,
             cycles_ended: _,

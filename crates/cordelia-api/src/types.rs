@@ -85,13 +85,31 @@ pub enum SyncNeverRequest {
 /// The never-sync list, as a status says it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct NeverStatus {
-    /// Whether the list could be read. Where it could not, no folder can
-    /// be mapped.
+    /// Whether the list could be read. Where it could not, no folder syncs
+    /// and none can be mapped, and `stored` is what stands there.
     pub read: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stored: Option<String>,
     /// What is on it ([`crate::never`]).
     pub entries: Vec<String>,
-    /// The mappings that it rules out: a folder on it that syncs.
-    pub syncs: Vec<SyncMapping>,
+    /// Each mapped folder that does not sync for it.
+    pub held: Vec<HeldFolder>,
+    /// Whether it rules out home memory, mapped or not.
+    pub home: bool,
+    /// The names that only other devices sync and that it covers.
+    pub names: Vec<String>,
+}
+
+/// A mapped folder that the never-sync list holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HeldFolder {
+    pub folder: String,
+    pub name: String,
+    pub why: crate::never::RuledOut,
+    /// The same in words that end a sentence.
+    pub says: String,
+    /// Since when, in seconds, by the wall clock.
+    pub since: i64,
 }
 
 #[derive(Deserialize, Default)]

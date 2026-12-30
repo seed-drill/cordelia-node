@@ -892,8 +892,9 @@ pub(crate) enum SyncCommand {
     },
     /// Say what never syncs on this device
     ///
-    /// `cordelia sync map` then refuses it, whoever runs it. A folder that
-    /// syncs already goes on until you unmap it, and the status is red.
+    /// `cordelia sync map` then refuses it, whoever runs it. A folder that is
+    /// mapped already stops at once, and the status is red. It stays mapped,
+    /// and goes on from there once it is off the list.
     ///
     /// Give one or more of these:
     ///
@@ -901,7 +902,8 @@ pub(crate) enum SyncCommand {
     ///   it too.
     ///
     /// - a name, as github.com/owner/repo or github.com/owner. It stands
-    ///   for every name under it too.
+    ///   for every name under it too, and for each folder whose git
+    ///   repository has such a remote.
     ///
     /// - `~`, which is home memory alone.
     ///
@@ -909,6 +911,13 @@ pub(crate) enum SyncCommand {
     /// quotes.
     ///
     /// With none of them, it shows the list.
+    ///
+    /// The list is for the folders on this device. Your other devices go on,
+    /// and `cordelia sync carry` still sends what this device has of a name.
+    ///
+    /// Start a session in the folder that must not sync, so that what it
+    /// learns is kept there. A session that begins elsewhere keeps its
+    /// memory where it began.
     Never {
         /// A folder or a name
         #[arg(value_name = "FOLDER_OR_NAME")]

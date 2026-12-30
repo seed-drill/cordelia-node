@@ -17,11 +17,42 @@ folders for you. Turn it on with `cordelia sync claude`, then map a folder:
 **What must never sync from a device** goes on its never-sync list, with
 `cordelia sync never <folder or name>` (`crates/cordelia-api/src/never.rs`).
 `map` then refuses it, in a menu, at a terminal and for an agent. A folder
-covers every folder in it, and a name every name under it. The list unmaps
-nothing: a folder on it that syncs shows red until you unmap it. Where the
-list cannot be read, no folder can be mapped. What loosens it asks you for a
-yes at a terminal (`--not`, `--clear`), and what tightens it does not. It is no
-lock: a program of yours can give the command a terminal.
+that is mapped already is held: nothing of it is sealed, sent, asked for or
+written, by a cycle, by a pass or by the local API. It stays mapped, nothing in
+it is deleted, and it goes on from where it was once it is off the list. The
+status is red until you unmap it or take it off the list. Your other devices
+go on, and what was sent before stays with them and at the relays.
+
+One function answers whether a folder may sync (`Asks::rules_out`), and
+everything goes by its answer. It asks the disk, git and Claude Code's own
+folders, since one folder has many names:
+
+- An entry that is a folder covers every folder in it, by whatever path or
+  link it is reached. It also covers the repository that it is in: Claude Code
+  keeps one memory for a repository.
+- An entry that is a name covers every name under it. A project goes by each
+  remote of its repository, whatever the host is called there, so a clone
+  through an ssh alias counts. An entry that is a host alone goes by the host.
+- Claude Code can keep the memory of two directories in one folder. An entry
+  for either covers both.
+- Where nothing is on the disk yet, or an entry ends in a `*`, only the text
+  can answer. Upper and lower case are then the same, and so are two ways to
+  write an accent. On Linux this can hold a folder whose name differs from the
+  entry by case alone.
+
+**What is not certain does not sync.** If git does not say which project a
+repository is, and a name is on the list, the folder is held, and the line says
+what git said. A plain folder needs no git. That is asked again every 30
+seconds, and turns red after a minute, so a git that is slow at a start is no
+alarm. If the list cannot be read, no folder syncs. An empty list costs
+nothing: neither the disk nor git is asked.
+
+The list goes by the folder where a session began. A session that began
+elsewhere keeps its memory there, also when it moves to a folder on the list.
+
+What loosens the list asks you for a yes at a terminal (`--not`, `--clear`),
+and what tightens it does not. It is no lock: a program of yours can give the
+command a terminal.
 
 A device that follows no phrase has no secret and publishes nothing. Its
 files stay on the machine.

@@ -227,10 +227,15 @@ cordelia sync status                  # what syncs, what was found, what your ot
 - `cordelia sync map` says only what it mapped. Once the folder syncs,
   the status line shows its errors and files too large to sync, and
   `cordelia sync status` names every file that does not sync.
-- `cordelia sync never <folder or name>` says what must never sync from this
-  device. `cordelia sync map` then refuses it. To take it off again, run
+- `cordelia sync never <folder or name>` says what must never sync on this
+  device. `cordelia sync map` then refuses it. If the folder syncs already, it
+  stops at once: nothing goes out and nothing comes in. What it sent before
+  stays on your other devices and at the relays. To take it off again, run
   `cordelia sync never --not <folder or name>` at a terminal. It asks you for a
   yes.
+- Start a session in the folder that must not sync, so that what Claude learns
+  is kept there. A session that began in another folder keeps its memory in
+  that one, also when it moves.
 - `cordelia sync unmap <folder or name>` stops a folder syncing from this
   device; its files stay. `cordelia sync off` stops all syncing.
 

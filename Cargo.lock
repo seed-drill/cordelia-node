@@ -610,6 +610,7 @@ dependencies = [
  "cordelia-storage",
  "curve25519-dalek",
  "hex",
+ "icu_normalizer",
  "libc",
  "rcgen",
  "rusqlite",

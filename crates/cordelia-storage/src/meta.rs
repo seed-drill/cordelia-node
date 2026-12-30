@@ -25,6 +25,10 @@ pub const SYNC_CLAUDE_EXCLUDE: &str = "sync.claude.exclude";
 /// (cordelia-node#50): `cordelia sync map` refuses them.
 pub const SYNC_NEVER: &str = "sync.never";
 
+/// JSON of what was answered of each mapped folder under that list: whether
+/// it may sync, and why not (`cordelia_api::never`). It goes with the list.
+pub const SYNC_NEVER_TOLD: &str = "sync.never.told";
+
 /// `"off"` when this device does not sync home-folder memory.
 pub const SYNC_CLAUDE_HOME: &str = "sync.claude.home";
 

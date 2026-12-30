@@ -641,15 +641,33 @@ pub(crate) fn folder_facts(facts: &mut indicator::Facts, report: &serde_json::Va
 }
 
 /// What the node says of its never-sync list, for the level
-/// (cordelia-node#50): it says itself which mappings the list rules out. A
-/// node that says nothing of a list has none.
-pub(crate) fn never_facts(facts: &mut indicator::Facts, never: &serde_json::Value) {
+/// (cordelia-node#50), at `now` in seconds: it says itself which folders the
+/// list holds, and why. A node that says nothing of a list has none.
+///
+/// **A folder that git does not tell of is held at once, and red only once
+/// that has lasted for a minute,** as long as a status waits before it says
+/// that sync has stalled: a git that is slow as the machine starts turns
+/// nothing red.
+pub(crate) fn never_facts(facts: &mut indicator::Facts, never: &serde_json::Value, now: i64) {
     facts.never_not_read = never["read"] == false;
-    let syncs = never["syncs"].as_array().into_iter().flatten();
-    facts.never_syncs = syncs
-        .filter_map(|mapping| mapping["folder"].as_str())
-        .map(|folder| history_cmd::printable(&shell_arg(folder)))
-        .collect();
+    for held in never["held"].as_array().into_iter().flatten() {
+        let is_on_it = held["why"]["by"].is_array();
+        let lasted = now - held["since"].as_i64().unwrap_or(now);
+        if held["why"] == "not_read" {
+            continue;
+        }
+        let not_told = held["why"]["not_told"].is_array();
+        if !(is_on_it || not_told && lasted > indicator::STALE_REPORT_SECS) {
+            facts.never_waits += 1;
+            continue;
+        }
+        let text = |key: &str| history_cmd::printable(held[key].as_str().unwrap_or_default());
+        facts.never_held.push(indicator::NeverHeld {
+            folder: shell_arg(&text("folder")),
+            says: text("says"),
+            is_on_it,
+        });
+    }
 }
 
 /// The strings of a list, where it is one.
@@ -810,7 +828,8 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
         out.facts.no_report_secs = sync["no_report_secs"].as_u64();
         out.facts.errors = strings(&report["errors"]);
         folder_facts(&mut out.facts, report);
-        never_facts(&mut out.facts, &sync["never"]);
+        let now = chrono::Utc::now().timestamp();
+        never_facts(&mut out.facts, &sync["never"], now);
         out.sync = Some(sync);
     }
     // What the node holds of this person's devices (decision 2026-10-04
