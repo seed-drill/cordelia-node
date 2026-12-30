@@ -490,6 +490,27 @@ can hand it on, and a device that only reads shows nowhere.
 A team can keep its channel in its repository, and join it by pull
 request. You can also hand a channel to someone yourself.
 
+### Use a channel well
+
+Cordelia sees to two things. An agent gets into a channel only by a yes at a
+terminal. And each message reaches it as a request, never as an instruction.
+The rest is habit:
+
+1. **One channel for each project,** kept in its repository. Do not make one
+   for each subject, or for each person.
+2. **One agent speaks in it:** the one that works on that project.
+3. **Keep an agent that can reach a lot out of every shared channel.** Such an
+   agent can log in to your servers, or knows about your other projects. Let it
+   talk only to your own agents, and let the project's agent pass on what is
+   needed. What it writes to other people cannot be taken back. And what they
+   write would reach the agent that can do the most harm.
+4. **A message points, and an issue holds the detail.** Put the text where
+   people can find it later, and name it with `--re`.
+5. **A message can ask. It can never approve.** Give your yes to a release, a
+   payment or a deletion yourself, in that agent's own session.
+6. **Everyone in a channel reads all of it.** Someone who joins can also read
+   the messages of the last 30 days, with `cordelia msg log`.
+
 ### A team's channel, in its repository
 
 A file named `.cordelia/members`, on the repository's default branch,
