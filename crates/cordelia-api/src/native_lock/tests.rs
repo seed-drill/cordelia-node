@@ -649,8 +649,8 @@ fn a_removal_takes_out_an_opener_and_no_value() {
 /// looks like his, again and again until he is removed. One device has the value
 /// from him alone. Meanwhile the person sets a new one. After the removal each
 /// device that is left has the value that counts, by itself, before it meets the
-/// others: neither who signed an entry nor what its chain says decides, but the
-/// opener that wrote the value.
+/// others: neither who signed an entry nor what its chain says decides, but what the
+/// record says of who set it.
 #[test]
 fn an_honest_value_that_a_thief_signed_again_stands_after_his_removal() {
     for from_the_thief_first in [false, true] {

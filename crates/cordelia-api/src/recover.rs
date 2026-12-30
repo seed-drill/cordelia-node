@@ -5517,7 +5517,7 @@ mod tests {
     /// (decision 2026-12-22 (native lock), rules 4 and 6): from each generation, by
     /// the keys that it takes anything from, the one that counts under each name,
     /// also below an old one and below junk. Of the openers only the phrase comes
-    /// back: the devices of the others are removed. Whose opener set a value decides,
+    /// back: the devices of the others are removed. Who set a value decides,
     /// and not who signed its entry: nothing that a device in someone else's hands set
     /// comes in by itself, also where the phrase sealed it again since. What the lost
     /// device set does, also where the other one alone signed it.
