@@ -827,13 +827,13 @@ pub(crate) enum SecretCommand {
     },
     /// Show what to do at your vaults after you removed a device
     ///
-    /// A device that you removed can still have a login to a vault. For each
-    /// vault this shows the logins to end, the values to change, and the names
-    /// to check.
+    /// A device that you removed can still have a login to a vault. End every
+    /// login of it, and change every value that its login could read. To help
+    /// you, this shows the logins and the names that Cordelia knows of.
     ///
-    /// At a terminal it then asks if all of that is done at the vault. If you
-    /// say yes, the status of all your devices shows it no more. Cordelia
-    /// cannot see your vault, so it goes by what you say.
+    /// On the device where you removed it, it then asks if all of that is
+    /// done. If you say yes, that device reminds you of it no more. Cordelia
+    /// cannot see your vaults, so it goes by what you say.
     ///
     /// It works with secrets off too.
     Removed,

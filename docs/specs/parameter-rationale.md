@@ -4537,23 +4537,11 @@ deletes, can fill it. **If you raise it:** each list takes longer.
 at a change (rule 8). This version cannot read them and cannot delete them, so
 without a bound a flood would stay for good.
 
-**Derivation:** half of `SECRETS_HELD_MAX`. With 128 names, 128 deletes and
-128 marks there is room for 128 more after a change.
+**Derivation:** half of `SECRETS_HELD_MAX`. With 128 names and 128 deletes
+there is room for 256 more after a change.
 
 **If you lower it:** what a later version wrote can stay behind at a change.
 **If you raise it:** a flood leaves less room for new names.
-
-### SECRETS_MARKS_CARRIED_MAX = 128
-
-**Rationale:** the most marks that go along at a change (rules 8 and 9): each
-says that a person did what the removal of one device asks at one vault. They
-are counted apart from other names, so that a flood of those pushes none out.
-
-**Derivation:** chosen: eight devices that were removed, at four vaults, each
-marked on four devices.
-
-**If you lower it:** a person who removed many devices is asked again for the
-last. **If you raise it:** see `SECRETS_HELD_MAX`.
 
 ### SECRET_VAULT_NAME_MAX_BYTES = 32
 
@@ -4585,8 +4573,8 @@ relay cannot tell one name from another by its size (rule 8).
 
 ### SECRET_FORM_DEVICE = 1
 
-**Rationale:** the first byte of a device's word of what it used at a vault,
-and of a mark that it is done (rule 9).
+**Rationale:** the first byte of a device's word of what it used at a vault
+(rule 9).
 
 **Derivation:** the first form. A reader passes over any other.
 
@@ -4595,10 +4583,8 @@ one used, so its removal asks for nothing there.
 
 ### SECRET_DEVICE_ACCESSORS_MAX = 16
 
-**Rationale:** the most logins to one vault in a device's word (rule 9).
-Another device keeps the first that it saw and the last, so many of each. The
-first stay, so a thief who writes more hides none of those from before. The last
-are there since one of them works.
+**Rationale:** the most logins to one vault in a device's word (rule 9): its
+latest.
 
 **Derivation:** chosen: a login a day for two weeks, each of which lasts so
 long. One that has ended makes room.
@@ -4609,8 +4595,7 @@ long. One that has ended makes room.
 ### SECRET_DEVICE_VAULTS_MAX = 8
 
 **Rationale:** the most vaults in a device's word, and the most that another
-device keeps of it (rule 9). A removal lists as many vaults that only the
-removed device ever named, and every one that another device did.
+device keeps of it (rule 9): those that it saw first.
 
 **Derivation:** chosen: a person has one or two. With it, a word has at most
 20,793 bytes, and always fits in an entry.
@@ -4618,40 +4603,39 @@ removed device ever named, and every one that another device did.
 **If you lower it:** a device's word leaves out the vault that it used longest
 ago. **If you raise it:** see `MAX_ENTRY_NAME_AND_VALUE_BYTES`.
 
-### SECRET_DONE_LOGINS_MAX = 128
+### SECRET_LOGINS_SEEN_MAX = 64
 
-**Rationale:** the most logins that a removal shows at one vault, and that the
-mark of a person's yes lists (rule 9).
+**Rationale:** the most logins of one device to one vault that another one keeps,
+those that it saw first (rule 9). No later one pushes one out, so a thief who
+writes many hides none. One that has ended makes room.
 
-**Derivation:** chosen: more than twice what is kept of one device, which is 16
-that were seen first, 16 last, and 16 in its latest word.
+**Derivation:** chosen: a login a day with a token that lasts a month is 30 at a
+time, and leaves as many again.
 
-**If you lower it:** the logins of several devices that are removed together take
-more than one yes. **If you raise it:** the list grows.
+**If you lower it:** the login that works can be one that was not noted, for a
+person who logs in often. **If you raise it:** a thief can make the list longer.
 
-### SECRET_PLACES_PER_KEY = 4
+### SECRET_PLACES_SEEN_MAX = 1024
 
-**Rationale:** of each secret's name, how many of the last places that one key
-pointed it to a device keeps, beside the first (rule 9). A removal asks to change
-the value at each. A key pushes out only its own.
+**Rationale:** the most places of the names of secrets that a device keeps of each
+key that signed them, those that it saw first (rule 9). A removal asks to change the
+value at each, also where the name is deleted or stands for another place now.
 
-**Derivation:** chosen: a name moves once in a while. With 128 names and five
-devices there are at most 3,200 rows, and nearly always 640.
+**Derivation:** as `SECRETS_HELD_MAX`: as many names as a device can write in the
+channel. A person with 128 names moves each eight times before it is full.
 
-**If you lower it:** a removal can leave out where a value was that moved often.
-**If you raise it:** the status of a person who removed a device reads more rows.
+**If you lower it:** a removal can leave out where a value was. **If you raise
+it:** `cordelia secret removed` reads more rows after a flood. No status reads them.
 
-### SECRET_VAULT_HEARD_SECS = 3600
+### SECRET_VAULTS_SHOWN_MAX = 16
 
-**Rationale:** how long after a device applied a removal a vault that it first
-hears of may have been there before (rule 9), and so is asked for. The names come
-in behind the change, and a device that was off hears of them then.
+**Rationale:** the most vaults that the list of one removed device shows (rule 9):
+those that it used first, and then those that were seen first.
 
-**Derivation:** chosen: far longer than the passes after a change take, and
-shorter than a person takes to set up another vault after they lost a device.
+**Derivation:** as many as two words have. A person has one or two.
 
-**If you lower it:** a device that was off can leave a vault out of its list.
-**If you raise it:** a vault that is new after a removal is asked for in vain.
+**If you lower it:** a person with many vaults sees fewer, and how many more there
+are. **If you raise it:** a thief can make the list longer.
 
 ### SECRET_ACCESSOR_MAX_BYTES = 64
 

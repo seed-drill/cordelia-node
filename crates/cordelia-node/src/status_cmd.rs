@@ -36,7 +36,7 @@ pub(crate) fn memory_and_shared(
     without.devices.paused.clear();
     without.devices.reset_not_read.clear();
     without.devices.repository_ambers.clear();
-    without.devices.used_a_vault.clear();
+    without.devices.used_vaults.clear();
     without.held_pairs = 0;
     (indicator::shown(&without), shared, notes)
 }
@@ -87,7 +87,7 @@ pub(crate) fn messages_held(facts: &indicator::Facts) -> Option<indicator::Holds
 pub(crate) fn vaults_held(facts: &indicator::Facts) -> Vec<indicator::Holds> {
     let holds = indicator::shown(facts).holds.into_iter();
     holds
-        .filter(|holds| holds.what == indicator::USED_A_VAULT_HOLD)
+        .filter(|holds| holds.what == indicator::USED_VAULTS_HOLD)
         .collect()
 }
 
@@ -1015,30 +1015,20 @@ pub(crate) fn devices_facts(person: &serde_json::Value, now: i64) -> indicator::
         reset_by_its_maker: Vec::new(),
         paused: Vec::new(),
         reset_not_read: Vec::new(),
-        used_a_vault: used_a_vault(person),
+        used_vaults: used_vaults(person),
     }
 }
 
-/// Each vault that a removed device used and that nobody marked as done, as the
-/// node's look gives it (decision 2026-12-22 (secrets), rule 9).
-pub(crate) fn used_a_vault(person: &serde_json::Value) -> Vec<indicator::UsedAVault> {
-    let list = |of: &serde_json::Value| of.as_array().cloned().unwrap_or_default();
-    let vaults = list(&person["secrets_to_do"]).into_iter();
-    vaults
-        .map(|used| indicator::UsedAVault {
-            vault: used["vault"].as_str().unwrap_or_default().to_string(),
-            used: used["used"] == true,
-            devices: list(&used["devices"])
-                .iter()
-                .map(|device| {
-                    indicator::device_named(
-                        device["label"].as_str().unwrap_or_default(),
-                        device["words"].as_str().unwrap_or_default(),
-                    )
-                })
-                .collect(),
-        })
-        .filter(|used| !used.devices.is_empty())
+/// Each device that the person removed here and that may have used a vault, as the
+/// node's look gives it (decision 2026-12-22 (secrets), rule 9), until they say that
+/// all is done.
+pub(crate) fn used_vaults(person: &serde_json::Value) -> Vec<String> {
+    let devices = person["secrets_to_do"].as_array().into_iter().flatten();
+    let text = |device: &serde_json::Value, field: &str| {
+        device[field].as_str().unwrap_or_default().to_string()
+    };
+    devices
+        .map(|device| indicator::device_named(&text(device, "label"), &text(device, "words")))
         .collect()
 }
 

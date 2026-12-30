@@ -342,20 +342,10 @@ pub struct Devices {
     /// What the node says of each reset that this device made and that no
     /// relay stored, so that nobody else read it (rule 23).
     pub reset_not_read: Vec<SharedSays>,
-    /// Each vault that a removed device used, or may have used, with those
-    /// devices as a line names them ([`device_named`]), until the person marks it as done
-    /// (decision 2026-12-22 (secrets), rule 9).
-    pub used_a_vault: Vec<UsedAVault>,
-}
-
-/// A vault that removed devices used, or may have used.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct UsedAVault {
-    pub vault: String,
-    pub devices: Vec<String>,
-    /// Whether this device saw one of them use it. A device that used a vault can
-    /// have hidden which: then each one that is known is said.
-    pub used: bool,
+    /// Each device that the person removed here and that may have used a vault, as a
+    /// line names it ([`device_named`]), until they say that all is done (decision
+    /// 2026-12-22 (secrets), rule 9).
+    pub used_vaults: Vec<String>,
 }
 
 /// What the node says of a shared channel, for a hold that the person ends.
@@ -596,32 +586,23 @@ pub fn removed_holds_shared_summary(held: &HeldShared) -> String {
 /// words of a change, rule 5).
 pub const SHARED_HOLD: &str = "shared_removed_device_holds";
 
-/// The hold of a vault that a removed device used (decision 2026-12-22
+/// The hold of the removed devices that may have used a vault (decision 2026-12-22
 /// (secrets), rule 9), which the plain status says on a line of its own,
 /// `Secrets:`.
-pub const USED_A_VAULT_HOLD: &str = "secrets_removed_device";
+pub const USED_VAULTS_HOLD: &str = "secrets_removed_device";
 
-/// The command that shows what there is to do, and marks it as done.
+/// The command that shows what there is to do, and takes the yes.
 const SHOWS_WHAT_TO_DO: &str = "cordelia secret removed";
 
-/// What a status says of a vault that removed devices used, and what a removal
-/// and a recovery end with.
-pub fn used_a_vault_says(used: &UsedAVault) -> String {
-    let (devices, them) = match used.devices.len() {
-        1 => (used.devices[0].clone(), "it"),
-        many => (
-            named_few(&used.devices, many, "a device", "devices"),
-            "them",
-        ),
-    };
-    let used_it = match used.used {
-        true => "used",
-        false => "may have used",
-    };
+/// What a status says of the removed devices that may have used a vault, and what a
+/// removal and a recovery end with. It names no vault: a device can have used one that
+/// this one does not know of.
+pub fn used_vaults_says(devices: &[String]) -> String {
+    let them = if devices.len() == 1 { "it" } else { "them" };
     format!(
-        "{devices} {used_it} the vault {} before you removed {them}. To see what to do there, run \
+        "{} may have used your vaults before you removed {them}. To see what to do, run \
          {SHOWS_WHAT_TO_DO}.",
-        used.vault
+        named_few(devices, devices.len(), "a device", "devices")
     )
 }
 
@@ -1013,9 +994,9 @@ fn reset_command(channel: &str) -> String {
 /// 4. a removal that some device has not applied, for seven days from
 ///    when this device applied it; a head set aside by a device that goes
 ///    on, for seven days from when it was set aside (decision 2026-10-24
-///    (removal), rule 11); after them, each vault that a removed device
-///    used, until the person marks it as done (decision 2026-12-22
-///    (secrets), rule 9); then a removed device that still
+///    (removal), rule 11); after them, the devices that the person removed here
+///    and that may have used a vault, until they say that all is done (decision
+///    2026-12-22 (secrets), rule 9); then a removed device that still
 ///    holds a shared channel the person has not made anew, for seven days
 ///    from when this device applied that removal (decision 2026-10-10 §9);
 ///    and what waits for its person after a reset (property 16 there, as
@@ -1226,13 +1207,13 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
                  separately",
             ));
         }
-        // What a removed device used at a vault: until the person ends its
-        // login there, whoever has that device can read the vault (decision
-        // 2026-12-22 (secrets), rule 9). So it stands until it is marked as
-        // done, with no number of days, and above the shared channels.
-        for used in &d.used_a_vault {
-            let says = format!("secrets: {}", used_a_vault_says(used));
-            out.push(Holds::amber(USED_A_VAULT_HOLD, says).ended_by(SHOWS_WHAT_TO_DO));
+        // Until the person ends the login of a removed device, whoever has that
+        // device can read the vault (decision 2026-12-22 (secrets), rule 9). So it
+        // stands until they say that it is done, with no number of days, and above
+        // the shared channels.
+        if !d.used_vaults.is_empty() {
+            let says = format!("secrets: {}", used_vaults_says(&d.used_vaults));
+            out.push(Holds::amber(USED_VAULTS_HOLD, says).ended_by(SHOWS_WHAT_TO_DO));
         }
         // The one fact of a shared channel that sets a level (decision
         // 2026-10-10 §9, property 16): a removed device still holds a
@@ -2555,8 +2536,8 @@ mod tests {
         ));
         cases.push(you(|f| f.devices.set_aside_secs = Some(60), "set_aside"));
         cases.push((
-            Box::new(|f: &mut Facts| f.devices.used_a_vault = vec![used_a_vault("work", 1)]),
-            USED_A_VAULT_HOLD,
+            Box::new(|f: &mut Facts| f.devices.used_vaults = vec!["x".into()]),
+            USED_VAULTS_HOLD,
             Acts::You,
             Some("cordelia secret removed"),
         ));
@@ -2718,22 +2699,15 @@ mod tests {
         );
     }
 
-    fn used_a_vault(vault: &str, devices: usize) -> UsedAVault {
-        UsedAVault {
-            vault: vault.into(),
-            devices: (0..devices).map(|n| format!("(a b c d) \"{n}\"")).collect(),
-            used: vault != "home",
-        }
-    }
-
-    /// Each vault that a removed device used is amber, until the person marks it
-    /// as done: with sync on or off, for as long as it takes, and above what a
-    /// removed device can read in a shared channel (decision 2026-12-22
-    /// (secrets), rule 9). It names the device and the one command.
+    /// The removed devices that may have used a vault are amber, on one line, until the
+    /// person says that all is done: with sync on or off, for as long as it takes, and
+    /// above what a removed device can read in a shared channel (decision 2026-12-22
+    /// (secrets), rule 9). It names the devices and the one command.
     #[test]
-    fn a_vault_that_a_removed_device_used_is_amber_until_it_is_done() {
-        let with_vaults = |f: &mut Facts| {
-            f.devices.used_a_vault = vec![used_a_vault("home", 1), used_a_vault("work", 3)];
+    fn a_removed_device_that_may_have_used_a_vault_is_amber_until_it_is_done() {
+        let laptop = "(a b c d) \"laptop\"".to_string();
+        let with_it = |f: &mut Facts| {
+            f.devices.used_vaults = vec![laptop.clone()];
             f.devices.applied_secs = Some(400 * 24 * 60 * 60);
             f.devices.removed_holds_shared = vec![HeldShared {
                 channel: "ours".into(),
@@ -2744,30 +2718,28 @@ mod tests {
         };
         for sync in [true, false] {
             let shown = with(&|f| {
-                with_vaults(f);
+                with_it(f);
                 f.sync_enabled = sync;
             });
             assert_eq!(shown.level, Some(Level::Amber), "{sync}");
             assert_eq!(
                 shown.summary,
-                "secrets: (a b c d) \"0\" may have used the vault home before you removed it. To \
-                 see what to do there, run cordelia secret removed."
+                "secrets: (a b c d) \"laptop\" may have used your vaults before you removed it. To \
+                 see what to do, run cordelia secret removed."
             );
             let what: Vec<&str> = shown.holds.iter().map(|holds| holds.what).collect();
-            assert_eq!(what, [USED_A_VAULT_HOLD, USED_A_VAULT_HOLD, SHARED_HOLD]);
-            assert!(
-                shown.holds[1]
-                    .says
-                    .contains("used the vault work before you removed them."),
-                "{}",
-                shown.holds[1].says
-            );
+            assert_eq!(what, [USED_VAULTS_HOLD, SHARED_HOLD]);
         }
+        assert_eq!(
+            used_vaults_says(&[laptop, "the device (e f g h)".into()]),
+            "(a b c d) \"laptop\" and the device (e f g h) may have used your vaults before you \
+             removed them. To see what to do, run cordelia secret removed."
+        );
         let none = with(&|f| f.stands = "no_phrase".into());
         assert!(
             none.holds
                 .iter()
-                .all(|holds| holds.what != USED_A_VAULT_HOLD)
+                .all(|holds| holds.what != USED_VAULTS_HOLD)
         );
     }
 

@@ -320,8 +320,7 @@ pub fn bring_by_word(
 /// Why `version`, of the channel of `name`, stays out, where that is the channel
 /// of the names of secrets and it does (decision 2026-12-22 (secrets), rules 8
 /// and 9):
-/// - a device's own word of what it used at a vault, or a mark of what is done
-///   there: each is of its generation;
+/// - a device's own word of what it used at a vault: it is of its generation;
 /// - **a name that the new channel has a word on,** a delete too: what a person
 ///   set since is not put back to where it pointed before;
 /// - one past what the channel holds.
@@ -335,7 +334,7 @@ fn left_of_the_secrets(
     if name != SECRETS_CHANNEL_NAME {
         return Ok(None);
     }
-    if !crate::secret_devices::is_carried(&version.name, |_| false) {
+    if crate::secret_devices::is_a_word(&version.name) {
         return Ok(Some(Brought::Held));
     }
     let slot = standing.slot(conn, secret, &version.name)?;

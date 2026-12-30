@@ -47,12 +47,6 @@ pub const SECRET_CHECK_KEY: &str = "secret.check_key";
 /// until they are carried, or until the change is forgotten.
 pub const SECRETS_NOT_CARRIED: &str = "secrets.not_carried";
 
-/// The devices that a recovery on this machine removed and whose word the person
-/// took, as lost or broken, each by its key, as a JSON array (decision
-/// 2026-12-22 (secrets), rule 9): what they set is not to be checked. It goes when
-/// the device leaves its phrase.
-pub const SECRETS_TAKEN_FROM: &str = "secrets.taken_from";
-
 /// RFC 3339 time of the last sync cycle that sent or received a memory.
 pub const SYNC_CLAUDE_LAST_CHANGE: &str = "sync.claude.last_change";
 

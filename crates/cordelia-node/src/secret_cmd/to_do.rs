@@ -1,12 +1,13 @@
-//! `cordelia secret removed`: what there is to do at each vault that a removed
-//! device used, and the person's word that it is done (decision 2026-12-22
-//! (secrets), rule 9).
+//! `cordelia secret removed`: what there is to do at your vaults for a device that
+//! is removed, and the person's word that it is done (decision 2026-12-22 (secrets),
+//! rule 9).
 //!
-//! **One question for each vault, and not one for each name.** The person ends
-//! the logins, changes the values and says yes once. So Cordelia does not know
-//! which of the names of a vault are changed, where somebody stops half way: the
-//! whole vault stays in the list. **A yes is for the logins that were shown.**
-//! Another device that knows of one more goes on asking for that.
+//! **What to do comes first, and holds whatever Cordelia knows:** end every login of
+//! that device, and change every value that its login could read. The logins and the
+//! names under it are a help to work from.
+//!
+//! **One question for each device,** on the one where the person removed it. Any other
+//! shows its list and asks nothing.
 //!
 //! **Nothing here says as a fact that there is nothing to do.** It says what this
 //! device knows of.
@@ -19,9 +20,9 @@ use crate::local_api::{note_another_version, refuse_another_version};
 use crate::person_cmd::list;
 use crate::terminal::Terminal;
 
-/// `cordelia secret removed`: show what there is to do, and at a terminal ask
-/// of each vault whether it is done. With no terminal it shows, and changes
-/// nothing. It works with secrets off too (rule 10).
+/// `cordelia secret removed`: show what there is to do, and at a terminal ask of each
+/// device whether it is done. With no terminal it shows, and changes nothing. It works
+/// with secrets off too (rule 10).
 pub fn removed(config_path: &str) -> anyhow::Result<()> {
     let at = Terminal::at().ok();
     match at {
@@ -29,33 +30,36 @@ pub fn removed(config_path: &str) -> anyhow::Result<()> {
         None => note_another_version(config_path),
     }
     let answer = asks(config_path, "to-do", json!({}))?;
-    let vaults: Vec<&Value> = list(&answer, "vaults").collect();
-    if vaults.is_empty() {
+    let devices: Vec<&Value> = list(&answer, "devices").collect();
+    if devices.is_empty() {
         println!("{NOTHING_TO_DO}");
         return Ok(());
     }
-    for vault in vaults {
-        for line in to_do_lines(vault) {
+    for of in devices {
+        for line in to_do_lines(of, answer["lacks"] == true) {
             println!("{line}");
         }
-        let name = vault["vault"].as_str().unwrap_or_default();
-        let Some(at) = &at else {
-            println!("{A_PERSON_SAYS_SO}\n");
-            continue;
+        let at = match &at {
+            _ if of["asks"] != true => {
+                println!("{ELSEWHERE}\n");
+                continue;
+            }
+            None => {
+                println!("{A_PERSON_SAYS_SO}\n");
+                continue;
+            }
+            Some(at) => at,
         };
-        let typed = at.answer(&format!("\n{}", is_it_done(name)))?;
+        let typed = at.answer(&format!("\n{}", is_it_done(&named(&of["device"]))))?;
         if typed.is_none_or(|typed| typed.trim() != "yes") {
             println!("{STAYS}\n");
             continue;
         }
-        let devices: Vec<&Value> = list(vault, "devices")
-            .map(|device| &device["key"])
-            .collect();
-        let logins: Vec<&Value> = list(vault, "logins")
-            .map(|login| &login["accessor"])
-            .collect();
-        let done = json!({ "vault": name, "devices": devices, "logins": logins });
-        asks(config_path, "done", done)?;
+        asks(
+            config_path,
+            "done",
+            json!({ "device": of["device"]["key"] }),
+        )?;
         println!("{MARKED}\n");
     }
     Ok(())
@@ -64,122 +68,110 @@ pub fn removed(config_path: &str) -> anyhow::Result<()> {
 const NOTHING_TO_DO: &str = "This device knows of nothing to do. No device that you removed used a \
                              vault that it knows of, or you said that it is done.";
 
+const ELSEWHERE: &str = "\nYou removed it on another device. That one reminds you, until you say \
+                         there that all is done.";
+
 const A_PERSON_SAYS_SO: &str = "\nWhen all of it is done, a person says so at a terminal: \
                                 cordelia secret removed";
 
-const STAYS: &str = "It stays in the list. When all of it is done, run this again.";
+const STAYS: &str = "This device goes on reminding you. When all is done, run this again.";
 
-const MARKED: &str = "It is marked as done. Your other devices show it no more once they sync.";
+const MARKED: &str = "This device reminds you of it no more.";
 
-/// The question after the list of a vault.
-fn is_it_done(vault: &str) -> String {
+/// The question after the list of a device.
+fn is_it_done(device: &str) -> String {
     format!(
-        "Is all of this done for the vault {vault}? Cordelia cannot see the vault.\nType yes, or \
-         anything else to keep it in the list: "
+        "Has every login of {device} ended, and is every value that it could read \
+         changed?\nCordelia cannot see your vaults. Type yes, or anything else to be reminded \
+         again: "
     )
 }
 
-/// What there is to do at one vault, in lines: what is live first.
-fn to_do_lines(vault: &Value) -> Vec<String> {
-    let name = vault["vault"].as_str().unwrap_or_default();
-    let devices: Vec<String> = list(vault, "devices").map(named).collect();
-    let one = devices.len() == 1;
-    let (them, device) = match one {
-        true => ("it", "that device"),
-        false => ("them", "those devices"),
+/// What there is to do for one device, in lines. `lacks` is whether the list can lack
+/// something, since a device wrote more than is kept.
+fn to_do_lines(of: &Value, lacks: bool) -> Vec<String> {
+    let mut lines = vec![
+        format!(
+            "{} may have used your vaults before you removed it. Do this at each vault that it \
+             could use:",
+            named(&of["device"])
+        ),
+        "1. End every login of that device. You need a login that can end others, as an admin \
+         has. You can use any machine."
+            .into(),
+        "2. Change every value that its login could read. Change it where it comes from, and \
+         write the new one to the vault."
+            .into(),
+        "If a vault has an audit log, it shows what those logins read.".into(),
+    ];
+    if list(of, "vaults").next().is_some() {
+        lines.push("\nTo help you, this is what this device knows of. There can be more:".into());
+    }
+    let part = |lines: &mut Vec<String>, says: &str, of_it: Vec<String>| {
+        if !of_it.is_empty() {
+            lines.push(says.into());
+            lines.extend(of_it);
+        }
     };
-    let used = match vault["used"] == true {
-        true => "used",
-        false => "may have used",
-    };
-    let mut lines = vec![format!(
-        "The vault {name}: {} {used} it before you removed {them}.",
-        cordelia_api::look::joined(&devices)
-    )];
-    let mut steps = 0;
-    let mut step = |lines: &mut Vec<String>, says: String| {
-        steps += 1;
-        lines.push(format!("{steps}. {says}"));
-    };
+    let more = |of: &Value, field: &str| of[field].as_u64().filter(|more| *more > 0);
+    for at in list(of, "vaults") {
+        lines.push(format!(
+            "The vault {}",
+            at["vault"].as_str().unwrap_or_default()
+        ));
+        part(
+            &mut lines,
+            "   Logins to end, the newest first. If the vault does not know one, it has ended:",
+            list(at, "logins").flat_map(login_lines).collect(),
+        );
+        part(
+            &mut lines,
+            "   Values that a program on that device had:",
+            list(at, "ran").map(at_its_place).collect(),
+        );
+        part(
+            &mut lines,
+            "   Other values that were in this vault:",
+            list(at, "others").map(at_its_place).collect(),
+        );
+        lines.extend(more(at, "more").map(|more| format!("     and {more} more")));
+    }
+    lines.extend(more(of, "more_vaults").map(|more| {
+        let vaults = if more == 1 { "vault" } else { "vaults" };
+        format!("and {more} more {vaults}")
+    }));
+    part(
+        &mut lines,
+        "\nCheck that each of these names points to the right place. This device has the place \
+         from that device:",
+        list(of, "check").map(where_it_points).collect(),
+    );
+    part(
+        &mut lines,
+        "\nThese names are not on this machine, because that device set them. Check each place. \
+         If it is right, add the name again with cordelia secret add:",
+        list(of, "not_copied").map(where_it_points).collect(),
+    );
+    if lacks {
+        lines.push(
+            "\n! One of your devices wrote more than Cordelia keeps. So this list can lack \
+             vaults, logins and names. Go by what each vault shows."
+                .into(),
+        );
+    }
+    lines
+}
 
-    let logins: Vec<&Value> = list(vault, "logins").collect();
-    if logins.is_empty() {
-        step(
-            &mut lines,
-            format!(
-                "Look at the vault for any login of {device}, and end it. This device knows of \
-                 none that can still work, but it does not see them all."
-            ),
-        );
-    } else {
-        step(
-            &mut lines,
-            format!(
-                "End each login of {device} at the vault. You need a login that can end others, \
-                 as an admin has. You can use any machine:"
-            ),
-        );
-        for login in logins {
-            let accessor = login["accessor"].as_str().unwrap_or_default();
-            lines.push(format!("     bao token revoke -accessor {accessor}"));
-            for also in list(login, "also") {
-                lines.push(format!(
-                    "       ! This is also the login of {}. After this, log in again there.",
-                    device_says(also)
-                ));
-            }
-        }
-        lines.push(format!(
-            "   The newest is first. If the vault does not know one, it has ended already. This \
-             device does not see every login. So look at the vault for any other login of \
-             {device}, and end it too."
-        ));
-    }
-    let each = |field: &str| -> Vec<String> { list(vault, field).map(at_its_place).collect() };
-    let mut all_of = |lines: &mut Vec<String>, names: Vec<String>, says: String| {
-        if !names.is_empty() {
-            step(lines, says);
-            lines.extend(names);
-        }
-    };
-    all_of(
-        &mut lines,
-        each("ran"),
+/// The line that ends a login, and one for each other device that has the same.
+fn login_lines(login: &Value) -> Vec<String> {
+    let accessor = login["accessor"].as_str().unwrap_or_default();
+    let mut lines = vec![format!("     bao token revoke -accessor {accessor}")];
+    lines.extend(list(login, "also").map(|also| {
         format!(
-            "Change each of these values where it comes from, and write the new one to the vault. \
-             A program on {device} had it:"
-        ),
-    );
-    all_of(
-        &mut lines,
-        each("others"),
-        format!(
-            "Change these too. A login of {device} could read them, if its policy at the vault let \
-             it:"
-        ),
-    );
-    if let Some(more @ 1..) = vault["more"].as_u64() {
-        lines.push(format!(
-            "     and {more} more. Look in the vault for each other value that is there."
-        ));
-    }
-    all_of(
-        &mut lines,
-        list(vault, "check").map(where_it_points).collect(),
-        format!(
-            "Check that each of these names points to the right place. This device has the place \
-             from {device}:"
-        ),
-    );
-    all_of(
-        &mut lines,
-        each("not_copied"),
-        format!(
-            "These names are not on this machine, because {device} set them. Check each place. If \
-             it is right, add the name again with cordelia secret add:"
-        ),
-    );
-    lines.push("If your vault has an audit log, it shows what those logins read.".into());
+            "       ! This is also the login of {}. After this, log in again there.",
+            device_says(also)
+        )
+    }));
     lines
 }
 
@@ -204,8 +196,7 @@ fn at_its_place(one: &Value) -> String {
     }
 }
 
-/// A name with where it points now, which can be another vault than the one of
-/// the list.
+/// A name with where it points now, its vault with it.
 fn where_it_points(one: &Value) -> String {
     let name = one["name"].as_str().unwrap_or_default();
     match serde_json::from_value::<Parts>(one["at"].clone()) {
@@ -228,101 +219,94 @@ mod tests {
         json!({ "key": "k", "label": "laptop", "words": "a b c d" })
     }
 
-    /// The list of a vault, for a person who just lost a laptop: the login first,
-    /// as a command to copy, then what to change, then what to check. Each name is
-    /// one line with its place, and a part with nothing in it is not there.
+    /// The list of a device, for a person who just lost a laptop: what to do, which
+    /// holds whatever this device knows; then for each vault the logins, each as a
+    /// command to copy, and the values; then what to check. Each name is one line with
+    /// its place, and a part with nothing in it is not there.
     #[test]
-    fn a_vault_says_what_to_do_in_the_order_to_do_it() {
+    fn a_device_says_what_to_do_and_then_what_is_known() {
         let mut moved = one("old");
         moved["gone"] = true.into();
         let mut elsewhere = one("api");
         elsewhere["at"]["vault"] = "home".into();
-        let vault = json!({
-            "vault": "work", "used": true, "devices": [laptop()],
-            "logins": [
-                { "accessor": "Ab.1", "also": [] },
-                { "accessor": "Cd-2", "also": [null, "(e f g h) \"desktop\""] },
+        let of = json!({
+            "device": laptop(), "asks": true,
+            "vaults": [
+                {
+                    "vault": "work",
+                    "logins": [
+                        { "accessor": "Ab.1", "also": [] },
+                        { "accessor": "Cd-2", "also": [null, "(e f g h) \"desktop\""] },
+                    ],
+                    "ran": [one("github"), { "name": "lost", "at": null, "gone": true }],
+                    "others": [one("db"), moved], "more": 3,
+                },
+                { "vault": "home", "logins": [], "ran": [], "others": [], "more": 0 },
             ],
-            "ran": [one("github"), { "name": "lost", "at": null, "gone": true }],
-            "others": [one("db"), moved], "more": 3, "check": [elsewhere], "not_copied": [],
+            "more_vaults": 1, "check": [elsewhere], "not_copied": [one("planted")],
         });
-        let lines = to_do_lines(&vault);
-        let whole = lines.join("\n");
-        assert!(
-            whole.starts_with(
-                "The vault work: (a b c d) \"laptop\" used it before you removed it.\n1. End \
-                 each login of that device at the vault."
-            ),
-            "{whole}"
-        );
-        let at = |text: &str| {
-            let line = lines.iter().position(|line| line == text);
-            line.unwrap_or_else(|| panic!("no line {text:?} in:\n{whole}"))
-        };
-        let in_order = [
-            at("     bao token revoke -accessor Ab.1"),
-            at("     bao token revoke -accessor Cd-2"),
-            at("       ! This is also the login of this device. After this, log in again there."),
-            at(
-                "       ! This is also the login of (e f g h) \"desktop\". After this, log in \
-                again there.",
-            ),
-            at("     github: mount secret, path team/github, field token"),
-            at("     lost (this device does not know where its value is)"),
-            at("     db: mount secret, path team/db, field token"),
-            at(
-                "     old: mount secret, path team/old, field token (the name is gone, or points \
-                elsewhere now)",
-            ),
-            at("     and 3 more. Look in the vault for each other value that is there."),
-            at("     api: vault home, mount secret, path team/api, field token"),
+        let lines = to_do_lines(&of, true);
+        let is = [
+            "(a b c d) \"laptop\" may have used your vaults before you removed it. Do this at \
+             each vault that it could use:",
+            "1. End every login of that device. You need a login that can end others, as an \
+             admin has. You can use any machine.",
+            "2. Change every value that its login could read. Change it where it comes from, and \
+             write the new one to the vault.",
+            "If a vault has an audit log, it shows what those logins read.",
+            "\nTo help you, this is what this device knows of. There can be more:",
+            "The vault work",
+            "   Logins to end, the newest first. If the vault does not know one, it has ended:",
+            "     bao token revoke -accessor Ab.1",
+            "     bao token revoke -accessor Cd-2",
+            "       ! This is also the login of this device. After this, log in again there.",
+            "       ! This is also the login of (e f g h) \"desktop\". After this, log in again \
+             there.",
+            "   Values that a program on that device had:",
+            "     github: mount secret, path team/github, field token",
+            "     lost (this device does not know where its value is)",
+            "   Other values that were in this vault:",
+            "     db: mount secret, path team/db, field token",
+            "     old: mount secret, path team/old, field token (the name is gone, or points \
+             elsewhere now)",
+            "     and 3 more",
+            "The vault home",
+            "and 1 more vault",
+            "\nCheck that each of these names points to the right place. This device has the \
+             place from that device:",
+            "     api: vault home, mount secret, path team/api, field token",
+            "\nThese names are not on this machine, because that device set them. Check each \
+             place. If it is right, add the name again with cordelia secret add:",
+            "     planted: vault work, mount secret, path team/planted, field token",
+            "\n! One of your devices wrote more than Cordelia keeps. So this list can lack \
+             vaults, logins and names. Go by what each vault shows.",
         ];
-        assert!(in_order.is_sorted(), "{whole}");
-        let steps = |lines: &[String]| -> Vec<String> {
-            let is_a_step = |line: &&String| line.starts_with(|c: char| c.is_ascii_digit());
-            lines
-                .iter()
-                .filter(is_a_step)
-                .map(|line| line[..2].into())
-                .collect()
-        };
-        assert_eq!(steps(&lines), ["1.", "2.", "3.", "4."]);
-        assert!(!whole.contains("not on this machine"), "{whole}");
-
-        // Of two devices, with no login that is known, after a recovery.
-        let phone = json!({ "key": "p", "label": "", "words": "i j k l" });
-        let vault = json!({
-            "vault": "work", "devices": [laptop(), phone], "logins": [], "ran": [],
-            "others": [], "check": [], "not_copied": [one("api")],
-        });
-        let lines = to_do_lines(&vault);
-        let whole = lines.join("\n");
-        assert_eq!(steps(&lines), ["1.", "2."]);
-        for says in [
-            "(a b c d) \"laptop\" and the device (i j k l) may have used it before you removed \
-             them.",
-            "1. Look at the vault for any login of those devices, and end it.",
-            "2. These names are not on this machine, because those devices set them.",
-            "\n     api: mount secret, path team/api, field token",
-        ] {
-            assert!(whole.contains(says), "{says}\n{whole}");
-        }
-        assert!(!whole.contains("revoke"), "{whole}");
+        assert_eq!(lines, is);
+        // One of which nothing more is known: what to do is the same.
+        let bare = json!({ "device": laptop(), "vaults": [], "check": [], "not_copied": [] });
+        assert_eq!(to_do_lines(&bare, false), is[..4]);
     }
 
-    /// **Forty names are forty lines, and one question.** A name that another
-    /// device chose is one line whatever is in it.
+    /// Forty names are forty lines and one question, and nothing in a line that a
+    /// device named can move a cursor.
     #[test]
-    fn a_vault_with_many_names_has_a_line_for_each_and_one_question() {
-        let many: Vec<Value> = (0..40).map(|n| one(&format!("n{n}"))).collect();
-        let odd = json!({ "key": "k", "label": "a\nb\u{1b}[2J", "words": "a b c d" });
-        let vault = json!({
-            "vault": "work", "devices": [odd], "logins": [{ "accessor": "A1", "also": [] }],
-            "ran": many, "others": [], "check": [], "not_copied": [],
-        });
-        let lines = to_do_lines(&vault);
-        assert_eq!(lines.len(), 40 + 6, "{lines:?}");
-        assert!(lines.iter().all(|line| !line.contains(['\n', '\u{1b}'])));
-        assert!(is_it_done("work").contains("for the vault work?"));
+    fn many_names_have_a_line_each_and_one_question() {
+        let names: Vec<Value> = (0..40).map(|n| one(&format!("n{n}"))).collect();
+        let named_so = json!({ "key": "k", "label": "a\nb\u{1b}[2J", "words": "a b c d" });
+        let of = json!({ "device": named_so, "vaults": [{ "vault": "work", "ran": names }] });
+        let lines = to_do_lines(&of, false);
+        assert_eq!(lines.len(), 40 + 7, "{lines:?}");
+        assert!(
+            lines.iter().all(|line| !line.contains('\u{1b}')),
+            "{lines:?}"
+        );
+        let asked = is_it_done(&named(&laptop()));
+        assert!(
+            asked.starts_with(
+                "Has every login of (a b c d) \"laptop\" ended, and is every value that it could \
+                 read changed?\n"
+            ),
+            "{asked}"
+        );
     }
 }
