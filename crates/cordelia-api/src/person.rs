@@ -100,6 +100,7 @@ use cordelia_crypto::derive::{self, DeriveError};
 use cordelia_crypto::entry::{CheckedEntry, Entry, EntryError, Inside, Link, Value};
 use cordelia_crypto::hand_over::HandOverError;
 use cordelia_crypto::identity::{Holder, Holders, NodeIdentity};
+use cordelia_crypto::native_lock::is_judged;
 use cordelia_crypto::phrase::Phrase;
 use cordelia_crypto::slots::slot_id;
 use cordelia_crypto::statement::{
@@ -3796,8 +3797,11 @@ fn secrets_come_along(
         let own = carry.identity.public_key();
         let cut = crate::arrivals::cut_of_channel(conn, &own, &old, cuts)?;
         let goes = crate::secret_names::goes_along(removes);
-        let of_the_lock = crate::native_lock::goes_along(statement);
-        let goes = |version: &Version| of_the_lock(version).unwrap_or_else(|| goes(version));
+        let of_the_lock = crate::native_lock::goes_along(conn, &old, statement, &cut)?;
+        let goes = |version: &Version| match is_judged(&version.name) {
+            true => of_the_lock.contains(&version.name),
+            false => goes(version),
+        };
         carry.channel(conn, &old, &new, counts, goes, Some(&cut))
     })?;
     let Err(why) = carried else {

@@ -3501,7 +3501,7 @@ const _: () = assert!(KEM_ENTRY_CONTENT_BYTES.is_power_of_two());
 const _: () = assert!(KEM_KEYS_READ_PER_PASS >= 1);
 
 /// Every label, for the tests that set one against another.
-pub const LABELS: [&[u8]; 49] = [
+pub const LABELS: [&[u8]; 50] = [
     LABEL_ENTRY_KEY,
     LABEL_SLOT_KEY,
     LABEL_CHANNEL_SIGN,
@@ -3548,6 +3548,7 @@ pub const LABELS: [&[u8]; 49] = [
     LABEL_REMEMBERED_CHANNEL,
     LABEL_REMEMBERED_ENTRY,
     LABEL_SECRET_VALUE,
+    LABEL_SECRET_KEY,
     LABEL_SECRET_SIGNED,
     LABEL_OPENER,
     LABEL_PHRASE_OPENER,
@@ -3685,9 +3686,13 @@ pub const SECRET_ROWS_PER_NAME: usize = 8;
 
 // ── The native lock (decision 2026-12-22 (native lock)) ─────────────
 
-/// The purpose of the seal of a secret's value (rule 1): this label, the
-/// opener's key and the hash of the entry's name.
+/// What the seal of a secret's value is bound to (rule 1): this label, the hash of
+/// the entry's name, and the record above the value.
 pub const LABEL_SECRET_VALUE: &[u8] = b"cordelia v2 secret value";
+
+/// The purpose of the seal of that value's key to an opener (rule 1): this label,
+/// the opener's key and the hash of the entry's name.
+pub const LABEL_SECRET_KEY: &[u8] = b"cordelia v2 secret key";
 
 /// The label an opener signs a value's record under (rule 1), with the hash
 /// of the entry's name and the record.
@@ -3726,11 +3731,15 @@ pub const SECRET_NATIVE_VALUE_MAX_BYTES: usize = 4096;
 /// (rules 1 and 3).
 pub const SECRET_OPENERS_MAX: usize = 8;
 
+/// What a secret asks before it opens (rules 1 and 5): nothing. This version opens
+/// no value that asks for anything else, and 0 is no value's.
+pub const SECRET_ASKS_NOTHING: u8 = 1;
+
 /// The most names of the native lock that a device has places for in
-/// [`SECRETS_CHANNEL_NAME`]: the values, removed ones among them, and the
+/// [`SECRETS_CHANNEL_NAME`]: `SECRETS_MAX` values, as many removed names, and the
 /// openers. They are counted apart, at the door and at a change of devices, so
 /// that nothing else there pushes one out, and none of them pushes out a name.
-pub const SECRETS_LOCKED_MAX: usize = SECRETS_MAX + SECRET_OPENERS_MAX;
+pub const SECRETS_LOCKED_MAX: usize = 2 * SECRETS_MAX + SECRET_OPENERS_MAX;
 
 /// How far ahead of the time that another node agreed to a date may be, in
 /// seconds (rule 4). What is dated further ahead does not count yet.
@@ -3762,27 +3771,35 @@ pub const SECRET_WORD_BYTES: usize = 8 + 32 + 1 + 1 + 32 + 64;
 /// ML-KEM key, which the opener signed.
 pub const SECRET_OPENER_RECORD_BYTES: usize = 1 + SECRET_WORD_BYTES + SIGNED_KEM_KEY_BYTES;
 
-/// The most bytes of a value's record (rule 1): its form, the phrase's word for
-/// who wrote it, its date, a count, each opener's copy behind its key and its
-/// length, and the signature.
+/// One copy in a value's record (rule 1): the opener's key, and the value's key of
+/// 32 bytes in a hybrid seal to that opener.
+pub const SECRET_COPY_BYTES: usize = 32 + HYBRID_SEAL_OVERHEAD_BYTES + 32;
+
+/// The most bytes of a value's record (rule 1): its form, the phrase's word for the
+/// opener that signed it, who set it, what it asks, its date, a count, the hash of
+/// the value's key, the value under that key, a copy of the key for each opener, and
+/// the signature.
 pub const SECRET_NATIVE_RECORD_MAX_BYTES: usize = 1
     + SECRET_WORD_BYTES
+    + 32
+    + 1
     + 8
     + 1
-    + SECRET_OPENERS_MAX * (32 + 2 + HYBRID_SEAL_OVERHEAD_BYTES + SECRET_NATIVE_VALUE_MAX_BYTES)
+    + 32
+    + (ITEM_SEAL_OVERHEAD_BYTES + SECRET_NATIVE_VALUE_MAX_BYTES)
+    + SECRET_OPENERS_MAX * SECRET_COPY_BYTES
     + 64;
 
-// Checked at compile time: the largest record of each kind fits in an entry
-// with its name, and a copy's length in its two bytes.
+// Checked at compile time: the largest record of each kind fits in an entry with
+// its name.
 const _: () = assert!(SECRET_WORD_BYTES == 138);
 const _: () = assert!(SECRET_OPENER_RECORD_BYTES == 1388);
-const _: () = assert!(SECRET_NATIVE_RECORD_MAX_BYTES == 42_436);
+const _: () = assert!(SECRET_COPY_BYTES == 1212);
+const _: () = assert!(SECRET_NATIVE_RECORD_MAX_BYTES == 14_097);
 const _: () = assert!(
     SECRET_VALUE_PREFIX.len() + SECRET_NAME_MAX_BYTES + SECRET_NATIVE_RECORD_MAX_BYTES
         <= MAX_ENTRY_NAME_AND_VALUE_BYTES
 );
-const _: () =
-    assert!(HYBRID_SEAL_OVERHEAD_BYTES + SECRET_NATIVE_VALUE_MAX_BYTES <= u16::MAX as usize);
 
 // ── Assertion tests ──────────────────────────────────────────────────
 
@@ -4470,8 +4487,9 @@ mod tests {
         assert_eq!(LABEL_ANEW_SEAL, b"cordelia v2 anew seal");
         assert_eq!(LABEL_SHARED_SENT, b"cordelia v2 message sent");
         assert_eq!(LABEL_SHARED_ACT, b"cordelia v2 act");
-        // The four of the native lock (decision 2026-12-22 (native lock), §2).
+        // The five of the native lock (decision 2026-12-22 (native lock), §2).
         assert_eq!(LABEL_SECRET_VALUE, b"cordelia v2 secret value");
+        assert_eq!(LABEL_SECRET_KEY, b"cordelia v2 secret key");
         assert_eq!(LABEL_SECRET_SIGNED, b"cordelia v2 secret signed");
         assert_eq!(LABEL_OPENER, b"cordelia v2 opener");
         assert_eq!(LABEL_PHRASE_OPENER, b"cordelia v2 phrase opener");
@@ -4610,7 +4628,7 @@ mod tests {
         assert_eq!(LABEL_CHANNEL_PROOF, b"cordelia v2 proof");
         assert_eq!(SESSION_VALUE_BYTES, 32);
         assert!(LABELS.contains(&LABEL_CHANNEL_PROOF));
-        assert_eq!(LABELS.len(), 49);
+        assert_eq!(LABELS.len(), 50);
     }
 
     /// What the commands a person types go by: the place of a device's
@@ -5407,7 +5425,7 @@ mod tests {
                 String::from_utf8_lossy(label)
             );
         }
-        assert_eq!(LABELS.len(), 49);
+        assert_eq!(LABELS.len(), 50);
     }
 
     /// The five labels of the hybrid seal and a device's ML-KEM key are
@@ -5707,15 +5725,15 @@ mod tests {
         assert_eq!(SECRETS_MAX, 128);
         assert_eq!(SECRETS_CHANNEL_NAME, ":secrets");
         assert_eq!(SECRETS_ASK_AGAIN_SECS, 600);
-        assert_eq!(SECRETS_HELD_MAX, 1160);
-        assert_eq!(SECRETS_LOCKED_MAX, 136);
+        assert_eq!(SECRETS_HELD_MAX, 1288);
+        assert_eq!(SECRETS_LOCKED_MAX, 264);
         assert_eq!(SECRETS_OTHERS_CARRIED_MAX, 512);
         assert_eq!(SECRET_VAULT_NAME_MAX_BYTES, 32);
         assert_eq!(SECRET_SEGMENT_MAX_BYTES, 64);
         assert_eq!(SECRET_REFERENCE_MAX_BYTES, 512);
         assert_eq!(SECRET_ACCESSOR_MAX_BYTES, 64);
         assert_eq!(SECRET_LOGINS_SEEN_MAX, 64);
-        assert_eq!(SECRET_PLACES_SEEN_MAX, 1160);
+        assert_eq!(SECRET_PLACES_SEEN_MAX, 1288);
         assert_eq!(SECRET_VAULTS_SHOWN_MAX, 16);
         assert_eq!(SECRET_FORM_DEVICE, 1);
         assert_eq!(SECRET_DEVICE_ACCESSORS_MAX, 16);
@@ -5766,6 +5784,7 @@ mod tests {
         assert_eq!((SECRET_FORM_NATIVE, SECRET_FORM_OPENER), (1, 1));
         assert_eq!(SECRET_NATIVE_VALUE_MAX_BYTES, 4096);
         assert_eq!(SECRET_OPENERS_MAX, 8);
+        assert_eq!(SECRET_ASKS_NOTHING, 1);
         assert_eq!(SECRET_DATE_AHEAD_MAX_SECS, 24 * 60 * 60);
         assert_eq!(
             (SECRET_OPENER_OF_A_DEVICE, SECRET_OPENER_OF_THE_PERSON),
@@ -5779,11 +5798,12 @@ mod tests {
             ],
             [1, 2, 3]
         );
-        // A removed name's record has no copy, and each copy adds 1,182 bytes
-        // to the value.
+        // A removed name's record is 245 bytes. A value adds 60 and itself, and
+        // each copy 1,212.
+        assert_eq!(SECRET_COPY_BYTES, 1212);
         assert_eq!(
             SECRET_NATIVE_RECORD_MAX_BYTES,
-            212 + 8 * (1182 + SECRET_NATIVE_VALUE_MAX_BYTES)
+            245 + 60 + SECRET_NATIVE_VALUE_MAX_BYTES + 8 * SECRET_COPY_BYTES
         );
         // Two honest clocks are far closer than a day (rule 4).
         const { assert!(SECRET_DATE_AHEAD_MAX_SECS > 100 * MAX_CLOCK_SKEW_SECS) };

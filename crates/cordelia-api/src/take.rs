@@ -382,32 +382,31 @@ fn taken_as_its_own(
         (Taker::Device, Some(name)) => Some((name.clone(), derive::own_secret(&secret, name)?)),
         _ => None,
     };
-    // A value of a secret, or an opener, goes by the native lock's one judge
-    // (decision 2026-12-22 (native lock), rule 4).
-    let lock = match &of_a_name {
-        Some((name, channel)) if name == SECRETS_CHANNEL_NAME => Some(Lock {
-            phrase_key: held.following.phrase_key,
-            secret: channel,
-            number: statement.number,
-            counting: &counting,
-        }),
-        _ => None,
-    };
     if band(entry.rev) > statement.number {
         if let Some(of) = &of_a_name {
-            refused_above_the_band(conn, &own, entry, of)?;
-        }
-        if let Some(lock) = &lock {
-            lock.refused(conn, identity, entry, now)?;
+            refused_as_no_version(conn, &own, entry, of)?;
         }
         return Ok(Some(Taken::Refused(NotTaken::BandAboveTheStatements)));
     }
-    let lock = match (lock, &of_a_name) {
-        (Some(lock), Some(of)) => match lock.at_the_door(conn, identity, entry, when)? {
-            AtTheDoor::Takes => Some(lock),
+    // A value of a secret, or an opener, goes by the native lock's one judge
+    // (decision 2026-12-22 (native lock), rule 4).
+    let mut lock = None;
+    if let Some(of) = &of_a_name
+        && of.0 == SECRETS_CHANNEL_NAME
+    {
+        let judges = Lock {
+            phrase_key: held.following.phrase_key,
+            secret: &of.1,
+            number: statement.number,
+            counting: &counting,
+        };
+        match judges.at_the_door(conn, identity, entry, when)? {
+            AtTheDoor::Takes => lock = Some(judges),
             AtTheDoor::Refused(why) => {
-                if is_written_by_none(entry, &of.1, statement.number) {
-                    told_once(conn, entry, of)?;
+                let opened = entry.open(&of.1);
+                let has_a_place = may_be_under(entry.rev, statement.number);
+                if !has_a_place || opened == Err(EntryError::DidNotOpen) {
+                    refused_as_no_version(conn, &own, entry, of)?;
                 }
                 return Ok(Some(Taken::Refused(why)));
             }
@@ -415,51 +414,43 @@ fn taken_as_its_own(
                 if !crate::secret_names::has_room(conn, &entry.channel, &entry.slot)? {
                     return Ok(Some(Taken::Refused(NotTaken::SecretsFull)));
                 }
-                None
             }
-        },
-        _ => None,
-    };
+        }
+    }
 
     // An entry that another key signed in the channel of a name makes
     // arrivals in its file (decision 2026-10-24 (removal), rule 7): what
     // the file held before it is read first.
     let file = match &of_a_name {
-        Some(of) => {
+        Some(of) if lock.is_none() => {
             let before =
                 crate::arrivals::before(conn, &own, entry, &of.1, statement.number, &counting)?;
             Some((of, before))
         }
-        None => None,
+        _ => None,
     };
     let stored = match &lock {
-        Some(lock) => lock.stores(conn, identity, entry, now)?,
+        Some(lock) => {
+            let link = statement.link()?;
+            lock.takes(conn, identity, entry, &(link.number, link.hash), now)?
+        }
         None => entries::store(conn, entry, now)?,
     };
     if stored == Outcome::Stored
         && let Some((of, before)) = file
     {
         let link = statement.link()?;
-        let generation = (link.number, link.hash);
-        match &lock {
-            Some(lock) => lock.arrives(conn, entry, &generation, &before, now)?,
-            None => crate::arrivals::noted_at_the_door(
-                conn,
-                &own,
-                entry,
-                &of.1,
-                &generation,
-                &before,
-                now,
-            )?,
-        }
+        crate::arrivals::noted_at_the_door(
+            conn,
+            &own,
+            entry,
+            &of.1,
+            &(link.number, link.hash),
+            &before,
+            now,
+        )?;
         let took_its_place = before.by_its_author;
         cannot_be_read(conn, &own, entry, of, statement.number, took_its_place)?;
-    }
-    if stored == Outcome::Stored
-        && let Some(lock) = lock
-    {
-        lock.settles(conn, identity, &entry.slot, now)?;
     }
     // A secret's name that came to stand for something else is noted with
     // this signer (decision 2026-12-22 (secrets), rule 8): a carry signs it
@@ -553,13 +544,15 @@ fn cannot_be_read(
     took_the_place: bool,
 ) -> Result<(), PersonError> {
     let (name, secret) = of;
-    if may_be_under(entry.rev, statement) && entry.open(secret).is_ok() {
+    let has_a_place = may_be_under(entry.rev, statement);
+    let opened = entry.open(secret);
+    if has_a_place && opened.is_ok() {
         return Ok(());
     }
     if took_the_place {
         crate::at_relays::sent_after_all(conn, &entry.channel, secret, &entry.slot, own, false)?;
     }
-    if is_written_by_none(entry, secret, statement) {
+    if !has_a_place || opened == Err(EntryError::DidNotOpen) {
         let file = known_here(conn, entry, name, secret)?;
         crate::planted::note(conn, &entry.author, &entry.slot, file)?;
         say_in_the_log(entry);
@@ -567,16 +560,10 @@ fn cannot_be_read(
     Ok(())
 }
 
-/// Whether no version of Cordelia writes `entry`, of the channel whose secret is
-/// `secret`, under the statement numbered `statement` (decision 2026-10-04 §2.3):
-/// it does not open, or stands at a revision that no entry may have.
-fn is_written_by_none(entry: &CheckedEntry, secret: &[u8; 32], statement: u64) -> bool {
-    !may_be_under(entry.rev, statement) || entry.open(secret) == Err(EntryError::DidNotOpen)
-}
-
 /// `entry`, of a key that counts, in the channel of the name `of` (with its
 /// secret), stands in a band above the statement's, and is refused (decision
-/// 2026-10-04 §2.3).
+/// 2026-10-04 §2.3). So is one that nobody can read where this device holds a value of
+/// the native lock's.
 ///
 /// **No version of Cordelia writes one.** Each change has a secret of its own,
 /// and so channels of its own, and a device writes there in the band of that
@@ -588,26 +575,16 @@ fn is_written_by_none(entry: &CheckedEntry, secret: &[u8; 32], statement: u64) -
 /// stands here. It goes each time that a relay hands the entry: a relay that
 /// lost the copy hands it again. Of this device's own key there is nothing to
 /// send: a relay keeps one entry for each key in a slot, the highest.
-fn refused_above_the_band(
+fn refused_as_no_version(
     conn: &Connection,
     own: &[u8; 32],
     entry: &CheckedEntry,
     of: &(String, [u8; 32]),
 ) -> Result<(), PersonError> {
+    let (name, secret) = of;
     if entry.author != *own {
-        crate::at_relays::sent_after_all(conn, &entry.channel, &of.1, &entry.slot, own, true)?;
+        crate::at_relays::sent_after_all(conn, &entry.channel, secret, &entry.slot, own, true)?;
     }
-    told_once(conn, entry, of)
-}
-
-/// The person is told which device signed `entry`, which no version of Cordelia
-/// writes and this device refused, in the channel of the name `of` (with its
-/// secret). Once: each relay hands it, and again each week.
-fn told_once(
-    conn: &Connection,
-    entry: &CheckedEntry,
-    (name, secret): &(String, [u8; 32]),
-) -> Result<(), PersonError> {
     if crate::planted::is_new(conn, &entry.author, &entry.slot, entry.rev)? {
         let file = known_here(conn, entry, name, secret)?;
         crate::planted::note_refused(conn, &entry.author, &entry.slot, entry.rev, file)?;

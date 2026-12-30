@@ -3,59 +3,50 @@
 //!
 //! The values that Cordelia keeps itself stand in the channel `:secrets` under
 //! `value/`, and the openers that they are sealed to under `opener/`. **What
-//! counts there is what [`judge`] says,** and nothing here decides beside it.
-//! It goes by the records' own dates and by the phrase's public key. So it is the
-//! same on every device, with no chip too, and whichever key signed the entry.
+//! counts there is what [`judge`] says.** It goes by the records' own dates and by
+//! the phrase's public key: so it is the same on every device, with no chip too.
+//! **And whose a value is, is what the record says of who set it** ([`Stands`]),
+//! and never who signed the entry. A device can sign the value of another again.
 //!
-//! - **At the door** (`take.rs`): an entry that does not stand, or that is
-//!   earlier than what the device holds, is refused, an ordinary delete among
-//!   them ([`Lock::at_the_door`]).
-//! - **At a change of devices** (`person.rs`): each value goes along whoever
-//!   signed it, and each opener whose device stays ([`goes_along`]).
-//! - **A carry by command, and the look of a recovery** (`carry.rs`): what a relay
-//!   has of an earlier change comes in where it counts ([`brought`]).
+//! - **At the door** (`take.rs`): an entry that does not stand, or that is no later
+//!   than what the device holds, is not stored, an ordinary delete among them
+//!   ([`Lock::at_the_door`]).
+//! - **At a change of devices** (`person.rs`): what a removed device set in its
+//!   last ten minutes is taken back ([`cut_of`]). Every other value goes along, and
+//!   each opener whose device stays ([`goes_along`]).
+//! - **A carry by command, and the look of a recovery** (`carry.rs`): what the
+//!   relays have of an earlier change ([`last_set`]) comes in where it counts
+//!   ([`brought`]).
 //!
-//! **A revision says nothing here but which entry of one key is its last.** A
-//! relay keeps that one, and so does the store. So a device writes above what it
-//! wrote itself, and above nothing else. And of what others signed in a slot its
-//! store keeps only what says the value that counts ([`Lock::settles`]): so
-//! whatever reads the slot by its revisions reads that value.
-//!
-//! **A device writes what counts again once at most.** An entry that is refused
-//! here can have taken the place, at a relay, of the one that said the value. The
-//! device then writes the value as its own entry, which no other key can take the
-//! place of. Where it has such an entry already, it writes nothing, and has the
-//! relays sent that one, if it was passed over for the other ([`Lock::stays`]).
-//! Were it to write above each entry that it refuses, two devices whose clocks
-//! differ could go on for as long as they do: each would hold another value, and
-//! refuse the other's for its date.
+//! **A revision says nothing here but which entry of one key is its last.** A relay
+//! keeps that one, and so does the store. The store of a device holds one entry in a
+//! slot, that says what counts, and at most an older one of this device's own below
+//! it: so whatever reads the slot by its revisions reads what counts.
 //!
 //! Plain functions over the node's database and the device's own key. Nothing
 //! here opens a value, and nothing here sends anything.
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Deref;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use rusqlite::Connection;
 
 use cordelia_core::protocol::{
-    SECRET_OPENER_PREFIX, SECRET_OPENERS_MAX, SECRET_VALUE_PREFIX, SECRETS_CHANNEL_NAME,
-    SECRETS_HELD_MAX, SECRETS_LOCKED_MAX, SECRETS_MAX,
+    SECRET_OPENERS_MAX, SECRETS_CHANNEL_NAME, SECRETS_HELD_MAX, SECRETS_LOCKED_MAX, SECRETS_MAX,
 };
 use cordelia_core::revision::{may_be_under, next_under};
-use cordelia_crypto::entry::{CheckedEntry, Inside, Link, Value};
+use cordelia_crypto::derive;
+use cordelia_crypto::entry::{CheckedEntry, Entry, Inside, Link, Value};
 use cordelia_crypto::identity::NodeIdentity;
-use cordelia_crypto::native_lock::{Judged, Native, Opener, is_judged, judge, which_counts};
+use cordelia_crypto::native_lock::{Judged, Native, Opener, Stands, What, is_judged, judge};
 use cordelia_crypto::slots::slot_id;
 use cordelia_crypto::statement::Statement;
 use cordelia_crypto::version::{Version, VersionEntry};
-use cordelia_crypto::{chain, derive};
-use cordelia_storage::arrivals::{Dropped, Stored};
-use cordelia_storage::at_relays as kept_rows;
+use cordelia_storage::arrivals::Stored;
 use cordelia_storage::entries::{self, Outcome};
 
-use crate::arrivals::{self, Before, FileCut};
+use crate::arrivals::{self, FileCut};
 use crate::carry::{Brought, Rule};
 use crate::carrying::Generation;
 use crate::cut::{Change, Cuts};
@@ -100,26 +91,11 @@ pub(crate) struct Lock<'a> {
     pub(crate) counting: &'a Counting,
 }
 
-/// What the store has in one slot under a name of the lock's.
-struct InSlot {
-    /// Each entry of a key that counts, as a version of its own.
-    all: Vec<Version>,
-    /// Which of them counts, where one stands.
-    counts: Option<usize>,
-}
-
-impl InSlot {
-    fn held(&self) -> Option<&Version> {
-        self.all.get(self.counts?)
-    }
-
-    /// The entry of `author` that says what counts.
-    fn said_by(&self, author: &[u8; 32]) -> Option<&Version> {
-        let held = self.held()?;
-        let says_it = |one: &&Version| one.value == held.value;
-        let mut of_it = self.all.iter().filter(says_it);
-        of_it.find(|one| one.entries[0].author == *author)
-    }
+/// What counts in one slot, as the store has it.
+struct Held {
+    entry: CheckedEntry,
+    version: Version,
+    stands: Stands,
 }
 
 /// The version that `entry` is, which opens to `inside`: `None` where it stands
@@ -137,11 +113,25 @@ fn version_of(entry: &CheckedEntry, inside: Inside, number: u64) -> Option<Versi
     })
 }
 
+/// What stands in `entry`, under one of the lock's names in the channel whose secret
+/// is `secret`, under the statement numbered `number`.
+fn read(
+    phrase_key: &[u8; 32],
+    secret: &[u8; 32],
+    number: u64,
+    entry: &CheckedEntry,
+) -> Option<(Version, Stands)> {
+    let inside = entry.open(secret).ok().filter(|it| is_judged(&it.name))?;
+    let version = version_of(entry, inside, number)?;
+    let stands = Stands::read(phrase_key, &version.name, &version.value)?;
+    Some((version, stands))
+}
+
 /// What [`Lock::at_the_door`] says of an entry.
 pub(crate) enum AtTheDoor {
     /// It is under no name of the lock's: the channel's other rules are asked.
     NotOurs,
-    /// It is stored ([`Lock::stores`]), and then [`Lock::settles`] is asked.
+    /// It counts: [`Lock::takes`] stores it.
     Takes,
     Refused(NotTaken),
 }
@@ -164,32 +154,36 @@ impl<'a> Lock<'a> {
         Ok(slot_id(&derive::slot_key(self.secret)?, name))
     }
 
-    fn judges(&self, one: &Version, held: Option<&Version>, agreed: Option<i64>) -> Judged {
-        let held = held.map(|held| &held.value);
-        judge(&self.phrase_key, &one.name, &one.value, held, agreed)
-    }
-
-    fn in_slot(&self, conn: &Connection, slot: &[u8; 32]) -> Result<InSlot, PersonError> {
-        let stored = entries::slot_entries(conn, &self.channel()?, slot)?;
-        let all: Vec<Version> = stored
-            .iter()
+    /// What counts in `slot`, by the order of [`judge`]. Each was judged when it
+    /// came, so no time is asked.
+    fn held(&self, conn: &Connection, slot: &[u8; 32]) -> Result<Option<Held>, PersonError> {
+        let stored = entries::slot_entries(conn, &self.channel()?, slot)?.into_iter();
+        let all = stored
             .filter(|entry| self.counting.counts(&entry.author))
-            .filter_map(|entry| version_of(entry, entry.open(self.secret).ok()?, self.number))
-            .filter(|one| is_judged(&one.name))
-            .collect();
-        let counts = all.first().and_then(|first| {
-            let values = all.iter().map(|one| &one.value);
-            which_counts(&self.phrase_key, &first.name, values)
-        });
-        Ok(InSlot { all, counts })
+            .filter_map(|entry| {
+                let (version, stands) = read(&self.phrase_key, self.secret, self.number, &entry)?;
+                Some(Held {
+                    entry,
+                    version,
+                    stands,
+                })
+            });
+        Ok(all.max_by_key(|one| one.stands.place))
     }
 
-    /// Judge `entry`, of a key that counts, before the store has it. What is
-    /// refused is not stored, and [`Self::stays`] sees to what the device holds.
+    /// Judge `entry`, of a key that counts, before the store has it.
     ///
-    /// **An entry of the very value that is held is stored:** so the store knows
-    /// that another device has sent it, and a copy that this one carried is not
-    /// sent as well ([`crate::at_relays`]).
+    /// **What says only what is held is not stored either.** So this device sends
+    /// its own copy after a change, whoever sent one before: a value stands nowhere
+    /// but in this channel, and the one copy at a relay could be a thief's, who
+    /// writes over it.
+    ///
+    /// **Where this device's own key signed what is refused,** above what the device
+    /// wrote, it writes what it holds above that: a relay takes nothing of a key
+    /// below the last that it has of it. A machine that was put back from a backup
+    /// comes to that when it sets a value before it has read the relay, and the value
+    /// would never leave it. (Not above one that is only dated ahead: that one is later
+    /// than what the device holds, and counts when its day comes.)
     pub(crate) fn at_the_door(
         &self,
         conn: &Connection,
@@ -197,181 +191,94 @@ impl<'a> Lock<'a> {
         entry: &CheckedEntry,
         when: When,
     ) -> Result<AtTheDoor, PersonError> {
-        let opened = entry.open(self.secret).ok();
-        if opened.as_ref().is_some_and(|it| !is_judged(&it.name)) {
+        let inside = entry.open(self.secret).ok();
+        if inside.as_ref().is_some_and(|it| !is_judged(&it.name)) {
             return Ok(AtTheDoor::NotOurs);
         }
-        let there = self.in_slot(conn, &entry.slot)?;
-        if opened.is_none() && there.held().is_none() {
+        let held = self.held(conn, &entry.slot)?;
+        if inside.is_none() && held.is_none() {
             // Nobody can say which name it is under.
             return Ok(AtTheDoor::NotOurs);
         }
-        let came = opened.and_then(|inside| version_of(entry, inside, self.number));
-        let judged = match &came {
-            Some(came) => self.judges(came, there.held(), when.agreed),
-            None => Judged::DoesNotStand,
-        };
+        let came = read(&self.phrase_key, self.secret, self.number, entry);
+        let came = came.as_ref().map(|(_, stands)| stands);
+        let judged = judge(came, held.as_ref().map(|held| &held.stands), when.agreed);
         if judged == Judged::Later {
-            let has_place = there.held().is_some() || self.has_place(conn, &entry.slot)?;
+            let has_place = held.is_some() || self.has_place(conn, &entry.slot)?;
             return Ok(match has_place {
                 true => AtTheDoor::Takes,
                 false => AtTheDoor::Refused(NotTaken::SecretsFull),
             });
         }
-        if let Some(held) = there.held() {
-            if came.is_some_and(|came| came.value == held.value) {
-                return Ok(AtTheDoor::Takes);
+        let own = identity.public_key();
+        let is_dated_ahead = matches!(judged, Judged::NotYet { .. });
+        if entry.author == own
+            && !is_dated_ahead
+            && let Some(held) = held
+        {
+            let mine = entries::author_entry(conn, &entry.channel, &entry.slot, &own)?;
+            let is_above = |mine: &Entry| entry.rev >= mine.rev && entry.id() != mine.id();
+            if mine.is_none_or(|mine| is_above(&mine.entry)) {
+                self.writes(conn, identity, &held.version, Some(entry.rev), when.now)?;
             }
-            self.stays(conn, identity, &there, entry, when.now)?;
         }
         say_in_the_log(&judged, entry, when.now);
         Ok(AtTheDoor::Refused(NotTaken::OfTheLock(judged)))
     }
 
-    /// The door refused `entry` for the band that it stands in, whatever it says.
-    pub(crate) fn refused(
+    /// Store `entry`, which [`Self::at_the_door`] takes, in the generation
+    /// `generation`, and note that it came from the device that set the value, for the
+    /// cut of a removal ([`cut_of`]).
+    ///
+    /// **A value that is only sealed again is no arrival.** After a theft a person adds a
+    /// new machine, sets it up, and removes the lost one within the same ten minutes. What
+    /// that one set long before would else go back on every device to a seal that the new
+    /// machine cannot open. Only the phrase can seal so, and what it seals it has opened.
+    pub(crate) fn takes(
         &self,
         conn: &Connection,
         identity: &NodeIdentity,
-        entry: &CheckedEntry,
-        now: i64,
-    ) -> Result<(), PersonError> {
-        let there = self.in_slot(conn, &entry.slot)?;
-        self.stays(conn, identity, &there, entry, now)
-    }
-
-    /// `refused` came in with another value than what counts in `there`. See to it
-    /// that each relay has what counts (see the module's documentation).
-    fn stays(
-        &self,
-        conn: &Connection,
-        identity: &NodeIdentity,
-        there: &InSlot,
-        refused: &CheckedEntry,
-        now: i64,
-    ) -> Result<(), PersonError> {
-        let Some(held) = there.held() else {
-            return Ok(());
-        };
-        let (channel, own) = (self.channel()?, identity.public_key());
-        let mine = entries::author_entry(conn, &channel, &refused.slot, &own)?;
-        let by_own_key = refused.author == own;
-        let took_the_place = match by_own_key {
-            // Another entry than this device's last, and no older one.
-            true => mine.as_ref().is_none_or(|mine| {
-                refused.rev >= mine.entry.rev && refused.id() != mine.entry.id()
-            }),
-            false => {
-                let its_last = there.said_by(&refused.author);
-                its_last.is_some_and(|its| refused.rev >= its.rev)
-            }
-        };
-        if !took_the_place {
-            return Ok(());
-        }
-        if !by_own_key && there.said_by(&own).is_some() {
-            // It can be one that was carried, and passed over at each relay for
-            // the entry that is gone from there.
-            if let Some(mine) = mine
-                && mine.seq <= kept_rows::carried_up_to(conn)?
-            {
-                kept_rows::sent_after_all(conn, &channel, mine.seq, true)?;
-            }
-            return Ok(());
-        }
-        // A relay takes nothing of this key's below what it has of it.
-        let above = by_own_key.then_some(refused.rev);
-        self.writes(conn, identity, held, above, now)?;
-        Ok(())
-    }
-
-    /// Store `entry`, which [`Self::at_the_door`] takes. The store keeps the last
-    /// entry of each key. Where that key's last one here says another thing, it
-    /// makes way: there are two that write with one key, and what counts goes by
-    /// no revision. Of this device's own key, which a relay takes nothing of below
-    /// the last, the device writes it above.
-    pub(crate) fn stores(
-        &self,
-        conn: &Connection,
-        identity: &NodeIdentity,
-        entry: &CheckedEntry,
-        now: i64,
-    ) -> Result<Outcome, PersonError> {
-        let (channel, slot) = (self.channel()?, &entry.slot);
-        let last = entries::author_entry(conn, &channel, slot, &entry.author)?;
-        let came = version_of(entry, entry.open(self.secret)?, self.number);
-        if let (Some(last), Some(came)) = (last, came)
-            && last.entry.rev >= entry.rev
-        {
-            let says = last.entry.check()?.open(self.secret).ok();
-            if says.is_none_or(|says| says.value != came.value) {
-                if entry.author == identity.public_key() {
-                    self.writes(conn, identity, &came, None, now)?;
-                    return Ok(Outcome::Stored);
-                }
-                entries::remove_author_row(conn, &channel, slot, &entry.author, &[])?;
-            }
-        }
-        Ok(entries::store(conn, entry, now)?)
-    }
-
-    /// The store took `entry`: it is noted as an arrival from the device whose
-    /// opener wrote it, for the cut of a removal ([`cut_of`]). An opener's record,
-    /// and what the phrase wrote, come from no device that can be removed.
-    pub(crate) fn arrives(
-        &self,
-        conn: &Connection,
         entry: &CheckedEntry,
         generation: &Change,
-        before: &Before,
         now: i64,
-    ) -> Result<(), PersonError> {
-        let inside = entry.open(self.secret)?;
-        match writer(&self.phrase_key, &inside.name, &inside.value) {
-            Some(from) => arrivals::noted_by_its_word(
-                conn,
-                &from,
-                entry,
-                self.secret,
-                generation,
-                before,
-                now,
-            ),
-            None => Ok(()),
+    ) -> Result<Outcome, PersonError> {
+        let held = self.held(conn, &entry.slot)?;
+        let stored = entries::store(conn, entry, now)?;
+        let came = read(&self.phrase_key, self.secret, self.number, entry);
+        let (Outcome::Stored, Some((version, stands))) = (stored, came) else {
+            return Ok(stored);
+        };
+        let again = |held: &Held| stands.is_sealed_again(&held.stands);
+        if !held.as_ref().is_some_and(again) {
+            let before = held.as_ref().map(|held| &*held.entry);
+            arrivals::noted_by_who_set_it(conn, &stands.by, entry, generation, before, now)?;
         }
+        self.settles(conn, identity, &entry.slot, &version, now)?;
+        Ok(stored)
     }
 
-    /// The store has something new in `slot` that counts there. What others signed
-    /// that says another thing goes from it. Where this device's own last entry
-    /// says another, and is read above, the device writes what counts over it.
-    pub(crate) fn settles(
+    /// The store has `version` in `slot`, and it counts there. What others signed
+    /// before goes from the store. Where this device's own last entry is read above
+    /// it, the device writes `version` over that.
+    fn settles(
         &self,
         conn: &Connection,
         identity: &NodeIdentity,
         slot: &[u8; 32],
+        version: &Version,
         now: i64,
     ) -> Result<(), PersonError> {
         let (channel, own) = (self.channel()?, identity.public_key());
-        let there = self.in_slot(conn, slot)?;
-        let Some(held) = there.held() else {
-            return Ok(());
-        };
-        let (mut top, mut own_other) = (0, None);
         for entry in entries::slot_entries(conn, &channel, slot)? {
-            if there.said_by(&entry.author).is_some() {
-                top = top.max(entry.rev);
-            } else if entry.author == own {
-                own_other = Some(entry.rev);
-            } else {
+            let is_own = entry.author == own;
+            if entry.author == version.entries[0].author || (is_own && entry.rev < version.rev) {
+                continue;
+            }
+            // Where nothing goes above its own, it goes too: no relay takes anything
+            // of this key's there until the next change.
+            if !is_own || !self.writes(conn, identity, version, None, now)? {
                 entries::remove_author_row(conn, &channel, slot, &entry.author, &[])?;
             }
-        }
-        if own_other.is_some_and(|own| own >= top)
-            && !self.writes(conn, identity, held, None, now)?
-        {
-            // Nothing goes above it. No relay takes anything of this key's there
-            // until the next change, and the store reads what counts.
-            entries::remove_author_row(conn, &channel, slot, &own, &[])?;
         }
         Ok(())
     }
@@ -402,6 +309,28 @@ impl<'a> Lock<'a> {
         Ok(true)
     }
 
+    /// Write `version`, which counts over what is `held` under its name, **above
+    /// that**: so no other device has an entry of its own that is read above it, and none
+    /// writes it once more. Above this device's own last entry alone where the other stands
+    /// at the top of the band. Returns whether there was a revision for it.
+    fn writes_over(
+        &self,
+        conn: &Connection,
+        identity: &NodeIdentity,
+        version: &Version,
+        held: Option<&Held>,
+        now: i64,
+    ) -> Result<bool, PersonError> {
+        let slot = self.slot_of(&version.name)?;
+        let above = held.map(|held| held.version.rev);
+        let written = self.writes(conn, identity, version, above, now)?
+            || self.writes(conn, identity, version, None, now)?;
+        if written && let Some(mine) = self.held(conn, &slot)? {
+            self.settles(conn, identity, &slot, &mine.version, now)?;
+        }
+        Ok(written)
+    }
+
     /// Whether there is a place for one more name of the lock's, in `slot`: they
     /// have `SECRETS_LOCKED_MAX` above those that any name can have, so no flood
     /// of others keeps one out.
@@ -409,6 +338,27 @@ impl<'a> Lock<'a> {
         let channel = self.channel()?;
         Ok(entries::slot_is_held(conn, &channel, slot)?
             || entries::slots_held(conn, &channel)? < SECRETS_HELD_MAX + SECRETS_LOCKED_MAX)
+    }
+
+    /// Everything that counts under a name of the lock's, those held longest first.
+    fn all(&self, conn: &Connection) -> Result<Vec<Held>, PersonError> {
+        let mut all = Vec::new();
+        for slot in entries::channel_slots(conn, &self.channel()?)? {
+            all.extend(self.held(conn, &slot)?);
+        }
+        Ok(all)
+    }
+
+    /// Whom a value is sealed to now, of `all`: each opener that is the person's own,
+    /// or whose device counts.
+    fn openers(&self, all: &[Held]) -> Vec<Opener> {
+        let counts = |stands: &Stands| stands.is_the_persons || self.counting.counts(&stands.by);
+        let read = |one: &Held| {
+            let bytes = one.version.value.bytes();
+            Opener::read(&self.phrase_key, &one.version.name, bytes)
+        };
+        let of_one = all.iter().filter(|one| counts(&one.stands));
+        of_one.filter_map(read).collect()
     }
 }
 
@@ -428,246 +378,234 @@ fn say_in_the_log(judged: &Judged, entry: &CheckedEntry, now: i64) {
     }
 }
 
-/// The device whose opener wrote the value `value`, by its own word.
-fn writer(phrase_key: &[u8; 32], name: &str, value: &Value) -> Option<[u8; 32]> {
-    stands_by(phrase_key, name, value)?
-}
-
-/// Whether `value` stands under `name`, and then the device whose opener wrote it:
-/// `None` for an opener's record, and for what the phrase wrote.
-fn stands_by(phrase_key: &[u8; 32], name: &str, value: &Value) -> Option<Option<[u8; 32]>> {
-    if name.starts_with(SECRET_OPENER_PREFIX) {
-        return Opener::read(phrase_key, name, value.bytes()).map(|_| None);
-    }
-    let native = Native::read(phrase_key, name, value.bytes())?;
-    Some(native.writer().device().copied())
-}
-
-/// Whose opener wrote what the entries of a channel say, for the channel of the
-/// lock's names. Of any other it says nothing.
-pub(crate) struct Writers(Option<[u8; 32]>);
-
-impl Writers {
-    /// `name` is the channel's.
-    pub(crate) fn of(conn: &Connection, name: Option<&str>) -> Result<Self, PersonError> {
-        let held = match name {
-            Some(SECRETS_CHANNEL_NAME) => held(conn)?,
-            _ => None,
-        };
-        Ok(Self(held.map(|held| held.following.phrase_key)))
-    }
-
-    /// The device whose opener wrote the value in `entry`.
-    pub(crate) fn writer(&self, secret: &[u8; 32], entry: &CheckedEntry) -> Option<[u8; 32]> {
-        let phrase_key = self.0.as_ref()?;
-        let inside = entry.open(secret).ok()?;
-        writer(phrase_key, &inside.name, &inside.value)
-    }
-
-    /// Add to `versions`, which a command or a recovery read in the change `read` by
-    /// the signers of the entries, what stands there under the lock's names **whoever
-    /// signed the entry.** `takes` says whether it is wanted, by the device whose
-    /// opener wrote it: `None` for an opener's record, and for what the phrase wrote.
-    ///
-    /// At a change the first device to carry a value signs it, and the others hold
-    /// theirs back. So the only entry of an honest value can be that of a thief, and
-    /// the only entry of his that of an honest device.
-    ///
-    /// It checks signatures, for thousands of entries where a thief wrote them, and
-    /// needs no store for it.
-    pub(crate) fn adds(
-        &self,
-        read: &Generation,
-        versions: &mut Vec<Version>,
-        takes: impl Fn(Option<&[u8; 32]>) -> bool,
-    ) {
-        let Some(phrase_key) = &self.0 else {
-            return;
-        };
-        for one in also_there(&read.entries, &read.secret, read.number, |_| true, None) {
-            let is_it = |it: &Version| it.name == one.name && it.value == one.value;
-            if versions.iter().any(is_it) {
-                continue;
-            }
-            let stands = stands_by(phrase_key, &one.name, &one.value);
-            if stands.is_some_and(|by| takes(by.as_ref())) {
-                versions.push(one);
-            }
-        }
-    }
-}
-
-/// The keys that the cut judges, and the chains that it reads.
-type BroughtBy<'a> = (Vec<[u8; 32]>, Vec<Option<&'a [Link]>>);
-
-/// Who brought `version`, of the channel of `name`, for the cut of a carry by
-/// command ([`Cuts::leaves_out`]): the keys that signed its entries, and their
-/// chains. **Of a value of the lock's it is the device whose opener wrote it,** and
-/// no chain.
-pub(crate) fn brought_by<'a>(
-    conn: &Connection,
-    name: &str,
-    version: &'a Version,
-) -> Result<BroughtBy<'a>, PersonError> {
-    let held = match is_of(name, version) {
-        true => held(conn)?,
-        false => None,
-    };
-    if let Some(held) = held {
-        let writer = writer(&held.following.phrase_key, &version.name, &version.value);
-        return Ok((writer.into_iter().collect(), Vec::new()));
-    }
-    let entries = version.entries.iter();
-    let chains = entries.clone().map(|one| one.chain.as_deref());
-    Ok((entries.map(|one| one.author).collect(), chains.collect()))
+/// Whether the door refused an entry for a date more than a day ahead.
+pub(crate) fn is_dated_ahead(taken: &crate::take::Taken) -> bool {
+    use crate::take::Taken::Refused;
+    matches!(taken, Refused(NotTaken::OfTheLock(Judged::NotYet { .. })))
 }
 
 // ── At a change of devices ───────────────────────────────────────────
+
+/// What counts in `slot` of the channel whose secret is `secret`, which this device
+/// leaves, and what it says. `None` where that is not the lock's.
+fn left_in(
+    conn: &Connection,
+    phrase_key: &[u8; 32],
+    secret: &[u8; 32],
+    slot: &[u8; 32],
+) -> Result<Option<(Version, Stands)>, PersonError> {
+    let stored = entries::slot_entries(conn, &derive::channel_id(secret)?, slot)?;
+    let all = stored.iter().filter_map(|entry| {
+        let version = arrivals::version_of(entry, secret).ok()??;
+        let stands = Stands::read(phrase_key, &version.name, &version.value)?;
+        is_judged(&version.name).then_some((version, stands))
+    });
+    Ok(all.max_by_key(|(_, stands)| stands.place))
+}
 
 /// What the cut of a removal leaves of `slot`, of the channel whose secret is
 /// `secret`, where it holds a value or an opener (decision 2026-10-24 (removal),
 /// rule 7). `None` for any other slot, and `Some(None)` where nothing is cut.
 ///
-/// **It goes by whose opener wrote the value,** and by no signature on an entry
-/// ([`arrivals::noted_by_its_word`]). What the removed device's opener set in its
-/// last ten minutes is taken back, to the value from before it. What another set
-/// over that stays: a person who loses a laptop sets new values first, and then
-/// removes it.
+/// **It goes by who set the value,** and by no signature on an entry. What a removed
+/// device set, where it came here in its last ten minutes, is taken back, to the value
+/// from before it. What another device set over that stays.
 pub(crate) fn cut_of(
     conn: &Connection,
     cuts: &Cuts,
     secret: &[u8; 32],
     slot: &[u8; 32],
-    (events, dropped): (&[Stored], &[Dropped]),
+    events: &[Stored],
 ) -> Result<Option<Option<FileCut>>, PersonError> {
-    let Some(held) = held(conn)? else {
+    let Some(following) = held(conn)?.map(|held| held.following) else {
         return Ok(None);
     };
-    let phrase_key = held.following.phrase_key;
-    let mut there: Vec<Version> = Vec::new();
-    for entry in entries::slot_entries(conn, &derive::channel_id(secret)?, slot)? {
-        there.extend(arrivals::version_of(&entry, secret)?.filter(is_the_locks));
-    }
-    let values = there.iter().map(|one| &one.value);
-    let name = there.first().map(|one| one.name.as_str());
-    let Some(at) = name.and_then(|name| which_counts(&phrase_key, name, values)) else {
+    let phrase_key = &following.phrase_key;
+    let Some((_, stands)) = left_in(conn, phrase_key, secret, slot)? else {
         return Ok(None);
-    };
-    let by = |version: &Version| writer(&phrase_key, &version.name, &version.value);
-    // Whether what the device `by` wrote, and came here so, is cut.
-    let is_cut = |by: Option<[u8; 32]>, generation: Change, at: i64| {
-        let cut = by.and_then(|by| cuts.of_key(&by));
-        cut.is_some_and(|cut| cuts.cuts(cut, &generation, at))
     };
     // Back from what counts, one value at a time, for as long as each is cut.
-    let mut writer = by(&there[at]);
-    let mut left = None;
-    let kept = events.iter().map(|event| {
-        let signed = |by: &[u8; 32]| {
+    let (mut by, mut left) = (Some(stands.by), None);
+    for event in events.iter().rev() {
+        let its = by.filter(|by| {
             let signer = Link::signer_of(by);
             event.arrivals.iter().any(|one| one.signer == signer)
-        };
-        let (place, change) = (Some(event.place), (event.number, event.hash));
-        (Some(signed), place, change, event.stored_at, &event.before)
-    });
-    let kept: Vec<_> = kept.collect();
-    let went = dropped.iter().map(|went| {
-        let change = (went.number, went.hash);
-        (None, None, change, went.newest_at, &went.before)
-    });
-    for (signed, place, change, at, before) in went.chain(kept).rev() {
-        let is_its = match (&signed, &writer) {
-            (Some(signed), Some(by)) => signed(by),
-            (None, _) => true,
-            (_, None) => false,
-        };
-        if !is_its || !is_cut(writer, change, at) {
+        });
+        let cut = its.and_then(|by| cuts.of_key(&by));
+        if !cut.is_some_and(|cut| cuts.cuts(cut, &(event.number, event.hash), event.stored_at)) {
             break;
         }
-        let target = match before {
+        let target = match &event.before {
             Some(before) => arrivals::version_of(before, secret)?,
             None => None,
         };
-        writer = target.as_ref().and_then(by);
+        let stands = target
+            .as_ref()
+            .and_then(|it| Stands::read(phrase_key, &it.name, &it.value));
+        by = stands.map(|stands| stands.by);
+        let (place, at) = (Some(event.place), event.stored_at);
         left = Some(FileCut { place, at, target });
     }
     Ok(Some(left))
 }
 
-/// What of the lock's goes along to the change of `statement`, as the carry asks
-/// of each version (`Carry::channel`), those held longest first. `None` for a
-/// name that is not the lock's.
+/// The names of the lock's that go along to the change of `statement` from the channel
+/// whose secret is `secret`, of which the cut leaves `cut` ([`cut_of`]): at most
+/// `SECRETS_MAX` values, and as many removed names.
 ///
-/// - **A value goes along whoever signed it,** also a device that is removed now:
-///   it stands by the phrase's key alone (rule 1). What such a device's opener set
-///   in its last ten minutes is cut ([`cut_of`]). At most `SECRETS_MAX`, removed
-///   ones among them.
+/// - **A value goes along whoever set it,** also a device that is removed now: it
+///   stands by the phrase's key alone (rule 1). What the devices that stay have set
+///   goes first, and then the rest, each held longest first. So a stolen device that
+///   filled the places pushes out nothing of theirs.
 /// - **An opener goes along where its device stays,** and the person's own always
 ///   does (rule 3). This is where a removal takes one out.
-pub(crate) fn goes_along(statement: &Statement) -> impl Fn(&Version) -> Option<bool> + '_ {
-    let (values, openers) = (Cell::new(0), Cell::new(0));
-    let one_more = |of: &Cell<usize>, most: usize| {
-        of.set(of.get() + 1);
-        of.get() <= most
-    };
-    move |version| {
-        if !is_judged(&version.name) {
-            return None;
-        }
-        let bytes = version.value.bytes();
-        let phrase_key = &statement.phrase_key;
-        Some(match version.name.starts_with(SECRET_OPENER_PREFIX) {
-            true => {
-                let opener = Opener::read(phrase_key, &version.name, bytes);
-                let stays = |device: &[u8; 32]| statement.lists(device);
-                opener.is_some_and(|one| one.word().device().is_none_or(stays))
-                    && one_more(&openers, SECRET_OPENERS_MAX)
-            }
-            false => {
-                Native::read(phrase_key, &version.name, bytes).is_some()
-                    && one_more(&values, SECRETS_MAX)
-            }
-        })
+pub(crate) fn goes_along(
+    conn: &Connection,
+    secret: &[u8; 32],
+    statement: &Statement,
+    cut: &BTreeMap<[u8; 32], FileCut>,
+) -> Result<BTreeSet<String>, PersonError> {
+    let phrase_key = &statement.phrase_key;
+    let mut all = Vec::new();
+    for slot in entries::channel_slots(conn, &derive::channel_id(secret)?)? {
+        let left = match cut.get(&slot).map(|cut| cut.target.as_ref()) {
+            Some(target) => target.and_then(|it| {
+                let stands = Stands::read(phrase_key, &it.name, &it.value)?;
+                Some((it.clone(), stands))
+            }),
+            None => left_in(conn, phrase_key, secret, &slot)?,
+        };
+        all.extend(left.map(|(version, stands)| {
+            let stays = statement.lists(&stands.by) || stands.by == *phrase_key;
+            (version.name, stands, stays)
+        }));
     }
+    all.sort_by_key(|(_, _, stays)| !stays);
+    let mut goes: BTreeMap<What, BTreeSet<String>> = BTreeMap::new();
+    for (name, stands, stays) in all {
+        let (what, goes) = (stands.what, goes.entry(stands.what).or_default());
+        let has_room = match what {
+            What::Opener => (stays || stands.is_the_persons) && goes.len() < SECRET_OPENERS_MAX,
+            What::Value | What::Removed => goes.len() < SECRETS_MAX,
+        };
+        if has_room {
+            goes.insert(name);
+        }
+    }
+    Ok(goes.into_values().flatten().collect())
 }
 
 // ── A carry by command, and the look of a recovery ───────────────────
-
-/// What else than `current` stands under a name of the lock's among `held`, entries
-/// that a relay handed. A slot is read by its revisions, and
-/// what counts can stand below an old value, or below what nobody signed. So a
-/// carry judges each ([`brought`]).
-pub(crate) fn also_there(
-    held: &[CheckedEntry],
-    secret: &[u8; 32],
-    number: u64,
-    reads: impl Fn(&[u8; 32]) -> bool,
-    current: Option<&Version>,
-) -> Vec<Version> {
-    let mut others: Vec<Version> = held
-        .iter()
-        .filter(|entry| reads(&entry.author))
-        .filter_map(|entry| version_of(entry, entry.open(secret).ok()?, number))
-        .filter(is_the_locks)
-        .collect();
-    // Those of the current version are in it.
-    others.retain(|one| {
-        let is_it = |it: &Version| it.rev == one.rev && it.value == one.value;
-        !current.is_some_and(is_it)
-    });
-    others
-}
-
-/// Whether `version` can be one of the lock's: no text and no delete is. A memory
-/// file can be under such a name, and is a text.
-fn is_the_locks(version: &Version) -> bool {
-    is_judged(&version.name) && matches!(version.value, Value::Other(_))
-}
 
 /// Whether `version`, of the channel of `name`, is one that the lock judges.
 pub(crate) fn is_of(name: &str, version: &Version) -> bool {
     name == SECRETS_CHANNEL_NAME && is_judged(&version.name)
 }
+
+/// A value that a device set, or an opener, as a relay had it ([`last_set`]).
+pub(crate) struct Set {
+    pub(crate) version: Version,
+    pub(crate) stands: Stands,
+    /// The change that it was read in.
+    pub(crate) read_in: Option<Change>,
+}
+
+/// What `read_there` has under the lock's names, where that is the channel of `name`, which a
+/// command or a recovery read at the relays in changes that were left: of each device
+/// the last value that it set under each name in each change, **whoever signed the
+/// entry.** The latest first, so each that comes in stands over the ones behind it. What
+/// does not stand, or is dated ahead, is left.
+///
+/// A slot is read by its revisions anywhere else. What counts here can stand below an
+/// old value, or below what nobody signed. The store is let go before the signatures are
+/// checked: a thief can have written thousands.
+pub(crate) fn last_set(
+    conn: impl Deref<Target = Connection>,
+    name: &str,
+    read_there: &[Generation],
+    agreed: Option<i64>,
+) -> Result<Vec<Set>, PersonError> {
+    let Some(held) = held(&conn)?.filter(|_| name == SECRETS_CHANNEL_NAME) else {
+        return Ok(Vec::new());
+    };
+    drop(conn);
+    let phrase_key = held.following.phrase_key;
+    let mut all = Vec::new();
+    for of in read_there {
+        for entry in &of.entries {
+            let stands = read(&phrase_key, &of.secret, of.number, entry);
+            all.extend(stands.map(|(version, stands)| Set {
+                version,
+                stands,
+                read_in: of.change,
+            }));
+        }
+    }
+    all.retain(|one| judge(Some(&one.stands), None, agreed) == Judged::Later);
+    all.sort_by_key(|one| std::cmp::Reverse(one.stands.place));
+    let mut seen = BTreeSet::new();
+    all.retain(|one| seen.insert((one.version.name.clone(), one.stands.by, one.read_in)));
+    Ok(all)
+}
+
+/// Judge `version`, which a carry read in the channel of `name`, in an earlier
+/// change at a relay, and bring it in where it counts, as this device's own
+/// entry; or with no `identity` only say what would become of it. `None` where
+/// that is not the lock's to say.
+///
+/// - **What a removed device set stays out by itself** ([`Rule::Counts`]): the cut goes
+///   by who set it, but for the devices `named`. A person asks for it with the phrase,
+///   and then it comes in only where there is nothing ([`Rule::EmptySlots`]).
+/// - Else the judge says it, and not whether the channel has the name: a value that is
+///   later than the one held comes in.
+/// - An opener whose device does not count stays out.
+pub(crate) fn brought(
+    conn: &Connection,
+    identity: Option<&NodeIdentity>,
+    (name, version, rule): (&str, &Version, Rule),
+    named: &[[u8; 32]],
+    when: When,
+) -> Result<Option<Brought>, PersonError> {
+    if !is_of(name, version) {
+        return Ok(None);
+    }
+    let standing = Standing::to_write(conn)?;
+    let secret = standing.name_secret(conn, name)?;
+    let lock = Lock::of(&standing, &secret);
+    let Some(stands) = Stands::read(&lock.phrase_key, &version.name, &version.value) else {
+        return Ok(Some(Brought::Held));
+    };
+    if let Rule::Counts(read_in) = rule {
+        let (cuts, by) = (Cuts::read(conn)?, [stands.by]);
+        if cuts.leaves_out(&by, &version.name, &[], read_in.as_ref(), when.now, named) {
+            return Ok(Some(Brought::Cut));
+        }
+    }
+    let slot = lock.slot_of(&version.name)?;
+    let held = lock.held(conn, &slot)?;
+    let of_none =
+        stands.what == What::Opener && !stands.is_the_persons && !lock.counting.counts(&stands.by);
+    let judged = judge(
+        Some(&stands),
+        held.as_ref().map(|held| &held.stands),
+        when.agreed,
+    );
+    if of_none || judged != Judged::Later || !lock.has_place(conn, &slot)? {
+        return Ok(Some(Brought::Held));
+    }
+    if held.is_some() && rule == Rule::EmptySlots {
+        return Ok(Some(Brought::Above));
+    }
+    let Some(identity) = identity else {
+        return Ok(Some(Brought::Carried));
+    };
+    match lock.writes_over(conn, identity, version, held.as_ref(), when.now)? {
+        true => Ok(Some(Brought::Carried)),
+        false => Ok(Some(Brought::Higher)),
+    }
+}
+
+// ── What a removal reminds of ────────────────────────────────────────
 
 /// Whether `entry`, of the channel whose secret is `secret`, is under a name that is
 /// not the lock's. So is one that nobody can read.
@@ -688,153 +626,6 @@ pub(crate) fn has_another(conn: &Connection, secret: &[u8; 32]) -> Result<bool, 
     Ok(false)
 }
 
-/// What sets two versions of one name apart where a carry takes the newest of each
-/// name: under a name of the lock's nothing but the judge says which that is.
-pub(crate) fn apart(version: &Version) -> Option<[u8; 32]> {
-    is_the_locks(version)
-        .then(|| version.value.hash())
-        .flatten()
-}
-
-/// Of `versions`, read of the channel of `name`, those that a person is shown and
-/// that are taken for them: under each name of the lock's the one that counts.
-/// Everything else is as it was.
-pub(crate) fn one_of_each<T>(
-    conn: &Connection,
-    name: &str,
-    versions: Vec<(Version, T)>,
-    agreed: Option<i64>,
-) -> Result<Vec<(Version, T)>, PersonError> {
-    let Some(held) = held(conn)?.filter(|_| name == SECRETS_CHANNEL_NAME) else {
-        return Ok(versions);
-    };
-    let phrase_key = held.following.phrase_key;
-    let comes = |(one, _): &(Version, T)| {
-        judge(&phrase_key, &one.name, &one.value, None, agreed) == Judged::Later
-    };
-    let mut of_a_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for (at, one) in versions.iter().enumerate() {
-        if is_judged(&one.0.name) && comes(one) {
-            of_a_name.entry(&one.0.name).or_default().push(at);
-        }
-    }
-    let counts = |(name, all): (&str, Vec<usize>)| {
-        let values = all.iter().map(|at| &versions[*at].0.value);
-        Some(all[which_counts(&phrase_key, name, values)?])
-    };
-    let counts: BTreeSet<usize> = of_a_name.into_iter().filter_map(counts).collect();
-    let mut at = 0..versions.len();
-    Ok(versions
-        .into_iter()
-        .filter(|(one, _)| {
-            let counts = at.next().is_some_and(|at| counts.contains(&at));
-            counts || !is_judged(&one.name)
-        })
-        .collect())
-}
-
-/// Judge `version`, which a carry read in the channel of `name`, in an earlier
-/// change at a relay, and bring it in where it counts, as this device's own
-/// entry; or with no `identity` only say what would become of it. `None` where
-/// that is not the lock's to say.
-///
-/// **It goes by the judge, and not by whether the channel has the name:** a value
-/// that is later than the one held comes in. But what a removed device signed,
-/// which a person asks for with the phrase, comes in only where there is nothing
-/// ([`Rule::EmptySlots`]). An opener whose device does not count stays out.
-pub(crate) fn brought(
-    conn: &Connection,
-    identity: Option<&NodeIdentity>,
-    (name, version, rule): (&str, &Version, Rule),
-    (standing, secret): (&Standing, &[u8; 32]),
-    when: When,
-) -> Result<Option<Brought>, PersonError> {
-    if !is_of(name, version) {
-        return Ok(None);
-    }
-    let lock = Lock::of(standing, secret);
-    let slot = lock.slot_of(&version.name)?;
-    let there = lock.in_slot(conn, &slot)?;
-    if lock.judges(version, there.held(), when.agreed) != Judged::Later {
-        return Ok(Some(Brought::Held));
-    }
-    let opener = Opener::read(&lock.phrase_key, &version.name, version.value.bytes());
-    let device = opener
-        .as_ref()
-        .and_then(|opener| opener.word().device().copied());
-    if device.is_some_and(|device| !standing.counting.counts(&device)) {
-        return Ok(Some(Brought::Held));
-    }
-    if there.held().is_some() && rule == Rule::EmptySlots {
-        return Ok(Some(Brought::Above));
-    }
-    if there.held().is_none() && !lock.has_place(conn, &slot)? {
-        return Ok(Some(Brought::Held));
-    }
-    let Some(identity) = identity else {
-        return Ok(Some(Brought::Carried));
-    };
-    if !lock.writes(conn, identity, version, None, when.now)? {
-        return Ok(Some(Brought::Higher));
-    }
-    lock.settles(conn, identity, &slot, when.now)?;
-    Ok(Some(Brought::Carried))
-}
-
-/// A value that the cut kept out of a recovery, since the opener of a device that it
-/// takes nothing from wrote it: who stole an opener can date a value as they like.
-/// `cordelia sync carry :secrets --from` that device brings it in, on the person's
-/// yes, where there is no other under its name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LeftOut {
-    pub(crate) name: String,
-    /// When it says that it was set.
-    pub(crate) date: u64,
-    pub(crate) by: [u8; 32],
-    /// Whether an earlier one, of another device, came in.
-    pub(crate) has_another: bool,
-}
-
-/// Of `cut`, which the cut kept out of a recovery, what a person is to hear of, once
-/// the rest came in: of each device the last value that it wrote under each name,
-/// where that would count beside what is held here.
-pub(crate) fn left_out(
-    conn: &Connection,
-    cut: Vec<Version>,
-    when: When,
-) -> Result<Vec<LeftOut>, PersonError> {
-    let standing = Standing::to_write(conn)?;
-    let secret = standing.name_secret(conn, SECRETS_CHANNEL_NAME)?;
-    let lock = Lock::of(&standing, &secret);
-    let mut of_each: BTreeMap<[u8; 32], Vec<(Version, ())>> = BTreeMap::new();
-    for one in cut {
-        if let Some(by) = writer(&lock.phrase_key, &one.name, &one.value) {
-            of_each.entry(by).or_default().push((one, ()));
-        }
-    }
-    // By this machine's clock where no other is known: it is only told.
-    let agreed = when.agreed.or(Some(when.now));
-    let mut left = Vec::new();
-    for (by, wrote) in of_each {
-        for (one, ()) in one_of_each(conn, SECRETS_CHANNEL_NAME, wrote, agreed)? {
-            let there = lock.in_slot(conn, &lock.slot_of(&one.name)?)?;
-            let native = Native::read(&lock.phrase_key, &one.name, one.value.bytes());
-            if let Some(native) = native
-                && lock.judges(&one, there.held(), agreed) == Judged::Later
-            {
-                left.push(LeftOut {
-                    date: native.date(),
-                    name: one.name,
-                    by,
-                    has_another: there.held().is_some(),
-                });
-            }
-        }
-    }
-    left.sort_by(|one, other| (&one.name, one.by).cmp(&(&other.name, other.by)));
-    Ok(left)
-}
-
 // ── What the commands call ───────────────────────────────────────────
 
 /// What became of a record that this device was to keep ([`keep`]).
@@ -845,6 +636,12 @@ pub enum Kept {
     Not(Judged),
     /// There are as many values, or as many openers, as there can be.
     NoRoom,
+    /// It has a copy for an opener that [`openers`] does not name now: a device was
+    /// removed since they were asked for.
+    ForAnother,
+    /// A newer version of Cordelia set the value that is held, and it asks for
+    /// something before it opens that this version does not know (rule 5).
+    OfALaterVersion,
     /// No revision is left under the name until the next change of devices.
     OutOfReach,
 }
@@ -853,6 +650,8 @@ pub enum Kept {
 /// value's, or a removed one's, or an opener's (`cordelia_crypto::native_lock`).
 /// Whoever made it held the opener's seed or the phrase. This device judges it as
 /// one that comes from anywhere.
+///
+/// Values are counted alone: a name that was removed makes room for another.
 pub fn keep(
     conn: &Connection,
     identity: &NodeIdentity,
@@ -865,65 +664,61 @@ pub fn keep(
         let secret = standing.name_secret(conn, SECRETS_CHANNEL_NAME)?;
         let lock = Lock::of(&standing, &secret);
         let slot = lock.slot_of(name)?;
-        let there = lock.in_slot(conn, &slot)?;
-        let mut version = Version {
+        let value = Value::Other(record);
+        let stands = is_judged(name).then(|| Stands::read(&lock.phrase_key, name, &value));
+        let stands = stands.flatten();
+        let held = lock.held(conn, &slot)?;
+        let judged = judge(
+            stands.as_ref(),
+            held.as_ref().map(|held| &held.stands),
+            when.agreed,
+        );
+        let (Judged::Later, Some(stands)) = (judged, stands) else {
+            return Ok(Kept::Not(judged));
+        };
+        let native = |value| Native::read(&lock.phrase_key, name, Value::bytes(value));
+        let over = held.as_ref().and_then(|held| native(&held.version.value));
+        if over.is_some_and(|over| over.is_of_a_later_version()) {
+            return Ok(Kept::OfALaterVersion);
+        }
+        let all = lock.all(conn)?;
+        let openers = lock.openers(&all);
+        let is_named = |to: &[u8; 32]| openers.iter().any(|one| one.word().opener() == to);
+        if native(&value).is_some_and(|it| !it.sealed_to().all(is_named)) {
+            return Ok(Kept::ForAnother);
+        }
+        let others = all.iter().filter(|one| one.version.name != name);
+        let most = match stands.what {
+            What::Value => SECRETS_MAX,
+            What::Opener => SECRET_OPENERS_MAX,
+            What::Removed => usize::MAX,
+        };
+        let of_its_kind = match stands.what {
+            What::Opener => openers.len(),
+            what => others.filter(|one| one.stands.what == what).count(),
+        };
+        if held
+            .as_ref()
+            .is_none_or(|held| held.stands.what != stands.what)
+            && of_its_kind >= most
+        {
+            return Ok(Kept::NoRoom);
+        }
+        let version = Version {
             rev: 0,
             name: name.into(),
-            value: Value::Other(record),
+            value,
             entries: vec![VersionEntry {
                 id: [0; 32],
                 author: identity.public_key(),
                 chain: Some(Vec::new()),
             }],
         };
-        match lock.judges(&version, there.held(), when.agreed) {
-            Judged::Later => {}
-            judged => return Ok(Kept::Not(judged)),
+        match lock.writes_over(conn, identity, &version, held.as_ref(), when.now)? {
+            true => Ok(Kept::Yes),
+            false => Ok(Kept::OutOfReach),
         }
-        match there.held() {
-            Some(over) => {
-                let from = &over.entries[0];
-                let chain = chain::written_over(&over.value, &from.author, from.chain.as_deref());
-                version.entries[0].chain = Some(chain);
-            }
-            None => {
-                let (prefix, most) = match name.starts_with(SECRET_OPENER_PREFIX) {
-                    true => (SECRET_OPENER_PREFIX, SECRET_OPENERS_MAX),
-                    false => (SECRET_VALUE_PREFIX, SECRETS_MAX),
-                };
-                if under(conn, &lock, prefix)?.len() >= most {
-                    return Ok(Kept::NoRoom);
-                }
-            }
-        }
-        if !lock.writes(conn, identity, &version, None, when.now)? {
-            return Ok(Kept::OutOfReach);
-        }
-        lock.settles(conn, identity, &slot, when.now)?;
-        Ok(Kept::Yes)
     })
-}
-
-/// What counts under each name of the lock's that begins with `prefix`. Of an
-/// opener only one whose device counts, or that is the person's own.
-fn under(
-    conn: &Connection,
-    lock: &Lock<'_>,
-    prefix: &str,
-) -> Result<BTreeMap<String, Vec<u8>>, PersonError> {
-    let mut all = BTreeMap::new();
-    for slot in entries::channel_slots(conn, &lock.channel()?)? {
-        let there = lock.in_slot(conn, &slot)?;
-        let Some(held) = there.held().filter(|held| held.name.starts_with(prefix)) else {
-            continue;
-        };
-        let opener = Opener::read(&lock.phrase_key, &held.name, held.value.bytes());
-        let counts = |device: &[u8; 32]| lock.counting.counts(device);
-        if opener.is_none_or(|one| one.word().device().is_none_or(counts)) {
-            all.insert(held.name.clone(), held.value.bytes().to_vec());
-        }
-    }
-    Ok(all)
 }
 
 /// The record that counts under `name`, as this device holds it.
@@ -931,15 +726,8 @@ pub fn record(conn: &Connection, name: &str) -> Result<Option<Vec<u8>>, PersonEr
     let standing = Standing::of(conn)?;
     let secret = standing.name_secret(conn, SECRETS_CHANNEL_NAME)?;
     let lock = Lock::of(&standing, &secret);
-    let there = lock.in_slot(conn, &lock.slot_of(name)?)?;
-    Ok(there.held().map(|held| held.value.bytes().to_vec()))
-}
-
-/// The secret of the channel `:secrets`, in the generation applied: for a test
-/// that writes there as another program would.
-#[doc(hidden)]
-pub fn channel_secret(conn: &Connection) -> Result<[u8; 32], PersonError> {
-    Standing::of(conn)?.name_secret(conn, SECRETS_CHANNEL_NAME)
+    let held = lock.held(conn, &lock.slot_of(name)?)?;
+    Ok(held.map(|held| held.version.value.bytes().to_vec()))
 }
 
 /// Whom a value is sealed to now (rule 3): the phrase, and each opener whose
@@ -948,11 +736,14 @@ pub fn openers(conn: &Connection) -> Result<Vec<Opener>, PersonError> {
     let standing = Standing::of(conn)?;
     let secret = standing.name_secret(conn, SECRETS_CHANNEL_NAME)?;
     let lock = Lock::of(&standing, &secret);
-    let records = under(conn, &lock, SECRET_OPENER_PREFIX)?;
-    Ok(records
-        .iter()
-        .filter_map(|(name, record)| Opener::read(&lock.phrase_key, name, record))
-        .collect())
+    Ok(lock.openers(&lock.all(conn)?))
+}
+
+/// The secret of the channel `:secrets`, in the generation applied: for a test
+/// that writes there as another program would.
+#[doc(hidden)]
+pub fn channel_secret(conn: &Connection) -> Result<[u8; 32], PersonError> {
+    Standing::of(conn)?.name_secret(conn, SECRETS_CHANNEL_NAME)
 }
 
 #[cfg(test)]

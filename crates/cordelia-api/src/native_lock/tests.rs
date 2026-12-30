@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use cordelia_core::protocol::{MAX_FILE_ARRIVALS, REV_BAND_SIZE, SECRET_KEEPER_TPM};
 use cordelia_crypto::entry::Link;
 use cordelia_crypto::native_lock::{Whose, Word};
+use cordelia_storage::at_relays as kept_rows;
 use cordelia_storage::relay::Mark;
 
 use crate::at_relays::{self as at, Kind, Most, Own, Page, PageTaken, Places, Pushed, Which};
@@ -80,6 +81,23 @@ impl Openers {
         Native::set(writer, word, name, date, said.as_bytes(), &to).unwrap()
     }
 
+    /// What `setup` makes of `record`: sealed again by the phrase, under a word that it
+    /// gave itself at `at`.
+    fn sealed_again(&self, name: &str, record: &[u8], at: u64) -> Vec<u8> {
+        let (opener, phrase) = (&self.of_the_phrase, &self.phrase);
+        let word = Word::by(phrase, at, Whose::ThePhrase, &opener.public_key());
+        let own = Opener::record(&word, opener).unwrap();
+        let to = [Opener::read(&phrase.public_key(), "opener/phrase", &own).unwrap()];
+        let value = Native::read(&phrase.public_key(), name, record).unwrap();
+        value.sealed_again(opener, &word, name, &to).unwrap()
+    }
+
+    /// The record that says that device `by` removed `name` at `date`.
+    fn removed(&self, by: usize, name: &str, date: u64) -> Vec<u8> {
+        let (opener, word) = &self.of_a_device[by];
+        Native::removed(opener, word, name, date).unwrap()
+    }
+
     /// What `record` says, as the phrase opens it: its date and its value.
     fn opens(&self, name: &str, record: &[u8]) -> (u64, String) {
         let value = Native::read(&self.phrase.public_key(), name, record).unwrap();
@@ -132,10 +150,23 @@ fn agreed(now: i64) -> When {
     }
 }
 
-/// Device `n` keeps `record` under `name`, by a time that a node agreed to.
+/// Device `n` keeps `record` under `name`, by a time that a node agreed to. It has the
+/// phrase's opener: nothing is sealed without it (rule 3).
 fn keeps(s: &mut Several, n: usize, name: &str, record: Vec<u8>) -> Kept {
     let now = s.tick();
+    let (phrase, opener) = (s.phrase.signing_key().unwrap(), s.phrase.opener().unwrap());
+    let word = Word::by(&phrase, 1, Whose::ThePhrase, &opener.public_key());
+    let its = Value::Other(Opener::record(&word, &opener).unwrap());
+    given(s, n, &planted(s, n, n, 1, "opener/phrase", its));
     keep(&s[n].conn, &s[n].identity, name, record, agreed(now)).unwrap()
+}
+
+/// Of `values`, the one that counts under [`TOKEN`].
+fn best<'a>(openers: &Openers, values: impl IntoIterator<Item = &'a Value>) -> Option<&'a Value> {
+    let key = openers.phrase.public_key();
+    let place = |value: &Value| Stands::read(&key, TOKEN, value).map(|stands| stands.place);
+    let stand = values.into_iter().filter(|value| place(value).is_some());
+    stand.max_by_key(|value| place(value))
 }
 
 /// What device `n` holds in the channel, planted by the key of device `by`.
@@ -192,9 +223,10 @@ fn a_relay_keeps(
 /// another name, the value from before, and what nobody can read, each by each
 /// device's key, below what is held, at its revision, above, at the top of the
 /// band, and in a band above it. Nothing of it is stored. A device that comes
-/// later, and is handed what the relay keeps, has the value too. And then nothing
-/// more is written. Of what no version of Cordelia writes the person is told who
-/// signed it, as anywhere (decision 2026-10-04 §2.3).
+/// later, and is handed what the relay keeps, has the value too: but not where who has
+/// the key of the device that set it signed so high that the relay takes no more of
+/// that key. And then nothing more is written. Of what no version of Cordelia writes
+/// the person is told who signed it, as anywhere (decision 2026-10-04 §2.3).
 #[test]
 fn what_is_planted_takes_no_value_whoever_signs_it() {
     const KINDS: usize = 8;
@@ -259,7 +291,13 @@ fn what_is_planted_takes_no_value_whoever_signs_it() {
                     given(&s, 3, &entry);
                 }
                 let counts = base.counts(&s[3], &name(kind));
-                assert_eq!(counts, some(90, "new"), "{}", what(kind));
+                let there = match (by, how_high, kind) {
+                    // The old one is what the relay has of the key.
+                    (0, 3, 5) => some(50, "old"),
+                    (0, 3 | 4, _) => None,
+                    _ => some(90, "new"),
+                };
+                assert_eq!(counts, there, "{}", what(kind));
             }
             // It settles.
             s.meet(&[0, 1, 2, 3]);
@@ -276,13 +314,11 @@ fn what_is_planted_takes_no_value_whoever_signs_it() {
     }
 }
 
-/// **A device writes what counts again once at most** (rule 4): where something
-/// took the place of the entry that said it, and it has no entry of its own that
-/// does. What another key puts beside that entry, at any revision, has it write
-/// nothing. Where its own key signed what came in, it writes above that each time,
-/// since a relay keeps the highest entry of one key alone.
+/// **A device writes a value again only above what its own key signed** (rule 4), each
+/// time, since a relay keeps the highest entry of one key alone. What any other key puts
+/// at any revision has it write nothing.
 #[test]
-fn a_value_is_written_again_once_and_above_what_its_own_key_signed() {
+fn a_device_writes_again_only_above_what_its_own_key_signed() {
     let mut s = Several::of_one_person(3);
     let openers = Openers::of(&s, 1);
     keeps(&mut s, 0, TOKEN, openers.value(0, TOKEN, 90, "it"));
@@ -296,22 +332,11 @@ fn a_value_is_written_again_once_and_above_what_its_own_key_signed() {
     let junk = |s: &Several, by: usize, rev: u64| {
         planted(s, 1, by, rev, TOKEN, Value::Other(b"junk".to_vec()))
     };
-    for rev in [1, 2, 700, top_on(&s[1])] {
-        given(&s, 1, &junk(&s, 2, rev));
-        assert!(own(&s).is_empty(), "{rev}");
-    }
     for rev in [1, 2, 3, 700, top_on(&s[1])] {
         given(&s, 1, &junk(&s, 0, rev));
         given(&s, 1, &junk(&s, 2, rev));
-        assert_eq!(own(&s), [1], "{rev}");
+        assert!(own(&s).is_empty(), "{rev}");
     }
-    // It says who set it, as a carry does.
-    let mine = in_store(&s[1], TOKEN).into_iter();
-    let mut mine = mine.filter(|one| one.entries[0].author == s.key(1));
-    let mine = mine.next().unwrap();
-    let from = Link::of(&mine.value, s.key(0));
-    assert_eq!(mine.entries[0].chain, Some(vec![from]));
-    // By its own: above it, each time.
     for rev in [2, 9, 40] {
         given(&s, 1, &junk(&s, 1, rev));
         assert_eq!(own(&s), [rev + 1], "{rev}");
@@ -320,6 +345,45 @@ fn a_value_is_written_again_once_and_above_what_its_own_key_signed() {
     given(&s, 1, &junk(&s, 1, top_on(&s[1])));
     assert_eq!(own(&s), [41]);
     assert_eq!(openers.counts(&s[1], TOKEN), some(90, "it"));
+}
+
+/// **A machine that was put back from a backup gets its value to the relays** (rule 4).
+/// It sets one before it has read what it wrote since the backup. The relay has a later
+/// entry of its key, and takes nothing below that.
+#[test]
+fn a_machine_put_back_from_a_backup_gets_its_value_to_the_relay() {
+    let mut s = Several::of_one_person(2);
+    let openers = Openers::of(&s, 1);
+    let mut relay = Relay::new(0xa1);
+    let date = s.now as u64;
+    keeps(&mut s, 0, TOKEN, openers.value(0, TOKEN, date, "before"));
+    let secret = s[0].own(SECRETS_CHANNEL_NAME);
+    let backup = s[0].stored_in(&secret);
+    for n in 1..5 {
+        keeps(&mut s, 0, TOKEN, openers.value(0, TOKEN, date + n, "since"));
+        passes(&s[0], &mut relay, agreed(s.now));
+    }
+    // The database is as it was.
+    let (channel, own) = (secrets_of(&s[0]).id, s.key(0));
+    entries::remove_channel(&s[0].conn, &channel).unwrap();
+    kept_rows::forget_channel(&s[0].conn, &channel).unwrap();
+    for entry in &backup {
+        entries::store(&s[0].conn, entry, s.now).unwrap();
+    }
+    assert_eq!(openers.counts(&s[0], TOKEN), some(date, "before"));
+    let new = openers.value(0, TOKEN, date + 100, "set after it");
+    assert_eq!(keeps(&mut s, 0, TOKEN, new), Kept::Yes);
+    passes(&s[0], &mut relay, agreed(s.now));
+    let read = a_new_device_reads(&openers, &relay, &secret);
+    assert_eq!(read, some(date + 100, "set after it"));
+    let of_the_key = relay.rows.iter().filter(|(_, entry)| entry.author == own);
+    assert_eq!(of_the_key.count(), 2, "the value, and the phrase's opener");
+
+    // One that is dated ahead is no such: the value that is held would take its place.
+    let ahead = Value::Other(openers.value(0, TOKEN, date + 9 * DAY as u64, "ahead"));
+    relay.pushed(&planted(&s, 0, 0, 90, TOKEN, ahead));
+    passes(&s[0], &mut relay, agreed(s.now));
+    assert!(relay.rows.iter().any(|(_, entry)| entry.rev == 90));
 }
 
 /// **Two devices whose clocks differ do not write above each other for ever**
@@ -386,9 +450,8 @@ fn a_later_value_counts_below_an_earlier_one() {
         assert_eq!(openers.counts(&s[n], TOKEN), some(40, "set while away"));
     }
     // Device 1 is set up anew: a later word, and the value's own date.
-    let (seal, opener) = (record_of(&s, 0), NodeIdentity::from_seed([99; 32]).unwrap());
-    let word = word_for(&openers.phrase, s.key(1), &opener, 100);
-    let again = openers.value_by(&opener, &word, TOKEN, 40, "set while away");
+    let seal = record_of(&s, 0);
+    let again = openers.sealed_again(TOKEN, &seal, 100);
     assert_eq!(keeps(&mut s, 1, TOKEN, again.clone()), Kept::Yes);
     s.meet(&[0, 1, 2]);
     let old_seal = planted(&s, 0, 2, 500, TOKEN, Value::Other(seal));
@@ -405,35 +468,6 @@ fn a_later_value_counts_below_an_earlier_one() {
     assert!(matches!(kept, Kept::Yes | Kept::Not(Judged::NotLater)));
     let older = openers.value(0, TOKEN, 40, "x");
     assert_eq!(keeps(&mut s, 0, TOKEN, older), Kept::Not(Judged::NotLater));
-}
-
-/// So it does below the last entry of the very key that signs it: two write with
-/// one key where somebody has a copy of a device. The store lets the earlier one
-/// go. Where it is this device's own key, the device writes the later one above
-/// what it wrote, so that a relay takes it.
-#[test]
-fn a_later_value_counts_below_the_last_entry_of_its_own_key() {
-    let mut s = Several::of_one_person(2);
-    let openers = Openers::of(&s, 1);
-    for date in [10, 20, 30] {
-        keeps(&mut s, 0, TOKEN, openers.value(0, TOKEN, date, "earlier"));
-    }
-    s.pass(0, 1);
-    let later = Value::Other(openers.value(1, TOKEN, 40, "later"));
-    let later = planted(&s, 0, 0, 1, TOKEN, later);
-    for n in [1, 0] {
-        assert!(matches!(given(&s, n, &later), Taken::Own { .. }), "{n}");
-        assert_eq!(openers.counts(&s[n], TOKEN), some(40, "later"), "{n}");
-    }
-    let revs = |n: usize| {
-        let all = in_store(&s[n], TOKEN).into_iter();
-        all.map(|one| one.rev).collect::<Vec<_>>()
-    };
-    assert_eq!((revs(0), revs(1)), (vec![4], vec![1]));
-    // The earlier one, handed again, takes nothing back.
-    let earlier = Value::Other(openers.value(0, TOKEN, 30, "earlier"));
-    given(&s, 1, &planted(&s, 0, 0, 3, TOKEN, earlier));
-    assert_eq!(openers.counts(&s[1], TOKEN), some(40, "later"));
 }
 
 fn record_of(s: &Several, n: usize) -> Vec<u8> {
@@ -472,7 +506,7 @@ fn what_stands_at_the_top_of_the_band_holds_nothing_back() {
             assert_eq!(openers.counts(&s[n], TOKEN), some(90, "it"), "{replayed}");
         }
         if (replayed, by) == ("it", 1) {
-            // It holds the value with its own key at the top: nothing goes above.
+            // It has the value by its own key at the top: nothing goes above.
             continue;
         }
         let record = openers.value(1, TOKEN, 91, "set");
@@ -551,8 +585,6 @@ fn a_removal_takes_out_an_opener_and_no_value() {
         let (name, record) = openers.record(n);
         assert_eq!(keeps(&mut s, n, &name, record), Kept::Yes);
     }
-    let phrase = openers.of_the_phrase();
-    assert_eq!(keeps(&mut s, 2, "opener/phrase", phrase), Kept::Yes);
     keeps(
         &mut s,
         2,
@@ -674,13 +706,13 @@ fn an_honest_value_that_a_thief_signed_again_stands_after_his_removal() {
     }
 }
 
-/// **What a removed device's opener set in its last ten minutes is cut** (decision
+/// **What a removed device set, and what came in its last ten minutes, is cut** (decision
 /// 2026-10-24 (removal), rule 7), whichever key brought it, one after the other, to
-/// the value from before. What another opener set over it stays, also where it was
-/// set in those minutes: who loses a laptop sets new values first, and then removes
-/// it.
+/// the value from before. What another device set over it stays, also where it was set
+/// in those minutes. (A person removes a lost laptop first, and then sets new values:
+/// until the removal each is sealed to it.)
 #[test]
-fn a_removal_cuts_what_the_removed_opener_set_last_and_nothing_over_it() {
+fn a_removal_cuts_what_the_removed_device_set_last_and_nothing_over_it() {
     let sets = |s: &mut Several, openers: &Openers, by: usize, signed_by: usize, said: &str| {
         let date = s.tick() as u64;
         let value = Value::Other(openers.value(by, TOKEN, date, said));
@@ -749,47 +781,178 @@ fn a_native_value_alone_reminds_of_nothing_at_a_vault() {
     }
 }
 
-/// So many of them that the device forgets the first ones hide nothing: the value
-/// from before is kept with what it forgot. And one that was set long before stays,
-/// however often its device signs it again in those minutes.
+/// **A value that `setup` seals again is no new one** (rule 4). After a theft a person adds
+/// a new machine, sets it up, and removes the lost laptop, all in ten minutes. Every value
+/// of the laptop's came to the new machine in those minutes, so it goes from there. The
+/// desktop has had them for long: it keeps the new seals, and the new machine has them from
+/// there, and opens them. What the laptop set in those minutes goes, sealed again too.
 #[test]
-fn a_flood_of_values_before_a_removal_is_cut_whole() {
-    for signs_again in [false, true] {
+fn a_value_that_was_sealed_again_just_before_the_removal_stays() {
+    for was_set_late in [false, true] {
         let mut s = Several::of_one_person(3);
         let openers = Openers::of(&s, 1);
-        let date = s.now as u64;
-        let of_the_removed = |date: u64, said: &str| {
-            let value = Value::Other(openers.value(2, TOKEN, date, said));
-            move |s: &Several, rev: u64| planted(s, 0, 2, rev, TOKEN, value.clone())
+        let by_the_laptop = |s: &Several, date: u64, said: &str| {
+            let record = openers.value(2, TOKEN, date, said);
+            let entry = planted(s, 0, 2, date, TOKEN, Value::Other(record.clone()));
+            (record, entry)
         };
-        match signs_again {
-            true => {
-                let before = of_the_removed(date, "before")(&s, 1);
-                given(&s, 0, &before);
-            }
-            false => {
-                keeps(&mut s, 0, TOKEN, openers.value(0, TOKEN, date, "before"));
-            }
-        }
+        let (mut record, first) = by_the_laptop(&s, 10, "by the laptop");
+        given(&s, 0, &first);
         s.now += DAY;
-        let again = of_the_removed(date, "before");
-        for n in 1..=MAX_FILE_ARRIVALS as u64 + 5 {
-            let late = match signs_again {
-                true => again(&s, 1 + n),
-                false => of_the_removed(date + n, "late")(&s, 1 + n),
-            };
+        given(&s, 1, &first);
+        if was_set_late {
+            let late;
+            (record, late) = by_the_laptop(&s, 11, "late");
             given(&s, 0, &late);
+            given(&s, 1, &late);
         }
-        s.tick();
+        let word = s.tick() as u64;
+        let again = openers.sealed_again(TOKEN, &record, word);
+        assert_eq!(keeps(&mut s, 1, TOKEN, again.clone()), Kept::Yes);
+        s.meet(&[0, 1]);
         let change = s.change(0, &[0, 1], &[2]);
-        given(&s, 0, &change);
-        assert_eq!(openers.counts(&s[0], TOKEN), some(date, "before"));
+        given(&s, 1, &change);
+        s.meet(&[0, 1]);
+        for n in 0..2 {
+            assert_eq!(openers.counts(&s[n], TOKEN), some(10, "by the laptop"));
+            assert_eq!(record_of(&s, n) == again, !was_set_late, "{n}");
+        }
+    }
+}
+
+/// So many of them that the device forgets some hide nothing: the honest value that came
+/// before stays the one to go back to, though its arrival is the oldest of all.
+#[test]
+fn a_flood_of_values_before_a_removal_is_cut_whole() {
+    let mut s = Several::of_one_person(3);
+    let openers = Openers::of(&s, 1);
+    let date = s.now as u64;
+    keeps(&mut s, 0, TOKEN, openers.value(0, TOKEN, date, "before"));
+    s.pass(0, 1);
+    s.now += DAY;
+    for n in 1..=MAX_FILE_ARRIVALS as u64 + 5 {
+        let late = Value::Other(openers.value(2, TOKEN, date + n, "late"));
+        given(&s, 1, &planted(&s, 0, 2, 1 + n, TOKEN, late));
+    }
+    s.tick();
+    let change = s.change(0, &[0, 1], &[2]);
+    given(&s, 1, &change);
+    assert_eq!(openers.counts(&s[1], TOKEN), some(date, "before"));
+}
+
+/// **128 names that a thief plants push out nothing of the person's** (the review's first
+/// finding): not at his removal, though his were held longer, and a name that is removed
+/// makes room for a new one. Removed names are counted apart, so an honest person who
+/// removes as many as they set always has room.
+#[test]
+fn what_a_thief_plants_pushes_out_nothing_of_the_persons() {
+    let mut s = Several::of_one_person(3);
+    let openers = Openers::of(&s, 1);
+    for n in 0..SECRETS_MAX {
+        let name = format!("value/p{n:03}");
+        let record = openers.value(2, &name, 90, "planted");
+        given(&s, 0, &planted(&s, 0, 2, 1, &name, Value::Other(record)));
+    }
+    let mine: Vec<String> = (0..10).map(|n| format!("value/mine{n}")).collect();
+    for name in &mine {
+        // The door of this device has places for them, and those of the others too.
+        let record = Value::Other(openers.value(1, name, 91, "mine"));
+        assert!(matches!(
+            given(&s, 0, &planted(&s, 0, 1, 1, name, record)),
+            Taken::Own { .. }
+        ));
+    }
+    s.now += DAY;
+    s.change(0, &[0, 1], &[2]);
+    for name in &mine {
+        assert_eq!(openers.counts(&s[0], name), some(91, "mine"));
+    }
+    let values = |s: &Several| {
+        let names = (0..SECRETS_MAX).map(|n| format!("value/p{n:03}"));
+        names
+            .filter(|name| openers.counts(&s[0], name).is_some())
+            .count()
+    };
+    assert_eq!(values(&s), SECRETS_MAX - 10);
+
+    // Each that the person removes makes room for one.
+    let more = |s: &Several| openers.value(0, "value/more", s.now as u64, "more");
+    let record = more(&s);
+    assert_eq!(keeps(&mut s, 0, "value/more", record), Kept::NoRoom);
+    let gone = openers.removed(0, "value/p000", s.now as u64);
+    assert_eq!(keeps(&mut s, 0, "value/p000", gone), Kept::Yes);
+    let record = more(&s);
+    assert_eq!(keeps(&mut s, 0, "value/more", record), Kept::Yes);
+
+    // And so for years: each name is set once, and removed.
+    for n in 0..SECRETS_MAX + 40 {
+        let name = format!("value/once{n:03}");
+        let date = s.now as u64;
+        let gone = match n {
+            0 => "value/more".to_string(),
+            n => format!("value/once{:03}", n - 1),
+        };
+        let removed = openers.removed(0, &gone, date + 1);
+        assert_eq!(keeps(&mut s, 0, &gone, removed), Kept::Yes, "{n}");
+        let record = openers.value(0, &name, date, "once");
+        assert_eq!(keeps(&mut s, 0, &name, record), Kept::Yes, "{n}");
+    }
+    s.now += DAY;
+    s.change(0, &[0, 1], &[]);
+    assert!(openers.counts(&s[0], "value/once167").is_some());
+}
+
+/// A record that was sealed before a removal is not kept after it, where it has a copy for
+/// the removed device (the review's ninth finding). And a value that a newer version of
+/// Cordelia set, which asks for something that this one does not know, is not written over
+/// (rule 5): it is kept and carried like any other.
+#[test]
+fn a_record_for_a_removed_opener_and_one_over_a_later_kind_are_refused() {
+    let mut s = Several::of_one_person(3);
+    let openers = Openers::of(&s, 1);
+    let phrase = openers.of_the_phrase();
+    keeps(&mut s, 0, "opener/phrase", phrase);
+    for n in 0..3 {
+        let (name, record) = openers.record(n);
+        assert_eq!(keeps(&mut s, 0, &name, record), Kept::Yes);
+    }
+    let sealed = |s: &Several, name: &str| {
+        let to = super::openers(&s[0].conn).unwrap();
+        let (writer, word) = &openers.of_a_device[0];
+        Native::set(writer, word, name, s.now as u64, b"new", &to).unwrap()
+    };
+    let before = sealed(&s, TOKEN);
+    s.change(0, &[0, 1], &[2]);
+    assert_eq!(keeps(&mut s, 0, TOKEN, before), Kept::ForAnother);
+    let after = sealed(&s, TOKEN);
+    assert_eq!(keeps(&mut s, 0, TOKEN, after), Kept::Yes);
+
+    let mut later = sealed(&s, "value/asks");
+    later.truncate(later.len() - 64);
+    later[171] = 2;
+    let label = cordelia_core::protocol::LABEL_SECRET_SIGNED;
+    let hash = cordelia_crypto::sha256(b"value/asks");
+    let signature = openers.of_a_device[0]
+        .0
+        .sign(&[label, &hash, &later].concat());
+    later.extend(signature);
+    let entry = planted(&s, 0, 0, 1, "value/asks", Value::Other(later.clone()));
+    given(&s, 1, &s[0].latest());
+    assert!(matches!(given(&s, 1, &entry), Taken::Own { .. }));
+    assert_eq!(record(&s[1].conn, "value/asks").unwrap(), Some(later));
+    let date = s.now as u64 + 5;
+    for over in [
+        openers.value(1, "value/asks", date, "x"),
+        openers.removed(1, "value/asks", date),
+    ] {
+        let kept = keeps(&mut s, 1, "value/asks", over);
+        assert_eq!(kept, Kept::OfALaterVersion);
     }
 }
 
 /// **The values and the openers have places of their own** (decision 2026-12-22
 /// (secrets), rule 8): at the door and at a change, no flood under any other name
-/// keeps one out, and 128 values and 8 openers push out no name.
+/// keeps one out, and 128 values, as many removed names and 8 openers push out no name.
 #[test]
 fn values_and_names_do_not_push_each_other_out() {
     let mut s = Several::of_one_person(2);
@@ -806,11 +969,14 @@ fn values_and_names_do_not_push_each_other_out() {
         taken
     };
     keeps(&mut s, 0, TOKEN, openers.value(0, TOKEN, 90, "first"));
-    // The channel is full of what nobody here knows.
-    assert_eq!(floods(&s, "x/", 1_300), SECRETS_HELD_MAX - 1);
-    for n in 0..SECRETS_MAX - 1 {
+    // The channel is full of what nobody here knows, beside that and the phrase.
+    assert_eq!(floods(&s, "x/", 1_400), SECRETS_HELD_MAX - 2);
+    for n in 0..2 * SECRETS_MAX - 1 {
         let name = format!("value/n{n:03}");
-        let record = openers.value(1, &name, 90, "it");
+        let record = match n < SECRETS_MAX - 1 {
+            true => openers.value(1, &name, 90, "it"),
+            false => openers.removed(1, &name, 90),
+        };
         let entry = planted(&s, 0, 1, 1, &name, Value::Other(record));
         assert!(matches!(given(&s, 0, &entry), Taken::Own { .. }), "{n}");
     }
@@ -833,8 +999,8 @@ fn values_and_names_do_not_push_each_other_out() {
             .filter(|entry| entry.open(&secret).unwrap().name.starts_with(prefix))
             .count()
     };
-    assert_eq!(held(&s, "value/"), SECRETS_MAX);
-    assert_eq!(held(&s, "opener/"), 2);
+    assert_eq!(held(&s, "value/"), 2 * SECRETS_MAX);
+    assert_eq!(held(&s, "opener/"), 3);
     let others = cordelia_core::protocol::SECRETS_OTHERS_CARRIED_MAX;
     assert_eq!(held(&s, "x/"), others);
 
@@ -889,6 +1055,7 @@ fn after_a_removal(is_agreed: bool) -> AfterARemoval {
         openers.value(0, "value/other", at + 9, "held"),
     );
     let old = s[0].own(SECRETS_CHANNEL_NAME);
+    let again = |name: &str, record: Vec<u8>| openers.sealed_again(name, &record, at + 1);
     let by = |n: usize, rev: u64, name: &str, value: Vec<u8>| {
         entry_by(&s[n].identity, &old, rev, name, Value::Other(value), &[])
     };
@@ -905,6 +1072,13 @@ fn after_a_removal(is_agreed: bool) -> AfterARemoval {
         through(1, "value/through"),
         through(2, "value/its"),
         by(2, 1, "value/alone", value(1, "value/alone", at, "it")),
+        // One that the tablet set, and the phrase sealed again since.
+        by(
+            1,
+            1,
+            "value/again",
+            again("value/again", value(2, "value/again", at, "it")),
+        ),
         // A later value, below an older one and below junk.
         by(1, 2, TOKEN, value(1, TOKEN, at + 5, "later")),
         by(0, 9, TOKEN, value(0, TOKEN, at - 5, "older")),
@@ -914,15 +1088,15 @@ fn after_a_removal(is_agreed: bool) -> AfterARemoval {
         by(1, 1, "value/junk", b"junk".to_vec()),
         by(
             2,
-            1,
-            "value/theirs",
-            value(2, "value/theirs", at, "its last"),
-        ),
-        by(
-            2,
             5,
             "value/theirs",
             value(2, "value/theirs", at - 9, "its first"),
+        ),
+        by(
+            2,
+            1,
+            "value/theirs",
+            value(2, "value/theirs", at, "its last"),
         ),
         by(
             2,
@@ -977,13 +1151,20 @@ async fn a_carry_by_command_brings_in_what_counts() {
     let done = carry_name(state, SECRETS_CHANNEL_NAME, false)
         .await
         .unwrap();
-    assert_eq!((done.tally.carried, done.tally.cut), (5, 1), "{done:?}");
+    // Of the tablet's: under four names, and its opener.
+    assert_eq!((done.tally.carried, done.tally.cut), (5, 5), "{done:?}");
     assert_eq!(there.counts("value/through"), some(at, "it"));
     assert_eq!(there.counts("value/alone"), some(at, "it"));
     assert_eq!(there.counts(TOKEN), some(at + 5, "later"));
     assert_eq!(there.counts("value/other"), some(at + 9, "held"));
     assert_eq!(there.counts("value/only"), some(at, "only there"));
-    for name in ["value/junk", "value/theirs", "value/ahead", "value/its"] {
+    for name in [
+        "value/junk",
+        "value/theirs",
+        "value/ahead",
+        "value/its",
+        "value/again",
+    ] {
         assert_eq!(there.counts(name), None, "{name}");
     }
     let whose = {
@@ -994,7 +1175,7 @@ async fn a_carry_by_command_brings_in_what_counts() {
         .iter()
         .map(|one| one.word().device().copied())
         .collect();
-    assert_eq!(whose, [Some(there.keys[1])]);
+    assert_eq!(whose, [None, Some(there.keys[1])]);
     let again = carry_name(state, SECRETS_CHANNEL_NAME, false)
         .await
         .unwrap();
@@ -1029,58 +1210,54 @@ async fn what_a_removed_device_set_comes_in_with_the_phrase_where_there_is_none(
     assert_eq!(there.counts("value/theirs"), some(at, "its last"));
     // The desktop alone signed the entry of this one.
     assert_eq!(there.counts("value/its"), some(at, "it"));
+    assert_eq!(there.counts("value/again"), some(at, "it"));
+    // And the tablet that one of the desktop's: it is not what the person named.
+    assert_eq!(there.counts("value/alone"), None);
     assert_eq!(there.counts(TOKEN), some(at, "held"));
     assert_eq!(there.counts("value/ahead"), None);
 }
 
-/// A carry reads a slot by its revisions, and under a name of the lock's it hands
-/// on whatever stands there, also from command to node (`Handed`): the newest of
-/// each name is not said by a revision. Of every other name it is one.
+/// **No other channel is read by the lock's rules** (the review's fourth finding). What
+/// an agent keeps under such a name in an ordinary one is read by its revisions: one
+/// version, the last.
 #[test]
-fn a_carry_hands_on_each_value_of_a_name() {
-    let s = Several::of_one_person(2);
+fn an_ordinary_channel_is_read_by_no_rule_of_the_locks() {
+    let s = Several::of_one_person(1);
     let openers = Openers::of(&s, 1);
-    let secret = s[0].own(SECRETS_CHANNEL_NAME);
-    let by = |n: usize, rev: u64, name: &str, value: Value| {
-        entry_by(&s[n].identity, &secret, rev, name, value, &[])
-    };
-    let of = |date: u64| Value::Other(openers.value(0, TOKEN, date, "it"));
-    let (one, two) = (of(1), of(2));
-    let entries = [
-        by(0, 1, TOKEN, two.clone()),
-        by(1, 5, TOKEN, one.clone()),
-        by(0, 1, "github", Value::Other(vec![1])),
-        by(1, 5, "github", Value::Other(vec![2])),
-        by(0, 1, "value/a.md", text("a memory file")),
-        by(1, 5, "value/a.md", text("its newest text")),
-    ];
-    let was = crate::carry::read(&entries, &secret, 1, |_| true).unwrap();
-    let newest = crate::carry::newest(was.versions);
-    let said = |name: &str| {
-        let of_it = newest.iter().filter(|one| one.name == name);
-        of_it.map(|one| one.value.clone()).collect::<Vec<_>>()
-    };
-    let values = said(TOKEN);
-    assert!(values.len() == 2 && values.contains(&one) && values.contains(&two));
-    assert_eq!(said("github"), [Value::Other(vec![2])]);
-    assert_eq!(said("value/a.md"), [text("its newest text")]);
-    let handed: Vec<Version> = newest
-        .iter()
-        .map(|one| {
-            crate::carry::Handed::of(one, &s.key(0))
-                .unwrap()
-                .version()
-                .unwrap()
-        })
-        .collect();
-    let (conn, own) = (&s[0].conn, &s[0].identity);
-    for version in &handed {
-        let rule = Rule::Counts(None);
-        let when = agreed(s.now);
-        crate::carry::bring_by_command(conn, own, SECRETS_CHANNEL_NAME, version, rule, when)
-            .unwrap();
+    let entry = planted(
+        &s,
+        0,
+        0,
+        1,
+        TOKEN,
+        Value::Other(openers.value(0, TOKEN, 90, "it")),
+    );
+    let read = [Generation {
+        number: s[0].number(),
+        change: None,
+        secret: s[0].own(SECRETS_CHANNEL_NAME).into(),
+        entries: vec![entry],
+        said: Vec::new(),
+        swept: 0,
+        swept_names: Default::default(),
+    }];
+    for (name, many) in [("lab", 0), (SECRETS_CHANNEL_NAME, 1)] {
+        let set = last_set(&s[0].conn, name, &read, Some(s.now)).unwrap();
+        assert_eq!(set.len(), many, "{name}");
     }
-    assert_eq!(openers.counts(&s[0], TOKEN), some(2, "it"));
+    let version = Version {
+        rev: 1,
+        name: "value/limit".into(),
+        value: Value::Other(b"{}".to_vec()),
+        entries: Vec::new(),
+    };
+    assert!(!is_of("lab", &version) && is_of(SECRETS_CHANNEL_NAME, &version));
+    let (conn, own) = (&s[0].conn, &s[0].identity);
+    let of_it = ("lab", &version, Rule::Counts(None));
+    assert_eq!(
+        brought(conn, Some(own), of_it, &[], agreed(s.now)).unwrap(),
+        None
+    );
 }
 
 // ── Two relays, and any order ────────────────────────────────────────
@@ -1198,6 +1375,13 @@ fn passes(on: &Machine, relay: &mut Relay, when: When) -> usize {
     wrote
 }
 
+/// The keys that signed what `relay` has under [`TOKEN`], and the revisions.
+fn at_the_relay(relay: &Relay, secret: &[u8; 32]) -> Vec<([u8; 32], u64)> {
+    let rows = relay.rows.iter().map(|(_, entry)| entry);
+    let of_it = rows.filter(|entry| entry.open(secret).is_ok_and(|it| it.name == TOKEN));
+    of_it.map(|entry| (entry.author, entry.rev)).collect()
+}
+
 /// What a device that comes now reads at `relay` alone.
 fn a_new_device_reads(
     openers: &Openers,
@@ -1211,11 +1395,10 @@ fn a_new_device_reads(
         .filter(|inside| inside.name == TOKEN)
         .map(|inside| inside.value)
         .collect();
-    let at = which_counts(&openers.phrase.public_key(), TOKEN, &values)?;
-    Some(openers.opens(TOKEN, values[at].bytes()))
+    Some(openers.opens(TOKEN, best(openers, &values)?.bytes()))
 }
 
-/// How many orders the test below tries. A thousand were tried once.
+/// How many orders the test below tries.
 const ORDERS: u64 = 24;
 
 /// Numbers that look like chance, the same for one seed.
@@ -1239,7 +1422,9 @@ impl Chance {
 /// revision: at the top of the band by his own device, since a relay takes nothing
 /// more of a key that signed there (decision 2026-10-04 §2.3). Once he stops, the
 /// devices write no more after a few passes. After the next weekly read all hold
-/// the same, a value dated ahead among them, and so does each relay alone.
+/// the same, a value dated ahead among them, and so does each relay alone. (Of what
+/// he alone planted, with a stolen opener, the devices hold the same, and a relay can
+/// lack it.)
 #[test]
 fn in_any_order_it_comes_to_rest_with_one_value_everywhere() {
     let mut written_at_most = 0;
@@ -1252,7 +1437,11 @@ fn in_any_order_it_comes_to_rest_with_one_value_everywhere() {
         let clocks = [-450, 0, 450];
         let when = |s: &Several, n: usize| agreed(s.now + clocks[n]);
         let mut ever: Vec<Vec<u8>> = Vec::new();
-        let mut words = 0;
+        let mut by_the_thief: Vec<Vec<u8>> = Vec::new();
+        for n in 0..3 {
+            let its = Value::Other(openers.of_the_phrase());
+            given(&s, n, &planted(&s, n, n, 1, "opener/phrase", its));
+        }
         for step in 0..60 {
             s.now += chance.below(400) as i64;
             let n = chance.below(3);
@@ -1275,18 +1464,15 @@ fn in_any_order_it_comes_to_rest_with_one_value_everywhere() {
                         let rev = 1 + chance.below(9) as u64;
                         let value = Value::Other(made.clone());
                         relays[at].pushed(&planted(&s, 0, 2, rev, TOKEN, value));
+                        by_the_thief.push(made.clone());
                         ever.push(made);
                     }
                 }
                 2 => {
                     // A `setup`: the value and its date, under a later word.
                     if let Some(held) = record(&s[n].conn, TOKEN).unwrap() {
-                        words += 1;
-                        let (date, said) = openers.opens(TOKEN, &held);
-                        let opener = NodeIdentity::from_seed([words; 32]).unwrap();
-                        let at = s.now as u64 + 1000 + u64::from(words);
-                        let word = word_for(&openers.phrase, s.key(n), &opener, at);
-                        let made = openers.value_by(&opener, &word, TOKEN, date, &said);
+                        let at = s.now as u64 + 1000 + step;
+                        let made = openers.sealed_again(TOKEN, &held, at);
                         let kept =
                             keep(&s[n].conn, &s[n].identity, TOKEN, made.clone(), when(&s, n));
                         assert_eq!(kept.unwrap(), Kept::Yes);
@@ -1358,72 +1544,195 @@ fn in_any_order_it_comes_to_rest_with_one_value_everywhere() {
                 || (0..3).any(|n| in_store(&s[n], TOKEN).iter().any(|one| one.value == *value))
         };
         let there: Vec<Value> = there.into_iter().filter(have).collect();
-        let key = openers.phrase.public_key();
-        let best = which_counts(&key, TOKEN, &there).map(|at| there[at].bytes().to_vec());
-        let best = best.map(|record| openers.opens(TOKEN, &record));
-        for n in 0..3 {
-            assert_eq!(
-                openers.counts(&s[n], TOKEN),
-                best,
-                "seed {seed}, device {n}"
-            );
+        let best = best(&openers, &there);
+        let has = |record: Option<Vec<u8>>| record.map(|record| openers.opens(TOKEN, &record));
+        let on = |n: usize| record(&s[n].conn, TOKEN).unwrap();
+        let (same, held) = ((1..3).all(|n| on(n) == on(0)), on(0));
+        assert!(same, "seed {seed}: {:?}", [0, 1, 2].map(|n| has(on(n))));
+        let is_his = |record: &Vec<u8>| by_the_thief.contains(record);
+        if let Some(best) = best.map(|best| best.bytes().to_vec())
+            && !is_his(&best)
+        {
+            assert!(held.as_ref() == Some(&best), "seed {seed}: {:?}", has(held));
         }
-        for relay in &relays {
-            let read = a_new_device_reads(&openers, relay, &secret);
-            assert_eq!(read, best, "seed {seed}, a relay");
+        if held.as_ref().is_some_and(|held| !is_his(held)) {
+            for relay in &relays {
+                let read = a_new_device_reads(&openers, relay, &secret);
+                assert_eq!(read, has(held.clone()), "seed {seed}, a relay");
+            }
+        }
+        for n in 0..3 {
+            // The store reads the slot as that too.
+            openers.counts(&s[n], TOKEN);
         }
     }
     assert!(written_at_most > 0, "something was written again");
 }
 
-/// **A copy that a device carried, and held back for another's, goes to the relay
-/// once that other is gone from there** (decision 2026-10-04 §7.3): a key that
-/// counts wrote junk in its place. It is no new entry. And what the door has a
-/// device write is sent to the relay whose page brought it about.
+/// **After a change each device sends its own copy of each value** (rule 4), whoever sent
+/// one before. The first to carry it can be a thief: he sets a value of his over his own
+/// entry, or puts junk there, and the relay has the person's still. And one `set` is one
+/// entry, however many devices have one of their own: it is written above what they hold.
 #[test]
-fn a_relay_that_lost_a_value_is_sent_it_again() {
-    let mut s = Several::of_one_person(3);
+fn each_device_sends_its_own_copy_after_a_change_and_a_set_is_one_entry() {
+    let mut s = Several::of_one_person(4);
     let openers = Openers::of(&s, 1);
-    keeps(&mut s, 0, TOKEN, openers.value(0, TOKEN, 90, "it"));
-    s.meet(&[0, 1, 2]);
-    let change = s.change(0, &[0, 1, 2], &[]);
-    for n in [1, 2] {
+    let date = s.now as u64;
+    keeps(&mut s, 0, TOKEN, openers.value(0, TOKEN, date, "it"));
+    s.meet(&[0, 1, 2, 3]);
+    let change = s.change(0, &[0, 1, 2, 3], &[]);
+    for n in 1..4 {
         given(&s, n, &change);
     }
     let mut relay = Relay::new(0xa1);
-    let now = agreed(s.now);
-    passes(&s[2], &mut relay, now);
-    passes(&s[1], &mut relay, now);
-    let authors = |relay: &Relay| relay.rows.iter().map(|(_, e)| e.author).collect::<Vec<_>>();
-    assert_eq!(authors(&relay), [s.key(2)], "one copy of what each carried");
+    let (secret, now) = (s[0].own(SECRETS_CHANNEL_NAME), agreed(s.now));
+    for n in [3, 0, 1, 2, 3, 0, 1, 2] {
+        assert_eq!(passes(&s[n], &mut relay, now), 0, "nothing is written");
+    }
+    let rev = in_store(&s[0], TOKEN)[0].rev;
+    let each = [3, 0, 1, 2].map(|n| (s.key(n), rev));
+    assert_eq!(at_the_relay(&relay, &secret), each);
 
-    // The key of device 2 is in somebody else's hands.
-    let held = in_store(&s[1], TOKEN)[0].rev;
-    let junk = planted(&s, 1, 2, held + 1, TOKEN, Value::Other(vec![1]));
-    assert_eq!(relay.pushed(&junk), Pushed::Holds);
-    let secret = s[1].own(SECRETS_CHANNEL_NAME);
-    assert_eq!(a_new_device_reads(&openers, &relay, &secret), None);
-    assert_eq!(passes(&s[1], &mut relay, now), 0, "nothing new is written");
+    // The first was the thief's. He removes the name.
+    let gone = Value::Other(openers.removed(3, TOKEN, date + 9));
     assert_eq!(
-        a_new_device_reads(&openers, &relay, &secret),
-        some(90, "it")
+        relay.pushed(&planted(&s, 0, 3, rev + 1, TOKEN, gone)),
+        Pushed::Holds
     );
-    assert_eq!(authors(&relay), [s.key(2), s.key(1)]);
+    let rows = relay
+        .rows
+        .iter()
+        .filter_map(|(_, entry)| entry.open(&secret).ok());
+    let of_it = rows.filter(|it| it.name == TOKEN);
+    let still = of_it.filter(|it| openers.opens(TOKEN, it.value.bytes()).1 == "it");
+    assert_eq!(still.count(), 3);
 
-    // A device with no entry of its own writes one, and the same pass sends it.
-    let mut s = Several::of_one_person(2);
-    let mut relay = Relay::new(0xa1);
-    keeps(&mut s, 0, TOKEN, openers.value(0, TOKEN, 90, "it"));
-    let now = agreed(s.now);
-    passes(&s[0], &mut relay, now);
-    passes(&s[1], &mut relay, now);
-    let junk = planted(&s, 1, 0, 2, TOKEN, Value::Other(vec![1]));
-    relay.pushed(&junk);
-    assert_eq!(passes(&s[1], &mut relay, now), 1);
-    let secret = s[1].own(SECRETS_CHANNEL_NAME);
+    passes(&s[3], &mut relay, now);
+
+    // Three sets, each on another device, and every device passes after each.
+    for (n, at) in [(0, 10), (1, 11), (2, 12)] {
+        let before = at_the_relay(&relay, &secret);
+        passes(&s[n], &mut relay, now);
+        let record = openers.value(n, TOKEN, date + at, "set");
+        assert_eq!(keeps(&mut s, n, TOKEN, record), Kept::Yes);
+        let now = agreed(s.now);
+        passes(&s[n], &mut relay, now);
+        for other in 0..4 {
+            assert_eq!(passes(&s[other], &mut relay, now), 0, "{n}: {other}");
+        }
+        let after = at_the_relay(&relay, &secret);
+        let new = after.iter().filter(|one| !before.contains(one)).count();
+        assert_eq!(new, 1, "{n}");
+    }
     assert_eq!(
         a_new_device_reads(&openers, &relay, &secret),
-        some(90, "it")
+        some(date + 12, "set")
+    );
+}
+
+/// Two values that were set apart: the device whose own entry is read above the later one
+/// writes that over it, and the same pass sends it.
+#[test]
+fn a_device_writes_what_counts_over_its_own_earlier_one() {
+    let mut s = Several::of_one_person(2);
+    let openers = Openers::of(&s, 1);
+    let mut relay = Relay::new(0xa1);
+    for date in [10, 20, 30] {
+        keeps(&mut s, 0, TOKEN, openers.value(0, TOKEN, date, "earlier"));
+    }
+    keeps(&mut s, 1, TOKEN, openers.value(1, TOKEN, 40, "later"));
+    let (secret, now) = (s[0].own(SECRETS_CHANNEL_NAME), agreed(s.now));
+    // Nothing else waits to be sent when the page comes that brings it about.
+    passes(&s[0], &mut relay, now);
+    assert_eq!(passes(&s[1], &mut relay, now), 0);
+    assert_eq!(passes(&s[0], &mut relay, now), 1);
+    assert_eq!(openers.counts(&s[0], TOKEN), some(40, "later"));
+    assert_eq!(
+        at_the_relay(&relay, &secret),
+        [(s.key(1), 1), (s.key(0), 4)]
+    );
+    assert_eq!(
+        a_new_device_reads(&openers, &relay, &secret),
+        some(40, "later")
+    );
+}
+
+/// **A value that is dated ahead is met again when its day has come** (the review's eighth
+/// finding), and not at the next weekly read alone. A thief dates one at the edge, and the
+/// person sets another over it. A device whose time is five minutes behind refuses both.
+/// Each relay that handed one is read from its start a day later, and no sooner.
+#[test]
+fn a_value_that_is_dated_ahead_is_met_again_a_day_later() {
+    let mut s = Several::of_one_person(3);
+    let openers = Openers::of(&s, 1);
+    let mut relay = Relay::new(0xa1);
+    let start = s.now;
+    keeps(&mut s, 0, TOKEN, openers.value(0, TOKEN, 90, "stolen"));
+    let behind = |at: i64| When {
+        now: at,
+        agreed: Some(at - 300),
+    };
+    passes(&s[0], &mut relay, agreed(start));
+    passes(&s[1], &mut relay, behind(start));
+    let edge = (start + DAY) as u64;
+    let his = Value::Other(openers.value(2, TOKEN, edge, "his"));
+    relay.pushed(&planted(&s, 0, 2, 5, TOKEN, his));
+    passes(&s[0], &mut relay, agreed(start));
+    let over = openers.value(0, TOKEN, edge + 1, "new");
+    assert_eq!(keeps(&mut s, 0, TOKEN, over), Kept::Yes);
+    passes(&s[0], &mut relay, agreed(start + 60));
+
+    passes(&s[1], &mut relay, behind(start + 60));
+    assert_eq!(openers.counts(&s[1], TOKEN), some(90, "stolen"));
+    let (own, key) = ([secrets_of(&s[1])], relay.key);
+    let due = |at: i64| {
+        let begun = at::from_start::begin_one(&s[1].conn, &key, &own, at);
+        begun.unwrap().is_some()
+    };
+    assert!(!due(start + 60 + DAY - 1));
+    assert!(due(start + 60 + DAY));
+    passes(&s[1], &mut relay, behind(start + 60 + DAY));
+    assert_eq!(openers.counts(&s[1], TOKEN), some(edge + 1, "new"));
+    // It has come in: the next such read is a week from now.
+    assert!(!due(start + 3 * DAY) && !due(start + 7 * DAY));
+}
+
+/// **A device that slept for five weeks takes in what was set meanwhile** (the review's
+/// finding B6), and calls none of it dated ahead. While it slept, the time that it goes by
+/// stood still. No page comes before a node has agreed to a time again: a connection does
+/// not outlast such a sleep, and the handshake of the next one gives it.
+#[test]
+fn a_device_that_slept_for_weeks_takes_in_what_was_set_meanwhile() {
+    let mut s = Several::of_one_person(2);
+    let openers = Openers::of(&s, 1);
+    let control = crate::state::SyncControl::default();
+    let start = s.now;
+    control.set_now(Some(start));
+    control.agreed();
+    keeps(
+        &mut s,
+        0,
+        TOKEN,
+        openers.value(0, TOKEN, start as u64, "before"),
+    );
+    s.pass(0, 1);
+
+    let woke = start + 35 * DAY;
+    control.set_now(Some(woke));
+    let set = Value::Other(openers.value(0, TOKEN, (woke - DAY) as u64, "meanwhile"));
+    let entry = planted(&s, 0, 0, 9, TOKEN, set);
+    let when = || When {
+        now: control.now(),
+        agreed: control.by_age(),
+    };
+    let on = &s[1];
+    let gives = || take(&on.conn, &on.identity, &entry, when()).unwrap();
+    assert!(matches!(refused_as(&gives()), Some(Judged::NotYet { .. })));
+    control.agreed();
+    assert!(matches!(gives(), Taken::Own { .. }));
+    assert_eq!(
+        openers.counts(on, TOKEN),
+        some((woke - DAY) as u64, "meanwhile")
     );
 }
 
@@ -1435,6 +1744,8 @@ fn a_value_waits_for_a_relay_with_no_room() {
     let openers = Openers::of(&s, 1);
     let (mut full, mut other) = (Relay::new(0xa1), Relay::new(0xa2));
     full.room = 0;
+    let opener = Value::Other(openers.of_the_phrase());
+    given(&s, 0, &planted(&s, 0, 0, 1, "opener/phrase", opener));
     keeps(&mut s, 0, TOKEN, openers.value(0, TOKEN, 90, "it"));
     let (secret, now) = (s[0].own(SECRETS_CHANNEL_NAME), agreed(s.now));
     for _ in 0..3 {
@@ -1459,7 +1770,7 @@ fn a_value_waits_for_a_relay_with_no_room() {
     assert!(waits.unwrap().waits, "it is offered again");
     passes(&s[1], &mut other, now);
     assert_eq!(openers.counts(&s[1], TOKEN), some(90, "it"));
-    full.room = 1;
+    full.room = 2;
     passes(&s[0], &mut full, now);
     assert_eq!(a_new_device_reads(&openers, &full, &secret), some(90, "it"));
 }

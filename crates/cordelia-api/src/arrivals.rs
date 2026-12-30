@@ -207,43 +207,41 @@ pub(crate) fn noted_at_the_door(
     Ok(())
 }
 
-/// [`noted_at_the_door`], of the value of a secret or of an opener, which the
-/// native lock judged (decision 2026-12-22 (native lock), rule 4). **It came from
-/// `from`, the device whose opener wrote it,** by its own word: not from the key
-/// that signed the entry, nor from one that its chain names. A thief can sign an
-/// honest value again, and leave the chain out. What says only what the file held
-/// is no arrival.
-pub(crate) fn noted_by_its_word(
+/// [`noted_at_the_door`], of a value or an opener, which the native lock judged
+/// (decision 2026-12-22 (native lock), rule 4). **It came from `by`, the device that set
+/// it,** by its own word: not from the key that signed the entry, nor from one that its
+/// chain names. A thief can sign an honest value again, and leave the chain out.
+/// `before` is what the file held.
+///
+/// **Past the bound, one from the middle goes and not the oldest** ([`kept::thin`]).
+/// Who has a stolen opener can set a thousand values in a minute, and the oldest arrival
+/// can be the honest one that they stand over.
+pub(crate) fn noted_by_who_set_it(
     conn: &Connection,
-    from: &[u8; 32],
+    by: &[u8; 32],
     entry: &CheckedEntry,
-    secret: &[u8; 32],
     generation: &Change,
-    before: &Before,
+    before: Option<&Entry>,
     now: i64,
 ) -> Result<(), PersonError> {
-    let said = match &before.current {
-        Some(current) => version_of(current, secret)?.map(|version| version.value),
-        None => None,
-    };
-    if said == Some(entry.open(secret)?.value) {
-        return Ok(());
-    }
     let its = Arrival {
-        signer: Link::signer_of(from),
+        signer: Link::signer_of(by),
         link: None,
         times: 1,
     };
+    let (channel, slot, id) = (&entry.channel, &entry.slot, entry.id());
+    let (number, hash) = generation;
+    kept::thin(conn, channel, slot)?;
     kept::note(
         conn,
-        &entry.channel,
-        &entry.slot,
-        generation.0,
-        &generation.1,
+        channel,
+        slot,
+        *number,
+        hash,
         now,
         &[],
-        before.current.as_ref(),
-        Some(&entry.id()),
+        before,
+        Some(&id),
         &[its],
     )?;
     Ok(())
@@ -300,8 +298,7 @@ pub(crate) fn cut_of_channel(
     slots.dedup();
     for slot in slots {
         let (events, dropped) = kept::of_file(conn, &channel, &slot)?;
-        if let Some(its) = crate::native_lock::cut_of(conn, cuts, from, &slot, (&events, &dropped))?
-        {
+        if let Some(its) = crate::native_lock::cut_of(conn, cuts, from, &slot, &events)? {
             cut.extend(its.map(|its| (slot, its)));
             continue;
         }

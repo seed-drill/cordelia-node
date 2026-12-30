@@ -19,8 +19,8 @@
 //! Every seal to a device is made here (rule 4): a change entry's secret
 //! for each device (`change_entry.rs`), a hand-over (`hand_over.rs`), a
 //! share (`share.rs`), an offer's seed for each key that stays
-//! (`shared.rs`), and a secret's value for each opener
-//! (`native_lock.rs`). A device's ML-KEM key, derived from its seed and signed,
+//! (`shared.rs`), and the key of a secret's value for each
+//! opener (`native_lock.rs`). A device's ML-KEM key, derived from its seed and signed,
 //! is in `identity.rs` (rules 5 and 6), and travels in its key channel and
 //! the personal channel (`key_channel.rs`, rule 7).
 
@@ -28,7 +28,7 @@ use std::fmt;
 
 use cordelia_core::protocol::{
     HYBRID_SEAL_OVERHEAD_BYTES, LABEL_ANEW_SEAL, LABEL_CHANGE_SECRET, LABEL_HAND_OVER_SEAL,
-    LABEL_HYBRID_SEAL, LABEL_SECRET_VALUE, LABEL_SHARE_SEAL, ML_KEM_768_CIPHERTEXT_BYTES,
+    LABEL_HYBRID_SEAL, LABEL_SECRET_KEY, LABEL_SHARE_SEAL, ML_KEM_768_CIPHERTEXT_BYTES,
     ML_KEM_768_KEY_BYTES, ML_KEM_SEED_BYTES,
 };
 use ml_kem::array::typenum::Unsigned;
@@ -154,11 +154,11 @@ impl Purpose {
         Self([LABEL_SHARE_SEAL, sharer, taker, channel].concat())
     }
 
-    /// A secret's value sealed to one opener (decision 2026-12-22 (native
-    /// lock), rule 1): the opener's key, and the hash of the name of the entry
-    /// that holds it.
-    pub fn secret_value(opener: &[u8; 32], name_hash: &[u8; 32]) -> Self {
-        Self([LABEL_SECRET_VALUE, opener, name_hash].concat())
+    /// The key of a secret's value sealed to one opener (decision 2026-12-22
+    /// (native lock), rule 1): the opener's key, and the hash of the name of the
+    /// entry that holds it.
+    pub fn secret_key(opener: &[u8; 32], name_hash: &[u8; 32]) -> Self {
+        Self([LABEL_SECRET_KEY, opener, name_hash].concat())
     }
 
     pub fn as_bytes(&self) -> &[u8] {
@@ -615,8 +615,8 @@ pub(crate) mod tests {
             Purpose::change_secret(1, &other),
             Purpose::anew(&one, &other),
             Purpose::anew(&other, &one),
-            Purpose::secret_value(&one, &other),
-            Purpose::secret_value(&other, &one),
+            Purpose::secret_key(&one, &other),
+            Purpose::secret_key(&other, &one),
         ];
         let keys: std::collections::HashSet<[u8; 32]> = purposes
             .iter()

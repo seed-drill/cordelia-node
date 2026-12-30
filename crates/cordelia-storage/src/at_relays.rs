@@ -40,6 +40,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use cordelia_core::CordeliaError;
+use cordelia_core::protocol::CHANNEL_READ_AGAIN_SECS;
 
 use crate::db::Prepared;
 use crate::relay::Mark;
@@ -189,6 +190,24 @@ pub fn began_from_the_start(
     conn.execute(
         "UPDATE at_relays SET from_start_at = ?3 WHERE relay = ?1 AND channel = ?2",
         params![relay.as_slice(), channel.as_slice(), now],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
+/// `channel` is due at `relay` to be read from its start a day from `now`, where it is
+/// not due before.
+pub fn from_the_start_tomorrow(
+    conn: &Connection,
+    relay: &[u8; 32],
+    channel: &[u8; 32],
+    now: i64,
+) -> Result<(), CordeliaError> {
+    let six_days_ago = now + 24 * 60 * 60 - CHANNEL_READ_AGAIN_SECS as i64;
+    conn.execute(
+        "UPDATE at_relays SET from_start_at = MIN(from_start_at, ?3)
+         WHERE relay = ?1 AND channel = ?2",
+        params![relay.as_slice(), channel.as_slice(), six_days_ago],
     )
     .map_err(storage)?;
     Ok(())

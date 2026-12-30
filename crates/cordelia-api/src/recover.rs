@@ -116,7 +116,7 @@ use crate::commands;
 use crate::error::ApiError;
 use crate::look::CarriedWordLook;
 use crate::names;
-use crate::native_lock::{self, LeftOut};
+use crate::native_lock;
 use crate::person::{self, NotCounted, PersonError, in_one};
 use crate::state::{AppState, AtRelays};
 use crate::take;
@@ -1982,7 +1982,7 @@ pub fn the_look(
         Err(why) => (Vec::new(), why),
     };
     let mut read_names = read_names.into_iter();
-    let (secrets_not_read, cut_short, values_left_out) =
+    let (secrets_not_read, cut_short) =
         looks_at_secrets(state, to_look, read.secrets, &changes, &removed);
     // What is said of every channel at every relay.
     let mut said: Vec<serde_json::Value> = Vec::new();
@@ -2184,16 +2184,6 @@ pub fn the_look(
         "failed": failed,
         "lacking": lacking,
         "secrets_not_read": secrets_not_read,
-        // The values that a device in someone else's hands set itself (decision
-        // 2026-12-22 (native lock), rule 6): `--from` it brings them in.
-        "values_left_out": values_left_out.iter().map(|one| json!({
-            "name": one.name,
-            "date": one.date,
-            "key": hex::encode(one.by),
-            "label": label_of(&one.by),
-            "by_words": carry::words_tell(&one.by, &all),
-            "has_another": one.has_another,
-        })).collect::<Vec<_>>(),
         "cut_short": cut_short,
     });
     // The look has ended: what the store has taken up to here is what
@@ -2223,16 +2213,15 @@ pub fn the_look(
 ///
 /// **It fails no recovery, and most people have none,** so nothing is said of
 /// it where all went well, or where no relay handed any. Returns whether some
-/// were there and did not all come, so that a person can ask for those again;
-/// whether a relay did not hand all that it has, also where there were none; and the
-/// values that it left out for whose opener wrote them.
+/// were there and did not all come, so that a person can ask for those again; and
+/// whether a relay did not hand all that it has, also where there were none.
 fn looks_at_secrets(
     state: &AppState,
     to_look: &ToLook,
     mut read: Vec<carrying::Generation>,
     changes: &[Option<carry::Generation>],
     removed: &[[u8; 32]],
-) -> (bool, bool, Vec<LeftOut>) {
+) -> (bool, bool) {
     for (generation, change) in read.iter_mut().zip(changes) {
         generation.change = *change;
     }
@@ -2243,66 +2232,55 @@ fn looks_at_secrets(
     // Those that it removes and takes nothing from.
     let not_taken = removed.iter().filter(|key| !to_look.takes.contains(key));
     let not_taken: Vec<[u8; 32]> = not_taken.copied().collect();
-    let mut left_out = Vec::new();
     let brought = (|| -> Result<usize, PersonError> {
-        let name = SECRETS_CHANNEL_NAME;
-        let writers = native_lock::Writers::of(&db(state), Some(name))?;
-        // The newest first: what it has under a name stands.
-        read.sort_by_key(|generation| std::cmp::Reverse(generation.number));
-        let mut versions = Vec::new();
-        for generation in &read {
-            let mut was = carry::read(
-                &generation.entries,
-                &generation.secret,
-                generation.number,
-                |key| to_look.takes.contains(key),
-            )?;
-            // The native lock's, whoever signed them: the cut goes by whose opener
-            // wrote them.
-            writers.adds(generation, &mut was.versions, |_| true);
-            versions.push((was.versions, Rule::Counts(generation.change)));
-        }
         let (mut store, mut came) = (Store::of(state), 0);
-        let mut cut_of_the_lock = Vec::new();
-        for (versions, rule) in &versions {
-            for version in versions {
-                // As at any removal: what is no secret's name goes with its maker,
-                // but for what the native lock judges by what it says itself.
-                if SecretName::of(&version.name).is_err()
-                    && !native_lock::is_of(name, version)
-                    && crate::secret_devices::goes_with(version, &not_taken)
-                {
-                    continue;
-                }
+        let name = SECRETS_CHANNEL_NAME;
+        let mut brings =
+            |version: &cordelia_crypto::version::Version, read_in| -> Result<(), PersonError> {
                 let brought = carry::bring_by_word(
                     store.held(),
                     &state.identity,
                     name,
                     version,
-                    *rule,
+                    Rule::Counts(read_in),
                     &to_look.takes,
                     native_lock::When::of(state),
                 )?;
                 came += usize::from(brought == carry::Brought::Carried);
-                if brought == carry::Brought::Cut && native_lock::is_of(name, version) {
-                    cut_of_the_lock.push(version.clone());
+                Ok(())
+            };
+        // The native lock's go by who set them, and not by who signed them: what a
+        // device in someone else's hands set stays out, and no more.
+        let agreed = native_lock::When::of(state).agreed;
+        let of_the_lock = native_lock::last_set(db(state), name, &read, agreed)?;
+        for one in &of_the_lock {
+            brings(&one.version, one.read_in)?;
+        }
+        // The newest first: what it has under a name stands.
+        read.sort_by_key(|generation| std::cmp::Reverse(generation.number));
+        for generation in &read {
+            let was = carry::read(
+                &generation.entries,
+                &generation.secret,
+                generation.number,
+                |key| to_look.takes.contains(key),
+            )?;
+            for version in &was.versions {
+                // As at any removal: what is no secret's name goes with its maker.
+                if SecretName::of(&version.name).is_err()
+                    && crate::secret_devices::goes_with(version, &not_taken)
+                {
+                    continue;
                 }
+                brings(version, generation.change)?;
             }
         }
-        let when = native_lock::When::of(state);
-        left_out = native_lock::left_out(store.held(), cut_of_the_lock, when)?;
         Ok(came)
     })();
     let there = read.iter().any(|generation| !generation.entries.is_empty());
     let cut = there && (!to_its_end || brought.is_err());
     if let Err(e) = notes_what_they_used(state, to_look, &read) {
         tracing::error!(error = %e, "secrets: the recovery could not note what the devices used");
-    }
-    if !left_out.is_empty() {
-        tracing::warn!(
-            values = left_out.len(),
-            "secrets: the recovery left out what a device in someone else's hands set"
-        );
     }
     match brought {
         Ok(0) => {}
@@ -2311,7 +2289,7 @@ fn looks_at_secrets(
             tracing::warn!(error = %e, "secrets: the recovery could not bring their names back");
         }
     }
-    (cut, !to_its_end, left_out)
+    (cut, !to_its_end)
 }
 
 /// Note what each device that a recovery removes used at a vault, from `read`, for its
@@ -5540,9 +5518,9 @@ mod tests {
     /// the keys that it takes anything from, the one that counts under each name,
     /// also below an old one and below junk. Of the openers only the phrase comes
     /// back: the devices of the others are removed. Whose opener set a value decides,
-    /// and not who signed its entry: nothing that the opener of a device in someone
-    /// else's hands set comes in, and the look gives the list of it. What the lost
-    /// device's set does, also where the other one alone signed it.
+    /// and not who signed its entry: nothing that a device in someone else's hands set
+    /// comes in by itself, also where the phrase sealed it again since. What the lost
+    /// device set does, also where the other one alone signed it.
     #[actix_web::test]
     async fn the_look_brings_back_the_values_that_count() {
         use cordelia_core::protocol::SECRET_KEEPER_TPM;
@@ -5580,6 +5558,12 @@ mod tests {
         let its_word = OpenersWord::by(&signing, at, whose, &its_opener.public_key());
         let theirs = |name: &str, date: u64| {
             Native::set(&its_opener, &its_word, name, date, b"theirs", &to).unwrap()
+        };
+        // As `setup` seals it again.
+        let new = OpenersWord::by(&signing, at + 1, Whose::ThePhrase, &by_phrase.public_key());
+        let again = |name: &str, record: Vec<u8>| {
+            let old = Native::read(&key, name, &record).unwrap();
+            old.sealed_again(&by_phrase, &new, name, &to).unwrap()
         };
         let entry = |n: usize, person: &[u8; 32], rev: u64, name: &str, record: Vec<u8>| {
             let secret = secret_of(person).unwrap();
@@ -5631,13 +5615,21 @@ mod tests {
         let both = [
             through("value/through", value("value/through", at, "its own")),
             through("value/its", theirs("value/its", at)),
+            through(
+                "value/again",
+                again("value/again", theirs("value/again", at)),
+            ),
+            through(
+                "value/again-lost",
+                again("value/again-lost", value("value/again-lost", at, "its own")),
+            ),
         ];
         node.relay_holds(&secret, &[&newest[..], &both].concat());
         node.relay_holds(&secret_of(&before).unwrap(), &older);
         let answers = [Answer::Lost, Answer::OtherHands];
         let made = makes(&node, &from, &gone.at_the_relay[1].1, &answers);
         let (number, to_look, read) = recovered(&node, &made).await;
-        let found = the_look(&node.state, number, &to_look, read);
+        the_look(&node.state, number, &to_look, read);
         let conn = db(&node.state);
         let says = |name: &str| {
             let record = crate::native_lock::record(&conn, name).unwrap()?;
@@ -5649,22 +5641,9 @@ mod tests {
         assert_eq!(says("value/c").as_deref(), Some("by it alone"));
         assert_eq!(says("value/through").as_deref(), Some("its own"));
         assert_eq!(says("value/its"), None);
-        let left = found["values_left_out"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|one| {
-                assert_eq!(one["key"], hex::encode(gone.s.key(1)));
-                let date = one["date"].as_u64().unwrap();
-                (
-                    one["name"].as_str().unwrap(),
-                    date,
-                    one["has_another"] == true,
-                )
-            });
-        // Not that of `value/d`, which is earlier than what came in.
-        let left: Vec<_> = left.collect();
-        assert_eq!(left, [("value/a", at + 9, true), ("value/its", at, false)]);
+        assert_eq!(says("value/d").as_deref(), Some("later"));
+        assert_eq!(says("value/again"), None);
+        assert_eq!(says("value/again-lost").as_deref(), Some("its own"));
         // Nobody had a name in a vault: there is nothing to do at one.
         let reminds = cordelia_storage::secret_devices::waits(&conn).unwrap();
         assert!(reminds.is_empty(), "{reminds:?}");

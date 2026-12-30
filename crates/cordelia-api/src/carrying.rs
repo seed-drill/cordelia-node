@@ -1055,7 +1055,7 @@ pub async fn carry_name(
         said.any(|read| matches!(read, Some("whole" | NOT_HELD)))
     };
     let all_were_read = generations.iter().all(was_read);
-    let writers = native_lock::Writers::of(&db(state), Some(name))?;
+    let of_the_lock = native_lock::last_set(db(state), name, &generations, When::of(state).agreed)?;
     for generation in generations {
         done.read_all &= generation.read_all();
         let mut was = carry::read(
@@ -1064,7 +1064,7 @@ pub async fn carry_name(
             generation.number,
             counts,
         )?;
-        writers.adds(&generation, &mut was.versions, |by| by.is_none_or(counts));
+        was.versions.retain(|one| !native_lock::is_of(name, one));
         let other_keys = was.signed_by(|key| !counts(key));
         done.by_other_keys += other_keys;
         done.swept += generation.swept;
@@ -1094,12 +1094,15 @@ pub async fn carry_name(
         // Each judged where it was read: what the cut would leave out of
         // that generation is not brought into this one (decision 2026-10-24
         // (removal), rule 7).
-        for (was, read_in) in &read {
-            for version in &was.versions {
-                let rule = Rule::Counts(*read_in);
-                let brought = bring(&conn, &state.identity, name, version, rule, When::of(state))?;
-                done.tally.count(&version.name, brought);
-            }
+        let read = read.iter().flat_map(|(was, read_in)| {
+            let versions = was.versions.iter();
+            versions.map(move |version| (version, *read_in))
+        });
+        let of_the_lock = of_the_lock.iter().map(|one| (&one.version, one.read_in));
+        for (version, read_in) in read.chain(of_the_lock) {
+            let (rule, when) = (Rule::Counts(read_in), When::of(state));
+            let brought = bring(&conn, &state.identity, name, version, rule, when)?;
+            done.tally.count(&version.name, brought);
         }
     }
     if name == SECRETS_CHANNEL_NAME && all_were_read {
@@ -1220,15 +1223,19 @@ pub(crate) type ReadIn = (Version, Vec<Option<carry::Generation>>);
 /// where this device knows it ([`Generation::change`]): what `--from`
 /// brings is judged by the cut where it was read ([`left_out_from`]).
 ///
-/// Of the native lock's values also those that the opener of one of `keys` wrote,
-/// whoever signed the entry.
+/// Of the native lock's values they are those that one of `keys` set, whoever signed
+/// the entry, the latest first. Each is read in no generation here: the cut has
+/// nothing to say of what the person named.
 pub(crate) fn newest_read_in(
     conn: &rusqlite::Connection,
     name: &str,
     read: &[Generation],
     keys: &[[u8; 32]],
+    agreed: Option<i64>,
 ) -> Result<Vec<ReadIn>, PersonError> {
-    let writers = native_lock::Writers::of(conn, Some(name))?;
+    let of_the_lock = native_lock::last_set(conn, name, read, agreed)?.into_iter();
+    let of_the_lock = of_the_lock.filter(|one| keys.contains(&one.stands.by));
+    let of_the_lock = of_the_lock.map(|one| (one.version, Vec::new()));
     let mut all: Vec<(Version, Option<carry::Generation>)> = Vec::new();
     for generation in read {
         let was = carry::read(
@@ -1237,16 +1244,14 @@ pub(crate) fn newest_read_in(
             generation.number,
             |key| keys.contains(key),
         )?;
-        let mut versions = was.versions;
-        writers.adds(generation, &mut versions, |by| {
-            by.is_some_and(|by| keys.contains(by))
-        });
-        all.extend(versions.into_iter().map(|v| (v, generation.change)));
+        all.extend(was.versions.into_iter().map(|v| (v, generation.change)));
     }
     let newest = carry::newest(all.iter().map(|(version, _)| version.clone()).collect());
-    Ok(newest
+    let newest = newest
         .into_iter()
-        .map(|version| {
+        .filter(|one| !native_lock::is_of(name, one));
+    Ok(of_the_lock
+        .chain(newest.map(|version| {
             let same = |other: &Version| {
                 other.name == version.name
                     && other.rev == version.rev
@@ -1258,7 +1263,7 @@ pub(crate) fn newest_read_in(
                 .map(|(_, change)| *change)
                 .collect();
             (version, read_in)
-        })
+        }))
         .collect())
 }
 
@@ -1272,13 +1277,17 @@ pub(crate) fn newest_read_in(
 /// naming that key too brings it.
 fn left_out_from(
     conn: &rusqlite::Connection,
-    name: &str,
     version: &Version,
     read_in: &[Option<carry::Generation>],
     named: &[[u8; 32]],
 ) -> Result<bool, PersonError> {
     let cuts = crate::cut::Cuts::read(conn)?;
-    let (signers, chains) = native_lock::brought_by(conn, name, version)?;
+    let signers: Vec<[u8; 32]> = version.entries.iter().map(|one| one.author).collect();
+    let chains: Vec<Option<&[cordelia_crypto::entry::Link]>> = version
+        .entries
+        .iter()
+        .map(|one| one.chain.as_deref())
+        .collect();
     let now = now();
     Ok(read_in.iter().any(|change| {
         cuts.leaves_out(
@@ -1494,8 +1503,7 @@ fn found_from(
         let conn = db(state);
         if names::channel_held(&conn, name)?.is_some() {
             for one in removed.iter().filter(|one| signed.contains_key(&one.key)) {
-                let versions = newest_read_in(&conn, name, read, &[one.key])?;
-                let versions: Vec<Version> = versions.into_iter().map(|(one, _)| one).collect();
+                let versions = newest_of(read, &[one.key])?;
                 let agreed = When::of(state).agreed;
                 if held_in_full(&conn, &state.identity, name, &versions, agreed)? {
                     brought_back.push(one.key);
@@ -1520,12 +1528,11 @@ fn found_from(
     let (tally, has_folder) = {
         let conn = db(state);
         let agreed = When::of(state).agreed;
-        let versions = newest_read_in(&conn, name, read, keys)?;
-        let versions = native_lock::one_of_each(&conn, name, versions, agreed)?;
+        let versions = newest_read_in(&conn, name, read, keys, agreed)?;
         let judge = || -> Result<Tally, PersonError> {
             let mut tally = Tally::default();
             for (version, read_in) in versions.iter().filter(|_| kept.new.read) {
-                let would = match left_out_from(&conn, name, version, read_in, keys)? {
+                let would = match left_out_from(&conn, version, read_in, keys)? {
                     true => carry::Brought::Cut,
                     false => {
                         let (own, rule) = (&state.identity, Rule::EmptySlots);
@@ -1892,12 +1899,11 @@ async fn take_what_was_read(
         // is taken once, as one with what it brings in.
         allowed_still(&conn, state, word)?;
         let when = When::of(state);
-        let versions = newest_read_in(&conn, name, read, &keys)?;
-        let versions = native_lock::one_of_each(&conn, name, versions, when.agreed)?;
+        let versions = newest_read_in(&conn, name, read, &keys, when.agreed)?;
         let brings = || -> Result<Tally, PersonError> {
             let mut tally = Tally::default();
             for (version, read_in) in &versions {
-                if left_out_from(&conn, name, version, read_in, &keys)? {
+                if left_out_from(&conn, version, read_in, &keys)? {
                     tally.count(&version.name, carry::Brought::Cut);
                     continue;
                 }

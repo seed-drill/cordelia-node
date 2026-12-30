@@ -3229,9 +3229,9 @@ const NATIVE: &str = "value/github-token";
 /// (native lock), rule 4; T35), with real nodes: each judges it by the time that
 /// the relay agreed to in the handshake. The thief has a device
 /// of the person's, and a copy of the key of the one that set the value. So the
-/// relay loses the entry that had it. The others send it again, and the thief's
-/// own device takes it back too, once it runs Cordelia as it is. The value goes
-/// along when that device is removed. No command sets one yet: the test writes in
+/// relay loses the entry that had it. The device that set it writes it again above
+/// that, and the thief's own device takes it back too, once it runs Cordelia as it
+/// is. The value goes along when that device is removed. No command sets one yet: the test writes in
 /// the store of a node that is stopped, as `cordelia secret set` will by its node.
 #[test]
 fn a_native_value_stays_on_every_device_whatever_a_thief_sends() {

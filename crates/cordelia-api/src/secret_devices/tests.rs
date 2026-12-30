@@ -459,7 +459,7 @@ fn a_thief_takes_nothing_out_of_the_list() {
 /// than are kept, or deletes the real ones and sets them again behind its own.
 #[test]
 fn a_flood_pushes_out_no_name_that_the_laptop_itself_set() {
-    for flood in [130, 1200] {
+    for flood in [130, 1320] {
         let mut s = Several::of_one_person(3);
         logs_in(&mut s, 2, "work", "Laptop1");
         for one in ["db", "github", "prod"] {
@@ -489,7 +489,7 @@ fn a_flood_pushes_out_no_name_that_the_laptop_itself_set() {
         let first: Vec<&str> = others[..3].iter().map(|one| one.name.as_str()).collect();
         assert_eq!(first, ["db", "github", "prod"], "{flood}");
         assert_eq!(others.len(), SECRETS_MAX, "{flood}");
-        assert_eq!(kept::is_full(&s[0].conn).unwrap(), flood == 1200, "{flood}");
+        assert_eq!(kept::is_full(&s[0].conn).unwrap(), flood == 1320, "{flood}");
         assert!(list.vaults[0].more > 0, "{flood}");
     }
 }

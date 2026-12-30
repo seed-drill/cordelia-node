@@ -35,7 +35,6 @@ use cordelia_storage::relay::NO_MARK;
 use crate::carrying::{
     self, Generation, NewRead, Sweeps, ToRead, fell_short, fetched_new, new_read_of, read_in_turns,
 };
-use crate::native_lock;
 use crate::person::PersonError;
 use crate::publish::Standing;
 use crate::state::{AppState, LeftAt, LeftRead};
@@ -74,8 +73,9 @@ pub(crate) struct KeptReading {
     pub(crate) lists: usize,
     /// The relays that fell short in the last reading ([`fell_short`]).
     pub(crate) short: Vec<String>,
-    /// Every removed key: the entries of any other are not kept, but for a value of
-    /// the native lock's that the opener of one of them wrote.
+    /// Every removed key: the entries of any other are not kept, but in the channel
+    /// `:secrets`. There another device can have signed what a removed one set (decision
+    /// 2026-12-22 (native lock), rule 4).
     removed: HashSet<[u8; 32]>,
     /// How far the new channel is read, where it is read through the door.
     new_over: Option<Over>,
@@ -339,8 +339,8 @@ impl KeptReading {
             self.takes_of_the_new(&read.next().unwrap_or_default())?;
         }
         let removed = &self.removed;
+        let of_secrets = self.name.as_deref() == Some(SECRETS_CHANNEL_NAME);
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        let of_the_lock = native_lock::Writers::of(&conn, self.name.as_deref())?;
         for (n, read) in more.iter().zip(read) {
             let (over, of_it) = (&mut self.over[*n], &mut self.left[*n]);
             let mut sweeps = Sweeps {
@@ -351,14 +351,8 @@ impl KeptReading {
             // What a sweep took is left out of every carry, whoever signed
             // it, and is counted: so it is looked at before the keys are,
             // since an entry of any other key is counted nowhere.
-            let secret = &of_it.secret;
-            let wrote = |entry: &CheckedEntry| {
-                let writer = of_the_lock.writer(secret, entry);
-                writer.is_some_and(|by| removed.contains(&by))
-            };
             over.takes(&read, &mut of_it.entries, |entry| {
-                let is_theirs = removed.contains(&entry.author) || wrote(entry);
-                Ok(!sweeps.took(&conn, entry)? && is_theirs)
+                Ok(!sweeps.took(&conn, entry)? && (of_secrets || removed.contains(&entry.author)))
             })?;
             of_it.said = over.said();
         }

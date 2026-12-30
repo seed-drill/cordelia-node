@@ -784,6 +784,11 @@ pub fn take_page(
             let last = kept_rows::last_taken(conn, channel)?;
             kept_rows::sent(conn, page.relay, channel, last)?;
         }
+        // A value that is dated ahead is met again when its day has come (decision
+        // 2026-12-22 (native lock), rule 4).
+        if each.iter().any(crate::native_lock::is_dated_ahead) {
+            kept_rows::from_the_start_tomorrow(conn, page.relay, channel, now)?;
+        }
         Ok(PageTaken::Taken { each, read_again })
     })
 }
