@@ -1435,6 +1435,17 @@ pub async fn p2p_loop(
 
             // ── Governor tick ─────────────────────────────────────────
             _ = gov_interval.tick() => {
+                // On a node of any role, the copy of its database from before an
+                // upgrade goes after 7 days, or when the disk fills (decision
+                // 2026-12-24 (a copy before a step), rule 2). One that is held
+                // up touches nothing.
+                let copy_state = state.clone();
+                tokio::task::spawn_blocking(move || {
+                    if copy_state.held.why().is_none() {
+                        let db = copy_state.home_dir.join("cordelia.db");
+                        cordelia_storage::before_step::look(&db, copy_state.sync_control.by_age());
+                    }
+                });
                 while let Ok(event) = gov_rx.try_recv() {
                     apply_gov_event(event, &mut governor, &mut conn_mgr, &mut refused_addresses);
                 }

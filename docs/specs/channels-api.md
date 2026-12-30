@@ -786,6 +786,11 @@ never held, comes in only under **a word that the phrase signed:**
     `slow` true; decision 2026-12-23 (socket), rule 8); `version`, the command's own, and `node_version`;
     `held`, where it is set; `uptime_secs`;
     `no_relay_secs`; `peers`; `outbox_waiting`.
+  - **`database_copy`,** while the copy of the database from before an upgrade
+    is there, whether or not a node runs (decision 2026-12-24 (a copy before a
+    step), rule 4): `path`; `before`, the version that changed the database; and
+    `until`, when the copy goes, null where its 7 days have not begun. The
+    command reads it from the data directory. It sets no level.
   - **`messages`,** at the top level, as the node gave it, where it gave
     it (decision 2026-10-09 §8). Only its `held_pairs` changes the
     `level`, `summary` and `holds`: above 0 it is the amber hold
