@@ -1267,6 +1267,7 @@ mod tests {
         let asked = crate::messages::LogAsked {
             folder: None,
             since: None,
+            read: false,
             mark,
             fetched: true,
         };
@@ -2747,14 +2748,8 @@ mod tests {
             .unwrap();
         assert_eq!(counted.not_messages, 79);
         // The status says the same, from the same count (§8).
-        let status = crate::messages::status_of(
-            &s[2].conn,
-            &s[2].identity,
-            &crate::state::OwnChannels::default(),
-            later,
-        )
-        .unwrap()
-        .unwrap();
+        let channels = crate::state::OwnChannels::default();
+        let status = crate::several::status_of_messages(&s[2], &channels, later).unwrap();
         assert_eq!(status.refused_for_room, 1);
         assert_eq!(status.filled_by, Some(("device 1".into(), 81)));
 

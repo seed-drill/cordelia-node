@@ -869,7 +869,7 @@ every route, these cannot tell a person from a program (threat T17).
 | Route | Takes | Answers |
 |---|---|---|
 | `POST /api/v1/messages/display` | `{ "on": true }`, `false`, or null to ask | `on`; `marked`; `last_marked` (RFC 3339, or null); and `changed`, whether this changed it. It does not ask where the device stands |
-| `POST /api/v1/messages/display/log` | Nothing | The object below. It marks nothing |
+| `POST /api/v1/messages/display/log` | `{}`, or `{ "read": true }` for the messages that the person has read, and only those (rule 7) | The object below. It marks nothing |
 | `POST /api/v1/messages/display/mark` | `{ "value": "..." }`: the `mark` of a message, whole, as the object gave it | `marked`: 1; `shared`, whether it is a message of a shared channel, read on this device alone; and `sync_on`: where it is false, the other devices hear of the mark once sync is on |
 
 The last two are refused with `409`, by a code: `display_off` while the
@@ -933,6 +933,15 @@ node that is held up refuses all three with `503`, `held_up`.
   writer chose is there: no `from`, `to`, `body` or `link`, and no `asks`,
   `read_on` or `read_here`. Nothing but the log shows what a removed device
   wrote.
+- **`read`** is there only where it was asked for (`cordelia msg log --read
+  --json`; rule 7), and then it is `true` in every message, of `own` and of
+  `shared`. Such a message has a null `mark` too, since there is nothing to
+  mark, **and it has its text.** So a display looks at `read` before it takes a
+  null `mark` for a message with no text. A message that is kept back is not
+  there, and nor is one that a removed device wrote: `already_read` counts the
+  second. Every other field is as in the usual read. Nothing cuts the answer:
+  it is as large as what the device holds, as the usual read is where nobody
+  has read anything (decision 2026-12-26 (a display), section 4).
 - **`device`** is `"this"` for this device, and an object for any other.
   `read_here` and `read_on` are of agents, not of the person.
 - **`label`** in `shared` is the name that `sender` quotes, by itself: what the

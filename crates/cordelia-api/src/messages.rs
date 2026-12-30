@@ -1152,8 +1152,7 @@ pub struct Counts {
 }
 
 /// The `messages` object of the status at `now` by the node's clock
-/// (decision 2026-10-09 §8, C13), in one write: working it out gives
-/// places, as a show does (§6). `None` where the device does not stand
+/// (decision 2026-10-09 §8, C13). `None` where the device does not stand
 /// applied: the object is absent then.
 ///
 /// **It is said nowhere but here,** but for one field: `held_pairs` sets
@@ -1162,11 +1161,16 @@ pub struct Counts {
 ///
 /// What is shown is what a show would show: a message from a signer that
 /// no longer counts is shown by `log` alone (§9.1), and is not counted as
-/// unread by an agent, whose summary never shows it.
-pub fn status_of(
+/// unread by an agent, whose summary never shows it. The places that a show
+/// gives are given before this ([`gives_places`]).
+///
+/// The device has `no_place` for messages, or has one; and a relay had `no_room`
+/// for the messages channel of that ID.
+pub(crate) fn status_of(
     conn: &Connection,
     identity: &NodeIdentity,
-    own_channels: &OwnChannels,
+    no_place: bool,
+    no_room: Option<[u8; 32]>,
     now: i64,
 ) -> Result<Option<Counts>, PersonError> {
     in_one(conn, || {
@@ -1174,7 +1178,6 @@ pub fn status_of(
             return Ok(None);
         };
         let own = identity.public_key();
-        kept(held::give_places(conn, &own, now))?;
         let counting = who_counts(conn)?;
         let names: Vec<String> = crate::sync::mappings(conn)
             .map_err(said)?
@@ -1206,9 +1209,7 @@ pub fn status_of(
                 unread_by_a_person += 1;
             }
         }
-        let room = room_of(conn, &own, now, |channel| {
-            own_channels.no_room_for_messages(channel)
-        })?;
+        let room = room_of(conn, &own, now, |channel| no_room == Some(*channel))?;
         // The bounds read once, for what is said of them and for the
         // pairs held.
         let rows = kept(held::bounds(conn))?;
@@ -1227,9 +1228,26 @@ pub fn status_of(
             filled_by: room.filled_by,
             held_back: kept(held::held_back_in_all(conn, now))?,
             overwritten: kept(held::overwritten_in_all(conn))?,
-            no_place: own_channels.no_place(),
+            no_place,
             display: Display::of(conn)?,
         }))
+    })
+}
+
+/// Give places to the messages that a show at `now` would show, as a status
+/// does at each asking, also where what it says of messages stands (decision
+/// 2026-12-26 (what was found stands), rule 4). A send counts only the messages
+/// with a place, and gives none.
+pub(crate) fn gives_places(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    now: i64,
+) -> Result<(), PersonError> {
+    in_one(conn, || {
+        if stands(conn)? == Stands::Applied {
+            kept(held::give_places(conn, &identity.public_key(), now))?;
+        }
+        Ok(())
     })
 }
 
@@ -1414,12 +1432,17 @@ pub struct NotKnownRead {
 pub struct Log {
     /// The folder's agent, or `None` where every name is listed.
     pub name: Option<String>,
+    /// Whether it lists what a person has read, and not what no person has
+    /// ([`LogAsked::read`]).
+    pub read: bool,
     /// Each thread, newest first by the shown time of its newest message,
     /// with its messages oldest first: only the messages that no person
-    /// has read on any device that counts.
+    /// has read on any device that counts, or, with `read`, only those that
+    /// one has.
     pub threads: Vec<(Id, Vec<Logged>)>,
     /// How many messages it would list but that a person has read: they
-    /// are not listed (decision 2026-10-09 §4.1).
+    /// are not listed (decision 2026-10-09 §4.1). With `read`, those it
+    /// lists, and those of a removed device, which it does not list.
     pub already_read: usize,
     /// Where a person read them (decision 2026-10-25, rule 1): this device
     /// first, as `None`, and then each device by its label and its
@@ -1466,6 +1489,9 @@ pub struct LogAsked<'a> {
     pub folder: Option<&'a str>,
     /// Only messages shown at this time or after, in seconds.
     pub since: Option<i64>,
+    /// `log --read` (decision 2026-12-26 (a display), rule 7): the messages
+    /// that a person has read, and not those that no person has.
+    pub read: bool,
     /// The messages to mark read by a person: those the command printed.
     pub mark: &'a [Id],
     /// Whether the messages channel was fetched since the node started:
@@ -1508,6 +1534,12 @@ fn every_name(conn: &Connection) -> Result<Vec<String>, PersonError> {
 /// now, from the device's own table and the latest list of each device
 /// that counts, so a device that lies in its list hides nothing from
 /// `log`.
+///
+/// **With `read`** it lists the others: each message that a person has
+/// read, and none that no person has (decision 2026-12-26 (a display), rule
+/// 7). So each message with a place is in one of the two lists, but for one
+/// that a person read and whose signer no longer counts: it is in neither.
+/// One held back is only in the usual list.
 ///
 /// **Where `mark` is not empty,** each message whose ID is in it and that
 /// it lists with a place is marked read by a person here, and no other:
@@ -1599,7 +1631,7 @@ fn log_in(
             continue;
         }
         // What a person has read, here or on a device that counts, is
-        // counted by where, and not listed again.
+        // counted by where, and listed only with `read`.
         let on = person.on(&id);
         if on.is_read() {
             already_read += 1;
@@ -1615,6 +1647,12 @@ fn log_in(
                     read_where.push((Some(label), Some(key)));
                 }
             }
+            // Nothing that a removed device wrote (decision 2026-12-26 (a
+            // display), rule 7).
+            if !asked.read || !counting.counts(&key_of(&message.signer)?) {
+                continue;
+            }
+        } else if asked.read {
             continue;
         }
         // Away from a terminal, nothing that such a signer wrote.
@@ -1674,7 +1712,12 @@ fn log_in(
             &counting,
         )?);
     }
-    for message in kept(held::waiting_for_places(conn, now))? {
+    // One kept back has no text to show again: only the usual list has it.
+    let kept_back = match asked.read {
+        true => Vec::new(),
+        false => kept(held::waiting_for_places(conn, now))?,
+    };
+    for message in kept_back {
         if !of_the_agent(&message.signer, &message.from, message.to.as_deref())
             || asked.since.is_some_and(|since| message.shown_at < since)
         {
@@ -1808,6 +1851,7 @@ fn log_in(
     }
     Ok(Log {
         name,
+        read: asked.read,
         threads,
         already_read,
         already_read_on,
@@ -1914,6 +1958,9 @@ impl Log {
                             "held_back": m.said.is_none()
                                 && !(self.name.is_some() && m.signer_removed),
                         });
+                        if self.read {
+                            said["read"] = json!(true);
+                        }
                         if let Some(shown) = &m.said {
                             said["asks"] = json!(shown.asks);
                             said["link"] = json!(shown.link);
@@ -1987,10 +2034,19 @@ pub struct LogRequest {
     pub folder: Option<String>,
     /// A time in RFC 3339, or null.
     pub since: Option<String>,
+    /// The messages that a person has read, and not those that no person
+    /// has: of every name, and with nothing to mark.
+    #[serde(default)]
+    pub read: bool,
     /// The whole IDs of the messages to mark read by a person, in hex.
     #[serde(default)]
     pub mark: Vec<String>,
 }
+
+/// What a log's route refuses a `read` with, where it was given more than a
+/// person at a terminal gives (decision 2026-12-26 (a display), rule 7).
+pub(crate) const READ_IS_ALONE: &str =
+    "read is of every agent, as at a terminal, and marks nothing";
 
 /// A whole message's ID from its 32 hex characters.
 pub(crate) fn whole_id(given: &str) -> Option<Id> {
@@ -2001,14 +2057,18 @@ pub(crate) fn whole_id(given: &str) -> Option<Id> {
 // ── POST /api/v1/messages/log ────────────────────────────────────────
 
 /// `cordelia msg log` (decision 2026-10-09 §4.1, §4.2). What the command
-/// checks alone is checked again: a `since` that is no time, and an ID to
-/// mark that is not whole, are refused before anything.
+/// checks alone is checked again: a `since` that is no time, an ID to mark
+/// that is not whole, and a `read` with a folder or with an ID to mark, are
+/// refused before anything.
 pub async fn log(
     req: HttpRequest,
     state: web::Data<AppState>,
     body: web::Json<LogRequest>,
 ) -> Result<HttpResponse, ApiError> {
     asked(&req, &state)?;
+    if body.read && (body.folder.is_some() || !body.mark.is_empty()) {
+        return Err(ApiError::BadRequest(READ_IS_ALONE.into()));
+    }
     let since = match &body.since {
         Some(since) => match chrono::DateTime::parse_from_rfc3339(since) {
             Ok(at) => Some(at.timestamp()),
@@ -2035,6 +2095,7 @@ pub async fn log(
     let asked_of = LogAsked {
         folder: body.folder.as_deref(),
         since,
+        read: body.read,
         mark: &mark,
         fetched: sender::fetched(&db, &state.own_channels, Instant::now()).map_err(refused)?,
     };
@@ -2318,7 +2379,7 @@ mod tests {
     use cordelia_storage::messages::Opened;
     use cordelia_storage::person::{self as held_rows, State};
 
-    use crate::several::{Several, identity_of, state_of};
+    use crate::several::{Several, identity_of, state_of, status_of_messages};
     use crate::state::Held;
 
     const MINUTE: i64 = 60;
@@ -2483,6 +2544,7 @@ mod tests {
         let asked = LogAsked {
             folder: of.as_deref(),
             since: None,
+            read: false,
             mark,
             fetched: true,
         };
@@ -3320,6 +3382,7 @@ mod tests {
         let log_unmapped = LogAsked {
             folder: Some("/nowhere"),
             since: None,
+            read: false,
             mark: &[],
             fetched: true,
         };
@@ -3463,6 +3526,7 @@ mod tests {
         let asked = LogAsked {
             folder: Some("/home/sam/unmapped"),
             since: None,
+            read: false,
             mark: &[],
             fetched: true,
         };
@@ -3474,6 +3538,7 @@ mod tests {
         let asked = LogAsked {
             folder: None,
             since: Some(t + 3),
+            read: false,
             mark: &[],
             fetched: true,
         };
@@ -3607,6 +3672,7 @@ mod tests {
         let asked = LogAsked {
             folder: None,
             since: Some(t + 1),
+            read: false,
             mark: &[],
             fetched: true,
         };
@@ -4075,6 +4141,7 @@ mod tests {
         web::Json(LogRequest {
             folder: name.map(folder),
             since: None,
+            read: false,
             mark: mark.iter().map(hex::encode).collect(),
         })
     }
@@ -4582,6 +4649,7 @@ mod tests {
         let since = web::Json(LogRequest {
             folder: None,
             since: Some("2999-01-01T00:00:00Z".into()),
+            read: false,
             mark: vec![],
         });
         let (status, said) = answer(log(asked(), state.clone(), since).await).await;
@@ -4601,6 +4669,7 @@ mod tests {
             let asked_badly = web::Json(LogRequest {
                 folder: None,
                 since,
+                read: false,
                 mark,
             });
             let (status, _) = answer(log(asked(), state.clone(), asked_badly).await).await;
@@ -4609,6 +4678,7 @@ mod tests {
         let unmapped = web::Json(LogRequest {
             folder: Some("/nowhere".into()),
             since: None,
+            read: false,
             mark: vec![],
         });
         let (status, said) = answer(log(asked(), state.clone(), unmapped).await).await;
@@ -4715,11 +4785,8 @@ mod tests {
         sent(&s, 1, &asking("work", Some("notes"), "from here"), t + 3);
         let now = s.now + MINUTE;
         let channels = OwnChannels::default();
-        let counts = |n: usize, channels: &OwnChannels| {
-            status_of(&s[n].conn, &s[n].identity, channels, now)
-                .unwrap()
-                .unwrap()
-        };
+        let counts =
+            |n: usize, channels: &OwnChannels| status_of_messages(&s[n], channels, now).unwrap();
 
         // On the device they were sent to: `notes` is shown the message to
         // every name and this device's own from `work`; `work` the two to
@@ -5024,7 +5091,7 @@ mod tests {
 
         // A device that does not stand applied says nothing of messages.
         held_rows::set_state(&s[1].conn, State::Removed).unwrap();
-        let removed = status_of(&s[1].conn, &s[1].identity, &channels, now).unwrap();
+        let removed = status_of_messages(&s[1], &channels, now);
         assert_eq!(removed, None);
     }
 
@@ -5066,9 +5133,7 @@ mod tests {
         }
         RAN.with(|ran| ran.borrow_mut().clear());
         s.machines[0].conn.trace(Some(traced));
-        let counts = status_of(&s[0].conn, &s[0].identity, &OwnChannels::default(), now)
-            .unwrap()
-            .unwrap();
+        let counts = status_of_messages(&s[0], &OwnChannels::default(), now).unwrap();
         s.machines[0].conn.trace(None);
         let ran = RAN.with(|ran| ran.borrow().clone());
         let of = |what: &str| ran.iter().filter(|sql| sql.contains(what)).count();
@@ -5110,9 +5175,7 @@ mod tests {
 
     /// The status's counts of device `n` at `now`.
     fn counts_on(s: &Several, n: usize, now: i64) -> Counts {
-        status_of(&s[n].conn, &s[n].identity, &OwnChannels::default(), now)
-            .unwrap()
-            .unwrap()
+        status_of_messages(&s[n], &OwnChannels::default(), now).unwrap()
     }
 
     /// The entry of device `n`'s own list of a person's reads that its
@@ -5190,6 +5253,52 @@ mod tests {
             (readout.pair_count, readout.pair_unread_by_a_person),
             (3, 0)
         );
+    }
+
+    /// With `read`, `log` lists each message that a person has read, on this
+    /// device or by another's list, and no other; without it, the others
+    /// (decision 2026-12-26 (a display), rule 7). `--since` leaves out the
+    /// older ones, and what it counts is what it lists.
+    #[test]
+    fn log_with_read_lists_what_a_person_has_read_and_no_other() {
+        let mut s = devices(2);
+        // Sent before they are held, so each is shown from its `sent`.
+        let t = s.now - 10 * MINUTE;
+        let ids: Vec<Id> = (0..4)
+            .map(|k| {
+                let body = format!("{k}");
+                sent(&s, 0, &asking("notes", Some("work"), &body), t + k)
+            })
+            .collect();
+        s.pass(0, 1);
+        let now = s.now + MINUTE;
+        log_on(&s, 0, None, &ids[..2], now).unwrap();
+        s.pass(0, 1);
+        log_on(&s, 1, None, &ids[2..3], now).unwrap();
+        let lists = |read: bool, since: Option<i64>| {
+            let asked = LogAsked {
+                folder: None,
+                since,
+                read,
+                mark: &[],
+                fetched: true,
+            };
+            let log = log_of(&s[1].conn, &s[1].identity, &asked, now, |_| false).unwrap();
+            assert_eq!(log.marked, 0);
+            assert!(
+                log.threads
+                    .iter()
+                    .flat_map(|(_, of)| of)
+                    .all(|m| m.said.is_some())
+            );
+            let mut listed = logged_ids(&log);
+            listed.sort_by_key(|id| ids.iter().position(|of| of == id));
+            (listed, log.already_read)
+        };
+        assert_eq!(lists(true, None), (ids[..3].to_vec(), 3));
+        assert_eq!(lists(false, None), (ids[3..].to_vec(), 3));
+        assert_eq!(lists(true, Some(t + 1)), (ids[1..3].to_vec(), 2));
+        assert_eq!(lists(true, Some(t + 3)), (Vec::new(), 0));
     }
 
     /// `log` says where a person read what it does not show (decision

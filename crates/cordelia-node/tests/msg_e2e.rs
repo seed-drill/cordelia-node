@@ -1899,6 +1899,19 @@ fn a_message_whose_signer_no_longer_counts_is_refused_by_read_and_listed_by_log(
     );
     assert!(!printed.contains("from the tablet"), "{printed}");
     assert!(!printed.contains("] START"), "{printed}");
+    // Once the person read it, nothing shows its text again: `--read` says
+    // that there was one (decision 2026-12-26 (a display), rule 7).
+    log_at_a_terminal(&two.desktop, 1, "yes");
+    let again = two.desktop.at_terminal(&["msg", "log", "--read"]).done();
+    assert!(
+        again.contains(
+            "\nYou have read 1 other message, from a device that is no longer one of yours. It \
+             is not shown again.\r\n"
+        ),
+        "{again}"
+    );
+    assert!(!again.contains("from the tablet"), "{again}");
+    assert!(!again.contains(&id), "{again}");
 }
 
 // ── What a message cannot do ─────────────────────────────────────────
@@ -4058,7 +4071,12 @@ fn display_of(n: &Node) -> serde_json::Value {
 /// `msg log --json` on `n`: the messages of the person's own agents that it
 /// gives.
 fn given_to_a_display(n: &Node) -> Vec<serde_json::Value> {
-    let read: serde_json::Value = serde_json::from_str(&displayed(n, &["log", "--json"])).unwrap();
+    given_by(n, &["log", "--json"])
+}
+
+/// The messages of the person's own agents that `args` gives on `n`.
+fn given_by(n: &Node, args: &[&str]) -> Vec<serde_json::Value> {
+    let read: serde_json::Value = serde_json::from_str(&displayed(n, args)).unwrap();
     read["own"]["threads"]
         .as_array()
         .unwrap()
@@ -4113,6 +4131,7 @@ fn the_display_is_off_until_a_yes_at_a_terminal() {
     for opened in [
         "can then show you your messages with their text.",
         "This includes the messages of shared channels.",
+        "It also includes messages that you have read, for up to 30 days.",
         "It can also mark a message as read by you.",
         "your other devices then count it as read too.",
         "Such a mark can end a pause between agents.",
@@ -4182,6 +4201,7 @@ fn with_the_display_off_the_node_refuses_the_read_and_the_mark() {
     assert_eq!(marks(), Vec::<String>::new());
     for (path, body) in [
         ("/api/v1/messages/display/log", json!({})),
+        ("/api/v1/messages/display/log", json!({ "read": true })),
         ("/api/v1/messages/display/mark", json!({ "value": whole })),
     ] {
         let (status, answer) = laptop.post_told(path, &body);
@@ -4196,6 +4216,10 @@ fn with_the_display_off_the_node_refuses_the_read_and_the_mark() {
         );
     }
     refused_with(&display_in(&laptop, &["log", "--json"]), DISPLAY_OFF);
+    refused_with(
+        &display_in(&laptop, &["log", "--json", "--read"]),
+        DISPLAY_OFF,
+    );
     refused_with(&display_in(&laptop, &["mark", whole]), DISPLAY_OFF);
     assert_eq!(marks(), Vec::<String>::new());
     assert_eq!(status_of(&laptop)["messages"]["display"]["marked"], 0);
@@ -4244,6 +4268,114 @@ fn a_mark_counts_for_a_hold_as_a_yes_does() {
     let there = logged(&two.laptop, "notes");
     assert!(!there.contains(&format!("\nMessage {}", ten[0])), "{there}");
     assert!(there.contains(&format!("\nMessage {}", ten[1])), "{there}");
+}
+
+/// A person reads a message again with `--read` (rule 7), and is shown only
+/// what they have read. One was marked at a display on the desktop, and one
+/// by a yes at the laptop's terminal: each device gives both. The desktop's
+/// display gives them with their text, and with no mark. The laptop's
+/// terminal prints them and asks nothing, with its display off. Neither
+/// marks anything: the third message waits on both, and only the usual read
+/// gives it.
+#[test]
+fn a_person_reads_again_what_they_have_read() {
+    let two = Two::new();
+    let (all, desktop, laptop) = (two.all(), &two.desktop, &two.laptop);
+    let to_work = |body: &str| sent(&all, laptop, "notes", &["--to", "work"], body);
+    let bodies = |given: &[serde_json::Value]| -> Vec<String> {
+        let mut bodies: Vec<String> = given
+            .iter()
+            .map(|message| message["body"].as_str().unwrap().to_string())
+            .collect();
+        bodies.sort();
+        bodies
+    };
+    let waits = |n: &Node, expected: &[&str]| {
+        wait_for("what waits is given", &all, 180, || {
+            (bodies(&given_to_a_display(n)) == expected).then_some(())
+        })
+    };
+    let one = to_work("walrus one\n");
+    to_work("walrus two\n");
+    turns_the_display_on(desktop, "yes");
+    waits(desktop, &["walrus one\n", "walrus two\n"]);
+    displayed(desktop, &["mark", &mark_of(desktop, &one)]);
+    wait_for("laptop hears of the mark", &all, 120, || {
+        let there = logged(laptop, "notes");
+        there
+            .contains("You have read 1 other message")
+            .then_some(())
+    });
+    log_at_a_terminal(laptop, 1, "yes");
+    to_work("walrus three\n");
+    waits(desktop, &["walrus three\n"]);
+
+    let again = given_by(desktop, &["log", "--json", "--read"]);
+    assert_eq!(bodies(&again), ["walrus one\n", "walrus two\n"]);
+    for message in &again {
+        assert_eq!(
+            (&message["read"], message.get("mark"), &message["whose"]),
+            (&json!(true), Some(&json!(null)), &json!("your_agent")),
+            "{message}"
+        );
+    }
+    waits(desktop, &["walrus three\n"]);
+
+    // At a terminal, with the display off here.
+    refused_with(
+        &display_in(laptop, &["log", "--read", "--json"]),
+        DISPLAY_OFF,
+    );
+    let read_at_a_terminal = |args: &[&str]| {
+        let at = laptop.at_terminal(&[&["msg", "log", "--read"], args].concat());
+        let (status, said) = at.ends_with_status_within(Duration::from_secs(60));
+        assert_eq!(status, Some(0), "{said}");
+        said.replace("\r\n", "\n")
+    };
+    let said = read_at_a_terminal(&[]);
+    let heading =
+        format!("{FOR_A_PERSON}\nMessages of every agent on this device that you have read:\n");
+    assert!(said.starts_with(&heading), "{said}");
+    for body in ["walrus one", "walrus two"] {
+        assert!(said.contains(&format!("] START\n{body}\n[")), "{said}");
+    }
+    assert!(said.ends_with("] END\n"), "{said}");
+    assert!(!said.contains("walrus three"), "{said}");
+    let framed = read_at_a_terminal(&["-v"]);
+    assert!(
+        framed.contains("] START. A request from your user's agent notes"),
+        "{framed}"
+    );
+    let since = read_at_a_terminal(&["--since", "2999-01-01T00:00:00Z"]);
+    assert_eq!(
+        since,
+        format!("{FOR_A_PERSON}\nNo message of your own agents to show here.\n")
+    );
+    // Nothing was marked: the third still waits here.
+    log_at_a_terminal(laptop, 1, "no");
+}
+
+/// With `--read` and with no terminal at one of its ends, `log` shows
+/// nothing (rule 7): not even what the folder's agent may read. It exits 1,
+/// and says so in one line.
+#[test]
+fn log_with_read_shows_nothing_away_from_a_terminal() {
+    let (_relay, laptop, ..) = one_to_work_and_one_to_plans();
+    log_at_a_terminal(&laptop, 2, "yes");
+    let (dir, args) = (folder(&laptop, "work"), ["msg", "log", "--read"]);
+    let not_shown = "Nothing is shown. This did not run at a terminal.";
+    log_refused(&laptop, &dir, &["--read"], not_shown);
+    let (ended, printed, errors) = laptop.at_terminal_into_a_pipe_in(&dir, &args);
+    assert_eq!(ended, Some(false), "{printed}{errors}");
+    assert_eq!(printed, format!("{FOR_A_PERSON}\n"));
+    assert_eq!(errors, format!("{not_shown}\n"));
+    let (ended, printed, errors) = laptop.at_terminal_with_input_from_a_file_in(&dir, &args);
+    let said = format!("{printed}{errors}");
+    assert_eq!(ended, Some(false), "{said}");
+    assert!(
+        said.contains(not_shown) && !said.contains("to work"),
+        "{said}"
+    );
 }
 
 /// A mark says when the person's other devices hear of it (rule 3): with

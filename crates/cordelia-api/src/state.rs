@@ -1210,11 +1210,16 @@ impl OwnChannels {
     /// Whether a relay refused the messages channel whose ID is `channel`
     /// for room since the node started ([`Self::say_no_room_for_messages`]).
     pub fn no_room_for_messages(&self, channel: &[u8; 32]) -> bool {
+        self.no_room() == Some(*channel)
+    }
+
+    /// The messages channel that a relay refused for room since the node
+    /// started, by its ID.
+    pub(crate) fn no_room(&self) -> Option<[u8; 32]> {
         *self
             .no_room_for_messages
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            == Some(*channel)
     }
 
     /// The configuration sets the most messages the agent of one folder

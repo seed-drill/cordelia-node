@@ -35,6 +35,7 @@ use cordelia_crypto::identity::NodeIdentity;
 use cordelia_crypto::share::Card;
 use cordelia_crypto::shared::anew_name;
 use cordelia_crypto::slots::slot_id;
+use cordelia_storage::db::one_read;
 use cordelia_storage::entries;
 use cordelia_storage::relay::{Mark, NO_MARK};
 use cordelia_storage::shared::{self as kept, State};
@@ -115,6 +116,7 @@ pub fn usable(
     channel: &[u8; 32],
     relay: &[u8; 32],
 ) -> Result<Result<Usable, NotUsable>, PersonError> {
+    let _one = one_read(conn);
     if let Err(not) = may_open(conn)? {
         return Ok(Err(not));
     }
@@ -144,6 +146,7 @@ pub fn usable(
 /// resets of others alone ([`crate::shared::taken_as_shared`]). None where
 /// the device does not stand applied with sync on.
 pub fn at_relay(conn: &Connection, relay: &[u8; 32]) -> Result<Vec<[u8; 32]>, PersonError> {
+    let _one = one_read(conn);
     if may_open(conn)?.is_err() {
         return Ok(Vec::new());
     }
@@ -415,6 +418,7 @@ pub fn still_sends(
     relay: &[u8; 32],
     batch: &[CheckedEntry],
 ) -> Result<bool, PersonError> {
+    let _one = one_read(conn);
     let Ok(usable) = usable(conn, channel, relay)? else {
         return Ok(false);
     };
@@ -1379,7 +1383,6 @@ mod tests {
             own_relays: &[],
             connected: &[AT],
             said: &said,
-            next_read: None,
         };
         crate::shared_status::status_of(conn, identity, &beside, now)
             .unwrap()

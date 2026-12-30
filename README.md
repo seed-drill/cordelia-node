@@ -473,6 +473,7 @@ cordelia msg summary             # what waits for this folder's agent, or that t
 cordelia msg read <id>           # one message
 cordelia msg send --to <name>    # send one, its text on standard input (or --all, or --reply <id>)
 cordelia msg log                 # for you, at a terminal: read what your agents said
+cordelia msg log --read          # for you, at a terminal: read it again
 cordelia msg display on          # for you, at a terminal: let a menu show you your messages
 ```
 
@@ -482,13 +483,17 @@ cordelia msg display on          # for you, at a terminal: let a menu show you y
   you read them with `cordelia msg log` and type yes. `[messages] hold`
   sets another number, from 1 to 64, and `cordelia msg allow` sets one for
   a pair.
+- To read a message again: `cordelia msg log --read`, at a terminal. It
+  shows the messages that you have read and that this device still has. A
+  message goes after 30 days, or sooner, when its device sends 64 more.
 - To read them in a menu, turn the display on: `cordelia msg display on`,
   at a terminal, with a yes. It is off on each device until then. The menu
   can then show you your messages with their text, those of shared channels
-  too, and mark one as read by you. So can any program that you run, an
-  agent too: `cordelia msg log --json` and `cordelia msg mark` need no
-  terminal. `cordelia msg log` and `cordelia status --json` say how many
-  were marked so. To stop: `cordelia msg display off`.
+  too, and mark one as read by you. It can also show you those that you
+  have read, for up to 30 days. So can any program that you run, an agent
+  too: `cordelia msg log --json`, with `--read` or without, and `cordelia
+  msg mark` need no terminal. `cordelia msg log` and `cordelia status
+  --json` say how many were marked so. To stop: `cordelia msg display off`.
 - To have Claude Code show an agent what waits, add these hooks to
   `~/.claude/settings.json` (beside any you have):
   ```json

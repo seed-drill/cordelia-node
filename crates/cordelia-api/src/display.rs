@@ -12,6 +12,8 @@
 //!   the log learns to say, a display is given too (section 2).
 //! - **What a removed device wrote is not in it** (rule 2): nothing but the
 //!   log ever shows that.
+//! - **What the person has read comes only where it is asked for** (rule 7),
+//!   and then alone.
 
 use std::time::Instant;
 
@@ -198,16 +200,19 @@ fn whole<T>(conn: &Connection, work: impl FnOnce() -> Result<T, NotDone>) -> Res
 }
 
 /// What the log of the person's own agents answers, of no folder, once it
-/// marked each of `mark`.
+/// marked each of `mark`: the messages that no person has read, or, with
+/// `read`, those that one has.
 fn own_log(
     conn: &Connection,
     identity: &NodeIdentity,
     beside: &Beside,
+    read: bool,
     mark: &[Id],
 ) -> Result<Log, NotDone> {
     let asked = LogAsked {
         folder: None,
         since: None,
+        read,
         mark,
         fetched: beside.fetched,
     };
@@ -215,16 +220,19 @@ fn own_log(
 }
 
 /// What the log of the shared channels answers, of no folder and as at a
-/// terminal, once it marked each of `mark`.
+/// terminal, once it marked each of `mark`: the messages that no person has
+/// read here, or, with `read`, those that one has.
 fn shared_log(
     conn: &Connection,
     identity: &NodeIdentity,
     beside: &Beside,
+    read: bool,
     mark: Vec<(String, String)>,
 ) -> Result<Value, NotDone> {
     let asked = shared_routes::LogRequest {
         folder: None,
         terminal: true,
+        read,
         mark,
     };
     shared_routes::log_of(conn, identity, &asked, beside.own_relays, beside.now)
@@ -239,26 +247,33 @@ fn is_on(conn: &Connection) -> Result<(), NotDone> {
     }
 }
 
-/// `msg log --json` (rule 2): what the log shows, as section 2 has it. It
-/// marks nothing.
+/// `msg log --json` (rule 2): what the log shows, as section 2 has it. With
+/// `read`, `msg log --read --json` (rule 7): the messages that the person
+/// has read, in the same form. It marks nothing.
 pub fn read_of(
     conn: &Connection,
     identity: &NodeIdentity,
     beside: &Beside,
+    read: bool,
 ) -> Result<Value, NotDone> {
-    whole(conn, || read_in(conn, identity, beside))
+    whole(conn, || read_in(conn, identity, beside, read))
 }
 
-fn read_in(conn: &Connection, identity: &NodeIdentity, beside: &Beside) -> Result<Value, NotDone> {
+fn read_in(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    beside: &Beside,
+    read: bool,
+) -> Result<Value, NotDone> {
     is_on(conn)?;
-    let mut read = json!({
+    let mut given = json!({
         "for": FOR,
-        "own": own_of(&own_log(conn, identity, beside, &[])?),
+        "own": own_of(&own_log(conn, identity, beside, read, &[])?),
         "schema": AGENT_MESSAGE_DISPLAY_SCHEMA,
-        "shared": shared_of(shared_log(conn, identity, beside, Vec::new())?),
+        "shared": shared_of(shared_log(conn, identity, beside, read, Vec::new())?),
     });
-    make_safe(&mut read, "");
-    Ok(read)
+    make_safe(&mut given, "");
+    Ok(given)
 }
 
 /// The log of the person's own agents, as a display is given it: the
@@ -281,7 +296,8 @@ fn own_of(log: &Log) -> Value {
 const THE_WRITERS: [&str; 7] = ["asks", "body", "from", "link", "read_here", "read_on", "to"];
 
 /// One message there. Nothing can mark one that is kept back, or that a
-/// removed device wrote (rule 3).
+/// removed device wrote (rule 3), nor one that the person has read: that
+/// one says so, and has its text (rule 7).
 fn own_message(message: &mut Value, logged: &Logged) {
     let whose = match logged.signer_removed {
         true => &REMOVED_DEVICE,
@@ -291,7 +307,7 @@ fn own_message(message: &mut Value, logged: &Logged) {
     if !shown {
         without(message, &THE_WRITERS);
     }
-    let mark = shown.then(|| hex::encode(logged.id));
+    let mark = (shown && message["read"] != true).then(|| hex::encode(logged.id));
     add(message, whose, mark, logged.shown_at);
 }
 
@@ -306,9 +322,10 @@ fn shared_of(mut shared: Value) -> Value {
                 Some("this" | "own") => &YOUR_DEVICE,
                 _ => &ANOTHER_PERSON,
             };
-            let mark = format!("{id}/{}", message["id"].as_str().unwrap_or_default());
+            let mark = (message["read"] != true)
+                .then(|| format!("{id}/{}", message["id"].as_str().unwrap_or_default()));
             let shown_at = message["shown_at"].as_i64().unwrap_or_default();
-            add(message, whose, Some(mark), shown_at);
+            add(message, whose, mark, shown_at);
         }
     }
     shared
@@ -397,16 +414,17 @@ fn mark_in(
     let named = value.split_once('/');
     let listed = match named {
         None => {
-            let log = own_log(conn, identity, beside, &[])?;
+            let log = own_log(conn, identity, beside, false, &[])?;
             is_given(&own_of(&log), "threads", value)?;
             let id: Vec<Id> = whole_id(value).into_iter().collect();
-            own_log(conn, identity, beside, &id)?.list.is_some()
+            own_log(conn, identity, beside, false, &id)?.list.is_some()
         }
         // A shared message's ID goes into no list for the other devices.
         Some((channel, id)) => {
-            let log = shared_log(conn, identity, beside, Vec::new())?;
+            let log = shared_log(conn, identity, beside, false, Vec::new())?;
             is_given(&shared_of(log), "channels", value)?;
-            shared_log(conn, identity, beside, vec![(channel.into(), id.into())])?;
+            let id = vec![(channel.into(), id.into())];
+            shared_log(conn, identity, beside, false, id)?;
             false
         }
     };
@@ -459,11 +477,25 @@ pub async fn switch(
     Ok(HttpResponse::Ok().json(answer))
 }
 
-/// `POST /api/v1/messages/display/log`: `cordelia msg log --json` (rule 2).
-pub async fn log(req: HttpRequest, state: web::Data<AppState>) -> Result<HttpResponse, ApiError> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadRequest {
+    /// The messages that the person has read, and not those that wait for
+    /// them (rule 7).
+    #[serde(default)]
+    pub read: bool,
+}
+
+/// `POST /api/v1/messages/display/log`: `cordelia msg log --json` (rule 2),
+/// and with `--read` (rule 7).
+pub async fn log(
+    req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<ReadRequest>,
+) -> Result<HttpResponse, ApiError> {
     asked(&req, &state)?;
     answer(&state, |conn, beside| {
-        read_of(conn, &state.identity, beside)
+        read_of(conn, &state.identity, beside, body.read)
     })
 }
 

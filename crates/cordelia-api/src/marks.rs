@@ -1921,6 +1921,7 @@ mod tests {
         let asked = crate::messages::LogAsked {
             folder: None,
             since: None,
+            read: false,
             mark: &[],
             fetched: true,
         };

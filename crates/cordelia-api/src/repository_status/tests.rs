@@ -15,6 +15,7 @@ use crate::members_read::{CloneRead, Done, after_read};
 use crate::several::Several;
 use crate::shared::tests::{Shared, acts, anew_of, bob, holds, member, stores};
 use crate::shared_anew::tests::{anew_keeping, filed_as, holds_at_line_at, written_by};
+use crate::shared_status::add_repositories;
 use cordelia_storage::shared_anew::MadeRow;
 
 /// The view on device 0 of the repository `repository` at `now`.
@@ -204,16 +205,23 @@ fn the_status_carries_each_repositorys_view_with_its_fields() {
     let (_, list) = joins(&s, 7, now);
     let own = own_relays();
     let said = crate::state::SharedSaid::default();
-    // The node's timer reads the lists next in 140 seconds.
     let beside = crate::shared_status::Beside {
         own_relays: &own,
         connected: &[],
         said: &said,
-        next_read: Some(now + 140),
     };
-    let shared = crate::shared_status::status_of(&s[0].conn, &s[0].identity, &beside, now)
-        .unwrap()
-        .unwrap();
+    // The node's timer reads the lists next in 140 seconds.
+    let (conn, identity, next_read) = (&s[0].conn, &s[0].identity, Some(now + 140));
+    let shared = crate::shared_status::status_of(conn, identity, &beside, now);
+    let mut shared = shared.unwrap().unwrap();
+    assert!(add_repositories(
+        conn,
+        identity,
+        &own,
+        next_read,
+        &mut shared,
+        now
+    ));
     let view = &shared["repositories"][0];
     let mut fields: Vec<&str> = view
         .as_object()
@@ -1773,7 +1781,6 @@ fn the_cost_of_the_views_of_16_follows_of_64_keys() {
         own_relays: &own,
         connected: &[],
         said: &said,
-        next_read: None,
     };
     let time = |what: &dyn Fn()| {
         let mut took: Vec<u128> = (0..9)
@@ -1787,9 +1794,10 @@ fn the_cost_of_the_views_of_16_follows_of_64_keys() {
         took[4]
     };
     let status = || {
-        crate::shared_status::status_of(&s[0].conn, &s[0].identity, &beside, now)
-            .unwrap()
-            .unwrap();
+        let (conn, identity) = (&s[0].conn, &s[0].identity);
+        let shared = crate::shared_status::status_of(conn, identity, &beside, now);
+        let mut shared = shared.unwrap().unwrap();
+        add_repositories(conn, identity, &own, None, &mut shared, now);
     };
     let no_follow = time(&status);
     for (n, list) in lists.iter().enumerate() {

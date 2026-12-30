@@ -4423,6 +4423,33 @@ ms a minute, so the shorter one stands.
 **If you lower it:** fewer askers are given a kept answer. **If you raise it:**
 "3 minutes ago" is said for longer than it is true, and little is saved.
 
+### STATUS_PARTS_STAND_SECS = 60
+
+**Rationale:** what a status costs goes by the messages held: 7.0 ms with 60 in
+each shared channel, and 14.4 ms with 192. Three parts of it cost the most: what
+waits at the relays, the messages and the shared channels. A personal node keeps
+them, and works out the rest each time (`cordelia-api/src/kept_answer.rs`,
+decision 2026-12-26 (what was found stands), rule 4).
+
+**What it never hides.** The parts stand only while no row was written, by the
+node or by another connection, and while what they read of memory is as it was.
+The rows are counted before the work, so what is written meanwhile is in the next
+answer. A part that could not be read is not kept. Messages are given places at
+each asking, and no part stands where they could not be, nor past the end of a
+bound, so a pair that comes to be held is said at once. The repositories followed are no part: every age in words
+that a status gives is in them.
+
+**Its cost:** what the clock alone changes in the parts is this much late at the
+most, and STATUS_ANSWER_KEPT_SECS more. That is a message whose 30 days are up, a
+message in a shared channel that gets its place in the next hour, and the note of a
+reset past the bound on channels. A send never goes by what a status keeps.
+
+**Derivation:** a choice. At rest one or two rows a minute are written, and each
+ends the parts, so a longer time saves little more.
+
+**If you lower it:** the parts are worked out more often. **If you raise it:** a
+message that is over is counted for longer.
+
 ---
 
 *Spec version: 1.8*

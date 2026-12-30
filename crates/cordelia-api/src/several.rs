@@ -765,6 +765,20 @@ pub(crate) fn state_of(machine: Machine) -> crate::state::AppState {
     }
 }
 
+/// What a status says of messages over `machine` at `now`, as the node works it
+/// out (`crate::kept_answer`): places are given first.
+pub(crate) fn status_of_messages(
+    machine: &Machine,
+    channels: &crate::state::OwnChannels,
+    now: i64,
+) -> Option<crate::messages::Counts> {
+    use crate::messages::{gives_places, status_of};
+    let (conn, identity) = (&machine.conn, &machine.identity);
+    gives_places(conn, identity, now).unwrap();
+    let (no_place, no_room) = (channels.no_place(), channels.no_room());
+    status_of(conn, identity, no_place, no_room, now).unwrap()
+}
+
 // ── A node with a network, and a stand-in for its loop ───────────────
 
 fn db(state: &AppState) -> cordelia_core::lock::TimedGuard<'_, Connection> {

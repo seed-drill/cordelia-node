@@ -1,7 +1,7 @@
 //! Database connection management.
 
 use cordelia_core::protocol::STATEMENTS_KEPT_PREPARED;
-use rusqlite::{Connection, Params, Row};
+use rusqlite::{Connection, Params, Row, TransactionState};
 use std::path::Path;
 
 use crate::StorageError;
@@ -68,6 +68,52 @@ pub(crate) fn end_savepoint(conn: &Connection, name: &str, done: bool) -> rusqli
 /// it: `Connection::total_changes` counts that.
 pub fn written_by_others(conn: &Connection) -> Result<i64, StorageError> {
     Ok(conn.one_row("PRAGMA data_version", [], |row| row.get(0))?)
+}
+
+/// While this lives, what is read on the connection is read in one transaction
+/// ([`one_read`]).
+#[must_use = "the reads are of one transaction only while this lives"]
+pub struct OneRead<'a>(Option<&'a Connection>);
+
+/// Read in one transaction what one hold of the node's lock reads on `conn`,
+/// until what this returns is dropped (decision 2026-12-26 (what was found
+/// stands), rule 6). SQLite then takes its lock on the file and lets it go
+/// once, and not for each statement, and all that is read is of one moment. In
+/// a transaction of the caller's it does nothing: that one goes on.
+///
+/// **It goes round what reads, and round no write.** The transaction ends as
+/// this is dropped, where an error has nobody to go to: a write in it could be
+/// undone, and whoever made it was told that it was made. So SQLite is asked,
+/// as it ends, whether it came to write. Where it did, a debug build panics,
+/// and the tests are such builds. A released build says it in the log, with
+/// whether what was written is kept.
+pub fn one_read(conn: &Connection) -> OneRead<'_> {
+    let begun = conn.is_autocommit() && conn.run("BEGIN", []).is_ok();
+    OneRead(begun.then_some(conn))
+}
+
+impl Drop for OneRead<'_> {
+    fn drop(&mut self) {
+        let Some(conn) = self.0 else {
+            return;
+        };
+        let wrote = matches!(conn.transaction_state(None), Ok(TransactionState::Write));
+        let kept = conn.run("COMMIT", []).is_ok();
+        if !kept {
+            // Nothing can be done where this fails: the connection is the
+            // caller's, and says so at its next use.
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+        if wrote {
+            tracing::error!(kept, "a write was made where only reads may be");
+            // Not where it is dropped by a panic: a second one ends the
+            // program.
+            debug_assert!(
+                std::thread::panicking(),
+                "a write was made where only reads may be"
+            );
+        }
+    }
 }
 
 /// Open (or create) the Cordelia database and run migrations.
@@ -317,6 +363,102 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, schema::SCHEMA_VERSION);
+    }
+
+    /// Two connections to one database, and how many rows a table of it holds,
+    /// as each reads it.
+    fn two_connections() -> (tempfile::TempDir, Connection, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cordelia.db");
+        let (one, other) = (open(&path).unwrap(), open(&path).unwrap());
+        (dir, one, other)
+    }
+
+    fn rows(conn: &Connection) -> i64 {
+        conn.one_row("SELECT COUNT(*) FROM node_meta", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn writes(conn: &Connection, key: &str) {
+        let sql = "INSERT INTO node_meta (key, value) VALUES (?1, '1')";
+        assert_eq!(conn.run(sql, [key]).unwrap(), 1);
+    }
+
+    /// What one hold reads in one transaction is of one moment: what another
+    /// connection writes between two reads is in neither, and is in the first
+    /// one after.
+    #[test]
+    fn what_one_hold_reads_is_of_one_moment() {
+        let (_dir, conn, other) = two_connections();
+        let before = rows(&conn);
+        {
+            let _one = one_read(&conn);
+            assert_eq!(rows(&conn), before);
+            writes(&other, "between");
+            assert_eq!(rows(&conn), before);
+        }
+        assert_eq!(rows(&conn), before + 1);
+    }
+
+    /// In a transaction of the caller's it begins nothing and ends nothing: what
+    /// the caller wrote before is undone with the caller's.
+    #[test]
+    fn a_read_in_a_callers_transaction_leaves_it_open() {
+        let (_dir, conn, other) = two_connections();
+        let before = rows(&conn);
+        for caller in ["BEGIN IMMEDIATE", "SAVEPOINT caller"] {
+            conn.execute_batch(caller).unwrap();
+            writes(&conn, "of the caller");
+            drop(one_read(&conn));
+            assert!(!conn.is_autocommit(), "{caller}");
+            assert_eq!(rows(&other), before, "{caller}");
+            conn.execute_batch(match caller {
+                "BEGIN IMMEDIATE" => "ROLLBACK",
+                _ => "ROLLBACK TO caller; RELEASE caller",
+            })
+            .unwrap();
+            assert_eq!(rows(&conn), before, "{caller}");
+        }
+        // Nor does one within another end that one.
+        let outer = one_read(&conn);
+        assert_eq!(rows(&conn), before);
+        drop(one_read(&conn));
+        writes(&other, "between");
+        assert_eq!(rows(&conn), before);
+        drop(outer);
+        assert!(conn.is_autocommit());
+        assert_eq!(rows(&conn), before + 1);
+    }
+
+    /// A write where only reads may be is caught as the transaction ends: a
+    /// debug build panics there. What was written is kept, and no transaction is
+    /// left open. A read alone, and one that a panic ends, are not that.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_write_in_a_read_transaction_is_caught() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let (_dir, conn, _) = two_connections();
+        let before = rows(&conn);
+        let ends = |wrote: bool, panics: bool| {
+            let ended = catch_unwind(AssertUnwindSafe(|| {
+                let _one = one_read(&conn);
+                rows(&conn);
+                if wrote {
+                    writes(&conn, &format!("{panics}"));
+                }
+                assert!(!panics, "the work itself");
+            }));
+            assert!(conn.is_autocommit());
+            ended.err().map(|why| *why.downcast::<&str>().unwrap())
+        };
+        assert_eq!(ends(false, false), None);
+        assert_eq!(
+            ends(true, false),
+            Some("a write was made where only reads may be")
+        );
+        assert_eq!(ends(false, true), Some("the work itself"));
+        assert_eq!(ends(true, true), Some("the work itself"));
+        assert_eq!(rows(&conn), before + 2);
     }
 
     /// A personal node's store asks for the full flush each time it is
