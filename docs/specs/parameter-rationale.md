@@ -4268,6 +4268,33 @@ secret can sit out.
 more often for nothing. **If you raise it:** such a device hears of the first
 secret later.
 
+### SECRETS_HELD_MAX = 1024
+
+**Rationale:** the most names of any kind that a device holds in the channel of
+the names (rule 8). A device that was taken over can sign as many as it likes,
+and each costs every reader an entry to open, under the store's lock.
+
+**Derivation:** chosen: room for every name there can be (128), as many
+deletes, a word of each of 32 devices, what a later version of Cordelia writes
+beside the names, and as much again. It counts names and not entries, since
+every device signs each name again at a change. A list of that many takes about
+0.15 s.
+
+**If you lower it:** what a later version writes, or a person with many
+deletes, can fill it. **If you raise it:** each list takes longer.
+
+### SECRETS_OTHERS_CARRIED_MAX = 512
+
+**Rationale:** the most entries under names that are no secret's that go along
+at a change (rule 8). This version cannot read them and cannot delete them, so
+without a bound a flood would stay for good.
+
+**Derivation:** half of `SECRETS_HELD_MAX`. With 128 names and 128 deletes
+there is room for 256 more after a change.
+
+**If you lower it:** what a later version wrote can stay behind at a change.
+**If you raise it:** a flood leaves less room for new names.
+
 ### SECRET_VAULT_NAME_MAX_BYTES = 32
 
 **Rationale:** a vault's name is in each reference, and names two files of
@@ -4295,6 +4322,39 @@ and field, each with the newline that ends it.
 five segments of 64, with their marks between them, are 488. With the
 secret's name beside it, it stays in the smallest sizes of an entry, so a
 relay cannot tell one name from another by its size (rule 8).
+
+### SECRET_FORM_DEVICE = 1
+
+**Rationale:** the first byte of a device's word of what it used at a vault,
+and the one byte of a mark that it is done (rule 9).
+
+**Derivation:** the first form. A reader passes over any other.
+
+**If you change it:** a device of another version keeps nothing of what this
+one used, so its removal asks for nothing there.
+
+### SECRET_DEVICE_ACCESSORS_MAX = 16
+
+**Rationale:** the most logins to one vault in a device's word, and the most
+that another device keeps of them (rule 9). What was seen first stays, so a
+thief who writes more hides none of the logins from before.
+
+**Derivation:** chosen: a login a day for two weeks, each of which lasts so
+long. One that has ended makes room.
+
+**If you lower it:** a device that logs in often is not named by each login.
+**If you raise it:** the word grows, and the list that a person works through.
+
+### SECRET_DEVICE_VAULTS_MAX = 8
+
+**Rationale:** the most vaults in a device's word, and the most that another
+device keeps of it (rule 9).
+
+**Derivation:** chosen: a person has one or two. With it, a word has at most
+20,793 bytes, and always fits in an entry.
+
+**If you lower it:** a device's word leaves out the vault that it used longest
+ago. **If you raise it:** see `MAX_ENTRY_NAME_AND_VALUE_BYTES`.
 
 ### SECRET_ACCESSOR_MAX_BYTES = 64
 

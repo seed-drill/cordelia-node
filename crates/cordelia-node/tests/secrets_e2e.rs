@@ -2863,7 +2863,8 @@ fn a_secret_runs_on_another_device_and_waits_for_a_yes_once_it_is_repointed() {
 /// wait to be sent too: not `channels`, `stats`, `status -v`, `devices`, `sync
 /// status`, or the prompt of a removal. And a machine that recovers has the
 /// names back, and no login: it says nothing of them, `cordelia secret list`
-/// has them.
+/// has them. What it does say is what to do at the vault that a device used which
+/// is lost (rule 9).
 #[test]
 fn the_names_are_said_by_secret_alone_and_come_back_at_a_recovery() {
     let mut relay = relay_started();
@@ -2923,10 +2924,130 @@ fn the_names_are_said_by_secret_alone_and_come_back_at_a_recovery() {
         !said.contains(":secrets") && !said.contains("your secrets"),
         "{said}"
     );
+    assert!(
+        said.contains("\"laptop\" used the vault work before you removed it."),
+        "{said}"
+    );
     lists(&new, "db-password\n", &[&relay, &new]);
     let said = lists(&new, "github-token\n", &[&relay, &new]);
     assert!(said.contains("Secrets are off on this device"), "{said}");
-    assert!(said.contains("set by this device"), "{said}");
+    assert!(said.contains("brought along by this device"), "{said}");
+    let to_do = new.cli(&["secret", "removed"]);
+    let revoke = format!("\n     bao token revoke -accessor {ACCESSOR}\n");
+    assert!(to_do.contains(&revoke), "{to_do}");
+    // The laptop added these and ran none.
+    assert!(
+        to_do.contains("2. Change these too. The login of that device could read them")
+            && to_do.contains("\n     db-password: mount secret, path db, field token\n"),
+        "{to_do}"
+    );
+}
+
+/// How many things `device` keeps of what its person's other devices used at a
+/// vault.
+fn seen_of_others(device: &Node) -> i64 {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let db = device.data_dir().join("cordelia.db");
+    let db = rusqlite::Connection::open_with_flags(db, flags).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    let count = "SELECT COUNT(*) FROM secret_devices WHERE length(device) = 32";
+    db.query_row(count, [], |row| row.get(0)).unwrap()
+}
+
+/// **A removal says what to end and what to change at each vault that the device
+/// used, on every device that is left, until a person marks it as done** (rules 9
+/// and 10, S4). `remove-device` ends with it, each status holds it in amber, and
+/// one command shows the login to end, the names to change, and takes the yes:
+/// here on a device where secrets are off. With no terminal, or without a yes, it
+/// stays. The yes ends it on the others too. Before the removal nothing is said.
+#[test]
+fn a_removal_says_what_to_do_at_a_vault_until_a_person_marks_it_as_done() {
+    let relay = relay_started();
+    let ((laptop, _vault), (desktop, vault), words) = two_devices(&relay);
+    let tablet = device_started("tablet", &relay);
+    common::adds(&laptop, &tablet, "tablet");
+    let all = [&relay, &laptop, &desktop, &tablet];
+    has_applied(&tablet, 1, &all);
+    vault.has("secret/github", serde_json::json!({ "token": VALUE }));
+    lists(&desktop, "github-token\n", &all);
+    desktop.cli(&run_of("true"));
+    let to_do = ["secret", "removed"];
+    for device in [&laptop, &tablet] {
+        // The login of each other device, and the name that ran on the desktop.
+        let of_others = 2 + i64::from(device.data_dir() == tablet.data_dir());
+        wait_for("what the desktop used is seen", &all, 60, || {
+            (seen_of_others(device) == of_others).then_some(())
+        });
+        assert!(device.cli(&to_do).contains("There is nothing to do."));
+        let status = device.cli(&["status"]);
+        assert!(!status.contains("vault"), "{status}");
+    }
+
+    let mut at = common::removes(&laptop, &key_of(&desktop), &["stays"], &words);
+    at.says("The change is made")
+        .says("\"desktop\" used the vault work before you removed it.")
+        .says("run cordelia secret removed.")
+        .says("Do that first, in another terminal if this one waits.");
+    drop(at);
+    let left = [&relay, &laptop, &tablet];
+    has_applied(&tablet, 2, &left);
+    let holds = |device: &Node| {
+        let said: serde_json::Value =
+            serde_json::from_str(&device.cli(&["status", "--json"])).unwrap();
+        let holds = said["holds"].as_array().unwrap().clone();
+        let held = holds
+            .into_iter()
+            .find(|one| one["what"] == "secrets_removed_device");
+        (held, device.cli(&["status"]))
+    };
+    for device in [&laptop, &tablet] {
+        let (held, status) = holds(device);
+        let held = held.unwrap_or_else(|| panic!("{status}"));
+        assert_eq!(
+            (&held["level"], &held["acts"], &held["command"]),
+            (
+                &serde_json::json!("amber"),
+                &serde_json::json!("you"),
+                &serde_json::json!("cordelia secret removed")
+            )
+        );
+        let line = status.lines().find(|line| line.starts_with("  Secrets:"));
+        assert!(
+            line.is_some_and(|line| line.contains("\"desktop\" used the vault work")),
+            "{status}"
+        );
+        let says = device.cli(&to_do);
+        for one in [
+            &format!("\n     bao token revoke -accessor {ACCESSOR}\n"),
+            "\"laptop\"",
+            "\n     github-token: mount secret, path github, field token\n",
+            "a person says so at a terminal: cordelia secret removed",
+        ] {
+            // The laptop has the same login, and says that it is its own.
+            let one = match device.data_dir() == laptop.data_dir() && one == "\"laptop\"" {
+                true => "This is also the login of this device.",
+                false => one,
+            };
+            assert!(says.contains(one), "{one}\n{says}");
+        }
+    }
+    let answers = |typed: &str| {
+        let mut at = tablet.at_terminal(&to_do);
+        at.says("Is all of this done for the vault work?")
+            .says("Type yes, or anything else to keep it in the list: ")
+            .types(typed);
+        at.done()
+    };
+    assert!(answers("").contains("It stays in the list."));
+    assert!(holds(&tablet).0.is_some());
+    assert!(answers("yes").contains("It is marked as done."));
+    assert!(holds(&tablet).0.is_none());
+    wait_for("it is done on the laptop too", &left, 60, || {
+        holds(&laptop).0.is_none().then_some(())
+    });
+    assert!(laptop.cli(&to_do).contains("There is nothing to do."));
+    // It has its own login still, and its name runs.
+    laptop.cli(&run_of("true"));
 }
 
 /// **A device of the version before says nothing of the names** (rule 8; decision
@@ -2934,7 +3055,9 @@ fn the_names_are_said_by_secret_alone_and_come_back_at_a_recovery() {
 /// beside one that has them, before a change of the person's devices and after,
 /// also where that is made on the older device. It counts no name that it cannot
 /// show, in `status`, `devices`, `sync status` and at the prompt of a removal.
-/// The newer device keeps its names through both changes.
+/// The newer device keeps its names through both changes. And what it used at a
+/// vault is nothing to the older one, which removes it at last: the list of what
+/// to do there (rule 9) is for a newer version to show.
 #[test]
 fn a_device_of_beta_1_says_nothing_of_the_names_of_secrets() {
     let Some(beta) = binary_beta_1() else {
@@ -3009,4 +3132,20 @@ fn a_device_of_beta_1_says_nothing_of_the_names_of_secrets() {
     drop(at);
     has_applied(&laptop, 3, &all);
     says_nothing("three.md");
+    let mut at = common::removes(&older, &key_of(&laptop), &[], &words);
+    at.says("The change is made");
+    let said = at.hears_for(Duration::from_secs(5)).to_lowercase();
+    assert!(
+        !said.contains("secret") && !said.contains("vault"),
+        "{said}"
+    );
+    drop(at);
+    for args in [&["status"][..], &["status", "--json"], &["devices"]] {
+        let said = older.cli(args).to_lowercase();
+        assert!(
+            !said.contains("secret") && !said.contains("vault"),
+            "{said}"
+        );
+    }
+    assert_eq!(person_of(&older)["names_not_shown"], 0);
 }
