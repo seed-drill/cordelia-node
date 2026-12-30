@@ -228,7 +228,9 @@ cordelia sync status                  # what syncs, what was found, what your ot
   the status line shows its errors and files too large to sync, and
   `cordelia sync status` names every file that does not sync.
 - `cordelia sync never <folder or name>` says what must never sync from this
-  device. `cordelia sync map` then refuses it.
+  device. `cordelia sync map` then refuses it. To take it off again, run
+  `cordelia sync never --not <folder or name>` at a terminal. It asks you for a
+  yes.
 - `cordelia sync unmap <folder or name>` stops a folder syncing from this
   device; its files stay. `cordelia sync off` stops all syncing.
 

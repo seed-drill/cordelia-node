@@ -1893,13 +1893,102 @@ fn what_is_on_the_never_sync_list_is_mapped_by_nobody() {
     let said = laptop.refused(&["sync", "map", &path(&notes), "lab"]);
     assert!(said.contains("cordelia sync never --not lab"), "{said}");
 
-    // Taken off, it maps. What is not an entry cannot be taken off.
-    let said = laptop.refused(&["sync", "never", "--not", "~/client/app"]);
+    // What takes something off the list asks a person for a yes at a
+    // terminal. Without one it is refused with the command to run at one, and
+    // changes nothing.
+    let list = || laptop.cli(&["sync", "never"]);
+    let had = list();
+    for args in [
+        &["sync", "never", "--not", "lab", "~/client"][..],
+        &["sync", "never", "--clear"],
+    ] {
+        let said = laptop.refused(args);
+        let command = format!("Run this at one: cordelia {}\n", args.join(" "));
+        assert!(said.contains(&command), "{said}");
+    }
+    assert_eq!(list(), had);
+    // Nor does another answer than yes, nor what is no entry.
+    let mut at = laptop.at_terminal(&["sync", "never", "--not", "lab", "~/client/"]);
+    at.says("  lab, with every name under it");
+    at.says("  ~/client, with every folder in it");
+    at.says("Type yes to go on");
+    at.types("y");
+    let said = at.refused();
+    assert!(said.contains("stays as it is"), "{said}");
+    let at = laptop.at_terminal(&["sync", "never", "--not", "lab", "~/client/app"]);
+    let said = at.refused();
     assert!(said.contains("~/client/app is not an entry"), "{said}");
-    laptop.cli(&["sync", "never", "--not", "lab", "~/client/"]);
+    assert_eq!(list(), had);
+    // Taken off, they map.
+    let mut at = laptop.at_terminal(&["sync", "never", "--not", "lab", "~/client/"]);
+    at.says("Type yes to go on").types("yes");
+    let said = at.done();
+    assert!(said.contains("Nothing was mapped."), "{said}");
+    assert!(!list().contains("lab"), "{}", list());
     laptop.cli(&["sync", "map", &path(&notes), "lab"]);
     laptop.cli(&["sync", "map", &path(&client), "app"]);
     assert!(!red(&state(&laptop)));
+
+    // Emptied, what was shown goes. What came to the list while the person
+    // read stays.
+    let mut at = laptop.at_terminal(&["sync", "never", "--clear"]);
+    at.says("  home memory").says("Type yes to go on");
+    laptop.cli(&["sync", "never", "late"]);
+    at.types("yes");
+    at.done();
+    assert_eq!(
+        list(),
+        "Never synced on this device:\n  late, with every name under it\n"
+    );
+}
+
+/// A never-sync list that cannot be read, as one that a later version wrote
+/// may be (cordelia-node#50): no folder can be mapped, the status is red,
+/// and each command says so. A person empties it at a terminal, and then
+/// folders map again.
+#[test]
+fn a_never_sync_list_that_cannot_be_read_is_emptied_by_a_person() {
+    let mut laptop = node("laptop", "personal", None);
+    laptop.start();
+    wait_for("laptop healthy", &[&laptop], 30, || healthy(&laptop));
+    sync_on(&laptop);
+    laptop.stop();
+    let conn = rusqlite::Connection::open(laptop.data_dir().join("cordelia.db")).unwrap();
+    let later = r#"{"entries":["lab"]}"#;
+    cordelia_storage::meta::set(&conn, cordelia_storage::meta::SYNC_NEVER, later).unwrap();
+    drop(conn);
+    laptop.start();
+    wait_for("laptop healthy again", &[&laptop], 30, || healthy(&laptop));
+
+    let notes = laptop.home().join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let not_read = "This version cannot read your never-sync list";
+    for args in [
+        &["sync", "map", &path(&notes), "notes"][..],
+        &["sync", "never", "lab"],
+    ] {
+        let said = laptop.refused(args);
+        assert!(said.contains(not_read), "{args:?}: {said}");
+    }
+    for args in [&["sync", "never"][..], &["sync", "status"]] {
+        let said = laptop.cli(args);
+        assert!(said.contains(not_read), "{args:?}: {said}");
+    }
+    let s = state(&laptop);
+    assert_eq!(s["level"], "red", "{s}");
+    assert_eq!(s["holds"][0]["what"], "never_not_read", "{s}");
+    let said = laptop
+        .at_terminal(&["sync", "never", "--not", "lab"])
+        .refused();
+    assert!(said.contains(not_read), "{said}");
+
+    let mut at = laptop.at_terminal(&["sync", "never", "--clear"]);
+    at.says("cannot say what is on it")
+        .says("Type yes to go on");
+    at.types("yes");
+    at.done();
+    assert_eq!(state(&laptop)["level"], serde_json::Value::Null);
+    laptop.cli(&["sync", "map", &path(&notes), "notes"]);
 }
 
 /// A `git` that answers nothing, first in the path: `cordelia sync map`

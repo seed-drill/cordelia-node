@@ -923,10 +923,12 @@ pub(crate) enum SyncCommand {
         /// A folder or a name
         #[arg(value_name = "FOLDER_OR_NAME")]
         what: Vec<String>,
-        /// Take these off the list. It maps nothing
+        /// Take these off the list. It maps nothing. Run it in a terminal:
+        /// it asks you to type yes
         #[arg(long, requires = "what")]
         not: bool,
-        /// Empty the list, also where this version cannot read it
+        /// Empty the list, also where this version cannot read it. Run it
+        /// in a terminal: it asks you to type yes
         #[arg(long, conflicts_with_all = ["what", "not"])]
         clear: bool,
     },

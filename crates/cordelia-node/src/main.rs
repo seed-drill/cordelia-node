@@ -4114,6 +4114,13 @@ mod tests {
                 "pub(crate) fn list_lines(",
                 "fn syncs_all_the_same(",
                 "pub(crate) fn never(",
+                "fn at_a_terminal_says(",
+                "fn takes_off(",
+                "fn empties(",
+                "const EMPTIES_UNREAD",
+                "const STAYS_AS_IT_IS",
+                "fn asks_and_takes_off(",
+                "fn takes_off_says(",
             ],
         ),
         // The menu of a bar (cordelia-node#50).
