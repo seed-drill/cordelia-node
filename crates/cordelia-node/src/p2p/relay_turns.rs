@@ -23,7 +23,8 @@ pub(super) fn sweep(relay_entries: &Entries, state: &web::Data<cordelia_api::sta
     }
 }
 
-/// The uses of channels it kept are written, in one transaction.
+/// The uses of channels it kept are written, in one transaction, and what
+/// it holds is counted (#105).
 pub(super) fn uses(relay_entries: &Entries, state: &web::Data<cordelia_api::state::AppState>) {
     if let Some(entries) = relay_entries.clone() {
         let uses_state = state.clone();

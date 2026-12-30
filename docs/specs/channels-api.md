@@ -255,9 +255,10 @@ Prometheus exposition format metrics endpoint.
 > them; nothing of the older kind is counted on any node. Of the example
 > below, `cordelia_items_pushed_total` and `cordelia_items_synced_total`
 > (of the older kind's push and sync), `cordelia_replication_lag_seconds`
-> and `cordelia_bandwidth_bytes_total` are not served, and
-> `cordelia_sync_errors_total` is always 0: nothing counts it in this
-> version.
+> and `cordelia_bandwidth_bytes_total` are not served.
+> `cordelia_sync_errors_total` is gone (#105): nothing counted it, so an
+> alert on it could never fire. A monitoring host scrapes the metrics
+> listener instead (operations.md §8.2).
 
 **Response (200):** `text/plain; version=0.0.4`
 
@@ -281,10 +282,6 @@ cordelia_storage_bytes 2457600
 # HELP cordelia_replication_lag_seconds Seconds since last successful sync per channel
 # TYPE cordelia_replication_lag_seconds gauge
 cordelia_replication_lag_seconds{channel="fe028fda"} 12.5
-
-# HELP cordelia_sync_errors_total Cumulative replication sync errors
-# TYPE cordelia_sync_errors_total counter
-cordelia_sync_errors_total 3
 
 # HELP cordelia_bandwidth_bytes_total Cumulative P2P bandwidth
 # TYPE cordelia_bandwidth_bytes_total counter
@@ -321,7 +318,9 @@ The same text form as §3.15. It is
 answered while a node is held up, as every GET is. **It takes no lock:**
 it reads atomics, and asks the system for the processor time, so a read
 neither waits for the node's work nor holds it up. Each counter counts from
-the node's start; a gauge is what it was when last set.
+the node's start; a gauge is what it was when last set. The metrics
+listener serves this less each series that a relay's key labels, and four
+series of its own (operations.md §8.2).
 
 - `cordelia_process_cpu_seconds_total`: the processor time that the node's
   process has had, user and system together. It is absent where the system

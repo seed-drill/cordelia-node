@@ -2329,6 +2329,13 @@ disk, each of a channel whose time kept was two hours old: a proof's hold
 of the lock went from a mean of 517 µs (at most 31 ms) to 10 µs (at most
 0.2 ms), and the one write of the 2,000 uses held it for about 6 ms.
 
+**The count for the metrics listener** (#105) is made in the same hold,
+also where there is no use to write. So a figure of what a relay holds is at
+most this old, and needs no timer of its own. It reads a table with one row
+for each channel. Measured on a release build with the database on disk, it
+took 0.3 ms with 10,000 channels (at most 1.4 ms of 500 counts), and 5.6 ms
+with 100,000.
+
 #### RELAY_CHECKPOINT_INTERVAL_SECS = 1, RELAY_CHECKPOINT_LOG_PAGES = 1000, RELAY_LOG_KEPT_BYTES = 64 MiB
 
 **Rationale:** A relay's store is in SQLite's write-ahead mode. SQLite's
@@ -4177,7 +4184,7 @@ uses that number now. A monitoring host reads the metrics listener.
 **Rationale:** it is off by default. The operator sets its address and
 port (`[metrics] listen`, or `CORDELIA_METRICS_LISTEN`), so there is no
 number to choose here. Its one route, `GET /metrics`, needs no token and
-serves the counts that need no lock, less each series that a relay's key
+serves the counts that need no database, less each series that a relay's key
 labels. Whoever can reach that address reads the counts, so bind it to
 loopback, or to a network the operator trusts.
 

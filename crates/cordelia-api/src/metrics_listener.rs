@@ -24,8 +24,8 @@
 //!   METRICS_REQUEST_MAX_BYTES, answered once with `Connection: close`, and
 //!   the connection is closed.
 //!
-//! What it serves is [`crate::handlers::scrape_text`]: it reads counters
-//! in memory and takes no lock.
+//! What it serves is [`crate::handlers::scrape_text`]: it reads counts in
+//! memory, and takes no lock of the database.
 
 use std::net::SocketAddr;
 use std::sync::Arc;

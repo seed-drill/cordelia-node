@@ -8,6 +8,8 @@
 //!   are not written: they are at debug.
 //! - `[metrics] listen` turns on a listener of its own. Its one route,
 //!   `GET /metrics`, serves the counts, with no series labelled by a key.
+//!   Beside them, there alone: what a relay holds, counted once a minute,
+//!   its cap, and whether each configured relay is connected, by its place.
 //!   The API serves nothing new. Four connections that stop are closed after one stream
 //!   timeout, and a scrape that waited behind them is then answered.
 //! - A node that does not start, with its log in JSON, says why in one
@@ -108,6 +110,89 @@ fn relay_labels(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The value of the series `name` in the counts at `port`, where it is
+/// there.
+fn value_at(port: u16, name: &str) -> Option<f64> {
+    let (status, _, body) = asked(port, "/metrics");
+    assert_eq!(status, 200, "{body}");
+    let mut all = series(&body).into_iter();
+    all.find(|(n, _)| n == name).map(|(_, value)| value)
+}
+
+/// What the relay whose listener is at `port` says it holds: the bytes
+/// used and the channels, where it has counted.
+fn held_at(port: u16) -> Option<(u64, u64)> {
+    let used = value_at(port, "cordelia_storage_used_bytes")?;
+    let channels = value_at(port, "cordelia_channels_held")?;
+    Some((used as u64, channels as u64))
+}
+
+/// Every line of `text`, a listener's counts, names no channel, key, host
+/// or address (T25): none holds the key of a node of `nodes`, as `cordelia
+/// id` prints it or in hex, nor a name or address of this machine, nor the
+/// ID of a channel of `channels`. And every label is one of those known
+/// here, with a value of a word's letters: `relay` is a place from 1 to
+/// `relays`. So a label that is added fails this until it is looked at.
+fn names_nobody(text: &str, nodes: &[&Node], channels: &[String], relays: usize) {
+    let mut named: Vec<String> = ["cordelia_pk1", "127.0.0.1", "localhost", "[::"]
+        .map(str::to_string)
+        .to_vec();
+    named.extend(channels.iter().cloned());
+    for node in nodes {
+        let key = key_of(node);
+        named.push(hex::encode(
+            cordelia_crypto::bech32::decode_public_key(&key).unwrap(),
+        ));
+        named.push(key);
+        named.push(format!(":{}", node.p2p));
+    }
+    let known = [
+        "answer",
+        "direction",
+        "kind",
+        "le",
+        "ms",
+        "mutex",
+        "peer",
+        "relay",
+        "state",
+        "version",
+        "why",
+    ];
+    let mut lines = 0;
+    for line in text.lines() {
+        lines += 1;
+        for named in &named {
+            assert!(!line.contains(named.as_str()), "{named} in {line}");
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        let Some((_, rest)) = line.split_once('{') else {
+            continue;
+        };
+        let (labels, _) = rest.rsplit_once("} ").unwrap();
+        for label in labels.split(',') {
+            let (name, value) = label.split_once('=').unwrap();
+            assert!(known.contains(&name), "the label {name} in {line}");
+            let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
+            let value = value.unwrap_or_else(|| panic!("{line}"));
+            assert!(
+                value.len() <= 32
+                    && value
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "_.+-".contains(c)),
+                "{line}"
+            );
+            if name == "relay" {
+                let place: usize = value.parse().unwrap_or_else(|_| panic!("{line}"));
+                assert!((1..=relays).contains(&place), "{line}");
+            }
+        }
+    }
+    assert!(lines > 100, "{lines} lines read:\n{text}");
+}
+
 /// A relay told to log JSON writes one JSON object a line, and nothing
 /// else: each with its time, its level, its message and the part of the
 /// node that wrote it, an event's fields beside its message, and no
@@ -193,7 +278,8 @@ fn a_relay_at_info_writes_no_periodic_line_and_no_colour() {
 /// the refusals, in Prometheus's text, each family once. It serves nothing
 /// else. No series of it is labelled by a key: a device that counts its
 /// relay by the relay's key has that label on the API's route, and none of
-/// it on the listener.
+/// it on the listener. There its relay is a place, and is connected. A
+/// device serves no series of storage.
 #[test]
 fn the_metrics_listener_serves_the_counts_with_no_token_and_nothing_else() {
     let mut relay = node("relay", "relay", None);
@@ -291,13 +377,241 @@ fn the_metrics_listener_serves_the_counts_with_no_token_and_nothing_else() {
     let (status, _, listened) = asked(laptop_metrics, "/metrics");
     assert_eq!(status, 200, "{listened}");
     assert!(listened.contains(&version), "{listened}");
-    assert!(relay_labels(&listened).is_empty(), "{listened}");
+    assert_eq!(relay_labels(&listened), ["1"], "{listened}");
+    assert!(
+        listened.contains("cordelia_relay_connected{relay=\"1\"} 1\n"),
+        "{listened}"
+    );
     for key in &keys {
         assert!(!listened.contains(key.as_str()), "{key}:\n{listened}");
     }
-    let own = key_of(&laptop);
-    assert!(!listened.contains(&own), "{listened}");
+    names_nobody(&listened, &[&relay, &laptop], &[], 1);
+    for of_a_store in ["cordelia_storage_", "cordelia_channels_held"] {
+        assert!(!listened.contains(of_a_store), "{listened}");
+    }
+    // The relay names no relay: it serves none.
+    assert!(relay_labels(&connected).is_empty(), "{connected}");
 
+    laptop.stop();
+    relay.stop();
+}
+
+/// How long a test waits for a relay's next count: the minute between two
+/// (RELAY_USES_WRITE_INTERVAL_SECS), and a margin for a busy machine.
+const NEXT_COUNT_SECS: u64 = cordelia_core::protocol::RELAY_USES_WRITE_INTERVAL_SECS + 15;
+
+/// A relay's listener says what it holds, what it may hold and its
+/// channels as `cordelia stats --json` does, within a minute of taking the
+/// entries (#105). Its first count is made as it starts. No line of the
+/// listener names a channel that the relay holds.
+#[test]
+fn a_relays_listener_says_what_stats_says_it_holds_within_a_minute() {
+    const CAP: u64 = 50_000_000;
+    let mut relay = node("relay", "relay", None);
+    relay.max_storage_bytes(CAP);
+    let port = metrics_on(&relay);
+    relay.start();
+    wait_for("relay healthy", &[&relay], 30, || healthy(&relay));
+    let first = wait_for("the first count, as it starts", &[&relay], 20, || {
+        held_at(port)
+    });
+    assert_eq!(first, (0, 0));
+    assert_eq!(
+        value_at(port, "cordelia_storage_max_bytes"),
+        Some(CAP as f64)
+    );
+
+    let laptop = device_started("laptop", &relay);
+    makes_a_phrase(&laptop, "laptop");
+    let stats = || -> (u64, u64) {
+        let said: serde_json::Value =
+            serde_json::from_str(&relay.cli(&["stats", "--json"])).unwrap();
+        assert_eq!(said["storage_max_bytes"], CAP, "{said}");
+        let of = |field: &str| said["entries"][field].as_u64().unwrap();
+        (of("storage_used_bytes"), of("channels_held"))
+    };
+    wait_for("the relay takes entries", &[&relay, &laptop], 60, || {
+        (stats().1 >= 1).then_some(())
+    });
+    let taken = Instant::now();
+    let (used, channels) = wait_for(
+        "the listener says what stats says",
+        &[&relay, &laptop],
+        NEXT_COUNT_SECS,
+        || held_at(port).filter(|held| *held == stats()),
+    );
+    assert!(
+        used > 0 && channels >= 1,
+        "{used} bytes, {channels} channels"
+    );
+    eprintln!(
+        "{used} bytes in {channels} channels, counted {:?} after they were taken",
+        taken.elapsed()
+    );
+
+    let ids: Vec<String> = {
+        let db = store_of(&relay);
+        let mut rows = db
+            .prepare("SELECT lower(hex(channel_id)) FROM relay_channels")
+            .unwrap();
+        let ids = rows.query_map([], |row| row.get(0)).unwrap();
+        ids.collect::<Result<_, _>>().unwrap()
+    };
+    assert!(!ids.is_empty());
+    let (_, _, said) = asked(port, "/metrics");
+    names_nobody(&said, &[&relay, &laptop], &ids, 0);
+}
+
+/// The database of `node`, opened beside it.
+fn store_of(node: &Node) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(node.data_dir().join("cordelia.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    db
+}
+
+/// A relay that nobody uses still renews its count each minute (#105): it
+/// has no use of a channel to write down, and the count is not skipped
+/// with that. What changes in its store, written here beside it, is in the
+/// next count.
+#[test]
+fn a_relay_that_nobody_uses_still_renews_its_count() {
+    let mut relay = node("relay", "relay", None);
+    let port = metrics_on(&relay);
+    relay.start();
+    wait_for("relay healthy", &[&relay], 30, || healthy(&relay));
+    let first = wait_for("the first count, as it starts", &[&relay], 20, || {
+        held_at(port)
+    });
+    assert_eq!(first, (0, 0));
+    let changed = store_of(&relay)
+        .execute(
+            "INSERT INTO relay_channels (channel_id, mark, held_since, used_at, bytes)
+             VALUES (?1, ?2, ?3, ?3, 4321)",
+            rusqlite::params![
+                [7u8; 32].as_slice(),
+                [1u8; 8].as_slice(),
+                chrono::Utc::now().timestamp()
+            ],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    wait_for("the next count", &[&relay], NEXT_COUNT_SECS, || {
+        (held_at(port)? == (4321, 1)).then_some(())
+    });
+    relay.stop();
+}
+
+/// A relay with two partners says of each whether it is connected, by its
+/// place in the configuration (#105). One stops: its series goes to 0, and
+/// the other's stays 1, which the count of hot peers would not tell apart
+/// from a device that went. Started again, it is 1 again. No line of the
+/// listener names a partner by its key, its host or its address.
+#[test]
+fn a_partner_that_stops_is_the_one_whose_series_goes_to_0() {
+    let mut first = node("first", "relay", None);
+    let mut second = node("second", "relay", None);
+    let partners = [&first, &second]
+        .map(|partner| (format!("127.0.0.1:{}", partner.p2p), Some(key_of(partner))));
+    let mut relay = node_with_relays("relay", "relay", &partners);
+    let port = metrics_on(&relay);
+    for each in [&mut first, &mut second, &mut relay] {
+        each.start();
+        wait_for("healthy", &[each], 30, || healthy(each));
+    }
+    let connected = || {
+        let of = |place: usize| {
+            value_at(
+                port,
+                &format!("cordelia_relay_connected{{relay=\"{place}\"}}"),
+            )
+        };
+        assert_eq!(of(0), None);
+        assert_eq!(of(3), None);
+        Some((of(1)?, of(2)?))
+    };
+    wait_for("both partners connected", &[&relay], 60, || {
+        (connected()? == (1.0, 1.0)).then_some(())
+    });
+    let (_, _, said) = asked(port, "/metrics");
+    assert_eq!(relay_labels(&said), ["1", "2"], "{said}");
+    names_nobody(&said, &[&relay, &first, &second], &[], 2);
+
+    // The second stops. The first is 1 at every scrape, before and after.
+    second.stop();
+    let stopped = Instant::now();
+    wait_for("the second is lost", &[&relay], 30, || {
+        let (one, two) = connected()?;
+        assert_eq!(one, 1.0, "the first partner was not connected");
+        (two == 0.0).then_some(())
+    });
+    eprintln!("the lost partner was 0 after {:?}", stopped.elapsed());
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(connected(), Some((1.0, 0.0)));
+    }
+    second.start();
+    wait_for("the second is back", &[&relay, &second], 90, || {
+        (connected()? == (1.0, 1.0)).then_some(())
+    });
+    for each in [&mut relay, &mut second, &mut first] {
+        each.stop();
+    }
+}
+
+/// While another program holds the database's lock, a scrape is answered
+/// at once (#105). A device connects, and the relay writes that down: it
+/// waits for the database, with the node's own lock held, so its status,
+/// which needs that lock, is late. A scrape is not, and says what the
+/// relay last counted.
+#[test]
+fn a_scrape_is_answered_at_once_while_another_program_holds_the_database() {
+    let mut relay = node("relay", "relay", None);
+    let port = metrics_on(&relay);
+    relay.start();
+    wait_for("relay healthy", &[&relay], 30, || healthy(&relay));
+    wait_for("the first count, as it starts", &[&relay], 20, || {
+        held_at(port)
+    });
+
+    let other = store_of(&relay);
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut laptop = node("laptop", "personal", Some(relay.p2p));
+    laptop.start();
+    let late = Duration::from_secs(1);
+    let (mut scrapes, mut longest) = (0, Duration::ZERO);
+    std::thread::scope(|scope| {
+        // The control: something of the relay does wait for the database.
+        let waited = scope.spawn(|| {
+            let until = Instant::now() + Duration::from_secs(40);
+            loop {
+                let asked_at = Instant::now();
+                relay.get_text("/api/v1/metrics");
+                if asked_at.elapsed() >= late {
+                    return asked_at.elapsed();
+                }
+                assert!(
+                    Instant::now() < until,
+                    "nothing of the relay waited for the database"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        while !waited.is_finished() {
+            let asked_at = Instant::now();
+            assert_eq!(held_at(port), Some((0, 0)));
+            longest = longest.max(asked_at.elapsed());
+            scrapes += 1;
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let waited = waited.join().unwrap();
+        eprintln!(
+            "the relay's metrics on its socket took {waited:?}, and the longest of {scrapes} \
+             pairs of scrapes {longest:?}"
+        );
+    });
+    assert!(scrapes > 5, "{scrapes}");
+    assert!(longest < late, "a scrape took {longest:?}");
+    other.execute_batch("ROLLBACK").unwrap();
     laptop.stop();
     relay.stop();
 }

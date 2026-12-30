@@ -110,7 +110,9 @@ async fn test_metrics_endpoint() {
     assert!(!text.contains("cordelia_items_total"), "{text}");
     assert!(text.contains("cordelia_items_stored 0\n"), "{text}");
     assert!(text.contains("cordelia_storage_bytes"));
-    assert!(text.contains("cordelia_sync_errors_total 0"));
+    // Nothing counts sync errors, so no series says that there are none
+    // (#105): an alert on it could never fire.
+    assert!(!text.contains("sync_errors"), "{text}");
     assert!(text.contains("cordelia_peers_hot 0"));
     assert!(text.contains("cordelia_peers_warm 0"));
 
@@ -121,6 +123,8 @@ async fn test_metrics_endpoint() {
     let status: serde_json::Value = test::read_body_json(resp).await;
     assert_eq!(status["channels_subscribed"], 1, "{status}");
     assert_eq!(status["outbox_waiting"], 0, "{status}");
+    // The status keeps the field, for the tools that read it.
+    assert_eq!(status["sync_errors"], 0, "{status}");
     assert!(status.get("outbox_refused").is_none(), "{status}");
 }
 
