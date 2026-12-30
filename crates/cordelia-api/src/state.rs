@@ -634,6 +634,7 @@ impl OwnChannels {
             begun: _,
             ended: _,
             short: _,
+            everything_wanted: _,
             read_all_at: _,
             fetched: _,
             per_folder_per_hour: _,
