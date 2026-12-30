@@ -607,8 +607,9 @@ pub(crate) fn not_read_beside_another_version(
         "a node of another version runs on the data directory {}. Its database is at schema \
          version {found}, and this command knows schema version {own}. This command opens the \
          node's database itself. It does not do that while a node of another version runs. \
-         Nothing was opened. Run cordelia status to ask the node itself. Or restart the node, so \
-         that it runs the version of this command:\n  {}",
+         Nothing was opened. Run cordelia status to ask the node itself. If you have just \
+         upgraded, the node may still be at work on its database: try again in a minute. Or \
+         restart the node, so that it runs the version of this command:\n  {}",
         data_dir.display(),
         cordelia_api::commands::restart_command(os)
     )
@@ -649,9 +650,10 @@ pub(crate) fn refuse_beside_its_node(config: &Config) -> anyhow::Result<()> {
 /// rule 6).
 ///
 /// - **Where no node holds the lock,** it is opened as any command opens
-///   it ([`open_database`]): its schema's steps are run. But where the
-///   lock tells nothing and a node of another version answers,
-///   nothing is opened ([`another_version_with_no_lock`]).
+///   it ([`open_database`]): one that a step is to change is refused, as
+///   the node keeps a copy first (decision 2026-12-24 (a copy before a
+///   step), rule 1). And where the lock tells nothing and a node of another
+///   version answers, nothing is opened ([`another_version_with_no_lock`]).
 /// - **Where a node holds it,** it is opened for reading only, and none of
 ///   the schema's steps is run: nothing is written beside the node. It is
 ///   read only where it stands at this command's schema version, which

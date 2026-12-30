@@ -829,6 +829,9 @@ fn drop_with(
         ));
     }
     let _turn = turn(state, wait)?;
+    // The copy from before an upgrade can hold a text of these too (decision
+    // 2026-12-24 (a copy before a step), rule 3).
+    cordelia_storage::before_step::taken_away(&crate::sharing_routes::db(state));
     if request.all {
         removing();
         let (removed, left) = store.clear().map_err(io("could not be cleared"))?;
@@ -1102,6 +1105,36 @@ mod tests {
             names.sort();
             names
         }
+    }
+
+    /// A drop, of one name's records or of all, deletes the copy of the
+    /// database from before an upgrade, which can hold the text too (decision
+    /// 2026-12-24 (a copy before a step), rule 3). A listing and a restore
+    /// leave it, and so does a drop that is refused.
+    #[test]
+    fn a_drop_of_history_deletes_the_copy_from_before_an_upgrade() {
+        let mut n = node();
+        let db = n.state.home_dir.join("cordelia.db");
+        n.state.db = cordelia_core::lock::TimedLock::new(cordelia_storage::db::open(&db).unwrap());
+        let copy = db.with_file_name("cordelia.db.before-9.9.9");
+        let id = n.kept("a.md", Change::Pulled, Some("a text"), 0);
+        let drops = |all: bool, of: Option<&str>| {
+            let request = DropRequest {
+                all,
+                of: of.map(Into::into),
+                folder: None,
+                file: None,
+            };
+            std::fs::write(&copy, "what the device had").unwrap();
+            let done = drop_records(&n.state, &request, NO_WAIT).is_ok();
+            (done, copy.exists())
+        };
+        assert_eq!(drops(true, Some("lab")), (false, true));
+        list(&n.state, &ListRequest::default()).unwrap();
+        n.restore(&[&id]);
+        assert!(copy.exists());
+        assert_eq!(drops(false, Some("lab")), (true, false));
+        assert_eq!(drops(true, None), (true, false));
     }
 
     /// The work of a route of history runs on another thread, and its

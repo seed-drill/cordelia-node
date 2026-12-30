@@ -1549,6 +1549,11 @@ pub const MAX_FILE_ARRIVALS: usize = 1024;
 /// 2). It is for a carry that a person asks for.
 pub const LEFT_SECRET_KEPT_DAYS: u32 = 90;
 
+/// How long a node keeps the copy of its database from before an upgrade
+/// changed it (decision 2026-12-24 (a copy before a step), rule 2): 7 days,
+/// by a time that another node agreed to (parameter-rationale.md §16).
+pub const COPY_BEFORE_A_STEP_SECS: i64 = 7 * 24 * 60 * 60;
+
 /// The first part of the name, in the personal channel, of a device's word
 /// that it has applied a statement (decision 2026-10-04 §8). The device's
 /// key follows it, as a device's key is written: each device has a slot of

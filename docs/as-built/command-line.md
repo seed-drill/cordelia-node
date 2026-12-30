@@ -61,6 +61,15 @@ icon, a tooltip and a class for a bar, the tooltip as Waybar's markup, in
 which a name's `<` is `&lt;`. A relay or bootnode says its role and its peer
 count.
 
+While the data directory has a copy of the database from before an upgrade, one
+more line says so, and until when; `--json` has it as `database_copy`. It sets no
+level. The node makes that copy when it starts and changes the database, where the
+disk has room for twice the database. No command changes a database that an
+earlier version left. The copy goes after 7 days, when less than the database's
+size is left on the disk, and at once when something is taken away from the device
+(`crates/cordelia-storage/src/before_step.rs`; decision 2026-12-24 (a copy before
+a step)).
+
 The state and the level are worked out in the command and nowhere else
 (`crates/cordelia-node/src/indicator.rs`, functions `derive` and `holds`).
 

@@ -5171,8 +5171,10 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
 ///   alpha.19's schema, byte for byte.
 /// - **Where the lock file is there and no node holds it,** a node on
 ///   another data directory never refuses them, whatever it answers at
-///   the port: each goes on, and the opening steps the database; none of
-///   them asks the node anything.
+///   the port: none of them asks the node anything. Each leaves the step to
+///   the node, which keeps a copy (decision 2026-12-24 (a copy before a
+///   step), rule 1). `stats` and `channels` say how it is started, and `init
+///   --force` does the rest of its work.
 /// - **Where the lock is held** (here by the test, in the place of a node
 ///   of another version, over a database as alpha.19 left it), `cordelia init --force` opens nothing and names the command
 ///   that stops the node; `stats` and `channels` open nothing at a
@@ -5283,19 +5285,25 @@ fn a_command_that_opens_the_database_asks_the_data_directorys_lock() {
 
     // The directory has its lock file, and no node holds it: the node at
     // the port runs on another data directory, and refuses nothing. Each
-    // command goes on, asks it nothing, and the opening steps the
-    // database.
+    // command asks it nothing, and leaves the step to the node: the database
+    // is as it was, and there is no copy of it.
     for args in opens {
         as_alpha_19_left_it();
         std::fs::File::create(beside.join("node.lock")).unwrap();
         assert_eq!(schema_version(), ALPHA_19_VERSION);
+        let as_it_was = std::fs::read(&database).unwrap();
         let before = another.asked().len();
         let out = laptop.command_given(&through, args);
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert!(out.status.success(), "{args:?}: {said}");
+        let init = args[0] == "init";
+        assert_eq!(out.status.success(), init, "{args:?}: {said}");
+        let left = "is still as an earlier version of Cordelia left it. The node changes it";
+        assert_eq!(said.contains(left), !init, "{args:?}: {said}");
         assert!(!said.contains("0.0.0-another"), "{args:?}: {said}");
         assert_eq!(another.asked().len(), before, "{args:?} asked the node");
-        assert_eq!(schema_version(), SCHEMA_VERSION, "{args:?}");
+        assert_eq!(schema_version(), ALPHA_19_VERSION, "{args:?}");
+        assert_eq!(std::fs::read(&database).unwrap(), as_it_was, "{args:?}");
+        assert_eq!(cordelia_storage::before_step::copy(&database), None);
     }
 
     // The lock on the data directory is held, as a node holds it.
@@ -5355,8 +5363,9 @@ fn a_command_that_opens_the_database_asks_the_data_directorys_lock() {
     );
     assert!(!said.contains("DB size:"), "{said}");
     assert_eq!(std::fs::read(&database).unwrap(), as_it_was);
-    // Let go of, the lock holds nothing back.
+    // Let go of, the lock holds nothing back, once the step is taken.
     drop(lock);
+    drop(cordelia_storage::db::open(&database).unwrap());
     let out = laptop.command_given(&through, &["stats"]);
     assert!(
         out.status.success(),
