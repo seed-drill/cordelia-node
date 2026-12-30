@@ -1192,7 +1192,6 @@ state is automatic: once `hot >= hot_min`, the rate drops to CONNECTS_PER_CYCLE.
 **If you increase to 10:** Faster gossip exploration but more aggressive
 outbound traffic. May be appropriate for relays in large meshes.
 
-
 ## 8. Bootstrap Parameters
 
 Bootnodes are configured by name (the defaults are `relay1` and
@@ -4450,13 +4449,6 @@ ends the parts, so a longer time saves little more.
 **If you lower it:** the parts are worked out more often. **If you raise it:** a
 message that is over is counted for longer.
 
----
-
-*Spec version: 1.8*
-*Created: 2026-03-16*
-*Updated: 2026-12-24*
-*Cross-refs: network-protocol.md §4.9, §9, §12; network-behaviour.md §2.2, §5; data-formats.md §9, §12; decisions/2026-10-04-a-persons-devices.md; decisions/2026-10-09-messages-between-your-own-agents.md; decisions/2026-10-10-a-shared-channel-for-messages.md; decisions/2026-12-22-secrets.md*
-
 ## 17. Secrets
 
 Decision 2026-12-22 (secrets). None of these is on the wire yet: in slice 1
@@ -4629,3 +4621,10 @@ stands in the context of every session, in every folder.
 
 **Derivation:** chosen: at 64 bytes a name, 1,280 bytes at most. The line says
 how many more `secret list` shows.
+
+---
+
+*Spec version: 1.8*
+*Created: 2026-03-16*
+*Updated: 2026-12-24*
+*Cross-refs: network-protocol.md §4.9, §9, §12; network-behaviour.md §2.2, §5; data-formats.md §9, §12; decisions/2026-10-04-a-persons-devices.md; decisions/2026-10-09-messages-between-your-own-agents.md; decisions/2026-10-10-a-shared-channel-for-messages.md; decisions/2026-12-22-secrets.md*
