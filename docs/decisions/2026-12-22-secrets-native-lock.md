@@ -1,0 +1,232 @@
+# Decision: secrets, the native lock
+
+**Date**: 2026-12-22, rewritten 2026-12-24 after its proofs
+**Status**: Accepted. The owner ruled on all four questions of section 7 on 24 December. Its first adversarial review, the same day, changed rules 1 and 3 to 6. Its second, on 30 December, changed rules 1 to 7: where a value's row is kept, where an entry is judged, and which of two seals of one value counts. It needs no third look on paper. The review of slice 1 tests rule 4 at each of its three doors. Nothing is built. Section 4 says what was proven, on a software TPM and on one Mac, and what was not.
+**Cited as**: "decision 2026-12-22 (native lock), rule 2".
+**Builds on**: decision 2026-12-22 (secrets): the channel `:secrets`, the run, the cleaning, the leak check, the removal's list. Decision 2026-12-16 (post-quantum seals): the hybrid seal. Decision 2026-12-24 (no clean break), rule 2.
+**Would amend**: decision 2026-12-22 (secrets), rule 1 and section 6: a native value gets a name of its own, and not a form of a reference. Decision 2026-10-04 §2.3 (entries under two names are judged as they come in), §5 (one more key from the phrase), and §11 and §14 item 8 (secrets do not use the lock).
+
+## 0. Why
+
+The owner's rulings: "locked notes can only be read by devices that support (e.g. TPM)", and "secrets are wrapped so it fails safe". A person with no vault keeps values in Cordelia itself.
+
+**In one line:** each device that may open values has a seed for secrets that its chip keeps, and each value syncs sealed to those seeds' public keys, and to one that the recovery phrase gives.
+
+| Who has | Reads a value? |
+|---|---|
+| A copy of `~/.cordelia`, a backup, or a disk without its machine | No. The seed opens only with that machine's chip. (A Mac's backup and a quantum computer: rule 2) |
+| What a relay stored, now or with a quantum computer later | No |
+| A device of yours that was not set up for secrets, or has no chip | No. It holds and carries them, sealed |
+| Another program of yours, while the machine is on | **Yes** (T17). The chip answers any program of yours |
+| The whole machine | On Linux with no disk encryption, **yes**: it starts, and the chip answers. A Mac's chip should wait for a login after a start: that is not proven (section 4) |
+| The recovery phrase, and a copy of what is stored | **Yes** (section 7) |
+
+A **chip** is a TPM 2.0 or a Mac's Secure Enclave. An **opener** is a device with such a seed, or the phrase.
+
+**Cordelia never hands one person's secret value to another person** (the owner, 30 December 2026). A team shares names, and its own vault gives the values. So nothing here is sealed to anybody but the devices of one person, and their phrase.
+
+**The bar** (the owner, the same day): this lock is at least as secure as the Mac's Keychain, and that is a condition for R1. The attacks are listed, each is run on both, and it does not ship where it does worse. Without a touch it answers any program of the person's, as the Keychain does for what `security` made, and as it does not for what an app made for itself. The bar is the second, so a touch, as a choice for each secret, is in R1 (section 5). What is published compares both: with a touch, and without.
+
+## 1. The rules
+
+**Rule 1. A value is one entry, sealed to each opener and signed by one.**
+
+- It stands in `:secrets` under `value/<name>`. It holds a form byte, the phrase's word for the opener that wrote it (rule 3), the date it was set, a copy of the value for each opener, and that opener's signature over the name and all of it.
+- **So it stands by the phrase's public key alone,** whoever was replaced or removed since. It also says which device sealed it last.
+- A copy is the value itself under the hybrid seal that we have (`hybrid.rs`), for a purpose of its own: a label, the opener's key and the hash of the name.
+- A value is 1 byte to 4 KiB, for at most 8 openers, the phrase among them. A removed name is such a record with no copy, and stays.
+
+*Reason:* one seal, which is built and reviewed, and no format of a chip's. *Cost:* 1.2 KB for each opener. A relay can tell a value from a reference by its size. A removed opener's signature stays good, so a stolen opener and a device that still counts can together set a value. 128 names of the largest size take half of a channel's room at a relay, for each device that wrote them. After `rm` or a new value, the sealed copies that other devices wrote stay in each store and at each relay, until the next change of devices.
+
+**Rule 2. An opener's seed is kept by its chip, and by nothing else.**
+
+- It is 32 random bytes, for secrets alone. The opener's keys come from it as a device's come from `identity.key`. On the disk is only what the chip gave back.
+- **On Linux** Cordelia asks systemd's own service, over its socket, to keep the seed for this user. That needs no root, no group, no other program and no library. It needs systemd 256 or later.
+- **On a Mac** a key made in the Secure Enclave seals the seed, through Apple's CryptoKit. That needs no developer account and no Keychain. CryptoKit speaks only Swift, so our Mac build gains one Swift file of about 60 lines. It needs Apple's Command Line Tools, as it does today.
+- **A device never says that a value is locked to a chip when it is not.** Without a chip, systemd's service uses a key on the disk, and says nothing. So Cordelia reads which kind of key it used, takes the four kinds that need the chip, and refuses every other. It opens the seed once more before it tells any device of it. `setup` always says that on a virtual machine the chip is a program, and keeps less.
+- **The seed is opened only in a short process of its own,** which `secret run`, `set`, `rm` and `setup` start, and never in the node. That process cannot be dumped. Where it crashes or is refused, the answer says that the file cannot be opened, and to run `cordelia secret setup`. On a Mac it first says to log in once, if nobody has since the start. A chip that is busy, or gives no answer in 10 seconds, is said as that.
+- No touch is asked, on either system.
+
+*Reason:* one rule for both systems, and nothing of either in what syncs. On a Mac, one changed byte in the file made CryptoKit end the whole process, and no code of ours can catch that. *Cost:* the seed is in the command's memory for a moment. A program of yours can take it there, and open later values with it until you set that device up again. It can also set values with it, until you remove that device.
+- **What ends a seed, until `setup`:** a chip that was cleared, a new mainboard, a new Mac. On Linux also a new installation, user number, user name or machine ID, and on systemd 256 and 257 a change of Secure Boot's keys.
+- **What cannot be an opener:** Ubuntu 24.04, which has systemd 255. Debian may need the package `libtss2-esys` first, and `setup` says so.
+- **A Mac's file is sealed with P-256 alone.** Whoever keeps a backup of it today, with what the device stored, may read those values with a quantum computer later.
+
+**Rule 3. Only the recovery phrase makes an opener, and the phrase is one.**
+
+- **The phrase's word** for an opener is its signature over a date, whose opener it is, whether it is a device's or the person's own (one byte), what keeps its seed (one byte: a TPM, a Secure Enclave, or the phrase), and the opener's key. The record `opener/<device key>` holds the word and the opener's public keys. One whose word names another slot does not stand.
+- The phrase gives a seed of its own, under a new label. Its record is `opener/phrase`. So nobody types the phrase to store a value, and no statement changes.
+- **Who gets a copy:** the phrase, and each opener whose device counts under the change that the writer applied. Without `opener/phrase`, `set` refuses. Only a removal takes an opener out. `setup` on an eighth chip refuses, and names the other seven.
+- **`cordelia secret setup`**, at a terminal, reads `:secrets` to its end at each relay, and names each relay where it could not. The chip keeps a new seed. Then it asks for the phrase, opens each value with it, and seals it again to every opener, with its date as it was. So a second laptop, a cleared chip and a new machine after a loss are one command, on one machine.
+- A `setup` that stopped half way is run again, and loses nothing: the phrase opens every value. Until then no secret runs on that device.
+
+- **A device's opener counts for as long as the device does. The person's own counts for all their devices,** and no removal of a device takes it out. The phrase is the only one today. The byte is there so that a FIDO2 key can be the second (section 5).
+- **Nothing asks what keeps a seed today,** and `secret list` may show it. It is there so that a later version can ask for a value to go only to openers of one kind, such as one that needs a touch. An opener with a byte that a device does not know is an opener all the same: the phrase has signed for it. If an older device refused it, it would refuse its values too, and write older ones above them (rule 7).
+
+*Reason:* a device can be added without the phrase, so being added must not be enough. And with one opener, its loss would be the loss of every value. *Cost:* whoever has the phrase and a copy of what is stored reads every value, as they read all your memory already. A value that was set before its writer heard of a new opener has no copy for it. `setup` there once more mends that.
+
+**Rule 4. The value that was set last counts, and nothing takes its place but a later one.**
+
+- **`set` dates a value by the time that another node agreed to** (decision 2026-12-23 (forgetting), rule 1), or one second after the value that it replaces, whichever is later. So whoever sees a value can replace it. Without an agreed time it refuses, and says that this machine's clock is not checked yet.
+- **Of two with one date, the one whose writer's word is later counts** (rule 3), and then the higher revision. `setup` keeps the value's date, so what it seals again gives way to a value set meanwhile. And nobody can bring back the seal from before a `setup`, which has no copy for the new opener. An opener's record goes by the date in its word in the same way.
+- **A value dated more than a day after the agreed time does not count,** and is not stored. The status names it, with the device that set it.
+- **A device judges each entry under `value/` and `opener/` wherever it comes in,** by the phrase's public key, by one function: at the door (`take.rs`), in a carry by command, and in a recovery's look (`carry.rs`). There too it goes by the date, and not by the revision alone. One that does not stand is not stored, an ordinary delete among them. Nor is one that is earlier than what the device holds.
+- **What the device holds stays at the highest revision.** Where an entry came in above it, or a later value came in below an earlier one, the device writes the value that counts again as its own entry, one above. So each relay gets it too.
+- This opens nothing, so a device with no chip does it too.
+- Where a name has a value and a reference to a vault, the value counts. `set` and `add` each refuse a name that the other holds.
+
+*Reason:* a native value stands nowhere else. The revision still orders what a store holds, so no reader of a slot changes. A day, and not the five minutes of a handshake: through two relays, two honest clocks can be fifteen minutes apart. *Cost:* of two values set apart, the one with the later clock counts, and the other is lost without a word. A stolen opener can date a value ahead. One dated a day ahead or less counts at once over one that was set without seeing it. One dated further ahead stays at the relays, and counts when its day comes, unless the device that set it was removed. The status names it until then. No value is set on a machine that has reached no node since it started. Where a band has no revision above, the value goes to the relays again at the next change of devices.
+
+**Rule 5. Using a value.**
+
+- **`cordelia secret set <name>`**, on an opener, reads it at a prompt that shows nothing, or from a pipe for a new name. Over a value it asks for a yes at a terminal, and so does `rm`. It refuses an empty value. It says whether a relay holds the value yet, or had no room.
+- **`secret run`** uses it by its name like any other, with the same cleaning. Its line shows the day the value was set and the device that sealed it last, as `secret list` does.
+- **The leak check's row of a native value is kept in the node's memory alone, whatever its length** (decision 2026-12-22 (secrets), rule 7). On the disk it would let a copy of the disk test guesses of the value, with no chip. *Cost:* after a restart the check does not know the value until it runs again, and what it had stopped waits for `cordelia secret clear`.
+- The node hands the command the sealed record, and holds no value.
+- Each refusal names the next command: this device is not set up, its seed cannot be opened, or the value has no copy for it.
+
+**Rule 6. Removal and recovery.**
+
+- **A removal lists every value,** to change at its source and `set` again, when the removed device was an opener. It names those that the removal's cut put back or took out (2026-10-24, rule 7): the cut reaches ten minutes back.
+- A device that has not read the removal can still seal a value to the removed one, and send it: within 90 seconds where it is connected, and for as long as it is off or cut off (2026-10-24, section 8).
+- If it was the only opener, the others still hold the values, and `setup` on a machine with a chip opens them. `cordelia recover` brings the records back, and then `setup` does.
+- **When a value is lost:** the last chip is gone and so is the phrase. Or no device that knows `:secrets` was on for 90 days, and the only one that held it is gone. Or it was never at a relay when its device was lost. Or a new phrase was made: `cordelia phrase` names the values that will be left, before its yes. Or the person went back to the copy of the database from before an upgrade (decision 2026-12-24 (a copy before a step)), and no relay had the value yet.
+- **`cordelia secret rm` deletes that copy of the database,** as a removal does: going back would bring back what was taken away.
+
+**Rule 7. Other versions.**
+
+- **Slice 1 of this record comes out with slice 3 of decision 2026-12-22 (secrets),** in one release. So no version carries `:secrets` and does not know rule 4, and no store holds an entry that was not judged.
+- **A version before that carries nothing of `:secrets`.** Where only such devices are left after a change, `cordelia sync carry :secrets` on a newer one brings the values back within 90 days.
+- **A later form of a value or of an opener's record goes under a new name,** and never under `value/` or `opener/` (decision 2026-12-24 (no clean break), rules 2 and 5). A device of this version refuses a form that it does not know there, and writes its own value above it.
+
+## 2. Constants
+
+| Name | Value | Rule |
+|---|---|---|
+| `LABEL_SECRET_VALUE` | `cordelia v2 secret value` | 1 |
+| `LABEL_SECRET_SIGNED` | `cordelia v2 secret signed` | 1 |
+| `LABEL_OPENER` | `cordelia v2 opener` | 3 |
+| `LABEL_PHRASE_OPENER` | `cordelia v2 phrase opener` | 3 |
+| `SECRET_VALUE_PREFIX`, `SECRET_OPENER_PREFIX` | `value/`, `opener/` | 1, 3 |
+| `SECRET_PHRASE_OPENER_NAME` | `opener/phrase` | 3 |
+| `SECRET_FORM_NATIVE`, `SECRET_FORM_OPENER` | 1, 1 | 1, 3 |
+| `SECRET_NATIVE_VALUE_MAX_BYTES` | 4,096 | 1 |
+| `SECRET_OPENERS_MAX` | 8 | 1, 3 |
+| `SECRET_DATE_AHEAD_MAX_SECS` | 86,400 | 4 |
+| `SECRET_CHIP_TIMEOUT_SECS` | 10 | 2 |
+| `SECRET_CHIP_SOCKET`, `SECRET_CHIP_NAME` | `/run/systemd/io.systemd.Credentials`, `cordelia-secrets` | 2 |
+| `SECRET_OPENER_OF_A_DEVICE`, `SECRET_OPENER_OF_THE_PERSON` | 1, 2 | 3 |
+| `SECRET_KEEPER_TPM`, `SECRET_KEEPER_ENCLAVE`, `SECRET_KEEPER_PHRASE` | 1, 2, 3 | 3 |
+| `SECRET_CHIP_KINDS` | the four of systemd's kinds that need the TPM | 2 |
+
+No label begins another, nor any label in `protocol.rs` today.
+
+## 3. The threat
+
+It gets its number when it is built.
+
+| Who | What they can try | What must hold |
+|---|---|---|
+| Whoever has a copy of a device's disk, a device with no chip, or a device that the phrase never made an opener | Open a native value; set, replace or delete one that your agents use; have a device say that a chip keeps what a disk keeps | A value opens only with a seed that an opener's chip keeps, or with the phrase. An entry that no opener signed, or that is older than what a device holds, is not stored. Only the phrase makes an opener. A seed that no chip kept is refused. Not defended: a program of yours on an opener (T17), the whole machine on Linux without disk encryption, the phrase in another's hands, a stolen opener together with a device that still counts, and a Mac's backup against a quantum computer |
+
+## 4. What was proven
+
+On 24 December 2026, by throwaway programs that are not in the repository. The chip was a software TPM (`swtpm`) in virtual machines with Debian 13 (systemd 257) and Arch Linux (systemd 262), without root on the host. The Mac was one with an M4 and macOS 27.2.1, where the reviewer ran the trial from an agent's shell. **No real TPM was tried.**
+
+| Rule | Proven | Result |
+|---|---|---|
+| 1 | Sizes: a 40-byte value for a laptop, a desktop and the phrase; the most of everything | 3,885 bytes; 42,434 bytes, within an entry's 61,440 |
+| 1, 3 | Another name, changed bits, a record cut at any byte, a word by another phrase, a true word with another's signature; a device's record in the phrase's slot; an older record of an opener | Refused, each |
+| 1 | A value whose writer was made an opener anew, and then removed; carried by a device with no seed | It stands |
+| 3 | With the phrase alone, 128 values opened and sealed to 8 openers, a new one among them | Done, in about 0.1 seconds |
+| 4 | In a copy of `take.rs`, with several devices in one process: an entry that fails, or an older value, at a higher revision, by any device's key; at the top of the band; after a change of devices | Each device keeps the value and writes it again, a device that comes later gets it from what a relay keeps, and then nothing more is written |
+| 4 | A value set later on a device that was away, at a lower revision | It counts on every device |
+| 4 | A truly signed value dated 2099; one an hour ahead, then replaced by a device that saw it | Not stored anywhere; replaced everywhere |
+| 4 | A value set apart while another device sealed the old one again, twice; two values set apart in one second | The new one counts, whoever is heard first; every device ends with the same one of the two |
+| 6 | A value that a device set in the ten minutes before its removal | The cut takes it out: the removal has to name it |
+| 2 | A user with no group and no session; over SSH; from a service of the user's own | The chip kept the seed, and opened it each time |
+| 2 | Another user with a copy of the file; the same disk with another chip | Refused, both |
+| 2 | A restart; other firmware (PCR 0) | Opened, both |
+| 2 | Secure Boot's keys changed (PCR 7) | Opened on Arch; refused on Debian 13 |
+| 2 | The chip cleared, by a program in the group `tss` without root | Cleared. The seed is gone, and `setup` makes a new one |
+| 2 | **No chip,** and a chip whose library is not installed (Debian 13's cloud image as it comes) | The service used the key on the disk and said nothing. The check refused it, and left no file |
+| 2 | On the Mac: a Rust program with the Swift file, signed by the linker alone, with no team | The Secure Enclave kept the seed: 451 bytes, in 23 ms |
+| 2 | On the Mac: opened by another process; by a new build of the program; from launchd | Opened, in 6.3, 6.1 and 7.1 ms |
+| 2 | On the Mac, on 26 December: opened with the lid shut, the screen locked and the Mac asleep | Opened, 11 of 11, in 6 to 13 ms; the first look took 311 ms |
+| 2 | On the Mac: a damaged file, in 11 ways | Ten were refused with an error. **With byte 60 changed, CryptoKit ended the process** (`SEP_P256.swift:273`, a `try!`, SIGTRAP), and no `catch` saw it |
+
+**Not proven:** on a Mac, a start before the first login (rule 2's words lean on it: to be tried before slice 2), a whole night, over SSH, by another user of it, on another Mac, and one with an Intel processor. A real TPM and its speed, a real firmware update, Ubuntu 26.04 and Fedora. The process of its own, `setup` as a whole and the relays' part of rule 4 with real nodes.
+
+## 5. The slices
+
+The first comes out together with slice 3 of decision 2026-12-22 (secrets), which makes `:secrets` sync (rule 7). The others follow.
+
+1. **The records:** rules 1, 3 and 4, the phrase's seed, with vectors, and the judging at the door, in a carry and in a recovery's look. Its tests bring an older seal of one date at a higher revision, and an older value, junk and a delete by a carry and by a recovery. A value that a page made the device write again waits to be sent to that relay too.
+2. **The chip:** rule 2 on both systems, and `setup`. CI runs the Linux half on a software TPM. The release runs the Mac half where GitHub's machine has a Secure Enclave, and says so where it has none.
+3. **The use:** `set`, `rm`, a run, the words of each refusal, the rows for the leak check.
+4. **Removal and recovery.**
+
+Later, with no change to what syncs: a FIDO2 key as another way to keep a seed, an ML-KEM key in the Secure Enclave.
+
+### A secret that asks for a touch (in R1)
+
+The owner agreed the approach on 30 December 2026, and the same day that it comes into R1, since the bar is the Keychain at its best (section 0). **"Each time" is built first,** since it alone meets that bar, and needs no process that stays. **The day's session is second,** by what a trial on a Mac shows. It is not designed in full, and nothing of it is built.
+
+**The definition, by the owner:** Cordelia releases a secret only as its owner's policy says, on every device of theirs. What an agent does with it after that rests on the person's choice of agent. **A secret's policy is two things, both set on the secret:** what opens it (nothing asked, or a touch), and for how long (a day, or each time). There are no rules for each agent, since nothing proves which agent asks.
+
+- **The seal is the policy.** A person marks a secret so. It is then sealed only to openers whose chip wants a touch (rule 3's byte says which), and to the phrase. A device whose chip opens without one has no copy. So no file has to say so, and no edit of a file loosens it.
+- **It stands under a name of its own,** beside `value/`. An older device that runs `setup` would otherwise seal it again to every opener (rule 7).
+- **It is off unless the person says so,** for each secret. All others stay as rule 2 has them, so an agent can work while the person is away.
+- **A touch opens for 24 hours** (the owner's choice), counted from the touch and through sleep, by a clock that nobody sets back. It is not longer for being used. It lasts through a locked screen. It ends at a restart, a logout, a removal of the device, and when the person ends it. What a touch opened is held by a small process of its own, and never by the node (below). *Cost:* for that day any program of the person's can use what the touch opened.
+- **Two kinds, each with a seed of its own:** one that a touch opens for the time above, and one that takes a touch each time. With one seed for both, a secret of the second kind would lie open for as long as one of the first does.
+- **A secret in a vault is opened by the vault's login,** and any program of the person's can read that login's file (T17). So a touch asked for such a name would be a courtesy. The lock can keep the login too, under the same touch and the same day. The login never leaves its device, so nothing that syncs changes, and no room has to be kept for it now. Until then a name in a vault cannot be marked so: the command says that the vault decides.
+- **The device keeps a list of releases,** for 30 days and on itself alone: which secret, when, and the agent's name as it gave it.
+- **A FIDO2 key, such as a YubiKey, is the second kind after Touch ID,** and the common one for Linux. It gives the same 32 bytes at each touch (`hmac-secret`), and those are the seed. So it is one opener for all of the person's machines, a Mac among them, and it makes a machine with no chip an opener too. Its record is one of the person's own. It is set up with its PIN or a fingerprint, since a touch alone shows that somebody is there, and not who. A person sets up two, or relies on the phrase where one is lost. To be tested first: that no program can turn the touch off, that a Mac and Linux get the same bytes, and that an ordinary user may use it.
+- **An opener is asked three things and no more:** to open this, what it proves, and whether it can hold a session. On Linux with no TPM a session would lie in the memory of the small process, and the words say so.
+- `status` and the menu say that it is open and until when, with one click to end it. A run that finds no person says so at once.
+- **Shown on one Mac** (M4, macOS 27.2.1, 30 December 2026): a program that is signed ad hoc made a key in the Secure Enclave that needs a touch. Without one it was refused after 16 ms, from an agent's shell and from launchd. With one it opened. **A touch then counts for ten minutes,** in the program that asked for it: measured three ways, to within 15 seconds. Use does not lengthen it. Apple's pages do not say so.
+- **So "each time" makes a new context for each release.** One that is kept would give ten minutes of releases for one touch.
+- **And the day's session cannot be a touch that is kept.** It goes so: the touch opens the seed once. The small process then makes a key in the chip that asks for no touch, seals the seed to it, and wipes the seed. For the day it holds that sealed seed and the handle of that key, in its memory alone, and asks the chip at each use. At the end it forgets both. *Cost:* the handle is not tied to the process, so a copy of its memory, taken within the day, would still open on this machine afterwards. Another program of the person's cannot read that memory: shown on the same Mac. The three steps together have not been tried.
+
+## 6. Set aside, and why
+
+- **The `age` format and its plugins.** On 1 December 2026 `age` 1.4.0 gave its hardware recipients a new form, and plugins older than that month do not open it. The Mac plugin's released program needs macOS 26. The Rust crate brings some 50 crates that we do not have. Our own seal brings none.
+- **A key that never leaves the chip,** with the chip opening each value. A program of yours that took hold for one moment could then not open later values elsewhere. But it can open every value while it is there, and the answer to it is the same: remove the device, change the values. It would need a second seal inside the first, since the chips' key falls to a quantum computer, and on Linux access to the TPM itself.
+- **The TPM itself on Linux** (`/dev/tpmrm0`). A person is not in its group `tss` until root puts them there, and a program in that group can also clear the chip. Our program is static, so it cannot load the TPM's usual library.
+- **The `systemd-creds` program.** Over its socket nothing is run, and the answer is the same. Its `--with-key` does nothing for a user who is not root.
+- **Binding the seed to the machine's start-up state** (PCRs). An update of the firmware would then lock a person out.
+- **A touch for each use on a Mac.** An agent's shell and SSH often cannot show the question, and wait for ever.
+- **A yes before an older value is used.** No device takes an older value over the newer one that it holds, so there is nothing to ask. The run's line shows the day.
+- **A checksum of the seed's file.** The process of its own gives the same answer to a damaged file.
+
+## 7. Decided by the owner, 24 December 2026
+
+1. **The recovery phrase opens the values too.** This widens the rule of October by one: a device with a chip, **or the person with their phrase**. A person who loses their only machine with a chip gets the values back on a new one. **Where that machine may be in someone else's hands,** they do not come back by themselves: a recovery takes nothing that such a machine signed. `cordelia sync carry :secrets --from <device>`, with the phrase, then lists them, and brings them in on one yes, where the new channel holds nothing. `setup` opens them after that. They must be changed at their sources in any case. Whoever has the phrase and a copy of what a relay or a device stores reads them. That person reads all the memory already. A second machine with a chip needs nothing more than `setup` there. A FIDO2 key that is touched only at a recovery can come later, with no change to what syncs.
+2. **A machine with no chip holds the values sealed.** It judges and carries them (rule 4), opens none and sets none. Agents there use a vault (OpenBao), which is built. Not offered: a key on the disk that only root reads. It protects a copy of a home folder and not a copy of the disk, and it would make "locked to a chip" untrue.
+3. **No touch on a Mac: the same rule as on Linux.** An agent can work while the person is away. Any program of theirs can use any value while the machine is on, as it can with a vault's login. A touch can come later as one Mac's own choice. (On 30 December 2026: as a choice for each secret, in R1, section 5.)
+4. **The chip keeps the key, and a command holds it for a moment.** A key that never leaves the chip protects more in one case: a program that was on the machine once, and is gone, could not open the values set later. It needs a second seal, and on Linux a step as root for each person.
+
+## 8. The facts, and where each is from
+
+All read on 24 December 2026. "Seen" means that a program of ours did it (section 4).
+
+| Fact | Source |
+|---|---|
+| The Secure Enclave keeps and opens a seed for our own Rust program, with no developer account, from an agent's shell and from launchd, and after a new build of the program | Seen on a Mac with an M4: macOS 27.2.1, Swift 6.0.2, rustc 1.93.0. The program was signed ad hoc by the linker, with no team, and used no library but the system's |
+| CryptoKit ends the process on some damaged keys, where it gives an error on others | Seen on the same Mac: `SEP_P256.swift:273: Fatal error: 'try!'`, `incorrectParameterSize`, SIGTRAP. The reviewer tried 11 kinds of damage, and one did it |
+| Others' programs do the same today, signed only by the linker, with no entitlement | `age-plugin-se` 0.3.0 (1 December 2026): its released arm64 program was taken apart, and has the same kind of signature as our `v0.2.0-alpha.29`. Its `Documentation/Design.md`. The README of `sshenc` (at 18c1584, June 2026), and its `docs/macos-unsigned-ux.md` of 27 April 2026, on macOS 26.4.1 |
+| CryptoKit gives the key as a block of bytes that only the same Secure Enclave uses. The Security framework's way needs the Keychain, and so an account | Apple, "Storing CryptoKit Keys in the Keychain". `Design.md`, as above |
+| Such a key works from the first login after a start. A login over SSH counts. It works for a service too. No document of Apple's promises it | Apple's developer forums, thread 804612, an Apple engineer, November 2025. Thread 786171, where he takes back his "no" of May 2025 |
+| A touch often cannot be asked for over SSH or from an agent's shell, and then hangs | `passbox` 2.7.0 (16 December 2026), `SKILL.md` |
+| An ML-KEM-768 key in the Secure Enclave | Apple, `SecureEnclave.MLKEM768`. `age-plugin-se` offers it on macOS 26 |
+| A person may not open `/dev/tpmrm0`: it is for the group `tss` | `60-tpm-udev.rules` of `tpm2-tss` 4.2.2. Seen on Debian 13 and Arch |
+| systemd keeps bytes for a user with the TPM, with no root and no yes, from version 256 | `systemd-creds(1)`, `--user`. `src/creds/creds.c` at v256 to v262. Seen on 257 and 262 |
+| Without a TPM, or without its library, it uses a key on the disk and says nothing. The first 16 bytes of its answer name the kind | `src/shared/creds-util.c` and `creds-util.h` at v262. Seen on 257 and 262 |
+| `systemd-creds --with-key` does nothing for a user who is not root | `creds.c` at v262: the call to the service does not hold it. Seen on 257, with no chip: it asked for the TPM, and got the key on the disk |
+| Versions 256 and 257 bind to PCR 7, and 258 and later to none | `systemd-creds(1)`, `--tpm2-pcrs`, at v255 to v261. Seen on 257 and 262 |
+| Ubuntu 24.04 has systemd 255, and 26.04 has 259 | Launchpad's list of the package |
+| A cleared TPM opens nothing that it kept before. A firmware update can clear it | Seen. The second is from reports on makers' forums only, no document of AMD's or Intel's was found |
+| A FIDO2 key gives its secret (`hmac-secret`) only with a touch | CTAP 2.2, 14 July 2025, §12.7: with "up" false it answers `CTAP2_ERR_UNSUPPORTED_OPTION` |
+| `age` 1.4.0 (1 December 2026) seals to hardware keys in a new form, which older plugins do not open | Its release notes. `age-plugin-tpm` 1.1.0 (23 December 2026) and `age-plugin-se` 0.3.0 followed |
+| The released `age-plugin-se` 0.3.0 for the Mac needs macOS 26 | The program's own header |
+| The Rust crate `age` 0.13.0 brings some 50 crates that we do not have | `cargo tree` beside our `Cargo.lock` |
