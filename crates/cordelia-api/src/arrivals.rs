@@ -298,10 +298,6 @@ pub(crate) fn cut_of_channel(
     slots.dedup();
     for slot in slots {
         let (events, dropped) = kept::of_file(conn, &channel, &slot)?;
-        if let Some(its) = crate::native_lock::cut_of(conn, cuts, from, &slot, &events)? {
-            cut.extend(its.map(|its| (slot, its)));
-            continue;
-        }
         let any_key = |generation: &Change, at: i64| {
             cuts.keys().iter().any(|key| cuts.cuts(key, generation, at))
         };

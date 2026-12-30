@@ -11,17 +11,18 @@
 //! - **At the door** (`take.rs`): an entry that does not stand, or that is no later
 //!   than what the device holds, is not stored, an ordinary delete among them
 //!   ([`Lock::at_the_door`]).
-//! - **At a change of devices** (`person.rs`): what a removed device set in its
-//!   last ten minutes is taken back ([`cut_of`]). Every other value goes along, and
-//!   each opener whose device stays ([`goes_along`]).
+//! - **At a change of devices** (`person.rs`, [`Lock::goes_along`]): what a removed
+//!   device set, where it came in its last ten minutes, is taken back. Every other value
+//!   goes along, and each opener whose device stays.
 //! - **A carry by command, and the look of a recovery** (`carry.rs`): what the
 //!   relays have of an earlier change ([`last_set`]) comes in where it counts
 //!   ([`brought`]).
 //!
 //! **A revision says nothing here but which entry of one key is its last.** A relay
-//! keeps that one, and so does the store. The store of a device holds one entry in a
-//! slot, that says what counts, and at most an older one of this device's own below
-//! it: so whatever reads the slot by its revisions reads what counts.
+//! keeps that one, and so does the store. The store of a device holds an entry in a slot
+//! that says what counts, and at most this device's own last one beside it, which says
+//! the same or stands below it: so whatever reads the slot by its revisions reads what
+//! counts.
 //!
 //! Plain functions over the node's database and the device's own key. Nothing
 //! here opens a value, and nothing here sends anything.
@@ -43,7 +44,6 @@ use cordelia_crypto::native_lock::{Judged, Native, Opener, Stands, What, is_judg
 use cordelia_crypto::slots::slot_id;
 use cordelia_crypto::statement::Statement;
 use cordelia_crypto::version::{Version, VersionEntry};
-use cordelia_storage::arrivals::Stored;
 use cordelia_storage::entries::{self, Outcome};
 
 use crate::arrivals::{self, FileCut};
@@ -146,6 +146,10 @@ impl<'a> Lock<'a> {
         }
     }
 
+    fn read(&self, entry: &CheckedEntry) -> Option<(Version, Stands)> {
+        read(&self.phrase_key, self.secret, self.number, entry)
+    }
+
     fn channel(&self) -> Result<[u8; 32], PersonError> {
         Ok(derive::channel_id(self.secret)?)
     }
@@ -161,7 +165,7 @@ impl<'a> Lock<'a> {
         let all = stored
             .filter(|entry| self.counting.counts(&entry.author))
             .filter_map(|entry| {
-                let (version, stands) = read(&self.phrase_key, self.secret, self.number, &entry)?;
+                let (version, stands) = self.read(&entry)?;
                 Some(Held {
                     entry,
                     version,
@@ -178,12 +182,17 @@ impl<'a> Lock<'a> {
     /// but in this channel, and the one copy at a relay could be a thief's, who
     /// writes over it.
     ///
-    /// **Where this device's own key signed what is refused,** above what the device
-    /// wrote, it writes what it holds above that: a relay takes nothing of a key
-    /// below the last that it has of it. A machine that was put back from a backup
-    /// comes to that when it sets a value before it has read the relay, and the value
-    /// would never leave it. (Not above one that is only dated ahead: that one is later
-    /// than what the device holds, and counts when its day comes.)
+    /// **An entry of this device's own key** can be one that the device does not have: it
+    /// was put back from a backup, or two machines have one key. A relay takes nothing of a
+    /// key below the last that it has of it. So what counts is what the last entry of this
+    /// key says, wherever it is:
+    ///
+    /// - it says what is held: it is stored, and nothing is written. (Two machines with one
+    ///   key would else write above each other for ever.)
+    /// - it counts over what is held: it is stored, and where its revision is too low for
+    ///   that, the device writes it above its last one ([`Self::takes`]);
+    /// - it says anything else, above this device's last one: the device writes what is held
+    ///   above it. Not where it is only dated ahead: it counts when its day comes.
     pub(crate) fn at_the_door(
         &self,
         conn: &Connection,
@@ -200,7 +209,7 @@ impl<'a> Lock<'a> {
             // Nobody can say which name it is under.
             return Ok(AtTheDoor::NotOurs);
         }
-        let came = read(&self.phrase_key, self.secret, self.number, entry);
+        let came = self.read(entry);
         let came = came.as_ref().map(|(_, stands)| stands);
         let judged = judge(came, held.as_ref().map(|held| &held.stands), when.agreed);
         if judged == Judged::Later {
@@ -211,14 +220,15 @@ impl<'a> Lock<'a> {
             });
         }
         let own = identity.public_key();
-        let is_dated_ahead = matches!(judged, Judged::NotYet { .. });
         if entry.author == own
-            && !is_dated_ahead
-            && let Some(held) = held
+            && !matches!(judged, Judged::NotYet { .. })
+            && let Some(held) = &held
         {
             let mine = entries::author_entry(conn, &entry.channel, &entry.slot, &own)?;
             let is_above = |mine: &Entry| entry.rev >= mine.rev && entry.id() != mine.id();
-            if mine.is_none_or(|mine| is_above(&mine.entry)) {
+            if came.is_some_and(|came| came.place == held.stands.place) {
+                entries::store(conn, entry, when.now)?;
+            } else if mine.is_none_or(|mine| is_above(&mine.entry)) {
                 self.writes(conn, identity, &held.version, Some(entry.rev), when.now)?;
             }
         }
@@ -228,7 +238,7 @@ impl<'a> Lock<'a> {
 
     /// Store `entry`, which [`Self::at_the_door`] takes, in the generation
     /// `generation`, and note that it came from the device that set the value, for the
-    /// cut of a removal ([`cut_of`]).
+    /// cut of a removal ([`Self::cut_of`]).
     ///
     /// **A value that is only sealed again is no arrival.** After a theft a person adds a
     /// new machine, sets it up, and removes the lost one within the same ten minutes. What
@@ -244,17 +254,22 @@ impl<'a> Lock<'a> {
     ) -> Result<Outcome, PersonError> {
         let held = self.held(conn, &entry.slot)?;
         let stored = entries::store(conn, entry, now)?;
-        let came = read(&self.phrase_key, self.secret, self.number, entry);
-        let (Outcome::Stored, Some((version, stands))) = (stored, came) else {
+        let Some((version, stands)) = self.read(entry) else {
             return Ok(stored);
         };
+        if stored == Outcome::Stored {
+            self.settles(conn, identity, &entry.slot, &version, now)?;
+        } else if entry.author != identity.public_key()
+            || !self.writes_over(conn, identity, &version, held.as_ref(), now)?
+        {
+            return Ok(stored);
+        }
         let again = |held: &Held| stands.is_sealed_again(&held.stands);
         if !held.as_ref().is_some_and(again) {
             let before = held.as_ref().map(|held| &*held.entry);
             arrivals::noted_by_who_set_it(conn, &stands.by, entry, generation, before, now)?;
         }
-        self.settles(conn, identity, &entry.slot, &version, now)?;
-        Ok(stored)
+        Ok(Outcome::Stored)
     }
 
     /// The store has `version` in `slot`, and it counts there. What others signed
@@ -350,7 +365,7 @@ impl<'a> Lock<'a> {
     }
 
     /// Whom a value is sealed to now, of `all`: each opener that is the person's own,
-    /// or whose device counts.
+    /// or whose device counts, and that the phrase does not say is gone.
     fn openers(&self, all: &[Held]) -> Vec<Opener> {
         let counts = |stands: &Stands| stands.is_the_persons || self.counting.counts(&stands.by);
         let read = |one: &Held| {
@@ -386,113 +401,97 @@ pub(crate) fn is_dated_ahead(taken: &crate::take::Taken) -> bool {
 
 // ── At a change of devices ───────────────────────────────────────────
 
-/// What counts in `slot` of the channel whose secret is `secret`, which this device
-/// leaves, and what it says. `None` where that is not the lock's.
-fn left_in(
-    conn: &Connection,
-    phrase_key: &[u8; 32],
-    secret: &[u8; 32],
-    slot: &[u8; 32],
-) -> Result<Option<(Version, Stands)>, PersonError> {
-    let stored = entries::slot_entries(conn, &derive::channel_id(secret)?, slot)?;
-    let all = stored.iter().filter_map(|entry| {
-        let version = arrivals::version_of(entry, secret).ok()??;
-        let stands = Stands::read(phrase_key, &version.name, &version.value)?;
-        is_judged(&version.name).then_some((version, stands))
-    });
-    Ok(all.max_by_key(|(_, stands)| stands.place))
-}
-
-/// What the cut of a removal leaves of `slot`, of the channel whose secret is
-/// `secret`, where it holds a value or an opener (decision 2026-10-24 (removal),
-/// rule 7). `None` for any other slot, and `Some(None)` where nothing is cut.
-///
-/// **It goes by who set the value,** and by no signature on an entry. What a removed
-/// device set, where it came here in its last ten minutes, is taken back, to the value
-/// from before it. What another device set over that stays.
-pub(crate) fn cut_of(
-    conn: &Connection,
-    cuts: &Cuts,
-    secret: &[u8; 32],
-    slot: &[u8; 32],
-    events: &[Stored],
-) -> Result<Option<Option<FileCut>>, PersonError> {
-    let Some(following) = held(conn)?.map(|held| held.following) else {
-        return Ok(None);
-    };
-    let phrase_key = &following.phrase_key;
-    let Some((_, stands)) = left_in(conn, phrase_key, secret, slot)? else {
-        return Ok(None);
-    };
-    // Back from what counts, one value at a time, for as long as each is cut.
-    let (mut by, mut left) = (Some(stands.by), None);
-    for event in events.iter().rev() {
-        let its = by.filter(|by| {
-            let signer = Link::signer_of(by);
-            event.arrivals.iter().any(|one| one.signer == signer)
-        });
-        let cut = its.and_then(|by| cuts.of_key(&by));
-        if !cut.is_some_and(|cut| cuts.cuts(cut, &(event.number, event.hash), event.stored_at)) {
-            break;
+impl Lock<'_> {
+    /// The names of the lock's that go along to the change of `statement`, from the channel
+    /// that this device leaves. In `cut`, which has what the rule of files says of them,
+    /// is then what the cut leaves of each ([`Self::cut_of`]).
+    ///
+    /// - **A value goes along whoever set it,** also a device that is removed now: it
+    ///   stands by the phrase's key alone (rule 1). At most `SECRETS_MAX`. What the devices
+    ///   that stay have set goes first, and then the rest, each held longest first. So a
+    ///   stolen device that filled the places pushes out nothing of theirs.
+    /// - **Of the removed names, as many, the last ones go first,** and so of the openers
+    ///   that are gone. A device that was off can have what was taken away last, and would
+    ///   bring it back.
+    /// - **An opener goes along where its device stays,** and the person's own always
+    ///   does (rule 3). This is where a removal takes one out.
+    pub(crate) fn goes_along(
+        &self,
+        conn: &Connection,
+        statement: &Statement,
+        cuts: &Cuts,
+        cut: &mut BTreeMap<[u8; 32], FileCut>,
+    ) -> Result<BTreeSet<String>, PersonError> {
+        let mut all = Vec::new();
+        for slot in entries::channel_slots(conn, &self.channel()?)? {
+            let Some(held) = self.held(conn, &slot)? else {
+                continue;
+            };
+            cut.remove(&slot);
+            let (its_cut, left) = self.cut_of(conn, cuts, &slot, held.stands)?;
+            cut.extend(its_cut.map(|its| (slot, its)));
+            all.extend(left.map(|stands| {
+                let stays = statement.lists(&stands.by) || stands.by == self.phrase_key;
+                (held.version.name, stands, stays)
+            }));
         }
-        let target = match &event.before {
-            Some(before) => arrivals::version_of(before, secret)?,
-            None => None,
+        let last_first = |stands: &Stands| match stands.what {
+            What::Removed | What::Gone => Some(std::cmp::Reverse(stands.place.1)),
+            What::Value | What::Opener => None,
         };
-        let stands = target
-            .as_ref()
-            .and_then(|it| Stands::read(phrase_key, &it.name, &it.value));
-        by = stands.map(|stands| stands.by);
-        let (place, at) = (Some(event.place), event.stored_at);
-        left = Some(FileCut { place, at, target });
-    }
-    Ok(Some(left))
-}
-
-/// The names of the lock's that go along to the change of `statement` from the channel
-/// whose secret is `secret`, of which the cut leaves `cut` ([`cut_of`]): at most
-/// `SECRETS_MAX` values, and as many removed names.
-///
-/// - **A value goes along whoever set it,** also a device that is removed now: it
-///   stands by the phrase's key alone (rule 1). What the devices that stay have set
-///   goes first, and then the rest, each held longest first. So a stolen device that
-///   filled the places pushes out nothing of theirs.
-/// - **An opener goes along where its device stays,** and the person's own always
-///   does (rule 3). This is where a removal takes one out.
-pub(crate) fn goes_along(
-    conn: &Connection,
-    secret: &[u8; 32],
-    statement: &Statement,
-    cut: &BTreeMap<[u8; 32], FileCut>,
-) -> Result<BTreeSet<String>, PersonError> {
-    let phrase_key = &statement.phrase_key;
-    let mut all = Vec::new();
-    for slot in entries::channel_slots(conn, &derive::channel_id(secret)?)? {
-        let left = match cut.get(&slot).map(|cut| cut.target.as_ref()) {
-            Some(target) => target.and_then(|it| {
-                let stands = Stands::read(phrase_key, &it.name, &it.value)?;
-                Some((it.clone(), stands))
-            }),
-            None => left_in(conn, phrase_key, secret, &slot)?,
-        };
-        all.extend(left.map(|(version, stands)| {
-            let stays = statement.lists(&stands.by) || stands.by == *phrase_key;
-            (version.name, stands, stays)
-        }));
-    }
-    all.sort_by_key(|(_, _, stays)| !stays);
-    let mut goes: BTreeMap<What, BTreeSet<String>> = BTreeMap::new();
-    for (name, stands, stays) in all {
-        let (what, goes) = (stands.what, goes.entry(stands.what).or_default());
-        let has_room = match what {
-            What::Opener => (stays || stands.is_the_persons) && goes.len() < SECRET_OPENERS_MAX,
-            What::Value | What::Removed => goes.len() < SECRETS_MAX,
-        };
-        if has_room {
-            goes.insert(name);
+        all.sort_by_key(|(_, stands, stays)| (!stays, last_first(stands)));
+        let mut goes: BTreeMap<What, BTreeSet<String>> = BTreeMap::new();
+        for (name, stands, stays) in all {
+            let goes = goes.entry(stands.what).or_default();
+            let has_room = match stands.what {
+                What::Opener => (stays || stands.is_the_persons) && goes.len() < SECRET_OPENERS_MAX,
+                What::Gone => goes.len() < SECRET_OPENERS_MAX,
+                What::Value | What::Removed => goes.len() < SECRETS_MAX,
+            };
+            if has_room {
+                goes.insert(name);
+            }
         }
+        Ok(goes.into_values().flatten().collect())
     }
-    Ok(goes.into_values().flatten().collect())
+
+    /// What the cut of a removal takes back in `slot`, where `counts` counts (decision
+    /// 2026-10-24 (removal), rule 7), and what counts there then.
+    ///
+    /// **It goes by who set the value,** and by no signature on an entry. What a removed
+    /// device set, where it came here in its last ten minutes, is taken back, to the value
+    /// from before it. What another device set over that stays.
+    fn cut_of(
+        &self,
+        conn: &Connection,
+        cuts: &Cuts,
+        slot: &[u8; 32],
+        counts: Stands,
+    ) -> Result<(Option<FileCut>, Option<Stands>), PersonError> {
+        let (events, _) = cordelia_storage::arrivals::of_file(conn, &self.channel()?, slot)?;
+        // Back from what counts, one value at a time, for as long as each is cut.
+        let (mut cut, mut left) = (None, Some(counts));
+        for event in events.iter().rev() {
+            let its = left.map(|stands| stands.by).filter(|by| {
+                let signer = Link::signer_of(by);
+                event.arrivals.iter().any(|one| one.signer == signer)
+            });
+            let removed = its.and_then(|by| cuts.of_key(&by));
+            let (change, at) = ((event.number, event.hash), event.stored_at);
+            if !removed.is_some_and(|key| cuts.cuts(key, &change, at)) {
+                break;
+            }
+            let target = match &event.before {
+                Some(before) => arrivals::version_of(before, self.secret)?,
+                None => None,
+            };
+            let stands = |it: &Version| Stands::read(&self.phrase_key, &it.name, &it.value);
+            left = target.as_ref().and_then(stands);
+            let place = Some(event.place);
+            cut = Some(FileCut { place, at, target });
+        }
+        Ok((cut, left))
+    }
 }
 
 // ── A carry by command, and the look of a recovery ───────────────────
@@ -639,8 +638,8 @@ pub enum Kept {
     /// It has a copy for an opener that [`openers`] does not name now: a device was
     /// removed since they were asked for.
     ForAnother,
-    /// A newer version of Cordelia set the value that is held, and it asks for
-    /// something before it opens that this version does not know (rule 5).
+    /// A newer version of Cordelia set what is held, a value or its removal, and it asks
+    /// for something before it opens that this version does not know (rule 5).
     OfALaterVersion,
     /// No revision is left under the name until the next change of devices.
     OutOfReach,
@@ -664,34 +663,29 @@ pub fn keep(
         let secret = standing.name_secret(conn, SECRETS_CHANNEL_NAME)?;
         let lock = Lock::of(&standing, &secret);
         let slot = lock.slot_of(name)?;
-        let value = Value::Other(record);
-        let stands = is_judged(name).then(|| Stands::read(&lock.phrase_key, name, &value));
-        let stands = stands.flatten();
         let held = lock.held(conn, &slot)?;
-        let judged = judge(
-            stands.as_ref(),
-            held.as_ref().map(|held| &held.stands),
-            when.agreed,
-        );
+        if held.as_ref().is_some_and(|held| held.stands.asks()) {
+            return Ok(Kept::OfALaterVersion);
+        }
+        let value = Value::Other(record);
+        let stands = Stands::read(&lock.phrase_key, name, &value);
+        let of_the_held = held.as_ref().map(|held| &held.stands);
+        let judged = judge(stands.as_ref(), of_the_held, when.agreed);
         let (Judged::Later, Some(stands)) = (judged, stands) else {
             return Ok(Kept::Not(judged));
         };
-        let native = |value| Native::read(&lock.phrase_key, name, Value::bytes(value));
-        let over = held.as_ref().and_then(|held| native(&held.version.value));
-        if over.is_some_and(|over| over.is_of_a_later_version()) {
-            return Ok(Kept::OfALaterVersion);
-        }
         let all = lock.all(conn)?;
         let openers = lock.openers(&all);
         let is_named = |to: &[u8; 32]| openers.iter().any(|one| one.word().opener() == to);
-        if native(&value).is_some_and(|it| !it.sealed_to().all(is_named)) {
+        let native = Native::read(&lock.phrase_key, name, value.bytes());
+        if native.is_some_and(|it| !it.sealed_to().all(is_named)) {
             return Ok(Kept::ForAnother);
         }
         let others = all.iter().filter(|one| one.version.name != name);
         let most = match stands.what {
             What::Value => SECRETS_MAX,
             What::Opener => SECRET_OPENERS_MAX,
-            What::Removed => usize::MAX,
+            What::Removed | What::Gone => usize::MAX,
         };
         let of_its_kind = match stands.what {
             What::Opener => openers.len(),

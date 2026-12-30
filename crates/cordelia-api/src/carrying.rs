@@ -1223,9 +1223,9 @@ pub(crate) type ReadIn = (Version, Vec<Option<carry::Generation>>);
 /// where this device knows it ([`Generation::change`]): what `--from`
 /// brings is judged by the cut where it was read ([`left_out_from`]).
 ///
-/// Of the native lock's values they are those that one of `keys` set, whoever signed
-/// the entry, the latest first. Each is read in no generation here: the cut has
-/// nothing to say of what the person named.
+/// Of the native lock's names it is the last that one of `keys` set, whoever signed the
+/// entry. It is read in no generation here: the cut has nothing to say of what the person
+/// named.
 pub(crate) fn newest_read_in(
     conn: &rusqlite::Connection,
     name: &str,
@@ -1234,8 +1234,10 @@ pub(crate) fn newest_read_in(
     agreed: Option<i64>,
 ) -> Result<Vec<ReadIn>, PersonError> {
     let of_the_lock = native_lock::last_set(conn, name, read, agreed)?.into_iter();
+    let mut seen = BTreeSet::new();
     let of_the_lock = of_the_lock.filter(|one| keys.contains(&one.stands.by));
-    let of_the_lock = of_the_lock.map(|one| (one.version, Vec::new()));
+    let of_the_lock = of_the_lock.filter(|one| seen.insert(one.version.name.clone()));
+    let of_the_lock: Vec<ReadIn> = of_the_lock.map(|one| (one.version, Vec::new())).collect();
     let mut all: Vec<(Version, Option<carry::Generation>)> = Vec::new();
     for generation in read {
         let was = carry::read(
@@ -1251,6 +1253,7 @@ pub(crate) fn newest_read_in(
         .into_iter()
         .filter(|one| !native_lock::is_of(name, one));
     Ok(of_the_lock
+        .into_iter()
         .chain(newest.map(|version| {
             let same = |other: &Version| {
                 other.name == version.name

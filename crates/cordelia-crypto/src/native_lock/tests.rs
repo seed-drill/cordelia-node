@@ -2,8 +2,7 @@ use super::*;
 use crate::phrase::Phrase;
 use crate::vectors::WORDS;
 use cordelia_core::protocol::{
-    SECRET_KEEPER_ENCLAVE, SECRET_KEEPER_TPM, SECRET_NATIVE_RECORD_MAX_BYTES,
-    SECRET_OPENER_RECORD_BYTES,
+    SECRET_GONE_RECORD_BYTES, SECRET_NATIVE_RECORD_MAX_BYTES, SECRET_OPENER_RECORD_BYTES,
 };
 
 const TOKEN: &str = "value/github-token";
@@ -193,13 +192,13 @@ fn an_openers_record_that_is_changed_anywhere_makes_none() {
     }
 }
 
-/// Rule 3: a kind, and a keeper, that this version does not know are an
+/// Rule 3: a kind (but 0), and a keeper, that this version does not know are an
 /// opener's all the same. The phrase has signed for them, and an older device
 /// that refused one would refuse its values too.
 #[test]
 fn an_opener_of_a_kind_that_is_not_known_is_an_opener() {
     let person = Person::with(1);
-    for (of, keeper) in [(2, 9), (9, 1), (0, 0), (1, 200)] {
+    for (of, keeper) in [(2, 9), (9, 1), (7, 0), (1, 200)] {
         let (key, seed) = (identity(7), identity(8));
         let mut word = Word {
             date: START,
@@ -223,6 +222,60 @@ fn an_opener_of_a_kind_that_is_not_known_is_an_opener() {
         let read = person.reads(TOKEN, &value).unwrap();
         assert_eq!((read.signer(), read.set_by()), (&word, &key.public_key()));
     }
+}
+
+/// **The phrase says that an opener is gone** (rule 3), as a key that was lost: by a later
+/// word under the same name, alone in its record. It is no opener then, and signs nothing.
+/// Each kind of record has its own length. A later word still, by a `setup`, makes one
+/// again.
+#[test]
+fn an_opener_that_is_gone_signs_nothing_and_is_none() {
+    let person = Person::with(1);
+    // The person's own, as a key that is plugged in is to be.
+    let seed = identity(8);
+    let kem = seed.signed_kem_key().unwrap().to_bytes();
+    let by_hand = |of: u8, date: u64| {
+        let word = Word {
+            date,
+            whose: seed.public_key(),
+            of,
+            keeper: 9,
+            opener: seed.public_key(),
+            signature: [0; 64],
+        };
+        word.signed_by(&person.phrase)
+    };
+    let word = by_hand(2, START);
+    let name = word.entry_name(&person.key).unwrap();
+    let record = Opener::record(&word, &seed).unwrap();
+    let gone = word.gone(&person.phrase, START + 1);
+    assert!(gone == by_hand(0, START + 1) && gone.is_gone() && !word.is_gone());
+    assert_eq!(gone.gone_record().len(), SECRET_GONE_RECORD_BYTES);
+
+    let stands = |record: &[u8]| Stands::read(&person.key, &name, &Value::Other(record.to_vec()));
+    let (before, after) = (
+        stands(&record).unwrap(),
+        stands(&gone.gone_record()).unwrap(),
+    );
+    assert_eq!((before.what, after.what), (What::Opener, What::Gone));
+    assert!(before.is_the_persons && after.is_the_persons);
+    let now = Some(START as i64);
+    assert_eq!(judge(Some(&after), Some(&before), now), Judged::Later);
+    assert_eq!(judge(Some(&before), Some(&after), now), Judged::NotLater);
+    assert!(Opener::read(&person.key, &name, &gone.gone_record()).is_none());
+    holds_byte_for_byte(&gone.gone_record(), |bytes| stands(bytes).is_some());
+    // One that is gone, with its ML-KEM key, and one that counts, without.
+    assert!(stands(&[gone.gone_record(), kem].concat()).is_none());
+    assert!(stands(&word.gone_record()).is_none());
+
+    // What it signed before stands. By its last word it signs nothing.
+    let value = Native::removed(&seed, &word, TOKEN, START).unwrap();
+    assert!(person.reads(TOKEN, &value).is_some());
+    let value = Native::removed(&seed, &gone, TOKEN, START + 5).unwrap();
+    assert!(person.reads(TOKEN, &value).is_none());
+    let again = Opener::record(&by_hand(2, START + 2), &seed).unwrap();
+    let again = stands(&again).unwrap();
+    assert_eq!(judge(Some(&again), Some(&after), now), Judged::Later);
 }
 
 /// Anybody can sign for a key of small order. So a word for one makes no
@@ -322,25 +375,32 @@ fn a_record_says_one_value_and_nothing_of_an_old_one() {
         assert_eq!(opens(&record, laptop), Err(NotOpened::DidNotOpen));
     }
 
-    // A copy of a key that the value opens under, and whose hash is not the record's:
-    // so he could give the laptop and the desktop a key each, for one value that reads as
-    // two.
+    // A copy of a key that the value opens under, and a hash that is not of both: so he
+    // could give the laptop and the desktop a key each, for one value that reads as two.
+    // The hash is of the value too: also with the right key it opens for that one alone.
     let (key, purpose) = ([9; 32], Purpose::secret_key(&laptop.public_key(), &hash));
-    let bound = bound_to(LABEL_SECRET_VALUE, &hash, above);
-    let sealed = crate::item_encrypt(&key, b"to the laptop alone", &bound).unwrap();
     let copy = hybrid::seal(&openers[1].x25519, &openers[1].kem, &purpose, &key).unwrap();
     let copy = [&laptop.public_key()[..], &copy].concat();
-    let record = spliced(&[above, &sealed, copies[0], &copy, copies[2]]);
-    assert_eq!(opens(&record, laptop), Err(NotOpened::DidNotOpen));
+    for (of, is_its) in [
+        (hash_of_both(&[8; 32], b"said"), false),
+        (hash_of_both(&key, b"another"), false),
+        (hash_of_both(&key, b"said"), true),
+    ] {
+        let above = [&above[..181], &of].concat();
+        let bound = bound_to(LABEL_SECRET_VALUE, &hash, &above);
+        let sealed = crate::item_encrypt(&key, b"said", &bound).unwrap();
+        let record = spliced(&[&above, &sealed, copies[0], &copy, copies[2]]);
+        assert_eq!(opens(&record, laptop).is_ok(), is_its);
+    }
 
     // What the laptop set, said again by the thief, who has no copy: with a later
     // date, and in his own name.
     let (writer, own) = &person.of_a_device[0];
     let honest = Native::set(writer, own, TOKEN, START, b"mine", &person.openers(2)).unwrap();
     let (above, value, copies) = parts(&honest);
-    let key_hash = &above[181..];
+    let its_hash = &above[181..];
     let again = |signer: &NodeIdentity, said: Vec<u8>| {
-        let said = [said, key_hash.to_vec(), value.to_vec(), copies.concat()].concat();
+        let said = [said, its_hash.to_vec(), value.to_vec(), copies.concat()].concat();
         truly_signed(signer, TOKEN, said)
     };
     assert_eq!(again(writer, of_itself(own, START, 2)), honest);
@@ -356,9 +416,10 @@ fn a_record_says_one_value_and_nothing_of_an_old_one() {
     }
 }
 
-/// **A record says who set the value** (rule 1). A device's opener says it of its own
-/// device alone. The phrase says it of any: `setup` seals a value again, and the date
-/// and who set it stay. No device's opener can do that.
+/// **A record says who set the value** (rule 1). Only the phrase says it of another:
+/// `setup` seals a value again, and the date, who set it and its key stay. Any other
+/// opener says its own `whose`, a key of the person's own too: it can be in a thief's
+/// hands, and nobody would see who set what.
 #[test]
 fn who_set_a_value_is_said_truly_or_by_the_phrase() {
     let person = Person::with(2);
@@ -382,6 +443,23 @@ fn who_set_a_value_is_said_truly_or_by_the_phrase() {
         *person.reads(TOKEN, &by_the_phrase).unwrap().set_by(),
         laptop
     );
+
+    for of in [2, 9] {
+        let own = identity(8);
+        let word = Word {
+            of,
+            ..of_device(&person.phrase, 8, &own)
+        };
+        let (whose, own) = (word.whose, (own, word.signed_by(&person.phrase)));
+        assert!(
+            person.reads(TOKEN, &removed(&own, &laptop)).is_none(),
+            "{of}"
+        );
+        assert!(
+            person.reads(TOKEN, &removed(&own, &whose)).is_some(),
+            "{of}"
+        );
+    }
 
     // `setup`: with a new word for the phrase, and for one opener more.
     let (phrase, _) = &person.of_the_phrase;
@@ -410,11 +488,22 @@ fn who_set_a_value_is_said_truly_or_by_the_phrase() {
         Judged::Later
     );
     assert!(new_seal.is_sealed_again(&old) && !old.is_sealed_again(&new_seal));
-    let another = Native::set(phrase, &new, TOKEN, START, b"x", &person.openers(1)).unwrap();
-    assert!(
-        !stands(&another).is_sealed_again(&old),
-        "the phrase set it itself"
-    );
+    // The key stays, and the hash with it: whoever has the first sees that it is the same
+    // value. The seal is a new one.
+    let (first, second) = (parts(&record), parts(&again));
+    assert_eq!(first.0[181..], second.0[181..]);
+    assert_ne!(first.1, second.1);
+    // Not one of the same date and device that says another thing, nor one that the
+    // device itself made again.
+    let ((writer, own), to) = (&person.of_a_device[0], person.openers(1));
+    let another = Native::set(writer, own, TOKEN, START, b"x", &to).unwrap();
+    let another = person.reads(TOKEN, &another).unwrap();
+    let another = another.sealed_again(phrase, &new, TOKEN, &to).unwrap();
+    assert_eq!(stands(&another).place.1, old.place.1);
+    assert!(!stands(&another).is_sealed_again(&old));
+    let by_itself = [&of_itself(own, START, 2)[..], &first.0[181..], first.1].concat();
+    let by_itself = [by_itself, first.2.concat()].concat();
+    assert!(!stands(&truly_signed(writer, TOKEN, by_itself)).is_sealed_again(&old));
 
     // By a device's opener, by none that has a copy, and under another name.
     let to = person.openers(3);
@@ -427,34 +516,82 @@ fn who_set_a_value_is_said_truly_or_by_the_phrase() {
     );
 }
 
-/// Rule 5: a value that asks for something which this version does not know stands,
-/// and is judged as any other. This version does not open it, and does not seal it
-/// again. One that asks for 0 does not stand.
+/// Rules 1 and 5: a value that asks for something which this version does not know stands,
+/// and is judged. This version does not open it, and does not seal it again. One that asks
+/// for 0 does not stand. **Nor does one of a TPM's or an Enclave's opener that asks for
+/// anything:** that opens with no question, and a thief who took it would lock each name
+/// for good.
 #[test]
-fn a_value_that_asks_for_more_stands_and_is_not_opened() {
+fn a_value_that_asks_for_more_is_of_an_opener_that_may_and_is_not_opened() {
     let person = Person::with(1);
-    let ((phrase, of_the_phrase), (laptop, word)) = (&person.of_the_phrase, &person.of_a_device[0]);
-    let record = person.value(2);
-    let (above, value, copies) = parts(&record);
-    for asks in [0, 1, 2, 3, 255] {
-        let mut above = above.to_vec();
-        above[171] = asks;
-        let record = truly_signed(laptop, TOKEN, [&above, value, &copies.concat()].concat());
-        let read = person.reads(TOKEN, &record);
-        assert_eq!(read.is_none(), asks == 0, "{asks}");
-        let Some(read) = read else {
-            continue;
-        };
-        assert_eq!(read.is_of_a_later_version(), asks != 1);
-        let stands = Stands::read(&person.key, TOKEN, &Value::Other(record.clone())).unwrap();
-        assert_eq!((stands.what, stands.by), (What::Value, *word.whose()));
-        if asks != 1 {
-            for opener in [phrase, laptop] {
+    let (phrase, of_the_phrase) = &person.of_the_phrase;
+    let seed = identity(101);
+    let whose = |keeper| Whose::Device {
+        key: identity(1).public_key(),
+        keeper,
+    };
+    let word = |keeper| Word::by(&person.phrase, START, whose(keeper), &seed.public_key());
+    for (signer, word, may) in [
+        (&seed, word(SECRET_KEEPER_TPM), false),
+        (&seed, word(SECRET_KEEPER_ENCLAVE), false),
+        (&seed, word(4), true),
+        (&seed, word(200), true),
+        (phrase, *of_the_phrase, true),
+    ] {
+        let record = Native::set(signer, &word, TOKEN, START, VALUE, &person.openers(2));
+        let record = record.unwrap();
+        let (above, value, copies) = parts(&record);
+        for asks in [0, 1, 2, 3, 255] {
+            let mut above = above.to_vec();
+            above[171] = asks;
+            let said = [&above, value, &copies.concat()].concat();
+            let record = truly_signed(signer, TOKEN, said);
+            let read = person.reads(TOKEN, &record);
+            let stands = asks == 1 || (asks != 0 && may);
+            assert_eq!(read.is_some(), stands, "{asks} by {}", word.keeper);
+            let Some(read) = read.filter(|_| asks != 1) else {
+                continue;
+            };
+            assert!(read.is_of_a_later_version());
+            for opener in [phrase, &seed] {
                 assert_eq!(read.open(opener), Err(NotOpened::OfALaterVersion));
             }
             let again = read.sealed_again(phrase, of_the_phrase, TOKEN, &person.openers(1));
             assert!(again.is_err());
         }
+    }
+}
+
+/// **What asks for something counts over what asks nothing, whatever the dates** (rule 4):
+/// a removal that asks too. Of two that ask, of whichever kind, it is as ever.
+#[test]
+fn what_asks_for_something_counts_over_what_asks_nothing() {
+    let person = Person::with(1);
+    let (phrase, word) = &person.of_the_phrase;
+    let laptop = identity(1).public_key();
+    let removed = |asks: u8, date: u64| {
+        Value::Other(truly_signed(
+            phrase,
+            TOKEN,
+            head(word, &laptop, asks, date, 0),
+        ))
+    };
+    let now = Some((START + 100) as i64);
+    let judged = |came: &Value, held: &Value| judged_as(&person.key, TOKEN, came, Some(held), now);
+    let ordinary = Value::Other(person.value(2));
+    let later = removed(1, START + 50);
+    for (asks, other) in [(2, 3), (3, 2), (99, 2)] {
+        let touch = removed(asks, START - 50);
+        for asks_nothing in [&ordinary, &later] {
+            assert_eq!(judged(&touch, asks_nothing), Judged::Later, "{asks}");
+            assert_eq!(judged(asks_nothing, &touch), Judged::NotLater, "{asks}");
+        }
+        let newer = removed(other, START - 49);
+        assert_eq!(judged(&newer, &touch), Judged::Later, "{asks}");
+        assert_eq!(judged(&touch, &newer), Judged::NotLater, "{asks}");
+        // Its date is held to the agreed time as any.
+        let ahead = removed(asks, START + 100 + DAY + 1);
+        assert!(matches!(judged(&ahead, &ordinary), Judged::NotYet { .. }));
     }
 }
 

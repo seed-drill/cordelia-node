@@ -1,9 +1,9 @@
 //! The published test vectors of the native lock's records (decision
 //! 2026-12-22 (native lock), rules 1 and 3), in
 //! `docs/reference/native-lock-test-vectors.json`, and the tests that hold the
-//! code to them: the phrase as an opener, three openers' records, a value, the
-//! same one sealed again by the phrase, a removed name, and records that must be
-//! refused.
+//! code to them: the phrase as an opener, three openers' records and one that is
+//! gone, a value, the same one sealed again by the phrase, a removed name, and records
+//! that must be refused.
 //!
 //! The phrase and the two devices are those of `step4-test-vectors.json`. All of
 //! it is made again when the file is read but the values' keys and the seals, which
@@ -19,12 +19,14 @@ use std::sync::OnceLock;
 use serde_json::{Value as Json, json};
 
 use cordelia_core::protocol::{
-    LABEL_OPENER, LABEL_SECRET_SIGNED, LABEL_SECRET_VALUE, SECRET_KEEPER_ENCLAVE, SECRET_KEEPER_TPM,
+    LABEL_OPENER, LABEL_SECRET_HASH, LABEL_SECRET_SIGNED, LABEL_SECRET_VALUE,
+    SECRET_KEEPER_ENCLAVE, SECRET_KEEPER_TPM,
 };
 
+use crate::entry::Value;
 use crate::hybrid::{self, Purpose};
 use crate::identity::{NodeIdentity, verify_signature};
-use crate::native_lock::{Native, NotOpened, Opener, Whose, Word};
+use crate::native_lock::{Native, NotOpened, Opener, Stands, What, Whose, Word};
 use crate::phrase::Phrase;
 use crate::vectors::{WORDS, as_written, counting, differences};
 
@@ -97,7 +99,8 @@ fn a_value(from: &Json, made: &[u8], signer: &NodeIdentity, openers: &[NodeIdent
     };
     let sealed = kept(&from["sealed"], &made[ABOVE..at]);
     let mut record = made[..ABOVE - 32].to_vec();
-    record.extend(crate::sha256(&key));
+    let hash = crate::sha256(&[LABEL_SECRET_HASH, &key, VALUE.as_bytes()].concat());
+    record.extend(hash);
     record.extend(&sealed);
     for (to, copy) in openers.iter().zip(&copies) {
         record.extend(to.public_key());
@@ -123,7 +126,7 @@ fn a_value(from: &Json, made: &[u8], signer: &NodeIdentity, openers: &[NodeIdent
         "date": SET_AT,
         "value": VALUE,
         "key": hex::encode(&key),
-        "key_hash": hex::encode(crate::sha256(&key)),
+        "hash": hex::encode(hash),
         "sealed": hex::encode(sealed),
         "copies": of_copies,
         "record": hex::encode(&record),
@@ -190,6 +193,13 @@ fn vectors(from: &Json) -> Json {
         .unwrap();
     let sealed_again = a_value(&from["sealed_again"], &made, opener, &to);
     let removed = Native::removed(laptop, word, NAME, SET_AT + 1).unwrap();
+    // The desktop's opener is gone.
+    let gone = openers[2].1.gone(&signing, MADE_AT + 100_000);
+    let of_the_gone = json!({
+        "name": records[2].0,
+        "date": gone.date(),
+        "record": hex::encode(gone.gone_record()),
+    });
 
     // What does not stand.
     let refused = |why: &str, name: &str, record: &[u8]| json!({ "why": why, "name": name, "record": hex::encode(record) });
@@ -216,6 +226,10 @@ fn vectors(from: &Json) -> Json {
         said[at] = to;
         said
     };
+    // Under a word that says that the laptop's opener is gone.
+    let mut by_the_gone = said.to_vec();
+    let its_last = word.gone(&signing, MADE_AT + 100_000);
+    by_the_gone[1..139].copy_from_slice(&its_last.to_bytes());
     let mut by_another = said.to_vec();
     by_another[139..171].copy_from_slice(&device(0x60).public_key());
     let refused = vec![
@@ -260,6 +274,26 @@ fn vectors(from: &Json) -> Json {
             &signed_by(laptop, &changed(171, 0)),
         ),
         refused(
+            "it asks for 2, and the laptop's opener, which a TPM keeps, signed it",
+            NAME,
+            &signed_by(laptop, &changed(171, 2)),
+        ),
+        refused(
+            "the word says that the laptop's opener is gone, and that opener signed it",
+            NAME,
+            &signed_by(laptop, &by_the_gone),
+        ),
+        refused(
+            "the word says that the opener is gone, and its ML-KEM key follows",
+            &records[2].0,
+            &[&gone.gone_record(), &records[2].1[139..]].concat(),
+        ),
+        refused(
+            "the word is of an opener that counts, and no ML-KEM key follows",
+            &records[1].0,
+            &word.gone_record(),
+        ),
+        refused(
             "a byte follows the count of a removed name, and the laptop's opener signed it",
             NAME,
             &signed_by(laptop, &[said, &[0]].concat()),
@@ -270,12 +304,15 @@ fn vectors(from: &Json) -> Json {
         "about": "Test vectors for the native lock's records (decision 2026-12-22 (native lock), \
                   rules 1 and 3; data-formats.md section 9.14): the recovery phrase as an opener, \
                   the records of three openers, the record of a value that the laptop set for \
-                  the phrase and itself, that value as the phrase sealed it again for all three, \
-                  and the record of the same name after it was removed. Bytes are in hex. \
+                  the phrase and itself, that value as the phrase sealed it again for all three \
+                  (its key, its hash and set_by stay, and the nonce is another), the record of \
+                  the same name after it was removed, and the record that the desktop's opener is \
+                  gone. Bytes are in hex. \
                   The phrase, the desktop and the laptop are those of step4-test-vectors.json. An \
                   opener's seed is an Ed25519 seed. The phrase's signing key signs word_label and \
                   then the first 74 bytes of a word. The opener signs record_label, name_hash and \
-                  then the record up to its signature. The value is sealed under key (AES-256-GCM: \
+                  then the record up to its signature. The hash is the SHA-256 of hash_label, key \
+                  and the value. The value is sealed under key (AES-256-GCM: \
                   a nonce of 12 bytes, the ciphertext and a tag of 16), bound to value_label, \
                   name_hash and the first 213 bytes of the record. A sealed copy is a hybrid seal \
                   of key for the purpose beside it (encryption-test-vectors.md has one with its \
@@ -286,6 +323,7 @@ fn vectors(from: &Json) -> Json {
         "word_label": std::str::from_utf8(LABEL_OPENER).unwrap(),
         "record_label": std::str::from_utf8(LABEL_SECRET_SIGNED).unwrap(),
         "value_label": std::str::from_utf8(LABEL_SECRET_VALUE).unwrap(),
+        "hash_label": std::str::from_utf8(LABEL_SECRET_HASH).unwrap(),
         "phrase": {
             "words": WORDS,
             "public_key": hex::encode(key),
@@ -294,6 +332,7 @@ fn vectors(from: &Json) -> Json {
         "openers": of_openers,
         "value": value,
         "sealed_again": sealed_again,
+        "gone": of_the_gone,
         "removed": {
             "name": NAME,
             "date": SET_AT + 1,
@@ -430,7 +469,9 @@ fn the_native_lock_records_are_as_published() {
         let mut said = [&[1][..], word, &laptop, &[1]].concat();
         said.extend(vector["date"].as_u64().unwrap().to_be_bytes());
         said.push(count);
-        said.extend(crate::sha256(&value_key));
+        let both = [b"cordelia v2 secret hash", &value_key[..], VALUE.as_bytes()].concat();
+        said.extend(crate::sha256(&both));
+        assert_eq!(bytes(&vector["hash"]), said[181..]);
         assert_eq!(said.len(), ABOVE);
         let bound = [b"cordelia v2 secret value", &name_hash[..], &said].concat();
         let value = crate::item_decrypt(&value_key, &sealed, &bound).unwrap();
@@ -457,6 +498,33 @@ fn the_native_lock_records_are_as_published() {
         }
     }
 
+    // Sealed again it is the same value under the same key, with another nonce.
+    let (first, again) = (&file["value"], &file["sealed_again"]);
+    for same in ["set_by", "date", "key", "hash"] {
+        assert_eq!(first[same], again[same], "{same}");
+    }
+    assert_ne!(bytes(&first["sealed"])[..12], bytes(&again["sealed"])[..12]);
+
+    // The desktop's opener, gone: the form, and a later word whose third field is 0.
+    let vector = &file["gone"];
+    assert_eq!(vector["name"], openers[2]["name"]);
+    let before = bytes(&openers[2]["word"]);
+    let date = vector["date"].as_u64().unwrap().to_be_bytes();
+    let said = [&date[..], &before[8..40], &[0], &before[41..74]].concat();
+    let record = bytes(&vector["record"]);
+    assert_eq!(
+        (record.len(), record[0], &record[1..75]),
+        (139, 1, &said[..])
+    );
+    let signed = [b"cordelia v2 opener", &said[..]].concat();
+    assert!(verify_signature(
+        &key,
+        &signed,
+        record[75..].try_into().unwrap()
+    ));
+    let (name, value) = (vector["name"].as_str().unwrap(), Value::Other(record));
+    assert_eq!(Stands::read(&key, name, &value).unwrap().what, What::Gone);
+
     // The same name, removed: a later date, and no more.
     let vector = &file["removed"];
     let record = bytes(&vector["record"]);
@@ -470,10 +538,12 @@ fn the_native_lock_records_are_as_published() {
 
     // What must be refused.
     let refused = file["refused"].as_array().unwrap();
-    assert_eq!(refused.len(), 9);
+    assert_eq!(refused.len(), 13);
     for vector in refused {
         let (name, record) = (vector["name"].as_str().unwrap(), bytes(&vector["record"]));
         assert!(Native::read(&key, name, &record).is_none(), "{vector}");
         assert!(Opener::read(&key, name, &record).is_none(), "{vector}");
+        let value = Value::Other(record);
+        assert!(Stands::read(&key, name, &value).is_none(), "{vector}");
     }
 }

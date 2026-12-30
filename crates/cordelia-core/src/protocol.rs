@@ -3529,7 +3529,7 @@ const _: () = assert!(KEM_ENTRY_CONTENT_BYTES.is_power_of_two());
 const _: () = assert!(KEM_KEYS_READ_PER_PASS >= 1);
 
 /// Every label, for the tests that set one against another.
-pub const LABELS: [&[u8]; 50] = [
+pub const LABELS: [&[u8]; 51] = [
     LABEL_ENTRY_KEY,
     LABEL_SLOT_KEY,
     LABEL_CHANNEL_SIGN,
@@ -3577,6 +3577,7 @@ pub const LABELS: [&[u8]; 50] = [
     LABEL_REMEMBERED_ENTRY,
     LABEL_SECRET_VALUE,
     LABEL_SECRET_KEY,
+    LABEL_SECRET_HASH,
     LABEL_SECRET_SIGNED,
     LABEL_OPENER,
     LABEL_PHRASE_OPENER,
@@ -3722,6 +3723,10 @@ pub const LABEL_SECRET_VALUE: &[u8] = b"cordelia v2 secret value";
 /// the opener's key and the hash of the entry's name.
 pub const LABEL_SECRET_KEY: &[u8] = b"cordelia v2 secret key";
 
+/// The label of the hash in a value's record (rule 1): of this label, the value's key
+/// and the value.
+pub const LABEL_SECRET_HASH: &[u8] = b"cordelia v2 secret hash";
+
 /// The label an opener signs a value's record under (rule 1), with the hash
 /// of the entry's name and the record.
 pub const LABEL_SECRET_SIGNED: &[u8] = b"cordelia v2 secret signed";
@@ -3764,14 +3769,19 @@ pub const SECRET_OPENERS_MAX: usize = 8;
 pub const SECRET_ASKS_NOTHING: u8 = 1;
 
 /// The most names of the native lock that a device has places for in
-/// [`SECRETS_CHANNEL_NAME`]: `SECRETS_MAX` values, as many removed names, and the
-/// openers. They are counted apart, at the door and at a change of devices, so
-/// that nothing else there pushes one out, and none of them pushes out a name.
-pub const SECRETS_LOCKED_MAX: usize = 2 * SECRETS_MAX + SECRET_OPENERS_MAX;
+/// [`SECRETS_CHANNEL_NAME`]: `SECRETS_MAX` values, as many removed names, the
+/// openers, and as many that are gone. They are counted apart, at the door and at a
+/// change of devices, so that nothing else there pushes one out, and none of them
+/// pushes out a name.
+pub const SECRETS_LOCKED_MAX: usize = 2 * SECRETS_MAX + 2 * SECRET_OPENERS_MAX;
 
 /// How far ahead of the time that another node agreed to a date may be, in
 /// seconds (rule 4). What is dated further ahead does not count yet.
 pub const SECRET_DATE_AHEAD_MAX_SECS: u64 = 86_400;
+
+/// Whose an opener is, in the phrase's word for it (rule 3): nobody's any more. The
+/// phrase says that it is gone, and nothing is sealed to it from then on.
+pub const SECRET_OPENER_GONE: u8 = 0;
 
 /// Whose an opener is, in the phrase's word for it (rule 3): a device's. It
 /// counts for as long as the device does.
@@ -3803,10 +3813,13 @@ pub const SECRET_OPENER_RECORD_BYTES: usize = 1 + SECRET_WORD_BYTES + SIGNED_KEM
 /// 32 bytes in a hybrid seal to that opener.
 pub const SECRET_COPY_BYTES: usize = 32 + HYBRID_SEAL_OVERHEAD_BYTES + 32;
 
+/// The record that an opener is gone (rule 3): its form and the phrase's word.
+pub const SECRET_GONE_RECORD_BYTES: usize = 1 + SECRET_WORD_BYTES;
+
 /// The most bytes of a value's record (rule 1): its form, the phrase's word for the
 /// opener that signed it, who set it, what it asks, its date, a count, the hash of
-/// the value's key, the value under that key, a copy of the key for each opener, and
-/// the signature.
+/// the value and its key, the value under that key, a copy of the key for each opener,
+/// and the signature.
 pub const SECRET_NATIVE_RECORD_MAX_BYTES: usize = 1
     + SECRET_WORD_BYTES
     + 32
@@ -4515,9 +4528,10 @@ mod tests {
         assert_eq!(LABEL_ANEW_SEAL, b"cordelia v2 anew seal");
         assert_eq!(LABEL_SHARED_SENT, b"cordelia v2 message sent");
         assert_eq!(LABEL_SHARED_ACT, b"cordelia v2 act");
-        // The five of the native lock (decision 2026-12-22 (native lock), §2).
+        // The six of the native lock (decision 2026-12-22 (native lock), §2).
         assert_eq!(LABEL_SECRET_VALUE, b"cordelia v2 secret value");
         assert_eq!(LABEL_SECRET_KEY, b"cordelia v2 secret key");
+        assert_eq!(LABEL_SECRET_HASH, b"cordelia v2 secret hash");
         assert_eq!(LABEL_SECRET_SIGNED, b"cordelia v2 secret signed");
         assert_eq!(LABEL_OPENER, b"cordelia v2 opener");
         assert_eq!(LABEL_PHRASE_OPENER, b"cordelia v2 phrase opener");
@@ -4656,7 +4670,7 @@ mod tests {
         assert_eq!(LABEL_CHANNEL_PROOF, b"cordelia v2 proof");
         assert_eq!(SESSION_VALUE_BYTES, 32);
         assert!(LABELS.contains(&LABEL_CHANNEL_PROOF));
-        assert_eq!(LABELS.len(), 50);
+        assert_eq!(LABELS.len(), 51);
     }
 
     /// What the commands a person types go by: the place of a device's
@@ -5453,7 +5467,7 @@ mod tests {
                 String::from_utf8_lossy(label)
             );
         }
-        assert_eq!(LABELS.len(), 50);
+        assert_eq!(LABELS.len(), 51);
     }
 
     /// The five labels of the hybrid seal and a device's ML-KEM key are
@@ -5753,15 +5767,15 @@ mod tests {
         assert_eq!(SECRETS_MAX, 128);
         assert_eq!(SECRETS_CHANNEL_NAME, ":secrets");
         assert_eq!(SECRETS_ASK_AGAIN_SECS, 600);
-        assert_eq!(SECRETS_HELD_MAX, 1288);
-        assert_eq!(SECRETS_LOCKED_MAX, 264);
+        assert_eq!(SECRETS_HELD_MAX, 1296);
+        assert_eq!(SECRETS_LOCKED_MAX, 272);
         assert_eq!(SECRETS_OTHERS_CARRIED_MAX, 512);
         assert_eq!(SECRET_VAULT_NAME_MAX_BYTES, 32);
         assert_eq!(SECRET_SEGMENT_MAX_BYTES, 64);
         assert_eq!(SECRET_REFERENCE_MAX_BYTES, 512);
         assert_eq!(SECRET_ACCESSOR_MAX_BYTES, 64);
         assert_eq!(SECRET_LOGINS_SEEN_MAX, 64);
-        assert_eq!(SECRET_PLACES_SEEN_MAX, 1288);
+        assert_eq!(SECRET_PLACES_SEEN_MAX, 1296);
         assert_eq!(SECRET_VAULTS_SHOWN_MAX, 16);
         assert_eq!(SECRET_FORM_DEVICE, 1);
         assert_eq!(SECRET_DEVICE_ACCESSORS_MAX, 16);
@@ -5815,9 +5829,14 @@ mod tests {
         assert_eq!(SECRET_ASKS_NOTHING, 1);
         assert_eq!(SECRET_DATE_AHEAD_MAX_SECS, 24 * 60 * 60);
         assert_eq!(
-            (SECRET_OPENER_OF_A_DEVICE, SECRET_OPENER_OF_THE_PERSON),
-            (1, 2)
+            [
+                SECRET_OPENER_GONE,
+                SECRET_OPENER_OF_A_DEVICE,
+                SECRET_OPENER_OF_THE_PERSON
+            ],
+            [0, 1, 2]
         );
+        assert_eq!(SECRET_GONE_RECORD_BYTES, 139);
         assert_eq!(
             [
                 SECRET_KEEPER_TPM,

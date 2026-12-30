@@ -3798,9 +3798,15 @@ fn secrets_come_along(
         let old = derive::own_secret(&from.secret, SECRETS_CHANNEL_NAME)?;
         let new = derive::own_secret(&to.secret, SECRETS_CHANNEL_NAME)?;
         let own = carry.identity.public_key();
-        let cut = crate::arrivals::cut_of_channel(conn, &own, &old, cuts)?;
+        let mut cut = crate::arrivals::cut_of_channel(conn, &own, &old, cuts)?;
         let goes = crate::secret_names::goes_along(removes);
-        let of_the_lock = crate::native_lock::goes_along(conn, &old, statement, &cut)?;
+        let lock = crate::native_lock::Lock {
+            phrase_key: statement.phrase_key,
+            secret: &old,
+            number: carry.statement,
+            counting,
+        };
+        let of_the_lock = lock.goes_along(conn, statement, cuts, &mut cut)?;
         let goes = |version: &Version| match is_judged(&version.name) {
             true => of_the_lock.contains(&version.name),
             false => goes(version),
