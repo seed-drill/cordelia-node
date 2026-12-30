@@ -265,7 +265,9 @@ fn an_opener_that_is_gone_signs_nothing_and_is_none() {
     assert!(Opener::read(&person.key, &name, &gone.gone_record()).is_none());
     holds_byte_for_byte(&gone.gone_record(), |bytes| stands(bytes).is_some());
     // One that is gone, with its ML-KEM key, and one that counts, without.
-    assert!(stands(&[gone.gone_record(), kem].concat()).is_none());
+    let with_its_key = [gone.gone_record(), kem].concat();
+    assert!(stands(&with_its_key).is_none());
+    assert!(Opener::read(&person.key, &name, &with_its_key).is_none());
     assert!(stands(&word.gone_record()).is_none());
 
     // What it signed before stands. By its last word it signs nothing.
