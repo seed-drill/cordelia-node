@@ -923,16 +923,9 @@ loginctl enable-linger $USER
 GET /api/v1/health
 ```
 
-Answered to the node's own user alone, on its socket, as every route is (decision 2026-12-23 (socket)). Returns:
-- `200 OK` with `{"status": "healthy"}` when node is operational
-- `503 Service Unavailable` with `{"status": "degraded"}` when unhealthy (no internal details in unauthenticated response)
+Answered to the node's own user alone, on its socket, as every route is (decision 2026-12-23 (socket)). It returns `200 OK` with `{"status": "ok"}` for as long as the node answers, also while it is held up. It says nothing more: not whether a relay is connected, and not whether the database can be read. `cordelia status --json` says how a device stands, and §8.3 has the alerts for a relay.
 
-Degraded conditions (logged internally, not exposed in response):
-- Database locked or corrupt
-- Zero hot peers for more than 120 seconds
-- P2P listener not bound
-
-Suitable for a container's health check that runs as the node's user, as the relay image's `cordelia peers` does. Probe interval: 10s recommended. Timeout: 5s.
+The relay image's health check is `cordelia peers`, which runs as the node's user and fails where the node does not answer.
 
 ### 8.2 Prometheus Metrics
 
@@ -965,11 +958,11 @@ Alerts for a Prometheus that scrapes the metrics listener. Each series is one th
 | Its loop has stopped | `rate(cordelia_governor_ticks_total[5m]) == 0` |
 | A partner is lost | `cordelia_relay_connected == 0` for 5 minutes |
 | It is filling up | `cordelia_storage_used_bytes / cordelia_storage_max_bytes > 0.8` |
-| The relay cannot count its store | `absent(cordelia_storage_used_bytes)` for 10 minutes |
+| The relay cannot count its store | `cordelia_storage_max_bytes unless cordelia_storage_used_bytes` for 10 minutes |
 | It refuses for room | `increase(cordelia_entries_refused_total{answer="refused_for_room"}[1h]) > 0` |
 
 - **Why the fifth is there.** Where the count fails, its series is absent, and "It is filling up" can never fire.
-- **One rule for each relay.** `absent` is true only where no relay at all serves the series. With more than one relay, write that alert once for each, with its own `instance` label.
+- **It holds for each relay by itself.** A relay always serves its cap, so the condition is true for each one that serves its cap and no count. `absent(...)` would be true only where no relay at all serves the series.
 
 ### 8.4 Grafana Dashboard
 
