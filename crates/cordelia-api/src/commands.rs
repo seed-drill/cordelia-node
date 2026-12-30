@@ -677,11 +677,12 @@ fn list_said(
     {
         lines.push(crate::secrets::LEFT_BEHIND.into());
     }
-    // What a removed device used at a vault, and nobody marked as done (the
-    // same, rule 9): the status holds it, and a change of devices ends with it.
+    // Each device that the person removed here and that may have used a vault, until
+    // they say that all is done (the same, rule 9): the status holds it, and a
+    // change of devices ends with it.
     // A fault in reading it keeps nothing else from being said.
     let used = crate::secrets::used_by_the_removed(&db(state)).unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "secrets: could not read what the removed devices used");
+        tracing::warn!(error = %e, "secrets: could not read of which removed devices to remind");
         Vec::new()
     });
     if !used.is_empty() {

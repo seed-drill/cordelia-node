@@ -410,14 +410,11 @@ CREATE TABLE secret_devices (
     PRIMARY KEY (device, vault, kind, part),
     CHECK((ends IS NOT NULL) = (kind = 'login')),
     CHECK((entry IS NOT NULL) = (kind = 'not_copied'))
-) WITHOUT ROWID;
+);
 
 CREATE TABLE secret_words (
     device   BLOB PRIMARY KEY NOT NULL
-             CHECK(typeof(device) = 'blob' AND length(device) = 32),
-    word     BLOB NOT NULL CHECK(typeof(word) = 'blob'),
-    seen_at  INTEGER NOT NULL CHECK(typeof(seen_at) = 'integer'),
-    removed_at INTEGER CHECK(removed_at IS NULL OR typeof(removed_at) = 'integer')
+             CHECK(typeof(device) = 'blob' AND length(device) = 32)
 ) WITHOUT ROWID;
 
 CREATE TABLE secret_places (
@@ -426,9 +423,15 @@ CREATE TABLE secret_places (
     signer   BLOB NOT NULL CHECK(typeof(signer) = 'blob' AND length(signer) = 32),
     entry    BLOB NOT NULL CHECK(typeof(entry) = 'blob'),
     through  BLOB NOT NULL CHECK(typeof(through) = 'blob' AND length(through) % 16 = 0),
-    seen_at  INTEGER NOT NULL CHECK(typeof(seen_at) = 'integer'),
     UNIQUE (name, signer, entry)
 );
+
+CREATE TABLE secret_reminders (
+    device   BLOB PRIMARY KEY NOT NULL
+             CHECK(typeof(device) = 'blob' AND length(device) = 32),
+    taken    INTEGER NOT NULL CHECK(taken IN (0, 1)),
+    done_at  INTEGER CHECK(done_at IS NULL OR typeof(done_at) = 'integer')
+) WITHOUT ROWID;
 CREATE INDEX secret_places_by_signer ON secret_places(signer);
 "#;
 
@@ -804,6 +807,7 @@ mod tests {
                             | "secret_devices"
                             | "secret_words"
                             | "secret_places"
+                            | "secret_reminders"
                             | "secret_rows"
                             | "secret_refused"
                             | "secret_cleared"
@@ -1124,7 +1128,7 @@ mod tests {
             .filter(|definition| !of_the_older_kind(definition))
             .collect();
         let added = kem_keys_table(&new);
-        assert_eq!(added.len(), 18, "{added:?}");
+        assert_eq!(added.len(), 20, "{added:?}");
         assert!(
             added
                 .iter()

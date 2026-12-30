@@ -585,7 +585,7 @@ pub(super) mod tests {
             // The environment as it was given, before the shell adds to it.
             let environment = match cfg!(target_os = "linux") {
                 true => format!("/bin/cat /proc/$$/environ > '{at}/env'"),
-                false => format!("/usr/bin/env | /usr/bin/tr '\\n' '\\0' > '{at}/env'"),
+                false => format!("/usr/bin/env -0 > '{at}/env'"),
             };
             it.is(&format!(
                 "{environment}\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done > '{at}/args'\n\

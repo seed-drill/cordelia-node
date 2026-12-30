@@ -3146,10 +3146,7 @@ fn come_to(
         }
         // The names of the person's secrets, by themselves.
         let goes_now = |key: &&[u8; 32]| !leaving.removes(key);
-        let removes = Removes {
-            before: leaving.removed.clone(),
-            now: statement.removed.iter().filter(goes_now).copied().collect(),
-        };
+        let removes: Vec<[u8; 32]> = statement.removed.iter().filter(goes_now).copied().collect();
         secrets_come_along(conn, &carry, (&from, &to), &counting, &removes, &cuts)?;
         // Nothing of messages is carried (decision 2026-10-09 §9.1): what
         // the store holds of the messages channel that is left goes, as
@@ -3278,21 +3275,19 @@ fn come_to(
     // The look of a recovery was of the statement that is left: under
     // this one the device carried what it holds, in this transaction.
     meta::remove(conn, meta::PERSON_LOOK_PENDING)?;
-    // When each device was removed, beside what it used at a vault, and this
-    // device's own word of that, in the new generation (decision 2026-12-22
-    // (secrets), rule 9). As the carry of the names, neither undoes a change.
-    let noted = by_itself(conn, || {
-        Ok(cordelia_storage::secret_devices::removed(
-            conn,
-            &removed_now,
-            now,
-        )?)
-    })?;
+    // This device's own word of what it used at a vault, in the new generation
+    // (decision 2026-12-22 (secrets), rule 9). As the carry of the names, it
+    // undoes no change.
     let said = by_itself(conn, || {
         crate::secret_devices::says_its_word(conn, identity, now)
     })?;
-    if let Err(e) = noted.and(said) {
-        tracing::error!(error = %e, "secrets: could not write what the devices used");
+    if let Err(e) = said {
+        tracing::error!(error = %e, "secrets: could not write what this device used");
+    }
+    // The person removed devices here: this device reminds them of what to do at
+    // their vaults, and no other does.
+    if removes_a_key && statement.maker == identity.public_key() {
+        crate::secret_devices::removed_here(conn, &removed_now, now)?;
     }
     Ok(applied)
 }
@@ -3753,7 +3748,7 @@ pub(crate) fn secrets_were_carried(conn: &Connection) -> Result<(), PersonError>
 /// **An error that ended the caller's transaction is the caller's.** SQLite can
 /// undo all of it, as on a full disk. What the caller wrote next would then be
 /// written alone, and half a change would stand.
-fn by_itself<T>(
+pub(crate) fn by_itself<T>(
     conn: &Connection,
     work: impl FnOnce() -> Result<T, PersonError>,
 ) -> Result<Result<T, PersonError>, PersonError> {
@@ -3779,7 +3774,7 @@ fn secrets_come_along(
     carry: &Carry,
     (from, to): (&Generation, &Generation),
     counting: &Counting,
-    removes: &Removes,
+    removes: &[[u8; 32]],
     cuts: &crate::cut::Cuts,
 ) -> Result<(), PersonError> {
     let counts = |key: &[u8; 32]| counting.counts(key);
@@ -3812,15 +3807,6 @@ fn secrets_come_along(
         tracing::error!(error = %e, "secrets: could not note that the names were left behind");
     }
     Ok(())
-}
-
-/// What a change removes, for what goes along with the names of secrets.
-pub(crate) struct Removes {
-    /// The keys that were listed as removed already in the generation that is
-    /// left.
-    pub(crate) before: Vec<[u8; 32]>,
-    /// Those that this change removes.
-    pub(crate) now: Vec<[u8; 32]>,
 }
 
 /// The entry that carries `version` into the channel whose secret is `to`

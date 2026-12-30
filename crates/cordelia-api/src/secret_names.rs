@@ -35,8 +35,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use rusqlite::Connection;
 
 use cordelia_core::protocol::{
-    SECRETS_CHANNEL_NAME, SECRETS_HELD_MAX, SECRETS_MARKS_CARRIED_MAX, SECRETS_MAX,
-    SECRETS_OTHERS_CARRIED_MAX,
+    SECRETS_CHANNEL_NAME, SECRETS_HELD_MAX, SECRETS_MAX, SECRETS_OTHERS_CARRIED_MAX,
 };
 use cordelia_core::secrets::{Kept, NotOfItsSet, Reference, SecretName};
 use cordelia_crypto::derive;
@@ -47,7 +46,7 @@ use cordelia_storage::entries;
 use cordelia_storage::meta;
 use cordelia_storage::secrets::{self as kept, Here};
 
-use crate::person::{PersonError, Removes, in_one};
+use crate::person::{PersonError, in_one};
 use crate::publish::{self, PlannedAgainst, Published, Standing, Write};
 use crate::state::AppState;
 
@@ -346,7 +345,7 @@ pub(crate) fn writes(
     match publish::publish(conn, identity, &write, now)? {
         Published::Made(_) => {
             let own = identity.public_key();
-            crate::secret_devices::saw(conn, &own, (name, &write.value, None), now)?;
+            crate::secret_devices::saw(conn, &own, (name, &write.value, None))?;
             Ok(Done::Yes)
         }
         Published::OutOfReach => Ok(Done::OutOfReach),
@@ -469,18 +468,16 @@ pub fn accept(conn: &Connection, name: &SecretName, to: &Reference) -> Result<Do
 /// The door just stored `entry` in the channel. Where a name that this device
 /// knows stands for another thing by it, that is noted with the key that this
 /// device sees it under. **The first is kept,** so it is asked here, at the door:
-/// a carry signs every name again, with the key of the device that carries. And
-/// the word of another device is heard ([`crate::secret_devices::heard`]).
-pub(crate) fn took(
-    conn: &Connection,
-    identity: &NodeIdentity,
-    entry: &CheckedEntry,
-    now: i64,
-) -> Result<(), PersonError> {
+/// a carry signs every name again, with the key of the device that carries. The
+/// place that a name stands for is kept too ([`crate::secret_devices::saw`]).
+pub(crate) fn took(conn: &Connection, entry: &CheckedEntry, now: i64) -> Result<(), PersonError> {
     let Some(channel) = Channel::of(conn)? else {
         return Ok(());
     };
-    crate::secret_devices::heard(conn, identity, &channel.secret, entry, now)?;
+    if let Ok(inside) = entry.open(&channel.secret) {
+        let of_it = (inside.name.as_str(), &inside.value, inside.chain.as_deref());
+        crate::secret_devices::saw(conn, &entry.author, of_it)?;
+    }
     let Some(held) = channel.read(conn, &entry.slot)? else {
         return Ok(());
     };
@@ -555,7 +552,7 @@ pub(crate) fn note_brought(
             &version.value,
             entry.chain.as_deref(),
         );
-        crate::secret_devices::saw(conn, &entry.author, of_it, now)?;
+        crate::secret_devices::saw(conn, &entry.author, of_it)?;
     }
     if let Ok(name) = SecretName::of(&version.name)
         && !version.value.is_delete()
@@ -578,7 +575,7 @@ pub fn has_any(conn: &Connection, channel: &[u8; 32]) -> Result<bool, PersonErro
 
 /// How many names, and deletes of one, this device wrote in the channel that no
 /// relay was sent: none of the person's other devices has them. What a relay had
-/// no room for is among them. This device's word and its marks are not counted.
+/// no room for is among them. This device's word is not counted.
 pub fn sent_nowhere(conn: &Connection, identity: &NodeIdentity) -> Result<usize, PersonError> {
     let Some(channel) = Channel::of(conn)? else {
         return Ok(0);
@@ -609,22 +606,19 @@ pub fn sync(conn: &Connection) -> Result<bool, PersonError> {
 ///   many deletes, so that no device that was off brings a name back.
 /// - Of what stands under any other name, which a later version of Cordelia can
 ///   have written, at most `SECRETS_OTHERS_CARRIED_MAX`.
-/// - No device's word, and a mark only where it is one
-///   ([`crate::secret_devices::is_carried`]): at most `SECRETS_MARKS_CARRIED_MAX`,
-///   so that nothing else pushes one out.
+/// - No device's word ([`crate::secret_devices::is_a_word`]).
 ///
 /// **What a device that goes now wrote under a name that is no secret's goes with
 /// it,** whoever signed it again since ([`crate::secret_devices::goes_with`]):
-/// nothing here could delete it. A mark that it made goes too.
-pub(crate) fn goes_along(removes: &Removes) -> impl Fn(&Version) -> bool + '_ {
-    let (names, deletes) = (Cell::new(0), Cell::new(0));
-    let (marks, others) = (Cell::new(0), Cell::new(0));
+/// nothing here could delete it.
+pub(crate) fn goes_along(removes: &[[u8; 32]]) -> impl Fn(&Version) -> bool + '_ {
+    let (names, deletes, others) = (Cell::new(0), Cell::new(0), Cell::new(0));
     let one_more = |of: &Cell<usize>, most: usize| {
         of.set(of.get() + 1);
         of.get() <= most
     };
     move |version| {
-        if !crate::secret_devices::is_carried(&version.name, |key| removes.before.contains(key)) {
+        if crate::secret_devices::is_a_word(&version.name) {
             return false;
         }
         if SecretName::of(&version.name).is_ok() {
@@ -634,11 +628,8 @@ pub(crate) fn goes_along(removes: &Removes) -> impl Fn(&Version) -> bool + '_ {
             };
             return one_more(of_its_kind, SECRETS_MAX);
         }
-        let (of_its_kind, most) = match crate::secret_devices::is_a_mark(&version.name) {
-            true => (&marks, SECRETS_MARKS_CARRIED_MAX),
-            false => (&others, SECRETS_OTHERS_CARRIED_MAX),
-        };
-        !crate::secret_devices::goes_with(version, &removes.now) && one_more(of_its_kind, most)
+        !crate::secret_devices::goes_with(version, removes)
+            && one_more(&others, SECRETS_OTHERS_CARRIED_MAX)
     }
 }
 

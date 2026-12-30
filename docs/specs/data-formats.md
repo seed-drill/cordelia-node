@@ -78,14 +78,15 @@
 >   person's own, `:secrets`. `secrets` has only those that are in no channel
 >   (the same record, rule 8).
 > - **Step 44 keeps what each of the person's devices used at a vault**
->   (`secret_devices`), as this one saw it, for when that one is removed: the
+>   (`secret_devices`), as this one first saw it, for when that one is removed: the
 >   accessor of each login with when it ends, each name that ran there, and each
 >   name that a recovery did not copy in. A row with no device is of this
->   device's own logins. `secret_words` has the latest word of each other device,
->   and when this one applied its removal. `secret_places` has each place that a
->   name was seen to stand for, with the key that signed it and the keys that it
->   came through, 16 bytes of each. No token and no value is in any of them (the
->   same record, rule 9).
+>   device's own logins. `secret_words` has each other device that ever had a word.
+>   `secret_places` has each place that a name was seen to stand for, with the key
+>   that signed it and the keys that it came through, 16 bytes of each.
+>   `secret_reminders` has each device that the person removed on this one and that
+>   may have used a vault: whether a recovery took its word, and when they said that
+>   all is done. No token and no value is in any of them (the same record, rule 9).
 > - **A new database** runs the baseline, in one transaction that reads the
 >   version again, and then every step after it. **A database at step 33**,
 >   as alpha.19 left it, or at a later one, runs the steps after its own.
@@ -870,7 +871,6 @@ Each is the name of an entry, inside the ciphertext, in the channel named.
 | Personal | `made/<a shared channel's ID, in hex>` | The change that the device followed when it made the channel: its number (8) and its hash (16) | 2026-10-24 (removal), rule 25 |
 | `:secrets` | `<a secret's name>` | A form byte, 1, and where the value is: the vault, the mount, the path and the field, each with a newline after it | 2026-12-22 (secrets), rules 1 and 8 |
 | `:secrets` | `device/<the device's key>` | A form byte, 1, and what the device used, in lines: `vault <name>`, and under it `login <accessor> <when it ends, in seconds>` and `ran <a secret's name>`, each kind in order. A word that is spelled in any other way is no word | 2026-12-22 (secrets), rule 9 |
-| `:secrets` | `done/<a removed device's key>/<vault>/<the device's key>` | A form byte, 1, and a line `login <accessor>` for each login that a person was shown on this device, in order: they said that what the removal asks at that vault is done | 2026-12-22 (secrets), rule 9 |
 | `:secrets` | `value/<a secret's name>` | The record of a value that Cordelia keeps itself, or of its removal (§9.14). Never an ordinary delete | 2026-12-22 (native lock), rules 1 and 4 |
 | `:secrets` | `opener/<a device's key>`, `opener/phrase` | The record of an opener (§9.14). Never an ordinary delete | 2026-12-22 (native lock), rules 3 and 4 |
 | A key channel | `kem` | The same signed ML-KEM key, at revision 1 | 2026-12-16 (post-quantum seals), rule 7 |

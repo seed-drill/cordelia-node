@@ -1599,13 +1599,9 @@ mod tests {
                              "class": null, "out_of_reach_since": now - 60 } },
             ],
             "relays_known_since": now - 7_200,
-            // A vault with no device beside it says nothing.
             "secrets_to_do": [
-                { "vault": "work", "used": true, "devices": [
-                    { "key": "j", "label": "laptop", "words": "e f g h" },
-                    { "key": "k", "label": "", "words": "i j k l" },
-                ] },
-                { "vault": "home", "devices": [] },
+                { "key": "j", "label": "laptop", "words": "e f g h" },
+                { "key": "k", "label": "", "words": "i j k l" },
             ],
             // Two that a device which still counts had listed, and one
             // that only a device which counts no longer had.
@@ -1681,11 +1677,7 @@ mod tests {
                 reset_by_its_maker: Vec::new(),
                 paused: Vec::new(),
                 reset_not_read: Vec::new(),
-                used_a_vault: vec![indicator::UsedAVault {
-                    vault: "work".into(),
-                    used: true,
-                    devices: vec!["(e f g h) \"laptop\"".into(), "the device (i j k l)".into(),],
-                }],
+                used_vaults: vec!["(e f g h) \"laptop\"".into(), "the device (i j k l)".into()],
             }
         );
 
@@ -4169,7 +4161,7 @@ mod tests {
                 "pub fn warning(&self)",
                 "pub fn removed_holds_shared_says(",
                 "pub fn removed_holds_shared_summary(",
-                "pub fn used_a_vault_says(",
+                "pub fn used_vaults_says(",
                 "pub fn repository_says(",
                 "pub fn detail(&self)",
                 "fn stopped_says(",
@@ -4592,6 +4584,7 @@ mod tests {
                 "const WHOSE_WORDS",
                 "const THREE_ANSWERS",
                 "const SECRETS_NOT_READ",
+                "const CUT_SHORT",
                 "fn not_asked_says(",
                 "const REMOVED_APART",
                 "const ITS_ADDER_IS_REMOVED",
@@ -5137,11 +5130,13 @@ mod tests {
             include_str!("secret_cmd/to_do.rs"),
             &[
                 "const NOTHING_TO_DO:",
+                "const ELSEWHERE:",
                 "const A_PERSON_SAYS_SO:",
                 "const STAYS:",
                 "const MARKED:",
                 "fn is_it_done(",
                 "fn to_do_lines(",
+                "fn login_lines(",
                 "fn at_its_place(",
                 "fn where_it_points(",
             ],

@@ -2983,6 +2983,8 @@ fn look_lines(found: &Value) -> Vec<String> {
     }
     if found["secrets_not_read"] == true {
         lines.push(SECRETS_NOT_READ.into());
+    } else if found["cut_short"] == true && not_read.is_empty() {
+        lines.push(CUT_SHORT.into());
     }
     for lacks in list(found, "lacking") {
         let Some(key) = carry::key_named(text(lacks, "key")) else {
@@ -3011,14 +3013,19 @@ fn look_lines(found: &Value) -> Vec<String> {
     lines
 }
 
+/// What is said where nothing was found of what was not read to its end: a person who
+/// never used secrets is told of none.
+const CUT_SHORT: &str = "  Cordelia could not read all that your relays have. This copy can lack \
+                         something.";
+
 /// What is said where the relays had names of the person's secrets, and not all
 /// that is there could be read (decision 2026-12-22 (secrets), rules 8 and 9): so
 /// this machine cannot know each login of the devices that it removed.
 const SECRETS_NOT_READ: &str = "  Cordelia could not read all that your relays have of your \
-                                secrets. It can lack names, and logins of the devices that you \
-                                removed. Look at each vault for those logins. To copy in the \
-                                names, use the recovery phrase: cordelia sync carry :secrets \
-                                --from <device>";
+                                secrets. This copy can lack names, and logins of the devices \
+                                that you removed. Look at each vault for those logins. To copy \
+                                in the names, use the recovery phrase: cordelia sync carry \
+                                :secrets --from <device>";
 
 /// The most names that one line says: twice what a recovery copies over, so
 /// that of the names that it leaves out many are said too.
@@ -3253,7 +3260,7 @@ fn after_the_recovery(
     };
     let (sync, seen) = status_then_holds(|| node.sync_status(), || node.look());
     let seen = seen?;
-    for line in crate::person_cmd::used_a_vault_lines(&seen) {
+    for line in crate::person_cmd::used_vaults_lines(&seen) {
         say(line);
     }
     let to_come = match &sync {
@@ -5481,6 +5488,12 @@ mod tests {
                 .contains("logins of the devices that you removed");
             assert_eq!(of_logins, not_read, "{said:?}");
         }
+        // Where it found none, and was cut, it says that alone.
+        let mut found = plain.clone();
+        found["cut_short"] = true.into();
+        assert_eq!(look_lines(&found)[1..], [CUT_SHORT.to_string()]);
+        found["secrets_not_read"] = true.into();
+        assert_eq!(look_lines(&found)[1..], [SECRETS_NOT_READ.to_string()]);
     }
 
     /// Once the look has ended, the command says of the device that it

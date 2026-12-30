@@ -1337,6 +1337,8 @@ pub struct ToLook {
     /// where some were there and could not all be read.
     pub secrets: bool,
     pub takes: Vec<[u8; 32]>,
+    /// The devices that the recovery removes.
+    pub gone: Vec<[u8; 32]>,
     /// What the look's end says beside what it found: how many names the
     /// person was shown that it leaves out ([`Shown::left_out`]), and
     /// whether the person still has a device.
@@ -1376,6 +1378,7 @@ fn to_look(state: &AppState, entry: &CheckedEntry, word: &Word) -> Result<ToLook
         names,
         secrets,
         takes: takes.ok_or_else(|| not("it lists a device ID that is not valid"))?,
+        gone: Vec::new(),
         left_out: 0,
         still_have: false,
     })
@@ -1444,7 +1447,9 @@ pub fn follow(
     word: &Word,
     shared_lists: &[([u8; 32], cordelia_crypto::acts::SharedList)],
 ) -> Result<(u64, ToLook), PersonError> {
+    let gone = shown.gone.iter().chain(&shown.removed_apart);
     let to_look = ToLook {
+        gone: gone.map(|(key, _)| *key).collect(),
         left_out: shown.left_out,
         still_have: !shown.still_have.is_empty(),
         ..to_look(state, entry, word)?
@@ -1955,7 +1960,8 @@ pub fn the_look(
         Err(why) => (Vec::new(), why),
     };
     let mut read_names = read_names.into_iter();
-    let secrets_not_read = looks_at_secrets(state, to_look, read.secrets, &changes, &removed);
+    let (secrets_not_read, cut_short) =
+        looks_at_secrets(state, to_look, read.secrets, &changes, &removed);
     // What is said of every channel at every relay.
     let mut said: Vec<serde_json::Value> = Vec::new();
     let mut tally = Tally::default();
@@ -2155,6 +2161,7 @@ pub fn the_look(
         "failed": failed,
         "lacking": lacking,
         "secrets_not_read": secrets_not_read,
+        "cut_short": cut_short,
     });
     // The look has ended: what the store has taken up to here is what
     // this machine carried, and it may now come to say that it has sent
@@ -2183,21 +2190,22 @@ pub fn the_look(
 ///
 /// **It fails no recovery, and most people have none,** so nothing is said of
 /// it where all went well, or where no relay handed any. Returns whether some
-/// were there and did not all come: a person can ask for those again.
+/// were there and did not all come, so that a person can ask for those again; and
+/// whether a relay did not hand all that it has, also where there were none.
 fn looks_at_secrets(
     state: &AppState,
     to_look: &ToLook,
     mut read: Vec<carrying::Generation>,
     changes: &[Option<carry::Generation>],
     removed: &[[u8; 32]],
-) -> bool {
+) -> (bool, bool) {
     for (generation, change) in read.iter_mut().zip(changes) {
         generation.change = *change;
     }
+    let whole = |at: &serde_json::Value| matches!(at["read"].as_str(), Some("whole" | NOT_HELD));
     let to_its_end = read
         .iter()
-        .flat_map(|generation| &generation.said)
-        .all(|at| matches!(at["read"].as_str(), Some("whole" | NOT_HELD)));
+        .all(|generation| !generation.said.is_empty() && generation.said.iter().all(whole));
     // Those that it removes and takes nothing from.
     let not_taken = removed.iter().filter(|key| !to_look.takes.contains(key));
     let not_taken: Vec<[u8; 32]> = not_taken.copied().collect();
@@ -2231,32 +2239,57 @@ fn looks_at_secrets(
                 came += usize::from(brought == carry::Brought::Carried);
             }
         }
-        // What each device that it removes used at a vault (rule 9).
-        let (own, takes) = (state.identity.public_key(), &to_look.takes);
-        let gone: Vec<[u8; 32]> = removed.iter().filter(|key| **key != own).copied().collect();
-        let conn = store.held();
-        in_one(conn, || {
-            crate::secret_devices::read_by_a_recovery(
-                conn,
-                &state.identity,
-                &read,
-                &gone,
-                takes,
-                now(),
-            )
-        })?;
         Ok(came)
     })();
     let there = read.iter().any(|generation| !generation.entries.is_empty());
+    let cut = there && (!to_its_end || brought.is_err());
+    if let Err(e) = notes_what_they_used(state, to_look, &read, cut) {
+        tracing::error!(error = %e, "secrets: the recovery could not note what the devices used");
+    }
     match brought {
         Ok(0) => {}
         Ok(names) => tracing::info!(names, "secrets: the recovery brought their names back"),
         Err(e) => {
             tracing::warn!(error = %e, "secrets: the recovery could not bring their names back");
-            return there;
         }
     }
-    there && !to_its_end
+    (cut, !to_its_end)
+}
+
+/// Note what each device that a recovery removes used at a vault, from `read`, and of
+/// which of them this machine reminds the person (decision 2026-12-22 (secrets), rule
+/// 9): of each, where the look was `cut`.
+///
+/// What was written first is noted first, and the devices whose word is taken before
+/// the others. The store is let go between entries: a thief can have written many.
+fn notes_what_they_used(
+    state: &AppState,
+    to_look: &ToLook,
+    read: &[carrying::Generation],
+    cut: bool,
+) -> Result<(), PersonError> {
+    let (gone, takes) = (&to_look.gone, &to_look.takes);
+    let mut oldest_first: Vec<&carrying::Generation> = read.iter().collect();
+    oldest_first.sort_by_key(|generation| generation.number);
+    let mut store = Store::of(state);
+    // What could not be noted was not read either.
+    let mut cut = cut;
+    for generation in oldest_first {
+        // Whoever knows the secret can have signed with a key that is nobody's.
+        let is_a_device = |key: &[u8; 32]| takes.contains(key) || gone.contains(key);
+        let mut entries: Vec<&CheckedEntry> = generation.entries.iter().collect();
+        entries.retain(|entry| is_a_device(&entry.author));
+        entries.sort_by_key(|entry| (!takes.contains(&entry.author), entry.rev));
+        for entry in entries {
+            let (conn, secret) = (store.held(), &generation.secret);
+            let noted = crate::secret_devices::read_by_a_recovery(conn, secret, gone, entry, now());
+            cut |= noted.is_err();
+        }
+    }
+    let conn = store.held();
+    in_one(conn, || {
+        crate::secret_devices::recovered(conn, read, (gone, takes), cut, now())
+    })
 }
 
 /// [`carry::bring_by_word`], of a name that this machine does not hold yet:
@@ -3311,7 +3344,12 @@ mod tests {
     /// first, device 0 wrote `old.md` in `lab`, which no device carried:
     /// the relay holds it in the generation before.
     fn two_gone() -> TwoGone {
-        let mut s = Several::of_one_person(2);
+        two_gone_and(0)
+    }
+
+    /// The same, where that change removed as many other devices.
+    fn two_gone_and(phones: usize) -> TwoGone {
+        let mut s = Several::of_one_person(2 + phones as u16);
         s.hold(&[0], LAB);
         let first_lab = s[0].own(LAB);
         let old = entry_by(
@@ -3323,7 +3361,7 @@ mod tests {
             &[],
         );
         let mut at_the_relay = vec![(first_lab, vec![old])];
-        s.change(0, &[0, 1], &[]);
+        s.change(0, &[0, 1], &(2..2 + phones).collect::<Vec<_>>());
         s.pass(0, 1);
         syncs(&mut s, 0, LAB);
         syncs(&mut s, 1, LAB);
@@ -5405,8 +5443,21 @@ mod tests {
             assert_eq!(points(&node, "github"), secrets.then(|| to("a")));
             assert_eq!(points(&node, "older"), secrets.then(|| to("c")));
             assert_eq!(points(&node, "planted"), None);
+            // The one in someone else's hands set a name that did not come in. And
+            // where the look was cut, any of them may have used a vault. A person who
+            // has no secrets is reminded of none, and told that it was cut.
+            let mut reminded = match (secrets, in_part) {
+                (false, _) => Vec::new(),
+                (true, false) => vec![gone.s.key(1)],
+                (true, true) => vec![gone.s.key(0), gone.s.key(1)],
+            };
+            reminded.sort_unstable();
+            let waits = cordelia_storage::secret_devices::waits(&db(&node.state)).unwrap();
+            assert_eq!(waits, reminded, "{secrets} {in_part}");
+            assert_eq!(found["cut_short"], secrets && in_part);
             let mut found = found;
             found["secrets_not_read"].take();
+            found["cut_short"].take();
             said.push((in_part, found));
         }
         // With them and without them, it says the same.
@@ -5415,17 +5466,16 @@ mod tests {
     }
 
     /// **What the devices that a recovery removes used at a vault is on the new
-    /// machine** (decision 2026-12-22 (secrets), rule 9): the word of one that is
-    /// lost, and of one in someone else's hands. It goes by what the lost one knew:
-    /// each vault of its names is listed, and each name with where its value is,
-    /// also one that the other device pointed elsewhere, and whatever that says of
-    /// itself. Of that one nothing is copied in. The names that it alone set are in
-    /// the list with their places. A key that is no device's adds nothing. What was
-    /// marked as done before stays so, and no mark of a device that goes now counts.
+    /// machine, which reminds the person** (decision 2026-12-22 (secrets), rule 9): the
+    /// word of one that is lost, and of one in someone else's hands. Each list has the
+    /// vaults and the names that the lost one knew of, with where each value is, also
+    /// one that the other device pointed elsewhere, and whatever that says of itself.
+    /// Of that one nothing is copied in: the names that it alone set are in its list
+    /// with their places. A key that is no device's adds nothing.
     #[actix_web::test]
-    async fn a_recovery_lists_what_the_devices_it_removes_used() {
-        use crate::secret_devices::everything_to_do;
-        use cordelia_core::secrets::{Reference, VaultName};
+    async fn a_recovery_reminds_of_the_devices_that_it_removes() {
+        use crate::secret_devices::{AtAPlace, to_do};
+        use cordelia_core::secrets::Reference;
         let gone = two_gone();
         let from = candidate(&gone.s[0].latest());
         let (_, for_phrase) = read_with(&phrase(), &from.entry).unwrap();
@@ -5442,8 +5492,6 @@ mod tests {
         let word = |text: &str| Value::Other([b"\x01", text.as_bytes()].concat());
         let to = |vault: &str| Reference::of(vault, "secret", "a", "token").unwrap();
         let set = |vault: &str| Value::Other(to(vault).to_entry());
-        let mark = || Value::Other(vec![1]);
-        let done = |of: usize, by: usize| format!("done/{}/work/{}", key(of), key(by));
         let (lost, hands) = (format!("device/{}", key(0)), format!("device/{}", key(1)));
         let ends = "9999999999";
         let fakes: String = (0..8)
@@ -5457,24 +5505,15 @@ mod tests {
             ("never a word", None),
         ] {
             let node = new_machine(9, &gone);
-            // The thief points a name of the lost device elsewhere.
             let nobodys = NodeIdentity::generate().unwrap();
+            let its = format!("vault work\nlogin Lost1 {ends}\nran github\n");
             let mut there = vec![
                 entry(0, &now_it_is, 1, "github", set("work")),
+                // The thief points a name of the lost device elsewhere.
                 entry(1, &now_it_is, 2, "github", set("evil")),
                 entry(0, &now_it_is, 1, "db", set("work")),
                 entry(1, &now_it_is, 1, "planted", set("evil")),
-                entry(
-                    0,
-                    &now_it_is,
-                    1,
-                    &lost,
-                    word(&format!("vault work\nlogin Lost1 {ends}\nran github\n")),
-                ),
-                // Neither can say that its own removal is done.
-                entry(0, &now_it_is, 1, &done(0, 0), mark()),
-                entry(1, &now_it_is, 1, &done(1, 1), mark()),
-                entry(1, &now_it_is, 1, &done(0, 1), mark()),
+                entry(0, &now_it_is, 1, &lost, word(&its)),
             ];
             there.extend((0..20).map(|n| {
                 let vault = format!("b{n:02}");
@@ -5494,70 +5533,74 @@ mod tests {
             let found = the_look(&node.state, number, &to_look, read);
             assert_eq!(found["secrets_not_read"], false, "{found}");
             let db = db(&node.state);
-            let every = everything_to_do(&db, now()).unwrap();
-            let logins = |n: usize| -> Vec<&str> {
-                let logins = every[n].logins.iter();
+            let every = to_do(&db, now()).unwrap();
+            assert!(every.len() == 2 && every.iter().all(|of| of.asks), "{says}");
+            let list = |n: usize| every.iter().find(|of| of.device == gone.s.key(n)).unwrap();
+            let vaults = |n: usize| -> Vec<&str> {
+                list(n).vaults.iter().map(|at| at.vault.as_str()).collect()
+            };
+            let logins = |n: usize, vault: &str| -> Vec<&str> {
+                let at = list(n).vaults.iter().find(|at| at.vault.as_str() == vault);
+                let logins = at.unwrap().logins.iter();
                 logins.map(|one| one.accessor.as_str()).collect()
             };
-            // What the lost device knew of comes first.
-            let work = &every[0];
-            assert_eq!(work.vault.as_str(), "work", "{says}");
-            let logins_there = match says {
-                "its login" => vec!["Stolen", "Lost1"],
-                _ => vec!["Lost1"],
-            };
-            assert_eq!(logins(0), logins_there, "{says}");
-            assert_eq!(work.devices.len(), 1 + usize::from(is_there), "{says}");
-            let places = |all: &[crate::secret_devices::AtAPlace]| -> Vec<_> {
+            let places = |all: &[AtAPlace]| -> Vec<_> {
                 let all = all.iter().map(|one| (one.name.to_string(), one.at.clone()));
                 all.collect()
             };
+            // The lost one: the person takes its word, so nothing is to be checked.
+            let work = &list(0).vaults[0];
+            assert_eq!(vaults(0)[0], "work", "{says}");
+            assert_eq!(logins(0, "work"), ["Lost1"], "{says}");
             assert_eq!(places(&work.ran), [("github".into(), Some(to("work")))]);
             assert_eq!(places(&work.others), [("db".into(), Some(to("work")))]);
-            // It has the place of the lost device, which the person takes.
-            assert!(work.check.is_empty() && !work.ran[0].gone, "{says}");
-            // The name that the other alone set, with its place, not copied in.
-            let vaults: Vec<&str> = every.iter().map(|one| one.vault.as_str()).collect();
-            assert!(
-                !vaults.iter().any(|vault| vault.starts_with('b')),
-                "{vaults:?}"
-            );
-            let planted = SecretName::of("planted").unwrap();
-            let evil = every.iter().find(|one| one.vault.as_str() == "evil");
-            let evil = evil.unwrap_or_else(|| panic!("{says}: {vaults:?}"));
-            assert_eq!(evil.not_copied, [(planted.clone(), to("evil"))]);
-            assert!(crate::secret_names::of(&db, &planted).unwrap().is_none());
+            assert!(list(0).check.is_empty() && !work.ran[0].gone, "{says}");
+            // The one in someone else's hands: what it used first, and then what the
+            // lost one knew of, whatever its word says.
+            let first: &[&str] = match says {
+                "never a word" => &["work", "evil"],
+                "its login" => &["home", "work", "evil"],
+                "nothing" => &["home", "work", "evil"],
+                _ => &[
+                    "home", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "work", "evil",
+                ],
+            };
+            assert_eq!(vaults(1), first, "{says}");
             if is_there {
-                // In its older generation is what it wrote before.
-                let home = vaults.iter().position(|vault| *vault == "home").unwrap();
-                assert_eq!(logins(home), ["Older"], "{says}");
-                assert_eq!(places(&every[home].ran), [("blog".into(), None)]);
+                assert_eq!(logins(1, "home"), ["Older"], "{says}");
+                assert_eq!(places(&list(1).vaults[0].ran), [("blog".into(), None)]);
             }
+            let stolen: &[&str] = if says == "its login" {
+                &["Stolen"]
+            } else {
+                &[]
+            };
+            assert_eq!(logins(1, "work"), stolen, "{says}");
+            // The name that it alone set, with its place, not copied in.
+            let planted = SecretName::of("planted").unwrap();
+            assert_eq!(list(1).not_copied, [(planted.clone(), to("evil"))]);
+            assert!(crate::secret_names::of(&db, &planted).unwrap().is_none());
+            assert!(
+                !vaults(0).iter().any(|vault| vault.starts_with('b')),
+                "{says}"
+            );
 
-            // Done, and it is not back.
-            let (own, work) = (&node.state.identity, VaultName::of("work").unwrap());
-            let both = [gone.s.key(0), gone.s.key(1)];
-            let shown = every[0]
-                .logins
-                .iter()
-                .map(|one| one.accessor.clone())
-                .collect();
-            crate::secret_devices::done(&db, own, &work, &both, &shown, now()).unwrap();
-            assert_eq!(everything_to_do(&db, now()).unwrap().len(), every.len() - 1);
+            // Done for the one, and for the other not.
+            cordelia_storage::secret_devices::done(&db, &gone.s.key(0), now()).unwrap();
+            let left = to_do(&db, now()).unwrap();
+            assert!(left.len() == 1 && left[0].device == gone.s.key(1));
         }
     }
 
-    /// **A recovery blames no device that was removed before it** (rule 9): it has
-    /// no name of its own to look at, though an older generation has what it
-    /// signed. And what it removed before stays done, where a lost device has the
-    /// mark. A name that is no secret's goes with its maker, also where the lost
+    /// **A recovery reminds of no device that was removed before it** (rule 9), though
+    /// an older generation has its word. And a lost device that never had one asks
+    /// nothing. A name that is no secret's goes with its maker, also where the lost
     /// device signed it again.
     #[actix_web::test]
-    async fn a_recovery_blames_no_device_that_was_removed_long_before() {
-        use crate::secret_devices::everything_to_do;
+    async fn a_recovery_reminds_of_no_device_that_was_removed_long_before() {
         use cordelia_core::secrets::Reference;
-        let gone = two_gone();
-        // The second device was removed long ago: it signed none of the newest entries.
+        // The phone, device 2, was removed at the change that is recovered from.
+        let gone = two_gone_and(1);
         let from = candidate(&gone.s[0].latest());
         let (_, for_phrase) = read_with(&phrase(), &from.entry).unwrap();
         let secret_of = |person: &[u8; 32]| derive::own_secret(person, SECRETS_CHANNEL_NAME);
@@ -5565,7 +5608,6 @@ mod tests {
         let to = |vault: &str| Reference::of(vault, "secret", "a", "token").unwrap();
         let set = |vault: &str| Value::Other(to(vault).to_entry());
         let key = |n: usize| cordelia_crypto::bech32::encode_public_key(&gone.s.key(n)).unwrap();
-        let done = format!("done/{}/work/{}", key(1), key(0));
         let entry = |n: usize, person: &[u8; 32], name: &str, value: Value, chain: &[Link]| {
             let secret = secret_of(person).unwrap();
             entry_by(&gone.s[n].identity, &secret, 1, name, value, chain)
@@ -5579,12 +5621,12 @@ mod tests {
                 entry(0, &now_it_is, "github", set("work"), &[]),
                 entry(0, &now_it_is, "later/one", Value::Other(vec![8]), &[]),
                 entry(0, &now_it_is, "x/flood", flood, &[of_it]),
-                entry(0, &now_it_is, &done, Value::Other(vec![1]), &[]),
             ],
         );
+        let said = Value::Other(b"\x01vault work\nlogin Phone1 9999999999\n".to_vec());
         let older = [
-            entry(1, &before, "github", set("work"), &[]),
-            entry(1, &before, "gone", set("old"), &[]),
+            entry(2, &before, "gone", set("old"), &[]),
+            entry(2, &before, &format!("device/{}", key(2)), said, &[]),
         ];
         node.relay_holds(&secret_of(&before).unwrap(), &older);
         let answers = [Answer::Lost, Answer::OtherHands];
@@ -5592,13 +5634,15 @@ mod tests {
         let (number, to_look, read) = recovered(&node, &made).await;
         the_look(&node.state, number, &to_look, read);
         let db = db(&node.state);
-        assert_eq!(everything_to_do(&db, now()).unwrap(), []);
+        assert_eq!(crate::secret_devices::to_do(&db, now()).unwrap(), []);
+        assert!(
+            cordelia_storage::secret_devices::waits(&db)
+                .unwrap()
+                .is_empty()
+        );
         let channel = crate::secret_names::Channel::of(&db).unwrap().unwrap();
         let has = |name: &str| channel.under(&db, name).unwrap().is_some();
         assert!(has("github") && has("later/one") && !has("x/flood") && !has("gone"));
-        let own = cordelia_crypto::bech32::encode_public_key(&node.state.identity.public_key());
-        let stays = format!("done/{}/work/{}", key(1), own.unwrap());
-        assert!(has(&stays) && !has(&done), "what is done stays done");
     }
 
     /// **A name that only a generation before lists is held only where the

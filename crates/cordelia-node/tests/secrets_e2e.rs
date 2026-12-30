@@ -40,7 +40,7 @@ at='{at}'
 call="$1-$2"
 if [ -r /proc/$$/environ ]
 then /bin/cat /proc/$$/environ > "$at/env.$call"
-else /usr/bin/env | /usr/bin/tr '\n' '\0' > "$at/env.$call"
+else /usr/bin/env -0 > "$at/env.$call"
 fi
 echo "$*" >> "$at/calls"
 if [ -r /proc/$$/limits ]
@@ -1492,7 +1492,7 @@ fn a_run_gives_the_program_the_value_and_the_agent_its_name() {
         printf 'user:%s' "$T" | base64
         printf '%s' "$T" | od -An -v -tx1 | tr -d ' \n'; echo
         env | grep ^T=
-        printf %s "$T" | rev; echo
+        printf %s "$T" | rev | tr -d '\n'; echo
         exit 7
     "#;
     let output = device.command(&run_of(script));
@@ -2153,14 +2153,21 @@ struct Started {
 }
 
 impl Started {
+    /// It has no terminal, wherever the tests are run: at one, a Mac cannot tell
+    /// an interrupt that a program sends from one that was typed.
     fn of(device: &Node, script: &str) -> Self {
         use std::io::BufRead;
-        let mut child = device
-            .command_for(&[], &run_of(script))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        use std::os::unix::process::CommandExt;
+        let mut command = device.command_for(&[], &run_of(script));
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
+        // SAFETY: a call that may be made between a fork and the program.
+        unsafe {
+            command.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
+        let mut child = command.spawn().unwrap();
         let out = child.stdout.take().unwrap();
         let lines = std::io::BufReader::new(out).lines();
         Self { child, lines }
@@ -2284,12 +2291,16 @@ fn an_interrupt_that_is_typed_reaches_the_program() {
 /// programs, the order to leave their work undone. Two that come at once are
 /// one to a shell, so this is seen of a program that the terminal does not
 /// reach, in a session of its own: it gets none.
-#[cfg(target_os = "linux")]
 #[test]
 fn an_interrupt_that_is_typed_is_not_sent_a_second_time() {
     let (device, _vault) = a_device_with_a_secret();
-    let apart = format!("exec setsid /bin/sh -c \"{SAYS_INTERRUPTS}\"").replace("$i", "\\$i");
-    let apart = apart.replace("$((", "\\$((");
+    // macOS has no program `setsid`, and has Perl.
+    let in_its_own = match cfg!(target_os = "macos") {
+        true => "/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV'",
+        false => "setsid",
+    };
+    let apart = format!("/bin/sh -c \"{SAYS_INTERRUPTS}\"").replace("$i", "\\$i");
+    let apart = format!("exec {in_its_own} {}", apart.replace("$((", "\\$(("));
     for key in [INTERRUPT, QUIT] {
         let (said, code) = typed_at_a_terminal(&device, &apart, key);
         assert_eq!(code, Some(0), "{said}");
@@ -2871,8 +2882,8 @@ fn a_secret_runs_on_another_device_and_waits_for_a_yes_once_it_is_repointed() {
 /// wait to be sent too: not `channels`, `stats`, `status -v`, `devices`, `sync
 /// status`, or the prompt of a removal. And a machine that recovers has the
 /// names back, and no login: it says nothing of them, `cordelia secret list`
-/// has them. What it does say is what to do at the vault that a device used which
-/// is lost (rule 9).
+/// has them. What it does say is that a device that is lost may have used a vault
+/// (rule 9).
 #[test]
 fn the_names_are_said_by_secret_alone_and_come_back_at_a_recovery() {
     let mut relay = relay_started();
@@ -2932,8 +2943,9 @@ fn the_names_are_said_by_secret_alone_and_come_back_at_a_recovery() {
         !said.contains(":secrets") && !said.contains("your secrets"),
         "{said}"
     );
+    assert!(!said.contains("could not read all"), "{said}");
     assert!(
-        said.contains("\"laptop\" used the vault work before you removed it."),
+        said.contains("\"laptop\" may have used your vaults before you removed it."),
         "{said}"
     );
     lists(&new, "db-password\n", &[&relay, &new]);
@@ -2945,8 +2957,9 @@ fn the_names_are_said_by_secret_alone_and_come_back_at_a_recovery() {
     assert!(to_do.contains(&revoke), "{to_do}");
     // The laptop added these and ran none.
     assert!(
-        to_do.contains("2. Change these too. A login of that device could read them")
-            && to_do.contains("\n     db-password: mount secret, path db, field token\n"),
+        to_do.contains("2. Change every value that its login could read.")
+            && to_do.contains("\n     db-password: mount secret, path db, field token\n")
+            && to_do.contains("a person says so at a terminal: cordelia secret removed"),
         "{to_do}"
     );
 }
@@ -2962,18 +2975,19 @@ fn seen_of_others(device: &Node) -> i64 {
     db.query_row(count, [], |row| row.get(0)).unwrap()
 }
 
-/// **A removal says what to end and what to change at each vault that the device
-/// used, on every device that is left, until a person marks it as done** (rules 9
-/// and 10, S4). `remove-device` ends with it, each status holds it in amber, and
-/// one command shows the login to end, the names to change, and takes the yes:
-/// here on a device where secrets are off. A name that the device deleted before
-/// is among them, with where its value is. With no terminal, or without a yes, it
-/// stays. The yes ends it on the others too. Before the removal nothing is said.
+/// **A removal says what to end and what to change, and the device where the person made
+/// it reminds them until they say that all is done** (rules 9 and 10, S4).
+/// `remove-device` ends with it, the status there holds it in amber, and one command
+/// shows what to do, the login to end and the names to change, and takes the yes: here
+/// on a device where secrets are off, and across a restart of its node, before the yes
+/// and after. A name that the device deleted before is among them, with where its value
+/// is. With no terminal, or without a yes, it goes on. Another device shows the same
+/// list, asks nothing and holds nothing. Before the removal nothing is said.
 #[test]
-fn a_removal_says_what_to_do_at_a_vault_until_a_person_marks_it_as_done() {
+fn a_removal_says_what_to_do_and_reminds_where_it_was_made_until_a_yes() {
     let relay = relay_started();
     let ((laptop, _vault), (desktop, vault), words) = two_devices(&relay);
-    let tablet = device_started("tablet", &relay);
+    let mut tablet = device_started("tablet", &relay);
     common::adds(&laptop, &tablet, "tablet");
     let all = [&relay, &laptop, &desktop, &tablet];
     has_applied(&tablet, 1, &all);
@@ -3004,14 +3018,17 @@ fn a_removal_says_what_to_do_at_a_vault_until_a_person_marks_it_as_done() {
         assert!(!is_about_secrets(&status), "{status}");
     }
 
-    let mut at = common::removes(&laptop, &key_of(&desktop), &["stays"], &words);
+    let mut at = tablet.at_terminal(&["remove-device", &key_of(&desktop)]);
+    // It was added since the last change, which so does not list it.
+    at.says("Type list to list this machine").types("list");
+    at.says("Make this change?").says("Type yes to go on");
+    at.types("yes").says(common::ASKS_THE_PHRASE).types(&words);
     at.says("The change is made")
-        .says("\"desktop\" used the vault work before you removed it.")
+        .says("\"desktop\" may have used your vaults before you removed it.")
         .says("run cordelia secret removed.")
         .says("Do that first, in another terminal if this one waits.");
     drop(at);
-    let left = [&relay, &laptop, &tablet];
-    has_applied(&tablet, 2, &left);
+    has_applied(&laptop, 2, &[&relay, &laptop, &tablet]);
     let holds = |device: &Node| {
         let said: serde_json::Value =
             serde_json::from_str(&device.cli(&["status", "--json"])).unwrap();
@@ -3021,8 +3038,13 @@ fn a_removal_says_what_to_do_at_a_vault_until_a_person_marks_it_as_done() {
             .find(|one| one["what"] == "secrets_removed_device");
         (held, device.cli(&["status"]))
     };
-    for device in [&laptop, &tablet] {
-        let (held, status) = holds(device);
+    for again in [false, true] {
+        if again {
+            tablet.stop();
+            tablet.start();
+            wait_for("healthy", &[&tablet], 30, || healthy(&tablet));
+        }
+        let (held, status) = holds(&tablet);
         let held = held.unwrap_or_else(|| panic!("{status}"));
         assert_eq!(
             (&held["level"], &held["acts"], &held["command"]),
@@ -3034,43 +3056,59 @@ fn a_removal_says_what_to_do_at_a_vault_until_a_person_marks_it_as_done() {
         );
         let line = status.lines().find(|line| line.starts_with("  Secrets:"));
         assert!(
-            line.is_some_and(|line| line.contains("\"desktop\" used the vault work")),
+            line.is_some_and(|line| line.contains("\"desktop\" may have used your vaults")),
             "{status}"
         );
+    }
+    let (held, status) = holds(&laptop);
+    assert!(held.is_none() && !status.contains("Secrets:"), "{status}");
+    for (device, also, ends) in [
+        (
+            &tablet,
+            "\"laptop\"",
+            "a person says so at a terminal: cordelia secret removed",
+        ),
+        // The laptop has the same login, and says that it is its own.
+        (
+            &laptop,
+            "This is also the login of this device.",
+            "You removed it on another device. That one reminds you",
+        ),
+    ] {
         let says = device.cli(&to_do);
         for one in [
+            "1. End every login of that device.",
             &format!("\n     bao token revoke -accessor {ACCESSOR}\n"),
-            "\"laptop\"",
             "\n     github-token: mount secret, path github, field token\n",
             "\n     old-token: mount secret, path old, field token",
-            "a person says so at a terminal: cordelia secret removed",
+            also,
+            ends,
         ] {
-            // The laptop has the same login, and says that it is its own.
-            let one = match device.data_dir() == laptop.data_dir() && one == "\"laptop\"" {
-                true => "This is also the login of this device.",
-                false => one,
-            };
             assert!(says.contains(one), "{one}\n{says}");
         }
     }
+    // At a terminal too, the other device asks nothing.
+    let said = laptop.at_terminal(&to_do).done();
+    assert!(!said.contains("Type yes"), "{said}");
     let answers = |typed: &str| {
         let mut at = tablet.at_terminal(&to_do);
-        at.says("Is all of this done for the vault work?")
-            .says("Type yes, or anything else to keep it in the list: ")
+        at.says("Has every login of ")
+            .says("\"desktop\" ended, and is every value that it could read changed?")
+            .says("Type yes, or anything else to be reminded again: ")
             .types(typed);
         at.done()
     };
-    assert!(answers("").contains("It stays in the list."));
+    assert!(answers("").contains("This device goes on reminding you."));
     assert!(holds(&tablet).0.is_some());
-    assert!(answers("yes").contains("It is marked as done."));
+    assert!(answers("yes").contains("This device reminds you of it no more."));
+    tablet.stop();
+    tablet.start();
+    wait_for("healthy", &[&tablet], 30, || healthy(&tablet));
     assert!(holds(&tablet).0.is_none());
-    wait_for("it is done on the laptop too", &left, 60, || {
-        holds(&laptop).0.is_none().then_some(())
-    });
+    let said = tablet.cli(&to_do);
     assert!(
-        laptop
-            .cli(&to_do)
-            .contains("This device knows of nothing to do.")
+        said.contains("This device knows of nothing to do."),
+        "{said}"
     );
     // It has its own login still, and its name runs.
     laptop.cli(&run_of("true"));

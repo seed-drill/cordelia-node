@@ -352,7 +352,7 @@ mod tests {
         crate::schema::init_db(&conn).unwrap();
         conn.execute_batch(
             "DROP TABLE secrets; DROP TABLE secrets_here; DROP TABLE secret_devices;
-             DROP TABLE secret_words; DROP TABLE secret_places;
+             DROP TABLE secret_words; DROP TABLE secret_places; DROP TABLE secret_reminders;
              PRAGMA user_version = 42;",
         )
         .unwrap();
