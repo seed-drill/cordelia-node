@@ -4516,7 +4516,7 @@ secret can sit out.
 more often for nothing. **If you raise it:** such a device hears of the first
 secret later.
 
-### SECRETS_HELD_MAX = 1024
+### SECRETS_HELD_MAX = 1160
 
 **Rationale:** the most names of any kind that a device holds in the channel of
 the names (rule 8). A device that was taken over can sign as many as it likes,
@@ -4524,7 +4524,9 @@ and each costs every reader an entry to open, under the store's lock.
 
 **Derivation:** chosen: room for every name there can be (128), as many
 deletes, a word of each of 32 devices, what a later version of Cordelia writes
-beside the names, and as much again. It counts names and not entries, since
+beside the names, and as much again: 1,024. And `SECRETS_LOCKED_MAX` for the
+values and openers of the native lock, which are among those that it counts, so
+that they push out no name. It counts names and not entries, since
 every device signs each name again at a change. A list of that many takes about
 0.15 s.
 
@@ -4537,8 +4539,8 @@ deletes, can fill it. **If you raise it:** each list takes longer.
 at a change (rule 8). This version cannot read them and cannot delete them, so
 without a bound a flood would stay for good.
 
-**Derivation:** half of `SECRETS_HELD_MAX`. With 128 names and 128 deletes
-there is room for 256 more after a change.
+**Derivation:** half of the 1,024 that `SECRETS_HELD_MAX` has beside the native
+lock's. With 128 names and 128 deletes there is room for 256 more after a change.
 
 **If you lower it:** what a later version wrote can stay behind at a change.
 **If you raise it:** a flood leaves less room for new names.
@@ -4615,7 +4617,7 @@ time, and leaves as many again.
 **If you lower it:** the login that works can be one that was not noted, for a
 person who logs in often. **If you raise it:** a thief can make the list longer.
 
-### SECRET_PLACES_SEEN_MAX = 1024
+### SECRET_PLACES_SEEN_MAX = 1160
 
 **Rationale:** the most places of the names of secrets that a device keeps of each
 key that signed them, those that it saw first (rule 9). A removal asks to change the
@@ -4856,7 +4858,7 @@ these names a later version writes no other form (rule 7).
 **Derivation:** the first number. 0 is no form.
 
 **If you change it:** each device that knows the old form alone refuses the new,
-and writes its own value above it.
+and keeps the value that it has.
 
 #### SECRET_NATIVE_VALUE_MAX_BYTES = 4096
 
@@ -4882,6 +4884,19 @@ reader of today refuses a longer one.
 **If you lower it:** `setup` refuses sooner. **If you raise it:** the largest
 value does not fit in an entry with 12 openers, and a reader of today refuses a
 record with more than 8.
+
+#### SECRETS_LOCKED_MAX = 136
+
+**Rationale:** the places that the names of the lock have for themselves in
+`:secrets`: above `SECRETS_HELD_MAX` at the door of a device, and beside every
+other bound at a change of devices. A value that Cordelia keeps itself stands
+nowhere else, so no flood under another name may keep one out.
+
+**Derivation:** `SECRETS_MAX` values, removed ones among them, and
+`SECRET_OPENERS_MAX` openers.
+
+**If you lower it:** a device that is full of other names takes no new value.
+**If you raise it:** it reads more entries for each list.
 
 #### SECRET_DATE_AHEAD_MAX_SECS = 86400
 

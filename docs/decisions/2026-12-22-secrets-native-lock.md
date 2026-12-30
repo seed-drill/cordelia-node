@@ -1,10 +1,10 @@
 # Decision: secrets, the native lock
 
 **Date**: 2026-12-22, rewritten 2026-12-24 after its proofs
-**Status**: Accepted. The owner ruled on all four questions of section 7 on 24 December. Its first adversarial review, the same day, changed rules 1 and 3 to 6. Its second, on 30 December, changed rules 1 to 7: where a value's row is kept, where an entry is judged, and which of two seals of one value counts. It needs no third look on paper. The review of slice 1 tests rule 4 at each of its three doors. **Slice 1 is being built:** section 9 says what its records settled. Section 4 says what was proven, on a software TPM and on one Mac, and what was not.
+**Status**: Accepted. The owner ruled on all four questions of section 7 on 24 December. Its first adversarial review, the same day, changed rules 1 and 3 to 6. Its second, on 30 December, changed rules 1 to 7: where a value's row is kept, where an entry is judged, and which of two seals of one value counts. It needs no third look on paper. The review of slice 1 tests rule 4 at each of its three doors. **Slice 1 is built:** section 9 says what it settled, and what it changed in rules 3 and 4. Section 4 says what was proven, on a software TPM and on one Mac, and what was not.
 **Cited as**: "decision 2026-12-22 (native lock), rule 2".
 **Builds on**: decision 2026-12-22 (secrets): the channel `:secrets`, the run, the cleaning, the leak check, the removal's list. Decision 2026-12-16 (post-quantum seals): the hybrid seal. Decision 2026-12-24 (no clean break), rule 2.
-**Would amend**: decision 2026-12-22 (secrets), rule 1 and section 6: a native value gets a name of its own, and not a form of a reference. Decision 2026-10-04 §2.3 (entries under two names are judged as they come in), §5 (one more key from the phrase), and §11 and §14 item 8 (secrets do not use the lock).
+**Amends**: decision 2026-12-22 (secrets), rule 1 and section 6: a native value gets a name of its own, and not a form of a reference; and rule 8: these names have places of their own in `:secrets`. Decision 2026-10-24 (removal), rule 7: of these names the cut goes by whose opener wrote the value. Decision 2026-10-04 §2.3 (entries under two names are judged as they come in), §5 (one more key from the phrase), and §11 and §14 item 8 (secrets do not use the lock).
 
 ## 0. Why
 
@@ -36,7 +36,7 @@ A **chip** is a TPM 2.0 or a Mac's Secure Enclave. An **opener** is a device wit
 - A copy is the value itself under the hybrid seal that we have (`hybrid.rs`), for a purpose of its own: a label, the opener's key and the hash of the name.
 - A value is 1 byte to 4 KiB, for at most 8 openers, the phrase among them. A removed name is such a record with no copy, and stays.
 
-*Reason:* one seal, which is built and reviewed, and no format of a chip's. *Cost:* 1.2 KB for each opener. A relay can tell a value from a reference by its size. A removed opener's signature stays good, so a stolen opener and a device that still counts can together set a value. 128 names of the largest size take half of a channel's room at a relay, for each device that wrote them. After `rm` or a new value, the sealed copies that other devices wrote stay in each store and at each relay, until the next change of devices.
+*Reason:* one seal, which is built and reviewed, and no format of a chip's. *Cost:* 1.2 KB for each opener. A relay can tell a value from a reference by its size. A removed opener's signature stays good, so a stolen opener and a device that still counts can together set a value. 128 names of the largest size take half of a channel's room at a relay, for each device that wrote them. After `rm` or a new value, the sealed copies that other devices wrote before stay at each relay until the next change of devices, and a device's own old one in its store.
 
 **Rule 2. An opener's seed is kept by its chip, and by nothing else.**
 
@@ -54,8 +54,9 @@ A **chip** is a TPM 2.0 or a Mac's Secure Enclave. An **opener** is a device wit
 
 **Rule 3. Only the recovery phrase makes an opener, and the phrase is one.**
 
-- **The phrase's word** for an opener is its signature over a date, whose opener it is, whether it is a device's or the person's own (one byte), what keeps its seed (one byte: a TPM, a Secure Enclave, or the phrase), and the opener's key. The record `opener/<device key>` holds the word and the opener's public keys. One whose word names another slot does not stand.
+- **The phrase's word** for an opener is its signature over a date (below), whose opener it is, whether it is a device's or the person's own (one byte), what keeps its seed (one byte: a TPM, a Secure Enclave, or the phrase), and the opener's key. The record `opener/<device key>` holds the word and the opener's public keys. One whose word names another slot does not stand.
 - The phrase gives a seed of its own, under a new label. Its record is `opener/phrase`. So nobody types the phrase to store a value, and no statement changes.
+- **`setup` dates its word at the agreed time (rule 4), or one second after the latest word that it sees,** whichever is later: among the openers' records, and in each value. Two devices' clocks can be fifteen minutes apart. With an earlier word, what a second laptop seals again would lose each tie to the first one's seal, and that laptop would get no copy, with no word of it.
 - **Who gets a copy:** the phrase, and each opener whose device counts under the change that the writer applied. Without `opener/phrase`, `set` refuses. Only a removal takes an opener out. `setup` on an eighth chip refuses, and names the other seven.
 - **`cordelia secret setup`**, at a terminal, reads `:secrets` to its end at each relay, and names each relay where it could not. The chip keeps a new seed. Then it asks for the phrase, opens each value with it, and seals it again to every opener, with its date as it was. So a second laptop, a cleared chip and a new machine after a loss are one command, on one machine.
 - A `setup` that stopped half way is run again, and loses nothing: the phrase opens every value. Until then no secret runs on that device.
@@ -68,14 +69,25 @@ A **chip** is a TPM 2.0 or a Mac's Secure Enclave. An **opener** is a device wit
 **Rule 4. The value that was set last counts, and nothing takes its place but a later one.**
 
 - **`set` dates a value by the time that another node agreed to** (decision 2026-12-23 (forgetting), rule 1), or one second after the value that it replaces, whichever is later. So whoever sees a value can replace it. Without an agreed time it refuses, and says that this machine's clock is not checked yet.
-- **Of two with one date, the one whose writer's word is later counts** (rule 3), and then the higher revision. `setup` keeps the value's date, so what it seals again gives way to a value set meanwhile. And nobody can bring back the seal from before a `setup`, which has no copy for the new opener. An opener's record goes by the date in its word in the same way.
-- **A value dated more than a day after the agreed time does not count,** and is not stored. The status names it, with the device that set it.
-- **A device judges each entry under `value/` and `opener/` wherever it comes in,** by the phrase's public key, by one function: at the door (`take.rs`), in a carry by command, and in a recovery's look (`carry.rs`). There too it goes by the date, and not by the revision alone. One that does not stand is not stored, an ordinary delete among them. Nor is one that is earlier than what the device holds.
-- **What the device holds stays at the highest revision.** Where an entry came in above it, or a later value came in below an earlier one, the device writes the value that counts again as its own entry, one above. So each relay gets it too.
+- **Of two with one date, the one whose writer's word is later counts** (rule 3), and then the one whose bytes have the higher hash. No revision is asked: whoever counts can put any entry at any revision. `setup` keeps the value's date, so what it seals again gives way to a value set meanwhile. And nobody can bring back the seal from before a `setup`, which has no copy for the new opener. An opener's record goes by the date in its word in the same way.
+- **A value dated more than a day after the agreed time does not count,** and is not stored. Nor does one whose writer's word is. The status names it, with the device that set it. (Until slice 3 the node's log says so, and no status.)
+- **A device judges each entry under `value/` and `opener/` wherever it comes in,** by the phrase's public key, by one function: at the door (`take.rs`), in a carry by command, and in a recovery's look (`carry.rs`). There too it goes by the date, and not by the revision, nor by whether the channel has the name. One that does not stand is not stored, an ordinary delete among them. Nor is one that is earlier than what the device holds.
+- **At a change of devices a value goes along whoever signed it,** the removed device too, since it stands by the phrase's key alone (rule 1). The cut (2026-10-24, rule 7) takes back what such a device's opener set in its last ten minutes, and nothing else: it goes by whose opener wrote a value, and not by who signed the entry. An opener's record goes along only where its device stays, and the person's own always do. So this is where a removal takes an opener out.
+- **Each relay gets the value that counts again, and a device writes it again once at most.** A relay keeps one entry of each key in a slot, so what comes in can have taken the place there of the one that said the value. Then a device that has no entry of its own that says it writes one. One that has it already writes nothing, and sends that one, where it had held it back. **Where its own key signed what came in, it writes above that,** since a relay takes nothing of that key below it. *Why not above whatever it refuses:* two devices whose clocks differ can each hold a value that the other refuses for its date. Each would then write above the other for as long as their clocks differ.
+- **The store of a device keeps, of what others signed under such a name, only what says the value that counts.** So what stands at a higher revision holds nothing back.
 - This opens nothing, so a device with no chip does it too.
 - Where a name has a value and a reference to a vault, the value counts. `set` and `add` each refuse a name that the other holds.
 
-*Reason:* a native value stands nowhere else. The revision still orders what a store holds, so no reader of a slot changes. A day, and not the five minutes of a handshake: through two relays, two honest clocks can be fifteen minutes apart. *Cost:* of two values set apart, the one with the later clock counts, and the other is lost without a word. A stolen opener can date a value ahead. One dated a day ahead or less counts at once over one that was set without seeing it. One dated further ahead stays at the relays, and counts when its day comes, unless the device that set it was removed. The status names it until then. No value is set on a machine that has reached no node since it started. Where a band has no revision above, the value goes to the relays again at the next change of devices.
+*Reason:* a native value stands nowhere else. The revision still says which entry of one key is its last, at a relay and in a store. A day, and not the five minutes of a handshake: through two relays, two honest clocks can be fifteen minutes apart.
+*Cost:*
+- Of two values set apart, the one with the later clock counts, and the other is lost without a word.
+- A stolen opener can date a value ahead. One dated a day ahead or less counts at once over one that was set without seeing it.
+- One dated further ahead stays at the relays. A device meets it again when it next reads the channel from its start, which is once a week (2026-10-04, §16). So it counts up to a week after its day, unless the device that set it was removed.
+- No value is set on a machine that has reached no node since it started.
+- **A device whose own clock was set back when a value came** takes it as late as one that is dated ahead.
+- **At worst each device has one entry for each value and each opener at each relay,** 136 of them, where there is mostly one entry in all. A value of 40 bytes for three openers is an entry of 4 or 8 KB: more than a dozen devices can each have 128 of those in a channel's room. Of the largest values, of 64 KB each, two devices fill it. An entry that a thief plants makes nobody write, unless he has the key that had signed the value: then each other device writes one, once.
+- **Where a copy of a device's key signs at the top of the band,** nothing that this device sets under that name reaches a relay until the next change (2026-10-04, §2.3). A new key for the device ends it.
+- **Of two entries that one key signed,** a relay that was handed the later one first never holds the other. Where it is a thief's, that relay lacks the value until a device reads it from its start.
 
 **Rule 5. Using a value.**
 
@@ -90,6 +102,7 @@ A **chip** is a TPM 2.0 or a Mac's Secure Enclave. An **opener** is a device wit
 - **A removal lists every value,** to change at its source and `set` again, when the removed device was an opener. It names those that the removal's cut put back or took out (2026-10-24, rule 7): the cut reaches ten minutes back.
 - A device that has not read the removal can still seal a value to the removed one, and send it: within 90 seconds where it is connected, and for as long as it is off or cut off (2026-10-24, section 8).
 - If it was the only opener, the others still hold the values, and `setup` on a machine with a chip opens them. `cordelia recover` brings the records back, and then `setup` does.
+- **At a recovery whose opener wrote a value decides, and not who signed its entry.** What the opener of a device in someone else's hands wrote does not come in by itself: the look gives its name, its date and that device, and `cordelia sync carry :secrets --from <device>` brings it in where there is no other (section 7, item 1). Every other value comes in, whoever passed it on. An opener's record comes in where its device still counts.
 - **When a value is lost:** the last chip is gone and so is the phrase. Or no device that knows `:secrets` was on for 90 days, and the only one that held it is gone. Or it was never at a relay when its device was lost. Or a new phrase was made: `cordelia phrase` names the values that will be left, before its yes. Or the person went back to the copy of the database from before an upgrade (decision 2026-12-24 (a copy before a step)), and no relay had the value yet.
 - **`cordelia secret rm` deletes that copy of the database,** as a removal does: going back would bring back what was taken away.
 
@@ -97,7 +110,7 @@ A **chip** is a TPM 2.0 or a Mac's Secure Enclave. An **opener** is a device wit
 
 - **Slice 1 of this record comes out with slice 3 of decision 2026-12-22 (secrets),** in one release. So no version carries `:secrets` and does not know rule 4, and no store holds an entry that was not judged.
 - **A version before that carries nothing of `:secrets`.** Where only such devices are left after a change, `cordelia sync carry :secrets` on a newer one brings the values back within 90 days.
-- **A later form of a value or of an opener's record goes under a new name,** and never under `value/` or `opener/` (decision 2026-12-24 (no clean break), rules 2 and 5). A device of this version refuses a form that it does not know there, and writes its own value above it.
+- **A later form of a value or of an opener's record goes under a new name,** and never under `value/` or `opener/` (decision 2026-12-24 (no clean break), rules 2 and 5). A device of this version refuses a form that it does not know there, and keeps its own value (rule 4).
 
 ## 2. Constants
 
@@ -113,6 +126,7 @@ A **chip** is a TPM 2.0 or a Mac's Secure Enclave. An **opener** is a device wit
 | `SECRET_NATIVE_VALUE_MAX_BYTES` | 4,096 | 1 |
 | `SECRET_OPENERS_MAX` | 8 | 1, 3 |
 | `SECRET_DATE_AHEAD_MAX_SECS` | 86,400 | 4 |
+| `SECRETS_LOCKED_MAX` | 136 | 4 |
 | `SECRET_CHIP_TIMEOUT_SECS` | 10 | 2 |
 | `SECRET_CHIP_SOCKET`, `SECRET_CHIP_NAME` | `/run/systemd/io.systemd.Credentials`, `cordelia-secrets` | 2 |
 | `SECRET_OPENER_OF_A_DEVICE`, `SECRET_OPENER_OF_THE_PERSON` | 1, 2 | 3 |
@@ -123,7 +137,7 @@ No label begins another, nor any label in `protocol.rs` today.
 
 ## 3. The threat
 
-It gets its number when it is built.
+It is T35 in the threat model, with the tests of what slice 1 built. The chip's part of it comes with slice 2.
 
 | Who | What they can try | What must hold |
 |---|---|---|
@@ -161,7 +175,7 @@ On 24 December 2026, by throwaway programs that are not in the repository. The c
 
 The first comes out together with slice 3 of decision 2026-12-22 (secrets), which makes `:secrets` sync (rule 7). The others follow.
 
-1. **The records:** rules 1, 3 and 4, the phrase's seed, with vectors, and the judging at the door, in a carry and in a recovery's look. Its tests bring an older seal of one date at a higher revision, and an older value, junk and a delete by a carry and by a recovery. A value that a page made the device write again waits to be sent to that relay too.
+1. **The records:** rules 1, 3 and 4, the phrase's seed, with vectors, and the judging at the door, in a carry and in a recovery's look. Its tests bring an older seal of one date at a higher revision, and an older value, junk and a delete by a carry and by a recovery. A value that a page made the device write again waits to be sent to that relay too. **Built** (section 9).
 2. **The chip:** rule 2 on both systems, and `setup`. CI runs the Linux half on a software TPM. The release runs the Mac half where GitHub's machine has a Secure Enclave, and says so where it has none.
 3. **The use:** `set`, `rm`, a run, the words of each refusal, the rows for the leak check.
 4. **Removal and recovery.**
@@ -233,7 +247,7 @@ All read on 24 December 2026. "Seen" means that a program of ours did it (sectio
 
 ## 9. What the build of slice 1 settled
 
-The records and the judge were built on 30 December 2026 (`native_lock.rs`). Every byte is in data-formats.md §9.14, and `native-lock-test-vectors.json` has one of each.
+Slice 1 was built on 30 December 2026: first the records and the judge (`native_lock.rs` in `cordelia-crypto`), and then the doors (`native_lock.rs` in `cordelia-api`). Every byte is in data-formats.md §9.14, and `native-lock-test-vectors.json` has one of each.
 
 **A. The sizes.** The phrase's word is 138 bytes, and an opener's record 1,388. A value's is 212 bytes, and for each opener 1,182 and the value again: 3,878 bytes for one of 40 bytes on a laptop, a desktop and the phrase, and 42,436 for the most of everything. A removed name is 212.
 
@@ -245,8 +259,26 @@ The records and the judge were built on 30 December 2026 (`native_lock.rs`). Eve
 
 **E. An opener's key that anybody can sign for makes no opener,** though the phrase signed the word.
 
-**F. The last tie goes by the bytes.** Of two values with one date, one date of the word and one revision, the higher hash counts, as at any tie of an entry (2026-10-04, §2.3).
+**F. The judge asks no revision.** The rule had the higher revision count before the bytes. With I below a revision counts the entries of one key, so those of two keys say nothing beside each other. And a device that counts, and is no opener, can put any entry at any revision. So of two values with one date, and one date of the word, the higher hash counts.
 
 **G. A word that is dated more than a day ahead makes its value wait too.** A phrase that was typed on a machine with a wrong clock would else give an opener whose seals win every tie of a date. No `setup` could then seal those values to another opener.
 
 **H. The date is asked only of what would count.** What is earlier than what the device holds is earlier, whatever the clock says, and what it holds is not judged by the clock again. **With no agreed time nothing new counts.**
+
+**I. A revision says only which entry of one key is its last.** The draft had what counts stand at the highest revision, for the readers that go by it: the store, the carry, and the cut. The build has the store let go of what others signed under such a name that says another thing. Then every reader finds the value, and nothing has to stand above anything. A device writes above its own last entry alone.
+
+**J. When a device writes again.** Rule 4 has it. A trial with two devices whose clocks were 15 minutes apart wrote 1,000 entries in 1,000 rounds by the draft's rule, and one by this. A test runs random orders of three devices, two relays and a thief, with clocks up to 15 minutes apart. Each comes to rest, and every device and each relay alone has the value that counts. A thousand orders were run once.
+
+**K. Values and openers have places of their own.** A device holds 1,160 names of any kind in `:secrets`, and 136 above that for the lock's (`SECRETS_LOCKED_MAX`). At a change, 128 values go along, removed ones among them, and 8 openers, beside what goes along under other names. So neither pushes out the other. *Cost:* an opener that was stolen, with a device that counts, can set more values than that. Those held longest go along.
+
+**L. What a removed device set comes in with the phrase only where there is nothing** (section 7, item 1). The plain carry goes by the judge. Of what a removed device set under one name, the person is shown the one that counts, and takes that.
+
+**M. A copy of an old entry of one key.** A relay and a store keep the last entry of each key. Where two write with one key, a later value can stand below that key's last. It counts all the same, and the other makes way in the store.
+
+**N. No command, no route and no word yet.** A test writes a value as the later slices will, by `native_lock::keep`, which judges it as if it came from anywhere. What a relay had no room for is offered again, after a wait that doubles. Nobody is told of it before slice 3 has the words: `cordelia secret set` says whether a relay holds the value (rule 5).
+
+**O. Whose opener wrote a value decides at each door, and never who signed its entry.** A device that counts can sign an honest value again, and leave out from whom it has it. At a change the first device to carry a value signs it, and the others hold theirs back. So the only entry of an honest value at a relay can be a thief's, and the only entry of a thief's value an honest device's. By the signer, as for a file, a removal or a recovery would lose the one and bring in the other. "What a device signed" is therefore, for these names, the signature inside: for the cut, for a carry by command, for `--from`, and in a recovery's look.
+
+**P. The cut goes back from one value to the one before it,** for as long as the removed device's opener wrote them in its last ten minutes. **What another opener set over them stays:** who loses a laptop sets new values first, and then removes it. *Cost:* what a thief sets with the stolen opener of a device that is not removed is not cut.
+
+**Q. What a recovery left out is in the answer of its look** (`values_left_out`): the name, the date, the device, and whether an earlier value of another device came in. There `--from` brings nothing, since its one yes is for a name with no value: the person sets that value anew. The words for it come with slice 4.

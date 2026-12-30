@@ -1125,10 +1125,14 @@ signature  64   the writer's, over `cordelia v2 secret signed`, the hash of the
   `of` or `keeper` that a reader does not know is not refused: the phrase signed
   it.
 - **Of two that stand under one name,** the one with the later date counts, then
-  the one whose word is later, then the higher revision, and then the higher
-  hash of the bytes. An opener's record has the date of its word alone. One with
-  a date more than a day after the time that another node agreed to
-  (`SECRET_DATE_AHEAD_MAX_SECS`) does not count yet (`native_lock::judge`).
+  the one whose word is later, and then the one whose bytes have the higher
+  hash. The entry's revision says nothing of it. An opener's record has the date
+  of its word alone. One with a date more than a day after the time that another
+  node agreed to (`SECRET_DATE_AHEAD_MAX_SECS`) does not count yet
+  (`native_lock::judge`).
+- **A device's store keeps, of what other keys signed under such a name, only the
+  entries that say the value that counts.** Under any other name it keeps the
+  last entry of each key (§10.1).
 
 ---
 
