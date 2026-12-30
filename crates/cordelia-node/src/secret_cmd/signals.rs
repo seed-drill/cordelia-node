@@ -115,12 +115,12 @@ fn sent_by_the_system(info: &libc::siginfo_t) -> bool {
     info.si_code == libc::SI_KERNEL
 }
 
-/// macOS does not say so. It names the program that sent a signal, and none
-/// for a key at a terminal: [`Signals::next`] asks more.
+/// macOS does not say so. For a key at a terminal it names the program that
+/// drives the terminal, as it names any that sends a signal (seen on macOS
+/// 27.2.1): [`Signals::next`] goes by where this process stands.
 #[cfg(not(target_os = "linux"))]
-fn sent_by_the_system(info: &libc::siginfo_t) -> bool {
-    // SAFETY: the field is read of a whole `siginfo_t`.
-    unsafe { info.si_pid() == 0 }
+fn sent_by_the_system(_: &libc::siginfo_t) -> bool {
+    false
 }
 
 impl Signals {
@@ -139,8 +139,14 @@ impl Signals {
         Some(Signal {
             number,
             typed: matches!(number, libc::SIGINT | libc::SIGQUIT)
-                && by_the_system
-                && (cfg!(target_os = "linux") || in_the_foreground()),
+                && match cfg!(target_os = "linux") {
+                    true => by_the_system,
+                    // Nothing tells the two apart there, so in the foreground of
+                    // a terminal it counts as typed. *Cost:* one that a program
+                    // sends to this process there is not passed on. A terminate
+                    // is.
+                    false => in_the_foreground(),
+                },
         })
     }
 }
@@ -346,7 +352,11 @@ mod tests {
             unsafe { libc::raise(number) };
         }
         for number in CAUGHT.into_iter().filter(|n| *n != libc::SIGHUP) {
-            let typed = false;
+            // Where nothing tells the two apart, it goes by the terminal that the
+            // tests are run at.
+            let typed = !cfg!(target_os = "linux")
+                && matches!(number, libc::SIGINT | libc::SIGQUIT)
+                && in_the_foreground();
             assert_eq!(signals.next(), Some(Signal { number, typed }));
         }
         assert_eq!(exit_code(libc::SIGTERM), 143);
