@@ -440,57 +440,47 @@ fn dated(person: &Person, by: u8, word: u64, date: u64) -> Value {
     Value::Other(Native::removed(&opener, &word, TOKEN, date).unwrap())
 }
 
-/// Rule 4, each case: the date, then the writer's word, then the revision, and
-/// then the bytes.
+/// Rule 4, each case: the date, then the writer's word, and then the bytes.
 #[test]
-fn the_later_of_two_values_counts_whatever_its_revision() {
+fn the_later_of_two_values_counts() {
     let person = Person::with(1);
     let now = Some((START + 100) as i64);
-    let judged = |came: (&Value, u64), held: Option<(&Value, u64)>| {
-        let at = |(value, rev)| At { value, rev };
-        judge(&person.key, TOKEN, at(came), held.map(at), now)
-    };
+    let judged = |came: &Value, held: Option<&Value>| judge(&person.key, TOKEN, came, held, now);
     let (old, new) = (
         &dated(&person, 1, START, START + 1),
         &dated(&person, 2, START, START + 2),
     );
-    assert_eq!(judged((old, 1), None), Judged::Later);
-    // By the date, above and below.
-    for (one, other) in [(1, 1), (1, 9), (9, 1)] {
-        assert_eq!(judged((new, one), Some((old, other))), Judged::Later);
-        assert_eq!(judged((old, one), Some((new, other))), Judged::NotLater);
-    }
-    // Of one date, by the writer's word, above and below: what a `setup` sealed
-    // again counts over the seal from before it.
+    assert_eq!(judged(old, None), Judged::Later);
+    assert_eq!(judged(new, Some(old)), Judged::Later);
+    assert_eq!(judged(old, Some(new)), Judged::NotLater);
+    // Of one date, by the writer's word: what a `setup` sealed again counts over
+    // the seal from before it, and gives way to a value that was set meanwhile.
     let again = &dated(&person, 2, START + 5, START + 1);
-    for (one, other) in [(1, 1), (1, 9), (9, 1)] {
-        assert_eq!(judged((again, one), Some((old, other))), Judged::Later);
-        assert_eq!(judged((old, one), Some((again, other))), Judged::NotLater);
-        // And it gives way to a value that was set meanwhile.
-        assert_eq!(judged((new, one), Some((again, other))), Judged::Later);
-        assert_eq!(judged((again, one), Some((new, other))), Judged::NotLater);
-    }
-    // Of one date and one word's date, by the revision, and then one of the two
-    // on every device.
+    assert_eq!(judged(again, Some(old)), Judged::Later);
+    assert_eq!(judged(old, Some(again)), Judged::NotLater);
+    assert_eq!(judged(new, Some(again)), Judged::Later);
+    assert_eq!(judged(again, Some(new)), Judged::NotLater);
+    // Of one date and one word's date, one of the two on every device.
     let (one, two) = (
         &dated(&person, 1, START, START + 1),
         &dated(&person, 2, START, START + 1),
     );
-    assert_eq!(judged((one, 2), Some((two, 1))), Judged::Later);
-    assert_eq!(judged((one, 1), Some((two, 2))), Judged::NotLater);
-    let either = [
-        judged((one, 3), Some((two, 3))),
-        judged((two, 3), Some((one, 3))),
-    ];
+    let either = [judged(one, Some(two)), judged(two, Some(one))];
     assert!(either.contains(&Judged::Later) && either.contains(&Judged::NotLater));
-    // The very one that is held: only a higher revision of it is news.
-    assert_eq!(judged((one, 3), Some((one, 3))), Judged::NotLater);
-    assert_eq!(judged((one, 2), Some((one, 3))), Judged::NotLater);
-    assert_eq!(judged((one, 4), Some((one, 3))), Judged::Later);
+    // The very one that is held is no news.
+    assert_eq!(judged(one, Some(one)), Judged::NotLater);
+
+    // Of several that are held, the same one counts.
+    let first = usize::from(either[0] == Judged::NotLater);
+    assert_eq!(which_counts(&person.key, TOKEN, [one, two]), Some(first));
+    let all = [&Value::Delete, old, again, new, again, new];
+    assert_eq!(which_counts(&person.key, TOKEN, all), Some(3));
+    assert_eq!(which_counts(&person.key, TOKEN, [&Value::Delete]), None);
+    assert_eq!(which_counts(&person.key, TOKEN, []), None);
 }
 
-/// Rule 4: what no opener signed does not stand, above or below what is held,
-/// or where nothing is: an ordinary delete and a text among it.
+/// Rule 4: what no opener signed does not stand, whatever is held: an ordinary
+/// delete and a text among it.
 #[test]
 fn what_does_not_stand_is_judged_so_whatever_is_held() {
     let person = Person::with(2);
@@ -512,33 +502,23 @@ fn what_does_not_stand_is_judged_so_whatever_is_held() {
         // An opener's record is no value.
         Value::Other(person.records()[1].1.clone()),
     ];
-    let held = At {
-        value: &good,
-        rev: 5,
-    };
     for value in &junk {
-        for rev in [1, 5, 9] {
-            let came = At { value, rev };
-            for held in [None, Some(held)] {
-                let judged = judge(&person.key, TOKEN, came, held, now);
-                assert_eq!(judged, Judged::DoesNotStand, "{value:?} at {rev}");
-            }
+        for held in [None, Some(&good)] {
+            let judged = judge(&person.key, TOKEN, value, held, now);
+            assert_eq!(judged, Judged::DoesNotStand, "{value:?}");
         }
         // What is held and does not stand holds nothing back.
-        let above = At { value, rev: 9 };
-        assert_eq!(
-            judge(&person.key, TOKEN, held, Some(above), now),
-            Judged::Later
-        );
+        let judged = judge(&person.key, TOKEN, &good, Some(value), now);
+        assert_eq!(judged, Judged::Later);
     }
     // Another phrase's device judges none of it as its own.
     let other = identity(50).public_key();
-    assert_eq!(judge(&other, TOKEN, held, None, now), Judged::DoesNotStand);
+    assert_eq!(judge(&other, TOKEN, &good, None, now), Judged::DoesNotStand);
     // A name that is not the judge's.
     for name in ["github-token", "device/x", "done/x", "value", "opener"] {
         assert!(!is_judged(name));
         assert_eq!(
-            judge(&person.key, name, held, None, now),
+            judge(&person.key, name, &good, None, now),
             Judged::DoesNotStand
         );
     }
@@ -553,9 +533,7 @@ fn what_is_dated_more_than_a_day_ahead_does_not_count_yet() {
     let person = Person::with(1);
     let by = identity(1).public_key();
     let judged = |came: &Value, held: Option<&Value>, agreed: Option<i64>| {
-        let at = |value, rev| At { value, rev };
-        let held = held.map(|value| at(value, 1));
-        judge(&person.key, TOKEN, at(came, 2), held, agreed)
+        judge(&person.key, TOKEN, came, held, agreed)
     };
     let now = Some(START as i64);
     let not_yet = |date| Judged::NotYet { date, by };
@@ -594,13 +572,20 @@ fn what_is_dated_more_than_a_day_ahead_does_not_count_yet() {
         assert_eq!(judged(&good, None, agreed), not_yet(START));
         assert_eq!(judged(&at_most, Some(&good), agreed), not_yet(START + DAY));
     }
-    // This device's clock was set back a week: what it holds stands, and so
-    // does the same one at a higher revision, and what is earlier is earlier.
+    // This device's clock was set back a week: what it holds stands, and what is
+    // earlier is earlier. Of two that tie in both dates the one counts that
+    // counts anywhere: the dates are those of what it holds.
     let back = Some((START - 7 * DAY) as i64);
+    let twin = dated(&person, 2, START, START + DAY);
     for agreed in [back, None] {
-        assert_eq!(judged(&at_most, Some(&at_most), agreed), Judged::Later);
+        assert_eq!(judged(&at_most, Some(&at_most), agreed), Judged::NotLater);
         assert_eq!(judged(&good, Some(&at_most), agreed), Judged::NotLater);
         assert_eq!(judged(&at_most, Some(&good), agreed), not_yet(START + DAY));
+        let either = [
+            judged(&at_most, Some(&twin), agreed),
+            judged(&twin, Some(&at_most), agreed),
+        ];
+        assert!(either.contains(&Judged::Later) && either.contains(&Judged::NotLater));
     }
 }
 
@@ -621,17 +606,15 @@ fn an_openers_record_goes_by_the_date_in_its_word() {
     let (name, old) = made(START, 101);
     let (_, new) = made(START + 1, 102);
     let (_, ahead) = made(START + 2 * DAY, 103);
-    let judged = |name: &str, came: (&Value, u64), held: Option<(&Value, u64)>| {
-        let at = |(value, rev)| At { value, rev };
-        let now = Some(START as i64);
-        judge(&person.key, name, at(came), held.map(at), now)
+    let judged = |name: &str, came: &Value, held: Option<&Value>| {
+        judge(&person.key, name, came, held, Some(START as i64))
     };
-    assert_eq!(judged(&name, (&old, 1), None), Judged::Later);
-    assert_eq!(judged(&name, (&new, 1), Some((&old, 9))), Judged::Later);
+    assert_eq!(judged(&name, &old, None), Judged::Later);
+    assert_eq!(judged(&name, &new, Some(&old)), Judged::Later);
     // The one from before this device was set up anew does not come back.
-    assert_eq!(judged(&name, (&old, 9), Some((&new, 1))), Judged::NotLater);
+    assert_eq!(judged(&name, &old, Some(&new)), Judged::NotLater);
     assert_eq!(
-        judged(&name, (&ahead, 9), Some((&new, 1))),
+        judged(&name, &ahead, Some(&new)),
         Judged::NotYet {
             date: START + 2 * DAY,
             by: identity(1).public_key()
@@ -639,26 +622,26 @@ fn an_openers_record_goes_by_the_date_in_its_word() {
     );
     // In the phrase's slot it is none, nor is a delete one in its own.
     let phrase = SECRET_PHRASE_OPENER_NAME;
-    assert_eq!(judged(phrase, (&old, 1), None), Judged::DoesNotStand);
+    assert_eq!(judged(phrase, &old, None), Judged::DoesNotStand);
     assert_eq!(
-        judged(&name, (&Value::Delete, 9), Some((&old, 1))),
+        judged(&name, &Value::Delete, Some(&old)),
         Judged::DoesNotStand
     );
 }
 
 /// Whichever order the same entries come in, the same one is held at the end:
-/// ties of the date, of the word and of the revision among them, and junk.
+/// ties of the date and of the word among them, one that is dated ahead, and
+/// junk.
 #[test]
 fn the_same_one_counts_whichever_order_they_come_in() {
     let person = Person::with(1);
     let entries = [
-        (dated(&person, 1, START, START + 1), 9),
-        (dated(&person, 2, START, START + 2), 3),
-        (dated(&person, 1, START + 5, START + 2), 2),
-        (dated(&person, 2, START + 5, START + 2), 2),
-        (dated(&person, 3, START + 5, START + 2), 1),
-        (dated(&person, 3, START, START + 3 * DAY), 8),
-        (Value::Delete, 10),
+        dated(&person, 1, START, START + 1),
+        dated(&person, 2, START, START + 2),
+        dated(&person, 1, START + 5, START + 2),
+        dated(&person, 2, START + 5, START + 2),
+        dated(&person, 3, START, START + 3 * DAY),
+        Value::Delete,
     ];
     let now = Some(START as i64);
     let mut ends = std::collections::BTreeSet::new();
@@ -670,18 +653,15 @@ fn the_same_one_counts_whichever_order_they_come_in() {
             orders += 1;
             let mut held: Option<usize> = None;
             for n in order {
-                let at = |n: usize| At {
-                    value: &entries[n].0,
-                    rev: entries[n].1,
-                };
-                if judge(&person.key, TOKEN, at(*n), held.map(at), now) == Judged::Later {
+                let is_held = held.map(|n| &entries[n]);
+                if judge(&person.key, TOKEN, &entries[*n], is_held, now) == Judged::Later {
                     held = Some(*n);
                 }
             }
             ends.insert(held);
         },
     );
-    assert_eq!(orders, 5040);
+    assert_eq!(orders, 720);
     // One of the two that tie in all but their bytes.
     assert!(ends.len() == 1 && [Some(2), Some(3)].contains(ends.first().unwrap()));
 }

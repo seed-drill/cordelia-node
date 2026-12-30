@@ -465,13 +465,6 @@ pub fn is_judged(name: &str) -> bool {
     name.starts_with(SECRET_VALUE_PREFIX) || name.starts_with(SECRET_OPENER_PREFIX)
 }
 
-/// What an entry under a judged name holds, and at which revision.
-#[derive(Debug, Clone, Copy)]
-pub struct At<'a> {
-    pub value: &'a Value,
-    pub rev: u64,
-}
-
 /// What [`judge`] says of an entry that comes in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Judged {
@@ -479,11 +472,11 @@ pub enum Judged {
     /// nothing that stands. It is stored.
     Later,
     /// It stands, and what the device holds counts: that is later, or is the
-    /// very same at no lower a revision. It is not stored.
+    /// very same.
     NotLater,
     /// It would count, but for its date, which is more than a day ahead of the
-    /// agreed time. It is not stored. The status names it: `date` is the later
-    /// of its dates, and `by` says whose the opener is that wrote it.
+    /// agreed time. It is not stored. `date` is the later of its dates, and `by`
+    /// says whose the opener is that wrote it.
     NotYet { date: u64, by: [u8; 32] },
     /// No opener signed it, or it is of no form that this version knows, or it
     /// is for another name. Such is every text and every ordinary delete. It is
@@ -491,11 +484,12 @@ pub enum Judged {
     DoesNotStand,
 }
 
-/// What decides which of two records that stand under one name counts.
+/// A record that stands under its name.
 struct Standing {
-    /// The date, and then the date of the writer's word. An opener's record has
-    /// one date, that of its word.
-    dates: (u64, u64),
+    /// What decides which of two counts, the greater winning: the date, the
+    /// date of the writer's word, and the hash of the bytes. An opener's record
+    /// has one date, that of its word.
+    place: (u64, u64, Option<[u8; 32]>),
     /// Whose the opener is that wrote it.
     by: [u8; 32],
 }
@@ -515,21 +509,23 @@ fn standing(phrase_key: &[u8; 32], name: &str, value: &Value) -> Option<Standing
         }
     };
     Some(Standing {
-        dates: (date, word.date),
+        place: (date, word.date, value.hash()),
         by: word.whose,
     })
 }
 
-/// Judge an entry that comes in under `name` ([`is_judged`]), by whichever door
-/// (rule 4). `phrase_key` is the public key of the phrase that the device
-/// follows, `held` what counts on this device under that name, and `agreed` the
-/// time that another node agreed to, in seconds.
+/// Judge an entry that comes in under `name` ([`is_judged`]) with the value
+/// `came`, by whichever door (rule 4). `phrase_key` is the public key of the
+/// phrase that the device follows, `held` what counts on this device under that
+/// name, and `agreed` the time that another node agreed to, in seconds.
 ///
 /// - **Of two, the one with the later date counts.** Of two with one date, the
-///   one whose writer's word is later, then the one at the higher revision, and
-///   then the one whose bytes have the higher hash, as a tie is decided
-///   anywhere (decision 2026-10-04 §2.3). So any two devices that saw the same
-///   entries end with the same one, in whichever order they came.
+///   one whose writer's word is later, and then the one whose bytes have the
+///   higher hash. So any two devices that saw the same entries end with the same
+///   one, in whichever order they came.
+/// - **It goes by no revision.** A device that counts can put an old seal, or the
+///   very one that is held, at the highest revision that there is. Were that news,
+///   nobody could set the value again until the next change of devices.
 /// - **Neither date may be more than a day ahead** (`SECRET_DATE_AHEAD_MAX_SECS`)
 ///   of what would count here. A value whose writer's word is dated far ahead
 ///   would else win every tie, and no `setup` could seal it to a new opener.
@@ -538,27 +534,26 @@ fn standing(phrase_key: &[u8; 32], name: &str, value: &Value) -> Option<Standing
 pub fn judge(
     phrase_key: &[u8; 32],
     name: &str,
-    came: At<'_>,
-    held: Option<At<'_>>,
+    came: &Value,
+    held: Option<&Value>,
     agreed: Option<i64>,
 ) -> Judged {
-    let Some(stands) = standing(phrase_key, name, came.value) else {
+    let Some(stands) = standing(phrase_key, name, came) else {
         return Judged::DoesNotStand;
     };
-    let held = held.and_then(|held| Some((standing(phrase_key, name, held.value)?.dates, held)));
-    if let Some((dates, held)) = held
-        && stands.dates <= dates
-    {
-        let order = |at: At<'_>| (at.rev, at.value.hash());
-        return match stands.dates == dates && order(came) > order(held) {
-            true => Judged::Later,
-            false => Judged::NotLater,
-        };
+    let (date, word, _) = stands.place;
+    if let Some(held) = held.and_then(|held| standing(phrase_key, name, held)) {
+        if stands.place <= held.place {
+            return Judged::NotLater;
+        }
+        if (date, word) == (held.place.0, held.place.1) {
+            return Judged::Later;
+        }
     }
     let latest = agreed
         .and_then(|at| u64::try_from(at).ok())
         .map(|at| at.saturating_add(SECRET_DATE_AHEAD_MAX_SECS));
-    let date = stands.dates.0.max(stands.dates.1);
+    let date = date.max(word);
     match latest {
         Some(latest) if date <= latest => Judged::Later,
         _ => Judged::NotYet {
@@ -566,6 +561,22 @@ pub fn judge(
             by: stands.by,
         },
     }
+}
+
+/// Of `held`, each of which a device holds under `name`, the place of the one
+/// that counts, by the order of [`judge`]. Each was judged when it came, so no
+/// time is asked. `None` where none of them stands.
+pub fn which_counts<'a>(
+    phrase_key: &[u8; 32],
+    name: &str,
+    held: impl IntoIterator<Item = &'a Value>,
+) -> Option<usize> {
+    let places = held.into_iter().enumerate();
+    places
+        .filter_map(|(at, value)| Some((standing(phrase_key, name, value)?.place, at)))
+        // Of two that are one value, the first.
+        .max_by_key(|(place, at)| (*place, std::cmp::Reverse(*at)))
+        .map(|(_, at)| at)
 }
 
 #[cfg(test)]
