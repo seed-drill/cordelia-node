@@ -94,6 +94,31 @@ jobs:
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }} --bin cordelia
 
+      # The hardened runtime: macOS then loads no library into the program that
+      # its environment names (DYLD_INSERT_LIBRARIES). It takes no certificate:
+      # the program stays signed ad hoc, as the linker signs it. On the Mac that
+      # can run it, a library that says so is tried before and after. Before, it
+      # has to load, or the second try would prove nothing.
+      - name: Sign with the hardened runtime
+        if: runner.os == 'macOS'
+        run: |
+          bin=target/${{ matrix.target }}/release/cordelia
+          loads() { DYLD_INSERT_LIBRARIES="$RUNNER_TEMP/said.dylib" "$bin" --version; }
+          if ${{ matrix.native }}; then
+            echo '#include <stdio.h>
+            __attribute__((constructor)) static void said(void) { puts("a library was loaded"); }' \
+              > "$RUNNER_TEMP/said.c"
+            clang -dynamiclib -o "$RUNNER_TEMP/said.dylib" "$RUNNER_TEMP/said.c"
+            loads | grep 'a library was loaded'
+          fi
+          codesign --force --sign - --identifier ai.seeddrill.cordelia --options runtime "$bin"
+          codesign --verify --strict "$bin"
+          codesign --display --verbose=2 "$bin" 2>&1 | grep 'flags=.*runtime'
+          if ${{ matrix.native }} && loads | grep 'a library was loaded'; then
+            echo "::error::macOS still loads a library that the environment names"
+            exit 1
+          fi
+
       - name: Smoke test
         if: matrix.native
         run: target/${{ matrix.target }}/release/cordelia --version
