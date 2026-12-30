@@ -3081,7 +3081,7 @@ fn a_removal_says_what_to_do_and_reminds_where_it_was_made_until_a_yes() {
         for one in [
             "1. End every login of that device.",
             &format!("-accessor {ACCESSOR}\n"),
-            "Once it has ended, bao says: invalid accessor.",
+            "Look at each login before you end it: run its line with lookup in place of revoke.",
             "\n     github-token: mount secret, path github, field token\n",
             "\n     old-token: mount secret, path old, field token",
             also,
