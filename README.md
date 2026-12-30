@@ -772,14 +772,13 @@ looks for its value no more. Each of the two asks you at a terminal, and an
 agent has to ask you. `cordelia secret clear --help` says what the check does
 not find.
 
-If you lose a device, remove it, and then run `cordelia secret removed`. For
-each vault that the device used or may have used, it shows the logins to end, as
-commands to copy, the values to change, and the names to check. Do the logins
-first: until they are ended, whoever has the device can use them. You need a
-login that may end others. When you say yes that a vault is done, the status of
-all your devices shows it no more. A device that saw another login there goes on
-asking for that one. Cordelia cannot see your vault, so look there for any
-other login of that device. `cordelia secret logout` ends the login from the
+If you lose a device, remove it, and then run `cordelia secret removed`. It
+asks you to end every login of that device, and to change every value that its
+login could read. Do the logins first: until they are ended, whoever has the
+device can use them. You need a login that may end others. To help you, it shows
+the logins, as commands to copy, and the names that it knows of. Your vault can
+have more, so look there too. The device where you removed it reminds you, until
+you say there that all is done. `cordelia secret logout` ends the login from the
 device itself. Where it did not see the login end, it says so, and what to
 run.
 
