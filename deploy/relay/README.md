@@ -493,9 +493,17 @@ says so, and stops.
   database at a later schema version than its own names both versions,
   changes nothing, and stops: install the later version again. One from
   before 0.2.0-alpha.19 is refused the same way, as above.
+- **Before a step changes the database, the relay copies it,** to
+  `cordelia.db.before-<version>` beside it, with the new version in the name.
+  `cordelia status` has a line for the copy. The relay deletes it after 7 days
+  ([decision 2026-12-24](../../docs/decisions/2026-12-24-a-copy-before-a-step.md)).
+  It needs free room of the database's size for that week. Without that room
+  the relay starts with no copy, and its log says so. The relay starts later by
+  the time that the copy takes. A database of 1 GiB took 3 seconds on a fast
+  disk. On a slow one it is the time to read that much and write it.
 - **To go back to an earlier version,** set its pin, with the relay stopped,
-  and do one of two things to the data volume. Put back a copy of it that you
-  made before the upgrade, with the relay stopped. Or delete `cordelia.db`,
+  and do one of two things to the data volume. Delete `cordelia.db-wal` and
+  `cordelia.db-shm`, and rename the copy to `cordelia.db`. Or delete `cordelia.db`,
   `cordelia.db-wal` and `cordelia.db-shm` from it, and leave the rest: the
   relay then starts empty with its own key, and is filled again, as below.
 

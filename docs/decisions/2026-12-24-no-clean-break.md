@@ -107,10 +107,10 @@ Two things make the promise true:
 
 A later version may change the database, and an earlier one then refuses it. So a person can go back in one of two ways:
 
-- **With a copy of `~/.cordelia` made before the upgrade.** The device returns to that moment. The settings made since, the local history since, and what was not sent yet are lost. The memory files stay as they are. What the relays hold comes back from them.
+- **With the copy of the database that the node made before the upgrade changed it,** which it keeps for 7 days (decision 2026-12-24 (a copy before a step)), or with a copy of `~/.cordelia` that the person made. The device returns to that moment. The settings made since, the local history since, and what was not sent yet are lost. The memory files stay as they are. What the relays hold comes back from them.
 - **Without a copy.** The device starts afresh, with a new key, and must be added again. The memory files stay.
 
-Today the person makes that copy by hand. A later version that changes the database keeps one itself for 7 days, of the database alone (decision 2026-12-24 (a copy before a step)).
+The versions up to `v0.2.0-beta.1` make no copy: there the person makes it by hand.
 
 ## 5. What it costs
 

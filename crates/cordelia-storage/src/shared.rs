@@ -228,9 +228,13 @@ pub fn hold(
 }
 
 /// The channel of row `id` is now in `state`, at `now`. Dropped or moved
-/// from, it is noted when it left, once.
+/// from, it is noted when it left, once, and the copy from before an upgrade
+/// goes (decision 2026-12-24 (a copy before a step), rule 3).
 pub fn set_state(conn: &Connection, id: i64, state: State, now: i64) -> Result<(), CordeliaError> {
     let left = matches!(state, State::Dropped | State::Moved).then_some(now);
+    if left.is_some() {
+        crate::before_step::taken_away(conn);
+    }
     conn.execute(
         "UPDATE shared_channels SET state = ?2,
              left_at = CASE WHEN ?3 IS NULL THEN NULL ELSE COALESCE(left_at, ?3) END

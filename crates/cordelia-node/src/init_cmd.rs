@@ -11,7 +11,7 @@ pub(crate) fn from_a_later_version(db_path: &std::path::Path, found: u32, own: u
         "the database at {} is from a later version of Cordelia. It is at schema version \
          {found}. This is Cordelia {}, which knows schema version {own} and none after. Nothing \
          was changed. Install the later version again. Or, to go back to this version, put back \
-         a copy of the data directory from before that one ran.",
+         the database from before that one ran.",
         db_path.display(),
         env!("CARGO_PKG_VERSION"),
     )
@@ -61,10 +61,24 @@ pub(crate) fn data_dir_of(db_path: &std::path::Path) -> &std::path::Path {
     db_path.parent().unwrap_or(db_path)
 }
 
-/// Open the node's database, as a command that opens it itself does, with
-/// the schema's steps run, and set on the connection, before they run,
-/// what a node of the role that `config` gives keeps
-/// ([`keeps_secure_delete`]). **A database from a later version is
+/// What a command says of a database that this version is to change, and that
+/// the node did not start on yet (decision 2026-12-24 (a copy before a step),
+/// rule 1): that nothing was changed, and how the node is started, on the
+/// system named.
+pub(crate) fn a_step_is_the_nodes(db_path: &std::path::Path, os: &str) -> String {
+    format!(
+        "The database at {} is still as an earlier version of Cordelia left it. The node changes \
+         it when it starts, and this command changed nothing. {}",
+        db_path.display(),
+        cordelia_api::commands::start_says(os)
+    )
+}
+
+/// Open the node's database, as a command that opens it itself does, and set
+/// on the connection what a node of the role that `config` gives keeps
+/// ([`keeps_secure_delete`]). A new one is made. **One that a step is to
+/// change is the node's to open first** ([`a_step_is_the_nodes`]), as the node
+/// alone keeps a copy of it. **A database from a later version is
 /// refused** (decision 2026-10-04 §10.1): the command names both
 /// versions, and changes nothing. **So is one from before alpha.19**
 /// (decision 2026-11-10 (older kind), rule 6), in that record's words.
@@ -73,8 +87,12 @@ pub(crate) fn open_database(
     config: &Config,
 ) -> anyhow::Result<rusqlite::Connection> {
     use cordelia_storage::StorageError;
-    match cordelia_storage::db::open_as(db_path, keeps_secure_delete(&config.network.role)) {
+    let personal = keeps_secure_delete(&config.network.role);
+    match cordelia_storage::db::open_for_a_command(db_path, personal) {
         Ok(conn) => Ok(conn),
+        Err(StorageError::StepToCome { .. }) => {
+            anyhow::bail!("{}", a_step_is_the_nodes(db_path, std::env::consts::OS))
+        }
         Err(StorageError::LaterVersion { found, own }) => {
             anyhow::bail!("{}", from_a_later_version(db_path, found, own))
         }
@@ -89,7 +107,9 @@ pub(crate) fn open_database(
 }
 
 /// Open the database as the node opens it when it starts (decision
-/// 2026-10-04 §10.1). One from a later version is refused, and so is one
+/// 2026-10-04 §10.1), with a copy made before a step changes it (decision
+/// 2026-12-24 (a copy before a step), rule 1). One from a later version is
+/// refused, and so is one
 /// from before alpha.19 (decision 2026-11-10 (older kind), rule 6), and
 /// one whose schema step did not finish is left at the step before (rule
 /// 9): a personal node then stays up, over a database of its own in
@@ -109,7 +129,8 @@ pub(crate) fn open_the_nodes_database(
     use cordelia_api::state::Held;
     let role = config.network.role.as_str();
     let secure_delete = keeps_secure_delete(role);
-    match cordelia_storage::db::open_as(db_path, secure_delete) {
+    let version = env!("CARGO_PKG_VERSION");
+    match cordelia_storage::db::open_at_start(db_path, secure_delete, version) {
         Ok(conn) => {
             if relay_entries::kept_by(p2p::Role::of(role)) {
                 cordelia_storage::db::automatic_checkpoint_off(&conn)?;

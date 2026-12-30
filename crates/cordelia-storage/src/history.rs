@@ -229,8 +229,9 @@ pub struct Swept {
 /// What starting history did ([`Store::start`]).
 #[derive(Debug)]
 pub enum Start {
-    /// History is off, and what was kept was removed, or could not be.
-    Off(std::io::Result<()>),
+    /// History is off, and what was kept was removed, or could not be:
+    /// whether there was anything.
+    Off(std::io::Result<bool>),
     /// History is on.
     On {
         store: Store,
@@ -336,11 +337,12 @@ impl Store {
         self.max_bytes
     }
 
-    /// History is turned off: remove what was kept under `home`.
-    pub fn turn_off(home: &Path) -> std::io::Result<()> {
+    /// History is turned off: remove what was kept under `home`. Says
+    /// whether there was anything.
+    pub fn turn_off(home: &Path) -> std::io::Result<bool> {
         match std::fs::remove_dir_all(home.join(DIR)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            removed => removed.map(|()| true),
         }
     }
 
@@ -1362,7 +1364,7 @@ mod tests {
         let Start::Off(removed) = Store::start(tmp.path(), 0, 1 << 20, at(31 * DAY)) else {
             panic!("history is off");
         };
-        removed.unwrap();
+        assert!(removed.unwrap());
         assert!(!tmp.path().join(DIR).exists());
 
         // A file where the directory would go.
@@ -1394,10 +1396,10 @@ mod tests {
         keep(&s, "a.md", Some("x"), at(2));
 
         assert!(Store::new(tmp.path(), 0, 1 << 20).is_none());
-        Store::turn_off(tmp.path()).unwrap();
+        assert!(Store::turn_off(tmp.path()).unwrap());
         assert!(!tmp.path().join(DIR).exists());
         // Off where there was never any is not an error.
-        Store::turn_off(tmp.path()).unwrap();
+        assert!(!Store::turn_off(tmp.path()).unwrap());
     }
 
     /// A store whose directory cannot be made keeps nothing and says so,

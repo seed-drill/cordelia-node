@@ -2024,6 +2024,18 @@ rules 1 and 2), as it does everything that goes by age.
 (`ENTRY_CHANNEL_UNUSED_DAYS`). Chosen with that; no measurement behind it
 yet.
 
+#### COPY_BEFORE_A_STEP_SECS = 604,800 (7 days)
+
+**Rationale:** How long a node keeps the copy of its database from just before
+an upgrade changed it (decision 2026-12-24 (a copy before a step), rule 2). It
+is a person's way back, and it holds what the device had. So it is long enough
+to use a new version through one working week, and short beside the 30 and 90
+days after which the device itself forgets. The days are counted by a time that
+another node agreed to (`MAX_CLOCK_SKEW_SECS`), from the first such time after
+the copy was made. The hourly timer looks (`TOMBSTONE_GC_INTERVAL_SECS`).
+
+**Why 7:** the owner's ruling of 24 December 2026; no measurement behind it.
+
 #### The names in the personal channel
 
 `PERSONAL_NAME_PREFIX = "name/"`, `PERSONAL_ADDED_PREFIX = "added/"`,

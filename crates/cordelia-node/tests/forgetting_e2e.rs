@@ -233,3 +233,121 @@ fn a_channel_comes_back_after_a_move_as_the_prompts_say() {
     hands(&all, &alice, &desktop, "review");
     assert_eq!(channels_of(&desktop), ["plans", "review"]);
 }
+
+/// Put a copy of the database from before an upgrade beside `node`'s, whose 7
+/// days began `days` ago, or not yet.
+fn has_a_copy(node: &Node, days: Option<i64>) {
+    let at = node.data_dir().join("cordelia.db.before-9.9.9");
+    std::fs::write(&at, "what the node had").unwrap();
+    let since = match days {
+        Some(days) => std::time::SystemTime::now() - Duration::from_secs((days * DAY) as u64),
+        None => std::time::UNIX_EPOCH,
+    };
+    let file = std::fs::OpenOptions::new().write(true).open(&at).unwrap();
+    file.set_modified(since).unwrap();
+}
+
+/// What `cordelia status` on `node` says of the copy: its line, and what
+/// `--json` has of it.
+fn copy_said(node: &Node) -> (Option<String>, serde_json::Value) {
+    let said = node.cli(&["status"]);
+    let line = said.lines().find(|line| line.starts_with("  Copy:"));
+    let json: serde_json::Value = serde_json::from_str(&node.cli(&["status", "--json"])).unwrap();
+    (line.map(Into::into), json["database_copy"].clone())
+}
+
+/// The copy of the database from before an upgrade (decision 2026-12-24 (a
+/// copy before a step), rules 2 to 4), with a relay and two devices of one
+/// person.
+///
+/// - **By age.** A copy of 8 days stays on a node that reaches no other: its
+///   clock may be the one that is wrong. It goes, on a relay and on a device,
+///   once the two have agreed what time it is. The days of one that was just
+///   made begin then.
+/// - **The status** has one line of it, and `--json` the same, for as long as
+///   it is there: also where no node runs.
+/// - **With what is taken away:** `history drop` on that device alone, a
+///   renewal on each of them, and local history turned off.
+#[test]
+fn the_copy_from_before_an_upgrade_goes_after_7_days_and_with_what_is_taken_away() {
+    let mut relay = relay_started();
+    let mut laptop = device_started("laptop", &relay);
+    let mut desktop = device_started("desktop", &relay);
+    let words = makes_a_phrase(&laptop, "laptop");
+    adds(&laptop, &desktop, "desktop");
+    has_applied(&desktop, 1, &[&relay, &laptop, &desktop]);
+    assert_eq!(copy_said(&laptop), (None, serde_json::Value::Null));
+    for node in [&mut laptop, &mut desktop, &mut relay] {
+        node.stop();
+    }
+    has_a_copy(&relay, Some(8));
+    has_a_copy(&laptop, None);
+    has_a_copy(&desktop, Some(8));
+    let there = |node: &Node| node.data_dir().join("cordelia.db.before-9.9.9").exists();
+    let not_begun = "  Copy:      the database from before version 9.9.9, kept for 7 days from the \
+                     next connection. The README says how to go back.";
+    let says = copy_said(&laptop);
+    assert_eq!(says.0.as_deref(), Some(not_begun), "with no node");
+
+    // No relay is reached: nothing goes, and nothing begins.
+    laptop.start();
+    desktop.start();
+    for device in [&laptop, &desktop] {
+        wait_for("device healthy", &[device], 30, || healthy(device));
+    }
+    std::thread::sleep(Duration::from_secs(
+        cordelia_core::protocol::REPUSH_INTERVAL_SECS + 5,
+    ));
+    assert!(there(&desktop) && there(&relay));
+    let (line, json) = copy_said(&laptop);
+    assert_eq!(line.as_deref(), Some(not_begun));
+    assert_eq!(
+        (&json["before"], &json["until"]),
+        (&"9.9.9".into(), &serde_json::Value::Null)
+    );
+
+    // A relay is: the copy of 8 days goes from both, and the 7 days begin.
+    relay.start();
+    let all = [&relay, &laptop, &desktop];
+    wait_for("the copy of 8 days goes", &all, 120, || {
+        (!there(&desktop) && !there(&relay)).then_some(())
+    });
+    let until = wait_for("the 7 days begin", &all, 60, || {
+        copy_said(&laptop).1["until"].as_str().map(str::to_string)
+    });
+    let until = chrono::DateTime::parse_from_rfc3339(&until).unwrap();
+    let left = until.timestamp() - chrono::Utc::now().timestamp();
+    assert!((7 * DAY - 300..=7 * DAY).contains(&left), "{left}");
+    let line = copy_said(&laptop).0.unwrap();
+    assert!(
+        line.contains(&format!("kept until {}.", until.format("%Y-%m-%d"))),
+        "{line}"
+    );
+
+    // A drop of history is of this device alone.
+    has_a_copy(&desktop, None);
+    laptop.cli(&["history", "drop", "--all"]);
+    assert!(!there(&laptop) && there(&desktop));
+    assert_eq!(copy_said(&laptop), (None, serde_json::Value::Null));
+
+    // A renewal is of each device.
+    has_a_copy(&laptop, None);
+    let mut at = renews(&laptop, &["stays"], &words);
+    at.says("The change is made (change 2).");
+    drop(at);
+    assert!(!there(&laptop));
+    has_applied(&desktop, 2, &all);
+    assert!(!there(&desktop));
+
+    // Local history turned off drops what was kept. The next start drops
+    // nothing, and leaves a copy.
+    let config = std::fs::read_to_string(laptop.config()).unwrap();
+    std::fs::write(laptop.config(), format!("{config}\n[history]\ndays = 0\n")).unwrap();
+    for stays in [false, true] {
+        laptop.stop();
+        has_a_copy(&laptop, None);
+        laptop.start();
+        wait_for("laptop healthy", &[&laptop], 30, || healthy(&laptop));
+        assert_eq!(there(&laptop), stays);
+    }
+}

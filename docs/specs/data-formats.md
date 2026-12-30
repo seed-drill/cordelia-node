@@ -361,10 +361,17 @@ On startup:
 > schema step N"). A file with nothing in it, at step 0, is a new database.
 >
 > **The steps** (§2.1): a new database runs the baseline, and a database at
-> step 33 does not; then step 34 runs on either. Each runs in one
-> transaction with its change of version, and reads the version again inside
-> it: the node and a command each open the database, and two that open it at
-> one moment run a step once.
+> step 33 does not; then step 34 runs on either, and each step after it. All
+> that a database lacks run in one transaction, which reads the version again
+> inside it. So a start that is cut short leaves the database as the version
+> before had it, never between two steps, and two that open it at one moment run
+> a step once.
+>
+> **Only the node runs a step on a database that is there** (decision
+> 2026-12-24 (a copy before a step), rule 1). Just before, it copies the
+> database to `cordelia.db.before-<version>` beside it (`VACUUM INTO`, mode
+> 0600), and keeps the copy for 7 days (`COPY_BEFORE_A_STEP_SECS`). A command
+> that opens such a database refuses, and says how the node is started.
 
 ### 5.3 Migration v1 (Initial Schema)
 
@@ -380,9 +387,8 @@ If a future migration requires destructive changes, the release notes MUST state
 
 > **v1 status.** Step 34 is not additive: it drops the tables of the older
 > kind (§3). alpha.19 refuses a database at step 34 as one from a later
-> version, and changes nothing in it. This version makes no copy of the
-> database: to be able to go back, copy the data directory before the
-> upgrade (operations.md §10.5).
+> version, and changes nothing in it. Going back is by the copy that the node
+> keeps from before the steps (§5.2; operations.md §10.4).
 
 ---
 

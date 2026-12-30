@@ -86,6 +86,37 @@ pub fn open(path: &Path) -> Result<Connection, StorageError> {
 /// person's secret. One that is open to others already is set so once it
 /// was taken, with its log beside it.
 pub fn open_as(path: &Path, personal: bool) -> Result<Connection, StorageError> {
+    open_with(path, personal, schema::init_db)
+}
+
+/// [`open_as`], as the node of `version` opens its database when it starts:
+/// where a step is to change it, a copy is made first (decision 2026-12-24
+/// (a copy before a step), rule 1).
+pub fn open_at_start(
+    path: &Path,
+    personal: bool,
+    version: &str,
+) -> Result<Connection, StorageError> {
+    open_with(path, personal, |conn| {
+        crate::before_step::init_db(conn, version)
+    })
+}
+
+/// [`open_as`], as a command opens the database: one that a step is to change
+/// is refused, and nothing is changed ([`StorageError::StepToCome`]). The
+/// node alone makes the copy, so the node alone takes the step.
+pub fn open_for_a_command(path: &Path, personal: bool) -> Result<Connection, StorageError> {
+    open_with(path, personal, |conn| match schema::step_to_come(conn)? {
+        Some(found) => Err(StorageError::StepToCome { found }),
+        None => schema::init_db(conn),
+    })
+}
+
+fn open_with(
+    path: &Path,
+    personal: bool,
+    init_db: impl FnOnce(&Connection) -> Result<(), StorageError>,
+) -> Result<Connection, StorageError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -96,7 +127,7 @@ pub fn open_as(path: &Path, personal: bool) -> Result<Connection, StorageError> 
         secure_delete_on(&conn)?;
         full_flush_on(&conn)?;
     }
-    schema::init_db(&conn)?;
+    init_db(&conn)?;
     keep_private(path);
     Ok(conn)
 }
@@ -104,7 +135,7 @@ pub fn open_as(path: &Path, personal: bool) -> Result<Connection, StorageError> 
 /// Make the database's file, where there is none, for its owner alone,
 /// before SQLite would make it for others to read. SQLite gives the log
 /// beside it the same mode.
-fn make_private(path: &Path) -> Result<(), StorageError> {
+pub(crate) fn make_private(path: &Path) -> Result<(), StorageError> {
     let mut made = std::fs::OpenOptions::new();
     made.write(true).create_new(true);
     #[cfg(unix)]

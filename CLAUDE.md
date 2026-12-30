@@ -65,7 +65,7 @@ Comments cite a record by its date and section or rule: `decision 2026-10-04 §4
 - `2026-12-22-what-a-relay-keeps.md` (what a relay keeps): what a relay keeps and for how long, R1's retention period, and the warning at the cap.
 - `2026-12-23-the-local-api-on-a-socket.md` (socket): the local API is a Unix socket in the data directory, for the node's own user alone; no port, no address and no token.
 - `2026-12-23-what-a-device-forgets.md` (forgetting): what a device deletes, when, and by whose time.
-- `2026-12-24-a-copy-before-a-step.md` (a copy before a step): the node keeps one copy of its database for 7 days before an upgrade changes it. Accepted, not built.
+- `2026-12-24-a-copy-before-a-step.md` (a copy before a step): the node keeps one copy of its database for 7 days before an upgrade changes it. What takes something away from a device deletes it: `what_takes_something_away_is_listed` (cordelia-api) lists each route.
 - `2026-12-24-no-clean-break.md` (no clean break): read this before you change anything that two versions share. From beta.1 on no upgrade needs every device on the same day.
 - `2026-12-25-a-change-on-a-full-disk.md` (full disk): a device gives its relays a change that it could not keep, and its store's log keeps room for one.
 

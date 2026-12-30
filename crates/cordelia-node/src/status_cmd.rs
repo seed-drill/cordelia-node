@@ -55,6 +55,21 @@ pub(crate) fn holds_json(holds: &indicator::Holds) -> serde_json::Value {
     })
 }
 
+/// The line of the copy of the database from before an upgrade, for as long as
+/// it is there (decision 2026-12-24 (a copy before a step), rule 4): which
+/// version it is from before, and until when it is kept.
+pub(crate) fn copy_line(copy: &cordelia_storage::before_step::Copy) -> String {
+    let long = match copy.until() {
+        Some(at) => format!("until {}", cordelia_api::sharing::date_of(at)),
+        None => "for 7 days from the next connection".to_string(),
+    };
+    format!(
+        "  Copy:      the database from before version {}, kept {long}. The README says how to go \
+         back.",
+        copy.before
+    )
+}
+
 /// The hold of agents held for their person, where it holds: said on a
 /// line of its own, `Messages:`, and not under `Memory:` (decision
 /// 2026-10-25, rule 4).
@@ -197,6 +212,17 @@ pub(crate) fn cmd_status(
             if !status.facts.running {
                 out["running"] = serde_json::Value::Null;
             }
+        }
+        // The same as the plain status's line of it ([`copy_line`]).
+        if let Some(copy) = &status.copy {
+            let until = copy
+                .until()
+                .and_then(|at| chrono::DateTime::from_timestamp(at, 0));
+            out["database_copy"] = serde_json::json!({
+                "path": copy.path,
+                "before": copy.before,
+                "until": until.map(|at| at.to_rfc3339()),
+            });
         }
         if let Some(live) = &status.live {
             // Why the node is held up, where it is: by what, and why.
@@ -429,6 +455,9 @@ pub(crate) fn cmd_status(
             None => println!("{}", not_running_line(std::env::consts::OS)),
             Some(why) => println!("  Running:   not asked: {why}"),
         },
+    }
+    if let Some(copy) = &status.copy {
+        println!("{}", copy_line(copy));
     }
 
     Ok(())
@@ -675,6 +704,9 @@ pub(crate) struct GatheredStatus {
     /// `POST /api/v1/devices/list` from the running node, where it is a
     /// personal one: what it holds of its person.
     pub(crate) person: Option<serde_json::Value>,
+    /// The copy of the database from before an upgrade, as the data directory
+    /// has it, whether or not a node runs.
+    pub(crate) copy: Option<cordelia_storage::before_step::Copy>,
 }
 
 impl GatheredStatus {
@@ -698,6 +730,7 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
         not_asked: None,
         holds_the_lock: false,
         person: None,
+        copy: None,
     };
     let Ok(mut config) = Config::load(&config::expand_tilde(config_path)) else {
         return out;
@@ -708,6 +741,7 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
         return out;
     };
     out.facts.initialised = true;
+    out.copy = cordelia_storage::before_step::copy(&config.data_dir().join("cordelia.db"));
     out.device = encode_public_key(&identity.public_key()).ok();
 
     let timeout = std::time::Duration::from_secs(1);

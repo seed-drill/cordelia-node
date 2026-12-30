@@ -625,3 +625,134 @@ fn a_step_that_does_not_finish_holds_the_node_and_is_tried_at_the_next_start() {
         cordelia_storage::schema::SCHEMA_VERSION
     );
 }
+
+// ── The copy from before an upgrade ──────────────────────────────────
+
+/// Put a database as alpha.23 left one, at schema step 34, in the place of
+/// `node`'s, with settings of `megabytes` in it. Gives back its path.
+fn as_alpha_23_left_it(node: &Node, megabytes: usize) -> std::path::PathBuf {
+    let path = node.data_dir().join("cordelia.db");
+    for ending in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ending}", path.display()));
+    }
+    let conn = Connection::open(&path).unwrap();
+    cordelia_storage::schema::init_db_as_alpha_23(&conn).unwrap();
+    conn.execute_batch(&format!(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {megabytes})
+         INSERT INTO node_meta (key, value) SELECT 'filler.' || i, hex(randomblob(500000)) FROM n;
+         PRAGMA wal_checkpoint(TRUNCATE);"
+    ))
+    .unwrap();
+    path
+}
+
+/// The copy that this version makes of the database at `path`, by its name.
+fn copy_of(path: &Path) -> std::path::PathBuf {
+    path.with_file_name(format!("cordelia.db.before-{VERSION}"))
+}
+
+/// The step that the database at `path` is at, once it is seen to be whole
+/// and to have every one of its `megabytes` ([`as_alpha_23_left_it`]).
+fn step_of_whole(path: &Path, megabytes: i64) -> u32 {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let conn = Connection::open_with_flags(path, flags).unwrap();
+    let of = |sql: &str| -> String { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+    assert_eq!(of("PRAGMA integrity_check"), "ok");
+    let held = of("SELECT CAST(SUM(length(value)) AS TEXT) FROM node_meta
+                   WHERE key GLOB 'filler.*'");
+    assert_eq!(held, (megabytes * 1_000_000).to_string());
+    schema_version(&conn)
+}
+
+/// A node that is killed at any point, as it makes the copy or as it takes
+/// the steps, has its old database or the new one, and nothing between them.
+/// Where it has the new one, the copy is there and whole. Its next start ends
+/// with the new database and a whole copy of the old, and with nothing else
+/// (decision 2026-12-24 (a copy before a step), rule 1).
+#[test]
+fn a_node_that_is_killed_as_it_copies_or_steps_ends_with_a_whole_copy() {
+    use cordelia_storage::schema::{ALPHA_23_VERSION, SCHEMA_VERSION};
+    use std::time::{Duration, Instant};
+    const MB: usize = 40;
+    let mut relay = node("relay", "relay", None);
+    let path = as_alpha_23_left_it(&relay, MB);
+    let older = std::fs::read(&path).unwrap();
+    let copy = copy_of(&path);
+    let part = copy.with_file_name(format!("cordelia.db.before-{VERSION}.part"));
+    let mut killed_at = std::collections::BTreeSet::new();
+    for (seen, ms) in [
+        (&part, 0),
+        (&part, 15),
+        (&part, 60),
+        (&copy, 0),
+        (&copy, 2),
+        (&copy, 30),
+    ] {
+        for ending in ["", "-wal", "-shm", &format!(".before-{VERSION}")] {
+            let _ = std::fs::remove_file(format!("{}{ending}", path.display()));
+        }
+        std::fs::write(&path, &older).unwrap();
+        relay.start();
+        let until = Instant::now() + Duration::from_secs(60);
+        while !seen.exists() {
+            assert!(Instant::now() < until, "{}", relay.log_tail());
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        std::thread::sleep(Duration::from_millis(ms));
+        relay.crash();
+        let step = step_of_whole(&path, MB as i64);
+        assert!([ALPHA_23_VERSION, SCHEMA_VERSION].contains(&step), "{step}");
+        match copy.exists() {
+            true => assert_eq!(step_of_whole(&copy, MB as i64), ALPHA_23_VERSION),
+            false => assert_eq!(step, ALPHA_23_VERSION, "stepped, with no copy"),
+        }
+        killed_at.insert((copy.exists(), step));
+
+        relay.start();
+        wait_for("relay healthy", &[&relay], 60, || healthy(&relay));
+        relay.stop();
+        assert_eq!(step_of_whole(&path, MB as i64), SCHEMA_VERSION);
+        assert_eq!(step_of_whole(&copy, MB as i64), ALPHA_23_VERSION);
+        assert!(!part.exists());
+    }
+    eprintln!("killed with (a whole copy, the database at step): {killed_at:?}");
+    assert!(
+        killed_at.contains(&(false, ALPHA_23_VERSION)),
+        "{killed_at:?}"
+    );
+}
+
+/// With no room for the copy, a relay and a device take the steps and start
+/// all the same, and the log says that there is no copy (decision 2026-12-24
+/// (a copy before a step), rule 1). Here no file may grow past a megabyte,
+/// and the database has four. The status then has no line of it.
+#[cfg(unix)]
+#[test]
+fn with_no_room_for_a_copy_the_node_starts_and_says_that_there_is_none() {
+    for (name, role) in [("relay", "relay"), ("laptop", "personal")] {
+        let mut node = node(name, role, None);
+        let path = as_alpha_23_left_it(&node, 4);
+        start_on_a_full_disk(&mut node);
+        wait_for("the node is healthy", &[&node], 30, || healthy(&node));
+        assert_eq!(status_of(&node)["held"], serde_json::Value::Null);
+        let log = without_colour(&std::fs::read_to_string(node.log()).unwrap());
+        assert!(
+            log.contains(
+                "could not make a copy of the database from before this version: there is none, \
+                 and the upgrade goes on"
+            ),
+            "{log}"
+        );
+        assert!(!node.cli(&["status"]).contains("Copy:"));
+        node.stop();
+        assert_eq!(cordelia_storage::before_step::copy(&path), None);
+        assert_eq!(
+            step_of_whole(&path, 4),
+            cordelia_storage::schema::SCHEMA_VERSION
+        );
+        let beside = std::fs::read_dir(node.data_dir()).unwrap();
+        let names: Vec<_> = beside.map(|file| file.unwrap().file_name()).collect();
+        let left = |name: &std::ffi::OsString| name.to_string_lossy().contains(".before-");
+        assert!(!names.iter().any(left), "{names:?}");
+    }
+}

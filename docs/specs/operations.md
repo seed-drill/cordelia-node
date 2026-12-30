@@ -1134,23 +1134,27 @@ restarted) name the same commands.
 
 > **v1 status.** The upgrade to this version steps the database, and every
 > earlier version then refuses it as one from a later version, and changes
-> nothing. So going back needs a copy of the data directory, made before the
-> upgrade with the service stopped:
+> nothing. The node keeps a copy of the database from before the steps, for 7
+> days (decision 2026-12-24 (a copy before a step)): `cordelia status` has a
+> line for it, and `--json` has `database_copy`. To go back, with the service
+> stopped:
 >
 > ```bash
-> cp -a ~/.cordelia ~/.cordelia-before
+> cd ~/.cordelia
+> rm -f cordelia.db-wal cordelia.db-shm      # they are the changed database's
+> mv cordelia.db.before-<version> cordelia.db
 > ```
 >
-> The copy is the device itself (§10.5): keep it as you would keep the
-> device, and delete it once you will not go back.
+> Then install the earlier version, and start the service. The copy goes sooner
+> where something is taken away (rule 3 of that record): there is no way back
+> then.
 >
-> **Back to 0.2.0-alpha.27 or before,** with that copy: stop the service, move
-> `~/.cordelia` aside, put the copy in its place, and start the service. The
-> copy holds the earlier binary too, in `bin/`, and the token's file, which that
-> version does not start without. (Where `[api] token_path` names a file
-> elsewhere, that file is still there: the upgrade reads and removes none.) What
-> this device stored after the copy was made is not in it. The local API is then
-> on a TCP port again. A device with no copy has no way back. A relay has one
+> **Back to 0.2.0-alpha.27 or before** goes the same way. The file of the token,
+> which that version does not start without, is still in the data directory, or
+> where `[api] token_path` names it: the upgrade reads and removes none. The local
+> API is then on a TCP port again.
+>
+> A device with no copy has no way back. A relay has one
 > (`deploy/relay/README.md` §6).
 >
 > The short way below is for an upgrade that stepped no database.
@@ -1235,14 +1239,11 @@ copy of what the device held before that version: keys of the older
 channels, and text in the clear (removed lines of the index, the names and
 paths of memory files).
 
-**Going back.** This version makes no copy. Once it has stepped the
-database, every earlier version refuses it as one from a later version, and
-changes nothing. To be able to go back, copy the data directory, with the
-node stopped, before you install this version. The copy holds the device's key and
-the person secret: whoever has it can act as the device, so delete it once
-the new version runs. Going back is then the older
-binary and that copy put back in place of the data directory, with the node
-stopped (§10.4). A release before 0.2.0-alpha.9 that is started on the
+**Going back.** Once the node has stepped the database, every earlier version
+refuses it as one from a later version, and changes nothing. The node keeps a
+copy of the database from before the steps, for 7 days, and going back is by
+that (§10.4). A command never steps the database: it says that the node is to
+be started first. A release before 0.2.0-alpha.9 that is started on the
 database by mistake stops at its first write, with SQLite's words.
 
 ---
@@ -1266,7 +1267,8 @@ database by mistake stops at its first write, with SQLite's words.
 > | `another node runs on the data directory ...` | A data directory is one node's: the node that runs holds the lock on it. It is probably the service | `cordelia status` says whether one runs. Restart the service; do not start a second node. Or give this one a directory of its own. Nothing was changed |
 > | A command says `The running node does not listen on its socket` | The node that runs is of a version before the socket: it keeps the version it started with | Restart it, with the command that the message names |
 > | A command says `The socket ... belongs to another user of this machine` | A command asks only the node of its own user | Run it as the user that runs the node. Root is no exception |
-> | `the database at ... is from a later version of Cordelia than this one` | The database was stepped by a later version | Install the later version again; or put back a copy of the data directory made before that upgrade |
+> | `the database at ... is from a later version of Cordelia than this one` | The database was stepped by a later version | Install the later version again; or put back the copy from before that upgrade, `cordelia.db.before-<version>` (§10.4) |
+> | A command says `The database at ... is still as an earlier version of Cordelia left it.` | The node was not started since the upgrade. It keeps a copy of the database before it changes it, and a command does not | Start the node, as the message says |
 > | `This database is from a Cordelia before 0.2.0-alpha.19` | This version takes over only alpha.19's database (§10.5) | Install 0.2.0-alpha.19, start it once, then this version again; or start afresh, as the message says |
 > | `cordelia status` says `Problem:   the node cannot go on:` | The database is from a later version, or from before 0.2.0-alpha.19 | As the two rows above |
 
