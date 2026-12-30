@@ -627,7 +627,7 @@ never held, comes in only under **a word that the phrase signed:**
 
 ### 3.18 Sync, and a Node That Is Held Up
 
-> **v1 status.** `/api/v1/sync/{claude,map,unmap,status}`, per the
+> **v1 status.** `/api/v1/sync/{claude,map,unmap,never,status}`, per the
 > decision record of 2026-09-30 §4.5, with what the decision record of
 > 2026-10-04 §10.1 changes. `/api/v1/sync/seen` is gone, with the notice of
 > the folders that stopped syncing at an earlier version's first start, and
@@ -644,7 +644,19 @@ never held, comes in only under **a word that the phrase signed:**
   the device comes to hold the name by it, it carries the name first
   (decision 2026-10-04 §7.3), and the answer has what was carried under
   `carried`, in the form that `/api/v1/carry` answers.
-- **`sync/status`** answers, as `claude`, `map` and `unmap` do:
+- **`never`** changes the never-sync list, the folders and the names that
+  this device never syncs (cordelia-node#50). The body is `{"add": [...]}`,
+  `{"remove": [...]}` or `"clear"`. **`map` refuses what is on the list,**
+  whoever asks, and where the list cannot be read it refuses every folder. A
+  project whose own name is on the list is refused under another name too.
+  - An entry is `~` for home memory; a folder by its whole path, with every
+    folder in it; or a name, with every name under it. A `*` at the end
+    stands for any ending, and `*` alone for everything.
+  - A request is done whole or refused whole. To add what is there changes
+    nothing, so a bar can hand over a list of its own again.
+  - The list unmaps nothing. A folder on it that syncs goes on, and the
+    status is red (`never_syncs`, below).
+- **`sync/status`** answers, as `claude`, `map`, `unmap` and `never` do:
 
   | Field | What it is |
   |-------|------------|
@@ -652,6 +664,7 @@ never held, comes in only under **a word that the phrase signed:**
   | `all` | Always `false`: only the declared mappings sync |
   | `mappings` | The declared mappings, each a `folder` and a `name` |
   | `exclude`, `home`, `home_name` | The stored list of exclusions, which nothing reads to say what syncs; the switch for home memory; and the name that home memory syncs under, or last did |
+  | `never` | The never-sync list: `read`, false where this version cannot read it; its `entries`; and `syncs`, the mappings that it rules out. A node before 0.2.0-beta.2 does not give it |
   | `generation` | How many times the settings have changed since the node started. A report carries the generation it was made under |
   | `report` | The last cycle's report, once one has run: each folder that syncs, what was found and is not mapped (`unmapped`, each a found entry, below), and the cycle's errors |
   | `no_report_secs` | For how long the node has stored no report, by its own clock, which does not run while the machine sleeps: since the later of its start and the last report. A status says by it that the cycle has stalled |
@@ -674,7 +687,7 @@ never held, comes in only under **a word that the phrase signed:**
   | `needs_name` | Present and true where it can be mapped only under a name that a person gives it |
   | `home` | Present and true where it is the home directory's own folder |
   | `mapped` | Present and true where a mapping syncs it now. What a cycle's report lists as found never is |
-  | `why_not` | Why `map` would not sync it, in a word: `another_claude_dir`, `laid_out_by_hand`, `no_directory`, `home_not_set`, `outside_home`, `path_too_long`, `directory_gone`, `through_a_link`, `git_not_run` or `memory_elsewhere` |
+  | `why_not` | Why `map` would not sync it, in a word: `another_claude_dir`, `laid_out_by_hand`, `no_directory`, `home_not_set`, `outside_home`, `path_too_long`, `directory_gone`, `through_a_link`, `git_not_run`, `memory_elsewhere`, `never` (it is on the never-sync list) or `never_not_read` (that list cannot be read) |
   | `says` | Why not, or why a name is needed, in words |
 - **`GET /api/v1/status`** answers `status`; `version`, so that a command
   can tell a node of another version; `uptime_secs`; `peers_hot` and
@@ -739,6 +752,9 @@ never held, comes in only under **a word that the phrase signed:**
       2026-10-04 §2.3).
     - `no_phrase`: a folder is mapped, and this device has no recovery
       phrase yet.
+    - `never_syncs`: a folder syncs that is on this device's never-sync list
+      (§3.18). One hold for them all, with the command where there is one.
+    - `never_not_read`: this version cannot read that list.
     - `errors`: memory sync has an error.
     - `stalled`: memory sync has stopped reporting.
     - `conflicts`: a memory folder holds conflict copies.

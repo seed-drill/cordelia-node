@@ -510,6 +510,9 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
     // one: each with the note, said first.
     match &what {
         SyncCommand::Off | SyncCommand::Status => note_another_version(config_path),
+        SyncCommand::Never { what, clear, .. } if what.is_empty() && !clear => {
+            note_another_version(config_path)
+        }
         _ => refuse_another_version(config_path)?,
     }
     let set = |body: serde_json::Value| api_post(config_path, "/api/v1/sync/claude", body);
@@ -614,6 +617,16 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                 );
                 return Ok(());
             } else {
+                // What never syncs here is refused before any advice on how
+                // to map it. The node refuses it too.
+                let never = cordelia_api::never::Never::answered(&settings);
+                let ruled_out = |name: Option<&str>| {
+                    let by = never.rules_out(Some(&mapped_folder), name, Some(&home_dir))?;
+                    Some(anyhow::anyhow!(by.refuses(&mapped_folder, Some(&home_dir))))
+                };
+                if let Some(refused) = ruled_out(asked.as_deref()) {
+                    return Err(refused);
+                }
                 // `map` checks when it is run: it is not sent where it
                 // would sync another folder than one that was found
                 // (decision 2026-10-04 §10.1).
@@ -718,6 +731,9 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                         }
                     }
                 };
+                if let Some(refused) = ruled_out(Some(&name)) {
+                    return Err(refused);
+                }
                 let request = cordelia_api::types::SyncMapRequest {
                     folder: mapped_folder.clone(),
                     name: name.clone(),
@@ -774,6 +790,9 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                 }
                 return Ok(());
             }
+        }
+        SyncCommand::Never { what, not, clear } => {
+            return never_cmd::never(config_path, &what, not, clear);
         }
         SyncCommand::Unmap { folder } => {
             let settings = api_post(config_path, "/api/v1/sync/status", serde_json::json!({}))?;
@@ -900,6 +919,12 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                 // Mapping it is also what turns the setting on, in one
                 // step.
                 let name = before["home_name"].as_str().unwrap_or(HOME_NAME);
+                // No other name would help where the list has home memory.
+                let never = cordelia_api::never::Never::answered(&before);
+                let home = real_home();
+                if let Some(by) = never.rules_out(Some(&home_dir), Some(name), Some(&home)) {
+                    anyhow::bail!("{}", by.refuses(&home_dir, Some(&home)));
+                }
                 let request = cordelia_api::types::SyncMapRequest {
                     folder: home_dir.clone(),
                     name: name.into(),
@@ -980,7 +1005,8 @@ pub(crate) const ONLY_MAPPED_FOLDERS_SYNC: &str =
 /// What is said in the place of an exclusion, where one is asked for.
 pub(crate) const NOTHING_LEFT_TO_EXCLUDE: &str = "there is nothing to exclude. Only mapped folders \
     sync, and nothing changed. To stop the sync of a mapped folder: cordelia sync unmap \
-    <folder>. To sync one: cordelia sync map <folder>.";
+    <folder>. To sync one: cordelia sync map <folder>. To say what must never sync: cordelia sync \
+    never <folder>.";
 
 /// What a `sync` command asks for that is no more, where it does
 /// (decision 2026-10-04 §10.1): the words it is refused with, before
@@ -1356,8 +1382,19 @@ pub(crate) fn sync_status_since(
 /// ([`sync_status_since`]).
 pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow::Result<()> {
     let resp = sync_status_since(config_path, since)?;
+    // What never syncs here, last: it stands with sync off too.
+    let never = || {
+        let lines = never_cmd::list_lines(&resp, &real_home());
+        if !lines.is_empty() {
+            println!();
+        }
+        for line in lines {
+            println!("{line}");
+        }
+    };
     if resp["enabled"].as_bool() != Some(true) {
         println!("Sync is off. Run cordelia sync claude to turn it on.");
+        never();
         return Ok(());
     }
 
@@ -1476,6 +1513,7 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
         .into_iter()
         .find(|(folder, _)| *folder == home_dir)
         .map(|(_, name)| name);
+    let never_here = cordelia_api::never::Never::answered(&resp);
     let elsewhere: Vec<Vec<String>> = available
         .iter()
         .filter(|name| {
@@ -1484,7 +1522,10 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
                 .any(|u| u["name"].as_str() == Some(name.as_str()))
         })
         .map(|name| {
-            let command = if name == cordelia_sync::claude::HOME_NAME {
+            let ruled_out = never_here.rules_out(None, Some(name), None);
+            let command = if ruled_out.is_some() {
+                "it is on your never-sync list".to_string()
+            } else if name == cordelia_sync::claude::HOME_NAME {
                 home_memory_elsewhere(home_here.as_deref(), resp["home_name"].as_str())
             } else {
                 format!("cordelia sync map <folder> {}", shell_word(name))
@@ -1504,6 +1545,7 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
         println!();
         println!("Only mapped folders sync. Run cordelia sync map <folder> to sync one.");
     }
+    never();
     for e in list(&report["errors"]) {
         println!("error: {}", named(&e));
     }

@@ -33,6 +33,7 @@ use serde::Serialize;
 use cordelia_core::claude_code::{FOLDER_NAME_MAX, folder_name};
 use cordelia_core::protocol::STREAM_TIMEOUT_SECS;
 
+use crate::never::{Never, RuledOut};
 use crate::types::SyncMapping;
 
 // ── Where Claude Code keeps the memory of a directory ────────────────
@@ -401,6 +402,63 @@ pub fn memory_root_is_assumed(cwd: &Path) -> bool {
     }
 }
 
+/// The name that the git remote of `cwd` gives it ([`normalize_remote`]),
+/// with git given until `deadline`: `None` where git has not answered by
+/// then, and `Some(None)` where it is in no repository with a remote that
+/// other machines can name.
+pub fn remote_name_by(cwd: &Path, deadline: std::time::Instant) -> Option<Option<String>> {
+    let mut git = Command::new("git");
+    git.arg("-C").arg(cwd).args(["remote", "get-url", "origin"]);
+    let Ok(output) = git_output_by(&mut git, deadline)? else {
+        return Some(None);
+    };
+    if !output.status.success() {
+        return Some(None);
+    }
+    Some(normalize_remote(
+        String::from_utf8_lossy(&output.stdout).trim(),
+    ))
+}
+
+/// Normalise a git remote URL to `host/path`, so every clone of the same
+/// repository agrees whatever the transport: lowercased, no scheme, user,
+/// credentials, port, trailing `.git` or `/`. Local paths are not portable
+/// across machines and give `None`.
+///
+/// What it gives is a name in its one spelling
+/// (`cordelia_core::sync_name::tidy`), so a project's name typed for the
+/// never-sync list is the name the project is found under.
+pub fn normalize_remote(url: &str) -> Option<String> {
+    let url = url.trim();
+    let (host, path) = if let Some(rest) = url.split_once("://").map(|(_, r)| r) {
+        // scheme://[user[:pass]@]host[:port]/path
+        let (authority, path) = rest.split_once('/')?;
+        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        let host = host.split_once(':').map_or(host, |(h, _)| h);
+        (host, path)
+    } else if let Some((user_host, path)) = url.split_once(':') {
+        // scp-like: [user@]host:path (a Windows drive letter is not a host)
+        if user_host.contains('/') || user_host.len() == 1 {
+            return None;
+        }
+        let host = user_host.rsplit_once('@').map_or(user_host, |(_, h)| h);
+        (host, path)
+    } else {
+        return None;
+    };
+
+    if url.starts_with("file://") {
+        return None;
+    }
+    let name = cordelia_core::sync_name::tidy(&format!("{host}/{}", path.trim_matches('/')));
+    // A name is a host and a path. Tidied, it does not end in `/`, so
+    // where there is a `/` there is a path after it.
+    match name.split_once('/') {
+        Some((host, _)) if !host.is_empty() => Some(name),
+        _ => None,
+    }
+}
+
 /// The name Claude Code gives the folder for a directory
 /// (`/home/sam/Work` -> `-home-sam-Work`).
 pub fn claude_folder_name(dir: &Path) -> String {
@@ -579,6 +637,8 @@ pub struct Against<'a> {
     pub home: Option<&'a Path>,
     /// The mappings that are declared.
     pub mappings: &'a [SyncMapping],
+    /// What never syncs on this device.
+    pub never: &'a Never,
 }
 
 /// What a machine says of a directory. The node asks the disk and git
@@ -683,6 +743,9 @@ pub enum WhyNot {
     /// Claude Code keeps the memory of its directory with this one: a
     /// git repository that contains it.
     MemoryElsewhere(PathBuf),
+    /// A person ruled it out, or the never-sync list cannot be read
+    /// (cordelia-node#50).
+    Never(RuledOut),
 }
 
 impl WhyNot {
@@ -699,6 +762,8 @@ impl WhyNot {
             WhyNot::ThroughALink(_) => "through_a_link",
             WhyNot::GitNotRun => "git_not_run",
             WhyNot::MemoryElsewhere(_) => "memory_elsewhere",
+            WhyNot::Never(RuledOut::By(_)) => "never",
+            WhyNot::Never(RuledOut::NotRead) => "never_not_read",
         }
     }
 
@@ -735,6 +800,8 @@ impl WhyNot {
                 "Claude Code now keeps its memory with {}, a git repository that contains it",
                 root.display()
             ),
+            WhyNot::Never(RuledOut::By(_)) => "it is on your never-sync list".into(),
+            WhyNot::Never(RuledOut::NotRead) => "your never-sync list cannot be read".into(),
         }
     }
 }
@@ -768,7 +835,7 @@ impl WhyAName {
 }
 
 /// `path` as a person reads it: from `~` where it is under `home`.
-fn from_home(path: &Path, home: Option<&Path>) -> String {
+pub(crate) fn from_home(path: &Path, home: Option<&Path>) -> String {
     match home.and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
         Some(rest) => format!("~/{}", rest.display()),
@@ -799,7 +866,8 @@ fn from_home(path: &Path, home: Option<&Path>) -> String {
 ///    the folder that Claude Code names after that. So a directory that
 ///    was recorded through a link is asked by its real path here too: a
 ///    command printed for it would map the folder of the real path, which
-///    is another folder than the one that was found.
+///    is another folder than the one that was found. Last, the never-sync
+///    list rules the directory or the name out (cordelia-node#50).
 /// 3. **The name:** it has none, or one that cannot be mapped, or one
 ///    that another folder is mapped under. It can then be mapped under a
 ///    name that a person gives it.
@@ -854,6 +922,13 @@ pub fn would_map(asked: &Asked, against: &Against, machine: &dyn Machine) -> Map
         None => return Maps::No(WhyNot::GitNotRun),
         Some(root) if root != directory => return Maps::No(WhyNot::MemoryElsewhere(root)),
         Some(_) => {}
+    }
+    let shown = directory.to_string_lossy();
+    if let Some(by) = against
+        .never
+        .rules_out(Some(&shown), asked.name, against.home)
+    {
+        return Maps::No(WhyNot::Never(by));
     }
     if directory == home {
         return Maps::Yes(How::Home);
@@ -1148,8 +1223,49 @@ mod tests {
             claude_dir: Path::new(CLAUDE),
             home: home.map(Path::new),
             mappings,
+            never: &Never::Read(Vec::new()),
         };
         would_map(&asked, &against, machine)
+    }
+
+    /// A folder that was found and is on the never-sync list is carried
+    /// with no directory to map and with the reason, so no menu offers it
+    /// (cordelia-node#50): by its directory, by its name, and where the
+    /// list cannot be read.
+    #[test]
+    fn what_never_syncs_is_not_offered() {
+        let machine = Said::default();
+        let entry = |directory: &str, name: Option<&str>, never: &Never| {
+            let folder = folder_of(directory);
+            let asked = Asked {
+                folder: Path::new(&folder),
+                directory: Some(Path::new(directory)),
+                name,
+            };
+            let against = Against {
+                claude_dir: Path::new(CLAUDE),
+                home: Some(Path::new(HOME)),
+                mappings: &[],
+                never,
+            };
+            Entry::of(&asked, &against, &machine)
+        };
+        let list = |on: &str| Never::Read(vec![on.to_string()]);
+        let app = "/home/sam/client/app";
+        let its_name = Some("github.com/client-co/app");
+        for (directory, name, never, why) in [
+            (app, None, list("/home/sam/client"), Some("never")),
+            (app, its_name, list("github.com/client-co"), Some("never")),
+            (HOME, Some("~"), list("~"), Some("never")),
+            (app, None, Never::NotRead, Some("never_not_read")),
+            (app, its_name, list("~"), None),
+            (app, None, list("github.com/client-co"), None),
+        ] {
+            let entry = entry(directory, name, &never);
+            assert_eq!(entry.why_not, why, "{entry:?}");
+            assert_eq!(entry.mappable, why.is_none(), "{entry:?}");
+            assert_eq!(entry.cwd.is_some(), why.is_none(), "{entry:?}");
+        }
     }
 
     /// The one function, for a folder that Claude Code named after its
@@ -1728,6 +1844,7 @@ mod tests {
                 claude_dir: Path::new(CLAUDE),
                 home: Some(Path::new(HOME)),
                 mappings: &mapped,
+                never: &Never::Read(Vec::new()),
             };
             Entry::of(&asked, &against, &machine)
         };

@@ -49,6 +49,7 @@ use std::time::{Duration, Instant};
 
 use cordelia_api::at_relays::{self, Stands};
 use cordelia_api::names as said_names;
+use cordelia_api::never::Never;
 use cordelia_api::person::{self, PersonError};
 use cordelia_api::publish::{self, OtherSource, PlannedAgainst, Published, Write};
 use cordelia_api::state::{AppState, Kept};
@@ -331,6 +332,9 @@ pub struct Mapping {
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub mappings: Vec<Mapping>,
+    /// What never syncs on this device: none of it is listed as a folder
+    /// that can be mapped.
+    pub never: Never,
     /// The Claude Code directory sync is on for; `None` when sync is off.
     pub dir: Option<String>,
     /// How many times the settings had changed when these were read. Both
@@ -350,6 +354,7 @@ impl Settings {
             mappings: json(meta::SYNC_CLAUDE_MAPPINGS)?
                 .and_then(|j| serde_json::from_str(&j).ok())
                 .unwrap_or_default(),
+            never: Never::stored(&db)?,
             dir: json(meta::SYNC_CLAUDE_DIR)?,
             generation: state.sync_control.generation_under(&db),
         })
@@ -726,6 +731,7 @@ impl ClaudeAdapter {
             // A node whose `HOME` is not set is given an empty path.
             home: (!self.home.as_os_str().is_empty()).then_some(self.home.as_path()),
             mappings: &declared,
+            never: &settings.never,
         };
         for candidate in candidates {
             let name = candidate.project.as_ref().map(name_of);
@@ -6448,6 +6454,7 @@ mod tests {
                 claude_dir: &claude,
                 home: Some(&home),
                 mappings: &[],
+                never: &Never::Read(Vec::new()),
             };
             found::Entry::of(&asked, &against, &Looked { git })
         };

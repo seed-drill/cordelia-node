@@ -68,6 +68,30 @@ pub struct SyncMapRequest {
     pub home: bool,
 }
 
+/// A change of the never-sync list (cordelia-node#50): one of the three.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncNeverRequest {
+    /// Put these on it: folders by their whole paths, and names.
+    Add(Vec<String>),
+    /// Take these off it.
+    Remove(Vec<String>),
+    /// Empty it.
+    Clear,
+}
+
+/// The never-sync list, as a status says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct NeverStatus {
+    /// Whether the list could be read. Where it could not, no folder can
+    /// be mapped.
+    pub read: bool,
+    /// What is on it ([`crate::never`]).
+    pub entries: Vec<String>,
+    /// The mappings that it rules out: a folder on it that syncs.
+    pub syncs: Vec<SyncMapping>,
+}
+
 #[derive(Deserialize, Default)]
 pub struct SyncUnmapRequest {
     pub folder: String,
@@ -104,6 +128,8 @@ pub struct SyncStatusResponse {
     /// The list of exclusions that is stored, as a panel sent it:
     /// nothing reads it to say what syncs.
     pub exclude: Vec<String>,
+    /// What never syncs on this device.
+    pub never: NeverStatus,
     /// The switch for home memory, as it is stored.
     pub home: bool,
     /// The name home memory syncs under on this device, or last did: the

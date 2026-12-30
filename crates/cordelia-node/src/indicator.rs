@@ -115,6 +115,12 @@ pub struct Facts {
     pub other_version: bool,
     /// What the node says of this person's devices.
     pub devices: Devices,
+    /// The folders that the never-sync list rules out and that are mapped
+    /// all the same, each as a shell argument of `cordelia sync unmap`
+    /// (cordelia-node#50).
+    pub never_syncs: Vec<String>,
+    /// The never-sync list cannot be read, so nothing can be mapped.
+    pub never_not_read: bool,
     /// What the personal channel holds, from the last report that read
     /// it, with the device that signed each part where the node names it
     /// (decision 2026-10-19 §2). `None` where the report holds none.
@@ -822,6 +828,12 @@ fn held_says(by: &str) -> &'static str {
 /// 2026-11-10 (older kind), rule 9).
 const NO_PHRASE_SAYS: &str = "memory stays here because this device has no recovery phrase yet";
 
+/// What the line says where the never-sync list cannot be read
+/// (cordelia-node#50): what is on it, and whether it syncs, is not known.
+const NEVER_NOT_READ_SAYS: &str = "memory: this version cannot read your never-sync list, so no \
+                                   folder can be mapped. Update Cordelia on this device. If that \
+                                   does not help, run cordelia sync never.";
+
 /// What the line says of a device that was answered with a change that
 /// it could not apply.
 const NOT_APPLIED_SAYS: &str =
@@ -940,7 +952,9 @@ fn reset_command(channel: &str) -> String {
 /// 4. the device stands on a change of an old layout, and the person has
 ///    not renewed (decision 2026-12-16 (post-quantum seals), rule 12);
 /// 5. it follows no phrase, where something is mapped: nothing it holds
-///    syncs until a person acts;
+///    syncs until a person acts; and after it, a folder that syncs and is
+///    on the never-sync list, or that list where it cannot be read
+///    (cordelia-node#50);
 /// 6. sync errors, a file that could not be synced among them;
 /// 7. a cycle that has stalled;
 /// 8. conflict files;
@@ -1084,6 +1098,29 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
     if on {
         if f.stands == "no_phrase" && f.mapped > 0 {
             out.push(Holds::red("no_phrase", NO_PHRASE_SAYS));
+        }
+        // What must not leave this device does, or may (cordelia-node#50).
+        match f.never_syncs.as_slice() {
+            [] => {}
+            [folder] => {
+                let command = format!("cordelia sync unmap {folder}");
+                let says = format!(
+                    "memory: {folder} syncs, but it is on your never-sync list. To stop it, run \
+                     {command}."
+                );
+                out.push(Holds::red("never_syncs", says).ended_by(command));
+            }
+            folders => out.push(Holds::red(
+                "never_syncs",
+                format!(
+                    "memory: {} folders sync, but they are on your never-sync list. To see them, \
+                     run cordelia sync never.",
+                    folders.len()
+                ),
+            )),
+        }
+        if f.never_not_read {
+            out.push(Holds::red("never_not_read", NEVER_NOT_READ_SAYS));
         }
         if !f.errors.is_empty() {
             out.push(Holds::red("errors", "memory sync error"));
@@ -1965,7 +2002,7 @@ mod tests {
 
     /// Each thing of the red list, alone: what makes it, its word, and
     /// what the line says of it.
-    const RED: [(Edit, &str, &str); 13] = [
+    const RED: [(Edit, &str, &str); 15] = [
         (
             &|f| f.stands = "removed".into(),
             "stopped",
@@ -2011,6 +2048,18 @@ mod tests {
             &|f| f.stands = "no_phrase".into(),
             "no_phrase",
             "memory stays here because this device has no recovery phrase yet",
+        ),
+        (
+            &|f| f.never_syncs = vec!["~/client".into()],
+            "never_syncs",
+            "memory: ~/client syncs, but it is on your never-sync list. To stop it, run cordelia \
+             sync unmap ~/client.",
+        ),
+        (
+            &|f| f.never_not_read = true,
+            "never_not_read",
+            "memory: this version cannot read your never-sync list, so no folder can be mapped. \
+             Update Cordelia on this device. If that does not help, run cordelia sync never.",
         ),
         (
             &|f| f.errors = vec!["x".into()],
@@ -2219,6 +2268,32 @@ mod tests {
         );
     }
 
+    /// What the never-sync list rules out and syncs is red, with the one
+    /// command that stops it, or where more than one is, with where they
+    /// are listed (cordelia-node#50). With sync off nothing syncs.
+    #[test]
+    fn a_folder_on_the_never_sync_list_that_syncs_is_red() {
+        let one = |f: &mut Facts| f.never_syncs = vec!["~/'Client Work'".into()];
+        let shown_one = with(&one);
+        let command = Some("cordelia sync unmap ~/'Client Work'");
+        assert_eq!(shown_one.holds[0].command.as_deref(), command);
+        assert_eq!(shown_one.holds[0].acts, Acts::You);
+        let two = with(&|f| f.never_syncs = vec!["a".into(), "b".into()]);
+        assert_eq!(two.level, Some(Level::Red));
+        assert_eq!(
+            two.summary,
+            "memory: 2 folders sync, but they are on your never-sync list. To see them, run \
+             cordelia sync never."
+        );
+        assert_eq!(two.holds[0].command, None);
+        let off = with(&|f| {
+            one(f);
+            f.never_not_read = true;
+            f.sync_enabled = false;
+        });
+        assert_eq!(off.level, None);
+    }
+
     /// The order of the red list, and of the amber list after it
     /// (decision 2026-10-04 §10.1): with everything holding at once,
     /// each is listed in its place, and the line says the first.
@@ -2253,6 +2328,8 @@ mod tests {
             "stopped",
             "held",
             "planted",
+            "never_syncs",
+            "never_not_read",
             "errors",
             "stalled",
             "conflicts",
@@ -2273,7 +2350,7 @@ mod tests {
         red_with_no_phrase.retain(|what| *what != "planted");
         red_with_no_phrase[0] = "held";
         red_with_no_phrase[1] = "no_phrase";
-        assert_eq!(whats(&no_phrase)[..6], red_with_no_phrase);
+        assert_eq!(whats(&no_phrase)[..8], red_with_no_phrase);
         // Answered with a change that it could not apply, with nothing
         // else of the device's own: in the first place too.
         let not_applied = with(&|f| {
@@ -2440,7 +2517,15 @@ mod tests {
         }
         let mut cases: Vec<Case> = Vec::new();
         for (edit, what, _) in RED.iter().chain(AMBER.iter()) {
-            cases.push(you(*edit, what));
+            cases.push(match *what {
+                "never_syncs" => (
+                    Box::new(*edit),
+                    *what,
+                    Acts::You,
+                    Some("cordelia sync unmap ~/client"),
+                ),
+                what => you(*edit, what),
+            });
         }
         let renews: Case = (
             Box::new(|f: &mut Facts| f.devices.finish_update = true),

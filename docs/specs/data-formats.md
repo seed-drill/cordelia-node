@@ -1741,6 +1741,7 @@ nothing. A relay does not set it.
 | `sync.claude.mappings` | JSON array of declared mappings, `[{"folder": "/abs/path", "name": "..."}]` | Kept |
 | `sync.claude.home`, `sync.claude.home_name` | Whether home memory is off on this device, and the name that home memory syncs under or last did | Kept |
 | `sync.claude.exclude` | JSON array of the project names, and the folders, kept off this device while everything found synced. Only what is mapped syncs, so there is nothing left to exclude; what an older panel sends is still stored (decision §10.1, rule 5) | Kept |
+| `sync.never` | JSON array of the folders and names that never sync on this device, each as `cordelia sync never` writes it (cordelia-node#50). Anything else there is a list that cannot be read, and then no folder can be mapped. An older version ignores it | Kept |
 | `sync.claude.report` | JSON report of the last sync cycle, written again by each cycle | |
 | `sync.claude.last_change` | When a cycle last sent or received a memory (RFC 3339) | Kept: the sync loop writes it |
 | `sync.claude.activity` | JSON object, for each name that syncs, of when this device last received and last sent a memory under it | Kept: the sync loop writes it |

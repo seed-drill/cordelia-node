@@ -1770,6 +1770,138 @@ fn clone_at(home: &std::path::Path, rel: &str) -> PathBuf {
     repo
 }
 
+/// What never syncs on a device (cordelia-node#50, point 5), with the
+/// commands a person types and with the request that a menu or an agent
+/// sends: a folder with what is in it, a name, and home memory are mapped
+/// by nobody. A project whose own name is on the list is not mapped under
+/// another. What is found and on the list is offered to no menu. A folder
+/// that syncs and is put on the list goes on syncing, and the status is red
+/// until it is unmapped. The list outlives a restart. Taken off it, a
+/// folder maps again.
+#[test]
+fn what_is_on_the_never_sync_list_is_mapped_by_nobody() {
+    let mut laptop = node("laptop", "personal", None);
+    laptop.start();
+    wait_for("laptop healthy", &[&laptop], 30, || healthy(&laptop));
+    let home = laptop.home();
+    let folder = |rel: &str| {
+        let folder = home.join(rel);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(claude_folder(&home, &folder).join("a.md"), "a\n").unwrap();
+        folder
+    };
+    let (client, notes) = (folder("client/app"), folder("notes"));
+    let tools = clone_at(&home, "work/tools");
+    std::fs::write(claude_folder(&home, &tools).join("a.md"), "a\n").unwrap();
+
+    // With sync off, as a bar hands its own list over: all at once, and
+    // again with nothing changed. One that cannot stand changes nothing.
+    let handed = [
+        "sync",
+        "never",
+        "--",
+        "~",
+        "github.com/Seed-Drill/*",
+        "~/client",
+    ];
+    let said = laptop.refused(&["sync", "never", "~", "My Folder"]);
+    assert!(said.contains("Nothing changed."), "{said}");
+    let said = laptop.cli(&["sync", "never"]);
+    assert!(said.contains("is empty"), "{said}");
+    let said = laptop.cli(&handed);
+    assert!(
+        said.contains("from now on: ~/client, with every folder in it."),
+        "{said}"
+    );
+    let said = laptop.cli(&handed);
+    assert_eq!(
+        said.matches("Already on your never-sync list").count(),
+        3,
+        "{said}"
+    );
+    let said = laptop.cli(&["sync", "status"]);
+    assert!(
+        said.contains("Never synced on this device:\n  home memory\n"),
+        "{said}"
+    );
+    sync_on(&laptop);
+
+    // The commands, and the request itself.
+    for args in [
+        vec!["sync", "map", &path(&client), "app"],
+        vec!["sync", "map", &path(&tools)],
+        // Under another name than the one its remote gives it.
+        vec!["sync", "map", &path(&tools), "tools"],
+        vec!["sync", "home", "on"],
+        vec!["sync", "map", &path(&home), "--home"],
+    ] {
+        let said = laptop.refused(&args);
+        assert!(
+            said.contains("because your never-sync list has"),
+            "{args:?}: {said}"
+        );
+    }
+    for (folder, name, is_home) in [
+        (&client, "app", false),
+        (&tools, "tools", false),
+        (&home, "work-home", true),
+    ] {
+        let asked = serde_json::json!({ "folder": path(folder), "name": name, "home": is_home });
+        let (status, said) = laptop.post_told("/api/v1/sync/map", &asked);
+        assert_eq!(status, 400, "{said}");
+        assert!(said.to_string().contains("never-sync list"), "{said}");
+    }
+
+    // Nothing on the list is offered: each found folder that is on it is
+    // carried with no directory to map.
+    let found = wait_for("what was found", &[&laptop], 30, || {
+        let s = state(&laptop);
+        let found = s["sync"]["unmapped"].as_array().cloned()?;
+        (found.len() == 3).then_some(found)
+    });
+    for entry in &found {
+        let is_notes = entry["cwd"].as_str() == Some(&path(&notes));
+        assert_eq!(entry["mappable"], is_notes, "{entry}");
+        assert_eq!(entry["cwd"].is_string(), is_notes, "{entry}");
+        assert_eq!(entry["why_not"] == "never", !is_notes, "{entry}");
+    }
+
+    // A folder that syncs goes on when it is put on the list, and the
+    // status is red. It stays so after a restart, until it is unmapped.
+    laptop.cli(&["sync", "map", &path(&notes), "lab"]);
+    let said = laptop.cli(&["sync", "never", "lab"]);
+    assert!(
+        said.contains("To stop it: cordelia sync unmap ~/notes"),
+        "{said}"
+    );
+    laptop.stop();
+    laptop.start();
+    wait_for("laptop healthy again", &[&laptop], 30, || healthy(&laptop));
+    let red = |s: &serde_json::Value| {
+        let holds = s["holds"].as_array().cloned().unwrap_or_default();
+        holds.iter().any(|hold| {
+            hold["what"] == "never_syncs"
+                && hold["level"] == "red"
+                && hold["command"] == "cordelia sync unmap ~/notes"
+        })
+    };
+    let s = state(&laptop);
+    assert!(red(&s), "{s}");
+    assert_eq!(s["sync"]["mappings"].as_array().unwrap().len(), 1, "{s}");
+    laptop.cli(&["sync", "unmap", "lab"]);
+    assert!(!red(&state(&laptop)));
+    let said = laptop.refused(&["sync", "map", &path(&notes), "lab"]);
+    assert!(said.contains("cordelia sync never --not lab"), "{said}");
+
+    // Taken off, it maps. What is not an entry cannot be taken off.
+    let said = laptop.refused(&["sync", "never", "--not", "~/client/app"]);
+    assert!(said.contains("~/client/app is not an entry"), "{said}");
+    laptop.cli(&["sync", "never", "--not", "lab", "~/client/"]);
+    laptop.cli(&["sync", "map", &path(&notes), "lab"]);
+    laptop.cli(&["sync", "map", &path(&client), "app"]);
+    assert!(!red(&state(&laptop)));
+}
+
 /// A `git` that answers nothing, first in the path: `cordelia sync map`
 /// gives it as long as a stream is given and no more, kills it, and
 /// refuses. No other folder is taken in the place of the repository's:

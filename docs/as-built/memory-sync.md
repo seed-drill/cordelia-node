@@ -6,14 +6,21 @@ The adapter is `crates/cordelia-sync/src/claude.rs`; the commands are in
 
 ## Folders mapped
 
-**Only what you map syncs** (decision 2026-10-04 §10.1). There is no list of
-exclusions and no scan that picks folders for you. Turn it on with
-`cordelia sync claude`, then map a folder:
+**Only what you map syncs** (decision 2026-10-04 §10.1). No scan picks
+folders for you. Turn it on with `cordelia sync claude`, then map a folder:
 
 - `cordelia sync map <folder> [name]`: Claude's memory for the folder syncs under a name. A git project gets its name from its remote (`github.com/owner/repo`); another folder needs a name; your home directory needs `--home`, and its name is `~`.
 - The name is what your devices share. Map the same name on each device and the folders stay in step, whatever each machine calls its folder.
 - A mapped folder syncs exactly Claude Code's folder for it, `~/.claude/projects/<folder-slug>/memory` (`crates/cordelia-sync/src/discover.rs`). Claude Code keeps one memory per repository, so mapping any folder of a repository maps the whole repository.
 - `cordelia sync status` lists what syncs, memory folders found that do not, and names your other devices sync that this one does not. `unmap` leaves files where they are. `sync off` turns it all off.
+
+**What must never sync from a device** goes on its never-sync list, with
+`cordelia sync never <folder or name>` (`crates/cordelia-api/src/never.rs`).
+`map` then refuses it, in a menu, at a terminal and for an agent. A folder
+covers every folder in it, and a name every name under it. The list unmaps
+nothing: a folder on it that syncs shows red until you unmap it. Where the
+list cannot be read, no folder can be mapped. It is no lock: whoever can run
+`cordelia` as you can take an entry off.
 
 A device that follows no phrase has no secret and publishes nothing. Its
 files stay on the machine.

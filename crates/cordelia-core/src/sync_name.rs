@@ -1,10 +1,9 @@
 //! The one spelling of a name a folder syncs under.
 //!
-//! A name is written in three places: typed at the command line, sent to
-//! the node in a list of exclusions, and found from a git remote. All
-//! three tidy it with [`tidy`], so a name written in one is the name read
-//! in another: a project's name typed as an exclusion is the name that
-//! project is found under.
+//! A name is written in three places: typed at the command line, put on
+//! the never-sync list, and found from a git remote. All three tidy it
+//! with [`tidy`], so a name written in one is the name read in another: a
+//! project's name put on the list is the name that project is found under.
 
 /// `name` with one spelling: lower case, with nothing around it, and with
 /// no `.git` and no `/` at its end, however that was typed (`Repo.GIT`,

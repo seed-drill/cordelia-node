@@ -36,6 +36,7 @@ mod local_api;
 #[cfg(unix)]
 mod log_cut;
 mod msg_cmd;
+mod never_cmd;
 mod p2p;
 mod person_cmd;
 mod recover_cmd;
@@ -4059,6 +4060,7 @@ mod tests {
                 "fn stopped_says(",
                 "fn held_says(",
                 "const NO_PHRASE_SAYS",
+                "const NEVER_NOT_READ_SAYS",
                 "const NOT_APPLIED_SAYS",
                 "const NOT_READ_SAYS",
                 "const TAKES_NO_WRITE_SAYS",
@@ -4081,6 +4083,29 @@ mod tests {
                 "pub fn line(",
                 "pub fn bar(",
                 "pub fn ago(",
+            ],
+        ),
+        // The never-sync list (cordelia-node#50).
+        (
+            "cordelia-api/src/never.rs",
+            include_str!("../../cordelia-api/src/never.rs"),
+            &[
+                "pub const NOT_READ",
+                "pub fn entry(",
+                "impl RuledOut {",
+                "pub fn shown(",
+                "pub fn change(",
+            ],
+        ),
+        (
+            "cordelia-node/src/never_cmd.rs",
+            include_str!("never_cmd.rs"),
+            &[
+                "fn given(",
+                "fn covers_says(",
+                "pub(crate) fn list_lines(",
+                "fn syncs_all_the_same(",
+                "pub(crate) fn never(",
             ],
         ),
         // Shared channels and repositories (decision 2026-12-19 (one

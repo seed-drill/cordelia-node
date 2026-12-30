@@ -611,6 +611,18 @@ pub(crate) fn folder_facts(facts: &mut indicator::Facts, report: &serde_json::Va
     }
 }
 
+/// What the node says of its never-sync list, for the level
+/// (cordelia-node#50): it says itself which mappings the list rules out. A
+/// node that says nothing of a list has none.
+pub(crate) fn never_facts(facts: &mut indicator::Facts, never: &serde_json::Value) {
+    facts.never_not_read = never["read"] == false;
+    let syncs = never["syncs"].as_array().into_iter().flatten();
+    facts.never_syncs = syncs
+        .filter_map(|mapping| mapping["folder"].as_str())
+        .map(|folder| history_cmd::printable(&shell_arg(folder)))
+        .collect();
+}
+
 /// The strings of a list, where it is one.
 pub(crate) fn strings(v: &serde_json::Value) -> Vec<String> {
     v.as_array()
@@ -764,6 +776,7 @@ pub(crate) fn gather_status(config_path: &str) -> GatheredStatus {
         out.facts.no_report_secs = sync["no_report_secs"].as_u64();
         out.facts.errors = strings(&report["errors"]);
         folder_facts(&mut out.facts, report);
+        never_facts(&mut out.facts, &sync["never"]);
         out.sync = Some(sync);
     }
     // What the node holds of this person's devices (decision 2026-10-04
