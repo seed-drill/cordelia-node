@@ -36,6 +36,7 @@ use cordelia_storage::shared_messages as rows;
 use crate::at_relays::{Stands, stands};
 use crate::error::ApiError;
 use crate::lists::Do;
+use crate::members::Members;
 use crate::messages::{agent_of, cleaned, is_an_id};
 use crate::person::{PersonError, in_one, who_counts};
 use crate::sender::{self, Address, At, NotSent, Refused, Reply, Request};
@@ -620,7 +621,9 @@ fn read_in(
             .filter_map(|message| id_of(&message.id).ok()),
         |id| read_here.contains(id),
     );
-    let mut answer = said_of(conn, identity, &held, &found.row, &found.message, now)?;
+    let members = crate::following::list_of(conn, &found.row.channel)?;
+    let of = (&found.row, members.as_ref());
+    let mut answer = said_of(conn, identity, &held, of, &found.message, now)?;
     answer["thread"] = hex::encode(thread).into();
     answer["thread_count"] = in_thread.len().into();
     answer["thread_unread_by_a_person"] = unread_by_a_person.into();
@@ -632,12 +635,14 @@ fn read_in(
 
 /// What is said of a shown message of the channel of `row`: the channel's
 /// name and words, the message's ID, its sender in the one fixed form, of
-/// which kind, how long ago, and every field of it.
+/// which kind, how long ago, and every field of it. With the row is the
+/// channel's own list, where it has one, which gives a sender with no name of
+/// the person's one (decision 2026-10-10 §5.3, amended 30 December 2026).
 fn said_of(
     conn: &Connection,
     identity: &NodeIdentity,
     held: &crate::person::Held,
-    row: &Channel,
+    (row, list): (&Channel, Option<&Members>),
     message: &Shown,
     now: i64,
 ) -> Result<Value, PersonError> {
@@ -657,7 +662,7 @@ fn said_of(
         "channel": row.name,
         "words": sharing::channel_words(&row.channel),
         "id": hex::encode(&message.id),
-        "sender": sharing::sender_form(conn, held, &own, &message.signer)?,
+        "sender": sharing::writer_form(conn, held, &own, list, &message.signer)?,
         "kind": kind,
         "sent": message.sent,
         "ago_secs": now.saturating_sub(message.shown_at).max(0),
@@ -1177,6 +1182,10 @@ fn log_in(
             }
         }
         let read_here = rows::read_by_a_person(conn, row.id).map_err(PersonError::Storage)?;
+        // The channel's own list, as this device last read it: once for the
+        // channel, and never from the clone.
+        let list = crate::following::list_of(conn, &row.channel)?;
+        let list = list.as_ref();
         let mut messages = Vec::new();
         for message in &shown {
             if start.is_some_and(|start| message.shown_at < start || message.first_held < start) {
@@ -1188,16 +1197,18 @@ fn log_in(
             }
             let mut said = json!({
                 "id": hex::encode(id),
-                "sender": sharing::sender_form(conn, &held, &own, &message.signer)?,
+                "sender": sharing::writer_form(conn, &held, &own, list, &message.signer)?,
                 "ago_secs": now.saturating_sub(message.shown_at).max(0),
                 "shown_at": message.shown_at,
             });
             if at_a_terminal {
-                let full = said_of(conn, identity, &held, &row, message, now)?;
+                let full = said_of(conn, identity, &held, (&row, list), message, now)?;
                 for field in ["kind", "asks", "link", "body", "answers"] {
                     said[field] = full[field].clone();
                 }
-                said["label"] = json!(sharing::sender_label(conn, &held, &own, &message.signer)?);
+                let name = sharing::writer_name(conn, &held, &own, list, &message.signer)?;
+                said["label"] = json!(name.given);
+                said["list_label"] = json!(name.listed);
                 said["thread"] = hex::encode(thread_of(message)?).into();
             }
             messages.push(said);
@@ -1232,7 +1243,7 @@ fn log_in(
                 if key.key == own {
                     continue;
                 }
-                let form = sharing::sender_form(conn, &held, &own, &key.key)?;
+                let form = sharing::writer_form(conn, &held, &own, list, &key.key)?;
                 if let Some(first) = key.first_held {
                     keys.push(json!({
                         "form": form,

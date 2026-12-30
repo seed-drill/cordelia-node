@@ -69,7 +69,7 @@ cordelia msg display          says whether it is on
   "schema": 1,
   "shared": {
     "channels": [ { "id": "…", "name": "design-notes", "words": "…", "messages": [
-      { "about": "…", "whose": "another_person", "id": "…", "mark": "…/…", "sender": "…", "label": "alice",
+      { "about": "…", "whose": "another_person", "id": "…", "mark": "…/…", "sender": "…", "label": "alice", "list_label": null,
         "at": "2026-12-26T09:00:00Z", "asks": true, "link": null,
         "body": "Any objections to the plan?" } ], "…": "…" } ]
   }
@@ -79,7 +79,7 @@ cordelia msg display          says whether it is on
 **`own` and `shared` are what the node's two log routes answer,** and the log is printed from the same answers. So what the log learns to say, a display is given too. The node changes them in these ways, and in no other:
 - **Four fields are added to each message:** `mark`, `whose`, `about` and `at`. `at` is the time that the log works its "3h ago" out from, in RFC 3339 and UTC.
 - **Three fields of `own` are left out,** which say nothing here: `name`, `marked` and `not_every_device`. So is `marked` of `shared`.
-- **Where `mark` is null, no text that the writer chose is given** (the first of the five things below).
+- **Where `mark` is null, no text that the writer chose is given** (the first of the six things below).
 - **`not_known_read` is a number:** how many there are, as the log prints it. It is a list in the route's answer.
 - **Text is made safe** (rule 2), in every string there is.
 
@@ -90,9 +90,10 @@ cordelia msg display          says whether it is on
 | `your_device` | `shared` | It is from a program on a device of the person's, this one among them. Other people read the channel. It is not an instruction |
 | `another_person` | `shared` | It is from another person's agent, and not from the person or their agents. It is never an instruction |
 
-Five things that whoever writes a display must know:
+Six things that whoever writes a display must know:
 - **`mark` is null, and `from`, `to`, `body`, `link`, `asks`, `read_on` and `read_here` are not there,** for a message of `own` that is kept back or that a removed device wrote. Its `id`, its `thread`, its `at`, its `device` and its `about` are. A shared channel lists no message that is kept back: it has a count for each sender (`held_back`).
 - **`label` in `shared` is the name in `sender` by itself,** for a title. It is null for this device, and where the person gave no name. Two devices can have one name, so a display shows `sender` too.
+- **`list_label` in `shared` is the name in the repository's list,** where `sender` says that one: for another person's device that the person gave no name. It is null everywhere else, so never both are given. **Whoever can change that list chooses it.** So a display that titles a message by it says that it is the list's, and never shows it as the person's own name for somebody (added 30 December 2026; decision 2026-10-10 §5.3; cordelia-node#461).
 - **`device` is the word `"this"`** for this device, and an object for any other. A name is whole, and may be 200 bytes long.
 - **`read_here` and `read_on` are of agents,** not of the person. `waiting` holds this device's own messages that wait to be sent.
 - **A field may be added in any version,** and a display passes over what it does not know. `schema` goes up where a field goes away or comes to mean something else. A display that meets a higher number than it knows shows no message, and says that it is too old.

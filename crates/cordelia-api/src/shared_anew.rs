@@ -5530,14 +5530,8 @@ fn others_who_stay(
     let others = stay.iter().filter(|key| !devices.holds(key));
     for key in others.chain(kept.iter().filter(added_since)) {
         let in_the_list = followed.list.as_ref().and_then(|list| list.label_of(key));
-        let name = match (named(key), in_the_list) {
-            (Some(one), _) => sharing::quoted(&one.label),
-            (None, Some(label)) => format!(
-                "with no name from you, {} in the repository's list",
-                sharing::quoted(label)
-            ),
-            (None, None) => "with no name from you".into(),
-        };
+        let given = named(key).map(|one| one.label.as_str());
+        let name = sharing::name_part(given, in_the_list);
         // A list keeps its keys whoever named them. One that a device added
         // as the person's own stays only by its label.
         let by_a_list = followed.list.is_some() && !devices.holds(key);

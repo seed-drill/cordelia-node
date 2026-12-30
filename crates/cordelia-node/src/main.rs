@@ -4095,7 +4095,7 @@ mod tests {
                 "fn why_not_applied(",
                 "pub(crate) fn standing(",
                 "fn key_typed(",
-                "fn label_part(",
+                "pub(crate) fn name_part(",
                 "pub(crate) fn name_that_counts(",
                 "fn form_of(",
                 "fn another_persons(",

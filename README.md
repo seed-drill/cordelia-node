@@ -542,6 +542,10 @@ the status says what. It then also shows when your node read the list, at
 which commit, how old your clone's copy is, and when the next read is;
 and each member by label, in or not yet.
 
+A message from a member says your own name for that device. If you gave it
+none, it says six words of its key and the name in the list, and that the
+name is from the list: whoever can change the list chooses it.
+
 - When a merged pull request adds a device to the list, each device that
   follows the repository shows it in amber, once its clone has a list
   that names that device: with its label, and the commit its clone was at

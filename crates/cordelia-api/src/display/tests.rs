@@ -11,6 +11,7 @@ use cordelia_storage::messages::{self as held, Opened};
 
 use crate::at_relays::messages_channel;
 use crate::lists::Do;
+use crate::members_read::tests::{commit, follows_at, list_of};
 use crate::messages::taken_out;
 use crate::several::{Several, identity_of, state_of};
 use crate::shared::tests::{Shared, acts, bob, holds, member, message, row, says, stores};
@@ -451,18 +452,44 @@ fn each_message_says_whose_it_is() {
 /// called their own device, or another person's. It is null for this device,
 /// and for another person whom nobody named. A name with a quote in it comes
 /// as it was given.
+///
+/// The name in the repository's list is `list_label`, and never `label`: a
+/// display must be able to say whose word it is. It is null for the person's
+/// own devices, which the list names too, and where the person gave a name.
 #[test]
 fn a_shared_message_has_its_senders_name_by_itself() {
-    let (s, _, now) = of_each_kind();
-    let named = |body: &str| {
+    let (s, channel, now) = of_each_kind();
+    let named_by_both = |body: &str| {
         let read = read(&s, now).unwrap();
-        let message = saying(&read, body);
+        let message = saying(&read, body).as_object().unwrap().clone();
         let sender = message["sender"].as_str().unwrap().to_string();
-        (message["label"].clone(), sender)
+        (
+            message["label"].clone(),
+            message["list_label"].clone(),
+            sender,
+        )
     };
-    let (label, sender) = named("from another person");
-    assert_eq!(label, Value::Null);
+    let (label, listed, sender) = named_by_both("from another person");
+    assert_eq!((label, listed), (Value::Null, Value::Null));
     assert!(sender.ends_with(" with no name from you"), "{sender}");
+
+    let devices = [
+        (s.key(HERE), "bobs-laptop"),
+        (s.key(DESKTOP), "bobs-desktop"),
+        (member(1).public_key(), "desk"),
+    ];
+    let list = list_of(Some((&channel.id, &[])), &devices);
+    follows_at(&s, &list, &commit('a'), now);
+    let (label, listed, sender) = named_by_both("from another person");
+    assert_eq!((label, listed), (Value::Null, json!("desk")));
+    let whose = ") with no name from you, \"desk\" in the repository's list";
+    assert!(sender.ends_with(whose), "{sender}");
+
+    let named = |body: &str| {
+        let (label, listed, sender) = named_by_both(body);
+        assert_eq!(listed, Value::Null, "{sender}");
+        (label, sender)
+    };
     let (label, sender) = named("from this device");
     assert_eq!((label, &*sender), (Value::Null, "this device"));
     let (label, sender) = named("the desktop's");

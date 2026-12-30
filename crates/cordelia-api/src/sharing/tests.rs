@@ -28,6 +28,26 @@ fn card(seed: u8, keys: &[[u8; 32]]) -> Card {
     Card::from_bytes(&bytes).unwrap()
 }
 
+/// The one form of a name after a key's six words (decision 2026-10-10 §5.3,
+/// amended 30 December 2026). A name is cleaned and quoted, whoever gave it.
+/// The person's own stands alone, also where the list has one. The list's
+/// never stands without whose word it is: here it is made to look like the
+/// person's own, and stays inside its quotes.
+#[test]
+fn a_name_in_the_repositorys_list_never_stands_alone() {
+    assert_eq!(name_part(None, None), "with no name from you");
+    assert_eq!(name_part(Some("al\u{202e}ice"), None), "\"alice\"");
+    assert_eq!(name_part(Some("alice"), Some("desk")), "\"alice\"");
+    assert_eq!(
+        name_part(None, Some("desk\u{202e}")),
+        "with no name from you, \"desk\" in the repository's list"
+    );
+    assert_eq!(
+        name_part(None, Some("a\", named by you \"b")),
+        "with no name from you, \"a\\\", named by you \\\"b\" in the repository's list"
+    );
+}
+
 /// A share by `from` of `card` for `to`, made at `made`, in their share
 /// pair channel, at revision `rev`, under the name `name` (the share's own
 /// where `None`).

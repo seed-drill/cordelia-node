@@ -907,7 +907,7 @@ node that is held up refuses all three with `503`, `held_up`.
           "answers": null, "asks": true, "at": "2026-12-26T09:00:00Z",
           "body": "Any objections to the plan?", "id": "<32 hex>",
           "kind": "other", "label": "alice", "link": null,
-          "mark": "<64 hex>/<32 hex>",
+          "list_label": null, "mark": "<64 hex>/<32 hex>",
           "sender": "(six words) \"alice\"", "shown_at": 1798275600,
           "thread": "<32 hex>", "whose": "another_person" } ],
       "name": "design-notes", "not_messages": [], "refused": [],
@@ -935,6 +935,12 @@ node that is held up refuses all three with `503`, `held_up`.
   person called that device. It is null for this device, and where the person
   gave no name. Two devices can have one name, and `sender` has the words
   that tell them apart.
+- **`list_label`** in `shared` is the name that the repository's list gives
+  another person's device, where the person gave it none and the channel's own
+  list has one. `sender` is then `(six words) with no name from you, "desk" in
+  the repository's list`. It is null everywhere else, so never both are given.
+  Whoever can change that list chooses this name: a display says whose word it
+  is, and never shows it as `label` (decision 2026-10-10 §5.3).
 - **Text is made safe.** In a `body`, each character that could change how
   the text looks is an escape (`\u{202e}` as eight characters), but line
   feed and tab, and a `\` is two. In every other text such characters are
