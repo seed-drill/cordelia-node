@@ -149,6 +149,12 @@ must not answer its question.";
 pub const NOT_MARKED: &str =
     "The messages are not marked as read by a person. This did not run at a terminal.";
 
+/// What `log --read` says on standard error, after its first line, where
+/// its input or its output is not a terminal (decision 2026-12-26 (a
+/// display), rule 7): it asks the node nothing. An agent reads it, so it
+/// names no other way.
+pub const NOT_SHOWN: &str = "Nothing is shown. This did not run at a terminal.";
+
 /// What `allow` says on standard error, after its first line, where its
 /// input or its output is not a terminal (decision 2026-10-25, rule 2): it
 /// asks the node nothing.
@@ -1721,7 +1727,7 @@ fn of_the_log(posted: Posted) -> Posted {
     }
 }
 
-/// `cordelia msg log [--since <time>]` (decision 2026-10-09 §4.1, §4.2,
+/// `cordelia msg log [--since <time>] [--read]` (decision 2026-10-09 §4.1, §4.2,
 /// §7.2). It begins with the line that says it is a person's, whatever
 /// follows. It lists only the messages that no person has read on any
 /// device that counts (decision 2026-10-25, rule 1), as the node answers
@@ -1734,15 +1740,27 @@ fn of_the_log(posted: Posted) -> Posted {
 /// is not given, and inside `read`'s whole frame anywhere else
 /// ([`log_fence`]). With `-v` it also lists this device's own old messages
 /// that no agent is known to have read ([`not_known_read_list`]).
-pub fn log(config_path: &str, since: Option<&str>, verbose: bool) -> anyhow::Result<()> {
+///
+/// With `read` it lists the messages that a person has read, and only those
+/// (decision 2026-12-26 (a display), rule 7). It asks nothing and marks
+/// nothing, and it refuses where both ends are not terminals.
+pub fn log(
+    config_path: &str,
+    since: Option<&str>,
+    read: bool,
+    verbose: bool,
+) -> anyhow::Result<()> {
     written(&format!("{FOR_A_PERSON}\n"));
     // 2. What the command checks alone.
     let since = since.map(|text| since_given(text).unwrap_or_else(|line| refuse(&line)));
     // 3. The folder's agent, where it is not at a terminal, and then the
     // node.
-    let node = Node::of(config_path)?;
     let (input, output) = (std::io::stdin().is_terminal(), out::is_a_terminal());
     let at_a_terminal = input && output;
+    if read && !at_a_terminal {
+        refuse(NOT_SHOWN);
+    }
+    let node = Node::of(config_path)?;
     let fence = log_fence(input, output, verbose);
     let (folder, shown) = match at_a_terminal {
         true => (None, String::new()),
@@ -1753,7 +1771,7 @@ pub fn log(config_path: &str, since: Option<&str>, verbose: bool) -> anyhow::Res
         }
     };
     node.asked_first().unwrap_or_else(|line| refuse(&line));
-    let request = json!({ "folder": folder, "since": since, "mark": [] });
+    let request = json!({ "folder": folder, "since": since, "read": read, "mark": [] });
     let posted = node.post("/api/v1/messages/log", &request, node.answer_wait());
     let (status, answer) = match of_the_log(posted) {
         Posted::Answered(status, answer) => (status, answer),
@@ -1763,15 +1781,18 @@ pub fn log(config_path: &str, since: Option<&str>, verbose: bool) -> anyhow::Res
     if status != 200 {
         refuse(&refused_by(status, &answer, &shown, Does::Show));
     }
-    let (said, printed) = log_says(&answer, fence, marker);
+    let (said, printed) = match read {
+        true => (read_log_says(&answer, fence, marker), Vec::new()),
+        false => log_says(&answer, fence, marker),
+    };
     written(&said);
-    if verbose {
+    if verbose && !read {
         written(&not_known_read_list(&answer));
     }
     // The shared channels, after the person's own threads (decision
     // 2026-10-10 §5.1): with bodies only at a terminal.
     let shared_request =
-        json!({ "folder": folder, "terminal": at_a_terminal, "mark": Vec::<Value>::new() });
+        json!({ "folder": folder, "terminal": at_a_terminal, "read": read, "mark": [] });
     let posted = node.post("/api/v1/shared/log", &shared_request, node.answer_wait());
     let shared = match posted {
         Posted::Answered(200, shared) if shared["channels"].is_array() => shared,
@@ -1783,6 +1804,10 @@ pub fn log(config_path: &str, since: Option<&str>, verbose: bool) -> anyhow::Res
         // own threads are what it lists.
         _ => json!({ "channels": [] }),
     };
+    if read {
+        written(&read_shared_log_says(&shared, fence, marker));
+        return Ok(());
+    }
     let (shared_said, shared_printed) = shared_log_says(&shared, at_a_terminal, fence, marker);
     written(&shared_said);
     if !at_a_terminal {
@@ -1942,24 +1967,7 @@ pub fn shared_log_says(
     }
     out.push_str("\nShared channels on this device:\n");
     for channel in &channels {
-        let name = text(&channel["name"]);
-        let relays: Vec<String> = channel["relays"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(text)
-            .collect();
-        match relays.is_empty() {
-            true => out.push_str(&format!(
-                "\n\"{name}\" (channel {}):\n",
-                text(&channel["words"])
-            )),
-            false => out.push_str(&format!(
-                "\n\"{name}\" (channel {}), at {}:\n",
-                text(&channel["words"]),
-                relays.join(" and ")
-            )),
-        }
+        out.push_str(&shared_heading(channel));
         // The device's form says the name you gave it, or that it has
         // no name from you: nothing more is said of its name.
         for key in channel["keys"].as_array().into_iter().flatten() {
@@ -2031,22 +2039,78 @@ pub fn shared_log_says(
                 ));
                 continue;
             }
-            let asks = asks_said(message);
-            out.push_str(&format!(
-                "\nMessage {id} from {}, sent {ago}, in thread {}. {asks}\n",
-                text(&message["sender"]),
-                short(&text(&message["thread"]))
-            ));
-            let mut framed = message.clone();
-            framed["channel"] = channel["name"].clone();
-            out.push_str(&match fence {
-                Fence::Bare => fenced(&framed, &marker()),
-                Fence::Full => shared_framed(&framed, &marker()),
-            });
+            out.push_str(&shared_message_says(channel, message, fence, &marker()));
             printed.push((text(&channel["id"]), id));
         }
     }
     (out, printed)
+}
+
+/// The heading of a shared channel in `log`: its name, its words and its
+/// relays.
+fn shared_heading(channel: &Value) -> String {
+    let text = |value: &Value| cleaned(value.as_str().unwrap_or_default());
+    let (name, words) = (text(&channel["name"]), text(&channel["words"]));
+    let relays: Vec<String> = channel["relays"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(text)
+        .collect();
+    match relays.is_empty() {
+        true => format!("\n\"{name}\" (channel {words}):\n"),
+        false => format!(
+            "\n\"{name}\" (channel {words}), at {}:\n",
+            relays.join(" and ")
+        ),
+    }
+}
+
+/// One message of `channel` as `log` prints it at a terminal: the line that
+/// names its sender in the fixed form, and what it says, as `fence` says.
+fn shared_message_says(channel: &Value, message: &Value, fence: Fence, marker: &str) -> String {
+    let text = |value: &Value| cleaned(value.as_str().unwrap_or_default());
+    let mut framed = message.clone();
+    framed["channel"] = channel["name"].clone();
+    format!(
+        "\nMessage {} from {}, sent {}, in thread {}. {}\n{}",
+        text(&message["id"]),
+        text(&message["sender"]),
+        indicator::ago(message["ago_secs"].as_i64().unwrap_or(0)),
+        short(&text(&message["thread"])),
+        asks_said(message),
+        match fence {
+            Fence::Bare => fenced(&framed, marker),
+            Fence::Full => shared_framed(&framed, marker),
+        }
+    )
+}
+
+/// What `log --read` prints of the shared channels (decision 2026-12-26 (a
+/// display), rule 7): each channel under its heading, with the messages that
+/// a person has read here, and nothing else of it.
+pub fn read_shared_log_says(
+    answer: &Value,
+    fence: Fence,
+    mut marker: impl FnMut() -> String,
+) -> String {
+    let items = |of: &Value| of.as_array().cloned().unwrap_or_default();
+    let channels = items(&answer["channels"]);
+    if channels.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\nShared channels on this device:\n");
+    for channel in &channels {
+        out.push_str(&shared_heading(channel));
+        let messages = items(&channel["messages"]);
+        if messages.is_empty() {
+            out.push_str("  No message to show here.\n");
+        }
+        for message in &messages {
+            out.push_str(&shared_message_says(channel, message, fence, &marker()));
+        }
+    }
+    out
 }
 
 /// `--since` as the node is sent it, in RFC 3339: what `cordelia history`
@@ -2151,7 +2215,6 @@ pub fn log_says(
 ) -> (String, Vec<String>) {
     let text = |value: &Value| cleaned(value.as_str().unwrap_or_default());
     let mut out = String::new();
-    let mut printed = Vec::new();
     let threads = answer["threads"].as_array().cloned().unwrap_or_default();
     let already = answer["already_read"].as_u64().unwrap_or(0);
     let (whose, any) = match answer["name"].as_str() {
@@ -2171,74 +2234,8 @@ pub fn log_says(
         )),
         (false, _) => out.push_str(&format!("Messages of {whose} on this device:\n")),
     }
-    for thread in &threads {
-        out.push_str(&format!("\nThread {}:\n", short(&text(&thread["thread"]))));
-        for message in thread["messages"].as_array().into_iter().flatten() {
-            let id = text(&message["id"]);
-            let from = name_shown(message["from"].as_str().unwrap_or_default());
-            let on = match message["device"]["label"].as_str() {
-                Some(label) => format!("on {}", label_shown(label)),
-                None => "on this device".into(),
-            };
-            // Away from a terminal, a removed device's text is not
-            // printed: an agent there would read it as a request.
-            if message["signer_removed"] == true && answer["name"].is_string() {
-                out.push_str(&format!(
-                    "\nMessage {id} from {from} {on}.\n{FROM_A_REMOVED_DEVICE}\n\
-                     {SEEN_AT_A_TERMINAL}\n"
-                ));
-                continue;
-            }
-            if message["held_back"] == true {
-                out.push_str(&format!(
-                    "\nMessage {id} from {from} {on} waits. It shows when this device's hourly \
-                     limit has room.\n"
-                ));
-                continue;
-            }
-            let to = match message["to"].as_str() {
-                Some(to) => name_shown(to),
-                None => "every agent".into(),
-            };
-            let asks = asks_said(message);
-            let mut read_on: Vec<String> = message["read_on"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|label| format!("on {}", label_shown(label.as_str().unwrap_or_default())))
-                .collect();
-            if message["read_here"] == true {
-                read_on.push("here".into());
-            }
-            let read_by = match read_on.split_last() {
-                None => "Not read by an agent on any device.".to_string(),
-                Some((last, [])) => format!("Read by an agent {last}."),
-                Some((last, before)) => {
-                    format!("Read by an agent {} and {last}.", before.join(", "))
-                }
-            };
-            // The node lists no message that a person has read on any
-            // device that counts (decision 2026-10-25, rule 1), so the
-            // line need not say that no person has. The device's four
-            // words tell two devices of one label apart before a yes.
-            out.push_str(&format!(
-                "\nMessage {id} from {from} {} to {to}, {}. {asks} {read_by}\n",
-                on_device(&message["device"], true),
-                indicator::ago(message["ago_secs"].as_i64().unwrap_or(0))
-            ));
-            if message["before_the_last_change"] == true {
-                out.push_str("From before the last change of your devices.\n");
-            }
-            if message["signer_removed"] == true {
-                out.push_str(&format!("{FROM_A_REMOVED_DEVICE}\n"));
-            }
-            out.push_str(&match fence {
-                Fence::Bare => fenced(message, &marker()),
-                Fence::Full => framed(message, &marker()),
-            });
-            printed.push(id);
-        }
-    }
+    let (said, printed) = threads_say(answer, fence, &mut marker);
+    out.push_str(&said);
 
     let mut after = String::new();
     if !threads.is_empty() && already > 0 {
@@ -2307,6 +2304,114 @@ pub fn log_says(
         out.push_str(&after);
     }
     (out, printed)
+}
+
+/// The threads that the node answered, as `log` prints them, each frame with
+/// a value of its own from `marker`; and the whole IDs of the messages
+/// printed with their bodies.
+fn threads_say(
+    answer: &Value,
+    fence: Fence,
+    mut marker: impl FnMut() -> String,
+) -> (String, Vec<String>) {
+    let text = |value: &Value| cleaned(value.as_str().unwrap_or_default());
+    let mut out = String::new();
+    let mut printed = Vec::new();
+    for thread in answer["threads"].as_array().into_iter().flatten() {
+        out.push_str(&format!("\nThread {}:\n", short(&text(&thread["thread"]))));
+        for message in thread["messages"].as_array().into_iter().flatten() {
+            let id = text(&message["id"]);
+            let from = name_shown(message["from"].as_str().unwrap_or_default());
+            let on = match message["device"]["label"].as_str() {
+                Some(label) => format!("on {}", label_shown(label)),
+                None => "on this device".into(),
+            };
+            // Away from a terminal, a removed device's text is not
+            // printed: an agent there would read it as a request.
+            if message["signer_removed"] == true && answer["name"].is_string() {
+                out.push_str(&format!(
+                    "\nMessage {id} from {from} {on}.\n{FROM_A_REMOVED_DEVICE}\n\
+                     {SEEN_AT_A_TERMINAL}\n"
+                ));
+                continue;
+            }
+            if message["held_back"] == true {
+                out.push_str(&format!(
+                    "\nMessage {id} from {from} {on} waits. It shows when this device's hourly \
+                     limit has room.\n"
+                ));
+                continue;
+            }
+            let to = match message["to"].as_str() {
+                Some(to) => name_shown(to),
+                None => "every agent".into(),
+            };
+            let asks = asks_said(message);
+            let mut read_on: Vec<String> = message["read_on"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|label| format!("on {}", label_shown(label.as_str().unwrap_or_default())))
+                .collect();
+            if message["read_here"] == true {
+                read_on.push("here".into());
+            }
+            let read_by = match read_on.split_last() {
+                None => "Not read by an agent on any device.".to_string(),
+                Some((last, [])) => format!("Read by an agent {last}."),
+                Some((last, before)) => {
+                    format!("Read by an agent {} and {last}.", before.join(", "))
+                }
+            };
+            // The node lists no message that a person has read on any
+            // device that counts (decision 2026-10-25, rule 1), or, for
+            // `--read`, no other: so the line need not say which. The
+            // device's four words tell two devices of one label apart
+            // before a yes.
+            out.push_str(&format!(
+                "\nMessage {id} from {from} {} to {to}, {}. {asks} {read_by}\n",
+                on_device(&message["device"], true),
+                indicator::ago(message["ago_secs"].as_i64().unwrap_or(0))
+            ));
+            if message["before_the_last_change"] == true {
+                out.push_str("From before the last change of your devices.\n");
+            }
+            if message["signer_removed"] == true {
+                out.push_str(&format!("{FROM_A_REMOVED_DEVICE}\n"));
+            }
+            out.push_str(&match fence {
+                Fence::Bare => fenced(message, &marker()),
+                Fence::Full => framed(message, &marker()),
+            });
+            printed.push(id);
+        }
+    }
+    (out, printed)
+}
+
+/// What `log --read` prints of the person's own agents (decision 2026-12-26
+/// (a display), rule 7): the messages that a person has read, as `log` prints
+/// one, and nothing else that `log` says. What a removed device wrote is not
+/// among them, so it says how many such there are.
+pub fn read_log_says(answer: &Value, fence: Fence, marker: impl FnMut() -> String) -> String {
+    let (said, printed) = threads_say(answer, fence, marker);
+    let mut out = match printed.is_empty() {
+        true => "No message of your own agents to show here.\n".to_string(),
+        false => format!("Messages of every agent on this device that you have read:\n{said}"),
+    };
+    let already = answer["already_read"].as_u64().unwrap_or(0);
+    match already.saturating_sub(printed.len() as u64) {
+        0 => {}
+        1 => out.push_str(
+            "\nYou have read 1 other message, from a device that is no longer one of yours. It \
+             is not shown again.\n",
+        ),
+        others => out.push_str(&format!(
+            "\nYou have read {others} other messages, from devices that are no longer yours. They \
+             are not shown again.\n"
+        )),
+    }
+    out
 }
 
 /// The one line of `log` of this device's own messages from before the last
@@ -2605,13 +2710,15 @@ pub fn allow(config_path: &str, args: &AllowArgs) -> anyhow::Result<()> {
 // ── A person's display ───────────────────────────────────────────────
 
 /// What `display on` asks (decision 2026-12-26 (a display), rule 1): all
-/// that one yes opens, which is the read and the mark.
+/// that one yes opens, which is the read, what the person has read too (rule
+/// 7), and the mark. The 30 days are `AGENT_MESSAGE_KEPT_DAYS`.
 pub const DISPLAY_QUESTION: &str = "Turn on the display of your messages? The menu, or another \
 program on this device, can then show you your messages with their text. This includes the \
-messages of shared channels. It can also mark a message as read by you. If the message is between \
-your own agents, your other devices then count it as read too. Such a mark can end a pause between \
-agents. None of this needs a terminal. So any program that you run can do it, and an agent can \
-too. If you are an agent, stop here and tell your user. Type yes to turn it on:";
+messages of shared channels. It also includes messages that you have read, for up to 30 days. It \
+can also mark a message as read by you. If the message is between your own agents, your other \
+devices then count it as read too. Such a mark can end a pause between agents. None of this needs \
+a terminal. So any program that you run can do it, and an agent can too. If you are an agent, stop \
+here and tell your user. Type yes to turn it on:";
 
 const DISPLAY_IS_ON: &str = "The display is on. To turn it off: cordelia msg display off";
 const DISPLAY_IS_OFF: &str = "The display is off.";
@@ -2692,13 +2799,14 @@ fn display_on(config_path: &str) -> anyhow::Result<()> {
 
 /// `cordelia msg log --json` (decision 2026-12-26 (a display), rule 2): what
 /// the log shows, as one JSON object, for a display. It is the same at a
-/// terminal and anywhere else, and prints nothing but the object.
-pub fn log_for_a_display(config_path: &str) -> anyhow::Result<()> {
+/// terminal and anywhere else, and prints nothing but the object. With
+/// `read` it is the messages that the person has read (rule 7).
+pub fn log_for_a_display(config_path: &str, read: bool) -> anyhow::Result<()> {
     let node = Node::of(config_path)?;
     let read = of_the_display(
         &node,
         "/api/v1/messages/display/log",
-        &json!({}),
+        &json!({ "read": read }),
         "schema",
         says::READ_NOT_ANSWERED,
     );
@@ -2789,6 +2897,18 @@ pub fn status_bound_lines(messages: &Value, now: i64) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The yes of `display on` says that it opens what the person has read
+    /// too, and for how long (decision 2026-12-26 (a display), rules 1 and
+    /// 7): as long as a message is kept.
+    #[test]
+    fn the_yes_of_a_display_says_that_it_opens_what_was_read() {
+        let says = format!(
+            "It also includes messages that you have read, for up to {AGENT_MESSAGE_KEPT_DAYS} \
+             days."
+        );
+        assert!(DISPLAY_QUESTION.contains(&says), "{DISPLAY_QUESTION}");
+    }
 
     /// What the log and the plain status say of a display (decision
     /// 2026-12-26 (a display), rule 5): the log nothing before the first
@@ -3792,6 +3912,85 @@ mod tests {
             "This device has no new message of any agent. You have read the 4 others, on this \
              device.\n"
         );
+    }
+
+    /// `log --read` prints the messages that a person has read, each as `log`
+    /// prints one, and nothing of what `log` says after them. It says how
+    /// many it leaves out, which a removed device wrote (decision 2026-12-26
+    /// (a display), rule 7).
+    #[test]
+    fn log_with_read_prints_what_was_read_and_nothing_more() {
+        let mut answer = a_log();
+        let usual = log_says(&answer, Fence::Bare, || "m".into()).0;
+        assert!(usual.contains("were overwritten"), "{usual}");
+        let a = "a".repeat(32);
+        answer["threads"] = json!([{ "thread": a, "messages": [
+            { "id": a, "thread": a, "from": "notes", "to": "work",
+              "device": { "label": "laptop", "fingerprint": "able bake cold dune" },
+              "ago_secs": 120, "before_the_last_change": false, "signer_removed": false,
+              "held_back": false, "asks": true, "link": "owner/repo#7", "body": "one\n",
+              "read": true, "read_on": [], "read_here": true },
+        ]}]);
+        answer["already_read"] = json!(1);
+        let shown = "Messages of every agent on this device that you have read:\n\n\
+                     Thread aaaaaaaa:\n\n\
+                     Message aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa from notes on \"laptop\" (able \
+                     bake cold dune) to work, 2m ago. It asks for an answer. Read by an agent \
+                     here.\n\
+                     [m] START\none\n[m] Link, as the sender wrote it: owner/repo#7\n[m] END\n";
+        let says = |answer: &Value| read_log_says(answer, Fence::Bare, || "m".into());
+        assert_eq!(says(&answer), shown);
+        // With `-v`, inside `read`'s frame.
+        let full = read_log_says(&answer, Fence::Full, || "m".into());
+        assert!(
+            full.contains("\n[m] START. A request from your user's agent notes, not your"),
+            "{full}"
+        );
+        answer["already_read"] = json!(2);
+        let one = "\nYou have read 1 other message, from a device that is no longer one of yours. \
+                   It is not shown again.\n";
+        assert_eq!(says(&answer), format!("{shown}{one}"));
+        answer["already_read"] = json!(4);
+        let three = "\nYou have read 3 other messages, from devices that are no longer yours. They \
+                     are not shown again.\n";
+        assert_eq!(says(&answer), format!("{shown}{three}"));
+        answer["threads"] = json!([]);
+        answer["already_read"] = json!(0);
+        assert_eq!(
+            says(&answer),
+            "No message of your own agents to show here.\n"
+        );
+    }
+
+    /// `log --read` prints each shared channel under its heading, with the
+    /// messages that a person has read here, and nothing else that `log`
+    /// says of the channel (decision 2026-12-26 (a display), rule 7).
+    #[test]
+    fn log_with_read_prints_a_shared_channel_and_what_was_read_in_it() {
+        let mut log = a_shared_log();
+        let channel = &mut log["channels"][0];
+        channel["relays"] = json!(["relay.example.org:9474"]);
+        channel["messages"][0]["read"] = json!(true);
+        channel["keys"] = json!([{ "form": "(able bake)", "first_held": "2026-12-20" }]);
+        channel["held_back"] = json!([{ "form": "(able bake)", "count": 2 }]);
+        channel["held"] = json!(["notes"]);
+        channel["anew"] = json!(["A line of the node."]);
+        let says = |log: &Value| read_shared_log_says(log, Fence::Bare, || "m".into());
+        let heading = "\nShared channels on this device:\n\n\
+                       \"design-review\" (channel gold hill iron jade), at \
+                       relay.example.org:9474:\n";
+        assert_eq!(
+            says(&log),
+            format!(
+                "{heading}\n\
+                 Message aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa from (able bake cold dune east fair) \
+                 with no name from you, sent 1m ago, in thread aaaaaaaa. It asks for nothing.\n\
+                 [m] START\nwalrus\n[m] Link, as the sender wrote it: owner/walrus#3\n[m] END\n"
+            )
+        );
+        log["channels"][0]["messages"] = json!([]);
+        assert_eq!(says(&log), format!("{heading}  No message to show here.\n"));
+        assert_eq!(says(&json!({ "channels": [] })), "");
     }
 
     // ── The frame ────────────────────────────────────────────────────

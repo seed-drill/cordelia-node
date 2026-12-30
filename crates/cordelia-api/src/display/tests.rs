@@ -56,8 +56,17 @@ fn beside(own_relays: &[OwnRelay], now: i64) -> Beside<'_> {
 }
 
 fn read(s: &Several, now: i64) -> Result<Value, NotDone> {
+    given(s, false, now)
+}
+
+/// What the display is given with `--read` (rule 7).
+fn read_again(s: &Several, now: i64) -> Value {
+    given(s, true, now).unwrap()
+}
+
+fn given(s: &Several, read: bool, now: i64) -> Result<Value, NotDone> {
     let here = &s[HERE];
-    read_of(&here.conn, &here.identity, &beside(&[relay()], now))
+    read_of(&here.conn, &here.identity, &beside(&[relay()], now), read)
 }
 
 fn marks(s: &Several, value: &str, now: i64) -> Result<Marked, NotDone> {
@@ -254,7 +263,10 @@ fn of_each_kind() -> (Several, Shared, i64) {
 
 /// Every row of every table of this device's store.
 fn rows(s: &Several) -> Vec<String> {
-    let conn = &s[HERE].conn;
+    rows_of(&s[HERE].conn)
+}
+
+fn rows_of(conn: &Connection) -> Vec<String> {
     let tables: Vec<String> = conn
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
         .unwrap()
@@ -320,6 +332,7 @@ fn a_display_is_given_what_the_log_is_printed_from() {
     let asked = LogAsked {
         folder: None,
         since: None,
+        read: false,
         mark: &[],
         fetched: true,
     };
@@ -328,6 +341,7 @@ fn a_display_is_given_what_the_log_is_printed_from() {
     let asked = shared_routes::LogRequest {
         folder: None,
         terminal: true,
+        read: false,
         mark: Vec::new(),
     };
     let mut shared =
@@ -388,6 +402,11 @@ fn a_read_for_a_display_marks_nothing() {
     assert_eq!(messages_in(&first).len(), 8);
     assert_eq!(rows(&s), before);
     assert_eq!(read(&s, now).unwrap(), first);
+    // Nor does the read of what a person has read (rule 7).
+    let again = read_again(&s, now);
+    assert_eq!(messages_in(&again).len(), 1);
+    assert_eq!(rows(&s), before);
+    assert_eq!(read_again(&s, now), again);
 }
 
 /// Each message says whose it is, in a word and in a sentence (section 2):
@@ -523,7 +542,8 @@ fn chose(s: &Several, id: &Id, word: &str) {
 /// What the log's route answers here, as text.
 fn log_said(s: &Several, now: i64) -> String {
     let here = &s[HERE];
-    let log = own_log(&here.conn, &here.identity, &beside(&[], now), &[]).unwrap();
+    let beside = beside(&[], now);
+    let log = own_log(&here.conn, &here.identity, &beside, false, &[]).unwrap();
     log.answered().to_string()
 }
 
@@ -667,9 +687,13 @@ fn every_text_in_a_display_is_made_safe() {
         name: format!("relay{DIRT}"),
         ..relay()
     };
-    let read = read_of(conn, &s[HERE].identity, &beside(&[of_a_dirty_relay], now)).unwrap();
+    let relays = [of_a_dirty_relay];
+    let given = |read: bool| read_of(conn, &s[HERE].identity, &beside(&relays, now), read).unwrap();
+    let (read, again) = (given(false), given(true));
     clean(&read);
+    clean(&again);
     let shown = "\\u{202e}\\u{200b}\\u{1b}[31mone\n\ttwo\\\\";
+    assert_eq!(own_in(&again, &READ)["body"], shown);
     let own = own_in(&read, &FROM_DESKTOP);
     assert_eq!(own["body"], shown);
     assert_eq!(own["from"], "notes[31m");
@@ -805,6 +829,180 @@ fn a_second_mark_is_refused_and_not_counted() {
     }
 }
 
+/// `value` with the list `name` taken out of it, and what was there.
+fn taken(value: &mut Value, name: &str) -> Value {
+    value.as_object_mut().unwrap().remove(name).unwrap()
+}
+
+/// What the person has read is given only with `--read`, and only that is
+/// (rule 7). It is what a yes at the log marked, or a mark at a display, or
+/// either on another device for a message between their own agents. Each
+/// message is as the usual read gave it before, but that it says that it was
+/// read and has no mark. The rest of the object is the usual read's.
+#[test]
+fn what_a_person_has_read_is_given_only_where_it_is_asked_for() {
+    let (s, channel, now) = of_each_kind();
+    let here = &s[HERE];
+    let before = read(&s, now).unwrap();
+    assert_eq!(
+        messages_in(&read_again(&s, now)),
+        [own_in(&read_again(&s, now), &READ)]
+    );
+
+    // By a display here, by a yes here, and by the desktop's list.
+    marks(&s, &hex::encode(FROM_DESKTOP), now).unwrap();
+    let beside = &beside(&[], now);
+    own_log(&here.conn, &here.identity, beside, false, &[FROM_HERE]).unwrap();
+    let there = [BEFORE_THE_CHANGE];
+    held::keep_person_list(&here.conn, &s.key(DESKTOP), &there, now).unwrap();
+    // In the shared channel: by a display, and by a yes.
+    let theirs = value_of(&channel, member(1).public_key(), "from another person", now);
+    marks(&s, &theirs, now).unwrap();
+    let desktops = value_of(&channel, s.key(DESKTOP), "the desktop's", now);
+    let (of, id) = desktops.split_once('/').unwrap();
+    let id = vec![(of.to_string(), id.to_string())];
+    shared_log(&here.conn, &here.identity, beside, false, id).unwrap();
+
+    let (mut left, mut again) = (read(&s, now).unwrap(), read_again(&s, now));
+    let mut given = Vec::new();
+    for message in messages_in(&again) {
+        let mut message = message.clone();
+        assert_eq!(taken(&mut message, "read"), true);
+        assert_eq!(taken(&mut message, "mark"), Value::Null);
+        assert!(message["body"].is_string(), "{message}");
+        given.push(message);
+    }
+    let read_first = given.iter().position(|one| one["body"] == "read before");
+    given.remove(read_first.unwrap());
+    let mut expected = Vec::new();
+    for message in messages_in(&before) {
+        let mut message = message.clone();
+        let mark = taken(&mut message, "mark");
+        // What waits still is given as before, and does not say `read`.
+        match gives(&left, mark.as_str().unwrap_or("none")) || mark.is_null() {
+            true => assert!(
+                messages_in(&left)
+                    .iter()
+                    .any(|one| one["id"] == message["id"])
+            ),
+            false => expected.push(message),
+        }
+    }
+    assert_eq!(expected.len(), 5, "{expected:?}");
+    let by_id = |all: &mut Vec<Value>| all.sort_by_key(|one| one["id"].to_string());
+    by_id(&mut given);
+    by_id(&mut expected);
+    assert_eq!(given, expected);
+    let waits = messages_in(&left);
+    assert_eq!(waits.len(), messages_in(&before).len() - 5);
+    assert!(waits.iter().all(|one| one.get("read").is_none()), "{left}");
+
+    for of in [&mut left, &mut again] {
+        taken(&mut of["own"], "threads");
+        taken(&mut of["shared"]["channels"][0], "messages");
+    }
+    assert_eq!(left, again);
+    assert_eq!(again["own"]["already_read"], 4);
+}
+
+/// What the person has read goes when any message goes: neither read gives
+/// it 30 days after it was shown (rule 7).
+#[test]
+fn what_a_person_has_read_goes_after_30_days() {
+    let (s, channel, now) = of_each_kind();
+    let there = value_of(&channel, member(1).public_key(), "from another person", now);
+    for value in [hex::encode(FROM_DESKTOP), there] {
+        marks(&s, &value, now).unwrap();
+    }
+    let end = now + 30 * 24 * 60 * MINUTE;
+    let last = read_again(&s, end - 1);
+    for body in ["read before", "from the desktop", "from another person"] {
+        saying(&last, body);
+    }
+    assert_eq!(messages_in(&last).len(), 3, "{last}");
+    for gone in [read_again(&s, end), read(&s, end).unwrap()] {
+        assert_eq!(messages_in(&gone), Vec::<&Value>::new());
+    }
+}
+
+/// What is never given with its text is not in it (rule 7): what a removed
+/// device wrote, which is counted alone, and a message that is kept back
+/// here, though the person read it on another device.
+#[test]
+fn what_has_no_text_for_a_display_is_not_given_again() {
+    let (s, _, now) = of_each_kind();
+    let here = &s[HERE];
+    chose(&s, &REMOVED, "walrus");
+    let (beside, removed) = (&beside(&[], now), [REMOVED]);
+    own_log(&here.conn, &here.identity, beside, false, &removed).unwrap();
+    assert!(held::is_read_by_a_person(&here.conn, &REMOVED).unwrap());
+    let there = [KEPT_BACK];
+    held::keep_person_list(&here.conn, &s.key(DESKTOP), &there, now).unwrap();
+    let again = read_again(&s, now);
+    assert_eq!(messages_in(&again), [own_in(&again, &READ)]);
+    assert_eq!(again["own"]["already_read"], 2);
+    for none in ["walrus".to_string(), hex::encode(REMOVED)] {
+        assert!(!again.to_string().contains(&none), "{none}: {again}");
+        assert!(!read(&s, now).unwrap().to_string().contains(&none));
+    }
+    says_only_that_it_is_there(own_in(&read(&s, now).unwrap(), &KEPT_BACK));
+}
+
+/// At the log's own routes too, `read` is a person's view of every agent,
+/// and marks nothing (rule 7): with a folder, with a message to mark, or, of
+/// the shared channels, not as at a terminal, it is refused, and no row
+/// changes.
+#[actix_web::test]
+async fn the_logs_routes_take_read_alone() {
+    let (mut s, channel, now) = of_each_kind();
+    let there = value_of(&channel, member(1).public_key(), "from another person", now);
+    let (of, id) = there.split_once('/').unwrap();
+    let shared_mark = vec![(of.to_string(), id.to_string())];
+    let state = web::Data::new(state_of(s.machines.remove(HERE)));
+    state.sync_control.set_now(Some(now));
+    let before = rows_of(&state.db.lock().unwrap());
+    let asked = || http::TestRequest::post().to_http_request();
+    let folder = || Some(FOLDER.to_string());
+    let own = |folder: Option<String>, mark: Vec<String>| {
+        let asked_of = messages::LogRequest {
+            folder,
+            since: None,
+            read: true,
+            mark,
+        };
+        messages::log(asked(), state.clone(), web::Json(asked_of))
+    };
+    let shared = |folder: Option<String>, terminal: bool, mark: Vec<(String, String)>| {
+        let asked_of = shared_routes::LogRequest {
+            folder,
+            terminal,
+            read: true,
+            mark,
+        };
+        shared_routes::log(asked(), state.clone(), web::Json(asked_of))
+    };
+    for refused in [
+        own(folder(), Vec::new()).await,
+        own(None, vec![hex::encode(FROM_DESKTOP)]).await,
+        shared(folder(), true, Vec::new()).await,
+        shared(None, false, Vec::new()).await,
+        shared(None, true, shared_mark).await,
+    ] {
+        assert!(matches!(refused, Err(ApiError::BadRequest(_))));
+    }
+    assert_eq!(rows_of(&state.db.lock().unwrap()), before);
+    for answered in [
+        own(None, Vec::new()).await,
+        shared(None, true, Vec::new()).await,
+    ] {
+        let answered = answered.unwrap();
+        assert_eq!(answered.status(), 200);
+        let body = to_bytes(answered.into_body()).await.unwrap();
+        let said: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(said["marked"], 0, "{said}");
+    }
+}
+
 /// A mark of a message of the person's own agents wakes the sender, as the
 /// log's route does: its list for the other devices is written (section 3).
 /// A mark of a shared message writes no list, and nor does a read.
@@ -815,14 +1013,17 @@ async fn a_mark_wakes_the_sender_where_it_wrote_a_list() {
     state.sync_control.set_now(Some(now));
     state.own_channels.set_up_with(0);
     let asked = || http::TestRequest::post().to_http_request();
+    let reads = |read: bool| log(asked(), state.clone(), web::Json(ReadRequest { read }));
     let woken = || async {
         let word = state.own_channels.wait_written();
         let wait = std::time::Duration::from_millis(50);
         tokio::time::timeout(wait, word).await.is_ok()
     };
     let marks = |value: String| mark(asked(), state.clone(), web::Json(MarkRequest { value }));
-    assert_eq!(log(asked(), state.clone()).await.unwrap().status(), 200);
-    assert!(!woken().await);
+    for read in [false, true] {
+        assert_eq!(reads(read).await.unwrap().status(), 200);
+        assert!(!woken().await);
+    }
     let there = value_of(&channel, member(1).public_key(), "from another person", now);
     assert_eq!(marks(there).await.unwrap().status(), 200);
     assert!(!woken().await);
@@ -841,10 +1042,12 @@ async fn a_device_that_does_not_stand_applied_refuses_as_the_log_does() {
     let state = web::Data::new(state_of(s.machines.remove(HERE)));
     state.sync_control.set_now(Some(now));
     let asked = || http::TestRequest::post().to_http_request();
+    let reads = |read: bool| log(asked(), state.clone(), web::Json(ReadRequest { read }));
     let marks = |value: String| mark(asked(), state.clone(), web::Json(MarkRequest { value }));
     let of_the_log = web::Json(messages::LogRequest {
         folder: None,
         since: None,
+        read: false,
         mark: Vec::new(),
     });
     let of_the_log = messages::log(asked(), state.clone(), of_the_log).await;
@@ -852,7 +1055,8 @@ async fn a_device_that_does_not_stand_applied_refuses_as_the_log_does() {
     let mut answers = Vec::new();
     for answered in [
         of_the_log,
-        log(asked(), state.clone()).await,
+        reads(false).await,
+        reads(true).await,
         marks(hex::encode(FROM_DESKTOP)).await,
         marks(there).await,
     ] {

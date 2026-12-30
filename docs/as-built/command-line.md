@@ -37,7 +37,7 @@ See `memory-sync.md`.
 
 See `messages.md`.
 
-- `msg summary`, `msg read <id>`, `msg send`, `msg log`, `msg allow`; and for a menu that shows you your messages, `msg display [on|off]`, `msg log --json` and `msg mark <value>`.
+- `msg summary`, `msg read <id>`, `msg send`, `msg log`, `msg log --read` (what you have read), `msg allow`; and for a menu that shows you your messages, `msg display [on|off]`, `msg log --json` (with `--read` too) and `msg mark <value>`.
 - `share <name> <key>`, `accept <key> --channel <name>`, `label <key> <label>`.
 - `subscribe [name]`, `unsubscribe [name]`, in a folder, with `--new`, `--remote`, `--agent`.
 - `shared new | list | seen | rename | anew | move | stay | drop`.

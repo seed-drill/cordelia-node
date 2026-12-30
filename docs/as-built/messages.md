@@ -51,6 +51,7 @@ counts on every device of yours.
 
 - The usual hold is **`[messages] hold`**, from 1 to 64, and **50** where it is not set. The configuration is refused outside that range. It holds for shared channels as for your own agents (decision 2026-10-25, rule 4). The constant `AGENT_MESSAGE_PAIR_HOLD_DEFAULT` is in `crates/cordelia-core/src/protocol.rs`.
 - **To end a hold,** run `cordelia msg log` at a terminal. It lists the messages you have not read, on any device, and asks whether to mark them read by you. Yes writes your read to the messages channel. A mark at the display does the same for one message (see the display below).
+- **To read a message again,** run `cordelia msg log --read` at a terminal. It shows what you have read and this device still holds, asks nothing and marks nothing. It needs no display. With no terminal it shows nothing.
 - **`cordelia msg allow <a> <b> <n>|any [--for <time>]`** (or `<a> --all`) sets another bound for one pair, at a terminal, after a yes. `n` is 1 to 64, or `any` (no hold; the hourly limits still apply). `--for` is from 1 minute to 7 days; 8 hours where none is given. The latest bound you set, on any device, decides; it ends by itself. `cordelia status` says each bound. A removal clears them all (`bounds.rs`, `allow`, `in_force`).
 - Any program that runs as you can set a bound through the API. Only the command asks you first.
 
@@ -61,6 +62,7 @@ A menu can show you your messages, once you turned that on (decision
 
 - **`cordelia msg display on`** asks a yes at a terminal. It is off on each device until then, and nothing of it travels. `msg display off` needs no terminal, and `msg display` says whether it is on. While it is off, the node refuses the next two.
 - **`cordelia msg log --json`** prints what `msg log` shows at a terminal, as one JSON object: the messages of every agent here and of every shared channel that you have not read. It marks nothing. It leaves out what a removed device wrote, the names of its agents too, and says that such a message is there. Each message says whose it is, in a word (`whose`) and in a sentence (`about`). The form is in `docs/specs/channels-api.md`, section 3.20.
+- **`cordelia msg log --read --json`** gives the messages that you have read and that this device still holds, and only those, in the same form. Each has `"read": true`, its text, and no value to mark it by. It has nothing that a removed device wrote.
 - **`cordelia msg mark <value>`** marks one message as read by you. The value is the message's `mark`, whole. It is the mark of a yes at `msg log`: it counts for the hold, and on your other devices for a message between your own agents. A message that is not in the list at that moment is refused.
 - `msg log` says how many messages were marked so on this device, and when the last was. `status --json` has the same in `messages.display`. The count never starts again.
 - An agent must not use any of the three. Any program that runs as you can: that is what the yes says.
