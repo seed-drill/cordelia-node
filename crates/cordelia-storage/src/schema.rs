@@ -27,8 +27,8 @@
 //! the one the switch takes over in place.
 //!
 //! **The steps that a database lacks are one transaction** ([`in_one`]), and
-//! the node copies the database just before them ([`crate::before_step`],
-//! decision 2026-12-24 (a copy before a step)).
+//! the node copies the database before it commits them
+//! ([`crate::before_step`], decision 2026-12-24 (a copy before a step)).
 //!
 //! Spec: seed-drill/specs/data-formats.md §3, §5
 
@@ -334,6 +334,16 @@ pub(crate) fn version_of(conn: &Connection) -> rusqlite::Result<u32> {
 /// no step is run. Whoever opens the database is told the versions
 /// ([`StorageError::LaterVersion`], [`StorageError::EarlierVersion`]).
 pub fn init_db(conn: &Connection) -> Result<(), StorageError> {
+    init_db_with(conn, &|_| {})
+}
+
+/// [`init_db`], with `before_commit` called where steps were taken on a
+/// database that was there, before they are committed: with the step that it
+/// was at, and that every other connection still sees it at.
+pub(crate) fn init_db_with(
+    conn: &Connection,
+    before_commit: &dyn Fn(u32),
+) -> Result<(), StorageError> {
     refuse_a_later_version(conn, SCHEMA_VERSION)?;
     refuse_an_earlier_version(conn)?;
     pragmas(conn)?;
@@ -342,7 +352,13 @@ pub fn init_db(conn: &Connection) -> Result<(), StorageError> {
     }
     // The last step stands for the whole, where it is the begin or the
     // commit that has no room.
-    in_one(conn, || steps(conn)).map_err(|e| failed(SCHEMA_VERSION, e))
+    let taken = in_one(conn, || {
+        let was = step_to_come(conn)?;
+        steps(conn)?;
+        was.into_iter().for_each(before_commit);
+        Ok(())
+    });
+    taken.map_err(|e| failed(SCHEMA_VERSION, e))
 }
 
 /// The step that the database is at, where this version takes it over and has

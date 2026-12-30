@@ -1145,6 +1145,8 @@ restarted) name the same commands.
 > mv cordelia.db.before-<version> cordelia.db
 > ```
 >
+> Do so only where the version in the name is later than the one you go back to.
+> On a relay, give each channel a new mark then (`deploy/relay/README.md` §6).
 > Then install the earlier version, and start the service. The copy goes sooner
 > where something is taken away (rule 3 of that record): there is no way back
 > then.
@@ -1241,8 +1243,8 @@ paths of memory files).
 
 **Going back.** Once the node has stepped the database, every earlier version
 refuses it as one from a later version, and changes nothing. The node keeps a
-copy of the database from before the steps, for 7 days, and going back is by
-that (§10.4). A command never steps the database: it says that the node is to
+copy of the database from before the steps, for 7 days, where the disk has room
+for twice the database. Going back is by that (§10.4). A command never steps the database: it says that the node is to
 be started first. A release before 0.2.0-alpha.9 that is started on the
 database by mistake stops at its first write, with SQLite's words.
 

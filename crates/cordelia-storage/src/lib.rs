@@ -66,10 +66,4 @@ pub enum StorageError {
     /// any was kept: the database is at the step it was at.
     #[error("schema step {step} did not finish ({why}); nothing was changed")]
     StepFailed { step: u32, why: String },
-
-    /// The database is at schema step `found`, and this version has steps
-    /// for it. Only the node takes them, as it keeps a copy first (decision
-    /// 2026-12-24 (a copy before a step), rule 1): nothing was changed.
-    #[error("the database is at schema step {found}: the node steps it when it starts")]
-    StepToCome { found: u32 },
 }

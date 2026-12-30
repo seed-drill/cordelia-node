@@ -497,13 +497,17 @@ says so, and stops.
   `cordelia.db.before-<version>` beside it, with the new version in the name.
   `cordelia status` has a line for the copy. The relay deletes it after 7 days
   ([decision 2026-12-24](../../docs/decisions/2026-12-24-a-copy-before-a-step.md)).
-  It needs free room of the database's size for that week. Without that room
-  the relay starts with no copy, and its log says so. The relay starts later by
+  It makes one only where the volume has room for twice the database. Without
+  that room it starts with no copy, and its log says so. Where less than the
+  database's size is left later, the copy goes. The relay starts later by
   the time that the copy takes. A database of 1 GiB took 3 seconds on a fast
   disk. On a slow one it is the time to read that much and write it.
 - **To go back to an earlier version,** set its pin, with the relay stopped,
   and do one of two things to the data volume. Delete `cordelia.db-wal` and
-  `cordelia.db-shm`, and rename the copy to `cordelia.db`. Or delete `cordelia.db`,
+  `cordelia.db-shm`, and rename the copy to `cordelia.db`: only where the version
+  in its name is later than the one you go back to. **Then give each channel a new
+  mark before you start the relay,** as for any database that is put back: the
+  command is below, under "If you restore the database". Or delete `cordelia.db`,
   `cordelia.db-wal` and `cordelia.db-shm` from it, and leave the rest: the
   relay then starts empty with its own key, and is filled again, as below.
 

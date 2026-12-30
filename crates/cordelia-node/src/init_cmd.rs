@@ -87,12 +87,11 @@ pub(crate) fn open_database(
     config: &Config,
 ) -> anyhow::Result<rusqlite::Connection> {
     use cordelia_storage::StorageError;
-    let personal = keeps_secure_delete(&config.network.role);
-    match cordelia_storage::db::open_for_a_command(db_path, personal) {
+    if cordelia_storage::db::waits_for_a_step(db_path) {
+        anyhow::bail!("{}", a_step_is_the_nodes(db_path, std::env::consts::OS));
+    }
+    match cordelia_storage::db::open_as(db_path, keeps_secure_delete(&config.network.role)) {
         Ok(conn) => Ok(conn),
-        Err(StorageError::StepToCome { .. }) => {
-            anyhow::bail!("{}", a_step_is_the_nodes(db_path, std::env::consts::OS))
-        }
         Err(StorageError::LaterVersion { found, own }) => {
             anyhow::bail!("{}", from_a_later_version(db_path, found, own))
         }
@@ -107,7 +106,7 @@ pub(crate) fn open_database(
 }
 
 /// Open the database as the node opens it when it starts (decision
-/// 2026-10-04 §10.1), with a copy made before a step changes it (decision
+/// 2026-10-04 §10.1), and keep a copy of one that a step changes (decision
 /// 2026-12-24 (a copy before a step), rule 1). One from a later version is
 /// refused, and so is one
 /// from before alpha.19 (decision 2026-11-10 (older kind), rule 6), and
@@ -449,9 +448,11 @@ pub(crate) fn init_with(
 
     // A database that this command would open is opened before anything
     // is written: one from a later version is refused, and nothing is
-    // changed (decision 2026-10-04 §10.1).
+    // changed (decision 2026-10-04 §10.1). One that a step is to change is the
+    // node's to open: it is left as it is, and the rest is done.
     let db_path = data_dir.join("cordelia.db");
-    if db_path.exists() && force {
+    let opens = force && !cordelia_storage::db::waits_for_a_step(&db_path);
+    if db_path.exists() && opens {
         drop(open_database(&db_path, &config)?);
     }
 
@@ -482,7 +483,7 @@ pub(crate) fn init_with(
     let entity_id = format!("{entity_name}_{suffix}");
 
     // 3. Create database
-    if !db_path.exists() || force {
+    if !db_path.exists() || opens {
         made.database = !db_path.exists();
         let _conn = open_database(&db_path, &config)?;
         #[cfg(unix)]

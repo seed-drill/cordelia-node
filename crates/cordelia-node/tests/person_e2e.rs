@@ -5172,8 +5172,9 @@ fn a_command_that_changes_anything_refuses_a_node_of_another_version() {
 /// - **Where the lock file is there and no node holds it,** a node on
 ///   another data directory never refuses them, whatever it answers at
 ///   the port: none of them asks the node anything. Each leaves the step to
-///   the node, which keeps a copy first (decision 2026-12-24 (a copy before a
-///   step), rule 1), and says how it is started.
+///   the node, which keeps a copy (decision 2026-12-24 (a copy before a
+///   step), rule 1). `stats` and `channels` say how it is started, and `init
+///   --force` does the rest of its work.
 /// - **Where the lock is held** (here by the test, in the place of a node
 ///   of another version, over a database as alpha.19 left it), `cordelia init --force` opens nothing and names the command
 ///   that stops the node; `stats` and `channels` open nothing at a
@@ -5294,13 +5295,10 @@ fn a_command_that_opens_the_database_asks_the_data_directorys_lock() {
         let before = another.asked().len();
         let out = laptop.command_given(&through, args);
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert!(!out.status.success(), "{args:?}: {said}");
-        assert!(
-            said.contains(
-                "is still as an earlier version of Cordelia left it. The node changes it"
-            ),
-            "{args:?}: {said}"
-        );
+        let init = args[0] == "init";
+        assert_eq!(out.status.success(), init, "{args:?}: {said}");
+        let left = "is still as an earlier version of Cordelia left it. The node changes it";
+        assert_eq!(said.contains(left), !init, "{args:?}: {said}");
         assert!(!said.contains("0.0.0-another"), "{args:?}: {said}");
         assert_eq!(another.asked().len(), before, "{args:?} asked the node");
         assert_eq!(schema_version(), ALPHA_19_VERSION, "{args:?}");

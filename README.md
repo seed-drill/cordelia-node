@@ -69,11 +69,12 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
   make your phrase, add the machine from another of yours, or recover.
 - **To go back to the version you had.** An earlier version does not start on
   a database that a later one has changed. So the node keeps a copy of the
-  database from just before the change, for 7 days. Its name is
+  database from before the change, for 7 days. Its name is
   `~/.cordelia/cordelia.db.before-<version>`, with the new version in it.
-  `cordelia status` has a line for it while it is there. With no such line, the
-  upgrade changed nothing, or the copy is gone. Then leave out step 2: the
-  version you had says so if it cannot go on.
+  `cordelia status` has a line for it while it is there. Do step 2 only where
+  that line is there, and the version in the name is later than the one that you
+  go back to. Otherwise leave it out: the version you had says so if it cannot
+  go on.
   1. Stop the node. On Linux: `systemctl --user stop cordelia`. On macOS:
      `launchctl unload ~/Library/LaunchAgents/ai.seeddrill.cordelia.plist`.
   2. Put the copy in the place of the database:
@@ -83,8 +84,7 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
      rm -f cordelia.db-wal cordelia.db-shm
      mv cordelia.db.before-<version> cordelia.db
      ```
-  3. Install the version that you had, with its `CORDELIA_VERSION`. If you do
-     not know which it was, take the release before the one in the name.
+  3. Install the version that you had, with its `CORDELIA_VERSION`.
   4. Start the node: `start` in place of `stop`, or `load` in place of `unload`.
 
   What only the database took in since the upgrade is lost, such as settings and
@@ -94,8 +94,9 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
   your devices (a removal, a renewal, a recovery, `settle`), a shared channel
   dropped or moved from, a folder that you unmap, `cordelia history drop`, and
   a new phrase. Going back would bring it back. After that there is no way back
-  to the earlier version. With no room on the disk for a copy, the upgrade goes
-  on without one, and the node's log says so.
+  to the earlier version. The copy needs the disk to have room for twice the
+  database. With less, the upgrade goes on without one, and the node's log says
+  so. When the disk fills later, the copy goes too.
 - **If you copy `~/.cordelia` yourself, that copy is your device itself.**
   Whoever has it can read your memory and act as this device. Keep it as you
   would keep the device, and delete it once the new version runs. The node does

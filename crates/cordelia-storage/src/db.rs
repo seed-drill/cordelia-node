@@ -90,26 +90,24 @@ pub fn open_as(path: &Path, personal: bool) -> Result<Connection, StorageError> 
 }
 
 /// [`open_as`], as the node of `version` opens its database when it starts:
-/// where a step is to change it, a copy is made first (decision 2026-12-24
-/// (a copy before a step), rule 1).
+/// where a step changes it, a copy of it is made (decision 2026-12-24 (a copy
+/// before a step), rule 1).
 pub fn open_at_start(
     path: &Path,
     personal: bool,
     version: &str,
 ) -> Result<Connection, StorageError> {
     open_with(path, personal, |conn| {
-        crate::before_step::init_db(conn, version)
+        crate::before_step::init_db(conn, version, schema::init_db_with)
     })
 }
 
-/// [`open_as`], as a command opens the database: one that a step is to change
-/// is refused, and nothing is changed ([`StorageError::StepToCome`]). The
-/// node alone makes the copy, so the node alone takes the step.
-pub fn open_for_a_command(path: &Path, personal: bool) -> Result<Connection, StorageError> {
-    open_with(path, personal, |conn| match schema::step_to_come(conn)? {
-        Some(found) => Err(StorageError::StepToCome { found }),
-        None => schema::init_db(conn),
-    })
+/// Whether a step of this version is to change the database at `path`. The
+/// node alone makes the copy, so it alone takes the step, and a command asks
+/// this before it opens the database. Nothing is changed.
+pub fn waits_for_a_step(path: &Path) -> bool {
+    let asked = |conn: Connection| schema::step_to_come(&conn).ok().flatten();
+    path.exists() && Connection::open(path).ok().and_then(asked).is_some()
 }
 
 fn open_with(

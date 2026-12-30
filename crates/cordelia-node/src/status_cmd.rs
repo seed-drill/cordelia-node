@@ -59,7 +59,7 @@ pub(crate) fn holds_json(holds: &indicator::Holds) -> serde_json::Value {
 /// it is there (decision 2026-12-24 (a copy before a step), rule 4): which
 /// version it is from before, and until when it is kept.
 pub(crate) fn copy_line(copy: &cordelia_storage::before_step::Copy) -> String {
-    let long = match copy.until() {
+    let long = match copy.until {
         Some(at) => format!("until {}", cordelia_api::sharing::date_of(at)),
         None => "for 7 days from the next connection".to_string(),
     };
@@ -216,7 +216,7 @@ pub(crate) fn cmd_status(
         // The same as the plain status's line of it ([`copy_line`]).
         if let Some(copy) = &status.copy {
             let until = copy
-                .until()
+                .until
                 .and_then(|at| chrono::DateTime::from_timestamp(at, 0));
             out["database_copy"] = serde_json::json!({
                 "path": copy.path,

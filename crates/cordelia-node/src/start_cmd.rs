@@ -685,14 +685,8 @@ pub(crate) fn start_history(state: &cordelia_api::state::AppState, config: &conf
         now,
     ) {
         Start::Off(removed) => {
-            // A drop of all of it, so the copy from before an upgrade goes
-            // too (decision 2026-12-24 (a copy before a step), rule 3).
-            if !matches!(removed, Ok(false)) {
-                let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-                cordelia_storage::before_step::taken_away(&db);
-            }
             match removed {
-                Ok(_) => tracing::info!("history: turned off"),
+                Ok(()) => tracing::info!("history: turned off"),
                 Err(e) => {
                     tracing::warn!(error = %e, "history: turned off, but what was kept could not be removed")
                 }

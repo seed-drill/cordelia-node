@@ -2032,7 +2032,8 @@ is a person's way back, and it holds what the device had. So it is long enough
 to use a new version through one working week, and short beside the 30 and 90
 days after which the device itself forgets. The days are counted by a time that
 another node agreed to (`MAX_CLOCK_SKEW_SECS`), from the first such time after
-the copy was made. The hourly timer looks (`TOMBSTONE_GC_INTERVAL_SECS`).
+the copy was made. The node looks at each tick of its governor
+(`TICK_INTERVAL_SECS`), and at the room on the disk with it.
 
 **Why 7:** the owner's ruling of 24 December 2026; no measurement behind it.
 

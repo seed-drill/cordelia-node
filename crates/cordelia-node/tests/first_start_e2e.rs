@@ -664,9 +664,11 @@ fn step_of_whole(path: &Path, megabytes: i64) -> u32 {
     schema_version(&conn)
 }
 
-/// A node that is killed at any point, as it makes the copy or as it takes
+/// A node that is killed at any point, as it makes the copy or as it commits
 /// the steps, has its old database or the new one, and nothing between them.
-/// Where it has the new one, the copy is there and whole. Its next start ends
+/// Where it has the new one, the copy is there and whole. **What the status
+/// names is a whole copy, or it names none,** whatever SQLite left of one: a
+/// person puts what it names in the place of the database. The next start ends
 /// with the new database and a whole copy of the old, and with nothing else
 /// (decision 2026-12-24 (a copy before a step), rule 1).
 #[test]
@@ -679,6 +681,8 @@ fn a_node_that_is_killed_as_it_copies_or_steps_ends_with_a_whole_copy() {
     let older = std::fs::read(&path).unwrap();
     let copy = copy_of(&path);
     let part = copy.with_file_name(format!("cordelia.db.before-{VERSION}.part"));
+    let journal = copy.with_file_name(format!("cordelia.db.before-{VERSION}.part-journal"));
+    let mut left_a_journal = false;
     let mut killed_at = std::collections::BTreeSet::new();
     for (seen, ms) in [
         (&part, 0),
@@ -707,19 +711,45 @@ fn a_node_that_is_killed_as_it_copies_or_steps_ends_with_a_whole_copy() {
             false => assert_eq!(step, ALPHA_23_VERSION, "stepped, with no copy"),
         }
         killed_at.insert((copy.exists(), step));
+        left_a_journal |= journal.exists();
+        let named = &status_of(&relay)["database_copy"]["path"];
+        assert_eq!(named.as_str().is_some(), copy.exists(), "{named}");
+        if let Some(named) = named.as_str() {
+            assert_eq!(step_of_whole(Path::new(named), MB as i64), ALPHA_23_VERSION);
+        }
 
         relay.start();
         wait_for("relay healthy", &[&relay], 60, || healthy(&relay));
         relay.stop();
         assert_eq!(step_of_whole(&path, MB as i64), SCHEMA_VERSION);
         assert_eq!(step_of_whole(&copy, MB as i64), ALPHA_23_VERSION);
-        assert!(!part.exists());
+        assert!(!part.exists() && !journal.exists());
     }
+    assert!(
+        left_a_journal,
+        "no kill left what SQLite keeps beside a part"
+    );
     eprintln!("killed with (a whole copy, the database at step): {killed_at:?}");
     assert!(
         killed_at.contains(&(false, ALPHA_23_VERSION)),
         "{killed_at:?}"
     );
+}
+
+/// `cordelia init --force` writes a configuration again that does not read, also
+/// where the node did not start since an upgrade: the database is the node's to
+/// change, and is left as it was (decision 2026-12-24 (a copy before a step),
+/// rule 1).
+#[test]
+fn init_force_repairs_a_configuration_beside_a_database_of_an_earlier_version() {
+    let device = node("laptop", "personal", None);
+    let path = as_alpha_23_left_it(&device, 1);
+    let as_it_was = std::fs::read(&path).unwrap();
+    std::fs::write(device.config(), "[node\nthis does not read").unwrap();
+    device.cli(&["init", "--force", "--non-interactive"]);
+    cordelia_core::config::Config::load(&device.config()).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), as_it_was);
+    assert_eq!(cordelia_storage::before_step::copy(&path), None);
 }
 
 /// With no room for the copy, a relay and a device take the steps and start

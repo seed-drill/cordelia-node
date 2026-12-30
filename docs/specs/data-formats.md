@@ -368,10 +368,12 @@ On startup:
 > a step once.
 >
 > **Only the node runs a step on a database that is there** (decision
-> 2026-12-24 (a copy before a step), rule 1). Just before, it copies the
-> database to `cordelia.db.before-<version>` beside it (`VACUUM INTO`, mode
-> 0600), and keeps the copy for 7 days (`COPY_BEFORE_A_STEP_SECS`). A command
-> that opens such a database refuses, and says how the node is started.
+> 2026-12-24 (a copy before a step), rule 1). Once the steps are taken, and
+> before they are committed, it copies the database as it was to
+> `cordelia.db.before-<version>` beside it (`VACUUM INTO` through a second
+> connection, mode 0600). It keeps the copy for 7 days
+> (`COPY_BEFORE_A_STEP_SECS`). A command that opens such a database refuses, and
+> says how the node is started. `init --force` leaves the database alone.
 
 ### 5.3 Migration v1 (Initial Schema)
 

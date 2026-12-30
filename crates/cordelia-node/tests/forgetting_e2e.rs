@@ -266,8 +266,8 @@ fn copy_said(node: &Node) -> (Option<String>, serde_json::Value) {
 ///   made begin then.
 /// - **The status** has one line of it, and `--json` the same, for as long as
 ///   it is there: also where no node runs.
-/// - **With what is taken away:** `history drop` on that device alone, a
-///   renewal on each of them, and local history turned off.
+/// - **With what is taken away:** `history drop` on that device alone, and a
+///   renewal on each of them.
 #[test]
 fn the_copy_from_before_an_upgrade_goes_after_7_days_and_with_what_is_taken_away() {
     let mut relay = relay_started();
@@ -338,16 +338,4 @@ fn the_copy_from_before_an_upgrade_goes_after_7_days_and_with_what_is_taken_away
     assert!(!there(&laptop));
     has_applied(&desktop, 2, &all);
     assert!(!there(&desktop));
-
-    // Local history turned off drops what was kept. The next start drops
-    // nothing, and leaves a copy.
-    let config = std::fs::read_to_string(laptop.config()).unwrap();
-    std::fs::write(laptop.config(), format!("{config}\n[history]\ndays = 0\n")).unwrap();
-    for stays in [false, true] {
-        laptop.stop();
-        has_a_copy(&laptop, None);
-        laptop.start();
-        wait_for("laptop healthy", &[&laptop], 30, || healthy(&laptop));
-        assert_eq!(there(&laptop), stays);
-    }
 }
