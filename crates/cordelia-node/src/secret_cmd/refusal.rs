@@ -23,13 +23,16 @@ pub const HOW_A_LOGIN_IS_MADE: &str = "bao write auth/token/create-orphan polici
 pub enum Refusal {
     /// Secrets are off in the configuration at this path (rule 10).
     Off(PathBuf),
-    /// No secret of this device has that name.
+    /// No secret has that name.
     NoSuchSecret(SecretName),
     /// What is kept under the name is of a form that this version does not
     /// know.
     NeedsANewerVersion(SecretName),
     /// What is kept under the name cannot be read.
     Damaged(SecretName),
+    /// The name stands for another place than when it last ran or was added
+    /// here, and no person has said yes to that (rule 8).
+    PointsElsewhere(SecretName),
     /// A `--env` is not a variable, `=` and a secret's name.
     NotAPair,
     /// Two `--env` name this variable.
@@ -200,6 +203,12 @@ impl fmt::Display for Refusal {
                 f,
                 "What this device keeps under the name {name} is damaged. Add it again with \
                  cordelia secret add. Or remove it with cordelia secret rm {name}."
+            ),
+            Self::PointsElsewhere(name) => write!(
+                f,
+                "The secret {name} points to another place than when this device last used it. So \
+                 Cordelia started nothing. A person can look at both places at a terminal, and \
+                 say yes to the new one:\n  cordelia secret accept {name}"
             ),
             Self::NotAPair => write!(
                 f,

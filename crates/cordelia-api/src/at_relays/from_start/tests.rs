@@ -2,6 +2,7 @@
 //! relay lacks (decision 2026-10-04 §16).
 
 use super::*;
+use crate::at_relays::Kind;
 
 use std::collections::BTreeSet;
 

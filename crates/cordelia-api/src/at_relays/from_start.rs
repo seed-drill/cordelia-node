@@ -31,7 +31,7 @@ use cordelia_storage::at_relays as kept_rows;
 use cordelia_storage::entries::{self, Named};
 use cordelia_storage::relay::{Mark, NO_MARK};
 
-use super::{Kind, Own, Page};
+use super::{Own, Page};
 use crate::person::{PersonError, in_one};
 
 /// Who signed an entry that a relay handed, and at which revision.
@@ -188,7 +188,7 @@ pub fn ended(
         // In the channel of a name the entries of a slot are versions of one
         // file, whoever signed them, and what was carried is sent by a rule
         // of its own. In any other each entry is its device's own word.
-        let of_a_name = matches!(channel.kind, Kind::Name(_));
+        let of_a_name = channel.kind.has_versions();
         let carried_up_to = match of_a_name {
             true => kept_rows::carried_up_to(conn)?,
             false => 0,

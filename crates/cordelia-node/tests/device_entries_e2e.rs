@@ -3065,7 +3065,11 @@ async fn a_change_applied_at_a_show_inside_a_pass_ends_the_pass_and_nothing_goes
     // names the channels of the generation it has come to, and no other.
     relay.requests();
     device.passes().await;
-    let fresh = [device.personal(), device.channel("notes")];
+    let fresh = [
+        device.personal(),
+        device.channel("notes"),
+        device.channel(SECRETS_CHANNEL_NAME),
+    ];
     let named: Vec<[u8; 32]> = relay.requests().iter().flat_map(channels_named).collect();
     assert!(!named.is_empty());
     for channel in named {
@@ -5416,17 +5420,17 @@ async fn a_proof_is_made_once_for_a_connection_again_on_a_new_one_and_again_afte
     take(&device.db(), &device.state.identity, &word, device.now()).unwrap();
     device.connects("relay", &relay).await;
 
-    // The personal channel, the name it holds, and the name that is
-    // listed: three proofs, once.
+    // The personal channel, the name it holds, the names of secrets, and
+    // the name that is listed: four proofs, once.
     device.passes().await;
-    assert_eq!(device.counts("relay").proofs, 3);
+    assert_eq!(device.counts("relay").proofs, 4);
     for _ in 0..3 {
         device.passes().await;
         device.sends().await;
     }
-    assert_eq!(device.counts("relay").proofs, 3);
+    assert_eq!(device.counts("relay").proofs, 4);
     // The relay holds the two channels that the device wrote in, and was
-    // handed nothing of the third.
+    // handed nothing of the name that is listed.
     assert!(!held_at(&relay, &device.personal()).is_empty());
     assert!(held_at(&relay, &device.channel("work")).is_empty());
 
@@ -5435,19 +5439,19 @@ async fn a_proof_is_made_once_for_a_connection_again_on_a_new_one_and_again_afte
         .clock
         .run_ahead(Duration::from_secs(CHANNEL_PROOF_AGAIN_SECS - 60));
     device.passes().await;
-    assert_eq!(device.counts("relay").proofs, 3);
+    assert_eq!(device.counts("relay").proofs, 4);
     device.clock.run_ahead(Duration::from_secs(60));
     device.passes().await;
-    assert_eq!(device.counts("relay").proofs, 6);
+    assert_eq!(device.counts("relay").proofs, 8);
     device.passes().await;
-    assert_eq!(device.counts("relay").proofs, 6);
+    assert_eq!(device.counts("relay").proofs, 8);
 
     // A new connection: each again, at once.
     device.connects("relay", &relay).await;
     device.passes().await;
-    assert_eq!(device.counts("relay").proofs, 9);
+    assert_eq!(device.counts("relay").proofs, 12);
     device.passes().await;
-    assert_eq!(device.counts("relay").proofs, 9);
+    assert_eq!(device.counts("relay").proofs, 12);
 }
 
 // ── What the adder of a device owes ──────────────────────────────────
@@ -7355,12 +7359,13 @@ async fn a_read_of_a_left_channel_waits_out_a_pull_refused_for_now() {
 /// 2026-10-04 §16), against a stand-in that sees every request. A relay
 /// remembers the proofs of so many channels for one connection, of
 /// channels that it holds or not, and looks at none beyond them: here
-/// twelve.
+/// thirteen.
 ///
-/// The device holds four channels of its own, and reads thirty of a
+/// The device holds five channels of its own, the names of secrets among
+/// them, and reads thirty of a
 /// generation that was left, of which the relay holds none: it answers
 /// each proof with no. Each of those proofs is counted all the same. On
-/// one connection the device sends twelve proofs and not one more:
+/// one connection the device sends thirteen proofs and not one more:
 /// eight for what it reads, and one for each channel of its own, whether
 /// the pass or the read comes first there. **Where a read finds no room
 /// it asks nothing of the relay, and says so;** on a connection that is
@@ -7368,7 +7373,7 @@ async fn a_read_of_a_left_channel_waits_out_a_pull_refused_for_now() {
 /// is read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_read_of_what_was_left_counts_its_proofs_and_keeps_places_for_the_devices_own() {
-    const MOST: usize = 12;
+    const MOST: usize = 13;
     let relay = StandIn::started().await;
     let mut a = Device::proving_at_most("laptop", MOST);
     a.makes_the_phrase(&phrase());
@@ -7378,7 +7383,7 @@ async fn a_read_of_what_was_left_counts_its_proofs_and_keeps_places_for_the_devi
     let own: BTreeSet<[u8; 32]> = ["one", "two", "three"]
         .iter()
         .map(|name| a.channel(name))
-        .chain([a.personal()])
+        .chain([a.personal(), a.channel(SECRETS_CHANNEL_NAME)])
         .collect();
     // Thirty channels of a generation that was left, and three more:
     // names that the device does not hold, each with its secret.
@@ -7409,7 +7414,7 @@ async fn a_read_of_what_was_left_counts_its_proofs_and_keeps_places_for_the_devi
     // channel of the device's own.
     a.passes().await;
     let mut on_this_connection = proofs(&relay);
-    assert_eq!(on_this_connection, (4, 0));
+    assert_eq!(on_this_connection, (5, 0));
     let mut connections = vec![];
     for (secret, channel) in &left[..30] {
         loop {
@@ -7433,7 +7438,7 @@ async fn a_read_of_what_was_left_counts_its_proofs_and_keeps_places_for_the_devi
                     assert_eq!((of_its_own, of_what_was_left), (0, 0));
                     a.passes().await;
                     on_this_connection.0 += proofs(&relay).0;
-                    assert_eq!(on_this_connection, (4, MOST - 4));
+                    assert_eq!(on_this_connection, (5, MOST - 5));
                     connections.push(on_this_connection);
                     // Made again, a connection starts with none
                     // remembered: here the read comes first.
@@ -7447,10 +7452,10 @@ async fn a_read_of_what_was_left_counts_its_proofs_and_keeps_places_for_the_devi
     // Thirty channels, eight on a connection: three connections that
     // were filled, and six on the fourth, where the pass then proves
     // each channel of the device's own.
-    assert_eq!(connections, vec![(4, 8); 3]);
+    assert_eq!(connections, vec![(5, 8); 3]);
     assert_eq!(on_this_connection, (0, 6));
     a.passes().await;
-    assert_eq!(proofs(&relay), (4, 0));
+    assert_eq!(proofs(&relay), (5, 0));
     // Two more are read there, and the connection is full: a third has
     // no room.
     let reads = |n: usize| {
@@ -9945,12 +9950,13 @@ async fn a_pass_that_passed_a_channel_by_for_its_proof_has_not_read_everything()
         device.passes().await;
         // The personal channel and the name's: each is proved and
         // pulled where there is room for its proof, and where there is
-        // none the channel is not pulled.
+        // none the channel is not pulled. The names of secrets are proved
+        // too, and not pulled where nobody has one.
         let asked = relay.requests();
         let proved = |one: &&WireMessage| matches!(one, WireMessage::ChannelProve(_));
         let pulled = |one: &&WireMessage| matches!(one, WireMessage::EntryPull(_));
-        let both = most_proved.min(2);
-        assert_eq!(asked.iter().filter(proved).count(), both, "{most_proved}");
+        let (all, both) = (most_proved.min(3), most_proved.min(2));
+        assert_eq!(asked.iter().filter(proved).count(), all, "{most_proved}");
         assert_eq!(asked.iter().filter(pulled).count(), both, "{most_proved}");
         assert_eq!(passes(&device), (1, short), "{most_proved}");
     }
@@ -9958,11 +9964,11 @@ async fn a_pass_that_passed_a_channel_by_for_its_proof_has_not_read_everything()
 
 /// A connection that lives across a statement proves every channel of
 /// the new generation, at the bound (decision 2026-10-17 §4). The device
-/// proves its five channels on a connection. A removal makes each of its
-/// channels a new one, and the relay still remembers the old five.
+/// proves its six channels on a connection. A removal makes each of its
+/// channels a new one, and the relay still remembers the old six.
 ///
 /// Where a relay remembers the proofs of eight channels for one
-/// connection, the new five do not all find a place: the device asks
+/// connection, the new six do not all find a place: the device asks
 /// the node to make the connection again, by the relay's key, and asks
 /// nothing more on the one that is to be closed. Where the node answers
 /// that it did not make it again, the next pass asks again; where it
@@ -10001,7 +10007,11 @@ async fn a_connection_whose_places_are_held_by_a_left_generation_is_made_again()
             a.holds(name);
         }
         let before = own(&a);
-        assert_eq!(before.len(), 5, "four names and the personal channel");
+        assert_eq!(
+            before.len(),
+            6,
+            "the personal channel, four names, and the names of secrets"
+        );
 
         a.connects_to("relay", relay.port, relay.key).await;
         a.passes().await;
@@ -10023,9 +10033,9 @@ async fn a_connection_whose_places_are_held_by_a_left_generation_is_made_again()
         a.passes().await;
         on_the_first.extend(proved(&relay));
         if !made_again {
-            // Room for all ten: the new five are proved where they are.
-            assert_eq!(on_the_first.len(), 10, "{most}");
-            assert!(on_the_first.iter().rev().take(5).all(|c| after.contains(c)));
+            // Room for all twelve: the new six are proved where they are.
+            assert_eq!(on_the_first.len(), 12, "{most}");
+            assert!(on_the_first.iter().rev().take(6).all(|c| after.contains(c)));
             assert!(
                 door(&a, 200).await.is_none(),
                 "{most}: asked with room left"
@@ -10162,9 +10172,9 @@ fn asked_of(relay: &StandIn, channel: &[u8; 32]) -> (usize, usize, usize) {
 }
 
 /// Two devices of one person, each with sync on, each hold the messages
-/// channel of their generation after a pass: the same channel, the last
-/// that each goes through, which each has fetched whole from the relay
-/// since it started.
+/// channel of their generation after a pass: the same channel, the
+/// last that each goes through but for the names of secrets, which each has
+/// fetched whole from the relay since it started.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_devices_of_one_person_each_hold_the_messages_channel_after_a_pass() {
     let relay = relay_started("relay", None);
@@ -10191,7 +10201,7 @@ async fn two_devices_of_one_person_each_hold_the_messages_channel_after_a_pass()
     all_pass(&[&laptop, &desktop], 2).await;
     for device in [&laptop, &desktop] {
         let own = at_relays::channels(&device.db(), &device.state.identity).unwrap();
-        let last = own.last().unwrap();
+        let last = &own[own.len() - 2];
         assert_eq!(
             (&last.kind, last.id),
             (&at_relays::Kind::Messages, messages)
@@ -10712,16 +10722,18 @@ async fn a_pass_that_stops_at_the_messages_channel_after_a_statement_is_short() 
 /// that `prove` finds for it on the connection (decision 2026-10-09
 /// §2.1). Here a relay remembers the proofs of four channels for one,
 /// and the device proved four with sync off: the personal channel and
-/// three names. It holds one of those names no more, and sync is on: its
-/// own channels, with the messages channel, are four, but the place of
+/// three names. The names of secrets, proved last, found no place. It holds
+/// one of those names no more, and sync is on: its own channels, with the
+/// messages channel and without that last one, are four, but the place of
 /// the name it dropped is still taken on the connection. The messages
 /// channel is not proved, and `no_place` is said. The device asks the
 /// node to make the connection again, for the messages channel alone
 /// (decision 2026-10-17 §4): the pass goes on, and is not short. With
-/// room for five it is proved, nothing is said, and nothing is asked.
+/// room for six, one for each, it is proved, nothing is said, and nothing
+/// is asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_place_taken_by_a_channel_held_no_more_leaves_the_messages_channel_none() {
-    for (most_proved, no_place) in [(4, true), (5, false)] {
+    for (most_proved, no_place) in [(4, true), (6, false)] {
         let relay = StandIn::started().await;
         let mut device = Device::proving_at_most("laptop", most_proved);
         device.makes_the_phrase(&phrase());
@@ -10730,12 +10742,12 @@ async fn a_place_taken_by_a_channel_held_no_more_leaves_the_messages_channel_non
         }
         device.connects_to("relay", relay.port, relay.key).await;
         device.passes().await;
-        assert_eq!(device.counts("relay").proofs, 4);
+        assert_eq!(device.counts("relay").proofs, most_proved.min(5) as u64);
 
         held_rows::drop_name(&device.db(), "old").unwrap();
         device.syncs(true);
         let own = at_relays::channels(&device.db(), &device.state.identity).unwrap();
-        assert_eq!(own.len(), 4);
+        assert_eq!(own.len(), 5);
         let messages = device.messages();
         relay.requests();
         device.clock.run_ahead(Duration::from_secs(SHOW_LEAVE_SECS));
@@ -13184,15 +13196,20 @@ async fn a_shared_request_refused_for_now_counts_as_every_refusal_does() {
 async fn a_shared_proof_takes_no_place_a_channel_of_the_devices_own_needs() {
     let relay = StandIn::started().await;
     relay.holds_what_is_proved(true);
-    for (most, proved) in [(2, false), (3, true)] {
-        // Its own channels: the personal channel and the messages channel.
+    for (most, proved) in [(3, false), (4, true)] {
+        // Its own channels: the personal channel, the messages channel, and
+        // the names of secrets.
         let mut device = Device::proving_at_most("laptop", most);
         device.makes_the_phrase(&phrase());
         device.syncs(true);
         device.connects_to("relay", relay.port, relay.key).await;
         device.knows_key_of("relay");
         let (shared, _) = device.files_shared("review", &[relay.key]);
-        let own = [device.personal(), device.messages()];
+        let own = [
+            device.personal(),
+            device.messages(),
+            device.channel(SECRETS_CHANNEL_NAME),
+        ];
         relay.hook(move |request| match request {
             WireMessage::ChannelProve(prove) if own.contains(&prove.channel) => Some(Say::NotNow),
             _ => None,
@@ -13226,7 +13243,7 @@ async fn a_shared_proof_takes_no_place_a_channel_of_the_devices_own_needs() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn places_that_key_channels_took_are_given_back_to_a_shared_channel() {
     use cordelia_storage::follows;
-    const MOST: usize = 16;
+    const MOST: usize = 17;
     const REPOSITORY: &str = "example.org/team/project";
     let proves = |relay: &StandIn, channel: [u8; 32]| {
         relay
@@ -13234,9 +13251,10 @@ async fn places_that_key_channels_took_are_given_back_to_a_shared_channel() {
             .iter()
             .any(|one| matches!(one, WireMessage::ChannelProve(p) if p.channel == channel))
     };
-    // Its own channels are the personal channel, the messages channel and
-    // a channel for each name: 2 of the 16 places, or 15. So 14 keys fill
-    // the first connection and leave none wanting; 20 leave some.
+    // Its own channels are the personal channel, the messages channel, the
+    // names of secrets and a channel for each name: 3 of the 17 places, or
+    // 16. So 14 keys fill the first connection and leave none wanting; 20
+    // leave some.
     for (names, keys, shares, given_back) in [
         (0, 20, false, true),
         (0, 14, true, true),
@@ -15209,4 +15227,215 @@ async fn a_deleted_file_stays_deleted_once_every_node_has_swept_the_delete() {
     for device in [&laptop, &desktop] {
         assert_eq!(device.text("lab", "stays.md").as_deref(), Some("stays"));
     }
+}
+
+// ── The names of a person's secrets (decision 2026-12-22 (secrets), rule 8) ──
+
+use cordelia_api::secret_names::{self, Done};
+use cordelia_core::protocol::{SECRETS_ASK_AGAIN_SECS, SECRETS_CHANNEL_NAME};
+use cordelia_core::secrets::{Reference, SecretName};
+
+impl Device {
+    /// `name` is added here, as `cordelia secret add` adds one.
+    fn adds_a_secret(&self, name: &str) {
+        let (db, to) = (self.db(), Reference::of("work", "secret", name, "token"));
+        let (own, name) = (&self.state.identity, SecretName::of(name).unwrap());
+        let done = secret_names::add(&db, own, &name, &to.unwrap(), None, false, self.now());
+        assert_eq!(done.unwrap(), Done::Yes);
+    }
+
+    /// The secrets it lists, in order of name.
+    fn secrets(&self) -> Vec<String> {
+        let listed = secret_names::list(&self.db()).unwrap().secrets;
+        let mut names: Vec<String> = listed.iter().map(|one| one.name.to_string()).collect();
+        names.sort();
+        names
+    }
+}
+
+impl StandIn {
+    /// How many proofs of `channel` it was asked, and how many pulls.
+    fn asked_of(&self, channel: &[u8; 32]) -> (usize, usize) {
+        let script = self.script.lock().unwrap();
+        let count = |is: &dyn Fn(&WireMessage) -> bool| {
+            script
+                .seen
+                .iter()
+                .filter(|(_, request)| is(request))
+                .count()
+        };
+        (
+            count(&|r| matches!(r, WireMessage::ChannelProve(prove) if prove.channel == *channel)),
+            count(&|r| matches!(r, WireMessage::EntryPull(pull) if pull.channel == *channel)),
+        )
+    }
+}
+
+/// **What everybody pays who never turns secrets on:** one proof on each
+/// connection, and one pull in ten minutes at a relay that holds none. Any
+/// other channel is pulled in each pass, and so is this one where secrets are
+/// on. A command that wants everything, as a removal does, has it pulled at
+/// once. No relay holds a channel for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_person_with_no_secrets_pays_for_a_proof_and_little_more() {
+    let (stand_in, relay) = (StandIn::started().await, relay_started("relay", None));
+    let mut device = Device::new("laptop");
+    device.makes_the_phrase(&phrase());
+    device
+        .connects_to("stand-in", stand_in.port, stand_in.key)
+        .await;
+    device.connects("relay", &relay).await;
+    let secrets = device.channel(SECRETS_CHANNEL_NAME);
+    for _ in 0..10 {
+        device.passes().await;
+    }
+    assert_eq!(stand_in.asked_of(&device.personal()), (1, 10));
+    assert_eq!(stand_in.asked_of(&secrets), (1, 0));
+    let ten_minutes = Duration::from_secs(SECRETS_ASK_AGAIN_SECS);
+    for pulls in [1, 2] {
+        device.clock.run_ahead(ten_minutes);
+        for _ in 0..3 {
+            device.passes().await;
+        }
+        assert_eq!(stand_in.asked_of(&secrets), (1, pulls));
+    }
+    device.state.own_channels.asks_for_everything();
+    for _ in 0..3 {
+        device.passes().await;
+    }
+    assert_eq!(stand_in.asked_of(&secrets), (1, 3));
+    // On a real relay: the phrase's channel, the personal channel, and the one
+    // of this device's own key.
+    assert_eq!(channels_at(&relay), 3);
+    assert!(held_at(&relay, &secrets).is_empty());
+    // And a pass that does not pull it is whole.
+    assert_eq!(device.state.own_channels.last_short_pass(), 0);
+
+    device.state.secrets.set(true);
+    for _ in 0..3 {
+        device.passes().await;
+    }
+    assert_eq!(stand_in.asked_of(&secrets), (1, 6));
+}
+
+/// **A device with secrets off holds the names all the same** (rules 8 and 10).
+/// It hears of the first one that another device sets within ten minutes, and
+/// of each later one in its next pass. It carries them all at a removal that is
+/// made on it, and sends them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_with_secrets_off_holds_the_names_and_carries_them() {
+    let relay = relay_started("relay", None);
+    let (mut laptop, mut desktop) = (Device::new("laptop"), Device::new("desktop"));
+    let tablet = Device::new("tablet");
+    laptop.makes_the_phrase(&phrase());
+    laptop.adds(&desktop);
+    laptop.adds(&tablet);
+    laptop.state.secrets.set(true);
+    for device in [&mut laptop, &mut desktop] {
+        device.connects("relay", &relay).await;
+        device.passes().await;
+    }
+    // Each has read who counts by now.
+    for device in [&laptop, &desktop] {
+        device.passes().await;
+    }
+    laptop.adds_a_secret("github");
+    laptop.sends().await;
+    desktop.passes().await;
+    assert_eq!(
+        desktop.secrets(),
+        [""; 0],
+        "the relay had none a moment ago"
+    );
+    desktop
+        .clock
+        .run_ahead(Duration::from_secs(SECRETS_ASK_AGAIN_SECS));
+    desktop.passes().await;
+    assert_eq!(desktop.secrets(), ["github"]);
+    laptop.adds_a_secret("db");
+    laptop.sends().await;
+    desktop.passes().await;
+    assert_eq!(desktop.secrets(), ["db", "github"]);
+
+    let old = desktop.channel(SECRETS_CHANNEL_NAME);
+    desktop.changes(&phrase(), &[&laptop, &desktop], &[&tablet]);
+    desktop.passes().await;
+    desktop.sends().await;
+    let new = desktop.channel(SECRETS_CHANNEL_NAME);
+    assert_ne!(old, new);
+    assert_eq!(held_at(&relay, &new).len(), 2);
+    assert_eq!(desktop.secrets(), ["db", "github"]);
+    laptop.passes().await;
+    laptop.passes().await;
+    assert_eq!(laptop.secrets(), ["db", "github"]);
+}
+
+/// A name that a device had in no channel moves in once the relay handed all
+/// that it holds, with secrets off too: here on a device that joins another
+/// that has a name of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_names_of_a_device_move_in_after_a_pass() {
+    let relay = relay_started("relay", None);
+    let (mut laptop, mut desktop) = (Device::new("laptop"), Device::new("desktop"));
+    desktop.adds_a_secret("of-the-desktop");
+    laptop.makes_the_phrase(&phrase());
+    laptop.adds_a_secret("of-the-laptop");
+    laptop.connects("relay", &relay).await;
+    laptop.passes().await;
+    laptop.adds(&desktop);
+    laptop.passes().await;
+    let secrets = desktop.channel(SECRETS_CHANNEL_NAME);
+    assert!(desktop.holds_of(&secrets).is_empty());
+    assert_eq!(desktop.secrets(), ["of-the-desktop"]);
+    desktop.connects("relay", &relay).await;
+    desktop.passes().await;
+    desktop.sends().await;
+    assert_eq!(desktop.secrets(), ["of-the-desktop", "of-the-laptop"]);
+    assert_eq!(held_at(&relay, &secrets).len(), 2);
+}
+
+/// **A relay with no room for the names of secrets sets no status** (rule 8):
+/// none for the channel, and none that waits there. The device says that it has
+/// sent what it carried, and tries again by itself. And on a connection with no
+/// place left for a proof they take the place of nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_relay_refuses_of_the_names_of_secrets_sets_no_status() {
+    let relay = StandIn::started().await;
+    // The personal channel, the name and the messages: no place is left.
+    let mut device = Device::proving_at_most("laptop", 4);
+    device.makes_the_phrase(&phrase());
+    device.syncs(true);
+    device.holds("notes");
+    device.writes("notes", "a.md", "a text");
+    device.adds_a_secret("github");
+    let secrets = device.channel(SECRETS_CHANNEL_NAME);
+    relay.pushes(move |entry| match entry.channel == secrets {
+        true => PushAnswer::Refused(EntryRefused::NoRoom),
+        false => PushAnswer::Stored,
+    });
+    device.connects_to("relay", relay.port, relay.key).await;
+    for _ in 0..3 {
+        device.passes().await;
+        device.sends().await;
+    }
+    assert_eq!(relay.asked_of(&secrets), (1, 3));
+    let at = device.at("relay");
+    assert_eq!(
+        (at.no_room, at.reach.class),
+        (None, Some(Class::Ok)),
+        "{:?}",
+        device.status()
+    );
+    assert_eq!(device.state.own_channels.last_short_pass(), 0);
+    let own = &device.state.identity;
+    assert_eq!(secret_names::sent_nowhere(&device.db(), own).unwrap(), 1);
+    // One name more, and no place is left for them: the memory has its own.
+    device.disconnects("relay");
+    device.holds("more");
+    device.connects_to("relay", relay.port, relay.key).await;
+    device.passes().await;
+    let more = device.channel("more");
+    assert_eq!(relay.asked_of(&more), (1, 1));
+    assert_eq!(relay.asked_of(&secrets), (1, 3));
+    assert_eq!(device.state.own_channels.last_short_pass(), 0);
 }

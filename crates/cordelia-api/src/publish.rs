@@ -46,7 +46,7 @@
 use rusqlite::Connection;
 
 use cordelia_core::protocol::{
-    ENTRY_LINK_HASH_BYTES, MAX_ENTRY_LINKS, MAX_ENTRY_NAME_AND_VALUE_BYTES,
+    ENTRY_LINK_HASH_BYTES, MAX_ENTRY_LINKS, MAX_ENTRY_NAME_AND_VALUE_BYTES, SECRETS_CHANNEL_NAME,
 };
 use cordelia_core::revision::{band, next_under};
 use cordelia_crypto::chain;
@@ -457,12 +457,16 @@ impl Standing {
     }
 
     /// The secret of the channel of `name`, in the generation applied. A
-    /// name that the device does not hold is refused.
+    /// name that the device does not hold is refused. Every device holds
+    /// `:secrets`, and no row says so (decision 2026-12-22 (secrets), rule 8).
     pub(crate) fn name_secret(
         &self,
         conn: &Connection,
         name: &str,
     ) -> Result<[u8; 32], PersonError> {
+        if name == SECRETS_CHANNEL_NAME {
+            return Ok(derive::own_secret(&self.secret, name)?);
+        }
         let held = held_rows::channel_of_name(conn, name)?
             .ok_or_else(|| PersonError::NameNotHeld(name.to_string()))?;
         let secret = derive::own_secret(&self.secret, name)?;
@@ -477,7 +481,11 @@ impl Standing {
     /// What `held`, every entry that the store holds in one slot of the
     /// channel whose secret is `channel`, is read as: under the statement
     /// applied, with the device's word on who counts.
-    fn read_slot(&self, held: &[CheckedEntry], channel: &[u8; 32]) -> Result<Slot, PersonError> {
+    pub(crate) fn read_slot(
+        &self,
+        held: &[CheckedEntry],
+        channel: &[u8; 32],
+    ) -> Result<Slot, PersonError> {
         let counts = |key: &[u8; 32]| self.counting.counts(key);
         Ok(version::current(held, channel, self.number(), counts)?)
     }

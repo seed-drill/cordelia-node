@@ -55,7 +55,7 @@ use rusqlite::Connection;
 
 use cordelia_core::protocol::{
     CARRY_FROM_WORDS, CARRY_WORD_SECS, ENTRY_LINK_HASH_BYTES, ENTRY_LINK_SIGNER_BYTES,
-    LABEL_CARRY_BATCH, LABEL_CARRY_WORD,
+    LABEL_CARRY_BATCH, LABEL_CARRY_WORD, SECRETS_CHANNEL_NAME,
 };
 use cordelia_core::revision::{lifted, may_be_under};
 use cordelia_crypto::entry::{CheckedEntry, Link, Value};
@@ -259,7 +259,12 @@ fn bring_named(
         }
         let entry = carried_entry(identity, &secret, version)?;
         Ok(match entries::store(conn, &entry, now)? {
-            Outcome::Stored => Brought::Carried,
+            Outcome::Stored => {
+                if name == SECRETS_CHANNEL_NAME {
+                    crate::secret_names::note_brought(conn, version, now)?;
+                }
+                Brought::Carried
+            }
             Outcome::AlreadyHeld => Brought::Tie,
             Outcome::OlderThanHeld => Brought::Higher,
         })
@@ -492,8 +497,12 @@ pub struct Handed {
     pub name: String,
     /// The revision it had in the generation it was read in.
     pub rev: u64,
-    /// Its text; `None` for a delete.
+    /// Its text; `None` for a delete, and for bytes that are no text.
     pub text: Option<String>,
+    /// Those bytes, in hex: the names of secrets are such (decision 2026-12-22
+    /// (secrets), rule 8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
     /// The key that signed the entry it was read from, in hex.
     pub signer: String,
     /// That entry's chain, each link as the hex of its bytes: `None`
@@ -504,23 +513,23 @@ pub struct Handed {
 impl Handed {
     /// The version, as a command hands it: from one entry of it, this
     /// device's own where it signed one, and otherwise the one whose
-    /// signer has the lowest key. `None` for a version that holds
-    /// neither a text nor a delete: only those are handed.
+    /// signer has the lowest key. `None` for a version of no entry.
     pub fn of(version: &Version, own: &[u8; 32]) -> Option<Self> {
         let from = version
             .entries
             .iter()
             .find(|entry| entry.author == *own)
             .or(version.entries.first())?;
-        let text = match &version.value {
-            Value::Text(text) => Some(text.clone()),
-            Value::Delete => None,
-            Value::Other(_) => return None,
+        let (text, other) = match &version.value {
+            Value::Text(text) => (Some(text.clone()), None),
+            Value::Delete => (None, None),
+            Value::Other(bytes) => (None, Some(hex::encode(bytes))),
         };
         Some(Self {
             name: version.name.clone(),
             rev: version.rev,
             text,
+            other,
             signer: hex::encode(from.author),
             chain: from
                 .chain
@@ -558,9 +567,13 @@ impl Handed {
                     .ok_or_else(|| not("a link of its chain is none"))?,
             ),
         };
-        let value = match &self.text {
-            Some(text) => Value::Text(text.clone()),
-            None => Value::Delete,
+        let value = match (&self.text, &self.other) {
+            (Some(text), None) => Value::Text(text.clone()),
+            (None, None) => Value::Delete,
+            (None, Some(bytes)) => {
+                Value::Other(hex::decode(bytes).map_err(|_| not("its bytes are not in hex"))?)
+            }
+            (Some(_), Some(_)) => return Err(not("it is two things")),
         };
         // What it is named by: the version itself, since the entry it
         // was read from is not handed.
@@ -1759,6 +1772,7 @@ mod tests {
             name: file.into(),
             rev: 3,
             text: Some(said.into()),
+            other: None,
             signer: hex::encode(s.key(2)),
             chain: Some(Vec::new()),
         };
@@ -1942,11 +1956,26 @@ mod tests {
             ..handed.clone()
         };
         assert!(no_link.version().is_err());
-        // Bytes that are neither a text nor a delete are not handed.
-        let other = Version {
-            value: Value::Other(vec![1, 2, 3]),
+        // Bytes that are no text are handed as they are: the names of secrets
+        // are such.
+        let bytes = Version {
+            value: Value::Other(vec![1, 0xff, 3]),
             ..late.clone()
         };
-        assert_eq!(Handed::of(&other, &s.key(0)), None);
+        let handed = Handed::of(&bytes, &s.key(0)).unwrap();
+        assert_eq!(
+            (handed.text.as_ref(), handed.other.as_deref()),
+            (None, Some("01ff03"))
+        );
+        let over: Handed = serde_json::from_value(serde_json::json!(handed)).unwrap();
+        assert_eq!(over.version().unwrap().value, bytes.value);
+        for (text, other) in [(Some("a"), "01"), (None, "zz")] {
+            let not = Handed {
+                text: text.map(str::to_string),
+                other: Some(other.into()),
+                ..handed.clone()
+            };
+            assert!(not.version().is_err());
+        }
     }
 }

@@ -3450,6 +3450,18 @@ pub const SECRET_NAME_MAX_BYTES: usize = 64;
 /// The most secrets that a device keeps and reads (rule 1).
 pub const SECRETS_MAX: usize = 128;
 
+/// The name of the person's own channel that holds the names of their
+/// secrets (rule 8). No folder can have it: a `:` is in no name's set. So
+/// none maps it, on any version. Every device holds it, by what it is and
+/// not by a row that says so, and no device says that it does.
+pub const SECRETS_CHANNEL_NAME: &str = ":secrets";
+
+/// How long a device leaves [`SECRETS_CHANNEL_NAME`] alone at a relay that
+/// holds none of it, where secrets are off and the device holds none of it
+/// either (rule 8): a person who never turns secrets on pays for a proof on
+/// each connection, and one pull in ten minutes.
+pub const SECRETS_ASK_AGAIN_SECS: u64 = 600;
+
 /// The most bytes of a vault's name (rule 1). It names two files of the
 /// data directory.
 pub const SECRET_VAULT_NAME_MAX_BYTES: usize = 32;
@@ -5406,6 +5418,8 @@ mod tests {
         assert_eq!(SECRET_FORM_VAULT, 1);
         assert_eq!(SECRET_NAME_MAX_BYTES, 64);
         assert_eq!(SECRETS_MAX, 128);
+        assert_eq!(SECRETS_CHANNEL_NAME, ":secrets");
+        assert_eq!(SECRETS_ASK_AGAIN_SECS, 600);
         assert_eq!(SECRET_VAULT_NAME_MAX_BYTES, 32);
         assert_eq!(SECRET_SEGMENT_MAX_BYTES, 64);
         assert_eq!(SECRET_REFERENCE_MAX_BYTES, 512);

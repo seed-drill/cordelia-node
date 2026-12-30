@@ -39,6 +39,12 @@ pub const USAGE_SIGHTING_SECRET: &str = "usage.sighting_secret";
 /// other, in hex (decision 2026-12-22 (secrets), rule 7).
 pub const SECRET_CHECK_KEY: &str = "secret.check_key";
 
+/// The channels of `:secrets` that a change of devices left behind, since the
+/// carry of them failed, each with the keys that counted there, as JSON
+/// (decision 2026-12-22 (secrets), rule 8). Their entries stay in the store
+/// until they are carried, or until the change is forgotten.
+pub const SECRETS_NOT_CARRIED: &str = "secrets.not_carried";
+
 /// RFC 3339 time of the last sync cycle that sent or received a memory.
 pub const SYNC_CLAUDE_LAST_CHANGE: &str = "sync.claude.last_change";
 

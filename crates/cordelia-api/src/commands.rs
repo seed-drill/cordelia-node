@@ -610,6 +610,15 @@ pub async fn list(
             lines.push(says.into());
         }
     }
+    // The one thing that a status says of the names of secrets, on a device
+    // where a change failed to bring them (decision 2026-12-22 (secrets), rule
+    // 8): a person can do something about it.
+    let left_behind = person::secrets_left_behind(&db(&state)).map_err(refused)?;
+    if !left_behind.is_empty()
+        && let Some(lines) = answer["says"].as_array_mut()
+    {
+        lines.push(crate::secrets::LEFT_BEHIND.into());
+    }
     answer["names"] = names;
     Ok(HttpResponse::Ok().json(answer))
 }
@@ -1040,6 +1049,7 @@ pub(crate) async fn fetch(state: &AppState, again: bool, deadline: Instant) -> W
     }
     let (mut begun, _) = state.own_channels.whole_passes();
     let mut ended_early = 0;
+    state.own_channels.asks_for_everything();
     state.own_channels.ask_whole();
     loop {
         tokio::time::sleep(Duration::from_millis(100)).await;

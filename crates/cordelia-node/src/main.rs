@@ -241,6 +241,7 @@ fn main() -> Result<(), Said> {
                 },
             ),
             SecretCommand::List => secret_cmd::list(&cli.config),
+            SecretCommand::Accept { name } => secret_cmd::accept(&cli.config, &name),
             SecretCommand::Names { session: _ } => {
                 secret_cmd::names(&cli.config, started);
                 Ok(())
@@ -4515,6 +4516,7 @@ mod tests {
                 "const A_REMOVAL_IS_BETTER",
                 "const WHOSE_WORDS",
                 "const THREE_ANSWERS",
+                "const SECRETS_NOT_READ",
                 "fn not_asked_says(",
                 "const REMOVED_APART",
                 "const ITS_ADDER_IS_REMOVED",
@@ -4999,7 +5001,14 @@ mod tests {
                 "fn added_says(",
                 "fn a_person_removes_says(",
                 "fn removes_says(",
+                "fn forgets_says(",
+                "fn forgotten_says(",
                 "const NOT_REMOVED",
+                "const NOT_ACCEPTED",
+                "fn waits_for_nothing_says(",
+                "fn accepts_says(",
+                "fn accepted_says(",
+                "fn device_says(",
                 "fn removed_says(",
                 "const LOGIN_NOT_KNOWN_YET",
                 "const NOT_CLEARED",
@@ -5020,6 +5029,8 @@ mod tests {
             &[
                 "fn off_says(",
                 "const NO_ROOM:",
+                "const OUT_OF_REACH:",
+                "pub const LEFT_BEHIND:",
                 "const NOT_AS_SHOWN:",
                 "const NEEDS_A_NEWER_VERSION:",
                 "const NO_SUCH_SECRET:",
@@ -5027,6 +5038,11 @@ mod tests {
                 "const NOT_A_ROW:",
                 "fn other_key_says(",
             ],
+        ),
+        (
+            "cordelia-api/src/local.rs",
+            include_str!("../../cordelia-api/src/local.rs"),
+            &["fn not_of_secrets("],
         ),
         // The leak check (the same, rule 7).
         (

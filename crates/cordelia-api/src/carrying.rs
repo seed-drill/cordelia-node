@@ -53,7 +53,7 @@ use zeroize::Zeroizing;
 use cordelia_core::protocol::{
     CARRY_PART_MAX_BYTES, CARRY_READ_MAX_SECS, CARRY_TURN_BYTES, CARRY_WORD_SECS,
     FIRST_FETCH_WAIT_SECS, OUTBOX_FLUSH_INTERVAL_SECS, RECOVERY_MAX_LEFT_SECRETS,
-    RECOVERY_READ_ON_MIN_BYTES, entry_cost,
+    RECOVERY_READ_ON_MIN_BYTES, SECRETS_CHANNEL_NAME, entry_cost,
 };
 use cordelia_crypto::derive;
 use cordelia_crypto::entry::{CheckedEntry, Entry};
@@ -584,6 +584,7 @@ pub(crate) async fn fetched_new(state: &AppState, deadline: Instant) -> NewRead 
     }
     let (begun, _) = own.whole_passes();
     let mut asked_after = begun;
+    own.asks_for_everything();
     own.ask_whole();
     let mut until = deadline;
     let mut again = Instant::now() + Duration::from_secs(OUTBOX_FLUSH_INTERVAL_SECS);
@@ -918,7 +919,7 @@ async fn read_generations(
 fn holds(state: &AppState, name: &str) -> Result<bool, PersonError> {
     let anew = {
         let conn = db(state);
-        match held_rows::channel_of_name(&conn, name)? {
+        match names::channel_held(&conn, name)? {
             Some(_) => false,
             None => {
                 names::hold_for_a_carry(&conn, &state.identity, name, now())?;
@@ -1013,7 +1014,7 @@ pub async fn carry_name(
     let (left, counting) = {
         let conn = db(state);
         applied(&conn)?;
-        if !names::is_a_name(name) {
+        if !names::is_carried(name) {
             return Err(PersonError::NameNotHeld(name.to_string()));
         }
         (left_secrets(&conn)?, person::who_counts(&conn)?)
@@ -1023,6 +1024,10 @@ pub async fn carry_name(
         return Ok(done);
     }
     done.held_anew = holds(state, name)?;
+    // What a change left behind in this device's own store comes first.
+    if name == SECRETS_CHANNEL_NAME {
+        crate::secret_names::try_again(state);
+    }
 
     // What the relays hold of the new channel is fetched first: what a
     // version is judged against is what the new channel holds now. Where
@@ -1063,7 +1068,7 @@ pub async fn carry_name(
     // generation first.
     {
         let conn = db(state);
-        let channel = held_rows::channel_of_name(&conn, name)?
+        let channel = names::channel_held(&conn, name)?
             .ok_or_else(|| PersonError::NameNotHeld(name.to_string()))?;
         if only_where_empty && !entries::channel_slots(&conn, &channel)?.is_empty() {
             // A command says "nothing was copied in", and then this.
@@ -1330,7 +1335,7 @@ fn brought_holding(
 ) -> Result<(Tally, bool), PersonError> {
     let mut nothing = None;
     let kept = person::in_one(conn, || {
-        let anew = held_rows::channel_of_name(conn, name)?.is_none();
+        let anew = names::channel_held(conn, name)?.is_none();
         names::hold_for_a_carry(conn, &state.identity, name, now())?;
         for entry in new {
             take(conn, &state.identity, entry, now())?;
@@ -1386,7 +1391,7 @@ fn asked_from(state: &AppState, name: Option<&str>, from: &[String]) -> Result<A
         let conn = db(state);
         let held = applied(&conn)?;
         if let Some(name) = name
-            && !names::is_a_name(name)
+            && !names::is_carried(name)
         {
             return Err(PersonError::NameNotHeld(name.to_string()));
         }
@@ -1467,7 +1472,7 @@ fn found_from(
     let mut brought_back: Vec<[u8; 32]> = Vec::new();
     {
         let conn = db(state);
-        if held_rows::channel_of_name(&conn, name)?.is_some() {
+        if names::channel_held(&conn, name)?.is_some() {
             for one in removed.iter().filter(|one| signed.contains_key(&one.key)) {
                 let versions = newest_of(read, &[one.key])?;
                 if held_in_full(&conn, &state.identity, name, &versions)? {
@@ -1509,7 +1514,7 @@ fn found_from(
         // A name that the device has come to hold since is judged in
         // its store, as any name that it holds.
         let tally = match &kept.new_entries {
-            Some(new) if held_rows::channel_of_name(&conn, name)?.is_none() => {
+            Some(new) if names::channel_held(&conn, name)?.is_none() => {
                 judged_as_if_held(state, &conn, name, new, judge)?
             }
             _ => judge()?,
@@ -1566,6 +1571,10 @@ fn found_from(
 ///
 /// A list is the word of whoever signed it. It is read from what each key
 /// itself signed there ([`crate::recover::names_listed`]).
+///
+/// **No device lists the names of its person's secrets** (decision 2026-12-22
+/// (secrets), rule 8). So they are looked for, and how many of them each key set
+/// is said where it set one.
 fn found_names(state: &AppState, kept: &KeptReading) -> Result<serde_json::Value, PersonError> {
     let (removed, held) = {
         let conn = db(state);
@@ -1577,10 +1586,11 @@ fn found_names(state: &AppState, kept: &KeptReading) -> Result<serde_json::Value
         (removed_keys(&conn, &held)?, names)
     };
     let is_asked = |key: &[u8; 32]| kept.keys.is_empty() || kept.keys.contains(key);
+    let (lists, of_secrets) = kept.left.split_at(kept.lists);
     let mut devices = Vec::new();
     for one in removed.iter().filter(|one| is_asked(&one.key)) {
         let mut listed: BTreeSet<String> = BTreeSet::new();
-        for generation in &kept.left {
+        for generation in lists {
             listed.extend(crate::recover::names_listed(
                 &generation.entries,
                 &generation.secret,
@@ -1588,7 +1598,13 @@ fn found_names(state: &AppState, kept: &KeptReading) -> Result<serde_json::Value
                 |key| *key == one.key,
             )?);
         }
-        if listed.is_empty() && kept.keys.is_empty() {
+        let secrets = newest_of(of_secrets, &[one.key])?;
+        let set = |version: &&Version| {
+            !version.value.is_delete()
+                && cordelia_core::secrets::SecretName::of(&version.name).is_ok()
+        };
+        let secrets = secrets.iter().filter(set).count();
+        if listed.is_empty() && secrets == 0 && kept.keys.is_empty() {
             continue;
         }
         let (here, not_here): (Vec<String>, Vec<String>) =
@@ -1596,13 +1612,16 @@ fn found_names(state: &AppState, kept: &KeptReading) -> Result<serde_json::Value
         let mut says = removed_says(one, &removed);
         says["here"] = here.into();
         says["not_here"] = not_here.into();
+        if secrets > 0 {
+            says["secrets"] = secrets.into();
+        }
         devices.push(says);
     }
     Ok(json!({
         "name": null,
         "this_device": this_device(state)?,
         "devices": devices,
-        "generations": kept.left.iter().map(|g| g.says(0)).collect::<Vec<_>>(),
+        "generations": lists.iter().map(|g| g.says(0)).collect::<Vec<_>>(),
         "read_all": kept.read_all(),
         "short": kept.short,
         "nothing": null,
@@ -1760,7 +1779,7 @@ async fn take_what_was_read(
             return Err(not(&format!("{}.", carry::WORD_TAKEN)));
         }
         let held = applied(&conn)?;
-        if !names::is_a_name(name) {
+        if !names::is_carried(name) {
             return Err(PersonError::NameNotHeld(name.to_string()));
         }
         let mut named: Vec<[u8; 32]> = Vec::new();
@@ -1929,7 +1948,7 @@ pub async fn look_for_phrase(
     {
         let conn = db(state);
         applied(&conn)?;
-        if !names::is_a_name(name) {
+        if !names::is_carried(name) {
             return Err(PersonError::NameNotHeld(name.to_string()));
         }
     }

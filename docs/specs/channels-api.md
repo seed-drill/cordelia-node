@@ -850,11 +850,12 @@ none, and with 409 where the node has another key.
 
 | Route | Takes | Answers |
 |---|---|---|
-| `/api/v1/secrets/list` | `{}` | `secrets`: each with `name`, `set_at`, `ran_at`, `short`, and `at` (`vault`, `mount`, `path`, `field`), `newer` or `damaged`; `passed_over`; and `on` |
+| `/api/v1/secrets/list` | `{}` | `secrets`: each with `name`, `set_at`, `ran_at`, `short`, and `at` (`vault`, `mount`, `path`, `field`), `newer` or `damaged`; `set_by`, the device that set it, `null` for this one, and not there for a name in no channel; and `waits`, where it waits for a yes: `at` as it was, `by` and `since`. `passed_over`; `on`; `sync`, whether the names sync; `sent_nowhere`, how many changes no relay has; `still_looked_for`, the names that are gone and whose values the check still knows; and `left_behind`, whether a change of devices could not bring them all |
 | `/api/v1/secrets/references` | `names` | `secrets`: what `list` says of each, in the order asked, and `null` for one that is not there |
-| `/api/v1/secrets/add` | `name`, `to` (as `at`), `over` (what the person was shown there, where there was one), `short`, `rows` | `{}`; 409 where the device has 128, where `over` is not what is there now, or where the name is of a newer form |
-| `/api/v1/secrets/remove` | `name` | `at`: where it pointed, as `list` says it, or `null` for a damaged one; 404 where there is none; 409 for a newer form. The check forgets its values |
-| `/api/v1/secrets/ran` | `names`: each with `name` and `short`; `rows` | `{}`, for all of them or none; 404 where one is not there |
+| `/api/v1/secrets/add` | `name`, `to` (as `at`), `over` (what the person was shown there, where there was one), `short`, `rows` | `sync`; 409 where there are 128, where `over` is not what is there now, or where the name is of a newer form |
+| `/api/v1/secrets/accept` | `name`, `to` (what the person was shown that it stands for now) | `{}`: it runs so on this device; 409 where it stands for something else by now, or waits for nothing |
+| `/api/v1/secrets/remove` | `name` | `at`: where it pointed, as `list` says it, or `null` for a damaged one and for one that is gone and whose values the check knew; and `sync`. 404 where there is none; 409 for a newer form. The check forgets its values |
+| `/api/v1/secrets/ran` | `names`: each with `name`, `at` (where its value was read) and `short`; `rows` | `{}`, for all of them or none; 404 where one is not there; 409 where one stands for another place, or waits for a yes |
 | `/api/v1/secrets/known` | `rows`, as `key` and `rows` | `{}`: the check knows a new login |
 | `/api/v1/secrets/stopped` | `{}` | `files`: each memory file that a value stops, with its path (`file`), `whose`, `took_too_long` and `needs_clear`: whether only `clear` lets it go, since its value is forgotten |
 | `/api/v1/secrets/clear` | `file` and `whose`, as `stopped` gave them | `{}`; 409 where that value does not stop that file now |

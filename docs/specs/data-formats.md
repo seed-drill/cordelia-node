@@ -9,7 +9,7 @@
 
 > **v1 status.** **The schema is one baseline and the steps after it**
 > ([decision record of 2026-11-10 (older kind)](../decisions/2026-11-10-removing-the-older-kind.md),
-> rule 5; `crates/cordelia-storage/src/schema.rs`). Its version is 42.
+> rule 5; `crates/cordelia-storage/src/schema.rs`). Its version is 43.
 >
 > - **The baseline is alpha.19's schema, exactly,** at step 33
 >   (`crates/cordelia-storage/src/baseline.sql`, made from alpha.19's own
@@ -69,6 +69,13 @@
 >   refuses a row of a value under 24 bytes. `secret_refused` has each memory
 >   file that the check stops, with whose value it holds. `secret_cleared` has
 >   each file and row that a person let go (the same record, rule 7).
+> - **Step 43 keeps what this device last ran or added under each secret's
+>   name** (`secrets_here`): the bytes of the entry then, when it last ran
+>   here and whether its value was short, both of which leave `secrets`; and
+>   the entry that the name stands for since, with the key it was first seen
+>   under and when. The names themselves are entries of a channel of the
+>   person's own, `:secrets`. `secrets` has only those that are in no channel
+>   (the same record, rule 8).
 > - **A new database** runs the baseline, in one transaction that reads the
 >   version again, and then every step after it. **A database at step 33**,
 >   as alpha.19 left it, or at a later one, runs the steps after its own.

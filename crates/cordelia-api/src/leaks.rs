@@ -413,8 +413,19 @@ impl Leaks {
         inner.forget(conn, |one| one.ran_at < before)
     }
 
+    /// Whose values are looked for, each once, in order.
+    pub fn looks_for(&self) -> Vec<Whose> {
+        let inner = self.inner();
+        let mut all: Vec<Whose> = inner.known.iter().map(|one| one.whose.clone()).collect();
+        all.sort_by_key(Whose::kept);
+        all.dedup();
+        all
+    }
+
     /// The values of `whose` are not looked for any more: a person removed the
-    /// secret.
+    /// secret. **A name that goes by itself, since another device deleted it,
+    /// takes no value with it** (rule 8): whoever holds one of the person's
+    /// devices could else have this check forget what an agent here still has.
     pub fn forget(&self, conn: &Connection, whose: &Whose) -> Result<(), CordeliaError> {
         self.inner().forget(conn, |one| one.whose == *whose)
     }

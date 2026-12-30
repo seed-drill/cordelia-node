@@ -28,6 +28,7 @@ use actix_web::{HttpRequest, HttpResponse, web};
 use serde::Deserialize;
 use serde_json::json;
 
+use cordelia_core::protocol::SECRETS_CHANNEL_NAME;
 use cordelia_crypto::bech32::encode_public_key;
 use cordelia_crypto::entry::Value;
 use cordelia_crypto::version::Version;
@@ -73,6 +74,20 @@ fn refused(e: PersonError) -> ApiError {
         }
         PersonError::Entry(why) => ApiError::BadRequest(why.to_string()),
         other => ApiError::Internal(other.to_string()),
+    }
+}
+
+/// Refuse the channel of the names of the person's secrets (decision 2026-12-22
+/// (secrets), rule 8): a program that asks here does not get by the terminal
+/// that `cordelia secret add` and `accept` ask for.
+fn not_of_secrets(name: &str) -> Result<(), ApiError> {
+    match name == SECRETS_CHANNEL_NAME {
+        true => Err(ApiError::BadRequest(
+            "Cordelia keeps the names of your secrets there. Only cordelia secret reads and \
+             changes them."
+                .into(),
+        )),
+        false => Ok(()),
     }
 }
 
@@ -255,6 +270,7 @@ pub async fn publish(
     body: web::Json<PublishRequest>,
 ) -> Result<HttpResponse, ApiError> {
     held::refuse_while_held(&req, &state)?;
+    not_of_secrets(&body.channel)?;
     let Some(key) = body.key.as_deref() else {
         return Err(ApiError::BadRequest(
             "a value is published under a key: give one".into(),
@@ -292,6 +308,7 @@ pub async fn delete_key(
     body: web::Json<DeleteKeyRequest>,
 ) -> Result<HttpResponse, ApiError> {
     held::refuse_while_held(&req, &state)?;
+    not_of_secrets(&body.channel)?;
     let live = {
         let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
         let read = publish::read(&db, &body.channel, &body.key).map_err(refused)?;
@@ -324,6 +341,7 @@ pub async fn entries(
     body: web::Json<EntriesRequest>,
 ) -> Result<HttpResponse, ApiError> {
     held::refuse_while_held(&req, &state)?;
+    not_of_secrets(&body.channel)?;
     let read = {
         let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
         publish::read_name(&db, &body.channel).map_err(refused)?

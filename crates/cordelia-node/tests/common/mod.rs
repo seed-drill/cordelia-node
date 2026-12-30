@@ -1042,6 +1042,23 @@ pub fn binary_before() -> Option<PathBuf> {
     binary_given(BINARY_BEFORE)
 }
 
+/// The variable that names the binary of the last version that knows nothing
+/// of `:secrets`, v0.2.0-beta.1, which works beside this one (decision
+/// 2026-12-22 (secrets), rule 8; TESTING.md).
+pub const BINARY_BETA_1: &str = "CORDELIA_TEST_BINARY_BETA_1";
+
+/// The binary of [`BINARY_BETA_1`]. Where it is not given, `None`, in CI too:
+/// the test that asks says so, and passes without running.
+#[allow(dead_code)]
+pub fn binary_beta_1() -> Option<PathBuf> {
+    let Some(beta) = std::env::var_os(BINARY_BETA_1).map(PathBuf::from) else {
+        eprintln!("{BINARY_BETA_1} is not set: this test did not run");
+        return None;
+    };
+    assert!(beta.is_file(), "{}", beta.display());
+    Some(beta)
+}
+
 fn node_made(
     name: &'static str,
     role: &str,

@@ -167,7 +167,7 @@ use cordelia_api::state::{
     NoRoom, ProvedBy, RefusedOf,
 };
 use cordelia_api::take::Taken;
-use cordelia_api::{marks, members_read, sender, shared_pass};
+use cordelia_api::{marks, members_read, secret_names, sender, shared_pass};
 use cordelia_core::load::Kind as TakeKind;
 use cordelia_core::lock::{LockWhole, take_as, taking};
 use cordelia_core::protocol::{
@@ -176,8 +176,9 @@ use cordelia_core::protocol::{
     MAX_CHANNELS_PROVED_ON_A_CONNECTION, MAX_ITEM_BYTES, OUTBOX_BYTES_PER_MINUTE,
     OUTBOX_FLUSH_INTERVAL_SECS, OUTBOX_REFUSED_RETRY_MAX_SECS, PLACES_LET_GO_SHARE,
     PUSH_BYTES_PER_PEER_PER_MINUTE, RELAY_ENTRY_PULL_PAGES, RELAY_READS_SHORT_SECS,
-    SHARED_BYTES_PER_MINUTE, SHARED_PUSH_BYTES_PER_MINUTE, SHARES_ASK_MAX_SECS,
-    SHOW_ANSWER_ROOM_BYTES, SMALL_PAGE_BYTES, entry_cost, left_proofs_kept_back,
+    SECRETS_ASK_AGAIN_SECS, SHARED_BYTES_PER_MINUTE, SHARED_PUSH_BYTES_PER_MINUTE,
+    SHARES_ASK_MAX_SECS, SHOW_ANSWER_ROOM_BYTES, SMALL_PAGE_BYTES, entry_cost,
+    left_proofs_kept_back,
 };
 use cordelia_crypto::entry::{CheckedEntry, Entry};
 use cordelia_network::messages::{
@@ -212,6 +213,10 @@ type AskedFor = HashMap<LinkId, Duration>;
 /// How long a proof stands before the channel's key is proved again on a
 /// connection that lasts.
 const PROOF_AGAIN: Duration = Duration::from_secs(CHANNEL_PROOF_AGAIN_SECS);
+
+/// How long the names of the person's secrets are left alone at a relay that
+/// holds none ([`DeviceEntries::leaves_secrets_alone`]).
+const SECRETS_ASK_AGAIN: Duration = Duration::from_secs(SECRETS_ASK_AGAIN_SECS);
 
 /// The most shows on one connection in one round (decision 2026-10-24
 /// (removal), rule 18): a short show and a whole show for each of the
@@ -468,6 +473,10 @@ struct OfLink {
     /// When the channels of the names that the personal channel lists
     /// were last proved on it, all of them.
     listed_proved: Option<Instant>,
+    /// When the names of the person's secrets were last pulled on it, and how
+    /// many times a command had asked for everything by then
+    /// ([`DeviceEntries::leaves_secrets_alone`]).
+    secrets_pulled: Option<(Instant, u64)>,
     /// Whether the node was asked to make it again, because channels that
     /// the device no longer proves hold places there that its own need
     /// ([`DeviceEntries::make_again_where_full`]), and what it answered.
@@ -3416,36 +3425,47 @@ impl DeviceEntries {
         let mut read_all = true;
         for channel in own {
             let messages = channel.kind == Kind::Messages;
+            // The messages channel, or the names of the person's secrets: a
+            // pass that does not read one is as good as one that does.
+            let aside = !channel.kind.is_memory();
             // What a pass that stops at this channel says, where the
             // device still keeps the change entry it began under.
-            let stopped = messages && read_all;
+            let stopped = aside && read_all;
             // Past the limit on proofs the messages channel is not proved,
             // and nothing of it is pulled or pushed: the device has no
             // messages (decision 2026-10-09 §2.1). Its memory comes first.
-            // Its place is what `prove` would find here and now.
-            if messages && !self.has_room(link, &channel.id) {
+            // Its place is what `prove` would find here and now. The names
+            // of the person's secrets are passed over so too.
+            if aside && !self.has_room(link, &channel.id) {
                 continue;
             }
             let mut read_to_its_end = false;
             if whole && channel.is_pulled() {
-                match self.prove(at, channel, true).await {
+                let has_any = self.has_any(channel);
+                match self.prove(at, channel, has_any).await {
                     Step::Done(true) => {}
                     // The proof was not sent, or not answered: the
                     // channel is passed by, and the pass has not read it.
                     Step::Done(false) => {
-                        read_all &= messages;
+                        read_all &= aside;
                         continue;
                     }
                     Step::Stop => return self.stopped(at, stopped),
                 }
+                if !has_any && self.leaves_secrets_alone(link, channel) {
+                    continue;
+                }
                 let mut new = false;
                 let pulled = self.pull(at, channel, &mut new).await;
                 read_to_its_end = matches!(pulled, Step::Done(true));
-                read.new |= new && !messages && !read_to_its_end;
+                read.new |= new && !aside && !read_to_its_end;
                 if matches!(pulled, Step::Stop) {
                     return self.stopped(at, stopped);
                 }
-                read_all &= read_to_its_end || messages;
+                read_all &= read_to_its_end || aside;
+                if channel.kind == Kind::Secrets && read_to_its_end {
+                    self.secrets_were_read(link, channel);
+                }
                 read.personal |= read_to_its_end && channel.kind == Kind::Personal;
                 // The relay has handed the whole of a name's channel: a
                 // folder with no record there yet waits for that before
@@ -3497,7 +3517,7 @@ impl DeviceEntries {
             // fetched from the relay, and after what came since (§7.3).
             if read_to_its_end
                 && sent
-                && matches!(channel.kind, Kind::Name(_))
+                && channel.kind.has_versions()
                 && matches!(self.push(at, channel, Which::Carried).await, Step::Stop)
             {
                 return false;
@@ -3507,6 +3527,80 @@ impl DeviceEntries {
             self.prove_listed(at, own.len()).await;
         }
         read_all
+    }
+
+    /// Whether this device has anything of `channel`, one of its own. It is
+    /// asked of the names of the person's secrets alone (decision 2026-12-22
+    /// (secrets), rule 8): every device holds that channel, and most people
+    /// never have a name in it. A relay that answers no for it is then owed
+    /// nothing. Of any other the answer is yes.
+    fn has_any(&self, channel: &Own) -> bool {
+        channel.kind != Kind::Secrets
+            || secret_names::has_any(&lock(&self.state.db), &channel.id).unwrap_or(true)
+    }
+
+    /// Whether `channel` is not pulled at `link` in this pass: it is the names
+    /// of the person's secrets, of which this device holds none, secrets are
+    /// off here, and the relay said that it holds none either (decision
+    /// 2026-12-22 (secrets), rule 8). **So whoever never turns secrets on pays
+    /// for the proof on each connection, and for one pull in
+    /// SECRETS_ASK_AGAIN_SECS,** by which a device hears of the first secret
+    /// that another device sets. A command that wants all that the relays have,
+    /// as a removal does, has it pulled in the next pass.
+    fn leaves_secrets_alone(&self, link: &Link, channel: &Own) -> bool {
+        if self.state.secrets.on() {
+            return false;
+        }
+        let (now, asked) = (self.clock.now(), self.state.own_channels.everything_asked());
+        let mut kept = lock(&self.kept);
+        let of = kept.links.entry(link.id()).or_default();
+        // The proof was made with nothing to send: a "no" to it stands there.
+        if !of.no_unheeded.contains(&channel.id) {
+            return false;
+        }
+        let alone = match of.secrets_pulled {
+            // The proof was made just now, and says as much as a pull.
+            None => true,
+            Some((at, then)) if then == asked => {
+                now.saturating_duration_since(at) < SECRETS_ASK_AGAIN
+            }
+            Some(_) => false,
+        };
+        if !alone || of.secrets_pulled.is_none() {
+            of.secrets_pulled = Some((now, asked));
+        }
+        alone
+    }
+
+    /// The relay at `link` handed `channel`, the names of the person's secrets,
+    /// to its end. Where it holds any, that is kept, though the proof said no.
+    /// And a name that this device kept in no channel moves in
+    /// ([`secret_names::move_in`]).
+    fn secrets_were_read(&self, link: &Link, channel: &Own) {
+        let (relay, moved) = (link.relay().0, {
+            let db = lock(&self.state.db);
+            secret_names::move_in(&db, &self.state.identity, self.unix())
+        });
+        let place = at_relays::place(&lock(&self.state.db), &relay, &channel.id);
+        if place.is_ok_and(|(mark, _)| mark != NO_MARK) {
+            let mut kept = lock(&self.kept);
+            let of = kept.links.entry(link.id()).or_default();
+            of.no_unheeded.remove(&channel.id);
+        }
+        match moved {
+            Ok(0) => {}
+            Ok(names) => {
+                tracing::info!(
+                    relay = link.name(),
+                    names,
+                    "secrets: this device's names sync now"
+                );
+                self.state.own_channels.written();
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "secrets: a name could not be moved to where it syncs")
+            }
+        }
     }
 
     /// Have one channel of `own`, the channels of the device's own, read
@@ -3791,12 +3885,12 @@ impl DeviceEntries {
             let memory = own
                 .iter()
                 .filter(not_proved)
-                .filter(|own| own.kind != Kind::Messages)
+                .filter(|own| own.kind.is_memory())
                 .count();
             let messages = own
                 .iter()
                 .filter(not_proved)
-                .filter(|own| own.kind == Kind::Messages)
+                .filter(|own| !own.kind.is_memory())
                 .count();
             let held = of.proved.len();
             (
@@ -4148,8 +4242,8 @@ impl DeviceEntries {
             // A relay's answer of another form to an entry of the messages
             // channel is not said where a status reads (decision
             // 2026-10-09 §8, F7): what is written there again goes under
-            // another revision.
-            if done.another > 0 && channel.kind != Kind::Messages {
+            // another revision. Nor is one of the names of secrets.
+            if done.another > 0 && channel.kind.is_memory() {
                 tracing::warn!(
                     relay = link.name(),
                     entries = done.another,
@@ -4178,7 +4272,9 @@ impl DeviceEntries {
                 // §8): what it refused still waits, and is sent again.
                 if let Some(refused) = refused_of(&channel.kind) {
                     self.no_room(link, done.refused == Some(Pushed::OverAllowance), refused);
-                } else if done.no_room > 0 || done.refused == Some(Pushed::NoRoom) {
+                } else if channel.kind == Kind::Messages
+                    && (done.no_room > 0 || done.refused == Some(Pushed::NoRoom))
+                {
                     // It is kept for `send`, which says so (§4.1, §10).
                     self.state
                         .own_channels
@@ -5371,10 +5467,11 @@ fn stored_one(each: &[Taken]) -> bool {
 /// What the answer `done` to a push of a channel of `kind` says of what of
 /// the device's own waits at the relay (decision 2026-10-19 §1): whether
 /// the relay took something of it, and whether it refused something, for
-/// room or for the address's allowance. The messages channel says neither:
-/// what waits there makes no relay STUCK (decision 2026-10-09 §8).
+/// room or for the address's allowance. The messages channel says neither, nor
+/// do the names of secrets: what waits there makes no relay STUCK (decision
+/// 2026-10-09 §8).
 fn what_waits_heard(kind: &Kind, done: &Sent) -> (bool, bool) {
-    if *kind == Kind::Messages {
+    if !kind.is_memory() {
         return (false, false);
     }
     (done.held > 0, done.refused.is_some() || done.no_room > 0)
@@ -5439,14 +5536,15 @@ fn shared_sent_to(of: &mut OfRelay) -> &mut ByteCounter {
 
 /// What a refusal of an entry of a channel of `kind` is kept as (decision
 /// 2026-10-19 §2, rule 6): which channel it was, as the device knows its
-/// channels. None for the messages channel, which sets no hold and
-/// changes no status's line (decision 2026-10-09 §8).
+/// channels. None for the messages channel and for the names of secrets, which
+/// set no hold and change no status's line (decision 2026-10-09 §8; decision
+/// 2026-12-22 (secrets), rule 8).
 fn refused_of(kind: &Kind) -> Option<RefusedOf> {
     match kind {
         Kind::Personal => Some(RefusedOf::Personal),
         Kind::Name(name) => Some(RefusedOf::Name(name.clone())),
         Kind::Pair => Some(RefusedOf::Pair),
-        Kind::Messages => None,
+        Kind::Messages | Kind::Secrets => None,
     }
 }
 

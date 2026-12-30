@@ -1,6 +1,6 @@
-//! The names of this device's secrets, over the local API (decision
-//! 2026-12-22 (secrets), rules 1, 4 and 6): what `cordelia secret` asks its
-//! node.
+//! The names of a person's secrets, over the local API (decision 2026-12-22
+//! (secrets), rules 1, 4, 6 and 8): what `cordelia secret` asks its node.
+//! [`crate::secret_names`] reads and writes them.
 //!
 //! **No route takes a value, and none has one to give.** The node keeps a
 //! name, where its value lives, and two things about the value: whether it
@@ -19,11 +19,13 @@ use serde_json::{Value, json};
 
 use cordelia_core::protocol::{SECRET_SESSION_NAMES_MAX, SECRETS_MAX};
 use cordelia_core::secrets::{Kept, NotOfItsSet, Reference, SecretName};
-use cordelia_storage::secrets::{self as kept, Done, Secret};
 
+use crate::commands::refused;
 use crate::error::ApiError;
 use crate::held;
 use crate::leaks::{Given, Row, Whose, Why};
+use crate::look;
+use crate::secret_names::{self as names, Done, Named};
 use crate::state::AppState;
 
 /// A reference, as a request and an answer spell it: its four parts.
@@ -59,8 +61,16 @@ pub struct Nothing {}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Named {
+pub struct OneName {
     pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Accepts {
+    pub name: String,
+    /// What the person was shown that the name stands for now, and said yes to.
+    pub to: Parts,
 }
 
 #[derive(Debug, Deserialize)]
@@ -138,6 +148,8 @@ fn in_hex(text: &str) -> Option<[u8; 32]> {
 #[serde(deny_unknown_fields)]
 pub struct RanOne {
     pub name: String,
+    /// Where the run read the value.
+    pub at: Parts,
     pub short: bool,
 }
 
@@ -150,8 +162,17 @@ fn off_says(os: &str) -> String {
     )
 }
 
-const NO_ROOM: &str = "This device has 128 secrets, and it keeps no more. Remove one with \
-                       cordelia secret rm <name>. Then run the same command again.";
+const NO_ROOM: &str = "You have 128 secrets, and Cordelia keeps no more. Remove one with cordelia \
+                       secret rm <name>. Then run the same command again.";
+
+const OUT_OF_REACH: &str = "Cordelia can write nothing more under that name until the next change \
+                            of your devices. To make one, run cordelia renew.";
+
+/// What is said where a change of the person's devices did not bring the names
+/// of their secrets along (rule 8).
+pub const LEFT_BEHIND: &str = "The names of your secrets did not all come along at the last change \
+                               of your devices. Cordelia tries again each hour. To copy them from \
+                               your relays now, run cordelia sync carry :secrets.";
 
 const NOT_AS_SHOWN: &str = "The secret changed while this command ran, so nothing was changed. \
                             Run the same command again, and look at what it shows.";
@@ -218,30 +239,67 @@ fn done(done: Done) -> Result<HttpResponse, ApiError> {
         Done::NoRoom => NO_ROOM,
         Done::NotAsShown => NOT_AS_SHOWN,
         Done::Newer => NEEDS_A_NEWER_VERSION,
+        Done::OutOfReach => OUT_OF_REACH,
     };
     Err(ApiError::Conflict(says.into()))
 }
 
-/// One secret, as a command shows it or runs it.
-fn shown(secret: &Secret) -> Value {
-    let mut shown = json!({
-        "name": secret.name.as_str(), "set_at": secret.set_at, "ran_at": secret.ran_at,
-        "short": secret.short,
-    });
-    match &secret.kept {
+/// What an entry holds, as a command shows it or runs it.
+fn stands_for(shown: &mut Value, kept: &Result<Kept, NotOfItsSet>) {
+    match kept {
         Ok(Kept::Vault(reference)) => shown["at"] = json!(Parts::of(reference)),
         Ok(Kept::Newer(_)) => shown["newer"] = true.into(),
         Err(_) => shown["damaged"] = true.into(),
     }
-    shown
+}
+
+/// The device whose key is `key`, as a command names it: `null` for this one.
+fn device(state: &AppState, conn: &Connection, key: &[u8; 32]) -> Result<Value, ApiError> {
+    match *key == state.identity.public_key() {
+        true => Ok(Value::Null),
+        false => {
+            let shown = look::device_shown(conn, key).map_err(refused)?;
+            Ok(json!(shown.named()))
+        }
+    }
+}
+
+/// One secret, as a command shows it or runs it. **One that waits for a yes
+/// says so** (rule 8), with what it stood for when it last ran or was added
+/// here, and the device that this one first saw the new under.
+fn shown(state: &AppState, conn: &Connection, secret: &Named) -> Result<Value, ApiError> {
+    let here = secret.here.as_ref();
+    let mut shown = json!({
+        "name": secret.name.as_str(), "set_at": secret.set_at,
+        "ran_at": here.and_then(|here| here.ran_at),
+        "short": here.is_some_and(|here| here.short),
+    });
+    stands_for(&mut shown, &secret.kept());
+    if let Some(by) = &secret.set_by {
+        shown["set_by"] = device(state, conn, by)?;
+    }
+    if let Some(here) = here.filter(|_| secret.waits()) {
+        let mut waits = json!({});
+        stands_for(&mut waits, &Kept::read(&here.entry));
+        if let Some(new) = &here.new {
+            waits["by"] = device(state, conn, &new.by)?;
+            waits["since"] = new.at.into();
+        }
+        shown["waits"] = waits;
+    }
+    Ok(shown)
 }
 
 fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-/// `POST /api/v1/secrets/list`: every secret of this device, and how many
-/// were passed over. It is answered with secrets off too.
+/// `POST /api/v1/secrets/list`: every secret of the person's, how many were
+/// passed over, and what a person can do about the names themselves: those that
+/// no relay has yet, and those that a change of devices left behind. And the
+/// names that are no secret's any more and whose values the leak check still
+/// looks for, as where another device deleted one. It is answered with secrets
+/// off too.
 pub async fn list(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -249,10 +307,25 @@ pub async fn list(
 ) -> Result<HttpResponse, ApiError> {
     held::refuse_while_held(&req, &state)?;
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-    let listed = kept::list(&db)?;
-    let secrets: Vec<Value> = listed.secrets.iter().map(shown).collect();
+    let listed = names::list(&db).map_err(refused)?;
+    let mut secrets = Vec::new();
+    for secret in &listed.secrets {
+        secrets.push(shown(&state, &db, secret)?);
+    }
+    let mut gone = Vec::new();
+    for whose in state.secrets.leaks.looks_for() {
+        if let Whose::Secret(name) = whose
+            && names::of(&db, &name).map_err(refused)?.is_none()
+        {
+            gone.push(name.to_string());
+        }
+    }
     Ok(HttpResponse::Ok().json(json!({
         "secrets": secrets, "passed_over": listed.passed_over, "on": state.secrets.on(),
+        "sync": names::sync(&db).map_err(refused)?,
+        "still_looked_for": gone,
+        "sent_nowhere": names::sent_nowhere(&db, &state.identity).map_err(refused)?,
+        "left_behind": !crate::person::secrets_left_behind(&db).map_err(refused)?.is_empty(),
     })))
 }
 
@@ -265,11 +338,13 @@ pub async fn references(
 ) -> Result<HttpResponse, ApiError> {
     held::refuse_while_held(&req, &state)?;
     is_on(&state)?;
-    let names = some_names(asked.names.iter().map(String::as_str))?;
+    let given = some_names(asked.names.iter().map(String::as_str))?;
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
     let mut secrets = Vec::new();
-    for name in &names {
-        secrets.push(kept::of(&db, name)?.as_ref().map(shown));
+    for name in &given {
+        let secret = names::of(&db, name).map_err(refused)?;
+        let secret = secret.map(|secret| shown(&state, &db, &secret));
+        secrets.push(secret.transpose()?);
     }
     Ok(HttpResponse::Ok().json(json!({ "secrets": secrets })))
 }
@@ -307,14 +382,37 @@ pub async fn add(
     has_a_row(&asked.rows, &name, asked.short)?;
     // Also where the name is then not set: the command has read the value.
     known(&state, &db, &asked.rows)?;
-    done(kept::add(
-        &db,
-        &name,
-        &to,
-        over.as_ref(),
-        asked.short,
-        now(),
-    )?)
+    let (own, over) = (&state.identity, over.as_ref());
+    let added = names::add(&db, own, &name, &to, over, asked.short, now()).map_err(refused)?;
+    written(&state, &db, added)
+}
+
+/// What was written goes to the relays at once. The answer says whether the
+/// person's other devices get it.
+fn written(state: &AppState, conn: &Connection, done: Done) -> Result<HttpResponse, ApiError> {
+    if done != Done::Yes {
+        return self::done(done);
+    }
+    let sync = names::sync(conn).map_err(refused)?;
+    if sync {
+        state.own_channels.written();
+    }
+    Ok(HttpResponse::Ok().json(json!({ "sync": sync })))
+}
+
+/// `POST /api/v1/secrets/accept`: a person says yes to what a name stands for
+/// now, that ran or was added here as another thing (rule 8).
+pub async fn accept(
+    req: HttpRequest,
+    state: web::Data<AppState>,
+    asked: web::Json<Accepts>,
+) -> Result<HttpResponse, ApiError> {
+    held::refuse_while_held(&req, &state)?;
+    is_on(&state)?;
+    let name = SecretName::of(&asked.name).map_err(not_of_its_set)?;
+    let to = asked.to.reference().map_err(not_of_its_set)?;
+    let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+    done(names::accept(&db, &name, &to).map_err(refused)?)
 }
 
 /// `POST /api/v1/secrets/known`: what the leak check is to know a new login
@@ -385,31 +483,42 @@ pub async fn clear(
 pub async fn remove(
     req: HttpRequest,
     state: web::Data<AppState>,
-    asked: web::Json<Named>,
+    asked: web::Json<OneName>,
 ) -> Result<HttpResponse, ApiError> {
     held::refuse_while_held(&req, &state)?;
     let name = SecretName::of(&asked.name).map_err(not_of_its_set)?;
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-    let was = kept::of(&db, &name)?.as_ref().map(shown);
-    let removed = kept::remove(&db, &name)?;
+    let was = names::of(&db, &name).map_err(refused)?;
+    let was = was.map(|was| shown(&state, &db, &was)).transpose()?;
+    let removed = names::remove(&db, &state.identity, &name, now()).map_err(refused)?;
     // Also where there is no such name: the check knows the value of an `add`
-    // that then set none.
+    // that then set none, and of a name that another device deleted.
+    let whose = Whose::Secret(name);
+    let knew = state.secrets.leaks.looks_for().contains(&whose);
     if removed != Done::Newer {
-        state.secrets.leaks.forget(&db, &Whose::Secret(name))?;
+        state.secrets.leaks.forget(&db, &whose)?;
     }
     match removed {
+        Done::NoSuchSecret if knew => {
+            Ok(HttpResponse::Ok().json(json!({ "at": null, "sync": false })))
+        }
         Done::Yes => {
             let at = was.and_then(|was| was.get("at").cloned());
-            Ok(HttpResponse::Ok().json(json!({ "at": at })))
+            let sync = names::sync(&db).map_err(refused)?;
+            if sync {
+                state.own_channels.written();
+            }
+            Ok(HttpResponse::Ok().json(json!({ "at": at, "sync": sync })))
         }
         not => done(not),
     }
 }
 
 /// `POST /api/v1/secrets/ran`: these names run here now, all of them or
-/// none, each with whether its value is too short to be looked for, and the
-/// row of each value that is not. **Where the node does not take the rows, the
-/// run starts nothing** (rule 4).
+/// none, each with where its value was read, whether that is too short to be
+/// looked for, and the row of each value that is not. **Where the node does not
+/// take the rows, the run starts nothing** (rule 4). Nor does it where a name
+/// stands for something else since the run asked, or waits for a yes (rule 8).
 pub async fn ran(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -417,13 +526,15 @@ pub async fn ran(
 ) -> Result<HttpResponse, ApiError> {
     held::refuse_while_held(&req, &state)?;
     is_on(&state)?;
-    let names = some_names(asked.names.iter().map(|one| one.name.as_str()))?;
+    let given = some_names(asked.names.iter().map(|one| one.name.as_str()))?;
     let mut db = state.db.lock().unwrap_or_else(|e| e.into_inner());
     let storage = |e: rusqlite::Error| ApiError::Internal(e.to_string());
     let all = db.transaction().map_err(storage)?;
-    for (name, one) in names.iter().zip(&asked.names) {
-        if !kept::ran(&all, name, one.short, now())? {
-            return done(Done::NoSuchSecret);
+    for (name, one) in given.iter().zip(&asked.names) {
+        let at = one.at.reference().map_err(not_of_its_set)?;
+        let ran = names::ran(&all, name, &at, one.short, now()).map_err(refused)?;
+        if ran != Done::Yes {
+            return done(ran);
         }
         has_a_row(&asked.rows, name, one.short)?;
     }
@@ -443,11 +554,11 @@ pub async fn names(
     held::refuse_while_held(&req, &state)?;
     is_on(&state)?;
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-    let listed = kept::list(&db)?;
+    let listed = names::list(&db).map_err(refused)?;
     let runs: Vec<&str> = listed
         .secrets
         .iter()
-        .filter(|secret| matches!(secret.kept, Ok(Kept::Vault(_))))
+        .filter(|secret| matches!(secret.kept(), Ok(Kept::Vault(_))))
         .map(|secret| secret.name.as_str())
         .collect();
     let first = &runs[..runs.len().min(SECRET_SESSION_NAMES_MAX)];
@@ -561,7 +672,8 @@ mod tests {
 
         // All of the names run, or none.
         let ran = json!({ "names": [
-            { "name": "github", "short": true }, { "name": "none", "short": false },
+            { "name": "github", "at": at("c"), "short": true },
+            { "name": "none", "at": at("c"), "short": false },
         ], "rows": rows(&["github", "none"]) });
         assert_eq!(asks(&node, "ran", ran).await.0, 404);
         let (_, answer) = asks(&node, "list", json!({})).await;
@@ -572,8 +684,13 @@ mod tests {
                 .iter()
                 .all(|s| s["ran_at"].is_null())
         );
-        let ran = json!({ "names": [{ "name": "github", "short": true }], "rows": rows(&[]) });
-        assert_eq!(asks(&node, "ran", ran).await.0, 200);
+        // From where it points now, and from nowhere else.
+        let ran = |path: &str| {
+            json!({ "names": [{ "name": "github", "at": at(path), "short": true }],
+                    "rows": rows(&[]) })
+        };
+        assert_eq!(asks(&node, "ran", ran("a")).await.0, 409);
+        assert_eq!(asks(&node, "ran", ran("c")).await.0, 200);
         let (_, answer) = asks(&node, "list", json!({})).await;
         assert_eq!(answer["secrets"][0]["name"], "github");
         assert_eq!(answer["secrets"][0]["short"], true);
@@ -583,7 +700,7 @@ mod tests {
         assert_eq!(answer, json!({ "names": ["github", "db"], "more": 0 }));
 
         let removed = asks(&node, "remove", json!({ "name": "db" })).await;
-        assert_eq!(removed, (200, json!({ "at": at("b") })));
+        assert_eq!(removed, (200, json!({ "at": at("b"), "sync": false })));
         assert_eq!(asks(&node, "remove", json!({ "name": "db" })).await.0, 404);
     }
 
@@ -600,9 +717,11 @@ mod tests {
             (
                 "ran",
                 json!({
-                    "names": [{ "name": "github", "short": false }], "rows": rows(&["github"]),
+                    "names": [{ "name": "github", "at": at("a"), "short": false }],
+                    "rows": rows(&["github"]),
                 }),
             ),
+            ("accept", json!({ "name": "github", "to": at("a") })),
             ("known", json!(rows(&["login/work"]))),
             ("names", json!({})),
         ] {
@@ -646,8 +765,10 @@ mod tests {
         let mut with_a_value = adds("github", "a");
         with_a_value["value"] = "invented".into();
         assert_eq!(asks(&node, "add", with_a_value).await.0, 400);
-        let with_a_value = json!({ "names": [{ "name": "github", "short": false, "value": "invented" }],
-                    "rows": rows(&["github"]) });
+        let with_a_value = json!({
+            "names": [{ "name": "github", "at": at("a"), "short": false, "value": "invented" }],
+            "rows": rows(&["github"]),
+        });
         assert_eq!(asks(&node, "ran", with_a_value).await.0, 400);
         let many: Vec<String> = (0..129).map(|n| format!("n{n}")).collect();
         assert_eq!(
@@ -676,7 +797,9 @@ mod tests {
             (no_hash, 400),
             (other_key, 409),
         ] {
-            let ran = json!({ "names": [{ "name": "github", "short": false }], "rows": given });
+            let ran = json!({
+                "names": [{ "name": "github", "at": at("a"), "short": false }], "rows": given,
+            });
             let (is, answer) = asks(&node, "ran", ran).await;
             assert_eq!(is, status, "{given:?}: {answer}");
             let mut add = adds("github", "b");
@@ -684,7 +807,7 @@ mod tests {
             add["rows"] = json!(given);
             assert_eq!(asks(&node, "add", add).await.0, status, "{given:?}");
         }
-        let without = json!({ "names": [{ "name": "github", "short": false }] });
+        let without = json!({ "names": [{ "name": "github", "at": at("a"), "short": false }] });
         assert_eq!(asks(&node, "ran", without).await.0, 400);
         let (_, answer) = asks(&node, "list", json!({})).await;
         assert_eq!(answer["secrets"][0]["at"], at("a"), "{answer}");
@@ -808,12 +931,154 @@ mod tests {
             .unwrap()
             .execute("UPDATE secrets SET entry = X'02' WHERE name = 'n00'", [])
             .unwrap();
-        let ran = json!({ "names": [{ "name": "n22", "short": false }], "rows": rows(&["n22"]) });
+        let ran = json!({
+            "names": [{ "name": "n22", "at": at("a"), "short": false }], "rows": rows(&["n22"]),
+        });
         assert_eq!(asks(&node, "ran", ran).await.0, 200);
         let (_, answer) = asks(&node, "names", json!({})).await;
         let names = answer["names"].as_array().unwrap();
         assert_eq!((names.len(), &answer["more"]), (20, &json!(2)));
         assert_eq!(names[0], "n22");
         assert!(!names.contains(&json!("n00")));
+    }
+
+    /// A name that another device repointed is shown with where it led before,
+    /// and the device that this one first saw it from. **A run of it is refused,
+    /// also by a program that asks here, until a person says yes to what they
+    /// were shown** (rule 8). A name that a run read before it was repointed
+    /// starts nothing either.
+    #[actix_web::test]
+    async fn a_repointed_name_is_refused_until_it_is_accepted() {
+        use crate::several::Several;
+        let mut s = Several::of_one_person(2);
+        let github = SecretName::of("github").unwrap();
+        let to = |path: &str| Parts::reference(&serde_json::from_value(at(path)).unwrap()).unwrap();
+        let set = |s: &mut Several, n: usize, path: &str, over: Option<&str>| {
+            let (now, over) = (s.tick(), over.map(to));
+            let on = &s[n];
+            let done = names::add(
+                &on.conn,
+                &on.identity,
+                &github,
+                &to(path),
+                over.as_ref(),
+                false,
+                now,
+            );
+            assert_eq!(done.unwrap(), Done::Yes);
+            s.meet(&[0, 1]);
+        };
+        set(&mut s, 0, "a", None);
+        set(&mut s, 1, "elsewhere", Some("a"));
+        let by = look::device_shown(&s[0].conn, &s.key(1)).unwrap().named();
+        let state = crate::several::state_of(s.machines.remove(0));
+        state.secrets.set(true);
+        state
+            .secrets
+            .leaks
+            .open(&state.db.lock().unwrap(), Some(key()))
+            .unwrap();
+        let node = web::Data::new(state);
+
+        let (_, answer) = asks(&node, "references", json!({ "names": ["github"] })).await;
+        let shown = &answer["secrets"][0];
+        assert_eq!(
+            (&shown["at"], &shown["set_by"]),
+            (&at("elsewhere"), &json!(by))
+        );
+        assert_eq!(
+            (&shown["waits"]["at"], &shown["waits"]["by"]),
+            (&at("a"), &json!(by))
+        );
+        let ran = |path: &str| {
+            json!({ "names": [{ "name": "github", "at": at(path), "short": false }],
+                    "rows": rows(&["github"]) })
+        };
+        for path in ["a", "elsewhere"] {
+            assert_eq!(asks(&node, "ran", ran(path)).await.0, 409, "{path}");
+        }
+        let accept = |path: &str| json!({ "name": "github", "to": at(path) });
+        assert_eq!(asks(&node, "accept", accept("a")).await.0, 409);
+        assert_eq!(asks(&node, "accept", accept("elsewhere")).await.0, 200);
+        assert_eq!(asks(&node, "accept", accept("elsewhere")).await.0, 409);
+        assert_eq!(asks(&node, "ran", ran("elsewhere")).await.0, 200);
+        let (_, answer) = asks(&node, "list", json!({})).await;
+        assert_eq!(answer["secrets"][0].get("waits"), None, "{answer}");
+        // What it has still to send is said here, and nowhere else.
+        assert_eq!(answer["sent_nowhere"], 1, "{answer}");
+        let removed = asks(&node, "remove", json!({ "name": "github" })).await;
+        assert_eq!(
+            removed,
+            (200, json!({ "at": at("elsewhere"), "sync": true }))
+        );
+    }
+
+    /// **A name that another device deleted is gone here, and its values are
+    /// looked for all the same** (rule 8), until their 30 days are up: whoever
+    /// holds a device of the person's cannot have the check of another one
+    /// forget. A person can, here: the list says for which names, and `rm` of
+    /// such a one forgets.
+    #[actix_web::test]
+    async fn a_name_that_another_device_deletes_leaves_its_values_looked_for() {
+        use crate::several::{Several, entry_by};
+        use cordelia_crypto::entry::Value as Held;
+        let mut s = Several::of_one_person(2);
+        let secret = s[0].own(cordelia_core::protocol::SECRETS_CHANNEL_NAME);
+        let state = crate::several::state_of(s.machines.remove(0));
+        state.secrets.set(true);
+        state
+            .secrets
+            .leaks
+            .open(&state.db.lock().unwrap(), Some(key()))
+            .unwrap();
+        let node = web::Data::new(state);
+        assert_eq!(asks(&node, "add", adds("github", "a")).await.0, 200);
+        let deleted = entry_by(&s[0].identity, &secret, 2, "github", Held::Delete, &[]);
+        {
+            let db = node.db.lock().unwrap();
+            crate::take::take(&db, &node.identity, &deleted, now()).unwrap();
+        }
+        let text = "github, an invented value of 24 bytes or more";
+        let stops = || node.secrets.leaks.texts(&[text.as_bytes()]).is_some();
+        let listed = async || asks(&node, "list", json!({})).await.1;
+        let answer = listed().await;
+        assert_eq!(answer["secrets"], json!([]), "{answer}");
+        assert_eq!(answer["still_looked_for"], json!(["github"]));
+        assert!(stops());
+        let remove = json!({ "name": "github" });
+        let forgets = asks(&node, "remove", remove.clone()).await;
+        assert_eq!(forgets, (200, json!({ "at": null, "sync": false })));
+        assert!(!stops());
+        assert_eq!(listed().await["still_looked_for"], json!([]));
+        assert_eq!(asks(&node, "remove", remove).await.0, 404);
+    }
+
+    /// **The leak check does not read a reference as a value** (rule 7): a name
+    /// can point to a path that is spelled as a value that ran here, or as a
+    /// common word that is one. What is sealed is where the value lives.
+    #[actix_web::test]
+    async fn a_reference_that_is_spelled_as_a_value_is_added() {
+        let mut s = crate::several::Several::of_one_person(1);
+        let state = crate::several::state_of(s.machines.remove(0));
+        state.secrets.set(true);
+        state
+            .secrets
+            .leaks
+            .open(&state.db.lock().unwrap(), Some(key()))
+            .unwrap();
+        let node = web::Data::new(state);
+        let word = Row::of(&key(), b"postgres").unwrap();
+        let mut both = rows(&["database"]);
+        both.rows
+            .push(RowOf::of(&Whose::read("database").unwrap(), &word));
+        let mut add = adds("database", "a");
+        add["rows"] = json!(both);
+        assert_eq!(asks(&node, "add", add).await.0, 200);
+        let stops = node.secrets.leaks.texts(&[b"use postgres".as_slice()]);
+        assert!(stops.is_some());
+        let (status, answer) = asks(&node, "add", adds("postgres", "postgres")).await;
+        assert_eq!((status, &answer["sync"]), (200, &json!(true)), "{answer}");
+        let (_, answer) = asks(&node, "references", json!({ "names": ["postgres"] })).await;
+        assert_eq!(answer["secrets"][0]["at"], at("postgres"));
     }
 }

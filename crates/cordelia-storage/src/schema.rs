@@ -20,8 +20,9 @@
 //! (removal), rule 26). **Step 41 keeps the names of this device's
 //! secrets** ([`STEP_41`], decision 2026-12-22 (secrets), rule 1). **Step 42
 //! keeps what the leak check knows a value by, and the files that it stops**
-//! ([`STEP_42`], the same, rule 7). A new database runs the baseline, then
-//! the steps after it, and owes no reset.
+//! ([`STEP_42`], the same, rule 7). **Step 43 keeps what this device last ran
+//! or added under each secret's name** ([`STEP_43`], the same, rule 8). A new
+//! database runs the baseline, then the steps after it, and owes no reset.
 //!
 //! **Only alpha.19's to alpha.23's database or a new one is taken** (rules
 //! 4 and 6; decision 2026-12-16 (post-quantum seals), rule 10): one at
@@ -38,7 +39,7 @@ use rusqlite::Connection;
 use crate::StorageError;
 
 /// The schema's version: the last step's number.
-pub const SCHEMA_VERSION: u32 = 42;
+pub const SCHEMA_VERSION: u32 = 43;
 
 /// The step that alpha.19's schema, the baseline, is at.
 pub const ALPHA_19_VERSION: u32 = 33;
@@ -287,7 +288,7 @@ WHERE state = 1
 /// `short`, whether it was too short to be looked for in a program's output
 /// when it was last read (rule 5), which `secret list` marks. `set_at` is
 /// when the name was last added here, and `ran_at` when it last ran here, in
-/// seconds. The names move into a channel in slice 3.
+/// seconds. The names moved into a channel since ([`STEP_43`]).
 pub const STEP_41: &str = r#"
 CREATE TABLE secrets (
     name    TEXT PRIMARY KEY NOT NULL
@@ -341,6 +342,39 @@ CREATE TABLE secret_cleared (
     hash        BLOB NOT NULL CHECK(typeof(hash) = 'blob' AND length(hash) = 32),
     PRIMARY KEY (folder, file, hash)
 ) WITHOUT ROWID;
+"#;
+
+/// Step 43, decision 2026-12-22 (secrets), rule 8: the names sync.
+///
+/// `secrets` keeps a name only while it is in no channel: on a device that
+/// follows no phrase, and until a device that does has read `:secrets` at a
+/// relay.
+///
+/// `secrets_here` is what this device alone knows of a name, and no other
+/// device is told: `entry`, what the name stood for when it last ran or was
+/// last added here; when it last ran here; and whether its value was then too
+/// short to be looked for. **A name that stands for another entry than this one
+/// waits for a person's yes.** `new_entry` is that other one, with the key that
+/// this device first saw it under and when. No value is in it.
+pub const STEP_43: &str = r#"
+CREATE TABLE secrets_here (
+    name      TEXT PRIMARY KEY NOT NULL
+              CHECK(typeof(name) = 'text' AND length(name) >= 1 AND length(name) <= 64),
+    entry     BLOB NOT NULL CHECK(typeof(entry) = 'blob' AND length(entry) >= 1),
+    ran_at    INTEGER CHECK(ran_at IS NULL OR typeof(ran_at) = 'integer'),
+    short     INTEGER NOT NULL DEFAULT 0 CHECK(short IN (0, 1)),
+    new_entry BLOB CHECK(new_entry IS NULL
+                         OR typeof(new_entry) = 'blob' AND length(new_entry) >= 1),
+    new_by    BLOB CHECK(new_by IS NULL OR typeof(new_by) = 'blob' AND length(new_by) = 32),
+    new_at    INTEGER CHECK(new_at IS NULL OR typeof(new_at) = 'integer'),
+    CHECK((new_entry IS NULL) = (new_by IS NULL) AND (new_entry IS NULL) = (new_at IS NULL))
+) WITHOUT ROWID;
+
+INSERT INTO secrets_here (name, entry, ran_at, short)
+    SELECT name, entry, ran_at, short FROM secrets;
+
+ALTER TABLE secrets DROP COLUMN ran_at;
+ALTER TABLE secrets DROP COLUMN short;
 "#;
 
 /// Run `sql` and set the schema version to `version` as one transaction:
@@ -437,6 +471,10 @@ pub fn init_db(conn: &Connection) -> Result<(), StorageError> {
     if current < 42 {
         migrate_in_one(conn, STEP_42, 42).map_err(|e| failed(42, e))?;
         tracing::info!("applied schema step 42 (what the leak check knows a value by)");
+    }
+    if current < 43 {
+        migrate_in_one(conn, STEP_43, 43).map_err(|e| failed(43, e))?;
+        tracing::info!("applied schema step 43 (what this device ran under each secret's name)");
     }
     Ok(())
 }
@@ -659,6 +697,7 @@ mod tests {
                             | "shared_switch_owed"
                             | "swept_revisions"
                             | "secrets"
+                            | "secrets_here"
                             | "secret_rows"
                             | "secret_refused"
                             | "secret_cleared"
@@ -979,7 +1018,7 @@ mod tests {
             .filter(|definition| !of_the_older_kind(definition))
             .collect();
         let added = kem_keys_table(&new);
-        assert_eq!(added.len(), 12, "{added:?}");
+        assert_eq!(added.len(), 13, "{added:?}");
         assert!(
             added
                 .iter()

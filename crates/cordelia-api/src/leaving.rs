@@ -371,7 +371,9 @@ pub fn start_again(
 /// **The messages channel is passed over** (decision 2026-10-09 §8): what
 /// waits or was refused there sets no status's level, makes no relay in
 /// `cordelia devices` wait, and is not waited for by a device that leaves
-/// with a new key. Messages are coordination, and not a state of sync.
+/// with a new key. Messages are coordination, and not a state of sync. **So
+/// is the channel of the names of secrets** ([`Kind::is_memory`]): the
+/// commands of secrets speak of them, and a device that leaves keeps them.
 pub fn waits_at(
     conn: &Connection,
     identity: &NodeIdentity,
@@ -379,7 +381,7 @@ pub fn waits_at(
 ) -> Result<usize, PersonError> {
     let mut waiting = 0;
     for channel in crate::at_relays::channels(conn, identity)? {
-        if channel.kind == Kind::Messages {
+        if !channel.kind.is_memory() {
             continue;
         }
         let waits = waits_in(conn, identity, relay, &channel)?;
@@ -412,7 +414,7 @@ fn waits_in(
         Kind::Personal | Kind::Messages => first_after(kept.sent_to)?.is_some(),
         // What came since the statement was applied, and what was
         // carried then, each from where it was sent to.
-        Kind::Name(_) => {
+        Kind::Name(_) | Kind::Secrets => {
             first_after(kept.sent_to.max(carried_up_to))?.is_some()
                 || first_after(kept.carried_to)?.is_some_and(|seq| seq <= carried_up_to)
         }

@@ -749,6 +749,12 @@ fn each_place_that_seals_text_checks_it_or_says_why_not() {
                     "the local API: `Leaks::texts`, before the lock",
                 ),
                 (
+                    "cordelia-api/src/secret_names.rs",
+                    "a secret's name and where its value lives, on purpose: a person gave both \
+                     at a terminal, and `secret add` read the vault there first. A reference is \
+                     not read as a value, so a path may be a common word that is one",
+                ),
+                (
                     "cordelia-sync/src/claude.rs",
                     "sync: `Leaks::file` in a folder's cycle, before anything is applied. A line \
                      of the index that is put back is not checked: it was sealed before",

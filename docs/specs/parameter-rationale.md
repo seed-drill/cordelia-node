@@ -4203,9 +4203,9 @@ beside a try (microseconds).
 
 ## 16. Secrets
 
-Decision 2026-12-22 (secrets). None of these is on the wire yet: in slice 1
-the names stay in one device's database. The names sync in slice 3, in
-entries of the same form, so the bounds of rule 1 are chosen for that.
+Decision 2026-12-22 (secrets). The names sync, each in an entry of a channel
+of the person's own (rule 8), so the bounds of rule 1 hold what any device of
+the person's can write. A relay sees none of it.
 
 ### SECRET_FORM_VAULT = 1
 
@@ -4232,13 +4232,41 @@ raise it:** 20 names take more of each session's context (rule 6).
 ### SECRETS_MAX = 128
 
 **Rationale:** the most names a device keeps and reads. A device of the
-person's that counts can write names (slice 3), and each costs a line of
+person's that counts can write names (rule 8), and each costs a line of
 `secret list` and room in the session's line.
 
 **Derivation:** chosen: several times what one person's agents use.
 
 **If you lower it:** `secret add` refuses sooner. **If you raise it:** a
 reader reads more entries for each list.
+
+### SECRETS_CHANNEL_NAME = `:secrets`
+
+**Rationale:** the name that the channel of the names is derived from, under
+`LABEL_OWN` as the channel of any name is (rule 8).
+
+**Derivation:** a `:` is in no folder name's set, on any version, so no folder
+maps the name, and no other channel has its secret.
+
+**If you change it:** each device that knows the new name alone holds another
+channel, and the names in the old one are not seen there.
+
+### SECRETS_ASK_AGAIN_SECS = 600
+
+**Rationale:** every device holds the channel of the names, and most people
+never have a name in it. A device where secrets are off, and that holds none
+of it, does not pull it in each pass from a relay that said that it holds
+none. It pulls it once in this time, to hear of the first secret that another
+device sets (rule 8). A command that wants all that a relay has (a removal, a
+renewal, a carry) has it pulled in the next pass.
+
+**Derivation:** chosen: 60 passes (`REALTIME_SYNC_INTERVAL_SECS`), so 144
+pulls a day in the place of 8,640, and a wait that a person who sets up a first
+secret can sit out.
+
+**If you lower it:** each device of a person with no secrets asks each relay
+more often for nothing. **If you raise it:** such a device hears of the first
+secret later.
 
 ### SECRET_VAULT_NAME_MAX_BYTES = 32
 
@@ -4266,12 +4294,12 @@ and field, each with the newline that ends it.
 **Derivation:** a vault's name of 32, a mount and a field of 64, and a path of
 five segments of 64, with their marks between them, are 488. With the
 secret's name beside it, it stays in the smallest sizes of an entry, so a
-relay cannot tell one name from another by its size (slice 3).
+relay cannot tell one name from another by its size (rule 8).
 
 ### SECRET_ACCESSOR_MAX_BYTES = 64
 
 **Rationale:** the most bytes of a login's accessor. A removal names a login
-by it (slice 3), so a login whose accessor is longer, or has other bytes than
+by it (rule 9), so a login whose accessor is longer, or has other bytes than
 letters, digits, `.` and `-`, is not kept.
 
 **Derivation:** OpenBao 2.7.4 makes accessors of 24 letters and digits, and

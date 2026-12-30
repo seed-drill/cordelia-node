@@ -225,6 +225,8 @@ pub struct OwnChannels {
     /// The number of the last whole pass that ended before it had read
     /// every channel to its end at every relay it reached.
     short: AtomicU64,
+    /// How many times a command asked for what the relays have of everything.
+    everything_asked: AtomicU64,
     /// For each relay, by its name: the number of the last whole pass
     /// that read every channel of the device's own to its end there
     /// ([`Self::whole_pass_read_all_at`]).
@@ -630,6 +632,19 @@ impl OwnChannels {
     /// after it asked has ended.
     pub fn ask_whole(&self) {
         self.asked.notify_one();
+    }
+
+    /// A command is about to ask for a whole pass, and wants all that the
+    /// relays have, also of a channel that a pass leaves alone for a while: the
+    /// names of the person's secrets, where nobody has any (decision 2026-12-22
+    /// (secrets), rule 8). A removal is such a command, and a carry.
+    pub fn asks_for_everything(&self) {
+        self.everything_asked.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// How many times a command asked so since the node started.
+    pub fn everything_asked(&self) -> u64 {
+        self.everything_asked.load(Ordering::SeqCst)
     }
 
     /// Wait for a command to ask for a whole pass.

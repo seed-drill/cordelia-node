@@ -322,7 +322,10 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
     }
     match open_held {
         Some(why) => state.held.hold(why),
-        None if personal => judge_kept_at_start(&state),
+        None if personal => {
+            judge_kept_at_start(&state);
+            cordelia_api::secret_names::try_again(&state);
+        }
         None => {}
     }
 
@@ -914,6 +917,7 @@ pub(crate) async fn run_sync_loop(state: web::Data<cordelia_api::state::AppState
             }
             if sweep {
                 sweep_leaks(&state, by_age);
+                cordelia_api::secret_names::try_again(&state);
             }
             let (dir, generation) = match state.db.lock() {
                 Ok(db) => (

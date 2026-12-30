@@ -1071,7 +1071,7 @@ fn a_login_is_refused_with_the_next_step() {
 fn a_name_is_added_shown_and_removed_and_its_value_is_kept_nowhere() {
     let (mut device, vault) = a_device_that_runs();
     let none = device.cli(&["secret", "list"]);
-    assert!(none.contains("This device has no secrets."), "{none}");
+    assert!(none.contains("There are no secrets."), "{none}");
 
     vault.has("secret/team/github", serde_json::json!({ "token": VALUE }));
     let mut outputs = adds(&device, "github-token", "team/github");
@@ -1109,7 +1109,7 @@ fn a_name_is_added_shown_and_removed_and_its_value_is_kept_nowhere() {
         lines[github + 1],
         "  vault work, mount secret, path team/github, field token"
     );
-    assert!(lines[github + 2].ends_with("not used yet"), "{list}");
+    assert!(lines[github + 2].ends_with("not used here yet"), "{list}");
     let pin = lines.iter().position(|l| *l == "pin").unwrap();
     assert_eq!(
         lines[pin + 1],
@@ -1166,7 +1166,7 @@ fn a_name_is_added_shown_and_removed_and_its_value_is_kept_nowhere() {
     assert!(
         said.contains("Removed the name pin from this device.")
             && said.contains("vault work, mount kv, path pin, field code")
-            && said.contains("Cordelia does not look for this value"),
+            && said.contains("This device does not look for it"),
         "{said}"
     );
     let gone = device.at_terminal(&["secret", "rm", "pin"]);
@@ -1321,7 +1321,7 @@ fn an_add_that_reads_no_value_adds_nothing_and_says_why() {
     assert!(
         device
             .cli(&["secret", "list"])
-            .contains("This device has no secrets.")
+            .contains("There are no secrets.")
     );
     device.stop();
     let said = device
@@ -1519,7 +1519,11 @@ fn a_run_gives_the_program_the_value_and_the_agent_its_name() {
     );
 
     // In the list, it is one that was used.
-    assert!(device.cli(&["secret", "list"]).contains("last used at"));
+    assert!(
+        device
+            .cli(&["secret", "list"])
+            .contains("last used here at")
+    );
     device.stop();
     let hexed: String = VALUE.bytes().map(|b| format!("{b:02x}")).collect();
     for form in [VALUE, "aW52ZW50ZWQtdmFsdWU", &hexed, TOKEN] {
@@ -2718,4 +2722,291 @@ fn a_new_key_keeps_what_secret_keeps() {
     );
     assert_eq!(login_files(&device), ["work.login", "work.token"]);
     device.cli(&run_of("true"));
+}
+
+// ── The names on several devices (rule 8) ──────────────────────────
+
+/// Wait until `cordelia secret list` on `device` says `what`.
+fn lists(device: &Node, what: &str, all: &[&Node]) -> String {
+    wait_for(what, all, 60, || {
+        let said = device.cli(&["secret", "list"]);
+        said.contains(what).then_some(said)
+    })
+}
+
+/// A laptop with the secret `github-token`, whose person has a recovery phrase,
+/// and a desktop added to it, each logged in to the vault by a stand-in of its
+/// own. The phrase.
+fn two_devices(relay: &Node) -> ((Node, StandIn), (Node, StandIn), String) {
+    let laptop = with_a_secret(runs(a_device_of(Some(relay.p2p))));
+    let words = makes_a_phrase(&laptop.0, "laptop");
+    let vault = StandIn::new();
+    let mut desktop = node("desktop", "personal", Some(relay.p2p));
+    configured(&desktop, &on_with(&vault, ""));
+    logs_in(&desktop);
+    desktop.start();
+    wait_for("healthy", &[&desktop], 30, || healthy(&desktop));
+    common::adds(&laptop.0, &desktop, "desktop");
+    has_applied(&desktop, 1, &[relay, &laptop.0, &desktop]);
+    (laptop, (desktop, vault), words)
+}
+
+/// Point `github-token` at `path` on `device`, with a yes.
+fn repoints(device: &Node, path: &str) {
+    let add = [
+        "secret",
+        "add",
+        "github-token",
+        "--vault",
+        "work",
+        "--path",
+        path,
+        "--field",
+        "token",
+    ];
+    let mut at = device.at_terminal(&add);
+    at.says("There is a secret github-token already.")
+        .says("On each other device that used it, a person says yes first.")
+        .types("yes");
+    assert!(
+        at.done()
+            .contains("Your other devices get the name and the place")
+    );
+}
+
+/// **A secret that is added on one device runs on another,** by its name, with
+/// that device's own login and vault (rule 8). **One that is repointed runs there
+/// no more until a person says yes** (S1): the run starts nothing and names the
+/// command, which shows both places and the device that changed it. With no
+/// terminal, or without a yes, nothing changes. A name that is removed goes from
+/// both.
+#[test]
+fn a_secret_runs_on_another_device_and_waits_for_a_yes_once_it_is_repointed() {
+    let relay = relay_started();
+    let ((laptop, of_the_laptop), (desktop, vault), _) = two_devices(&relay);
+    let all = [&relay, &laptop, &desktop];
+    vault.has(
+        "secret/github",
+        serde_json::json!({ "token": "invented-elsewhere-0003" }),
+    );
+    vault.has(
+        "secret/other",
+        serde_json::json!({ "token": "invented-elsewhere-0004" }),
+    );
+    of_the_laptop.has(
+        "secret/other",
+        serde_json::json!({ "token": "invented-value-0005" }),
+    );
+    let said = lists(&desktop, "github-token\n", &all);
+    assert!(
+        said.contains("vault work, mount secret, path github, field token"),
+        "{said}"
+    );
+    assert!(said.contains("\"laptop\", on this device since"), "{said}");
+    assert!(said.contains("not used here yet"), "{said}");
+    // Its first run here takes it as it is.
+    desktop.cli(&run_of("test \"$T\" = invented-elsewhere-0003"));
+
+    repoints(&laptop, "other");
+    let said = lists(&desktop, "cordelia secret accept github-token", &all);
+    assert!(said.contains("path other"), "{said}");
+    let ran = desktop.dir.path().join("ran");
+    let script = format!("touch '{}'", ran.display());
+    let refused = desktop.refused(&run_of(&script));
+    assert!(
+        refused.contains("points to another place than when this device last used it")
+            && refused.contains("\n  cordelia secret accept github-token"),
+        "{refused}"
+    );
+    assert!(!ran.exists());
+    let accept = ["secret", "accept", "github-token"];
+    desktop.refused(&accept);
+    let answers = |typed: &str| {
+        let mut at = desktop.at_terminal(&accept);
+        at.says("It was:")
+            .says("vault work, mount secret, path github, field token")
+            .says("It is now:")
+            .says("vault work, mount secret, path other, field token")
+            .says("\"laptop\"")
+            .types(typed);
+        at.ends()
+    };
+    let (accepted, said) = answers("no");
+    assert!(!accepted && said.contains("Nothing was changed."), "{said}");
+    desktop.refused(&run_of(&script));
+    let (accepted, said) = answers("yes");
+    assert!(accepted, "{said}");
+    desktop.cli(&run_of("test \"$T\" = invented-elsewhere-0004"));
+    let again = desktop.at_terminal(&accept).refused();
+    assert!(again.contains("does not wait for a yes"), "{again}");
+    // The device that repointed it waits for nothing.
+    laptop.cli(&run_of("test \"$T\" = invented-value-0005"));
+
+    let mut at = laptop.at_terminal(&["secret", "rm", "github-token"]);
+    at.says("from all your devices").types("yes");
+    assert!(at.done().contains("and from the others once they sync"));
+    lists(&desktop, "There are no secrets.", &all);
+    // This one ran the value, and goes on looking for it until a person here
+    // has it forget.
+    let mut at = desktop.at_terminal(&["secret", "rm", "github-token"]);
+    at.says("No secret has the name github-token any more.")
+        .types("yes");
+    assert!(
+        at.done()
+            .contains("does not look for the value of github-token any more")
+    );
+    let gone = desktop.at_terminal(&["secret", "rm", "github-token"]);
+    assert!(gone.refused().contains("No secret has that name."));
+}
+
+/// **No other command says anything of the names** (rule 8), with names that
+/// wait to be sent too: not `channels`, `stats`, `status -v`, `devices`, `sync
+/// status`, or the prompt of a removal. And a machine that recovers has the
+/// names back, and no login: it says nothing of them, `cordelia secret list`
+/// has them.
+#[test]
+fn the_names_are_said_by_secret_alone_and_come_back_at_a_recovery() {
+    let mut relay = relay_started();
+    let ((mut laptop, vault), (mut desktop, _of_the_desktop), words) = two_devices(&relay);
+    lists(&desktop, "github-token\n", &[&relay, &laptop, &desktop]);
+    let says_nothing = |device: &Node, args: &[&str]| {
+        let said = device.cli(args);
+        assert!(!said.to_lowercase().contains("secret"), "{args:?}: {said}");
+    };
+    let channels = laptop.cli(&["channels"]);
+    assert!(channels.contains("No names yet."), "{channels}");
+    for args in [
+        &["channels"][..],
+        &["stats"],
+        &["stats", "--json"],
+        &["status", "-v"],
+        &["status", "--json"],
+        &["devices"],
+        &["sync", "status"],
+    ] {
+        says_nothing(&laptop, args);
+        says_nothing(&desktop, args);
+    }
+    let stats: serde_json::Value = serde_json::from_str(&laptop.cli(&["stats", "--json"])).unwrap();
+    assert_eq!(stats["channels_subscribed"], 0, "{stats}");
+    let mut at = laptop.at_terminal(&["remove-device", &key_of(&desktop)]);
+    at.says("Type yes to go on").types("no");
+    let said = at.done();
+    assert!(!said.to_lowercase().contains("secret"), "{said}");
+    // What no relay has is said by the list of secrets alone.
+    relay.stop();
+    vault.has("secret/db", serde_json::json!({ "token": VALUE }));
+    adds(&laptop, "db-password", "db");
+    lists(
+        &laptop,
+        "! No relay has 1 change to these names yet",
+        &[&laptop],
+    );
+    says_nothing(&laptop, &["status", "--json"]);
+    says_nothing(&laptop, &["devices"]);
+    relay.start();
+    wait_for("the relay has it", &[&relay, &laptop], 90, || {
+        (!laptop.cli(&["secret", "list"]).contains("No relay has")).then_some(())
+    });
+
+    laptop.stop();
+    desktop.stop();
+    let new = device_started("new", &relay);
+    let mut at = new.at_terminal(&["recover", "--name", "new"]);
+    at.says("Type your recovery phrase").types(&words);
+    for _ in 0..2 {
+        at.says("Type `have`, `lost` or `hands`: ").types("lost");
+    }
+    at.says("Type yes to go on").types("yes");
+    let said = at.ends_within(Duration::from_secs(180)).1;
+    assert!(
+        !said.contains(":secrets") && !said.contains("your secrets"),
+        "{said}"
+    );
+    lists(&new, "db-password\n", &[&relay, &new]);
+    let said = lists(&new, "github-token\n", &[&relay, &new]);
+    assert!(said.contains("Secrets are off on this device"), "{said}");
+    assert!(said.contains("set by this device"), "{said}");
+}
+
+/// **A device of the version before says nothing of the names** (rule 8; decision
+/// 2026-12-24 (no clean break)): v0.2.0-beta.1 as `CORDELIA_TEST_BINARY_BETA_1`,
+/// beside one that has them, before a change of the person's devices and after,
+/// also where that is made on the older device. It counts no name that it cannot
+/// show, in `status`, `devices`, `sync status` and at the prompt of a removal.
+/// The newer device keeps its names through both changes.
+#[test]
+fn a_device_of_beta_1_says_nothing_of_the_names_of_secrets() {
+    let Some(beta) = binary_beta_1() else {
+        return;
+    };
+    let relay = relay_started();
+    let (laptop, _vault) = with_a_secret(runs(a_device_of(Some(relay.p2p))));
+    let words = makes_a_phrase(&laptop, "laptop");
+    let mut older = node_run_by(beta, "desktop", relay.p2p);
+    older.start();
+    let all = [&relay, &laptop, &older];
+    wait_for("healthy", &all, 30, || healthy(&older));
+    let is_older = older.cli(&["--version"]);
+    assert!(is_older.contains("0.2.0-beta.1"), "{is_older}");
+    common::adds(&laptop, &older, "desktop");
+    has_applied(&older, 1, &all);
+    // Both sync a folder, so that what the older device hears is seen.
+    let folder_of = |device: &Node| {
+        let notes = device.home().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        let memory = claude_folder(&device.home(), &notes);
+        let claude = device.home().join(".claude").display().to_string();
+        device.cli(&["sync", "claude", "--dir", &claude]);
+        device.cli(&["sync", "map", notes.to_str().unwrap(), "lab"]);
+        std::fs::create_dir_all(&memory).unwrap();
+        memory
+    };
+    let (here, there) = (folder_of(&laptop), folder_of(&older));
+    let says_nothing = |file: &str| {
+        // What the newer device writes after the names came to the relay
+        // reaches the older one: so it had its turn at them too.
+        wait_for("a relay has the names", &all, 60, || {
+            (!laptop.cli(&["secret", "list"]).contains("No relay has")).then_some(())
+        });
+        std::fs::write(here.join(file), "a memory\n").unwrap();
+        wait_for("the older device has the file", &all, 90, || {
+            there.join(file).exists().then_some(())
+        });
+        let mut said: Vec<String> = [
+            &["status"][..],
+            &["status", "--json"],
+            &["devices"],
+            &["sync", "status"],
+            &["channels"],
+        ]
+        .iter()
+        .map(|args| older.cli(args))
+        .collect();
+        let mut at = older.at_terminal(&["remove-device", &key_of(&laptop)]);
+        // Before the first change, the older device is in none.
+        if at.says_one_of(&["Type yes to go on", "Type list to list this machine"]) == 1 {
+            at.types("list").says("Type yes to go on");
+        }
+        at.types("no");
+        said.push(at.done());
+        for said in said {
+            assert!(!said.contains("cannot be shown"), "{said}");
+            assert!(!said.to_lowercase().contains("secret"), "{said}");
+        }
+        assert_eq!(person_of(&older)["names_not_shown"], 0);
+        lists(&laptop, "github-token\n", &all);
+        laptop.cli(&run_of("true"));
+    };
+    says_nothing("one.md");
+    let mut at = renews(&laptop, &["stays"], &words);
+    at.says("The change is made");
+    drop(at);
+    has_applied(&older, 2, &all);
+    says_nothing("two.md");
+    let mut at = renews(&older, &[], &words);
+    at.says("The change is made");
+    drop(at);
+    has_applied(&laptop, 3, &all);
+    says_nothing("three.md");
 }
