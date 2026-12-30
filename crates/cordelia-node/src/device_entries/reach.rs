@@ -853,6 +853,13 @@ mod tests {
         reach.show_ends(relay, link, said, holds);
     }
 
+    /// Whether `at` is `secs` after the start, give or take one. A test's clock
+    /// is the real one, moved ahead, and is read in whole seconds: where the
+    /// real one goes over to its next second meanwhile, one more is read.
+    fn near(at: i64, secs: i64) -> bool {
+        (at - secs).abs() <= 1
+    }
+
     /// Since when, in seconds after the start, `relay` is out of reach.
     fn out_since(reach: &Reach, relay: &RelayId, start: i64) -> Option<i64> {
         reach
@@ -928,7 +935,7 @@ mod tests {
         at.to(300);
         assert!(reach.is_out_of_reach(&b));
         let since = out_since(&reach, &b, start).unwrap();
-        assert!((299..=300).contains(&since), "{since}");
+        assert!(near(since, 300), "{since}");
         assert_eq!(reach.of(&b).class, Some(Class::OutLacking));
         // It stays so, though nothing more is tried, until something
         // moves it.
@@ -954,7 +961,7 @@ mod tests {
         at.to(401);
         reach.dial_ends(&b, false);
         let since = out_since(&reach, &b, start).unwrap();
-        assert!((400..=401).contains(&since), "{since}");
+        assert!(near(since, 401), "{since}");
         // So is a show, and a dial that connected and waits for a show.
         let c = relay("c");
         observe(&reach, KEPT, &[(&b, Holds::Lacks), (&c, Holds::Lacks)]);
@@ -1034,7 +1041,7 @@ mod tests {
         observe(&reach, LATER, &[(&b, Holds::Lacks)]);
         assert!(!reach.is_out_of_reach(&b));
         let reference = reach.of(&b).reference - start;
-        assert!((349..=350).contains(&reference), "{reference}");
+        assert!(near(reference, 350), "{reference}");
         for secs in (360..=630).step_by(30) {
             at.to(secs);
             dial_fails(&reach, &b);
@@ -1147,7 +1154,6 @@ mod tests {
         let (reach, clock) = started(&[(&a, Holds::Lacks), (&b, Holds::Lacks)]);
         let start = reach.of(&b).reference;
         let reference = |relay: &RelayId| reach.of(relay).reference - start;
-        let near = |got: i64, want: i64| (want - 1..=want).contains(&got);
         assert_eq!(reference(&b), 0, "the start");
         let mut at = At::new(&clock);
         at.to(50);

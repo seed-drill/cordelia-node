@@ -27,6 +27,10 @@
 //! pragma is set, and nothing of it is changed. alpha.23's, at step 34, is
 //! the one the switch takes over in place.
 //!
+//! **The steps that a database lacks are one transaction** ([`in_one`]), and
+//! the node copies the database before it commits them
+//! ([`crate::before_step`], decision 2026-12-24 (a copy before a step)).
+//!
 //! Spec: seed-drill/specs/data-formats.md §3, §5
 
 use std::time::Instant;
@@ -301,31 +305,39 @@ CREATE TABLE secrets (
 /// both happen, or neither. So a start cut short between the two leaves
 /// it to be run again from the beginning.
 ///
-/// The version is read again inside the transaction, and the step is not
-/// run if the database is already at `version`. The node and a command
-/// each open the database for themselves, and two that open it at one
-/// moment, a new file among them, both read the version from before: the
-/// second would otherwise run the step a second time, and fail.
+/// The transaction is the caller's ([`in_one`]), and has every other step to
+/// come in it. Nothing is run where the database is at `version` already.
 fn migrate_in_one(conn: &Connection, sql: &str, version: u32) -> Result<(), StorageError> {
-    conn.execute_batch("BEGIN IMMEDIATE;")?;
-    let step = || -> rusqlite::Result<()> {
-        if version_of(conn)? >= version {
-            return Ok(());
-        }
+    if version_of(conn)? < version {
         conn.execute_batch(sql)?;
-        conn.pragma_update(None, "user_version", version)
-    };
-    match step() {
-        Ok(()) => Ok(conn.execute_batch("COMMIT;")?),
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK;");
-            Err(e.into())
-        }
+        conn.pragma_update(None, "user_version", version)?;
     }
+    Ok(())
+}
+
+/// Run `steps` as one transaction: all of them happen, or none. So a start
+/// cut short leaves the database as the version before had it, and never
+/// between two steps, where neither version nor a copy of it is of use
+/// (decision 2026-12-24 (a copy before a step), rule 1).
+///
+/// It takes the database for writing before the steps read its version. Two
+/// that open it at one moment, a new file among them, would otherwise both
+/// read the version from before, and the second would run each step again.
+fn in_one(
+    conn: &Connection,
+    steps: impl FnOnce() -> Result<(), StorageError>,
+) -> Result<(), StorageError> {
+    conn.execute_batch("BEGIN IMMEDIATE;")?;
+    let done = steps().and_then(|()| Ok(conn.execute_batch("COMMIT;")?));
+    if done.is_err() {
+        // Where the disk is full, SQLite can have undone all of it by itself.
+        let _ = conn.execute_batch("ROLLBACK;");
+    }
+    done
 }
 
 /// The schema's version that the database says it is at.
-fn version_of(conn: &Connection) -> rusqlite::Result<u32> {
+pub(crate) fn version_of(conn: &Connection) -> rusqlite::Result<u32> {
     conn.pragma_query_value(None, "user_version", |row| row.get(0))
 }
 
@@ -341,9 +353,45 @@ fn version_of(conn: &Connection) -> rusqlite::Result<u32> {
 /// no step is run. Whoever opens the database is told the versions
 /// ([`StorageError::LaterVersion`], [`StorageError::EarlierVersion`]).
 pub fn init_db(conn: &Connection) -> Result<(), StorageError> {
+    init_db_with(conn, &|_| {})
+}
+
+/// [`init_db`], with `before_commit` called where steps were taken on a
+/// database that was there, before they are committed: with the step that it
+/// was at, and that every other connection still sees it at.
+pub(crate) fn init_db_with(
+    conn: &Connection,
+    before_commit: &dyn Fn(u32),
+) -> Result<(), StorageError> {
     refuse_a_later_version(conn, SCHEMA_VERSION)?;
     refuse_an_earlier_version(conn)?;
     pragmas(conn)?;
+    if version_of(conn)? >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    // The last step stands for the whole, where it is the begin or the
+    // commit that has no room.
+    let taken = in_one(conn, || {
+        let was = step_to_come(conn)?;
+        steps(conn)?;
+        was.into_iter().for_each(before_commit);
+        Ok(())
+    });
+    taken.map_err(|e| failed(SCHEMA_VERSION, e))
+}
+
+/// The step that the database is at, where this version takes it over and has
+/// steps for it. `None` for a new one, for one that is at this version's step
+/// already, and for one that is refused.
+pub(crate) fn step_to_come(conn: &Connection) -> Result<Option<u32>, StorageError> {
+    let found = version_of(conn)?;
+    Ok((ALPHA_19_VERSION..SCHEMA_VERSION)
+        .contains(&found)
+        .then_some(found))
+}
+
+/// The steps that the database has not had, in the caller's transaction.
+fn steps(conn: &Connection) -> Result<(), StorageError> {
     let current = version_of(conn)?;
     if current < ALPHA_19_VERSION {
         tracing::info!("making a new database: alpha.19's schema, then the steps after it");
@@ -460,7 +508,7 @@ fn refuse_an_earlier_version(conn: &Connection) -> Result<(), StorageError> {
 /// test of what this version does with alpha.19's database.
 pub fn init_db_as_alpha_19(conn: &Connection) -> Result<(), StorageError> {
     pragmas(conn)?;
-    migrate_in_one(conn, BASELINE, ALPHA_19_VERSION)
+    in_one(conn, || migrate_in_one(conn, BASELINE, ALPHA_19_VERSION))
 }
 
 /// Make `conn`, a database with nothing in it, one as alpha.23 made a new
@@ -468,7 +516,7 @@ pub fn init_db_as_alpha_19(conn: &Connection) -> Result<(), StorageError> {
 /// after. For a test of what this version does with alpha.23's database.
 pub fn init_db_as_alpha_23(conn: &Connection) -> Result<(), StorageError> {
     init_db_as_alpha_19(conn)?;
-    migrate_in_one(conn, STEP_34, ALPHA_23_VERSION)
+    in_one(conn, || migrate_in_one(conn, STEP_34, ALPHA_23_VERSION))
 }
 
 #[cfg(test)]
@@ -696,7 +744,7 @@ mod tests {
         }
         let fails = STEP_40.replace("bytes_refused > 0", "no_such_column > 0");
         assert_ne!(fails, STEP_40);
-        assert!(migrate_in_one(&conn, &fails, 40).is_err());
+        assert!(in_one(&conn, || migrate_in_one(&conn, &fails, 40)).is_err());
         assert_eq!(version(&conn), 39);
         let offers: i64 = conn
             .query_row(
@@ -1236,6 +1284,29 @@ mod tests {
         let conn = Connection::open(&path).unwrap();
         assert_eq!(version(&conn), ALPHA_19_VERSION);
         assert_eq!(definitions(&conn), before);
+    }
+
+    /// The steps are one: where the last does not finish, the database is as
+    /// the version before left it, and not between two steps (decision
+    /// 2026-12-24 (a copy before a step), rule 1). So a copy made at the next
+    /// start is of that database, and that version opens it.
+    #[test]
+    fn where_the_last_step_does_not_finish_none_was_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cordelia.db");
+        let conn = Connection::open(&path).unwrap();
+        init_db_as_alpha_23(&conn).unwrap();
+        let before = definitions(&conn);
+        // What step 40 makes is there already.
+        conn.execute_batch("CREATE TABLE shared_anew_offers_of_each (stopped)")
+            .unwrap();
+        assert!(init_db(&conn).is_err());
+        assert_eq!(version(&conn), ALPHA_23_VERSION);
+        conn.execute_batch("DROP TABLE shared_anew_offers_of_each")
+            .unwrap();
+        assert_eq!(definitions(&conn), before);
+        init_db(&conn).unwrap();
+        assert_eq!(version(&conn), SCHEMA_VERSION);
     }
 
     /// Only a full disk, or a write or read that failed, is a step that did

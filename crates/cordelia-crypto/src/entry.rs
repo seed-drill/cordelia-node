@@ -51,11 +51,16 @@
 //! (`cordelia_core::protocol` checks it when it is compiled). So what an
 //! entry says always fits, whatever its value.
 //!
-//! The chain is read strictly. A count over 100, or anything left over
-//! after the last link but the zeros that fill the content to its size,
-//! and the entry lacks what it should say: it is a version all the same,
-//! and shows nothing. [`known_to_follow`] is the one question that a chain
-//! answers.
+//! A count over 100, or a link that is not whole, and the entry lacks what
+//! it should say: it is a version all the same, and shows nothing.
+//! [`known_to_follow`] is the one question that a chain answers.
+//!
+//! **What follows the last link is passed over** (decision 2026-12-24 (no
+//! clean break), rule 7): today it is the zeros that fill the content, and a
+//! later version may say more there. Its author sealed and signed it with the
+//! rest, and [`Entry::id`] names it with the rest. Nothing here reads it or
+//! trusts it, and an entry that this version makes of another's value and
+//! chain, as at a carry, does not have it.
 //!
 //! A link may stand in a chain twice. A file that held a text, then
 //! another, then the first again descends from one version twice, and so
@@ -86,6 +91,7 @@ use cordelia_core::protocol::{
 use crate::aes_gcm::{item_decrypt, item_encrypt};
 use crate::derive;
 use crate::identity::{NodeIdentity, is_usable_public_key, verify_signature};
+use crate::remembered;
 use crate::slots::slot_id;
 use crate::statement::{Reader, put_count};
 
@@ -292,8 +298,8 @@ pub struct Inside {
     /// and a new name's chain is empty.
     ///
     /// `None` where the entry lacks what it should say: what its content
-    /// holds after its value is not a chain and the fill. It shows
-    /// nothing. No entry is made so.
+    /// holds after its value is not a chain. It shows nothing. No entry is
+    /// made so.
     pub chain: Option<Vec<Link>>,
 }
 
@@ -333,11 +339,12 @@ impl Inside {
     }
 
     /// Read what a content says, from all that its encryption held: the
-    /// form above, and then the zeros that fill the content.
+    /// form above, and then the zeros that fill the content, or what a later
+    /// version says there, which is passed over.
     ///
     /// A name and a value that are not in the form are no entry's content.
-    /// What follows them is the chain, read strictly: where it cannot be
-    /// read, the entry lacks what it should say.
+    /// What follows them is the chain: where it cannot be read, the entry
+    /// lacks what it should say.
     fn from_bytes(filled: &[u8]) -> Result<Self, EntryError> {
         let other = || EntryError::NotThisForm;
         let mut reader = Reader::new(filled);
@@ -365,20 +372,20 @@ impl Inside {
         // An entry over the bound is said to be that, whatever follows.
         within_the_bound(&name, &value)?;
 
-        let chain = chain_in(&mut reader, filled.len());
+        let chain = chain_in(&mut reader);
         Ok(Self { name, value, chain })
     }
 }
 
-/// Read an entry's chain, strictly: `reader` is at the chain's count, in
-/// a content that held `filled` bytes. `None` where the entry lacks what
-/// it should say:
+/// Read an entry's chain: `reader` is at the chain's count. `None` where the
+/// entry lacks what it should say: the count is not there, or is over 100, or
+/// a link is not whole.
 ///
-/// - the count is not there, or is over 100;
-/// - a link is not whole;
-/// - something is left over after the last link: anything but zeros, or
-///   more zeros than fill the smallest size that holds what is said.
-fn chain_in(reader: &mut Reader, filled: usize) -> Option<Vec<Link>> {
+/// What follows the last link is passed over, whatever it is and however much
+/// (decision 2026-12-24 (no clean break), rule 7): read strictly, one field
+/// more would take an entry its chain, and each edit of a later version would
+/// leave a conflict file on a device of this one.
+fn chain_in(reader: &mut Reader) -> Option<Vec<Link>> {
     let count = reader.count()?;
     if count > MAX_ENTRY_LINKS {
         return None;
@@ -389,13 +396,6 @@ fn chain_in(reader: &mut Reader, filled: usize) -> Option<Vec<Link>> {
             hash: reader.array()?,
             signer: reader.array()?,
         });
-    }
-    if !reader.rest().iter().all(|byte| *byte == 0) {
-        return None;
-    }
-    let said = filled - reader.rest().len();
-    if content_size(said) != Some(filled + ITEM_SEAL_OVERHEAD_BYTES) {
-        return None;
     }
     Some(chain)
 }
@@ -420,6 +420,37 @@ pub struct Entry {
     /// The signature of the channel's signing key, under the channel's
     /// label.
     pub channel_signature: [u8; 64],
+}
+
+/// Every part of an [`Entry`] but its content, with how long that is: what
+/// its ID is remembered by ([`Entry::id_by_its_outside`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outside {
+    pub channel: [u8; 32],
+    pub slot: [u8; 32],
+    pub author: [u8; 32],
+    pub rev: u64,
+    pub delete: bool,
+    pub content_bytes: u64,
+    pub author_signature: [u8; 64],
+    pub channel_signature: [u8; 64],
+}
+
+impl Outside {
+    /// Its parts, one after another: each has one length.
+    fn bytes(&self) -> Vec<u8> {
+        [
+            &self.channel[..],
+            &self.slot,
+            &self.author,
+            &self.rev.to_be_bytes(),
+            &[u8::from(self.delete)],
+            &self.content_bytes.to_be_bytes(),
+            &self.author_signature,
+            &self.channel_signature,
+        ]
+        .concat()
+    }
 }
 
 /// An entry that passed [`Entry::check`]: both signatures hold, its
@@ -471,7 +502,7 @@ impl Entry {
         out.extend_from_slice(&self.author);
         out.extend_from_slice(&self.rev.to_be_bytes());
         out.push(u8::from(self.delete));
-        out.extend_from_slice(&crate::sha256(&self.content));
+        out.extend_from_slice(&remembered::content_hash(&self.content));
         out
     }
 
@@ -479,6 +510,49 @@ impl Entry {
     /// SHA-256 of what is signed. The signatures are not part of it.
     pub fn id(&self) -> [u8; 32] {
         crate::sha256(&self.signed_bytes())
+    }
+
+    /// [`Entry::id`] of an entry that its holder keeps, asked by every part
+    /// of it but its content: `outside` ([`Outside`]) is read of it, and
+    /// `whole` reads the entry itself, where its ID is not remembered yet.
+    ///
+    /// The content of a change entry is long, and its ID is asked at each
+    /// request that a device makes. Only its hash is remembered: what is
+    /// kept is read by the caller each time.
+    ///
+    /// **It is for an entry that was checked before it was kept**
+    /// ([`Entry::check`]). The author's signature is over the hash of the
+    /// content, and nobody can make one signature that holds over two
+    /// contents, so two such entries with one outside are one entry. It is
+    /// remembered by the outside of the entry that `whole` gave, and not by
+    /// `outside`: so it is right whatever `whole` gives.
+    pub fn id_by_its_outside<E>(
+        outside: &Outside,
+        whole: impl FnOnce() -> Result<Option<Entry>, E>,
+    ) -> Result<Option<[u8; 32]>, E> {
+        if let Some(id) = remembered::entry_id(&outside.bytes()) {
+            return Ok(Some(id));
+        }
+        let Some(entry) = whole()? else {
+            return Ok(None);
+        };
+        let id = entry.id();
+        remembered::keep_entry_id(&entry.outside().bytes(), id);
+        Ok(Some(id))
+    }
+
+    /// Every part of the entry but its content.
+    pub fn outside(&self) -> Outside {
+        Outside {
+            channel: self.channel,
+            slot: self.slot,
+            author: self.author,
+            rev: self.rev,
+            delete: self.delete,
+            content_bytes: self.content.len() as u64,
+            author_signature: self.author_signature,
+            channel_signature: self.channel_signature,
+        }
     }
 
     /// Check the entry without any key, as a relay does before it stores
@@ -869,6 +943,39 @@ mod tests {
     }
 
     // ── Making one, and what it is ───────────────────────────────────
+
+    /// What is signed of an entry holds the hash of its content as it is now,
+    /// though that of a long one is remembered: one byte changed gives another
+    /// ID, and the entry fails its check.
+    #[test]
+    fn a_long_content_is_remembered_by_what_is_signed_and_a_changed_one_is_another() {
+        let inside = Inside {
+            value: text_of(40_000),
+            ..sample()
+        };
+        let entry = Entry::seal(&SECRET, &device(1), 5, &inside).unwrap();
+        assert_eq!(entry.content.len(), 65_536);
+        let hash_in = |entry: &Entry| entry.signed_bytes()[32 * 3 + 8 + 1..].to_vec();
+        // Other tests ask for long contents at the same time, and there is room
+        // for a few.
+        let held = |entry: &Entry| {
+            (0..100).any(|_| {
+                entry.signed_bytes();
+                remembered::holds_content(&entry.content)
+            })
+        };
+        assert!(held(&entry));
+        assert_eq!(hash_in(&entry), crate::sha256(&entry.content));
+        entry.clone().check().unwrap();
+        for at in [0, 30_000, 65_535] {
+            let mut other = entry.clone();
+            other.content[at] ^= 1;
+            assert!(held(&other));
+            assert_eq!(hash_in(&other), crate::sha256(&other.content));
+            assert_ne!(other.id(), entry.id());
+            assert!(matches!(other.check(), Err(EntryError::AuthorSignature)));
+        }
+    }
 
     #[test]
     fn an_entry_is_made_and_opens_to_what_it_was_made_from() {
@@ -1736,22 +1843,29 @@ mod tests {
             saying(chain_of(4))
         );
 
-        // Bytes left over after the last link: anything but zeros,
-        // wherever it is.
+        // What a later version says after the last link takes the entry
+        // nothing (decision 2026-12-24 (no clean break), rule 7): anything
+        // but zeros, wherever it is, and a content in a larger size than its
+        // chain needs, with or without a field there.
         for place in [14, 15, 100, 227] {
             let mut filled = with(&counted(0, &[]), 256);
             filled[place] = 1;
-            assert_eq!(open(&filled), lacking, "{place}");
+            assert_eq!(open(&filled), saying(Vec::new()), "{place}");
         }
         let mut filled = with(&counted(2, &[a, b]), 256);
         filled[14 + 64] = 0xff;
-        assert_eq!(open(&filled), lacking);
-        // And more zeros than fill the smallest size that holds what is
-        // said: a content in a larger size than it needs.
+        assert_eq!(open(&filled), saying(vec![a, b]));
         for size in [512, 1024, 65_536] {
-            assert_eq!(open(&with(&counted(0, &[]), size)), lacking, "{size}");
-            assert_eq!(open(&with(&counted(2, &[a, b]), size)), lacking, "{size}");
+            let mut filled = with(&counted(2, &[a, b]), size);
+            assert_eq!(open(&filled), saying(vec![a, b]), "{size}");
+            filled[14 + 64..].fill(0xab);
+            assert_eq!(open(&filled), saying(vec![a, b]), "{size}");
         }
+        // It is never read as a link: a count that says fewer than are there
+        // has those it says.
+        let mut fewer = counted(2, &[a, b, c]);
+        fewer[1] = 1;
+        assert_eq!(open(&with(&fewer, 256)), saying(vec![a]));
 
         // A link that is not whole: the content ends before the chain
         // does. Six links are there, three of them zeros, and 22 bytes of
@@ -1920,22 +2034,25 @@ mod tests {
         assert!(!known_to_follow(None, &[0; 16], everyone));
 
         // As it is opened: an entry whose chain names the agreed text, and
-        // has a byte after its last link that is no fill.
+        // counts more links than a chain has.
         let says = Inside {
             chain: Some(vec![link("agreed", 1)]),
             ..text("a.md", "t")
         };
-        let mut and_more = says.to_bytes();
-        and_more.push(1);
-        let opened = saying(1, 5, "a.md", &and_more, false)
-            .open(&SECRET)
-            .unwrap();
-        assert_eq!(opened.chain, None);
+        let mut too_many = says.to_bytes();
+        let count = too_many.len() - 32 - 2;
+        too_many[count..count + 2].copy_from_slice(&[0, 101]);
+        let opened = |said: &[u8]| saying(1, 5, "a.md", said, false).open(&SECRET).unwrap();
+        assert_eq!(opened(&too_many).chain, None);
         let agreed = named("agreed");
-        assert!(!known_to_follow(opened.chain.as_deref(), &agreed, everyone));
-        // The control: without that byte, it follows.
-        let opened = entry(1, 5, &says).open(&SECRET).unwrap();
-        assert!(known_to_follow(opened.chain.as_deref(), &agreed, everyone));
+        let follows =
+            |said: &[u8]| known_to_follow(opened(said).chain.as_deref(), &agreed, everyone);
+        assert!(!follows(&too_many));
+        // The controls: as it was made, it follows; and so it does where it
+        // says more after its chain (decision 2026-12-24 (no clean break),
+        // rule 7).
+        assert!(follows(&says.to_bytes()));
+        assert!(follows(&[&says.to_bytes()[..], &[1]].concat()));
     }
 
     /// A link may stand in a chain twice. A file that one device wrote as

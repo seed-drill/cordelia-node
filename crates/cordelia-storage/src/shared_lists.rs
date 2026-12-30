@@ -18,6 +18,8 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::db::Prepared;
+
 use cordelia_core::CordeliaError;
 
 fn storage(e: rusqlite::Error) -> CordeliaError {
@@ -46,7 +48,7 @@ impl std::fmt::Debug for Kept {
 
 /// The list this device last wrote. `None` where it has written none.
 pub fn kept(conn: &Connection) -> Result<Option<Kept>, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT list, rev FROM shared_lists WHERE one = 1",
         [],
         |row| {
@@ -91,7 +93,7 @@ pub struct TakenRow {
 /// Every act this device has taken, by a hash of its written bytes.
 pub fn taken(conn: &Connection) -> Result<Vec<([u8; 64], TakenRow)>, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT signature, generation, taken_at, carried_in FROM shared_list_taken
              ORDER BY signature",
         )
@@ -126,7 +128,7 @@ pub fn keep_taken(conn: &Connection, taken: &[([u8; 64], TakenRow)]) -> Result<(
     conn.execute("DELETE FROM shared_list_taken", [])
         .map_err(storage)?;
     let mut insert = conn
-        .prepare(
+        .prepare_cached(
             "INSERT INTO shared_list_taken (signature, generation, taken_at, carried_in)
              VALUES (?1, ?2, ?3, ?4)",
         )

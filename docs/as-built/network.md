@@ -19,8 +19,11 @@ inbound connections if it is personal (`p2p_loop`).
 The handshake names protocol version 2 (`PROTOCOL_VERSION`), and a node
 takes no other. A node of alpha.23 or before says 1: it is refused, both
 ways: the node it dials refuses the version (`incompatible version
-range`) and closes the connection, so it is never handed a seal it
-cannot open. Its devices show `memory offline` (`crates/cordelia-network/src/handshake.rs`;
+range`), waits until the refusal has arrived, at most for the handshake's
+10 s, and closes the connection, so it is never handed a seal it cannot
+open. This version tells its person so, in the status and in the relay's
+line, with the words of `versions_apart` in `crates/cordelia-api/src/look.rs`
+(decision 2026-12-24 (no clean break), rule 8). Its devices show `memory offline` (`crates/cordelia-network/src/handshake.rs`;
 decision 2026-12-16 (post-quantum seals), rules 10 and 11).
 
 A personal node names its relays under `[[network.bootnodes]]`: an address

@@ -11,15 +11,17 @@
 //! serves them at `/api/v1/metrics/load` through [`render`], and that read
 //! takes nothing that the node's work takes. A counter only counts: none is
 //! read by anything the node does, so the node does what it did without
-//! them (§7.3).
+//! them (§7.3). [`StoreCount`] is apart from this: it is what a relay
+//! last counted of its store, which the metrics listener alone serves
+//! ([`render_watched`], #105).
 //!
 //! Each counts from the node's start. Whoever reads them takes the
 //! difference between two reads for a minute's figure; a gauge (the
 //! connections open, the governor's peers) is what it was when last set.
 
 use std::fmt::Write;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::lock::{LockTimes, Nested};
@@ -789,19 +791,121 @@ impl DeviceCounts {
     }
 }
 
+// ── The answers to a status ──────────────────────────────────────────
+
+/// The answers that a node gave to `GET /api/v1/status`: how many, and the
+/// time that each took from being asked to being ready, all together. The
+/// waits for the node's lock are in it. A menu and a status line ask every
+/// few seconds, so what one answer costs is what a node at rest costs.
+/// Beside them, how many were an answer kept from a moment before.
+#[derive(Debug, Default)]
+pub struct AnswerCounts {
+    answers: AtomicU64,
+    kept: AtomicU64,
+    nanos: AtomicU64,
+}
+
+impl AnswerCounts {
+    /// One answer was ready `took` after it was asked for; `kept` says that
+    /// it was one kept from a moment before.
+    pub fn answered(&self, took: Duration, kept: bool) {
+        self.answers.fetch_add(1, Ordering::Relaxed);
+        self.kept.fetch_add(u64::from(kept), Ordering::Relaxed);
+        let nanos = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
+        self.nanos.fetch_add(nanos, Ordering::Relaxed);
+    }
+
+    /// Of the answers so far, those kept from a moment before.
+    pub fn kept(&self) -> u64 {
+        self.kept.load(Ordering::Relaxed)
+    }
+
+    /// The answers so far, and the time that they took together.
+    pub fn read(&self) -> (u64, Duration) {
+        let nanos = self.nanos.load(Ordering::Relaxed);
+        (
+            self.answers.load(Ordering::Relaxed),
+            Duration::from_nanos(nanos),
+        )
+    }
+}
+
+// ── What a relay holds ───────────────────────────────────────────────
+
+/// What a relay held when it counted its store (#105), under the names
+/// that `cordelia stats --json` gives them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Holds {
+    /// `storage_used_bytes`: counted as the relay's cap counts it.
+    pub used_bytes: u64,
+    /// `channels_held`.
+    pub channels: u64,
+}
+
+/// What a relay last counted of its store, and its cap (#105). The relay
+/// counts once a minute, with the database's lock held, and a scrape reads
+/// the count here: so a scrape reads no database. Only a relay writes
+/// here, so a node of another role has no cap and no count.
+///
+/// The bytes and the channels are of one count, so they are kept together,
+/// behind a lock that is held for a copy and nothing else.
+#[derive(Debug, Default)]
+pub struct StoreCount {
+    max_bytes: OnceLock<u64>,
+    last: Mutex<Option<Holds>>,
+}
+
+impl StoreCount {
+    /// The relay may hold `max_bytes`: read when it starts, and at no
+    /// other time.
+    pub fn capped_at(&self, max_bytes: u64) {
+        let _ = self.max_bytes.set(max_bytes);
+    }
+
+    /// The relay counted: it holds `holds`, or the count failed. Then
+    /// nothing is known until one succeeds: an old number is never served
+    /// as a new one.
+    pub fn counted(&self, holds: Option<Holds>) {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = holds;
+    }
+
+    /// The most the relay may hold: none on a node that is no relay.
+    pub fn max_bytes(&self) -> Option<u64> {
+        self.max_bytes.get().copied()
+    }
+
+    /// What the last count found: none before the first, after one that
+    /// failed, and on a node that is no relay.
+    pub fn last(&self) -> Option<Holds> {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 // ── A node's counters, and the route's text ──────────────────────────
 
 /// Every counter of a node but the lock's own (decision 2026-10-22
 /// §7.3). Each part is shared with what counts in it: the streams with a
 /// relay's entries, the connections with the connection manager and the
 /// loop that accepts, the governor with the governor, and a device's with
-/// its leave.
+/// its leave. The answers to a status are counted by the route. What a
+/// relay last counted of its store is shared with its entries.
 #[derive(Debug, Default)]
 pub struct Load {
     pub streams: Arc<StreamCounts>,
     pub connections: Arc<ConnectionCounts>,
     pub governor: Arc<GovernorCounts>,
     pub device: Arc<DeviceCounts>,
+    pub status: AnswerCounts,
+    pub store: Arc<StoreCount>,
+}
+
+/// For how long a node has run, and the processor time that its process has
+/// had, user and system together: `None` where the system does not say.
+/// Whoever renders the counters reads both then.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Ran {
+    pub uptime_secs: f64,
+    pub processor_secs: Option<f64>,
 }
 
 /// One histogram, in the text form of `/api/v1/metrics`: its buckets
@@ -844,17 +948,67 @@ fn relay_label(key: Option<&[u8; 32]>) -> String {
 
 /// Every counter of a node, `load` and the times of its lock `lock`, in
 /// the text form that `/api/v1/metrics` uses (decision 2026-10-22 §1.1,
-/// rule 3), and how long it has run. It reads atomics and nothing else.
-pub fn render(load: &Load, lock: &LockTimes, uptime_secs: f64) -> String {
-    render_with(load, lock, uptime_secs, Keys::Labelled)
+/// rule 3), and how long it `ran`. It reads atomics and nothing else.
+pub fn render(load: &Load, lock: &LockTimes, ran: Ran) -> String {
+    render_with(load, lock, ran, Keys::Labelled)
 }
 
 /// [`render`], less every family whose series a relay's key labels: what
 /// the metrics listener serves, which needs no token (#105). No series
 /// it keeps names a channel, a key or an address. Each label it keeps is
 /// from a small fixed set, such as a kind, a reason or a state.
-pub fn render_unkeyed(load: &Load, lock: &LockTimes, uptime_secs: f64) -> String {
-    render_with(load, lock, uptime_secs, Keys::Left)
+pub fn render_unkeyed(load: &Load, lock: &LockTimes, ran: Ran) -> String {
+    render_with(load, lock, ran, Keys::Left)
+}
+
+/// What the metrics listener serves beside [`render_unkeyed`], and no
+/// other route does (#105): what a relay last counted of its `store`, and
+/// whether each relay that the node is configured with is `connected`, in
+/// the order of the configuration.
+///
+/// - A relay's cap is there from its start. What it holds is there where
+///   its last count succeeded. A node of another role has none of them.
+/// - The label `relay` is the relay's place in the configuration, from 1:
+///   it names no key, host or address.
+pub fn render_watched(store: &StoreCount, connected: &[bool]) -> String {
+    let mut out = String::new();
+    let last = store.last();
+    for (name, help, value) in [
+        (
+            "cordelia_storage_used_bytes",
+            "What the relay holds, counted as its cap counts it, once a minute",
+            last.map(|holds| holds.used_bytes),
+        ),
+        (
+            "cordelia_storage_max_bytes",
+            "The most the relay may hold: its max_storage_bytes",
+            store.max_bytes(),
+        ),
+        (
+            "cordelia_channels_held",
+            "The channels the relay holds, counted once a minute",
+            last.map(|holds| holds.channels),
+        ),
+    ] {
+        if let Some(value) = value {
+            family(&mut out, name, "gauge", help);
+            let _ = writeln!(out, "{name} {value}");
+        }
+    }
+    if !connected.is_empty() {
+        let name = "cordelia_relay_connected";
+        family(
+            &mut out,
+            name,
+            "gauge",
+            "Whether each configured relay is connected, by its place in the configuration",
+        );
+        for (at, connected) in connected.iter().enumerate() {
+            let (place, value) = (at + 1, u8::from(*connected));
+            let _ = writeln!(out, "{name}{{relay=\"{place}\"}} {value}");
+        }
+    }
+    out
 }
 
 /// Whether the families that a relay's key labels are rendered.
@@ -864,10 +1018,42 @@ enum Keys {
     Left,
 }
 
-fn render_with(load: &Load, lock: &LockTimes, uptime_secs: f64, keys: Keys) -> String {
+fn render_with(load: &Load, lock: &LockTimes, ran: Ran, keys: Keys) -> String {
     let mut out = String::new();
     family(&mut out, "cordelia_uptime_seconds", "gauge", "Node uptime");
-    let _ = writeln!(out, "cordelia_uptime_seconds {uptime_secs:.1}");
+    let _ = writeln!(out, "cordelia_uptime_seconds {:.1}", ran.uptime_secs);
+    if let Some(secs) = ran.processor_secs {
+        let name = "cordelia_process_cpu_seconds_total";
+        family(
+            &mut out,
+            name,
+            "counter",
+            "Processor time the node's process has had, user and system",
+        );
+        let _ = writeln!(out, "{name} {secs:.6}");
+    }
+
+    // The answers to a status.
+    let (answers, took) = load.status.read();
+    let name = "cordelia_status_answers_total";
+    family(&mut out, name, "counter", "Answers to GET /api/v1/status");
+    let _ = writeln!(out, "{name} {answers}");
+    let name = "cordelia_status_answers_kept_total";
+    family(
+        &mut out,
+        name,
+        "counter",
+        "Of the answers to GET /api/v1/status, those kept from a moment before",
+    );
+    let _ = writeln!(out, "{name} {}", load.status.kept());
+    let name = "cordelia_status_answer_microseconds_total";
+    family(
+        &mut out,
+        name,
+        "counter",
+        "Time from asked to ready of the answers to GET /api/v1/status, all together",
+    );
+    let _ = writeln!(out, "{name} {}", took.as_micros());
 
     // The lock, by kind of take, and the two mutexes taken under it.
     for (name, help, of) in [
@@ -1120,7 +1306,7 @@ mod tests {
     }
 
     fn said(load: &Load) -> BTreeMap<String, String> {
-        values(&render(load, &LockTimes::default(), 0.0))
+        values(&render(load, &LockTimes::default(), Ran::default()))
     }
 
     /// Each kind of request is the kind of take of the same name, and
@@ -1170,7 +1356,7 @@ mod tests {
     }
 
     /// A histogram counts each length in its bucket, sums them, keeps the
-    /// longest, and counts those over 5, 10, 50, 100 and 250 ms.
+    /// longest, and counts those over 1, 5, 10, 50, 100 and 250 ms.
     #[test]
     fn a_histogram_counts_sums_and_keeps_the_longest_and_those_over_each_length() {
         let h = Histogram::default();
@@ -1191,7 +1377,7 @@ mod tests {
         assert_eq!(read.sum_nanos, 12_500 + 371_000_000);
         assert_eq!(read.max_micros, 300_000);
         // 5 ms is not over 5 ms.
-        assert_eq!(read.over, [3, 2, 2, 1, 1]);
+        assert_eq!(read.over, [4, 3, 2, 2, 1, 1]);
         assert_eq!(read.over_ms(10), Some(2), "60 and 300 ms");
         assert_eq!(read.over_ms(7), None, "7 ms is not counted apart");
     }
@@ -1212,6 +1398,22 @@ mod tests {
         assert_eq!(read.over_ms(5), Some(4));
         assert_eq!(read.over_ms(10), Some(1));
         assert_eq!(read.over_ms(50), Some(0));
+    }
+
+    /// A length is counted over 1 ms only where it is longer than 1,000 µs
+    /// (decision 2026-10-22 §3, bar 4 (b)): 999 and 1,000 µs are not,
+    /// 1,001 µs is; all three are in the bucket of 513 to 1,024 µs, which
+    /// cannot tell them apart.
+    #[test]
+    fn a_length_is_counted_over_1_ms_only_where_it_is_longer() {
+        let h = Histogram::default();
+        h.record(Duration::from_micros(999));
+        h.record(Duration::from_micros(1_000));
+        h.record(Duration::from_micros(1_001));
+        let read = h.read();
+        assert_eq!(read.buckets[10], 3);
+        assert_eq!(read.over_ms(1), Some(1));
+        assert_eq!(read.over_ms(5), Some(0));
     }
 
     /// The route's text says each histogram's buckets summed, with their
@@ -1323,6 +1525,36 @@ mod tests {
                 )]
             );
         }
+    }
+
+    /// The answers to a status are counted, and their time summed; the
+    /// processor time is what the renderer was given, and is left out
+    /// where the system does not say.
+    #[test]
+    fn the_answers_to_a_status_and_the_processor_time_are_said() {
+        let load = Load::default();
+        let before = said(&load);
+        load.status.answered(Duration::from_micros(1_500), false);
+        load.status.answered(Duration::from_nanos(500_900), true);
+        let after = said(&load);
+        assert_eq!(
+            moved(&before, &after),
+            [
+                "cordelia_status_answer_microseconds_total",
+                "cordelia_status_answers_kept_total",
+                "cordelia_status_answers_total"
+            ]
+        );
+        assert_eq!(after["cordelia_status_answers_total"], "2");
+        assert_eq!(after["cordelia_status_answers_kept_total"], "1");
+        assert_eq!(after["cordelia_status_answer_microseconds_total"], "2000");
+        assert!(!after.contains_key("cordelia_process_cpu_seconds_total"));
+        let ran = Ran {
+            uptime_secs: 60.0,
+            processor_secs: Some(0.0421),
+        };
+        let after = values(&render(&load, &LockTimes::default(), ran));
+        assert_eq!(after["cordelia_process_cpu_seconds_total"], "0.042100");
     }
 
     /// Each count of the governor moves for what it counts and for
@@ -1522,8 +1754,12 @@ mod tests {
         load.streams.refused(Stream::Push, Refusal::Room);
         load.connections.set_open(2);
         let lock = LockTimes::default();
-        let keyed = render(&load, &lock, 5.0);
-        let unkeyed = render_unkeyed(&load, &lock, 5.0);
+        let ran = Ran {
+            uptime_secs: 5.0,
+            processor_secs: Some(0.25),
+        };
+        let keyed = render(&load, &lock, ran);
+        let unkeyed = render_unkeyed(&load, &lock, ran);
         for key in [relay, other] {
             assert!(keyed.contains(&hex::encode(key)), "{keyed}");
             assert!(!unkeyed.contains(&hex::encode(key)), "{unkeyed}");
@@ -1561,5 +1797,56 @@ mod tests {
                 .collect()
         };
         assert_eq!(heads(&unkeyed), heads(&keyed));
+    }
+
+    /// What a relay holds is served as it was last counted (#105): its cap
+    /// from its start, and the bytes and the channels where the last count
+    /// succeeded. After a count that failed neither is there, and an old
+    /// number is not served. A node that is no relay has none of the
+    /// three. With no relay configured, no family of relays is there.
+    #[test]
+    fn what_a_relay_holds_is_served_as_last_counted_and_not_after_a_count_that_failed() {
+        let store = StoreCount::default();
+        assert_eq!(render_watched(&store, &[]), "");
+        let of = |store: &StoreCount| -> Vec<(String, String)> {
+            values(&render_watched(store, &[])).into_iter().collect()
+        };
+        let line = |name: &str, value: u64| (name.to_string(), value.to_string());
+        let max = line("cordelia_storage_max_bytes", 5000);
+        store.capped_at(5000);
+        assert_eq!(of(&store), std::slice::from_ref(&max));
+        for (used_bytes, channels) in [(0, 0), (1200, 3)] {
+            store.counted(Some(Holds {
+                used_bytes,
+                channels,
+            }));
+            assert_eq!(
+                of(&store),
+                [
+                    line("cordelia_channels_held", channels),
+                    max.clone(),
+                    line("cordelia_storage_used_bytes", used_bytes),
+                ]
+            );
+        }
+        store.counted(None);
+        assert_eq!(of(&store), [max]);
+    }
+
+    /// Each configured relay has a series by its place in the
+    /// configuration, from 1, in its order: 1 where it is connected, and 0
+    /// where it is not (#105).
+    #[test]
+    fn each_configured_relay_is_served_by_its_place_from_one() {
+        let said = render_watched(&StoreCount::default(), &[true, false, true]);
+        let series: Vec<&str> = said.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(
+            series,
+            [
+                "cordelia_relay_connected{relay=\"1\"} 1",
+                "cordelia_relay_connected{relay=\"2\"} 0",
+                "cordelia_relay_connected{relay=\"3\"} 1",
+            ]
+        );
     }
 }

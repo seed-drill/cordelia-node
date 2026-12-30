@@ -237,6 +237,11 @@ pub async fn remove(
     let name = SecretName::of(&asked.name).map_err(not_of_its_set)?;
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
     let was = kept::of(&db, &name)?.as_ref().map(shown);
+    if was.is_some() {
+        // Going back to the version before would bring back the name (decision
+        // 2026-12-24 (a copy before a step), rule 3).
+        cordelia_storage::before_step::taken_away(&db);
+    }
     match kept::remove(&db, &name)? {
         Done::Yes => {
             let at = was.and_then(|was| was.get("at").cloned());
@@ -346,6 +351,24 @@ mod tests {
 
     fn adds(name: &str, path: &str) -> Value {
         json!({ "name": name, "to": at(path), "short": false })
+    }
+
+    /// A name that is removed takes the copy of the database from before an
+    /// upgrade with it (decision 2026-12-24 (a copy before a step), rule 3).
+    /// Whatever else is asked of secrets leaves it, and so does the removal of
+    /// a name that is not there.
+    #[actix_web::test]
+    async fn a_name_that_is_removed_takes_the_copy_from_before_an_upgrade_with_it() {
+        let (node, dir) = node(true);
+        let copy = dir.path().join("cordelia.db.before-9.9.9");
+        std::fs::write(&copy, "what it had").unwrap();
+        assert_eq!(asks(&node, "add", adds("github", "a")).await.0, 200);
+        assert_eq!(asks(&node, "list", json!({})).await.0, 200);
+        asks(&node, "remove", json!({ "name": "none" })).await;
+        assert!(copy.exists());
+        let removed = asks(&node, "remove", json!({ "name": "github" })).await;
+        assert_eq!(removed.0, 200);
+        assert!(!copy.exists());
     }
 
     /// A name is added, listed, said to run, and deleted; and what each

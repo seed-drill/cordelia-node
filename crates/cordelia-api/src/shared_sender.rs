@@ -166,7 +166,7 @@ pub(crate) fn sends(
         return refused(Refused::NotClean);
     }
     if let Some(pause) = crate::shared_anew::pause_of(conn, identity, &ring.row)? {
-        return refused(Refused::Paused(pause));
+        return refused(Refused::Paused(Box::new(pause)));
     }
     if !at.shared_reached {
         return refused(Refused::NotReached);

@@ -714,7 +714,9 @@ fn removes_from_an_added(device: &Node, key: &str, words: &str) -> AtTerminal {
 /// device reads the list only then, and at that one read takes the
 /// channel, filed under the repository's `owner/name` as taken from Bob's
 /// key, with the agent of her clone subscribed. Her agent sends a message
-/// there, and Bob's agent reads it. Nobody runs `share` or `accept`: every
+/// there, and Bob's agent reads it, from the name that the list gives her
+/// device, since Bob gave it none (decision 2026-10-10 §5.3, amended 30
+/// December 2026). Nobody runs `share` or `accept`: every
 /// share is the node's, and no key was typed by hand. Bob's status shows
 /// Alice's device new on the list, amber, by its label and the commit,
 /// until he runs `cordelia shared seen` at a terminal (rules 4.5 and 7, as
@@ -784,6 +786,11 @@ fn two_people_join_by_a_merged_pull_request_alone() {
     sends_into(&all, &alice, &alice_clone, NAME, "The build is green.");
     let read = reads_next(&all, &bob, &bob_clone);
     assert!(read.contains("The build is green."), "{read}");
+    let from = format!(
+        " from ({}) with no name from you, \"alice-laptop\" in the repository's list, ",
+        six_words_of(&alice_key)
+    );
+    assert!(read.contains(&from), "{read}");
 
     // Bob's read of the merged list, his first with a channel line, named
     // Alice's device new on it, until he clears it at a terminal.

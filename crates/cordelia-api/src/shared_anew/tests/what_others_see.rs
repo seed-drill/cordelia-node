@@ -415,6 +415,7 @@ async fn share_asks_at_the_channels_relays_and_accept_asks_for_no_key() {
         unreachable_secs: None,
         last_tried_secs: None,
         error: None,
+        another_version: false,
         tried: Default::default(),
         connection: None,
     };

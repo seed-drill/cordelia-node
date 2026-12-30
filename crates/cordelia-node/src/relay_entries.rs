@@ -67,6 +67,10 @@
 //! earlier one (issue #214). The same is done with when a listed relay
 //! says a channel was last used.
 //!
+//! Once a minute, in the same hold of the lock, the relay counts what it
+//! holds, whether or not a use was kept (#105): the metrics listener
+//! serves the count from memory ([`StoreCount`]).
+//!
 //! ## Who asks
 //!
 //! A peer is its address, for the room's allowance of new channels, or it
@@ -141,7 +145,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cordelia_core::NodeId;
-use cordelia_core::load::{Answered, Kind, Refusal, Stream, StreamCounts};
+use cordelia_core::load::{Answered, Holds, Kind, Refusal, StoreCount, Stream, StreamCounts};
 use cordelia_core::lock::{LockWhole, Nested, TimedGuard, TimedLock, take_as, taking};
 use cordelia_core::protocol::{
     ENTRY_OVERHEAD_BYTES, ENTRY_PAGE_MAX_BYTES, ENTRY_PAGE_MAX_ENTRIES, ENTRY_WIRE_OVERHEAD_BYTES,
@@ -845,6 +849,9 @@ pub struct RelayEntries {
     /// each request: counted, and read by nothing it does (decision
     /// 2026-10-22 §1.2, §7.3).
     counts: Arc<StreamCounts>,
+    /// What it last counted of its store, for the metrics listener (#105):
+    /// written once a minute, and read by nothing it does.
+    store: Arc<StoreCount>,
     /// Whether a checkpoint of the store is running (issue #224): a tick
     /// that finds one running does nothing, so that ticks do not queue on
     /// the lock behind a long hold.
@@ -925,6 +932,7 @@ impl RelayEntries {
             ask_again,
             most_proved: MAX_CHANNELS_PROVED_ON_A_CONNECTION,
             counts: Arc::default(),
+            store: Arc::default(),
             checkpointing: AtomicBool::new(false),
             no_room: Mutex::default(),
         }
@@ -934,6 +942,14 @@ impl RelayEntries {
     /// counters (decision 2026-10-22 §7.3).
     pub fn counting(mut self, counts: Arc<StreamCounts>) -> Self {
         self.counts = counts;
+        self
+    }
+
+    /// The same relay, keeping what it counts of its store in `store`,
+    /// with its cap (#105).
+    pub fn counting_its_store(mut self, store: Arc<StoreCount>) -> Self {
+        store.capped_at(lock(&self.room).max_bytes);
+        self.store = store;
         self
     }
 
@@ -1019,10 +1035,35 @@ impl RelayEntries {
     /// an hour and a minute after the time kept (the step and the
     /// interval), which brings its drop at most that much nearer at the
     /// end of 90 days.
+    ///
+    /// In the same hold of the lock the relay counts what it holds (#105),
+    /// also where no use was kept: a relay that nobody uses still renews
+    /// its count.
     pub fn write_uses(&self, db: &TimedLock<Connection>) {
         let _sweep = taking(Kind::Sweep);
-        let Ok(db) = db.lock() else { return };
+        let Ok(db) = db.lock() else {
+            self.store.counted(None);
+            return;
+        };
         self.uses_written(&db);
+        self.count_store(&db);
+    }
+
+    /// Count what the relay holds, as its cap counts it, with the
+    /// database's lock held (#105): it reads one table, with one row for
+    /// each channel. Where the count fails, nothing is kept of the last.
+    fn count_store(&self, db: &Connection) {
+        let counted = relay::used_bytes(db).and_then(|used_bytes| {
+            let channels = relay::count_held(db)?;
+            Ok(Holds {
+                used_bytes,
+                channels,
+            })
+        });
+        if let Err(e) = &counted {
+            tracing::warn!(error = %e, "could not count what this relay holds");
+        }
+        self.store.counted(counted.ok());
     }
 
     /// A tick of the store's checkpoint, every
@@ -3837,6 +3878,57 @@ mod tests {
         assert_eq!(at.held(1).unwrap().used_at, NOW);
         assert_eq!(at.held(2).unwrap().used_at, NOW - 2 * HOUR);
         assert_eq!(changes(&at), before + 1);
+    }
+
+    /// Once a minute the relay counts what it holds, as its cap counts it
+    /// (#105), with no use to write as with one: a relay that nobody uses
+    /// still renews its count. Before the first count there is none, and
+    /// its cap is there. After a count that failed there is none, until one
+    /// succeeds: an old number does not stand for a new one.
+    #[test]
+    fn a_relay_counts_what_it_holds_each_minute_also_where_nobody_uses_it() {
+        let mut at = relay_of(5_000_000, &[]);
+        let store = Arc::new(StoreCount::default());
+        at.entries = at.entries.counting_its_store(store.clone());
+        assert_eq!((store.max_bytes(), store.last()), (Some(5_000_000), None));
+        let held = |channels: u64| {
+            Some(Holds {
+                used_bytes: channels * SMALL,
+                channels,
+            })
+        };
+        at.entries.write_uses(&at.db);
+        assert_eq!(store.last(), held(0));
+
+        // Passed on by a listed relay: no use of the channel is kept.
+        for c in 1..=2 {
+            at.hold(&small(c, 1, 5), NOW);
+            assert_eq!(at.kept(c), None);
+            assert_eq!(store.last(), held(u64::from(c) - 1), "counted early");
+            at.entries.write_uses(&at.db);
+            assert_eq!(store.last(), held(u64::from(c)));
+        }
+        assert_eq!(at.used(), 2 * SMALL);
+
+        // With a use to write as well: it is written, and counted.
+        lock(&at.entries.uses).used(&channel(1), NOW + 2 * HOUR);
+        at.hold(&small(3, 1, 5), NOW);
+        at.entries.write_uses(&at.db);
+        assert_eq!(at.held(1).unwrap().used_at, NOW + 2 * HOUR);
+        assert_eq!(store.last(), held(3));
+
+        // The table cannot be read: no count stands. Read again, one does.
+        let renamed = |from: &str, to: &str| {
+            lock(&at.db)
+                .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+                .unwrap();
+        };
+        renamed("relay_channels", "away");
+        at.entries.write_uses(&at.db);
+        assert_eq!((store.max_bytes(), store.last()), (Some(5_000_000), None));
+        renamed("away", "relay_channels");
+        at.entries.write_uses(&at.db);
+        assert_eq!(store.last(), held(3));
     }
 
     /// The uses that a relay keeps are written at its hourly sweep, before
@@ -7238,17 +7330,21 @@ mod tests {
             streams: at.entries.counts.clone(),
             ..Default::default()
         };
-        cordelia_core::load::render(&load, &cordelia_core::lock::LockTimes::default(), 0.0)
-            .lines()
-            .filter(|line| !line.starts_with('#'))
-            .filter_map(|line| line.rsplit_once(' '))
-            .filter(|(name, _)| {
-                ["requests", "answers", "entries_refused", "stream_bytes"]
-                    .iter()
-                    .any(|of| name.starts_with(&format!("cordelia_{of}")))
-            })
-            .map(|(name, value)| (name.to_string(), value.parse().unwrap()))
-            .collect()
+        cordelia_core::load::render(
+            &load,
+            &cordelia_core::lock::LockTimes::default(),
+            cordelia_core::load::Ran::default(),
+        )
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.rsplit_once(' '))
+        .filter(|(name, _)| {
+            ["requests", "answers", "entries_refused", "stream_bytes"]
+                .iter()
+                .any(|of| name.starts_with(&format!("cordelia_{of}")))
+        })
+        .map(|(name, value)| (name.to_string(), value.parse().unwrap()))
+        .collect()
     }
 
     /// The lines that moved from `before` to `after`, with how far.

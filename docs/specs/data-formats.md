@@ -368,10 +368,19 @@ On startup:
 > schema step N"). A file with nothing in it, at step 0, is a new database.
 >
 > **The steps** (§2.1): a new database runs the baseline, and a database at
-> step 33 does not; then step 34 runs on either. Each runs in one
-> transaction with its change of version, and reads the version again inside
-> it: the node and a command each open the database, and two that open it at
-> one moment run a step once.
+> step 33 does not; then step 34 runs on either, and each step after it. All
+> that a database lacks run in one transaction, which reads the version again
+> inside it. So a start that is cut short leaves the database as the version
+> before had it, never between two steps, and two that open it at one moment run
+> a step once.
+>
+> **Only the node runs a step on a database that is there** (decision
+> 2026-12-24 (a copy before a step), rule 1). Once the steps are taken, and
+> before they are committed, it copies the database as it was to
+> `cordelia.db.before-<version>` beside it (`VACUUM INTO` through a second
+> connection, mode 0600). It keeps the copy for 7 days
+> (`COPY_BEFORE_A_STEP_SECS`). A command that opens such a database refuses, and
+> says how the node is started. `init --force` leaves the database alone.
 
 ### 5.3 Migration v1 (Initial Schema)
 
@@ -387,9 +396,8 @@ If a future migration requires destructive changes, the release notes MUST state
 
 > **v1 status.** Step 34 is not additive: it drops the tables of the older
 > kind (§3). alpha.19 refuses a database at step 34 as one from a later
-> version, and changes nothing in it. This version makes no copy of the
-> database: to be able to go back, copy the data directory before the
-> upgrade (operations.md §10.5).
+> version, and changes nothing in it. Going back is by the copy that the node
+> keeps from before the steps (§5.2; operations.md §10.4).
 
 ---
 
@@ -615,10 +623,13 @@ chain    a count, from 0 to 100, then for each link 32 bytes:
   `MAX_ENTRY_NAME_AND_VALUE_BYTES`). At that bound, with 100 links, the
   content is 64,675 bytes of the 65,536 it may be: the chain always fits, and
   no link is left out for room.
-- **The chain is read strictly.** A count over 100, a link that is not whole,
-  or anything after the last link but the zeros that fill the smallest size
-  which holds what is said: the entry then lacks what it should say. It is a
-  version all the same, and is known to follow nothing.
+- **A chain that cannot be read:** a count over 100, or a link that is not
+  whole. The entry then lacks what it should say. It is a version all the
+  same, and is known to follow nothing.
+- **What follows the last link is passed over** (decision 2026-12-24 (no clean
+  break), rule 7). Today it is the zeros that fill the smallest size which
+  holds what is said. A later version may say more there, and nothing here
+  reads it or trusts it.
 - **An entry that is no version:** one whose content does not open; one that
   opens to something that is not this form (a name of no bytes, a name or a
   text that is not UTF-8, a kind of value that there is not); one whose name
@@ -961,6 +972,11 @@ seals    1 byte: how many, from 1 to 48; then for each: the key (32), and
   seals in any order.
 - **Refused:** a `made` above 2^40, and an offer whose new channel is the old
   one.
+- **Of this size and in no form that this version reads:** a reset by a later
+  version. The device writes nothing more in that channel until its person acts
+  (decision 2026-12-24 (no clean break), rule 6). So a later version writes one
+  of two things in this slot, the empty record above or a reset, and each has
+  this size.
 
 ### 9.12 An Act of a List (decision 2026-10-10 §3.4)
 
@@ -1715,8 +1731,16 @@ CREATE TABLE message_kept_taken (
 **`secure_delete` is not a step.** A personal node sets SQLite's
 `secure_delete` on its store's connection where it opens it, before the
 schema's steps run, and on no relay's: on a personal node it covers every table. After each hourly clearing
-a personal node runs `PRAGMA wal_checkpoint(TRUNCATE)` (§7.1). A relay keeps
+a personal node runs `PRAGMA wal_checkpoint(TRUNCATE)` (§7.1), and
+then leaves the log room for one change (decision 2026-12-25 (full disk),
+rule 2). A relay keeps
 nothing in any of these tables.
+
+**Nor is `fullfsync`.** A personal node sets it at the same place. On a Mac an
+ordinary flush can end while the data is still in the disk's own memory, and a
+power cut then loses what was committed, or damages the database. With it, each
+commit and each checkpoint is on the disk once it is done. On Linux it changes
+nothing. A relay does not set it.
 
 ---
 
@@ -1742,6 +1766,7 @@ nothing in any of these tables.
 | `person.recovered` | The number of the change that a recovery made on this machine, as an integer in text: set where the recovery's statement is applied. `cordelia recover`, run again, says it. Absent where no recovery was made here, or one was made on an earlier version | Decision 2026-10-17 §14, rule 14.5 |
 | `messages.list_again` | How many times in a row the device's list of what its agents read was written again because a relay answered that it holds another at the revision pushed, since a list was last written for a mark it lacked. A list's marks go under at most four revisions (`AGENT_MESSAGE_SENDS_MAX`), as a message's do | Decision 2026-10-09 §2.4 |
 | `messages.listed_seq` | The highest `seq` of the device's table of what its agents read when it last wrote its list, as an integer in text. A mark above it was made since and is not yet said. A merge of the device's own later list puts what the table lacked just above it, moving the marks made since up, and raises it to the highest of the marks merged. Absent where the device never wrote a list from this store; a mark made later is always above it | Decision 2026-10-09 §2.4, §7.2 |
+| `messages.display` | JSON object of a person's display on this device: `on`, whether a person turned it on; `marked`, how many messages it marked as read by them, which never starts again; and `last_marked`, when the last was, in seconds, or null. Absent where it was never on | Decision 2026-12-26 (a display), section 3 |
 | `person.removed_labels` | JSON object of what the device called each key that a statement it applied removed, by the key in hex. A statement lists removed keys bare, and a person names one by its label at `cordelia sync carry --from`. A key that the device never knew by a label is not in it | Decision §7.3 |
 | `person.moved_from` | JSON array of the moves the device made (decision 2026-10-24 (removal), rule 9), the latest last, up to eight (`MAX_CHANGE_HEADS`): each the change entry of the change it left, in hex (`from`), and what a command that waits after that change says of the move (`says`). The look gives it as `moved`, and `cordelia change-made` ends with status 3 where it names the change that the command made. It goes when the device leaves its phrase | Decision 2026-10-24 (removal), rule 9 |
 | `usage.sighting_secret` | The secret a node hashes peer keys with for its usage counts. It never leaves the node | Kept |

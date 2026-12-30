@@ -29,7 +29,9 @@
 //!
 //! Messages between the person's own agents are sent and read through
 //! [`messages`], behind the sender ([`sender`]), the reader ([`reader`])
-//! and the marks ([`marks`]).
+//! and the marks ([`marks`]). A menu shows a person their messages, once
+//! they turned that on, through [`display`] (decision 2026-12-26 (a
+//! display)).
 //!
 //! A repository's list of the devices that share its channel is read with
 //! git through [`git_list`] (decision 2026-11-06 (joining)): which
@@ -57,6 +59,7 @@ pub mod change;
 pub mod commands;
 pub(crate) mod cut;
 pub use cut::{CutNow, may_have_dropped_links};
+pub mod display;
 pub mod error;
 pub mod following;
 pub mod forgetting;
@@ -66,6 +69,7 @@ pub mod handlers;
 pub mod held;
 pub mod history;
 pub mod kem;
+mod kept_answer;
 mod kept_reading;
 pub mod leaving;
 pub mod let_go;
@@ -80,6 +84,7 @@ pub mod metrics_listener;
 pub mod names;
 pub mod own_read;
 pub mod person;
+pub(crate) mod planted;
 pub mod publish;
 pub mod reader;
 pub mod recover;
@@ -102,6 +107,7 @@ pub mod swept;
 pub mod sync;
 pub mod take;
 pub mod types;
+pub mod undealt;
 
 use actix_web::web;
 
@@ -155,8 +161,9 @@ pub fn configure_device_routes(cfg: &mut web::ServiceConfig) {
         web::get().to(handlers::metrics_load),
     );
     // Messages between the person's own agents (decision 2026-10-09
-    // §4.2, and the sixth of decision 2026-10-25, rule 2): a personal
-    // node's.
+    // §4.2, and the sixth of decision 2026-10-25, rule 2), and a person's
+    // display of them (decision 2026-12-26 (a display), section 3): a
+    // personal node's.
     cfg.service(
         web::scope("/api/v1/messages")
             .route("/summary", web::post().to(messages::summary))
@@ -164,7 +171,10 @@ pub fn configure_device_routes(cfg: &mut web::ServiceConfig) {
             .route("/read", web::post().to(messages::read))
             .route("/send", web::post().to(messages::send))
             .route("/log", web::post().to(messages::log))
-            .route("/allow", web::post().to(messages::allow)),
+            .route("/allow", web::post().to(messages::allow))
+            .route("/display", web::post().to(display::switch))
+            .route("/display/log", web::post().to(display::log))
+            .route("/display/mark", web::post().to(display::mark)),
     );
     // The names of this device's secrets (decision 2026-12-22 (secrets)): a
     // personal node's. None takes a value, and none has one to give.

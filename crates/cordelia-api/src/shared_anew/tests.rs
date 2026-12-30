@@ -18,6 +18,7 @@ mod not_read;
 mod one_move;
 mod pause_stays;
 mod removed_names;
+mod unread_resets;
 
 /// `lines`, less where each new channel line goes, and who reads the keys in
 /// it: a removal says those at its end in words of its own.
@@ -62,8 +63,6 @@ fn offer_by(
     .unwrap();
     anew_of(maker, old, rev, Anew::Offer(offer).to_value().unwrap())
 }
-
-use cordelia_crypto::entry::CheckedEntry;
 
 mod what_others_see;
 
@@ -819,7 +818,6 @@ fn shared_status(s: &Several, n: usize, now: i64) -> serde_json::Value {
         own_relays: &own,
         connected: &[AT],
         said: &said,
-        next_read: None,
     };
     crate::shared_status::status_of(&s[n].conn, &s[n].identity, &beside, now)
         .unwrap()
@@ -2595,7 +2593,6 @@ fn the_status_names_no_device_for_a_channel_first_held_after_a_removal() {
         own_relays: &own,
         connected: &[AT],
         said: &said,
-        next_read: None,
     };
     let shared = crate::shared_status::status_of(&s[0].conn, &s[0].identity, &beside, now)
         .unwrap()
@@ -5324,6 +5321,7 @@ async fn the_listing_of_a_reset_says_which_devices_are_updated() {
         unreachable_secs: None,
         last_tried_secs: None,
         error: None,
+        another_version: false,
         tried: Default::default(),
         connection: None,
     }];

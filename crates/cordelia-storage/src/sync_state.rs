@@ -17,6 +17,8 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, params};
 
+use crate::db::Prepared;
+
 use cordelia_core::CordeliaError;
 use cordelia_core::protocol::{ENTRY_LINK_HASH_BYTES, ENTRY_LINK_SIGNER_BYTES, MAX_ENTRY_LINKS};
 use cordelia_crypto::entry::Link;
@@ -88,7 +90,7 @@ fn blob(row: &rusqlite::Row, column: usize) -> rusqlite::Result<Option<Vec<u8>>>
 /// `channel_id`: some folder agreed a text there, and has not agreed
 /// since that the file is deleted.
 pub fn names_a_text(conn: &Connection, channel_id: &str, key: &str) -> Result<bool, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT EXISTS(SELECT 1 FROM sync_files
                        WHERE channel_id = ?1 AND key = ?2 AND hash IS NOT NULL)",
         params![channel_id, key],
@@ -119,7 +121,7 @@ pub fn load(
     channel_id: &str,
 ) -> Result<HashMap<String, Agreed>, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT key, hash, rev, author, chain FROM sync_files
              WHERE folder = ?1 AND channel_id = ?2",
         )
@@ -155,7 +157,7 @@ pub fn load(
 /// Whether `folder` has a record of any key in `channel_id`: whether it
 /// has had a cycle there that agreed anything (decision 2026-10-04 §6).
 pub fn any(conn: &Connection, folder: &str, channel_id: &str) -> Result<bool, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT EXISTS(SELECT 1 FROM sync_files WHERE folder = ?1 AND channel_id = ?2)",
         params![folder, channel_id],
         |row| row.get(0),
@@ -284,7 +286,7 @@ pub fn restore_refused(
     file: &str,
     sha256: Option<&str>,
 ) -> Result<bool, CordeliaError> {
-    conn.query_row(
+    conn.one_row(
         "SELECT EXISTS (SELECT 1 FROM file_cut WHERE folder = ?1 AND file = ?2)
             AND NOT EXISTS (SELECT 1 FROM file_cut_written
                             WHERE folder = ?1 AND file = ?2 AND sha256 = ?3)",
@@ -302,7 +304,7 @@ pub fn put_back(
     channel_id: &str,
 ) -> Result<std::collections::HashSet<String>, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT p.key FROM file_put_back p JOIN sync_files f
                  ON f.folder = p.folder AND f.channel_id = p.channel_id AND f.key = p.key
              WHERE p.folder = ?1 AND p.channel_id = ?2",
@@ -318,7 +320,9 @@ pub fn put_back(
 /// record of there, in order.
 pub fn files(conn: &Connection, channel_id: &str) -> Result<Vec<(String, String)>, CordeliaError> {
     let mut stmt = conn
-        .prepare("SELECT folder, key FROM sync_files WHERE channel_id = ?1 ORDER BY folder, key")
+        .prepare_cached(
+            "SELECT folder, key FROM sync_files WHERE channel_id = ?1 ORDER BY folder, key",
+        )
         .map_err(storage)?;
     let rows = stmt
         .query_map(params![channel_id], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -332,7 +336,7 @@ pub fn files_at(
     channel_id: &str,
 ) -> Result<Vec<(String, String, u64)>, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT folder, key, rev FROM sync_files WHERE channel_id = ?1 ORDER BY folder, key",
         )
         .map_err(storage)?;
@@ -385,7 +389,7 @@ pub fn move_channel(
     }
     let rows: Vec<(String, String, i64)> = {
         let mut stmt = conn
-            .prepare("SELECT folder, key, rev FROM sync_files WHERE channel_id = ?1")
+            .prepare_cached("SELECT folder, key, rev FROM sync_files WHERE channel_id = ?1")
             .map_err(storage)?;
         stmt.query_map(params![from], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -444,7 +448,7 @@ pub fn move_channel(
 /// the two ways below: for a folder that has no agreed key too.
 pub fn forget_except(conn: &Connection, keep: &[(String, String)]) -> Result<usize, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT DISTINCT folder, channel_id FROM sync_files
              UNION SELECT DISTINCT folder, channel_id FROM index_lines",
         )
@@ -516,7 +520,7 @@ pub fn forget_channel(conn: &Connection, channel_id: &str) -> Result<usize, Cord
 /// in `keep`. Returns the number of keys forgotten.
 pub fn forget_folders_except(conn: &Connection, keep: &[String]) -> Result<usize, CordeliaError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT DISTINCT folder FROM sync_files UNION SELECT DISTINCT folder FROM index_lines",
         )
         .map_err(|e| CordeliaError::Storage(e.to_string()))?;

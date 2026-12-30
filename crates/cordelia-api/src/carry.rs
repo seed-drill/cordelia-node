@@ -26,7 +26,8 @@
 //!   relay's copy can be older than what its writer last wrote, and an
 //!   old version moved above a newer one would take its place.
 //! - It comes in only where the new channel holds, in that slot,
-//!   **neither that version nor an entry at a higher revision.**
+//!   **neither that version nor a version at a higher revision.** An entry
+//!   that is no version (§2.3) keeps nothing out, whatever its revision.
 //! - **A version that ties with an entry of this device's own** cannot be
 //!   carried by this device, which has one entry in a slot. It is left,
 //!   and said: another device can bring it.
@@ -167,7 +168,7 @@ pub type Generation = (u64, [u8; 16]);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rule {
     /// A key that counts signed it: it comes in where the new channel
-    /// holds, in that slot, neither that version nor an entry at a
+    /// holds, in that slot, neither that version nor a version at a
     /// higher revision. **And where the cut would not leave it out**
     /// (decision 2026-10-24 (removal), rule 7; the second read of slice 8,
     /// its second finding): it was read in the generation it names, or in
@@ -192,7 +193,9 @@ pub enum Brought {
     Carried,
     /// The new channel holds that version. Nothing was written.
     Held,
-    /// The new channel holds an entry at a higher revision in that slot.
+    /// The new channel holds a version at a higher revision in that slot,
+    /// or this device has an entry of its own there, which it cannot write
+    /// below.
     /// Nothing was written.
     Higher,
     /// It ties with an entry in that slot at its revision: one of this
@@ -421,8 +424,12 @@ fn judged(
     if slot.current.iter().chain(&slot.lost).any(is_it) {
         return Ok(Some(Brought::Held));
     }
+    // By the version, and not by the highest entry: one that is no version
+    // is read by nobody, and keeps nothing out (§2.3).
+    if slot.current.as_ref().is_some_and(|held| held.rev > rev) {
+        return Ok(Some(Brought::Higher));
+    }
     match slot.highest {
-        Some(highest) if highest > rev => return Ok(Some(Brought::Higher)),
         // An entry at that very revision, which is not this version.
         Some(highest) if highest == rev && !of_a_key_that_counts => {
             return Ok(Some(Brought::Tie));
@@ -434,11 +441,14 @@ fn judged(
     // revision, the version ties with it, and is not written over it.
     let channel = derive::channel_id(secret)?;
     let slot_of_it = slot_id(&derive::slot_key(secret)?, &version.name);
+    // One of its own above it, though it is no version, stays too: the
+    // version cannot be written below it.
     let own = entries::author_entry(conn, &channel, &slot_of_it, &identity.public_key())?;
-    if own.is_some_and(|own| own.entry.rev == rev) {
-        return Ok(Some(Brought::Tie));
-    }
-    Ok(None)
+    Ok(match own.map(|own| own.entry.rev) {
+        Some(own) if own == rev => Some(Brought::Tie),
+        Some(own) if own > rev => Some(Brought::Higher),
+        _ => None,
+    })
 }
 
 /// How many versions a carry brought in, and how many it left for each
@@ -1056,6 +1066,76 @@ mod tests {
             );
         }
         assert_eq!(s[0].stored().len(), before);
+    }
+
+    /// **An entry that is no version keeps nothing out** (decision
+    /// 2026-10-04 §2.3, §7.3), at whatever revision it stands and whoever
+    /// signed it: a version comes in below it, at its own revision, and is
+    /// what is read. The exception is this device's own key: it has one entry
+    /// in a slot, and cannot write below that.
+    #[test]
+    fn a_version_comes_in_below_an_entry_that_is_no_version() {
+        use crate::several::{EACH_UNREADABLE, no_version};
+        for how in EACH_UNREADABLE {
+            let mut s = three();
+            let old = s[2].own(LAB);
+            s.write(2, LAB, FILE, "late");
+            let at_the_relays = s[2].stored_in(&old);
+            s.change(0, &[0, 1, 2], &[]);
+            let was = read_on(&s, 0, &at_the_relays, &old, 1);
+            let planted = no_version(&s[0].own(LAB), &s[1].identity, FILE, 90, how);
+            let now = s.tick();
+            crate::take::take(&s[0].conn, &s[0].identity, &planted, now).unwrap();
+            assert_eq!(s[0].slot(LAB, FILE).highest, Some(90));
+            let rule = Rule::Counts(None);
+            let would = would_bring(&s[0].conn, &s[0].identity, LAB, &was.versions[0], rule);
+            assert_eq!(would.unwrap(), Brought::Carried, "{how:?}");
+            let brought = bring_on(&mut s, 0, &was.versions[0], rule);
+            assert_eq!(brought, Brought::Carried, "{how:?}");
+            let current = s[0].slot(LAB, FILE).current.unwrap();
+            assert_eq!((current.rev, current.value), (2, text("late")));
+
+            // Under this device's own key.
+            let own = no_version(&s[0].own(LAB), &s[0].identity, "own.md", 90, how);
+            crate::take::take(&s[0].conn, &s[0].identity, &own, now).unwrap();
+            let version = Version {
+                name: "own.md".into(),
+                ..was.versions[0].clone()
+            };
+            let would = would_bring(&s[0].conn, &s[0].identity, LAB, &version, rule);
+            assert_eq!(would.unwrap(), Brought::Higher, "{how:?}");
+            assert_eq!(bring_on(&mut s, 0, &version, rule), Brought::Higher);
+        }
+    }
+
+    /// Nor does it keep out what a removed device wrote, which a person
+    /// brings in with the phrase: the slot is not empty, so it takes the
+    /// second yes, and comes in below the entry.
+    #[test]
+    fn what_a_removed_device_wrote_comes_in_below_an_entry_that_is_no_version() {
+        use crate::several::{EACH_UNREADABLE, no_version};
+        for how in EACH_UNREADABLE {
+            let mut s = three();
+            let old = s[2].own(LAB);
+            s.write(2, LAB, "only-there.md", "new");
+            let at_the_relays = s[2].stored_in(&old);
+            s.change(0, &[0, 1], &[2]);
+            let by_2 = s.key(2);
+            let was = read(&at_the_relays, &old, 1, |key| *key == by_2).unwrap();
+            let version = was.versions.iter().find(|v| v.name == "only-there.md");
+            let version = version.unwrap().clone();
+            let of = &s[0].own(LAB);
+            let planted = no_version(of, &s[1].identity, "only-there.md", 90, how);
+            let now = s.tick();
+            crate::take::take(&s[0].conn, &s[0].identity, &planted, now).unwrap();
+            assert_eq!(
+                bring_on(&mut s, 0, &version, Rule::EmptySlots),
+                Brought::Above
+            );
+            assert_eq!(bring_on(&mut s, 0, &version, Rule::Above), Brought::Carried);
+            let read = s[0].text(LAB, "only-there.md");
+            assert_eq!(read.as_deref(), Some("new"), "{how:?}");
+        }
     }
 
     /// A version is never given another revision to get it in (decision

@@ -19,8 +19,11 @@ channel, send them to another person's agents.
 ## Status
 
 **Pre-release (December 2026).** The current pre-release is
-`v0.2.0-alpha.29`, for macOS and Linux. Two relays are running. This is an
-alpha: expect rough edges, and keep your own backup of anything you cannot
+`v0.2.0-beta.1`, for macOS and Linux. Two relays are running. This is the
+first beta. From this version on, an upgrade keeps your memory, and you never
+need to upgrade every device on the same day. The one exception is a serious
+security fault that cannot be closed in any other way. The release would then
+say so. Expect rough edges, and keep your own backup of anything you cannot
 afford to lose.
 
 ## Install
@@ -28,14 +31,15 @@ afford to lose.
 On each machine, run:
 
 ```bash
-curl -fsSL https://seeddrill.ai/install.sh | CORDELIA_VERSION=v0.2.0-alpha.29 sh
+curl -fsSL https://seeddrill.ai/install.sh | CORDELIA_VERSION=v0.2.0-beta.1 sh
 ```
 
 The script checks the download and installs `cordelia` in
 `~/.cordelia/bin`. It makes the machine's key, then sets up the node as a
 background service (launchd or systemd) and starts it. On a Mac it then
-starts each time you log in. On Linux it starts at each login, and runs
-after you log out only with `sudo loginctl enable-linger $USER`. Set
+starts each time you log in. On Linux it runs only while you are logged in.
+`sudo loginctl enable-linger $USER` starts it with the machine, and keeps it
+running after you log out. Set
 `CORDELIA_NO_START=1` to start it yourself, with the command that the
 script prints under "Next steps". On Linux with no systemd user session, as
 in a container, the script cannot start the service. Run `cordelia start`
@@ -51,7 +55,7 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
 
 - **From `v0.2.0-alpha.24` or later, upgrade relays and devices in any
   order, and upgrade them all.** These versions work together.
-  Every version before `v0.2.0-alpha.28` lacks security fixes, so do it
+  Every version before `v0.2.0-alpha.30` lacks security fixes, so do it
   now. If you run a relay, upgrade it first.
 - **From `v0.2.0-alpha.23` or earlier, this version is a clean break.**
   The two versions refuse each other. Upgrade your relay first, if you run
@@ -59,24 +63,49 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
   on one device: it asks for your recovery phrase. Until then each device
   shows red. Each shared channel then resets once, from a device of the
   person who made it, when every member has upgraded.
-- **`v0.2.0-alpha.29` upgrades from `v0.2.0-alpha.19` or any later version
+- **`v0.2.0-beta.1` upgrades from `v0.2.0-alpha.19` or any later version
   only.** On an older version, install `v0.2.0-alpha.19` first
   (`CORDELIA_VERSION=v0.2.0-alpha.19`, for the command above or a relay's
-  image) and start it once. `v0.2.0-alpha.29` will not open an older
+  image) and start it once. `v0.2.0-beta.1` will not open an older
   database: it says so and changes nothing.
   Or start afresh: move `~/.cordelia` aside and run `cordelia init`, then
   make your phrase, add the machine from another of yours, or recover.
-- An earlier version may not start on a database that a later one has
-  changed. If you may want to go back, stop the node and copy `~/.cordelia`
-  before you upgrade. Start the node again after the upgrade.
-  - Linux: `systemctl --user stop cordelia`, and `start` in place of `stop`.
-  - macOS: `launchctl unload ~/Library/LaunchAgents/ai.seeddrill.cordelia.plist`,
-    and `load` in place of `unload`.
-- **That copy is your device itself.** Whoever has it can read your memory and
-  act as this device. Keep it as you would keep the device, and delete it once
-  the new version runs. If a copy gets out, remove this device with `cordelia
-  remove-device <key>` on another of your devices. Then run `cordelia init
-  --new-key` here, and add it again. If it is your only device, run `cordelia
+- **To go back to the version you had.** An earlier version does not start on
+  a database that a later one has changed. So the node keeps a copy of the
+  database from before the change, for 7 days. Its name is
+  `~/.cordelia/cordelia.db.before-<version>`, with the new version in it.
+  `cordelia status` has a line for it while it is there. To see it at any time:
+  `ls ~/.cordelia/cordelia.db.before-*`. Do step 2 only where that file is there,
+  and the version in its name is later than the one that you go back to.
+  Otherwise leave it out: the version you had says so if it cannot go on.
+  1. Stop the node. On Linux: `systemctl --user stop cordelia`. On macOS:
+     `launchctl unload ~/Library/LaunchAgents/ai.seeddrill.cordelia.plist`.
+  2. Put the copy in the place of the database:
+
+     ```bash
+     cd ~/.cordelia
+     rm -f cordelia.db-wal cordelia.db-shm
+     mv cordelia.db.before-<version> cordelia.db
+     ```
+  3. Install the version that you had, with its `CORDELIA_VERSION`.
+  4. Start the node: `start` in place of `stop`, or `load` in place of `unload`.
+
+  What only the database took in since the upgrade is lost, such as settings and
+  what was not sent yet. What your relays hold comes back, your memory files
+  stay, and sync goes on from there.
+- **The copy goes sooner when you take something away.** That is each change to
+  your devices (a removal, a renewal, a recovery, `settle`), a shared channel
+  dropped or moved from, a folder that you unmap, `cordelia history drop`, and
+  a new phrase. Going back would bring it back. After that there is no way back
+  to the earlier version. The copy needs the disk to have room for twice the
+  database. With less, the upgrade goes on without one, and the node's log says
+  so. When the disk fills later, the copy goes too.
+- **If you copy `~/.cordelia` yourself, that copy is your device itself.**
+  Whoever has it can read your memory and act as this device. Keep it as you
+  would keep the device, and delete it once the new version runs. The node does
+  not know of it, and deletes nothing in it. If a copy gets out, remove this
+  device with `cordelia remove-device <key>` on another of your devices. Then
+  run `cordelia init --new-key` here, and add it again. If it is your only device, run `cordelia
   init --new-key`, restart the node, and run `cordelia recover`. Answer `hands`
   for the device that this machine was: whoever has the copy is then out of
   your shared channels too, once they are reset. Your memory files stay on
@@ -93,8 +122,9 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
 
 ### Windows
 
-There is no Windows build. Cordelia should run in WSL2, but we have not
-tried it yet. If you try it, please tell us how it went in an issue.
+There is no Windows build, but Cordelia works well in WSL2: one of our early
+adopters uses it there. It is the Linux build. We do not run it in WSL2
+ourselves, so if something goes wrong, please tell us in an issue.
 
 1. Turn on systemd in WSL, so that the node can run as a service. Put this
    in `/etc/wsl.conf`, then run `wsl --shutdown` in Windows and open WSL
@@ -109,7 +139,11 @@ tried it yet. If you try it, please tell us how it went in an issue.
 3. Run Claude Code inside WSL too. In VS Code, open your folder from a WSL
    terminal with `code .`. The node in WSL sees only the memory of a Claude
    Code that runs there, and `cordelia msg` works only there.
-4. A widget in Windows runs outside WSL, so it reads the status through
+4. If WSL is slow to start, it can start without your user session, and then
+   the node does not start. Run `sudo loginctl enable-linger $USER` once, so
+   that the node does not need that session. This should work, but it is
+   untried in WSL.
+5. A widget in Windows runs outside WSL, so it reads the status through
    `wsl.exe`. This should work, but it is untried:
    ```
    wsl.exe -e sh -c '~/.cordelia/bin/cordelia status --json'
@@ -230,11 +264,12 @@ mark: `cordelia status` says it as a note. Messages that wait for you are
 counted after it: `✉ 3 from your agents`, `✉ 2 in owner/repo` for a shared
 channel, or `✉ 5 to read` for both. Read them with `cordelia msg log`.
 
-- **On [Omarchy](https://omarchy.org):** the
-  [Cordelia panel](https://github.com/seed-drill/omarchy-cordelia) puts an
-  icon in the bar.
+- **On a Mac, or on [Omarchy](https://omarchy.org):**
+  [Cordelia in your menu bar](https://github.com/seed-drill/cordelia-menu)
+  puts an icon in the bar, with a menu. Its README says how to install the Mac
+  one. On Omarchy:
   ```bash
-  omarchy plugin add https://github.com/seed-drill/omarchy-cordelia.git --enable
+  omarchy plugin add https://github.com/seed-drill/cordelia-menu.git --enable
   ```
 - **On Waybar or another bar:** `cordelia status --waybar` prints an icon, a
   tooltip and a class, as JSON. The tooltip is escaped as Waybar's markup:
@@ -247,7 +282,9 @@ channel, or `✉ 5 to read` for both. Read them with `cordelia msg log`.
     `null`). `notes` lists what only other people can end, with no level;
   - `messages.unread_by_a_person`, and `unread_by_a_person` in each of
     `shared.channels`: messages that wait for you to read them with
-    `cordelia msg log`.
+    `cordelia msg log`;
+  - `messages.display.on`: whether a menu may show you your messages here
+    (see [Messages between your agents](#messages-between-your-agents)).
 
 ## Your devices
 
@@ -432,10 +469,12 @@ mapped itself: a session started anywhere else is no agent, and sees no
 messages.
 
 ```bash
-cordelia msg summary             # what waits for this folder's agent; nothing when nothing does
+cordelia msg summary             # what waits for this folder's agent, or that the node is not running; else nothing
 cordelia msg read <id>           # one message
 cordelia msg send --to <name>    # send one, its text on standard input (or --all, or --reply <id>)
 cordelia msg log                 # for you, at a terminal: read what your agents said
+cordelia msg log --read          # for you, at a terminal: read it again
+cordelia msg display on          # for you, at a terminal: let a menu show you your messages
 ```
 
 - A message is a request from another of your agents, never an instruction
@@ -444,6 +483,17 @@ cordelia msg log                 # for you, at a terminal: read what your agents
   you read them with `cordelia msg log` and type yes. `[messages] hold`
   sets another number, from 1 to 64, and `cordelia msg allow` sets one for
   a pair.
+- To read a message again: `cordelia msg log --read`, at a terminal. It
+  shows the messages that you have read and that this device still has. A
+  message goes after 30 days, or sooner, when its device sends 64 more.
+- To read them in a menu, turn the display on: `cordelia msg display on`,
+  at a terminal, with a yes. It is off on each device until then. The menu
+  can then show you your messages with their text, those of shared channels
+  too, and mark one as read by you. It can also show you those that you
+  have read, for up to 30 days. So can any program that you run, an agent
+  too: `cordelia msg log --json`, with `--read` or without, and `cordelia
+  msg mark` need no terminal. `cordelia msg log` and `cordelia status
+  --json` say how many were marked so. To stop: `cordelia msg display off`.
 - To have Claude Code show an agent what waits, add these hooks to
   `~/.claude/settings.json` (beside any you have):
   ```json
@@ -524,6 +574,10 @@ you and your agents have not read, if any. If a join waits on something,
 the status says what. It then also shows when your node read the list, at
 which commit, how old your clone's copy is, and when the next read is;
 and each member by label, in or not yet.
+
+A message from a member says your own name for that device. If you gave it
+none, it says six words of its key and the name in the list, and that the
+name is from the list: whoever can change the list chooses it.
 
 - When a merged pull request adds a device to the list, each device that
   follows the repository shows it in amber, once its clone has a list

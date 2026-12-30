@@ -523,9 +523,10 @@ pub(crate) enum Commands {
 pub(crate) enum MsgCommand {
     /// What waits for this folder's agent: for an agent's hook
     ///
-    /// It prints nothing when nothing waits, and nothing on any error. It
-    /// prints a message's line, with the first line of its text, once,
-    /// and after that only counts it.
+    /// It prints nothing when nothing waits. It says when the node is not
+    /// running, and prints nothing on any other error. It prints a
+    /// message's line, with the first line of its text, once, and after
+    /// that only counts it.
     #[command(after_long_help = msg_cmd::SUMMARY_HELP)]
     Summary {
         /// The folder whose agent's messages you want
@@ -615,16 +616,62 @@ pub(crate) enum MsgCommand {
     /// older version does not hear of it. Where there is nothing new, it
     /// says so and asks nothing. Anywhere else it shows only those of this
     /// folder's agent, and marks nothing.
+    ///
+    /// With --read, at a terminal, it shows only the messages you have read
+    /// that this device still has. It asks nothing and marks nothing. This
+    /// is not a full history: a message goes after 30 days, or sooner, when
+    /// its device sends 64 more. A message from a device that is no longer
+    /// one of yours is not shown again.
     Log {
         /// Only your own agents' messages sent since a time
         /// (2026-10-03T09:00:00Z), or in the last while (30m, 2h, 3d); a
         /// shared channel's are all shown
         #[arg(long)]
         since: Option<String>,
+        /// Show the messages that you have read, and only those
+        #[arg(long)]
+        read: bool,
         /// At a terminal too, show the lines an agent sees around each
-        /// message
+        /// message. Also list the messages from this device that may not have
+        /// reached an agent, where the log counts any
         #[arg(short = 'v', long)]
         verbose: bool,
+        /// For a person's display, such as a menu. It prints every message
+        /// that you have not read, as JSON, and marks nothing. With --read
+        /// it prints those that you have read. It needs `cordelia msg
+        /// display on`. An agent must not use it
+        #[arg(long, conflicts_with_all = ["since", "verbose"])]
+        json: bool,
+    },
+    /// For a person's display: mark one message as read by you
+    ///
+    /// It is the same mark as a yes at `cordelia msg log`. A message
+    /// between your own agents is then read on all your devices. One of a
+    /// shared channel is read on this device only. A mark can end a pause
+    /// between agents. It needs `cordelia msg display on`.
+    ///
+    /// An agent must not use it.
+    Mark {
+        /// The `mark` that `cordelia msg log --json` gives with the
+        /// message, whole
+        value: String,
+    },
+    /// For a person: let a menu show you your messages and mark them as
+    /// read
+    ///
+    /// It is off on each device until you turn it on there. Run `cordelia
+    /// msg display on` at a terminal, and type yes. `off` needs no
+    /// terminal. With neither, it says whether the display is on.
+    ///
+    /// While it is on, any program that you run can read your messages
+    /// with `cordelia msg log --json`. With `--read` it gets those that you
+    /// have read, for up to 30 days. It can mark one with `cordelia msg
+    /// mark`. `cordelia msg log` says how many were marked so.
+    ///
+    /// An agent must not use it.
+    Display {
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
     },
     /// For a person at a terminal: how many messages may wait unread
     /// between two agents

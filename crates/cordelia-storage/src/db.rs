@@ -1,36 +1,177 @@
 //! Database connection management.
 
-use rusqlite::Connection;
+use cordelia_core::protocol::STATEMENTS_KEPT_PREPARED;
+use rusqlite::{Connection, Params, Row, TransactionState};
 use std::path::Path;
 
 use crate::StorageError;
 use crate::{meta, schema};
+
+/// Reads and writes by a statement that the connection keeps prepared, by
+/// its text, for the next that asks the same
+/// (`docs/specs/parameter-rationale.md` §16). SQLite works a statement's
+/// text out in more time than most of the store's reads then take.
+///
+/// It is for a text that comes again: a value goes in as a parameter, and a
+/// time never in the text, or each asking would leave a statement that is
+/// not used again. Two texts hold the public keys of the person's devices
+/// that count (`messages::pair_counts` and `messages::pairs_with`), and
+/// change only when those do. Where the schema changes, SQLite works a kept
+/// statement out again by itself. What a statement was given is cleared
+/// before it is kept.
+pub(crate) trait Prepared {
+    /// [`Connection::query_row`], by a statement that is kept.
+    fn one_row<T, P, F>(&self, sql: &str, params: P, read: F) -> rusqlite::Result<T>
+    where
+        P: Params,
+        F: FnOnce(&Row<'_>) -> rusqlite::Result<T>;
+
+    /// [`Connection::execute`], by a statement that is kept.
+    fn run<P: Params>(&self, sql: &str, params: P) -> rusqlite::Result<usize>;
+}
+
+impl Prepared for Connection {
+    fn one_row<T, P, F>(&self, sql: &str, params: P, read: F) -> rusqlite::Result<T>
+    where
+        P: Params,
+        F: FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+    {
+        self.prepare_cached(sql)?.query_row(params, read)
+    }
+
+    fn run<P: Params>(&self, sql: &str, params: P) -> rusqlite::Result<usize> {
+        self.prepare_cached(sql)?.execute(params)
+    }
+}
+
+/// End the savepoint `name`, whose work was `done` or failed: what it wrote is
+/// kept, or undone. Where it cannot be kept, it is undone too, and no
+/// transaction is left open on the connection.
+///
+/// **What failed work says is why it failed.** On a full disk SQLite can undo
+/// the whole transaction by itself, the savepoint with it. There is nothing
+/// left to undo then, and that is no error of its own.
+pub(crate) fn end_savepoint(conn: &Connection, name: &str, done: bool) -> rusqlite::Result<()> {
+    let kept = match done {
+        true => conn.execute_batch(&format!("RELEASE {name}")),
+        false => Ok(()),
+    };
+    if !done || kept.is_err() {
+        let _ = conn.execute_batch(&format!("ROLLBACK TO {name}; RELEASE {name}"));
+    }
+    kept
+}
+
+/// A number that differs from the last one asked on `conn` where another
+/// connection has committed to the database since, in this process or in
+/// another (SQLite's `data_version`). What `conn` itself wrote does not move
+/// it: `Connection::total_changes` counts that.
+pub fn written_by_others(conn: &Connection) -> Result<i64, StorageError> {
+    Ok(conn.one_row("PRAGMA data_version", [], |row| row.get(0))?)
+}
+
+/// While this lives, what is read on the connection is read in one transaction
+/// ([`one_read`]).
+#[must_use = "the reads are of one transaction only while this lives"]
+pub struct OneRead<'a>(Option<&'a Connection>);
+
+/// Read in one transaction what one hold of the node's lock reads on `conn`,
+/// until what this returns is dropped (decision 2026-12-26 (what was found
+/// stands), rule 6). SQLite then takes its lock on the file and lets it go
+/// once, and not for each statement, and all that is read is of one moment. In
+/// a transaction of the caller's it does nothing: that one goes on.
+///
+/// **It goes round what reads, and round no write.** The transaction ends as
+/// this is dropped, where an error has nobody to go to: a write in it could be
+/// undone, and whoever made it was told that it was made. So SQLite is asked,
+/// as it ends, whether it came to write. Where it did, a debug build panics,
+/// and the tests are such builds. A released build says it in the log, with
+/// whether what was written is kept.
+pub fn one_read(conn: &Connection) -> OneRead<'_> {
+    let begun = conn.is_autocommit() && conn.run("BEGIN", []).is_ok();
+    OneRead(begun.then_some(conn))
+}
+
+impl Drop for OneRead<'_> {
+    fn drop(&mut self) {
+        let Some(conn) = self.0 else {
+            return;
+        };
+        let wrote = matches!(conn.transaction_state(None), Ok(TransactionState::Write));
+        let kept = conn.run("COMMIT", []).is_ok();
+        if !kept {
+            // Nothing can be done where this fails: the connection is the
+            // caller's, and says so at its next use.
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+        if wrote {
+            tracing::error!(kept, "a write was made where only reads may be");
+            // Not where it is dropped by a panic: a second one ends the
+            // program.
+            debug_assert!(
+                std::thread::panicking(),
+                "a write was made where only reads may be"
+            );
+        }
+    }
+}
 
 /// Open (or create) the Cordelia database and run migrations.
 pub fn open(path: &Path) -> Result<Connection, StorageError> {
     open_as(path, false)
 }
 
-/// Open (or create) the Cordelia database and run migrations, with
-/// `secure_delete` set on the connection first where `secure_delete` is
-/// true ([`secure_delete_on`]), as a personal node opens it: a step that
+/// Open (or create) the Cordelia database and run migrations. Where it is
+/// a `personal` node's, `secure_delete` ([`secure_delete_on`]) and the full
+/// flush ([`full_flush_on`]) are set on the connection first: a step that
 /// rewrites a table then writes zeros over what it frees (decision
-/// 2026-10-09 §7.1).
+/// 2026-10-09 §7.1), and each step is on the disk once it is done.
 ///
 /// **The file is its owner's alone** (mode 0600; decision 2026-12-23
 /// (forgetting), rule 5), whoever makes it: a personal node's holds the
 /// person's secret. One that is open to others already is set so once it
 /// was taken, with its log beside it.
-pub fn open_as(path: &Path, secure_delete: bool) -> Result<Connection, StorageError> {
+pub fn open_as(path: &Path, personal: bool) -> Result<Connection, StorageError> {
+    open_with(path, personal, schema::init_db)
+}
+
+/// [`open_as`], as the node of `version` opens its database when it starts:
+/// where a step changes it, a copy of it is made (decision 2026-12-24 (a copy
+/// before a step), rule 1).
+pub fn open_at_start(
+    path: &Path,
+    personal: bool,
+    version: &str,
+) -> Result<Connection, StorageError> {
+    open_with(path, personal, |conn| {
+        crate::before_step::init_db(conn, version, schema::init_db_with)
+    })
+}
+
+/// Whether a step of this version is to change the database at `path`. The
+/// node alone makes the copy, so it alone takes the step, and a command asks
+/// this before it opens the database. Nothing is changed.
+pub fn waits_for_a_step(path: &Path) -> bool {
+    let asked = |conn: Connection| schema::step_to_come(&conn).ok().flatten();
+    path.exists() && Connection::open(path).ok().and_then(asked).is_some()
+}
+
+fn open_with(
+    path: &Path,
+    personal: bool,
+    init_db: impl FnOnce(&Connection) -> Result<(), StorageError>,
+) -> Result<Connection, StorageError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     make_private(path)?;
     let conn = Connection::open(path)?;
-    if secure_delete {
+    conn.set_prepared_statement_cache_capacity(STATEMENTS_KEPT_PREPARED);
+    if personal {
         secure_delete_on(&conn)?;
+        full_flush_on(&conn)?;
     }
-    schema::init_db(&conn)?;
+    init_db(&conn)?;
     keep_private(path);
     Ok(conn)
 }
@@ -38,7 +179,7 @@ pub fn open_as(path: &Path, secure_delete: bool) -> Result<Connection, StorageEr
 /// Make the database's file, where there is none, for its owner alone,
 /// before SQLite would make it for others to read. SQLite gives the log
 /// beside it the same mode.
-fn make_private(path: &Path) -> Result<(), StorageError> {
+pub(crate) fn make_private(path: &Path) -> Result<(), StorageError> {
     let mut made = std::fs::OpenOptions::new();
     made.write(true).create_new(true);
     #[cfg(unix)]
@@ -108,6 +249,20 @@ pub fn free_pages_written_over(conn: &Connection) -> Result<bool, StorageError> 
 /// the schema, so a relay pays nothing for it.
 pub fn secure_delete_on(conn: &Connection) -> Result<(), StorageError> {
     conn.pragma_update(None, "secure_delete", true)?;
+    Ok(())
+}
+
+/// Have a Mac write what is flushed to the disk itself. An ordinary flush
+/// there can end while the data is still in the disk's own memory, and a
+/// power cut then loses what was committed, or leaves the database with
+/// part of a checkpoint. This one pragma covers a commit and a checkpoint.
+/// On a volume that has no such flush SQLite makes the ordinary one, and on
+/// Linux the pragma changes nothing.
+///
+/// A relay does not set it: it commits many times a second, and its
+/// devices hold what it holds.
+pub fn full_flush_on(conn: &Connection) -> Result<(), StorageError> {
+    conn.pragma_update(None, "fullfsync", true)?;
     Ok(())
 }
 
@@ -189,6 +344,7 @@ pub fn checkpoint_passive(conn: &Connection) -> Result<bool, StorageError> {
 /// for what a command reads in its own process and keeps in no file.
 pub fn open_in_memory() -> Result<Connection, StorageError> {
     let conn = Connection::open_in_memory()?;
+    conn.set_prepared_statement_cache_capacity(STATEMENTS_KEPT_PREPARED);
     schema::init_db(&conn)?;
     Ok(conn)
 }
@@ -207,6 +363,171 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, schema::SCHEMA_VERSION);
+    }
+
+    /// Two connections to one database, and how many rows a table of it holds,
+    /// as each reads it.
+    fn two_connections() -> (tempfile::TempDir, Connection, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cordelia.db");
+        let (one, other) = (open(&path).unwrap(), open(&path).unwrap());
+        (dir, one, other)
+    }
+
+    fn rows(conn: &Connection) -> i64 {
+        conn.one_row("SELECT COUNT(*) FROM node_meta", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn writes(conn: &Connection, key: &str) {
+        let sql = "INSERT INTO node_meta (key, value) VALUES (?1, '1')";
+        assert_eq!(conn.run(sql, [key]).unwrap(), 1);
+    }
+
+    /// What one hold reads in one transaction is of one moment: what another
+    /// connection writes between two reads is in neither, and is in the first
+    /// one after.
+    #[test]
+    fn what_one_hold_reads_is_of_one_moment() {
+        let (_dir, conn, other) = two_connections();
+        let before = rows(&conn);
+        {
+            let _one = one_read(&conn);
+            assert_eq!(rows(&conn), before);
+            writes(&other, "between");
+            assert_eq!(rows(&conn), before);
+        }
+        assert_eq!(rows(&conn), before + 1);
+    }
+
+    /// In a transaction of the caller's it begins nothing and ends nothing: what
+    /// the caller wrote before is undone with the caller's.
+    #[test]
+    fn a_read_in_a_callers_transaction_leaves_it_open() {
+        let (_dir, conn, other) = two_connections();
+        let before = rows(&conn);
+        for caller in ["BEGIN IMMEDIATE", "SAVEPOINT caller"] {
+            conn.execute_batch(caller).unwrap();
+            writes(&conn, "of the caller");
+            drop(one_read(&conn));
+            assert!(!conn.is_autocommit(), "{caller}");
+            assert_eq!(rows(&other), before, "{caller}");
+            conn.execute_batch(match caller {
+                "BEGIN IMMEDIATE" => "ROLLBACK",
+                _ => "ROLLBACK TO caller; RELEASE caller",
+            })
+            .unwrap();
+            assert_eq!(rows(&conn), before, "{caller}");
+        }
+        // Nor does one within another end that one.
+        let outer = one_read(&conn);
+        assert_eq!(rows(&conn), before);
+        drop(one_read(&conn));
+        writes(&other, "between");
+        assert_eq!(rows(&conn), before);
+        drop(outer);
+        assert!(conn.is_autocommit());
+        assert_eq!(rows(&conn), before + 1);
+    }
+
+    /// A write where only reads may be is caught as the transaction ends: a
+    /// debug build panics there. What was written is kept, and no transaction is
+    /// left open. A read alone, and one that a panic ends, are not that.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_write_in_a_read_transaction_is_caught() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let (_dir, conn, _) = two_connections();
+        let before = rows(&conn);
+        let ends = |wrote: bool, panics: bool| {
+            let ended = catch_unwind(AssertUnwindSafe(|| {
+                let _one = one_read(&conn);
+                rows(&conn);
+                if wrote {
+                    writes(&conn, &format!("{panics}"));
+                }
+                assert!(!panics, "the work itself");
+            }));
+            assert!(conn.is_autocommit());
+            ended.err().map(|why| *why.downcast::<&str>().unwrap())
+        };
+        assert_eq!(ends(false, false), None);
+        assert_eq!(
+            ends(true, false),
+            Some("a write was made where only reads may be")
+        );
+        assert_eq!(ends(false, true), Some("the work itself"));
+        assert_eq!(ends(true, true), Some("the work itself"));
+        assert_eq!(rows(&conn), before + 2);
+    }
+
+    /// A personal node's store asks for the full flush each time it is
+    /// opened, and flushes each commit, without which the pragma would do
+    /// nothing for one. A relay's does not ask for it.
+    #[test]
+    fn a_personal_nodes_store_is_flushed_to_the_disk_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let of = |conn: &Connection, pragma: &str| -> i64 {
+            conn.pragma_query_value(None, pragma, |row| row.get(0))
+                .unwrap()
+        };
+        for (name, personal) in [("personal.db", true), ("relay.db", false)] {
+            for _ in 0..2 {
+                let conn = open_as(&dir.path().join(name), personal).unwrap();
+                assert_eq!(of(&conn, "fullfsync"), i64::from(personal), "{name}");
+                assert_eq!(of(&conn, "synchronous"), 2, "{name}: FULL");
+            }
+        }
+    }
+
+    /// Work in a savepoint that a full disk ends says that the disk is full,
+    /// whether SQLite undid the statement alone or the whole transaction, and
+    /// where it is the end itself that cannot be written. Nothing of the work
+    /// stays, and no transaction is left open.
+    #[test]
+    fn a_savepoint_that_a_full_disk_ends_says_so_and_leaves_nothing_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(&dir.path().join("cordelia.db")).unwrap();
+        let rows = || -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM node_meta", [], |row| row.get(0))
+                .unwrap()
+        };
+        let before = rows();
+        let works = || -> rusqlite::Result<()> {
+            conn.execute_batch("SAVEPOINT one")?;
+            let done = conn.execute_batch(
+                "INSERT INTO node_meta (key, value) VALUES ('first', '1');
+                 INSERT INTO node_meta (key, value) VALUES ('second', '2');",
+            );
+            end_savepoint(&conn, "one", done.is_ok())?;
+            done
+        };
+        for how in ["ABORT", "ROLLBACK"] {
+            conn.execute_batch(&format!(
+                "CREATE TEMP TRIGGER is_full BEFORE INSERT ON node_meta WHEN NEW.key = 'second'
+                 BEGIN SELECT RAISE({how}, 'database or disk is full'); END"
+            ))
+            .unwrap();
+            let why = works().unwrap_err().to_string();
+            assert!(why.contains("disk is full"), "{how}: {why}");
+            assert!(conn.is_autocommit(), "{how}");
+            assert_eq!(rows(), before, "{how}");
+            conn.execute_batch("DROP TRIGGER is_full").unwrap();
+        }
+        // The end cannot be written.
+        conn.execute_batch(
+            "CREATE TEMP TABLE of (id INTEGER PRIMARY KEY);
+             CREATE TEMP TABLE late (id INTEGER REFERENCES of (id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TEMP TRIGGER is_late AFTER INSERT ON node_meta WHEN NEW.key = 'second'
+             BEGIN INSERT INTO late VALUES (1); END",
+        )
+        .unwrap();
+        assert!(works().is_err());
+        assert!(conn.is_autocommit());
+        assert_eq!(rows(), before);
+        conn.execute_batch("DROP TRIGGER is_late").unwrap();
+        works().unwrap();
+        assert_eq!(rows(), before + 2);
     }
 
     /// What a page held before it was free, and before `secure_delete` was

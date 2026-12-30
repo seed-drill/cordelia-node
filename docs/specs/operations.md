@@ -71,8 +71,8 @@ The install script:
 > (socket), rule 1).
 >
 > On Linux, where the user does not linger, the script says after the
-> start that the node stops at logout. It names the one command that keeps
-> it running: `sudo loginctl enable-linger <user>`. On macOS, where Login
+> start that the node runs only while they are logged in. It names the one
+> command that starts it with the machine and keeps it running: `sudo loginctl enable-linger <user>`. On macOS, where Login
 > Items has the node switched off, the script says so after the start
 > (§7.1). The script refuses to run under `sudo` (`SUDO_USER` set): it sets
 > the node up for the user who runs it.
@@ -496,7 +496,7 @@ JSON output (`--json`):
 > `-v` shows the rest: this device's key, storage and settings, and its
 > peers. `cordelia status --json` gives everything as
 > data, with a `state` of `synced`, `syncing`, `offline`, `attention`, `off`,
-> `stopped` or `uninitialised`. **The status has one level** beside its state
+> `busy`, `stopped` or `uninitialised`. **The status has one level** beside its state
 > (decision 2026-10-04 §8, §10.1): red, amber or none. The command works it
 > out (`crates/cordelia-node/src/indicator.rs`), and a panel draws it. Red
 > is what a person should act on now, and amber what a person should know
@@ -507,8 +507,8 @@ JSON output (`--json`):
 > line says of it (`says`).
 >
 > - **Before any level:** a device that is not set up, a node that is
->   stopped or was not asked, and a relay or a bootnode have states of their
->   own and no level.
+>   stopped, was not asked or did not answer in time, and a relay or a
+>   bootnode have states of their own and no level.
 > - **Red,** in this order. Whatever sync is set to: this device has stopped
 >   (it was removed, or is in no list of the last change, or is closed: no
 >   change that lists it is clear of a removed device, which the line says
@@ -923,50 +923,50 @@ loginctl enable-linger $USER
 GET /api/v1/health
 ```
 
-Answered to the node's own user alone, on its socket, as every route is (decision 2026-12-23 (socket)). Returns:
-- `200 OK` with `{"status": "healthy"}` when node is operational
-- `503 Service Unavailable` with `{"status": "degraded"}` when unhealthy (no internal details in unauthenticated response)
+Answered to the node's own user alone, on its socket, as every route is (decision 2026-12-23 (socket)). It returns `200 OK` with `{"status": "ok"}` for as long as the node answers, also while it is held up. It says nothing more: not whether a relay is connected, and not whether the database can be read. `cordelia status --json` says how a device stands, and §8.3 has the alerts for a relay.
 
-Degraded conditions (logged internally, not exposed in response):
-- Database locked or corrupt
-- Zero hot peers for more than 120 seconds
-- P2P listener not bound
-
-Suitable for a container's health check that runs as the node's user, as the relay image's `cordelia peers` does. Probe interval: 10s recommended. Timeout: 5s.
+The relay image's health check is `cordelia peers`, which runs as the node's user and fails where the node does not answer.
 
 ### 8.2 Prometheus Metrics
 
-`GET /api/v1/metrics` on the socket (Prometheus exposition format). Full metric definitions in channels-api.md §3.15.
+A monitoring host scrapes the metrics listener, where the operator turns it on (`[metrics] listen`, configuration.md §2.14; #105). `deploy/relay/README.md` §5 says how. The API has no port to scrape: `GET /api/v1/metrics` (channels-api.md §3.15) is on the socket, for the node's own user.
 
-> **v1 (#105).** A monitoring host scrapes the metrics listener instead, where the operator turns it on (`[metrics] listen`, configuration.md §2.14). Its one route, `GET /metrics`, needs no token and reads no database: what `/api/v1/metrics/load` serves, less each series that a relay's key labels, with `cordelia_build_info` and `cordelia_start_time_seconds`. It holds four connections at most, each for one stream timeout. The API has no port to scrape. `deploy/relay/README.md` §5 says how a relay's operator turns it on.
+The listener's one route, `GET /metrics`, needs no token and reads no database. It holds four connections at most, each for one stream timeout. It serves:
+
+- `cordelia_build_info` and `cordelia_start_time_seconds`;
+- what `/api/v1/metrics/load` serves (channels-api.md §3.15a), less each series that a relay's key labels;
+- four series that are there alone:
+
+| Series | On | What it is |
+|---|---|---|
+| `cordelia_storage_used_bytes` | a relay | What it holds, counted as its cap counts it |
+| `cordelia_storage_max_bytes` | a relay | Its cap, `max_storage_bytes` |
+| `cordelia_channels_held` | a relay | The channels it holds |
+| `cordelia_relay_connected{relay="1"}` | every node | 1 where that configured relay is connected, and 0 where it is not |
+
+- **A relay counts once a minute,** and first as it starts. A scrape serves the last count from memory, so a figure can be a minute old. If a count fails, the first and the third series are absent until one succeeds.
+- **`relay` is the place in the configuration,** from 1, in the order of the `[[network.bootnodes]]`. A device that names no relay has the default ones, in their order. So no label names a key, a host or an address. Whoever changes the order changes what `relay="1"` means.
+- **Connected, and not hot.** A relay passes entries to each partner that is connected. It is what `cordelia peers` says, renewed each second.
 
 ### 8.3 Alerting Thresholds
 
-Recommended alerting rules for Prometheus/Alertmanager:
+Alerts for a Prometheus that scrapes the metrics listener. Each series is one that the listener serves (§8.2). The last three are for relays.
 
-| Alert | Condition | Severity | Action |
-|-------|-----------|----------|--------|
-| PeerCountLow | `cordelia_peers_hot < 2` for 5m | Warning | Check network, verify bootnodes reachable |
-| PeerCountZero | `cordelia_peers_hot == 0` for 2m | Critical | Node is isolated. Check firewall, DNS, bootnodes |
-| ReplicationLagHigh | `cordelia_replication_lag_seconds > 300` for 5m | Warning | Check peer connectivity, channel mode |
-| SyncErrorsSpike | `rate(cordelia_sync_errors_total[5m]) > 1` | Warning | Check logs for specific error type |
-| StorageHigh | `cordelia_storage_bytes / max_storage > 0.9` | Warning | Free storage, increase quota, or prune |
-| StorageFull | `cordelia_storage_bytes / max_storage > 0.98` | Critical | Publishes will fail. Immediate attention |
-| NodeDown | `up{job="cordelia"} == 0` for 1m | Critical | Node process crashed. Check logs, restart |
+| Alert | Condition |
+|---|---|
+| The node is down | `up == 0` for 1 minute |
+| Its loop has stopped | `rate(cordelia_governor_ticks_total[5m]) == 0` |
+| A partner is lost | `cordelia_relay_connected == 0` for 5 minutes |
+| It is filling up | `cordelia_storage_used_bytes / cordelia_storage_max_bytes > 0.8` |
+| The relay cannot count its store | `cordelia_storage_max_bytes unless cordelia_storage_used_bytes` for 10 minutes |
+| It refuses for room | `increase(cordelia_entries_refused_total{answer="refused_for_room"}[1h]) > 0` |
+
+- **Why the fifth is there.** Where the count fails, its series is absent, and "It is filling up" can never fire.
+- **It holds for each relay by itself.** A relay always serves its cap, so the condition is true for each one that serves its cap and no count. `absent(...)` would be true only where no relay at all serves the series.
 
 ### 8.4 Grafana Dashboard
 
-Phase 1 ships with a reference Grafana dashboard JSON at `cordelia-core/ops/grafana-dashboard.json`. Panels:
-
-- Peer count (hot/warm) over time
-- Items published/synced per channel
-- Replication lag per channel
-- Storage usage (absolute and percentage)
-- Bandwidth in/out
-- Sync errors rate
-- Uptime
-
-SPOs running Cardano nodes already have Prometheus + Grafana. The Cordelia dashboard imports alongside their existing setup with zero additional infrastructure.
+No dashboard ships with Cordelia. A Grafana that reads from your Prometheus can draw each series of §8.2.
 
 ---
 
@@ -1134,23 +1134,29 @@ restarted) name the same commands.
 
 > **v1 status.** The upgrade to this version steps the database, and every
 > earlier version then refuses it as one from a later version, and changes
-> nothing. So going back needs a copy of the data directory, made before the
-> upgrade with the service stopped:
+> nothing. The node keeps a copy of the database from before the steps, for 7
+> days (decision 2026-12-24 (a copy before a step)): `cordelia status` has a
+> line for it, and `--json` has `database_copy`. To go back, with the service
+> stopped:
 >
 > ```bash
-> cp -a ~/.cordelia ~/.cordelia-before
+> cd ~/.cordelia
+> rm -f cordelia.db-wal cordelia.db-shm      # they are the changed database's
+> mv cordelia.db.before-<version> cordelia.db
 > ```
 >
-> The copy is the device itself (§10.5): keep it as you would keep the
-> device, and delete it once you will not go back.
+> Do so only where that file is there, and the version in its name is later than
+> the one you go back to. Then install the earlier version, and start the
+> service. The copy goes sooner
+> where something is taken away (rule 3 of that record): there is no way back
+> then.
 >
-> **Back to 0.2.0-alpha.27 or before,** with that copy: stop the service, move
-> `~/.cordelia` aside, put the copy in its place, and start the service. The
-> copy holds the earlier binary too, in `bin/`, and the token's file, which that
-> version does not start without. (Where `[api] token_path` names a file
-> elsewhere, that file is still there: the upgrade reads and removes none.) What
-> this device stored after the copy was made is not in it. The local API is then
-> on a TCP port again. A device with no copy has no way back. A relay has one
+> **Back to 0.2.0-alpha.27 or before** goes the same way. The file of the token,
+> which that version does not start without, is still in the data directory, or
+> where `[api] token_path` names it: the upgrade reads and removes none. The local
+> API is then on a TCP port again.
+>
+> A device with no copy has no way back. A relay has one
 > (`deploy/relay/README.md` §6).
 >
 > The short way below is for an upgrade that stepped no database.
@@ -1235,14 +1241,11 @@ copy of what the device held before that version: keys of the older
 channels, and text in the clear (removed lines of the index, the names and
 paths of memory files).
 
-**Going back.** This version makes no copy. Once it has stepped the
-database, every earlier version refuses it as one from a later version, and
-changes nothing. To be able to go back, copy the data directory, with the
-node stopped, before you install this version. The copy holds the device's key and
-the person secret: whoever has it can act as the device, so delete it once
-the new version runs. Going back is then the older
-binary and that copy put back in place of the data directory, with the node
-stopped (§10.4). A release before 0.2.0-alpha.9 that is started on the
+**Going back.** Once the node has stepped the database, every earlier version
+refuses it as one from a later version, and changes nothing. The node keeps a
+copy of the database from before the steps, for 7 days, where the disk has room
+for twice the database. Going back is by that (§10.4). A command never steps the database: it says that the node is to
+be started first. A release before 0.2.0-alpha.9 that is started on the
 database by mistake stops at its first write, with SQLite's words.
 
 ---
@@ -1266,7 +1269,8 @@ database by mistake stops at its first write, with SQLite's words.
 > | `another node runs on the data directory ...` | A data directory is one node's: the node that runs holds the lock on it. It is probably the service | `cordelia status` says whether one runs. Restart the service; do not start a second node. Or give this one a directory of its own. Nothing was changed |
 > | A command says `The running node does not listen on its socket` | The node that runs is of a version before the socket: it keeps the version it started with | Restart it, with the command that the message names |
 > | A command says `The socket ... belongs to another user of this machine` | A command asks only the node of its own user | Run it as the user that runs the node. Root is no exception |
-> | `the database at ... is from a later version of Cordelia than this one` | The database was stepped by a later version | Install the later version again; or put back a copy of the data directory made before that upgrade |
+> | `the database at ... is from a later version of Cordelia than this one` | The database was stepped by a later version | Install the later version again; or put back the copy from before that upgrade, `cordelia.db.before-<version>` (§10.4) |
+> | A command says `The database at ... is still as an earlier version of Cordelia left it.` | The node was not started since the upgrade. It keeps a copy of the database before it changes it, and a command does not | Start the node, as the message says |
 > | `This database is from a Cordelia before 0.2.0-alpha.19` | This version takes over only alpha.19's database (§10.5) | Install 0.2.0-alpha.19, start it once, then this version again; or start afresh, as the message says |
 > | `cordelia status` says `Problem:   the node cannot go on:` | The database is from a later version, or from before 0.2.0-alpha.19 | As the two rows above |
 

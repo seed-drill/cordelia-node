@@ -8,9 +8,11 @@
 use actix_web::{HttpRequest, HttpResponse, web};
 
 use cordelia_crypto::bech32::{HRP_X25519_PK, encode_public_key};
+use cordelia_storage::db::one_read;
 
 use crate::error::ApiError;
 use crate::held;
+use crate::kept_answer::Worked;
 use crate::state::AppState;
 use crate::types::*;
 
@@ -71,16 +73,17 @@ pub(crate) async fn identity_with(
 /// The counters of the scale test (decision 2026-10-22 §1.1, rule 3;
 /// §7.3), in the text form of `/api/v1/metrics`: what a relay is asked,
 /// the waits and holds of the lock by kind, the connections, the governor,
-/// and what a device asked of each relay.
+/// what a device asked of each relay, the answers to a status, and the
+/// processor time of the process.
 ///
 /// **It takes no lock.** It does not ask whether the node is held up,
 /// which is read under one: a GET is answered in either case. It reads
-/// atomics alone. So a read neither
+/// atomics, and asks the system for the processor time. So a read neither
 /// waits for the node's work nor holds it up, and reading it once a minute
 /// changes nothing it measures; `/api/v1/metrics` takes the store's lock
 /// to count channels and items, and is not used for this.
 pub async fn metrics_load(state: web::Data<AppState>) -> Result<HttpResponse, ApiError> {
-    let body = cordelia_core::load::render(&state.load, state.db.times(), state.uptime_secs());
+    let body = cordelia_core::load::render(&state.load, state.db.times(), state.ran());
     Ok(HttpResponse::Ok()
         .content_type("text/plain; version=0.0.4")
         .body(body))
@@ -92,14 +95,28 @@ pub async fn metrics_load(state: web::Data<AppState>) -> Result<HttpResponse, Ap
 /// version that runs, when the node started (seconds since 1970, as
 /// `started` gives it), and what `/api/v1/metrics/load` serves, less each
 /// series that a relay's key labels ([`cordelia_core::load::render_unkeyed`]).
+/// Beside them, and here alone: what a relay last counted of its store, and
+/// whether each configured relay is connected, by its place in the
+/// configuration ([`cordelia_core::load::render_watched`]).
 ///
-/// **No lock.** It reads atomics alone, as that route does.
+/// **No lock of the database.** It reads what that route does, and two
+/// things that are each behind a lock held for a copy: the relay's last
+/// count, and the list of relays that `cordelia peers` shows.
 /// So a scrape neither waits for the node's work nor holds it up, however
 /// often it comes. Whoever can reach the listener reads the counts. The
-/// counts that need the database, such as channels held, are on
-/// `/api/v1/metrics` and `cordelia stats`.
+/// counts that need the database at each read, such as entries stored, are
+/// on `/api/v1/metrics` and `cordelia stats`.
 pub fn scrape_text(state: &AppState, started: u64) -> String {
     let version = env!("CARGO_PKG_VERSION");
+    // Connected, and not hot: a relay passes entries to each partner that
+    // is connected. The list is in the order of the configuration.
+    let connected: Vec<bool> = state
+        .relays
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|relay| relay.state == "connected")
+        .collect();
     format!(
         "# HELP cordelia_build_info The version that runs\n\
          # TYPE cordelia_build_info gauge\n\
@@ -107,8 +124,9 @@ pub fn scrape_text(state: &AppState, started: u64) -> String {
          # HELP cordelia_start_time_seconds When the node started, in seconds since 1970\n\
          # TYPE cordelia_start_time_seconds gauge\n\
          cordelia_start_time_seconds {started}\n\
-         {}",
-        cordelia_core::load::render_unkeyed(&state.load, state.db.times(), state.uptime_secs())
+         {}{}",
+        cordelia_core::load::render_unkeyed(&state.load, state.db.times(), state.ran()),
+        cordelia_core::load::render_watched(&state.load.store, &connected),
     )
 }
 
@@ -155,7 +173,6 @@ pub(crate) async fn metrics_with(
     let db_path = state.home_dir.join("cordelia.db");
     let storage_bytes = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
 
-    let sync_errors = state.sync_error_count();
     let peers_hot = state.peers_hot.load(std::sync::atomic::Ordering::Relaxed);
     let peers_warm = state.peers_warm.load(std::sync::atomic::Ordering::Relaxed);
     let now = chrono::Utc::now().timestamp();
@@ -212,10 +229,6 @@ pub(crate) async fn metrics_with(
          # HELP cordelia_storage_bytes Total storage used by SQLite database\n\
          # TYPE cordelia_storage_bytes gauge\n\
          cordelia_storage_bytes {storage_bytes}\n\
-         \n\
-         # HELP cordelia_sync_errors_total Cumulative replication sync errors\n\
-         # TYPE cordelia_sync_errors_total counter\n\
-         cordelia_sync_errors_total {sync_errors}\n\
          \n\
          # HELP cordelia_peers_hot Number of peers in Hot state\n\
          # TYPE cordelia_peers_hot gauge\n\
@@ -278,71 +291,85 @@ pub(crate) async fn status_with(
     relay: bool,
 ) -> Result<HttpResponse, crate::error::ApiError> {
     crate::held::refuse_while_held(&req, &state)?;
+    let asked = std::time::Instant::now();
+    // A relay's rows change with each entry it is sent: its answer is not
+    // kept.
+    let (answer, kept) = match relay {
+        true => {
+            let says = status_said(&state, true).says;
+            (HttpResponse::Ok().json(says), false)
+        }
+        false => {
+            let kept = &state.own_channels.kept_answers().status;
+            kept.answer(&state, || Ok(status_said(&state, false)))?
+        }
+    };
+    state.load.status.answered(asked.elapsed(), kept);
+    Ok(answer)
+}
 
+/// What [`status_with`] answers, worked out now, and whether every part of it
+/// could be read.
+fn status_said(state: &crate::state::AppState, relay: bool) -> Worked<serde_json::Value> {
     let uptime = state.uptime_secs();
     let peers_hot = state.peers_hot.load(std::sync::atomic::Ordering::Relaxed);
     let peers_warm = state.peers_warm.load(std::sync::atomic::Ordering::Relaxed);
     let sync_errors = state.sync_error_count();
 
-    // What waits in a channel of the device's own, from its secret
-    // (decision 2026-10-04 §8).
-    let outbox_waiting = crate::commands::channels_waiting(&state);
-    // What the `shared` object reads beside the database (decision
-    // 2026-10-10 §9): the relays known by their keys, those connected, and
-    // what the shared pass said. Read before the database is held.
-    let own_relays = crate::sharing::own_relays(&state);
-    let connected = crate::sharing::connected_relays(&state);
-    let said = state.own_channels.shared_said();
-    let db = state.db.lock().unwrap();
-    let channels = channels_it_has(&db, relay).unwrap_or(0);
-
-    // What a personal node that stands applied says of messages between
-    // its person's agents (decision 2026-10-09 §8): an object of its own.
-    // Of it, the command's level reads only `held_pairs`, the pairs held
-    // for their person, an amber hold (decision 2026-10-25, rule 4). A
-    // node that is held up reads nothing of its database.
-    let messages = match relay || state.held.why().is_some() {
-        true => None,
-        false => crate::messages::status_of(
-            &db,
-            &state.identity,
-            &state.own_channels,
-            state.sync_control.now(),
-        )
-        .unwrap_or_else(|e| {
-            // So that a field which comes and goes can be explained.
-            tracing::warn!(error = %e, "the status says nothing of messages");
-            None
-        }),
-    };
-    // What it says of its shared channels (decision 2026-10-10 §9): an
-    // object of its own, apart from `messages`, absent where the device
-    // does not stand applied. Only one fact of it sets a level, and that
-    // in the command.
-    let shared = match relay || state.held.why().is_some() {
-        true => None,
+    // What waits, the messages and the shared channels: a personal node keeps
+    // them while they stand (decision 2026-12-26 (what was found stands), rule
+    // 4). A relay says what waits alone.
+    let (outbox_waiting, mut whole, messages, mut shared) = match relay {
+        true => {
+            let (waiting, whole) = crate::commands::channels_waiting(state);
+            (waiting, whole, None, None)
+        }
         false => {
-            let now = state.sync_control.now();
-            let beside = crate::shared_status::Beside {
-                own_relays: &own_relays,
-                connected: &connected,
-                said: &said,
-                next_read: state.own_channels.next_members_read(now),
-            };
-            crate::shared_status::status_of(&db, &state.identity, &beside, now).unwrap_or_else(
-                |e| {
-                    tracing::debug!(error = %e, "the status says nothing of shared channels");
-                    None
-                },
-            )
+            let parts = state.own_channels.kept_answers().parts.now(state);
+            (parts.waiting, parts.whole, parts.messages, parts.shared)
         }
     };
+    // Each lock is let go before the database is waited for, as in `MadeOf::now`.
+    let own_relays = crate::sharing::own_relays(state);
+    let db = state.db.lock().unwrap();
+    let one = one_read(&db);
+    let channels = channels_it_has(&db, relay);
+    whole &= channels.is_ok();
+    let channels = channels.unwrap_or(0);
+    // The repositories followed are worked out each time: every age in words
+    // that a status gives is in them.
+    if let Some(shared) = &mut shared {
+        let now = state.sync_control.now();
+        let next_read = state.own_channels.next_members_read(now);
+        whole &= crate::shared_status::add_repositories(
+            &db,
+            &state.identity,
+            &own_relays,
+            next_read,
+            shared,
+            now,
+        );
+    }
+    drop(one);
     drop(db);
 
     let no_relay_secs = state
         .own_channels
         .no_relay_for(std::time::Instant::now())
         .map(|none_for| none_for.as_secs());
+
+    // Each relay that the node cannot use since the two run versions that do
+    // not work together (decision 2026-12-24 (no clean break), rule 8).
+    let relays = state.relays.read().map(|relays| relays.clone());
+    let relays_of_another_version: Vec<serde_json::Value> = relays
+        .unwrap_or_default()
+        .iter()
+        .filter(|relay| relay.another_version)
+        .map(|relay| {
+            let own = crate::look::is_an_own_relay(&relay.host, relay.key.as_deref());
+            serde_json::json!({ "relay": relay.host, "own": own })
+        })
+        .collect();
 
     // Why the node is held up, where it is (decision 2026-10-04 §10.1):
     // by what, and why in words for a person.
@@ -366,12 +393,16 @@ pub(crate) async fn status_with(
         // clock, which does not run while the machine sleeps (decision
         // 2026-10-04 §10.1). Null while one is connected.
         "no_relay_secs": no_relay_secs,
+        "relays_of_another_version": relays_of_another_version,
     });
     if let Some(messages) = messages {
-        status["messages"] = messages.answered();
+        status["messages"] = messages;
     }
     if let Some(shared) = shared {
         status["shared"] = shared;
     }
-    Ok(HttpResponse::Ok().json(status))
+    Worked {
+        says: status,
+        whole,
+    }
 }

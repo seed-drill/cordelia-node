@@ -78,7 +78,7 @@ cp deploy/relay/relay.env.example deploy/relay/.env
 Then edit `deploy/relay/.env`:
 
 - `RELAY=relay1` or `RELAY=relay2`.
-- **A release (preferred):** `CORDELIA_VERSION` (e.g. `v0.2.0-alpha.29`) and
+- **A release (preferred):** `CORDELIA_VERSION` (e.g. `v0.2.0-beta.1`) and
   `CORDELIA_SHA256`, the sha256 of `cordelia-linux-amd64` from that release's
   page (its `.sha256` file). The image build downloads the binary and refuses
   it if the hash differs.
@@ -302,8 +302,9 @@ any more. The API is a Unix socket, `api.sock`, in the relay's data
 directory, and it answers only the user that runs the relay
 ([decision 2026-12-23](../../docs/decisions/2026-12-23-the-local-api-on-a-socket.md)).
 There is no token. Scrape the metrics listener below instead: it has the
-connections, the requests, the refusals and the bytes. For the counts above,
-which need the database, run `cordelia stats --json` in the container. A
+connections, the requests, the refusals and the bytes, what the relay holds
+against its cap, and whether each relay it works with is connected. For the
+counts above, run `cordelia stats --json` in the container. A
 program that runs as the relay's user (uid 10001) can also ask the socket:
 
 ```bash
@@ -390,14 +391,63 @@ of its own.
   the relay started (`cordelia_start_time_seconds`), the governor's ticks
   and its peers by state, the connections (open, closed, turned away by reason), the requests and
   their answers by kind, the entries refused for room or for new
-  channels, the bytes in and out by kind, and the waits and holds of the
-  node's lock. It is what
+  channels, the bytes in and out by kind, the waits and holds of the
+  node's lock, the processor time of the relay's process, and the answers to
+  a status. It is what
   `/api/v1/metrics/load` serves, less each series that a relay's key
-  labels. No series names a channel, a key or an address.
-- **It reads no database.** A scrape reads counters in memory alone, so
-  it never waits for the relay's work or holds it up. The counts that need
-  the database, such as channels held and storage used, are in
-  `cordelia stats`. `cordelia_entries_refused_total` with
+  labels. Beside that, it serves the four series below. No series names a
+  channel, a key, a host or an address.
+- **What it holds, and its partners:**
+
+  | Series | What it is |
+  |---|---|
+  | `cordelia_storage_used_bytes` | What the relay holds, counted as its cap counts it |
+  | `cordelia_storage_max_bytes` | Its cap, `max_storage_bytes` |
+  | `cordelia_channels_held` | The channels it holds |
+  | `cordelia_relay_connected{relay="1"}` | 1 where that relay of its configuration is connected, and 0 where it is not |
+
+  - The first three are `storage_used_bytes`, `storage_max_bytes` and
+    `channels_held` in `cordelia stats --json`. The relay counts once a
+    minute, so a figure can be a minute old. If a count fails, the first
+    and the third are absent until one succeeds.
+  - `relay` is the place in the configuration, from 1, in the order of the
+    `[[network.bootnodes]]`. **If you change that order, you change what
+    `relay="1"` means.** A relay that is there twice is connected at its
+    first place, and its second place stays 0, as in `cordelia peers`.
+  - To see whether two relays are in step, compare
+    `cordelia_storage_used_bytes` and `cordelia_channels_held` of the two.
+    They come close to equal, and not always equal: each relay sweeps old
+    deletes by its own clock.
+  - The alerts to set are in
+    [operations.md §8.3](../../docs/specs/operations.md#83-alerting-thresholds).
+- **Most series are about the lock.** About nine in ten are the waits and
+  holds of the node's lock, `cordelia_lock_...`. They are for a scale test.
+  Your Prometheus can drop them, in the job's part of its configuration:
+
+  ```yaml
+  metric_relabel_configs:
+    - source_labels: [__name__]
+      regex: cordelia_lock_.*
+      action: drop
+  ```
+- **An OpenTelemetry Collector can read it,** as Prometheus text, with its
+  `prometheus` receiver. The relay itself speaks no OpenTelemetry:
+
+  ```yaml
+  receivers:
+    prometheus:
+      config:
+        scrape_configs:
+          - job_name: cordelia-relay
+            scrape_interval: 60s
+            static_configs:
+              - targets: ["127.0.0.1:9475"]
+  ```
+- **It reads no database.** A scrape reads counts in memory, and the
+  processor time of the relay's process from the system, so
+  it never waits for the relay's work or holds it up. The entries stored
+  and their bytes of content are not here, but in `cordelia stats`: to
+  count them, the relay reads its whole store. `cordelia_entries_refused_total` with
   `answer="refused_for_room"` counts the entries a relay turns away for
   room, in its answers to devices and to the relays it works with: at its
   cap, and also where a channel holds 16 MB, or an entry is not of the key
@@ -478,9 +528,20 @@ says so, and stops.
   database at a later schema version than its own names both versions,
   changes nothing, and stops: install the later version again. One from
   before 0.2.0-alpha.19 is refused the same way, as above.
+- **Before a step changes the database, the relay copies it,** to
+  `cordelia.db.before-<version>` beside it, with the new version in the name.
+  `cordelia status` has a line for the copy. The relay deletes it after 7 days
+  ([decision 2026-12-24](../../docs/decisions/2026-12-24-a-copy-before-a-step.md)).
+  It makes one only where the volume has room for twice the database. Without
+  that room it starts with no copy, and its log says so. Where less than the
+  database's size is left later, the copy goes. The relay starts later by
+  the time that the copy takes. A database of 1 GiB took 3 seconds on a fast
+  disk. On a slow one it is the time to read that much and write it.
 - **To go back to an earlier version,** set its pin, with the relay stopped,
-  and do one of two things to the data volume. Put back a copy of it that you
-  made before the upgrade, with the relay stopped. Or delete `cordelia.db`,
+  and do one of two things to the data volume. Delete `cordelia.db-wal` and
+  `cordelia.db-shm`, and rename the copy to `cordelia.db`: only where the version
+  in its name is later than the one you go back to. The copy gives each channel a
+  new mark, so your devices send the relay again what it lacks. Or delete `cordelia.db`,
   `cordelia.db-wal` and `cordelia.db-shm` from it, and leave the rest: the
   relay then starts empty with its own key, and is filled again, as below.
 

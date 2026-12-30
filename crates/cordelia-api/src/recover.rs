@@ -1874,7 +1874,7 @@ const NOT_READ_BEFORE: &str = "Cordelia did not read it before it sent the chang
 /// ([`carry::bring`]): what the keys of `to_look` signed there comes in as
 /// this machine's own entry, at its revision, with a first link for the
 /// key that signed it, where the new channel holds neither that version
-/// nor an entry at a higher revision. **From any other key it takes
+/// nor a version at a higher revision. **From any other key it takes
 /// nothing.**
 ///
 /// **It asks no relay for the new channels, and waits for none** (decision

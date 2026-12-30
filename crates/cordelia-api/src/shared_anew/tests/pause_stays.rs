@@ -454,7 +454,8 @@ fn the_offers_kept_are_bounded_and_the_bound_ends_no_pause() {
         let kem = crate::several::kem_for(&keys);
         let offer = Offer::make(at as u64, &channel.id, &new_card(seed), &keys, &kem).unwrap();
         let offer = Anew::Offer(offer);
-        read(conn, &own, &of_channel, &maker.public_key(), &offer, at).unwrap();
+        let entry = anew_of(maker, &channel, 2, offer.to_value().unwrap());
+        read(conn, &own, &of_channel, &entry, &offer, at).unwrap();
     };
     let kept = || -> Vec<[u8; 32]> {
         let offers = rows::offers_in(conn, &channel.id).unwrap();

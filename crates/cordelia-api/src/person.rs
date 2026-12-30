@@ -224,9 +224,6 @@ pub enum PersonError {
     #[error("{0}")]
     NotCarried(String),
 
-    #[error("a merge must replace a version, but there is no version to replace")]
-    MergeOverNoVersion,
-
     #[error(
         "the last change lists that device as removed. It cannot be added again without a \
              new device ID"
@@ -3232,6 +3229,9 @@ fn come_to(
         }
     }
     acts::forget_cleared_but(conn, crate::shared_anew::SHARED_NOTICE)?;
+    // A device that signed what no version of Cordelia writes is told of
+    // for as long as a change lists it.
+    crate::planted::changed(conn, |key| statement.lists(key))?;
     for name in &names {
         let channel = derive::channel_id(&derive::own_secret(&to.secret, &name.name)?)?;
         held_rows::move_name(conn, &name.name, &channel)?;
@@ -3851,8 +3851,13 @@ pub(crate) fn in_one<T>(
         }
         Err(e) => {
             begun.ended = true;
-            conn.execute_batch(undo).map_err(storage)?;
-            Err(e)
+            // Where the disk is full, SQLite can have undone all of it by
+            // itself, and there is nothing left to undo. What is said is why
+            // the work failed, and not that.
+            match conn.execute_batch(undo) {
+                Err(not_undone) if !conn.is_autocommit() => Err(storage(not_undone)),
+                _ => Err(e),
+            }
         }
     }
 }
@@ -4223,7 +4228,7 @@ mod tests {
     }
 
     /// An entry that holds the text `said` under `name` and lacks what it
-    /// should say: what follows its value is not a chain and the fill.
+    /// should say: what follows its value is not a chain.
     fn put_what_lacks_its_chain(
         conn: &Connection,
         channel: &[u8; 32],
@@ -4237,8 +4242,8 @@ mod tests {
         says.push(1);
         says.extend_from_slice(&(said.len() as u16).to_be_bytes());
         says.extend_from_slice(said.as_bytes());
-        // A count of no links, and then a byte that is no fill.
-        says.extend_from_slice(&[0, 0, 7]);
+        // A count of more links than a chain has.
+        says.extend_from_slice(&[0, 101]);
         let size = (says.len() + ITEM_SEAL_OVERHEAD_BYTES)
             .next_power_of_two()
             .max(MIN_ENTRY_CONTENT_BYTES);
@@ -7393,6 +7398,27 @@ mod tests {
         conn.execute_batch("COMMIT").unwrap();
         assert_eq!(everything(&conn), with_the_callers);
         assert_eq!(state(&conn), State::Applied);
+    }
+
+    /// Work that a full disk ends says so, also where SQLite has undone the
+    /// whole transaction by itself, and there is nothing left to undo.
+    #[test]
+    fn test_work_that_a_full_disk_ends_says_that_it_is_full() {
+        let conn = holding();
+        let before = everything(&conn);
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER is_full BEFORE INSERT ON person_names
+             BEGIN SELECT RAISE(ROLLBACK, 'database or disk is full'); END;",
+        )
+        .unwrap();
+        let ended = in_one(&conn, || {
+            held_rows::set_state(&conn, State::Fork)?;
+            Ok(held_rows::hold_name(&conn, "one more", &[0x71; 32], NOW)?)
+        });
+        let why = ended.unwrap_err().to_string();
+        assert!(crate::undealt::is_of_the_disk(&why), "{why}");
+        assert!(conn.is_autocommit());
+        assert_eq!(everything(&conn), before);
     }
 
     /// Work inside work, in a transaction of the caller's: each is ended
