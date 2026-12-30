@@ -76,25 +76,25 @@
           "commit": "abc1234",
           "from": "clone",
           "fetched": "2026-12-21T09:00:00.123456789+00:00",
-          "says": "read"
+          "says": "List of github.com/example/team-notes read from your clone, fetched 3h ago. Read 1d ago, at commit abc1234."
         },
         "members": [
           {
             "label": "laptop",
             "key": "cordelia_pk1cjq8d7eejumugt6ujve4sxs774wswt848df8q2t0fegghr0646zs0znwtm",
-            "words": "w",
+            "words": "amber birch cedar delta elm fir",
             "in": true
           },
           {
             "label": "carol-laptop",
             "key": "cordelia_pk1carolqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
-            "words": "w",
+            "words": "gold hill iron jade kite lime",
             "in": true
           },
           {
             "label": "dan-desktop",
             "key": "cordelia_pk1danqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
-            "words": "w",
+            "words": "sand tide urge vast wave yard",
             "in": false
           }
         ],

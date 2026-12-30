@@ -712,6 +712,11 @@ fn a_shared_channel_says_whose_it_is() {
     let menu = edited("shared-channels", |_| {});
     let under = row(&menu, "team-notes");
     assert_eq!(titles(&under)[0], "example/team-notes");
+    // And how old the list of its members is, last.
+    assert_eq!(
+        titles(&under).last().unwrap(),
+        "List of github.com/example/team-notes read from your clone, fetched 3h ago."
+    );
     assert_eq!(titles(&row(&menu, "garden")), ["acme/garden"]);
     for both in ["acme/notes", "globex/notes"] {
         assert!(row(&menu, both)["rows"].is_null());
@@ -772,7 +777,7 @@ fn what_is_unusual_is_on_the_second_line() {
         assert_eq!(row(&menu, title)["detail"], detail);
     }
     // Whether that member is in the channel is not known: no tick.
-    let not_known = row(&menu, "w");
+    let not_known = row(&menu, "gold hill iron jade kite lime");
     assert!(not_known["checked"].is_null() && not_known["detail"].is_null());
     // A device that left is not one that memory is also on.
     assert_eq!(

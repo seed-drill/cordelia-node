@@ -118,6 +118,13 @@
         {
           "title": "dan-desktop is listed and not in the channel yet",
           "level": "amber"
+        },
+        {
+          "line": true
+        },
+        {
+          "title": "List of github.com/example/team-notes read from your clone, fetched 3h ago.",
+          "detail": "Read 1d ago, at commit abc1234."
         }
       ]
     },

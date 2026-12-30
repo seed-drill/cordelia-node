@@ -831,6 +831,11 @@ impl Seen<'_> {
             rows.push(Row::line());
             rows.extend(at_most(lines, STATUS));
         }
+        // How old the list is, in the status's words.
+        if let Some(read) = repository["read"]["says"].as_str() {
+            rows.push(Row::line());
+            rows.push(said(read));
+        }
         let mut detail = vec![counted(members.len(), "device")];
         if not_in > 0 {
             detail.push(format!("{not_in} not in yet"));
