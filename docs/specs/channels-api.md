@@ -656,6 +656,9 @@ never held, comes in only under **a word that the phrase signed:**
     nothing, so a bar can hand over a list of its own again.
   - The list unmaps nothing. A folder on it that syncs goes on, and the
     status is red (`never_syncs`, below).
+  - The route asks no yes, as no route does. The command does: `cordelia sync
+    never --not` and `--clear` ask one at a terminal, and refuse without one.
+    What loosens a guard of the person's asks, and what tightens it does not.
 - **`sync/status`** answers, as `claude`, `map`, `unmap` and `never` do:
 
   | Field | What it is |

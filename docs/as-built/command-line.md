@@ -30,7 +30,7 @@ See `devices.md`.
 See `memory-sync.md`.
 
 - `sync claude` turns memory sync on; `sync map <folder> [name]` and `sync unmap` choose folders; `sync status`, `sync off`, `sync home on|off`.
-- `sync never <folder or name>`: what never syncs on this device; `sync map` refuses it. `--not` takes one off, and with none it shows the list.
+- `sync never <folder or name>`: what never syncs on this device; `sync map` refuses it. With none it shows the list. `--not` takes one off and `--clear` empties the list: both ask a yes at a terminal.
 - `sync carry [name] [--from <device>] [--phrase]`: bring in what a change left behind at the relays.
 - `history [name]` (`--removed`, `--since`), `history show <id>`, `history drop`, and `restore <id>...`.
 

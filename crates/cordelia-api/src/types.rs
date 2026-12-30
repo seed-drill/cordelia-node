@@ -68,7 +68,9 @@ pub struct SyncMapRequest {
     pub home: bool,
 }
 
-/// A change of the never-sync list (cordelia-node#50): one of the three.
+/// A change of the never-sync list (cordelia-node#50): one of the three. No
+/// route asks a yes: the command asks one, at a terminal, where something
+/// goes from the list.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncNeverRequest {

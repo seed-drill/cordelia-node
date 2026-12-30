@@ -56,8 +56,8 @@ pub enum RuledOut {
 
 /// What a request is refused with where the list cannot be read.
 pub const NOT_READ: &str = "This version cannot read your never-sync list, so nothing was \
-    changed. Update Cordelia on this device. If that does not help, empty the list: cordelia \
-    sync never --clear";
+    changed. Update Cordelia on this device. If that does not help, empty the list. Run this at a \
+    terminal: cordelia sync never --clear";
 
 /// `word` as it stands on the list, or why it cannot. A folder is given by
 /// its whole path. `home` is the home directory, where it is known: an
@@ -208,8 +208,8 @@ impl RuledOut {
             Self::NotRead => NOT_READ.into(),
             Self::By(entry) => format!(
                 "Nothing was mapped. {} never syncs on this device, because your never-sync list \
-                 has {}. If you want it to sync, take that off the list first: cordelia sync \
-                 never --not {}",
+                 has {}. If you want it to sync, a person has to take that off the list first. Run \
+                 this at a terminal: cordelia sync never --not {}",
                 from_home(Path::new(folder), home),
                 shown(entry, home),
                 as_an_argument(entry, home)

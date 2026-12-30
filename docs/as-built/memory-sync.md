@@ -19,8 +19,9 @@ folders for you. Turn it on with `cordelia sync claude`, then map a folder:
 `map` then refuses it, in a menu, at a terminal and for an agent. A folder
 covers every folder in it, and a name every name under it. The list unmaps
 nothing: a folder on it that syncs shows red until you unmap it. Where the
-list cannot be read, no folder can be mapped. It is no lock: whoever can run
-`cordelia` as you can take an entry off.
+list cannot be read, no folder can be mapped. What loosens it asks you for a
+yes at a terminal (`--not`, `--clear`), and what tightens it does not. It is no
+lock: a program of yours can give the command a terminal.
 
 A device that follows no phrase has no secret and publishes nothing. Its
 files stay on the machine.

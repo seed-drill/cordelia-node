@@ -493,6 +493,11 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
             let from = (!from.is_empty()).then_some(from);
             return carry_cmd::carry(config_path, name, from, phrase);
         }
+        // It asks the node's version at its own moment too: what takes
+        // something off the list asks its terminal first.
+        SyncCommand::Never { what, not, clear } => {
+            return never_cmd::never(config_path, &what, not, clear);
+        }
         other => other,
     };
 
@@ -510,9 +515,6 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
     // one: each with the note, said first.
     match &what {
         SyncCommand::Off | SyncCommand::Status => note_another_version(config_path),
-        SyncCommand::Never { what, clear, .. } if what.is_empty() && !clear => {
-            note_another_version(config_path)
-        }
         _ => refuse_another_version(config_path)?,
     }
     let set = |body: serde_json::Value| api_post(config_path, "/api/v1/sync/claude", body);
@@ -521,7 +523,7 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
     let since: Option<u64>;
     match what {
         // Taken up above.
-        SyncCommand::Carry { .. } => return Ok(()),
+        SyncCommand::Carry { .. } | SyncCommand::Never { .. } => return Ok(()),
         SyncCommand::Claude {
             dir,
             mapped_only,
@@ -790,9 +792,6 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                 }
                 return Ok(());
             }
-        }
-        SyncCommand::Never { what, not, clear } => {
-            return never_cmd::never(config_path, &what, not, clear);
         }
         SyncCommand::Unmap { folder } => {
             let settings = api_post(config_path, "/api/v1/sync/status", serde_json::json!({}))?;

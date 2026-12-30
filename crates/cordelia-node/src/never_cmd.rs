@@ -161,22 +161,29 @@ fn syncs_all_the_same(status: &serde_json::Value) -> Vec<String> {
 }
 
 /// `cordelia sync never`: show the list, or change it.
+///
+/// **What loosens a guard of the person's asks a yes at a terminal, and what
+/// tightens it does not.** So `--not` and `--clear` ask, and refuse without
+/// a terminal before the node is asked anything. The node's route asks no
+/// yes, as no route does.
 pub(crate) fn never(
     config_path: &str,
     what: &[String],
     not: bool,
     clear: bool,
 ) -> anyhow::Result<()> {
-    let ask = |path: &str, body: serde_json::Value| api_post(config_path, path, body);
-    let home = real_home();
-    if clear {
-        ask("/api/v1/sync/never", serde_json::json!("clear"))?;
-        println!("Your never-sync list is empty.");
-        return Ok(());
+    if not || clear {
+        let at = terminal::Terminal::at().map_err(|_| anyhow::anyhow!(at_a_terminal_says(what)))?;
+        refuse_another_version(config_path)?;
+        return match clear {
+            true => empties(config_path, &at),
+            false => takes_off(config_path, &at, what),
+        };
     }
-    let before = ask("/api/v1/sync/status", serde_json::json!({}))?;
+    let home = real_home();
     if what.is_empty() {
-        let lines = list_lines(&before, &home);
+        note_another_version(config_path);
+        let lines = list_lines(&never_status(config_path)?, &home);
         for line in &lines {
             println!("{line}");
         }
@@ -187,50 +194,165 @@ pub(crate) fn never(
         }
         return Ok(());
     }
-    let Never::Read(had) = Never::answered(&before) else {
+    refuse_another_version(config_path)?;
+    let Never::Read(had) = Never::answered(&never_status(config_path)?) else {
         anyhow::bail!("{}", never::NOT_READ);
     };
-    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    let given: Vec<Given> = what
-        .iter()
-        .map(|word| given(word, &here, &home, discover::git_deadline()))
-        .collect::<Result<_, _>>()?;
-    let as_listed = |sent: &String| never::entry(sent, Some(&home)).ok();
-    let has = |sent: &String| as_listed(sent).is_some_and(|entry| had.contains(&entry));
-    let sent: Vec<String> = given
-        .iter()
-        .map(|given| match not {
-            // Whichever way the list has it.
-            true => [&given.sent].into_iter().chain(&given.or).find(|s| has(s)),
-            false => None,
-        })
-        .zip(&given)
-        .map(|(listed, given)| listed.unwrap_or(&given.sent).clone())
-        .collect();
-    let change = match not {
-        true => "remove",
-        false => "add",
-    };
-    let after = ask("/api/v1/sync/never", serde_json::json!({ change: sent }))?;
-    for (given, sent) in given.iter().zip(&sent) {
-        let entry = as_listed(sent).unwrap_or_else(|| sent.clone());
+    let given = given_here(what, &home)?;
+    let sent: Vec<&String> = given.iter().map(|given| &given.sent).collect();
+    let after = changes(config_path, serde_json::json!({ "add": sent }))?;
+    for given in &given {
+        let entry = as_listed(&given.sent, &home);
         let says = covers_says(&entry, &home);
-        match (not, has(sent)) {
-            (true, _) => println!("Taken off your never-sync list: {says}. Nothing was mapped."),
-            (false, true) => println!("Already on your never-sync list: {says}."),
-            (false, false) => println!("Never synced on this device from now on: {says}."),
-        }
-        if let Some(note) = given.note.as_ref().filter(|_| !not) {
+        println!(
+            "{}: {says}.",
+            match had.contains(&entry) {
+                true => "Already on your never-sync list",
+                false => "Never synced on this device from now on",
+            }
+        );
+        if let Some(note) = &given.note {
             println!("{}", history_cmd::printable(note));
         }
     }
     for line in syncs_all_the_same(&after) {
         println!("{line}");
     }
-    // It returns once the node has looked under the change, as `unmap`
-    // does: what is asked next sees what can be mapped now.
-    sync_status_since(config_path, after["generation"].as_u64())?;
     Ok(())
+}
+
+/// What `--not` and `--clear` are refused with where their input is no
+/// terminal: the command to run at one.
+fn at_a_terminal_says(what: &[String]) -> String {
+    let command = match what {
+        [] => "cordelia sync never --clear".to_string(),
+        what => {
+            let words: Vec<String> = what.iter().map(|word| shell_arg(word)).collect();
+            format!("cordelia sync never --not {}", words.join(" "))
+        }
+    };
+    format!(
+        "Nothing changed. Only a person can take something off this list, with a yes at a \
+         terminal. Run this at one: {}",
+        history_cmd::printable(&command)
+    )
+}
+
+/// `cordelia sync never --not`: take each entry that `what` names off the
+/// list, after a yes. It says first what is not on the list, and asks
+/// nothing then.
+fn takes_off(config_path: &str, at: &terminal::Terminal, what: &[String]) -> anyhow::Result<()> {
+    let home = real_home();
+    let Never::Read(had) = Never::answered(&never_status(config_path)?) else {
+        anyhow::bail!("{}", never::NOT_READ);
+    };
+    let mut entries: Vec<String> = Vec::new();
+    for given in given_here(what, &home)? {
+        // Whichever way the list has it.
+        let ways = [&given.sent].into_iter().chain(&given.or);
+        let listed = ways.map(|way| as_listed(way, &home));
+        let Some(entry) = listed.into_iter().find(|entry| had.contains(entry)) else {
+            let entry = as_listed(&given.sent, &home);
+            anyhow::bail!(
+                "Nothing changed. {} is not an entry of your never-sync list. To see the list: \
+                 cordelia sync never",
+                history_cmd::printable(&never::shown(&entry, Some(&home)))
+            );
+        };
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    asks_and_takes_off(config_path, at, &entries, &home)
+}
+
+/// `cordelia sync never --clear`: empty the list, after a yes. A list that
+/// cannot be read is emptied as it is, and the question says so.
+fn empties(config_path: &str, at: &terminal::Terminal) -> anyhow::Result<()> {
+    let entries = match Never::answered(&never_status(config_path)?) {
+        Never::Read(entries) if entries.is_empty() => {
+            println!("Your never-sync list is empty already. Nothing changed.");
+            return Ok(());
+        }
+        Never::Read(entries) => entries,
+        Never::NotRead => {
+            if !at.yes(EMPTIES_UNREAD)? {
+                anyhow::bail!(STAYS_AS_IT_IS);
+            }
+            changes(config_path, serde_json::json!("clear"))?;
+            println!("Your never-sync list is empty. Nothing was mapped.");
+            return Ok(());
+        }
+    };
+    asks_and_takes_off(config_path, at, &entries, &real_home())
+}
+
+const EMPTIES_UNREAD: &str = "This version cannot read your never-sync list, so it cannot say what \
+                              is on it. If you say yes, the list is empty. Then any folder can be \
+                              mapped, also one that you ruled out.";
+
+const STAYS_AS_IT_IS: &str = "Nothing changed. Your never-sync list stays as it is.";
+
+/// Ask for a yes to take `entries` off the list, and take them off. **What
+/// goes is what was shown:** an entry that came to the list while a person
+/// read stays on it.
+fn asks_and_takes_off(
+    config_path: &str,
+    at: &terminal::Terminal,
+    entries: &[String],
+    home: &Path,
+) -> anyhow::Result<()> {
+    if !at.yes(&takes_off_says(entries, home))? {
+        anyhow::bail!(STAYS_AS_IT_IS);
+    }
+    let after = changes(config_path, serde_json::json!({ "remove": entries }))?;
+    println!("Taken off your never-sync list. Nothing was mapped.");
+    let left = list_lines(&after, home);
+    if left.is_empty() {
+        println!("The list is empty now.");
+    }
+    for line in left {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// What a person says yes to where `entries` go from the list.
+fn takes_off_says(entries: &[String], home: &Path) -> String {
+    let each = entries.iter().map(|entry| covers_says(entry, home));
+    format!(
+        "This takes off your never-sync list:\n  {}\nIf you say yes, cordelia sync map takes them \
+         again, from a menu and from an agent too. What is mapped goes to your other devices. \
+         Nothing is mapped now.",
+        each.collect::<Vec<_>>().join("\n  ")
+    )
+}
+
+/// What the node says of sync, the list in it.
+fn never_status(config_path: &str) -> anyhow::Result<serde_json::Value> {
+    api_post(config_path, "/api/v1/sync/status", serde_json::json!({}))
+}
+
+/// Change the list, and give back what the node then says. It returns once
+/// the node has looked under the change, as `unmap` does: what is asked next
+/// sees what can be mapped now.
+fn changes(config_path: &str, change: serde_json::Value) -> anyhow::Result<serde_json::Value> {
+    let after = api_post(config_path, "/api/v1/sync/never", change)?;
+    sync_status_since(config_path, after["generation"].as_u64())?;
+    Ok(after)
+}
+
+/// What each of `what` stands for, typed in this directory.
+fn given_here(what: &[String], home: &Path) -> anyhow::Result<Vec<Given>> {
+    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    what.iter()
+        .map(|word| given(word, &here, home, discover::git_deadline()))
+        .collect()
+}
+
+/// `sent` as the list has it; what can be no entry, as it is.
+fn as_listed(sent: &str, home: &Path) -> String {
+    never::entry(sent, Some(home)).unwrap_or_else(|_| sent.to_string())
 }
 
 #[cfg(test)]
@@ -286,6 +408,36 @@ mod tests {
         // To take one off, each way that the list may have it.
         assert!(of("~/repo/src").or.contains(&inside));
         assert!(of("~/link").or.contains(&at("link")));
+    }
+
+    /// What the command is refused with away from a terminal is the command
+    /// to run at one, as a shell reads it; and what a person says yes to is
+    /// each entry, with all that it covers.
+    #[test]
+    fn what_loosens_the_list_is_named_and_shown() {
+        for (what, command) in [
+            (&[][..], "cordelia sync never --clear"),
+            (&["lab"], "cordelia sync never --not lab"),
+            (
+                &["github.com/client-co/*", "~/Client Work", "~"],
+                "cordelia sync never --not 'github.com/client-co/*' ~/'Client Work' ~",
+            ),
+        ] {
+            let what: Vec<String> = what.iter().map(|word| word.to_string()).collect();
+            let said = at_a_terminal_says(&what);
+            assert!(
+                said.ends_with(&format!("Run this at one: {command}")),
+                "{said}"
+            );
+        }
+        let entries = ["~".to_string(), "/home/sam/client".into()];
+        let asks = takes_off_says(&entries, Path::new("/home/sam"));
+        assert!(
+            asks.contains(
+                ":\n  home memory\n  ~/client, with every folder in it\nIf you say yes, "
+            ),
+            "{asks}"
+        );
     }
 
     /// The list as `sync never` and `sync status` print it: each entry
