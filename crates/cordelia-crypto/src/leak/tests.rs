@@ -96,6 +96,11 @@ fn forms(value: &str) -> Vec<(String, String)> {
         ("with Windows line ends".into(), value.replace('\n', "\r\n")),
         ("indented".into(), value.replace('\n', "\n\t    ")),
         ("with blank lines".into(), value.replace('\n', " \n\n")),
+        ("on one line".into(), value.replace('\n', " ")),
+        (
+            "with a line end for each space".into(),
+            value.replace(' ', "\n"),
+        ),
         ("less the space around".into(), value.trim().into()),
         ("hex".into(), hex_of(value.as_bytes())),
         ("HEX".into(), hex_of(value.as_bytes()).to_uppercase()),
@@ -490,27 +495,97 @@ fn a_text_takes_at_most_twelve_fast_hashes_a_byte() {
     assert!(most <= 12 * long, "{most}");
 }
 
-/// `one_line_end` says the same as a slow reading of its rule, and makes of
-/// a text that holds a value one that holds what it makes of the value.
+/// `spaced` says the same as a slow reading of its rule: one space for each run
+/// of white space, or one line end for a run that has one.
 #[test]
-fn white_space_around_a_line_end_is_one_line_end() {
+fn each_run_of_white_space_is_one_space() {
     let mut random = StdRng::seed_from_u64(9);
     for _ in 0..3000 {
         let long = random.gen_range(0..40);
         let text = invented(&mut random, b"ab \t\r\n\n", long);
-        let mut slowly = text.replace('\r', "\n");
+        let one_at_each_end = format!("|{text}|");
+        let words: Vec<&str> = one_at_each_end.split_ascii_whitespace().collect();
+        let made = spaced(one_at_each_end.as_bytes(), b' ');
+        assert_eq!(String::from_utf8_lossy(&made), words.join(" "), "{text:?}");
+
+        let mut slowly = text.replace('\r', "\n").replace('\t', " ");
         loop {
             let was = slowly.clone();
-            for space in [" \n", "\t\n", "\n ", "\n\t", "\n\n"] {
-                slowly = slowly.replace(space, "\n");
+            for (space, one) in [(" \n", "\n"), ("\n ", "\n"), ("\n\n", "\n"), ("  ", " ")] {
+                slowly = slowly.replace(space, one);
             }
             if slowly == was {
                 break;
             }
         }
-        let made = one_line_end(text.as_bytes());
+        let made = spaced(text.as_bytes(), b'\n');
         assert_eq!(String::from_utf8_lossy(&made), slowly, "{text:?}");
     }
+}
+
+/// **A value is found however its white space was changed** (rule 7): a space
+/// that became a line end, a line end that became a space, and more of either,
+/// as it is and in each encoding that is undone.
+#[test]
+fn a_value_is_found_however_its_white_space_was_changed() {
+    let phrase = "correct horse battery staple invented";
+    let on_one_line = KEY.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+    let texts = [
+        (
+            0,
+            "the phrase is correct horse battery\nstaple invented".into(),
+        ),
+        (
+            0,
+            "- it is correct horse\r\n  battery staple\r\n  invented\r\n".into(),
+        ),
+        (0, "correct  horse battery\tstaple   invented".into()),
+        (1, format!("echo {on_one_line}")),
+        (1, KEY.replace('\n', "  ")),
+    ];
+    let values = [phrase, KEY];
+    for (at, text) in &texts {
+        let encoded = [
+            base64(text.as_bytes(), STANDARD, true),
+            hex_of(text.as_bytes()),
+            url(text, "-._~", "+"),
+            serde_json::to_string(text).unwrap(),
+        ];
+        for form in encoded.iter().chain([text]) {
+            assert_eq!(
+                finds(&values, form.as_bytes()),
+                Found::Value(*at),
+                "{form:?}"
+            );
+        }
+    }
+    assert_eq!(
+        finds(
+            &["Server=db;  Password=in vented-9"],
+            b"Server=db;\nPassword=in\n\tvented-9"
+        ),
+        Found::Value(0)
+    );
+}
+
+/// Ordinary words take one fast hash for each byte and no more, on however long
+/// a line: a space ends a run of base64 and of hex, and only a line end does
+/// not. So base64 whose line ends became spaces is not found.
+#[test]
+fn words_are_not_read_as_base64() {
+    let (key, rows) = (key(), rows(&["8 bytes!", TOKEN]));
+    let check = Check::of(&key, &rows);
+    let words = "and a dead cafe is added to each of these words ".repeat(1000);
+    let (found, took) = check.looks(&[words.as_bytes()]);
+    assert_eq!(found, Found::Nothing);
+    assert!(took.fast <= words.len(), "{took:?}");
+    let encoded = base64(TOKEN.as_bytes(), STANDARD, true);
+    let (lines, spaces) = (
+        wrapped(&encoded, 19, "", "\n"),
+        wrapped(&encoded, 19, "", " "),
+    );
+    assert_eq!(check.look(&[lines.as_bytes()]), Found::Value(1));
+    assert_eq!(check.look(&[spaces.as_bytes()]), Found::Nothing);
 }
 
 /// What a check takes, printed:

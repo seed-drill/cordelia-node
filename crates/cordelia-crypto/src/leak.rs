@@ -22,11 +22,13 @@
 //! undone, and not one inside another, but for base64 and hex in a JSON
 //! string: there a tool's line ends are escapes too, as is PHP's `/`.
 //!
-//! **White space around a line end is one line end** ([`one_line_end`]), in a
-//! value and in what is looked in. So a private key is found that is
-//! indented, or that has other line ends, or blank lines. And base64 and hex
-//! are read on over a line end, as the cleaning of a run's output does (rule
-//! 5): a tool wraps them.
+//! **Every run of white space is one space** ([`spaced`]), in a value and in
+//! what is looked in. So a private key is found that is indented, that has
+//! other line ends or blank lines, or that a shell printed on one line; and a
+//! passphrase that is wrapped at a space. Base64 and hex are read on over a
+//! line end, with the white space around it, as the cleaning of a run's output
+//! does (rule 5): a tool wraps them. They are not read on over a plain space:
+//! ordinary words would be read as base64.
 //!
 //! A value that was changed in any other way is not found: cut, reversed, or
 //! in another encoding. Nor is one line of a value of several lines: there is
@@ -34,10 +36,10 @@
 //!
 //! **What a row gives to whoever has it with the key** is a way to test a
 //! guess, and nothing to compute a value from. A guess whose last 8 bytes
-//! are wrong costs one fast hash, and not the slow one: so the slow hash
+//! are wrong costs one fast hash, and not the slow one. So the slow hash
 //! protects a value whose last 8 bytes are known (a password before
-//! `@db.example/main`), and for any other it is the number of values that it
-//! could be that protects it.
+//! `@db.example/main`). Of any other, the 16 bits pass one guess in 65,536
+//! on to the slow hash, and what protects the value is how many it could be.
 
 use std::num::NonZeroU32;
 use std::ops::ControlFlow;
@@ -115,7 +117,7 @@ impl Row {
     /// value of fewer than `SECRET_CLEAN_MIN_BYTES` bytes: ordinary text
     /// would hold it.
     pub fn of(key: &CheckKey, value: &[u8]) -> Option<Self> {
-        let value = Zeroizing::new(one_line_end(value.trim_ascii()));
+        let value = Zeroizing::new(spaced(value.trim_ascii(), b' '));
         let last = value.last_chunk::<LAST>()?;
         Some(Self {
             length: u32::try_from(value.len()).ok()?,
@@ -211,21 +213,20 @@ type Goes = ControlFlow<Found>;
 
 impl Look<'_> {
     fn in_text(&mut self, text: &[u8]) -> Goes {
-        let text = one_line_end(text);
-        self.at_each_byte(&text)?;
-        self.in_runs(&text)?;
+        self.at_each_byte(text)?;
+        self.in_runs(text)?;
         for run in text.split(|byte| !byte.is_ascii_graphic()) {
             if run.contains(&b'%') {
-                self.in_decoded(from_url(run, b'+'))?;
+                self.at_each_byte(&from_url(run, b'+'))?;
             }
             // A form writes a space so, and a value can have one.
             if run.contains(&b'+') {
-                self.in_decoded(from_url(run, b' '))?;
+                self.at_each_byte(&from_url(run, b' '))?;
             }
         }
-        for line in text.split(|byte| *byte == b'\n') {
+        for line in text.split(|byte| is_line_end(*byte)) {
             if line.contains(&b'\\') {
-                let line = one_line_end(&from_json(line));
+                let line = from_json(line);
                 self.at_each_byte(&line)?;
                 self.in_runs(&line)?;
             }
@@ -235,22 +236,21 @@ impl Look<'_> {
 
     /// Look in what each run of base64 and of hex in `text` says.
     fn in_runs(&mut self, text: &[u8]) -> Goes {
+        let text = spaced(text, b'\n');
         let shortest = self.check.shortest;
         // Four characters say three bytes, from any of four on.
-        runs(text, in_base64, (shortest * 4).div_ceil(3), |run| {
-            (0..4).try_for_each(|from| self.in_decoded(from_base64(&run[from..])))
+        runs(&text, in_base64, (shortest * 4).div_ceil(3), |run| {
+            (0..4).try_for_each(|from| self.at_each_byte(&from_base64(&run[from..])))
         })?;
-        runs(text, in_hex, shortest * 2, |run| {
-            (0..2).try_for_each(|from| self.in_decoded(from_hex(&run[from..])))
+        runs(&text, in_hex, shortest * 2, |run| {
+            (0..2).try_for_each(|from| self.at_each_byte(&from_hex(&run[from..])))
         })
     }
 
-    fn in_decoded(&mut self, decoded: Vec<u8>) -> Goes {
-        self.at_each_byte(&one_line_end(&decoded))
-    }
-
-    /// Whether a value ends at any byte of `text`.
+    /// Whether a value ends at any byte of `text`, with each run of white
+    /// space as one space.
     fn at_each_byte(&mut self, text: &[u8]) -> Goes {
+        let text = spaced(text, b' ');
         for to in self.check.shortest..=text.len() {
             let bits = bits_of(&self.check.fast, &text[to - LAST..to]);
             self.took.fast += 1;
@@ -303,24 +303,28 @@ impl Look<'_> {
     }
 }
 
-/// `text` with one line end in the place of each run of white space that has
-/// a line end in it. So a value of several lines is the same bytes however
-/// its lines are indented, ended or spaced.
+fn is_line_end(byte: u8) -> bool {
+    matches!(byte, b'\n' | b'\r')
+}
+
+/// `text` with one byte in the place of each run of white space: `line_end`
+/// where the run has a line end in it, and a space where it has none.
 ///
-/// A value less the space at both its ends begins and ends with a byte that
-/// is no space: so what this makes of a text that holds it holds what this
-/// makes of the value.
-fn one_line_end(text: &[u8]) -> Vec<u8> {
+/// **With a space for both, a value is the same bytes however its white space
+/// was changed.** A value less the space at both its ends begins and ends with
+/// a byte that is no space: so what this makes of a text that holds it holds
+/// what this makes of the value.
+fn spaced(text: &[u8], line_end: u8) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
     let mut rest = text;
     while let Some(byte) = rest.first() {
         let space = rest.iter().take_while(|b| b.is_ascii_whitespace()).count();
         let (this, after) = rest.split_at(space.max(1));
-        match this.iter().any(|b| matches!(b, b'\n' | b'\r')) {
-            true => out.push(b'\n'),
-            false if space == 0 => out.push(*byte),
-            false => out.extend_from_slice(this),
-        }
+        out.push(match space {
+            0 => *byte,
+            _ if this.iter().any(|b| is_line_end(*b)) => line_end,
+            _ => b' ',
+        });
         rest = after;
     }
     out
