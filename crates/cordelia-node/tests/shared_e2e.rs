@@ -1412,7 +1412,9 @@ fn log_prints_a_shared_body_only_at_a_terminal() {
 /// A menu's path, by the commands (decision 2026-12-26 (a display), rules 2
 /// and 3): `msg log --json` gives what another person's agent wrote, and `msg
 /// mark` is given the `mark` of one message as it stands there. That message
-/// is gone from the next read, and the other one is still in it.
+/// is gone from the next read, and the other one is still in it. With
+/// `--read` it is given again, as text and with no mark, and `msg log --read`
+/// prints it at a terminal (rule 7).
 #[test]
 fn a_shared_message_is_marked_by_the_value_that_a_display_was_given() {
     let two = Shared2::new();
@@ -1423,14 +1425,15 @@ fn a_shared_message_is_marked_by_the_value_that_a_display_was_given() {
     let mut at = two.alice.at_terminal(&["msg", "display", "on"]);
     at.says("Type yes to turn it on: ").types("yes");
     at.done();
-    let read = || -> Vec<serde_json::Value> {
-        let said = msg_in(&two.alice, &two.alice_dir, &["log", "--json"], b"");
+    let given_by = |args: &[&str]| -> Vec<serde_json::Value> {
+        let said = msg_in(&two.alice, &two.alice_dir, args, b"");
         assert!(said.status.success(), "{}", err_of(&said));
         let read: serde_json::Value = serde_json::from_slice(&said.stdout).unwrap();
         let channel = &read["shared"]["channels"][0];
         assert_eq!(channel["name"], "design-review", "{read}");
         channel["messages"].as_array().unwrap().clone()
     };
+    let read = || given_by(&["log", "--json"]);
     let given = wait_for("both messages are given", &all, 180, || {
         Some(read()).filter(|given| given.len() == 2)
     });
@@ -1449,6 +1452,16 @@ fn a_shared_message_is_marked_by_the_value_that_a_display_was_given() {
     let left = read();
     let left: Vec<&serde_json::Value> = left.iter().map(|one| &one["body"]).collect();
     assert_eq!(left, ["walrus two"]);
+    let again = given_by(&["log", "--read", "--json"]);
+    let again: Vec<_> = again
+        .iter()
+        .map(|one| (&one["body"], &one["read"], one.get("mark")))
+        .collect();
+    let null = serde_json::Value::Null;
+    assert_eq!(again, [(&json!("walrus one"), &json!(true), Some(&null))]);
+    let at = two.alice.at_terminal(&["msg", "log", "--read"]).done();
+    assert!(at.contains("] START\r\nwalrus one\r\n["), "{at}");
+    assert!(!at.contains("walrus two") && !at.contains("Mark"), "{at}");
 }
 
 /// No shared message reaches a memory folder, local history or any file

@@ -360,6 +360,7 @@ fn a_subscription_starts_when_this_device_first_takes_it() {
     let asked = LogRequest {
         folder: None,
         terminal: true,
+        read: false,
         mark: Vec::new(),
     };
     let log = log_of(
@@ -384,6 +385,7 @@ fn a_subscription_starts_when_this_device_first_takes_it() {
     let asked = LogRequest {
         folder: Some(folder("notes")),
         terminal: false,
+        read: false,
         mark: Vec::new(),
     };
     let log = log_of(
@@ -416,6 +418,7 @@ fn log_counts_the_messages_that_were_received_and_are_gone() {
         let asked = LogRequest {
             folder: None,
             terminal: true,
+            read: false,
             mark: Vec::new(),
         };
         let relays = at(t).own_relays;
@@ -461,6 +464,7 @@ fn senders_named(s: &Several, ids: &[String], now: i64) -> Vec<String> {
         let asked = LogRequest {
             folder: (!terminal).then(|| folder("notes")),
             terminal,
+            read: false,
             mark: Vec::new(),
         };
         let relays = at(now).own_relays;

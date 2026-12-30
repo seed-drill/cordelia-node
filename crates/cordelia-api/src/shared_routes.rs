@@ -1099,6 +1099,11 @@ pub struct LogRequest {
     /// bodies answered.
     #[serde(default)]
     pub terminal: bool,
+    /// `log --read` (decision 2026-12-26 (a display), rule 7): the messages
+    /// that a person has read here, and not those that no person has. Only
+    /// with `terminal`, and with no folder and nothing to mark.
+    #[serde(default)]
+    pub read: bool,
     /// The shared messages to mark read by a person here: those the
     /// command printed, each as the channel's ID and the message's ID, in
     /// hex.
@@ -1110,7 +1115,8 @@ pub struct LogRequest {
 /// terminal (`terminal`, no folder), every shared channel held, each with
 /// its name, words and relays, its keys, those refused for room, what is
 /// held back and counted, the hold of each agent that subscribes, and each
-/// message that no person here has read, with what it says. Anywhere else,
+/// message that no person here has read, with what it says; or, with
+/// `read`, each that a person here has read, and no other. Anywhere else,
 /// of the channels the folder's agent subscribes to, each message's ID,
 /// sender form and shown time, and nothing more. The messages of `mark`
 /// that it lists are marked read by a person here, on this device alone:
@@ -1192,7 +1198,7 @@ fn log_in(
                 continue;
             }
             let id = id_of(&message.id)?;
-            if at_a_terminal && read_here.contains(&id) {
+            if at_a_terminal && read_here.contains(&id) != asked.read {
                 continue;
             }
             let mut said = json!({
@@ -1210,6 +1216,9 @@ fn log_in(
                 said["label"] = json!(name.given);
                 said["list_label"] = json!(name.listed);
                 said["thread"] = hex::encode(thread_of(message)?).into();
+                if asked.read {
+                    said["read"] = json!(true);
+                }
             }
             messages.push(said);
         }
@@ -1305,6 +1314,9 @@ pub async fn log(
     body: web::Json<LogRequest>,
 ) -> Result<HttpResponse, ApiError> {
     crate::commands::asked(&req, &state)?;
+    if body.read && (body.folder.is_some() || !body.terminal || !body.mark.is_empty()) {
+        return Err(ApiError::BadRequest(crate::messages::READ_IS_ALONE.into()));
+    }
     let own_relays = sharing::own_relays(&state);
     let now = state.sync_control.now();
     let db = db(&state);

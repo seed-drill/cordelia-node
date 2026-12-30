@@ -262,10 +262,15 @@ fn main() -> Result<(), Said> {
                     folder,
                 },
             ),
-            MsgCommand::Log { json: true, .. } => msg_cmd::log_for_a_display(&cli.config),
-            MsgCommand::Log { since, verbose, .. } => {
-                msg_cmd::log(&cli.config, since.as_deref(), verbose)
-            }
+            MsgCommand::Log {
+                json: true, read, ..
+            } => msg_cmd::log_for_a_display(&cli.config, read),
+            MsgCommand::Log {
+                since,
+                read,
+                verbose,
+                ..
+            } => msg_cmd::log(&cli.config, since.as_deref(), read, verbose),
             MsgCommand::Mark { value } => msg_cmd::mark(&cli.config, &value),
             MsgCommand::Display { state } => {
                 msg_cmd::display(&cli.config, state.map(|state| state == "on"))
@@ -4568,6 +4573,7 @@ mod tests {
                 "const THE_SENDERS_LINK:",
                 "const FOR_A_PERSON:",
                 "const NOT_MARKED:",
+                "const NOT_SHOWN:",
                 "const NOT_SET:",
                 "fn log_question(",
                 "const FROM_A_REMOVED_DEVICE:",
@@ -4603,11 +4609,16 @@ mod tests {
                 "fn shared_log_question(",
                 "fn shared_marked_says(",
                 "fn shared_log_says(",
+                "fn shared_heading(",
+                "fn shared_message_says(",
+                "fn read_shared_log_says(",
                 "fn marked_says(",
                 "fn where_read(",
                 "fn device_named(",
                 "fn already_read_says(",
                 "fn log_says(",
+                "fn threads_say(",
+                "fn read_log_says(",
                 "fn not_known_read_says(",
                 "fn not_known_read_list(",
                 "fn allow_asked(",
@@ -6034,7 +6045,8 @@ mod tests {
 
     /// The help of each command of a person's display says that an agent
     /// must not use it (decision 2026-12-26 (a display), rule 6). `msg log
-    /// --json` takes neither `--since` nor `-v` (rule 2).
+    /// --json` takes neither `--since` nor `-v` (rule 2), and it takes
+    /// `--read`, which the log takes with either (rule 7).
     #[test]
     fn the_help_of_a_display_says_that_an_agent_must_not_use_it() {
         use clap::CommandFactory;
@@ -6053,10 +6065,13 @@ mod tests {
             "{help}"
         );
         for with in ["--since=2d", "-v"] {
-            let line = ["cordelia", "msg", "log", "--json", with];
-            assert!(Cli::try_parse_from(line).is_err(), "{with}");
+            let log = ["cordelia", "msg", "log"];
+            let taken = |args: &[&str]| Cli::try_parse_from([&log, args].concat()).is_ok();
+            assert!(!taken(&["--json", with]), "{with}");
+            assert!(!taken(&["--json", "--read", with]), "{with}");
+            assert!(taken(&["--read", with]), "{with}");
+            assert!(taken(&["--json"]) && taken(&["--json", "--read"]));
         }
-        assert!(Cli::try_parse_from(["cordelia", "msg", "log", "--json"]).is_ok());
     }
 
     /// `cordelia shared reset` resets a shared channel, and `anew`, its
