@@ -11,15 +11,17 @@
 //! serves them at `/api/v1/metrics/load` through [`render`], and that read
 //! takes nothing that the node's work takes. A counter only counts: none is
 //! read by anything the node does, so the node does what it did without
-//! them (§7.3).
+//! them (§7.3). [`StoreCount`] is apart from this: it is what a relay
+//! last counted of its store, which the metrics listener alone serves
+//! ([`render_watched`], #105).
 //!
 //! Each counts from the node's start. Whoever reads them takes the
 //! difference between two reads for a minute's figure; a gauge (the
 //! connections open, the governor's peers) is what it was when last set.
 
 use std::fmt::Write;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::lock::{LockTimes, Nested};
@@ -828,13 +830,65 @@ impl AnswerCounts {
     }
 }
 
+// ── What a relay holds ───────────────────────────────────────────────
+
+/// What a relay held when it counted its store (#105), under the names
+/// that `cordelia stats --json` gives them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Holds {
+    /// `storage_used_bytes`: counted as the relay's cap counts it.
+    pub used_bytes: u64,
+    /// `channels_held`.
+    pub channels: u64,
+}
+
+/// What a relay last counted of its store, and its cap (#105). The relay
+/// counts once a minute, with the database's lock held, and a scrape reads
+/// the count here: so a scrape reads no database. Only a relay writes
+/// here, so a node of another role has no cap and no count.
+///
+/// The bytes and the channels are of one count, so they are kept together,
+/// behind a lock that is held for a copy and nothing else.
+#[derive(Debug, Default)]
+pub struct StoreCount {
+    max_bytes: OnceLock<u64>,
+    last: Mutex<Option<Holds>>,
+}
+
+impl StoreCount {
+    /// The relay may hold `max_bytes`: read when it starts, and at no
+    /// other time.
+    pub fn capped_at(&self, max_bytes: u64) {
+        let _ = self.max_bytes.set(max_bytes);
+    }
+
+    /// The relay counted: it holds `holds`, or the count failed. Then
+    /// nothing is known until one succeeds: an old number is never served
+    /// as a new one.
+    pub fn counted(&self, holds: Option<Holds>) {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = holds;
+    }
+
+    /// The most the relay may hold: none on a node that is no relay.
+    pub fn max_bytes(&self) -> Option<u64> {
+        self.max_bytes.get().copied()
+    }
+
+    /// What the last count found: none before the first, after one that
+    /// failed, and on a node that is no relay.
+    pub fn last(&self) -> Option<Holds> {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 // ── A node's counters, and the route's text ──────────────────────────
 
 /// Every counter of a node but the lock's own (decision 2026-10-22
 /// §7.3). Each part is shared with what counts in it: the streams with a
 /// relay's entries, the connections with the connection manager and the
 /// loop that accepts, the governor with the governor, and a device's with
-/// its leave. The answers to a status are counted by the route.
+/// its leave. The answers to a status are counted by the route. What a
+/// relay last counted of its store is shared with its entries.
 #[derive(Debug, Default)]
 pub struct Load {
     pub streams: Arc<StreamCounts>,
@@ -842,6 +896,7 @@ pub struct Load {
     pub governor: Arc<GovernorCounts>,
     pub device: Arc<DeviceCounts>,
     pub status: AnswerCounts,
+    pub store: Arc<StoreCount>,
 }
 
 /// For how long a node has run, and the processor time that its process has
@@ -904,6 +959,56 @@ pub fn render(load: &Load, lock: &LockTimes, ran: Ran) -> String {
 /// from a small fixed set, such as a kind, a reason or a state.
 pub fn render_unkeyed(load: &Load, lock: &LockTimes, ran: Ran) -> String {
     render_with(load, lock, ran, Keys::Left)
+}
+
+/// What the metrics listener serves beside [`render_unkeyed`], and no
+/// other route does (#105): what a relay last counted of its `store`, and
+/// whether each relay that the node is configured with is `connected`, in
+/// the order of the configuration.
+///
+/// - A relay's cap is there from its start. What it holds is there where
+///   its last count succeeded. A node of another role has none of them.
+/// - The label `relay` is the relay's place in the configuration, from 1:
+///   it names no key, host or address.
+pub fn render_watched(store: &StoreCount, connected: &[bool]) -> String {
+    let mut out = String::new();
+    let last = store.last();
+    for (name, help, value) in [
+        (
+            "cordelia_storage_used_bytes",
+            "What the relay holds, counted as its cap counts it, once a minute",
+            last.map(|holds| holds.used_bytes),
+        ),
+        (
+            "cordelia_storage_max_bytes",
+            "The most the relay may hold: its max_storage_bytes",
+            store.max_bytes(),
+        ),
+        (
+            "cordelia_channels_held",
+            "The channels the relay holds, counted once a minute",
+            last.map(|holds| holds.channels),
+        ),
+    ] {
+        if let Some(value) = value {
+            family(&mut out, name, "gauge", help);
+            let _ = writeln!(out, "{name} {value}");
+        }
+    }
+    if !connected.is_empty() {
+        let name = "cordelia_relay_connected";
+        family(
+            &mut out,
+            name,
+            "gauge",
+            "Whether each configured relay is connected, by its place in the configuration",
+        );
+        for (at, connected) in connected.iter().enumerate() {
+            let (place, value) = (at + 1, u8::from(*connected));
+            let _ = writeln!(out, "{name}{{relay=\"{place}\"}} {value}");
+        }
+    }
+    out
 }
 
 /// Whether the families that a relay's key labels are rendered.
@@ -1692,5 +1797,56 @@ mod tests {
                 .collect()
         };
         assert_eq!(heads(&unkeyed), heads(&keyed));
+    }
+
+    /// What a relay holds is served as it was last counted (#105): its cap
+    /// from its start, and the bytes and the channels where the last count
+    /// succeeded. After a count that failed neither is there, and an old
+    /// number is not served. A node that is no relay has none of the
+    /// three. With no relay configured, no family of relays is there.
+    #[test]
+    fn what_a_relay_holds_is_served_as_last_counted_and_not_after_a_count_that_failed() {
+        let store = StoreCount::default();
+        assert_eq!(render_watched(&store, &[]), "");
+        let of = |store: &StoreCount| -> Vec<(String, String)> {
+            values(&render_watched(store, &[])).into_iter().collect()
+        };
+        let line = |name: &str, value: u64| (name.to_string(), value.to_string());
+        let max = line("cordelia_storage_max_bytes", 5000);
+        store.capped_at(5000);
+        assert_eq!(of(&store), std::slice::from_ref(&max));
+        for (used_bytes, channels) in [(0, 0), (1200, 3)] {
+            store.counted(Some(Holds {
+                used_bytes,
+                channels,
+            }));
+            assert_eq!(
+                of(&store),
+                [
+                    line("cordelia_channels_held", channels),
+                    max.clone(),
+                    line("cordelia_storage_used_bytes", used_bytes),
+                ]
+            );
+        }
+        store.counted(None);
+        assert_eq!(of(&store), [max]);
+    }
+
+    /// Each configured relay has a series by its place in the
+    /// configuration, from 1, in its order: 1 where it is connected, and 0
+    /// where it is not (#105).
+    #[test]
+    fn each_configured_relay_is_served_by_its_place_from_one() {
+        let said = render_watched(&StoreCount::default(), &[true, false, true]);
+        let series: Vec<&str> = said.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(
+            series,
+            [
+                "cordelia_relay_connected{relay=\"1\"} 1",
+                "cordelia_relay_connected{relay=\"2\"} 0",
+                "cordelia_relay_connected{relay=\"3\"} 1",
+            ]
+        );
     }
 }

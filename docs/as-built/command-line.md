@@ -37,14 +37,16 @@ See `memory-sync.md`.
 
 See `messages.md`.
 
-- `msg summary`, `msg read <id>`, `msg send`, `msg log`, `msg allow`.
+- `msg summary`, `msg read <id>`, `msg send`, `msg log`, `msg allow`; and for a menu that shows you your messages, `msg display [on|off]`, `msg log --json` and `msg mark <value>`.
 - `share <name> <key>`, `accept <key> --channel <name>`, `label <key> <label>`.
 - `subscribe [name]`, `unsubscribe [name]`, in a folder, with `--new`, `--remote`, `--agent`.
 - `shared new | list | seen | rename | anew | move | stay | drop`.
 
 What a command prints shows control characters, and others that cannot be
 seen, as escapes (`\u{1b}`), whoever chose the text: a file's name from
-another device cannot hide a line. `--json` holds each name as it is.
+another device cannot hide a line. `--json` holds each name as it is, but for
+`msg log --json`: there such characters are taken out of a name, and are
+escapes in a message's text (decision 2026-12-26 (a display), rule 2).
 
 ## `status`
 

@@ -448,6 +448,103 @@ fn log_counts_the_messages_that_were_received_and_are_gone() {
     assert_eq!(gone(t + 31 * DAY), (0, json!([])));
 }
 
+/// What names the senders of `review` and `plans` to the agent `notes` at
+/// `now`: `read` of each of the messages `ids`, `log` in the agent's folder,
+/// and `log` at a terminal, with its line of each key that wrote there.
+fn senders_named(s: &Several, ids: &[String], now: i64) -> Vec<String> {
+    let mut named: Vec<String> = Vec::new();
+    let text = |value: &Value| value.as_str().unwrap().to_string();
+    for id in ids {
+        named.push(text(&reads(s, 0, "notes", id, now).unwrap()["sender"]));
+    }
+    for terminal in [false, true] {
+        let asked = LogRequest {
+            folder: (!terminal).then(|| folder("notes")),
+            terminal,
+            mark: Vec::new(),
+        };
+        let relays = at(now).own_relays;
+        let log = log_of(&s[0].conn, &s[0].identity, &asked, &relays, now).unwrap();
+        for channel in log["channels"].as_array().unwrap() {
+            for message in channel["messages"].as_array().unwrap() {
+                named.push(text(&message["sender"]));
+            }
+            for key in channel["keys"].as_array().into_iter().flatten() {
+                named.push(text(&key["form"]));
+            }
+        }
+    }
+    named
+}
+
+/// **A sender whom the person gave no name has the one in the repository's
+/// list**, wherever a shared message names its sender: `read`, whose line an
+/// agent reads, and `log`, at a terminal and in a folder (decision 2026-10-10,
+/// property 15 and §5.3, amended 30 December 2026; cordelia-node#461). It
+/// always says whose word the name is.
+///
+/// - Only the list of the message's own channel counts. Alice writes in
+///   `review` and in `plans`, and only the list of `review` names her. Nor
+///   does a list count that names `plans` and that no yes tied to it.
+/// - The person's own name for her comes first, and then nothing is said of
+///   the list's.
+/// - Where a person decides by who a device is, nothing of the list is said.
+#[test]
+fn a_sender_with_no_name_from_you_has_the_one_in_the_channels_own_list() {
+    use crate::members_read::tests::{REPOSITORY, commit, follows_as, list_of};
+    let (s, review) = devices(1);
+    let t = s.now + 10;
+    let plans = holds(&s, 0, 8, "plans", t);
+    for channel in [&review, &plans] {
+        subscribes(&s, 0, channel, "notes", true, t);
+    }
+    let ids = [
+        id_given(&s, 0, &review, 1, "in review", t + 1),
+        id_given(&s, 0, &plans, 1, "in plans", t + 2),
+    ];
+    let now = t + 60;
+    let conn = &s[0].conn;
+    let alice = member(1).public_key();
+    let six = sharing::six_words(&alice);
+    let of_nobody = format!("({six}) with no name from you");
+    let of_the_list = format!("({six}) with no name from you, \"desk\" in the repository's list");
+    // One of each channel from `read`, one from each `log`, and her key.
+    let one_each = |first: &str, second: &str| -> Vec<String> {
+        let each = [first, second, first, second, first, first, second, second];
+        each.map(str::to_string).to_vec()
+    };
+    assert_eq!(
+        senders_named(&s, &ids, now),
+        one_each(&of_nobody, &of_nobody)
+    );
+
+    let devices = [(s.key(0), "laptop"), (alice, "desk")];
+    let list = list_of(Some((&review.id, &[])), &devices);
+    follows_as(&s, REPOSITORY, &list, &commit('a'), t);
+    // Another list names `plans`, and her by another name; the person's yes
+    // did not tie it to the channel.
+    let other = list_of(Some((&plans.id, &[])), &[(alice, "somebody")]);
+    let repository = crate::members_read::tests::OTHER;
+    follows_as(&s, repository, &other, &commit('b'), t);
+    cordelia_storage::follows::untie(conn, repository).unwrap();
+    assert_eq!(
+        senders_named(&s, &ids, now),
+        one_each(&of_the_list, &of_nobody)
+    );
+
+    // Whom a person lets in, or keeps: by the person's own names alone.
+    let held = crate::person::held(conn).unwrap().unwrap();
+    let decides = || sharing::form_to_decide(conn, &held, &s.key(0), &alice).unwrap();
+    assert_eq!(decides(), of_nobody);
+
+    crate::shared::tests::labels(&s, 0, &alice, Some("alice"), now);
+    let of_the_person = format!("({six}) \"alice\"");
+    assert_eq!(
+        senders_named(&s, &ids, now),
+        one_each(&of_the_person, &of_the_person)
+    );
+}
+
 /// The marks of shared messages are in a list of their own, `sread/`, in
 /// the person's messages channel, and cross a statement (decision
 /// 2026-10-10 §6.1): one device's agent reads, its list is written and the
@@ -474,7 +571,9 @@ fn shared_marks_have_a_list_of_their_own_and_cross_a_statement() {
         ))
     };
     assert_eq!(unread(&s, 1, "notes", t + 2), std::slice::from_ref(&id));
-    reads(&s, 0, "notes", &id, t + 2).unwrap();
+    let read = reads(&s, 0, "notes", &id, t + 2).unwrap();
+    // The route wakes the sender by this, though no list names the channel.
+    assert_eq!(read["listed"], true);
     assert!(unread(&s, 0, "notes", t + 3).is_empty());
     assert_eq!(unread(&s, 1, "notes", t + 3), std::slice::from_ref(&id));
     // Its list is written, in `sread/`; its `read/` list is not.

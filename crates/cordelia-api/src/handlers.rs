@@ -94,14 +94,28 @@ pub async fn metrics_load(state: web::Data<AppState>) -> Result<HttpResponse, Ap
 /// version that runs, when the node started (seconds since 1970, as
 /// `started` gives it), and what `/api/v1/metrics/load` serves, less each
 /// series that a relay's key labels ([`cordelia_core::load::render_unkeyed`]).
+/// Beside them, and here alone: what a relay last counted of its store, and
+/// whether each configured relay is connected, by its place in the
+/// configuration ([`cordelia_core::load::render_watched`]).
 ///
-/// **No lock.** It reads what that route does.
+/// **No lock of the database.** It reads what that route does, and two
+/// things that are each behind a lock held for a copy: the relay's last
+/// count, and the list of relays that `cordelia peers` shows.
 /// So a scrape neither waits for the node's work nor holds it up, however
 /// often it comes. Whoever can reach the listener reads the counts. The
-/// counts that need the database, such as channels held, are on
-/// `/api/v1/metrics` and `cordelia stats`.
+/// counts that need the database at each read, such as entries stored, are
+/// on `/api/v1/metrics` and `cordelia stats`.
 pub fn scrape_text(state: &AppState, started: u64) -> String {
     let version = env!("CARGO_PKG_VERSION");
+    // Connected, and not hot: a relay passes entries to each partner that
+    // is connected. The list is in the order of the configuration.
+    let connected: Vec<bool> = state
+        .relays
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|relay| relay.state == "connected")
+        .collect();
     format!(
         "# HELP cordelia_build_info The version that runs\n\
          # TYPE cordelia_build_info gauge\n\
@@ -109,8 +123,9 @@ pub fn scrape_text(state: &AppState, started: u64) -> String {
          # HELP cordelia_start_time_seconds When the node started, in seconds since 1970\n\
          # TYPE cordelia_start_time_seconds gauge\n\
          cordelia_start_time_seconds {started}\n\
-         {}",
-        cordelia_core::load::render_unkeyed(&state.load, state.db.times(), state.ran())
+         {}{}",
+        cordelia_core::load::render_unkeyed(&state.load, state.db.times(), state.ran()),
+        cordelia_core::load::render_watched(&state.load.store, &connected),
     )
 }
 
@@ -157,7 +172,6 @@ pub(crate) async fn metrics_with(
     let db_path = state.home_dir.join("cordelia.db");
     let storage_bytes = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
 
-    let sync_errors = state.sync_error_count();
     let peers_hot = state.peers_hot.load(std::sync::atomic::Ordering::Relaxed);
     let peers_warm = state.peers_warm.load(std::sync::atomic::Ordering::Relaxed);
     let now = chrono::Utc::now().timestamp();
@@ -214,10 +228,6 @@ pub(crate) async fn metrics_with(
          # HELP cordelia_storage_bytes Total storage used by SQLite database\n\
          # TYPE cordelia_storage_bytes gauge\n\
          cordelia_storage_bytes {storage_bytes}\n\
-         \n\
-         # HELP cordelia_sync_errors_total Cumulative replication sync errors\n\
-         # TYPE cordelia_sync_errors_total counter\n\
-         cordelia_sync_errors_total {sync_errors}\n\
          \n\
          # HELP cordelia_peers_hot Number of peers in Hot state\n\
          # TYPE cordelia_peers_hot gauge\n\

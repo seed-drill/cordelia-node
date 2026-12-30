@@ -726,6 +726,95 @@ mod tests {
         assert!(text.contains("cordelia_connections_open 0\n"), "{text}");
     }
 
+    /// The relays of a configuration, by their hosts, each with its key and
+    /// its state, as the P2P loop publishes them.
+    fn relays_set_up(of: &[(&str, &str, &str)]) -> Vec<crate::state::RelaySnapshot> {
+        of.iter()
+            .map(|(host, key, state)| crate::state::RelaySnapshot {
+                host: host.to_string(),
+                key: Some(key.to_string()),
+                state: state.to_string(),
+                unreachable_secs: None,
+                last_tried_secs: None,
+                error: None,
+                another_version: false,
+                tried: Default::default(),
+                connection: None,
+            })
+            .collect()
+    }
+
+    /// What the metrics listener serves takes no lock of the database
+    /// (#105): while this test holds the node's lock on it, a scrape on
+    /// another thread returns, with what the relay last counted of its
+    /// store and with its partners.
+    #[test]
+    fn a_scrape_takes_no_lock_of_the_database() {
+        let state = node();
+        state.load.store.capped_at(5000);
+        state.load.store.counted(Some(cordelia_core::load::Holds {
+            used_bytes: 1200,
+            channels: 3,
+        }));
+        *state.relays.write().unwrap() =
+            relays_set_up(&[("one.example:9474", "cordelia_pk1one", "connected")]);
+        let _db = state.db.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reading = state.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::handlers::scrape_text(&reading, 7));
+        });
+        let text = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the scrape did not return while the database's lock was held");
+        for line in [
+            "cordelia_start_time_seconds 7\n",
+            "cordelia_storage_used_bytes 1200\n",
+            "cordelia_storage_max_bytes 5000\n",
+            "cordelia_channels_held 3\n",
+            "cordelia_relay_connected{relay=\"1\"} 1\n",
+        ] {
+            assert!(text.contains(line), "{line} not in {text}");
+        }
+    }
+
+    /// A scrape says of each configured relay whether it is connected, in
+    /// the order of the configuration and by its place there (#105). Only
+    /// the state "connected" is 1. No line names a relay by its key or its
+    /// host. And a node that counted no store, as a device, serves no
+    /// series of one.
+    #[test]
+    fn a_scrape_says_which_relays_are_connected_and_names_none() {
+        let state = node();
+        *state.relays.write().unwrap() = relays_set_up(&[
+            ("one.example:9474", "cordelia_pk1one", "unreachable"),
+            ("two.example:9474", "cordelia_pk1two", "connected"),
+            ("three.example:9474", "cordelia_pk1three", "connecting"),
+            ("four.example:9474", "cordelia_pk1four", "wrong key"),
+            ("two.example:9474", "cordelia_pk1two", "same relay"),
+            ("six.example:9474", "cordelia_pk1six", "connected"),
+        ]);
+        let text = crate::handlers::scrape_text(&state, 7);
+        let said: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("relay=\""))
+            .collect();
+        let expected: Vec<String> = [0, 1, 0, 0, 0, 1]
+            .iter()
+            .enumerate()
+            .map(|(at, value)| format!("cordelia_relay_connected{{relay=\"{}\"}} {value}", at + 1))
+            .collect();
+        assert_eq!(said, expected);
+        for line in text.lines() {
+            for named in ["cordelia_pk1", "example", "9474"] {
+                assert!(!line.contains(named), "{named} in {line}");
+            }
+            for of_a_store in ["cordelia_storage_", "cordelia_channels_held"] {
+                assert!(!line.contains(of_a_store), "{line}");
+            }
+        }
+    }
+
     /// The route is answered while the node is held up, as every GET is;
     /// it says the lock's waits and holds by kind and every counter, each
     /// as it moved (decision 2026-10-22 §1.2, §7.3).

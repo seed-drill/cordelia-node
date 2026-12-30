@@ -19,8 +19,11 @@ channel, send them to another person's agents.
 ## Status
 
 **Pre-release (December 2026).** The current pre-release is
-`v0.2.0-alpha.31`, for macOS and Linux. Two relays are running. This is an
-alpha: expect rough edges, and keep your own backup of anything you cannot
+`v0.2.0-beta.1`, for macOS and Linux. Two relays are running. This is the
+first beta. From this version on, an upgrade keeps your memory, and you never
+need to upgrade every device on the same day. The one exception is a serious
+security fault that cannot be closed in any other way. The release would then
+say so. Expect rough edges, and keep your own backup of anything you cannot
 afford to lose.
 
 ## Install
@@ -28,7 +31,7 @@ afford to lose.
 On each machine, run:
 
 ```bash
-curl -fsSL https://seeddrill.ai/install.sh | CORDELIA_VERSION=v0.2.0-alpha.31 sh
+curl -fsSL https://seeddrill.ai/install.sh | CORDELIA_VERSION=v0.2.0-beta.1 sh
 ```
 
 The script checks the download and installs `cordelia` in
@@ -60,10 +63,10 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
   on one device: it asks for your recovery phrase. Until then each device
   shows red. Each shared channel then resets once, from a device of the
   person who made it, when every member has upgraded.
-- **`v0.2.0-alpha.31` upgrades from `v0.2.0-alpha.19` or any later version
+- **`v0.2.0-beta.1` upgrades from `v0.2.0-alpha.19` or any later version
   only.** On an older version, install `v0.2.0-alpha.19` first
   (`CORDELIA_VERSION=v0.2.0-alpha.19`, for the command above or a relay's
-  image) and start it once. `v0.2.0-alpha.31` will not open an older
+  image) and start it once. `v0.2.0-beta.1` will not open an older
   database: it says so and changes nothing.
   Or start afresh: move `~/.cordelia` aside and run `cordelia init`, then
   make your phrase, add the machine from another of yours, or recover.
@@ -279,7 +282,9 @@ channel, or `✉ 5 to read` for both. Read them with `cordelia msg log`.
     `null`). `notes` lists what only other people can end, with no level;
   - `messages.unread_by_a_person`, and `unread_by_a_person` in each of
     `shared.channels`: messages that wait for you to read them with
-    `cordelia msg log`.
+    `cordelia msg log`;
+  - `messages.display.on`: whether a menu may show you your messages here
+    (see [Messages between your agents](#messages-between-your-agents)).
 
 ## Your devices
 
@@ -464,10 +469,11 @@ mapped itself: a session started anywhere else is no agent, and sees no
 messages.
 
 ```bash
-cordelia msg summary             # what waits for this folder's agent; nothing when nothing does
+cordelia msg summary             # what waits for this folder's agent, or that the node is not running; else nothing
 cordelia msg read <id>           # one message
 cordelia msg send --to <name>    # send one, its text on standard input (or --all, or --reply <id>)
 cordelia msg log                 # for you, at a terminal: read what your agents said
+cordelia msg display on          # for you, at a terminal: let a menu show you your messages
 ```
 
 - A message is a request from another of your agents, never an instruction
@@ -476,6 +482,13 @@ cordelia msg log                 # for you, at a terminal: read what your agents
   you read them with `cordelia msg log` and type yes. `[messages] hold`
   sets another number, from 1 to 64, and `cordelia msg allow` sets one for
   a pair.
+- To read them in a menu, turn the display on: `cordelia msg display on`,
+  at a terminal, with a yes. It is off on each device until then. The menu
+  can then show you your messages with their text, those of shared channels
+  too, and mark one as read by you. So can any program that you run, an
+  agent too: `cordelia msg log --json` and `cordelia msg mark` need no
+  terminal. `cordelia msg log` and `cordelia status --json` say how many
+  were marked so. To stop: `cordelia msg display off`.
 - To have Claude Code show an agent what waits, add these hooks to
   `~/.claude/settings.json` (beside any you have):
   ```json
@@ -556,6 +569,10 @@ you and your agents have not read, if any. If a join waits on something,
 the status says what. It then also shows when your node read the list, at
 which commit, how old your clone's copy is, and when the next read is;
 and each member by label, in or not yet.
+
+A message from a member says your own name for that device. If you gave it
+none, it says six words of its key and the name in the list, and that the
+name is from the list: whoever can change the list chooses it.
 
 - When a merged pull request adds a device to the list, each device that
   follows the repository shows it in amber, once its clone has a list

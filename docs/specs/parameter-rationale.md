@@ -2342,6 +2342,13 @@ disk, each of a channel whose time kept was two hours old: a proof's hold
 of the lock went from a mean of 517 µs (at most 31 ms) to 10 µs (at most
 0.2 ms), and the one write of the 2,000 uses held it for about 6 ms.
 
+**The count for the metrics listener** (#105) is made in the same hold,
+also where there is no use to write. So a figure of what a relay holds is at
+most this old, and needs no timer of its own. It reads a table with one row
+for each channel. Measured on a release build with the database on disk, it
+took 0.3 ms with 10,000 channels (at most 1.4 ms of 500 counts), and 5.6 ms
+with 100,000.
+
 #### RELAY_CHECKPOINT_INTERVAL_SECS = 1, RELAY_CHECKPOINT_LOG_PAGES = 1000, RELAY_LOG_KEPT_BYTES = 64 MiB
 
 **Rationale:** A relay's store is in SQLite's write-ahead mode. SQLite's
@@ -3200,7 +3207,9 @@ own key, and a reader takes from them only what that key signed.
 #### AGENT_MESSAGE_PERSON_PREFIX = `person/`, AGENT_MESSAGE_PAIR_BOUNDS_PREFIX = `hold/`
 
 **Rationale:** The first parts of the names of a device's two lists of what
-a person did at a terminal ([decision 2026-10-25](../decisions/2026-10-25-a-persons-hold-on-messages.md),
+a person did at a terminal, or marked at a display that they turned on
+([decision 2026-12-26](../decisions/2026-12-26-messages-in-a-display.md),
+rule 3) ([decision 2026-10-25](../decisions/2026-10-25-a-persons-hold-on-messages.md),
 rules 1 and 2): `person/` and the device's key for its list of what a
 person read on it, and `hold/` and the key for its list of the bounds a
 person set on it. With a key, `person/` is 77 bytes, the longest name that
@@ -3404,6 +3413,16 @@ set in the last week.
 line; a subject of at most 80 Unicode scalar values; and an agent's name of
 at most 48, which is `github.com/` and an owner and a repository of usual
 lengths. The whole name is in `log`'s JSON. No measurement behind them yet.
+
+#### AGENT_MESSAGE_DISPLAY_SCHEMA = 1
+
+**Rationale:** The `schema` of the object that `cordelia msg log --json`
+prints ([decision 2026-12-26](../decisions/2026-12-26-messages-in-a-display.md),
+section 2). A display is a program of its own, which is not updated with the
+node. So it needs to know when a field went away or came to mean something
+else: the number goes up then, and a display that knows only a lower one
+shows no message, and says that it is too old. It stays where a field is
+added, which a display passes over.
 
 #### AGENT_MESSAGE_SUMMARY_WAIT_MS = 100
 
@@ -4190,7 +4209,7 @@ uses that number now. A monitoring host reads the metrics listener.
 **Rationale:** it is off by default. The operator sets its address and
 port (`[metrics] listen`, or `CORDELIA_METRICS_LISTEN`), so there is no
 number to choose here. Its one route, `GET /metrics`, needs no token and
-serves the counts that need no lock, less each series that a relay's key
+serves the counts that need no database, less each series that a relay's key
 labels. Whoever can reach that address reads the counts, so bind it to
 loopback, or to a network the operator trusts.
 

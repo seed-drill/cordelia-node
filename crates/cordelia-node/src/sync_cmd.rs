@@ -726,19 +726,7 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                 if let MapStep::UnmapFirst(mapped) = map_step(&request, &home_dir, &mappings) {
                     return Err(unmap_first(&mapped));
                 }
-                // A device that comes to sync a name carries it first,
-                // before this is answered: so it waits for as long as
-                // that may take (decision 2026-10-04 §7.3).
-                let settings = api_post_within(
-                    config_path,
-                    "/api/v1/sync/map",
-                    serde_json::json!({
-                        "folder": request.folder,
-                        "name": request.name,
-                        "home": request.home,
-                    }),
-                    Some(carry_cmd::MAP_WAITS),
-                )?;
+                let settings = maps(config_path, &request)?;
                 // Claude Code keeps one memory for a repository, shared by
                 // its folders and worktrees: a folder of one maps the
                 // repository, and the line says so.
@@ -912,12 +900,12 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
                 // Mapping it is also what turns the setting on, in one
                 // step.
                 let name = before["home_name"].as_str().unwrap_or(HOME_NAME);
-                api_post(
-                    config_path,
-                    "/api/v1/sync/map",
-                    serde_json::json!({ "folder": home_dir, "name": name, "home": true }),
-                )
-                .map_err(|e| {
+                let request = cordelia_api::types::SyncMapRequest {
+                    folder: home_dir.clone(),
+                    name: name.into(),
+                    home: true,
+                };
+                maps(config_path, &request).map_err(|e| {
                     anyhow::anyhow!(
                         "home memory was not mapped as {}: {e}\nTo map it under a name: \
                          cordelia sync map ~ <name> --home",
@@ -950,6 +938,27 @@ pub(crate) fn cmd_sync(config_path: &str, what: SyncCommand) -> anyhow::Result<(
         SyncCommand::Exclude { .. } | SyncCommand::Include { .. } => return Ok(()),
     }
     print_sync_scope(config_path, since)
+}
+
+/// Ask the node to map a folder, home memory's among them: what it holds
+/// after. A device that comes to sync a name carries it first, before the node
+/// answers, so this waits for as long as that may take (decision 2026-10-04
+/// §7.3). Each command that maps a folder asks here, so that none gives up
+/// sooner than another.
+fn maps(
+    config_path: &str,
+    request: &cordelia_api::types::SyncMapRequest,
+) -> anyhow::Result<serde_json::Value> {
+    api_post_within(
+        config_path,
+        "/api/v1/sync/map",
+        serde_json::json!({
+            "folder": request.folder,
+            "name": request.name,
+            "home": request.home,
+        }),
+        Some(carry_cmd::MAP_WAITS),
+    )
 }
 
 /// A row as it is safe to print (decision 2026-10-04 §16): each cell with
