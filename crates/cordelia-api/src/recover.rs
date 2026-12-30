@@ -2224,10 +2224,11 @@ fn looks_at_secrets(
     let not_taken: Vec<[u8; 32]> = not_taken.copied().collect();
     let mut left_out = Vec::new();
     let brought = (|| -> Result<usize, PersonError> {
-        let (mut store, mut came) = (Store::of(state), 0);
-        let mut cut_of_the_lock = Vec::new();
+        let name = SECRETS_CHANNEL_NAME;
+        let writers = native_lock::Writers::of(&db(state), Some(name))?;
         // The newest first: what it has under a name stands.
         read.sort_by_key(|generation| std::cmp::Reverse(generation.number));
+        let mut versions = Vec::new();
         for generation in &read {
             let mut was = carry::read(
                 &generation.entries,
@@ -2237,13 +2238,17 @@ fn looks_at_secrets(
             )?;
             // The native lock's, whoever signed them: the cut goes by whose opener
             // wrote them.
-            let (name, of_the_lock) = (SECRETS_CHANNEL_NAME, &mut was.versions);
-            native_lock::by_the_writer(store.held(), name, generation, of_the_lock, |_| true)?;
-            for version in &was.versions {
+            writers.adds(generation, &mut was.versions, |_| true);
+            versions.push((was.versions, Rule::Counts(generation.change)));
+        }
+        let (mut store, mut came) = (Store::of(state), 0);
+        let mut cut_of_the_lock = Vec::new();
+        for (versions, rule) in &versions {
+            for version in versions {
                 // As at any removal: what is no secret's name goes with its maker,
                 // but for what the native lock judges by what it says itself.
                 if SecretName::of(&version.name).is_err()
-                    && !native_lock::is_of(SECRETS_CHANNEL_NAME, version)
+                    && !native_lock::is_of(name, version)
                     && crate::secret_devices::goes_with(version, &not_taken)
                 {
                     continue;
@@ -2251,9 +2256,9 @@ fn looks_at_secrets(
                 let brought = carry::bring_by_word(
                     store.held(),
                     &state.identity,
-                    SECRETS_CHANNEL_NAME,
+                    name,
                     version,
-                    Rule::Counts(generation.change),
+                    *rule,
                     &to_look.takes,
                     native_lock::When::of(state),
                 )?;

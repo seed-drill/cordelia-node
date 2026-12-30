@@ -1055,6 +1055,7 @@ pub async fn carry_name(
         said.any(|read| matches!(read, Some("whole" | NOT_HELD)))
     };
     let all_were_read = generations.iter().all(was_read);
+    let writers = native_lock::Writers::of(&db(state), Some(name))?;
     for generation in generations {
         done.read_all &= generation.read_all();
         let mut was = carry::read(
@@ -1063,10 +1064,7 @@ pub async fn carry_name(
             generation.number,
             counts,
         )?;
-        let of_the_lock = &mut was.versions;
-        native_lock::by_the_writer(&db(state), name, &generation, of_the_lock, |by| {
-            by.is_none_or(counts)
-        })?;
+        writers.adds(&generation, &mut was.versions, |by| by.is_none_or(counts));
         let other_keys = was.signed_by(|key| !counts(key));
         done.by_other_keys += other_keys;
         done.swept += generation.swept;
@@ -1230,6 +1228,7 @@ pub(crate) fn newest_read_in(
     read: &[Generation],
     keys: &[[u8; 32]],
 ) -> Result<Vec<ReadIn>, PersonError> {
+    let writers = native_lock::Writers::of(conn, Some(name))?;
     let mut all: Vec<(Version, Option<carry::Generation>)> = Vec::new();
     for generation in read {
         let was = carry::read(
@@ -1239,9 +1238,9 @@ pub(crate) fn newest_read_in(
             |key| keys.contains(key),
         )?;
         let mut versions = was.versions;
-        native_lock::by_the_writer(conn, name, generation, &mut versions, |by| {
+        writers.adds(generation, &mut versions, |by| {
             by.is_some_and(|by| keys.contains(by))
-        })?;
+        });
         all.extend(versions.into_iter().map(|v| (v, generation.change)));
     }
     let newest = carry::newest(all.iter().map(|(version, _)| version.clone()).collect());

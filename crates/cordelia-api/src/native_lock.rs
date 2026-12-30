@@ -448,6 +448,7 @@ fn stands_by(phrase_key: &[u8; 32], name: &str, value: &Value) -> Option<Option<
 pub(crate) struct Writers(Option<[u8; 32]>);
 
 impl Writers {
+    /// `name` is the channel's.
     pub(crate) fn of(conn: &Connection, name: Option<&str>) -> Result<Self, PersonError> {
         let held = match name {
             Some(SECRETS_CHANNEL_NAME) => held(conn)?,
@@ -461,6 +462,38 @@ impl Writers {
         let phrase_key = self.0.as_ref()?;
         let inside = entry.open(secret).ok()?;
         writer(phrase_key, &inside.name, &inside.value)
+    }
+
+    /// Add to `versions`, which a command or a recovery read in the change `read` by
+    /// the signers of the entries, what stands there under the lock's names **whoever
+    /// signed the entry.** `takes` says whether it is wanted, by the device whose
+    /// opener wrote it: `None` for an opener's record, and for what the phrase wrote.
+    ///
+    /// At a change the first device to carry a value signs it, and the others hold
+    /// theirs back. So the only entry of an honest value can be that of a thief, and
+    /// the only entry of his that of an honest device.
+    ///
+    /// It checks signatures, for thousands of entries where a thief wrote them, and
+    /// needs no store for it.
+    pub(crate) fn adds(
+        &self,
+        read: &Generation,
+        versions: &mut Vec<Version>,
+        takes: impl Fn(Option<&[u8; 32]>) -> bool,
+    ) {
+        let Some(phrase_key) = &self.0 else {
+            return;
+        };
+        for one in also_there(&read.entries, &read.secret, read.number, |_| true, None) {
+            let is_it = |it: &Version| it.name == one.name && it.value == one.value;
+            if versions.iter().any(is_it) {
+                continue;
+            }
+            let stands = stands_by(phrase_key, &one.name, &one.value);
+            if stands.is_some_and(|by| takes(by.as_ref())) {
+                versions.push(one);
+            }
+        }
     }
 }
 
@@ -727,36 +760,6 @@ pub(crate) fn brought(
     }
     lock.settles(conn, identity, &slot, when.now)?;
     Ok(Some(Brought::Carried))
-}
-
-/// Add to `versions`, which a command or a recovery read in the change `read` of the
-/// channel of `name` by the signers of the entries, what stands there under the
-/// lock's names **whoever signed the entry.** `takes` says whether it is wanted, by
-/// the device whose opener wrote it: `None` for an opener's record, and for what the
-/// phrase wrote.
-///
-/// At a change the first device to carry a value signs it, and the others hold theirs
-/// back. So the only entry of an honest value can be that of a thief, and the only
-/// entry of his that of an honest device.
-pub(crate) fn by_the_writer(
-    conn: &Connection,
-    name: &str,
-    read: &Generation,
-    versions: &mut Vec<Version>,
-    takes: impl Fn(Option<&[u8; 32]>) -> bool,
-) -> Result<(), PersonError> {
-    let Some(held) = held(conn)?.filter(|_| name == SECRETS_CHANNEL_NAME) else {
-        return Ok(());
-    };
-    let phrase_key = held.following.phrase_key;
-    for one in also_there(&read.entries, &read.secret, read.number, |_| true, None) {
-        let is_it = |it: &Version| it.name == one.name && it.value == one.value;
-        let stands = stands_by(&phrase_key, &one.name, &one.value);
-        if stands.is_some_and(|by| takes(by.as_ref())) && !versions.iter().any(is_it) {
-            versions.push(one);
-        }
-    }
-    Ok(())
 }
 
 /// A value that the cut kept out of a recovery, since the opener of a device that it
