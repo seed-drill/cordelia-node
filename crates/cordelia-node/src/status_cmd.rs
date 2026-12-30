@@ -527,11 +527,13 @@ pub(crate) fn node_lines(
     }
     // What is said of messages, together: agents held for their person,
     // then each bound a person set for a pair that is in force, and is not
-    // the usual hold (decision 2026-10-25, rule 4).
+    // the usual hold (decision 2026-10-25, rule 4), and that the display is
+    // on (decision 2026-12-26 (a display), rule 5).
     if let Some(held) = messages_held(&status.facts) {
         lines.push(messages_line(&held.says));
     }
     lines.extend(msg_cmd::status_bound_lines(&live["messages"], now));
+    lines.extend(msg_cmd::status_display_line(&live["messages"]));
     // Last, each repository this device follows, with its lines, its
     // ambers among them (decision 2026-11-06 (joining), rule 7): one line
     // where it is in step.

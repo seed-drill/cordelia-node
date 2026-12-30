@@ -1409,6 +1409,48 @@ fn log_prints_a_shared_body_only_at_a_terminal() {
     assert!(!again.contains("walrus-body"), "{again}");
 }
 
+/// A menu's path, by the commands (decision 2026-12-26 (a display), rules 2
+/// and 3): `msg log --json` gives what another person's agent wrote, and `msg
+/// mark` is given the `mark` of one message as it stands there. That message
+/// is gone from the next read, and the other one is still in it.
+#[test]
+fn a_shared_message_is_marked_by_the_value_that_a_display_was_given() {
+    let two = Shared2::new();
+    let all = two.all();
+    for body in ["walrus one", "walrus two"] {
+        sends_into(&all, &two.bob, &two.bob_dir, "review-with-alice", &[], body);
+    }
+    let mut at = two.alice.at_terminal(&["msg", "display", "on"]);
+    at.says("Type yes to turn it on: ").types("yes");
+    at.done();
+    let read = || -> Vec<serde_json::Value> {
+        let said = msg_in(&two.alice, &two.alice_dir, &["log", "--json"], b"");
+        assert!(said.status.success(), "{}", err_of(&said));
+        let read: serde_json::Value = serde_json::from_slice(&said.stdout).unwrap();
+        let channel = &read["shared"]["channels"][0];
+        assert_eq!(channel["name"], "design-review", "{read}");
+        channel["messages"].as_array().unwrap().clone()
+    };
+    let given = wait_for("both messages are given", &all, 180, || {
+        Some(read()).filter(|given| given.len() == 2)
+    });
+    assert!(given.iter().all(|one| one["whose"] == "another_person"));
+    let first = given
+        .iter()
+        .find(|one| one["body"] == "walrus one")
+        .unwrap();
+    let value = first["mark"].as_str().unwrap();
+    let marked = msg_in(&two.alice, &two.alice_dir, &["mark", value], b"");
+    assert_eq!(err_of(&marked), "");
+    assert_eq!(
+        out_of(&marked),
+        "Marked 1 message of a shared channel as read by you, on this device alone.\n"
+    );
+    let left = read();
+    let left: Vec<&serde_json::Value> = left.iter().map(|one| &one["body"]).collect();
+    assert_eq!(left, ["walrus two"]);
+}
+
 /// No shared message reaches a memory folder, local history or any file
 /// outside the node's data directory (decision 2026-10-10 property 3,
 /// T23): bodies with words that nothing else says, sent by Bob's agent and
