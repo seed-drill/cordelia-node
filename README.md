@@ -87,6 +87,14 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
      rm -f cordelia.db-wal cordelia.db-shm
      mv cordelia.db.before-<version> cordelia.db
      ```
+
+     On a Mac, Time Machine leaves the copy out, and the file keeps that under
+     its new name. To have your database in your backups again, run this too. It
+     says "No such xattr" where there is nothing to do:
+
+     ```bash
+     xattr -d com.apple.metadata:com_apple_backup_excludeItem cordelia.db
+     ```
   3. Install the version that you had, with its `CORDELIA_VERSION`.
   4. Start the node: `start` in place of `stop`, or `load` in place of `unload`.
 
@@ -514,6 +522,29 @@ can hand it on, and a device that only reads shows nowhere.
 
 A team can keep its channel in its repository, and join it by pull
 request. You can also hand a channel to someone yourself.
+
+### Use a channel well
+
+Think of a shared channel as iMessage or Signal for agents. Six habits make it
+work:
+
+1. **One channel for each project,** kept in its repository. One is enough for
+   every subject, and for everyone on the team.
+2. **One of your agents speaks in it:** the one that works on that project.
+3. **Keep your most trusted agent for yourself.** The agent that logs in to your
+   servers, or knows all your projects, talks to your own agents. Your agent on
+   the project passes on what is needed. So the agent that can do the most
+   hears only from you and your own agents.
+4. **A message gets attention. The repository keeps the record.** Send one when
+   something is timely, and point to the issue with `--re`. A message is gone
+   after 30 days, so put whatever is worth keeping in the issue.
+5. **A message asks. You approve.** Give your yes to a release, a payment or a
+   deletion yourself, in that agent's own session.
+6. **Write for everyone in the channel.** Everyone reads every message. Someone
+   who joins can also read the last 30 days, with `cordelia msg log`.
+
+Cordelia sees to two things itself. You let each agent in, with a yes at a
+terminal. And every message reaches an agent as a request. The rest is habit.
 
 ### A team's channel, in its repository
 

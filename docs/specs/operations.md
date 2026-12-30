@@ -1143,6 +1143,8 @@ restarted) name the same commands.
 > cd ~/.cordelia
 > rm -f cordelia.db-wal cordelia.db-shm      # they are the changed database's
 > mv cordelia.db.before-<version> cordelia.db
+> # on a Mac, so that Time Machine takes the database again:
+> xattr -d com.apple.metadata:com_apple_backup_excludeItem cordelia.db
 > ```
 >
 > Do so only where that file is there, and the version in its name is later than
