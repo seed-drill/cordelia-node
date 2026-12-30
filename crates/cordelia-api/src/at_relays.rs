@@ -94,6 +94,7 @@ use cordelia_crypto::slots::slot_id;
 use cordelia_crypto::version::{self, Version};
 use cordelia_storage::arrivals;
 use cordelia_storage::at_relays::{self as kept_rows};
+use cordelia_storage::db::one_read;
 use cordelia_storage::entries;
 use cordelia_storage::meta;
 use cordelia_storage::person::{self as held_rows, State};
@@ -139,6 +140,7 @@ pub enum Stands {
 /// statement is not checked again here: whoever goes on to read a channel
 /// checks what it reads.
 pub fn stands(conn: &Connection) -> Result<Stands, PersonError> {
+    let _one = one_read(conn);
     Ok(match held_rows::person(conn)? {
         None => Stands::NoPhrase,
         Some(person) if person.state == State::Applied => {
@@ -194,6 +196,7 @@ impl Shows {
 /// What this device shows a relay. `None` where it follows no phrase: it
 /// has nothing to show.
 pub fn to_show(conn: &Connection) -> Result<Option<Shows>, PersonError> {
+    let _one = one_read(conn);
     if held_rows::person(conn)?.is_none() {
         return Ok(None);
     }
@@ -253,6 +256,7 @@ pub type Keeps = (Stands, Option<[u8; 32]>, Vec<[u8; 32]>);
 /// where any of it cannot be read: whoever compares it then takes it to
 /// have changed.
 pub fn what_it_keeps(conn: &Connection) -> Option<Keeps> {
+    let _one = one_read(conn);
     Some((
         stands(conn).ok()?,
         kept_id(conn).ok()?,
@@ -393,6 +397,7 @@ impl Own {
 /// one, and sends nothing it wrote in a pair channel (decision 2026-10-24
 /// (removal), rule 5).
 pub fn channels(conn: &Connection, identity: &NodeIdentity) -> Result<Vec<Own>, PersonError> {
+    let _one = one_read(conn);
     if stands(conn)? != Stands::Applied {
         return Ok(Vec::new());
     }
@@ -521,6 +526,7 @@ pub fn messages_channel(conn: &Connection) -> Result<Option<[u8; 32]>, PersonErr
 /// ([`crate::names::is_a_name`]), is passed over (decision 2026-10-04
 /// §16).
 pub fn listed(conn: &Connection, most: usize) -> Result<Vec<Own>, PersonError> {
+    let _one = one_read(conn);
     if stands(conn)? != Stands::Applied {
         return Ok(Vec::new());
     }
@@ -1443,6 +1449,7 @@ pub fn to_send(
     most: Most,
     again: bool,
 ) -> Result<Batch, PersonError> {
+    let _one = one_read(conn);
     let mut batch = Batch {
         which,
         items: Vec::new(),

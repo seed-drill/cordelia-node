@@ -183,6 +183,7 @@ use cordelia_network::messages::{
 use cordelia_network::rate_limit::RateCounter;
 use cordelia_network::{codec, transport};
 use cordelia_storage::acts::TypedKey;
+use cordelia_storage::db::one_read;
 use cordelia_storage::person::State;
 use cordelia_storage::relay::NO_MARK;
 use rusqlite::Connection;
@@ -1534,6 +1535,7 @@ impl Leave {
         dealt()?;
         let (usable, request, batch, asked_from) = {
             let conn = lock(&state.db);
+            let _one = one_read(&conn);
             let usable = shared_pass::usable(&conn, channel, &relay)
                 .map_err(store)?
                 .map_err(SharedRefused::NotUsable)?;
@@ -2297,6 +2299,7 @@ impl Leave {
     /// `under` may use `link` now: there is leave, and the device keeps
     /// that entry still.
     fn may_use(&self, conn: &Connection, link: &Link, under: &[u8; 32]) -> Result<(), Refused> {
+        let _one = one_read(conn);
         self.has(conn, link).map_err(Refused::NoLeave)?;
         self.keeps(conn, under)
     }
@@ -2311,6 +2314,7 @@ impl Leave {
         if self.is_not_applied() {
             return Err(Refused::NoLeave(NoLeave::NotApplied));
         }
+        let _one = one_read(conn);
         stands_applied(conn).map_err(Refused::NoLeave)?;
         match at_relays::kept_id(conn) {
             Ok(Some(kept)) if kept == *under => Ok(()),

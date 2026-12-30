@@ -42,6 +42,7 @@ use cordelia_crypto::identity::{Holder, NodeIdentity, is_usable_public_key};
 use cordelia_crypto::share::{Card, Relays, Share, share_name};
 use cordelia_crypto::shared::{Anew, anew_name};
 use cordelia_crypto::slots::slot_id;
+use cordelia_storage::db::one_read;
 use cordelia_storage::entries;
 use cordelia_storage::shared as kept;
 use cordelia_storage::shared_sharing::{self as rows, ShareRow, TypedForChannel};
@@ -1835,6 +1836,7 @@ pub fn shares_to_push(
     identity: &NodeIdentity,
     relay: &[u8; 32],
 ) -> Result<Vec<ShareToPush>, PersonError> {
+    let _one = one_read(conn);
     let own = identity.public_key();
     let mut waiting = Vec::new();
     for row in rows::shares(conn)? {

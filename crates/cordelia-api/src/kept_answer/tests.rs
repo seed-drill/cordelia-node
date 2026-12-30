@@ -12,10 +12,25 @@ use cordelia_crypto::entry::CheckedEntry;
 use cordelia_storage::meta;
 use serde_json::{Value, json};
 
+mod parts;
+
 /// The node of Bob's desktop, who has two more devices, with a shared
 /// channel that each holds; and the removal of his tablet, which the desktop
 /// has not taken.
 fn node() -> (Data<AppState>, CheckedEntry) {
+    let (desktop, removal, now) = desktop();
+    (node_of(desktop, now), removal)
+}
+
+/// A node over the database and the key of `machine`, whose clock says `now`.
+fn node_of(machine: crate::several::Machine, now: i64) -> Data<AppState> {
+    let state = state_of(machine);
+    state.sync_control.set_now(Some(now));
+    Data::new(state)
+}
+
+/// The desktop of [`node`], the removal, and what the time is then.
+fn desktop() -> (crate::several::Machine, CheckedEntry, i64) {
     let mut s = bob(3);
     let now = s.now + 10;
     holds(&s, 0, 7, "review", now);
@@ -26,9 +41,7 @@ fn node() -> (Data<AppState>, CheckedEntry) {
     }
     let removal = s.change(0, &[0, 1], &[2]);
     let now = s.now + 20;
-    let state = state_of(s.machines.remove(1));
-    state.sync_control.set_now(Some(now));
-    (Data::new(state), removal)
+    (s.machines.remove(1), removal, now)
 }
 
 async fn said(answer: Result<HttpResponse, ApiError>) -> Value {
@@ -375,28 +388,60 @@ async fn an_error_and_an_answer_that_lacks_a_part_are_not_kept() {
 /// own; the node's loop writes where the relays stand in between. Where a
 /// status held them as it waited, none of the three would ever end
 /// ([`MadeOf::now`]). Here this test has the database, as a removal does.
+///
+/// The two waits in `kept_answer.rs` are tried: as a status asks whether the
+/// whole answer stands, and as it asks whether its parts do.
 #[test]
 fn a_status_that_waits_for_the_database_holds_up_no_one_who_has_it() {
+    holds_up_no_one(
+        |state| {
+            let runtime = tokio::runtime::Builder::new_current_thread().build();
+            runtime.unwrap().block_on(is_kept(state));
+        },
+        |state| {
+            state
+                .own_channels
+                .kept_answers()
+                .status
+                .0
+                .try_lock()
+                .is_err()
+        },
+    );
+    holds_up_no_one(
+        |state| {
+            state.own_channels.kept_answers().parts.now(state);
+        },
+        |state| {
+            state
+                .own_channels
+                .kept_answers()
+                .parts
+                .0
+                .try_lock()
+                .is_err()
+        },
+    );
+}
+
+/// `asks`, on a thread of its own, waits for the database that this has, once
+/// `has_its_turn`: and the node's loop writes meanwhile.
+fn holds_up_no_one(
+    asks: impl FnOnce(&Data<AppState>) + Send + 'static,
+    has_its_turn: impl Fn(&AppState) -> bool,
+) {
     let (state, _) = node();
     let (tx, ended) = std::sync::mpsc::channel();
     let database = state.db.lock().unwrap();
     let asks = {
         let (state, tx) = (state.clone(), tx.clone());
         std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread().build();
-            runtime.unwrap().block_on(is_kept(&state));
+            asks(&state);
             tx.send("the status").unwrap();
         })
     };
     // It has its turn, and a moment to come to where it waits.
-    while state
-        .own_channels
-        .kept_answers()
-        .status
-        .0
-        .try_lock()
-        .is_ok()
-    {
+    while !has_its_turn(&state) {
         std::thread::sleep(Duration::from_millis(1));
     }
     std::thread::sleep(Duration::from_millis(200));

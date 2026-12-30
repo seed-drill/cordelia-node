@@ -8,6 +8,7 @@
 use actix_web::{HttpRequest, HttpResponse, web};
 
 use cordelia_crypto::bech32::{HRP_X25519_PK, encode_public_key};
+use cordelia_storage::db::one_read;
 
 use crate::error::ApiError;
 use crate::held;
@@ -315,68 +316,41 @@ fn status_said(state: &crate::state::AppState, relay: bool) -> Worked<serde_json
     let peers_warm = state.peers_warm.load(std::sync::atomic::Ordering::Relaxed);
     let sync_errors = state.sync_error_count();
 
-    // What waits in a channel of the device's own, from its secret
-    // (decision 2026-10-04 §8).
-    let (outbox_waiting, mut whole) = crate::commands::channels_waiting(state);
-    // What the `shared` object reads beside the database (decision
-    // 2026-10-10 §9): the relays known by their keys, those connected, and
-    // what the shared pass said. Read before the database is held.
+    // What waits, the messages and the shared channels: a personal node keeps
+    // them while they stand (decision 2026-12-26 (what was found stands), rule
+    // 4). A relay says what waits alone.
+    let (outbox_waiting, mut whole, messages, mut shared) = match relay {
+        true => {
+            let (waiting, whole) = crate::commands::channels_waiting(state);
+            (waiting, whole, None, None)
+        }
+        false => {
+            let parts = state.own_channels.kept_answers().parts.now(state);
+            (parts.waiting, parts.whole, parts.messages, parts.shared)
+        }
+    };
+    // Each lock is let go before the database is waited for, as in `MadeOf::now`.
     let own_relays = crate::sharing::own_relays(state);
-    let connected = crate::sharing::connected_relays(state);
-    let said = state.own_channels.shared_said();
     let db = state.db.lock().unwrap();
+    let one = one_read(&db);
     let channels = channels_it_has(&db, relay);
     whole &= channels.is_ok();
     let channels = channels.unwrap_or(0);
-
-    // What a personal node that stands applied says of messages between
-    // its person's agents (decision 2026-10-09 §8): an object of its own.
-    // Of it, the command's level reads only `held_pairs`, the pairs held
-    // for their person, an amber hold (decision 2026-10-25, rule 4). A
-    // node that is held up reads nothing of its database.
-    let messages = match relay || state.held.why().is_some() {
-        true => None,
-        false => crate::messages::status_of(
+    // The repositories followed are worked out each time: every age in words
+    // that a status gives is in them.
+    if let Some(shared) = &mut shared {
+        let now = state.sync_control.now();
+        let next_read = state.own_channels.next_members_read(now);
+        whole &= crate::shared_status::add_repositories(
             &db,
             &state.identity,
-            &state.own_channels,
-            state.sync_control.now(),
-        )
-        .unwrap_or_else(|e| {
-            // So that a field which comes and goes can be explained.
-            tracing::warn!(error = %e, "the status says nothing of messages");
-            whole = false;
-            None
-        }),
-    };
-    // What it says of its shared channels (decision 2026-10-10 §9): an
-    // object of its own, apart from `messages`, absent where the device
-    // does not stand applied. Only one fact of it sets a level, and that
-    // in the command.
-    let shared = match relay || state.held.why().is_some() {
-        true => None,
-        false => {
-            let now = state.sync_control.now();
-            let beside = crate::shared_status::Beside {
-                own_relays: &own_relays,
-                connected: &connected,
-                said: &said,
-                next_read: state.own_channels.next_members_read(now),
-            };
-            match crate::shared_status::status_read(&db, &state.identity, &beside, now) {
-                Ok(Some((says, all))) => {
-                    whole &= all;
-                    Some(says)
-                }
-                Ok(None) => None,
-                Err(e) => {
-                    tracing::debug!(error = %e, "the status says nothing of shared channels");
-                    whole = false;
-                    None
-                }
-            }
-        }
-    };
+            &own_relays,
+            next_read,
+            shared,
+            now,
+        );
+    }
+    drop(one);
     drop(db);
 
     let no_relay_secs = state
@@ -422,7 +396,7 @@ fn status_said(state: &crate::state::AppState, relay: bool) -> Worked<serde_json
         "relays_of_another_version": relays_of_another_version,
     });
     if let Some(messages) = messages {
-        status["messages"] = messages.answered();
+        status["messages"] = messages;
     }
     if let Some(shared) = shared {
         status["shared"] = shared;

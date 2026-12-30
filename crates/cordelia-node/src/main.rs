@@ -4152,7 +4152,7 @@ mod tests {
         (
             "cordelia-api/src/shared_status.rs",
             include_str!("../../cordelia-api/src/shared_status.rs"),
-            &["pub fn status_of("],
+            &["pub(crate) fn status_of("],
         ),
         (
             "cordelia-api/src/following.rs",

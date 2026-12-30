@@ -40,6 +40,7 @@ use cordelia_crypto::bech32::{decode_public_key, encode_public_key};
 use cordelia_crypto::entry::{CheckedEntry, Entry};
 use cordelia_crypto::fingerprint;
 use cordelia_crypto::statement::Statement;
+use cordelia_storage::db::one_read;
 use cordelia_storage::meta;
 use cordelia_storage::person::{self as held_rows, KeptAddition, State};
 
@@ -290,7 +291,7 @@ fn folders_mapped(conn: &rusqlite::Connection) -> Result<usize, ApiError> {
 
 /// The relays that this node is connected to now, each by the address it
 /// is reached at and its node key.
-fn relays_reached(state: &AppState) -> Vec<(String, [u8; 32])> {
+pub(crate) fn relays_reached(state: &AppState) -> Vec<(String, [u8; 32])> {
     let peers = state.peers.read().unwrap_or_else(|e| e.into_inner());
     peers
         .iter()
@@ -353,6 +354,7 @@ fn waiting(state: &AppState) -> Result<Vec<serde_json::Value>, ApiError> {
     let relays = relays_reached(state);
     let named = relays_named(state);
     let conn = db(state);
+    let _one = one_read(&conn);
     let own = match relays.is_empty() {
         true => Vec::new(),
         false => crate::at_relays::channels(&conn, &state.identity).map_err(refused)?,
@@ -453,13 +455,22 @@ fn relays_reached_since(state: &AppState, now: i64) -> Vec<([u8; 32], i64)> {
 /// counted.
 pub fn channels_waiting(state: &AppState) -> (u64, bool) {
     let relays = relays_reached(state);
-    let conn = db(state);
-    let Ok(own) = crate::at_relays::channels(&conn, &state.identity) else {
+    channels_waiting_at(&db(state), &state.identity, &relays)
+}
+
+/// [`channels_waiting`], at `relays`, those reached.
+pub(crate) fn channels_waiting_at(
+    conn: &rusqlite::Connection,
+    identity: &cordelia_crypto::identity::NodeIdentity,
+    relays: &[(String, [u8; 32])],
+) -> (u64, bool) {
+    let _one = one_read(conn);
+    let Ok(own) = crate::at_relays::channels(conn, identity) else {
         return (0, false);
     };
     let (mut most, mut whole) = (0, true);
-    for (_, key) in &relays {
-        match leaving::waits_of(&conn, &state.identity, key, &own) {
+    for (_, key) in relays {
+        match leaving::waits_of(conn, identity, key, &own) {
             Ok(waits) => most = most.max(waits),
             Err(_) => whole = false,
         }
@@ -485,6 +496,7 @@ fn names_sent(state: &AppState) -> Result<serde_json::Value, ApiError> {
         .collect();
     let reached_since = relays_reached_since(state, now());
     let conn = db(state);
+    let _one = one_read(&conn);
     let names = leaving::names_to_go(&conn, &state.identity, &relays).map_err(refused)?;
     // Since when the first of what is still to go has waited: at each
     // relay, from the later of when it was stored and when that relay
@@ -585,6 +597,7 @@ fn list_said(
     let (seen, sync_on, folders, filled) = {
         let conn = db(state);
         let mut seen = look::look(&conn, &state.identity, &at, now()).map_err(refused)?;
+        let _one = one_read(&conn);
         // What the last removal reset, and whether a relay may still answer
         // for it (decision 2026-10-24 (removal), rule 23).
         seen.shared_made_anew = crate::shared_anew::made_at_the_last_removal(

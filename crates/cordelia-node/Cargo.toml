@@ -57,6 +57,8 @@ rustix = { version = "1", features = ["pty"] }
 tokio = { workspace = true, features = ["test-util"] }
 # A node started with a file size limit, as on a disk that is full.
 libc = { workspace = true }
+# What one hold of the lock runs on the database, in a test that it only reads.
+rusqlite = { workspace = true, features = ["trace"] }
 # To build a wire entry (a ByteBuf) in a test of the streams of entries.
 serde_bytes = { workspace = true }
 # What the scale test's report reads, kept in a run's folder so that the
