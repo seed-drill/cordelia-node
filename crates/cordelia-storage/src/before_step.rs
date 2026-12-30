@@ -411,13 +411,12 @@ mod tests {
             let db = as_alpha_23(dir.path(), "from before");
             drop(open_at_start(&db, true, "9.9.9").unwrap());
             let made = copy(&db).unwrap().path;
-            let said = std::process::Command::new("tmutil")
-                .arg("isexcluded")
-                .arg(&made)
-                .output()
-                .unwrap();
-            let said = String::from_utf8(said.stdout).unwrap();
-            assert!(said.starts_with("[Excluded]"), "{said}");
+            // Read back from the file. `tmutil isexcluded` would say yes of any
+            // file here: macOS leaves its folder for temporary files out of a
+            // backup, marked or not.
+            let mut read = [0u8; 128];
+            let bytes = rustix::fs::getxattr(&made, NO_BACKUP.0, &mut read[..]).unwrap();
+            assert_eq!(&read[..bytes], NO_BACKUP.1);
         }
     }
 

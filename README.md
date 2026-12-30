@@ -87,6 +87,14 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
      rm -f cordelia.db-wal cordelia.db-shm
      mv cordelia.db.before-<version> cordelia.db
      ```
+
+     On a Mac, Time Machine leaves the copy out, and the file keeps that under
+     its new name. To have your database in your backups again, run this too. It
+     says "No such xattr" where there is nothing to do:
+
+     ```bash
+     xattr -d com.apple.metadata:com_apple_backup_excludeItem cordelia.db
+     ```
   3. Install the version that you had, with its `CORDELIA_VERSION`.
   4. Start the node: `start` in place of `stop`, or `load` in place of `unload`.
 
