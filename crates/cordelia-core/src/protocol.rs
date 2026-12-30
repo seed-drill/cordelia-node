@@ -3581,8 +3581,10 @@ pub const SECRETS_ASK_AGAIN_SECS: u64 = 600;
 
 /// The most names in [`SECRETS_CHANNEL_NAME`] that a device holds, of whatever
 /// kind (rule 8). What another device writes above that is not stored: one that
-/// was taken over can sign as many as it likes.
-pub const SECRETS_HELD_MAX: usize = 1024;
+/// was taken over can sign as many as it likes. It has room for
+/// [`SECRETS_LOCKED_MAX`] names of the native lock, which have as many places
+/// again above it.
+pub const SECRETS_HELD_MAX: usize = 1024 + SECRETS_LOCKED_MAX;
 
 /// The most that goes along at a change of devices of what stands under a name
 /// that is no secret's (rule 8). Of the names of secrets [`SECRETS_MAX`] go, and
@@ -3611,7 +3613,7 @@ pub const SECRET_LOGINS_SEEN_MAX: usize = 64;
 
 /// The most places of the names of secrets that a device keeps of each key that
 /// signed them, those that it saw first (decision 2026-12-22 (secrets), rule 9).
-pub const SECRET_PLACES_SEEN_MAX: usize = 1024;
+pub const SECRET_PLACES_SEEN_MAX: usize = SECRETS_HELD_MAX;
 
 /// The most vaults that the list of one removed device shows (decision 2026-12-22
 /// (secrets), rule 9).
@@ -3724,6 +3726,12 @@ pub const SECRET_NATIVE_VALUE_MAX_BYTES: usize = 4096;
 /// The most openers that a value is sealed to, the recovery phrase among them
 /// (rules 1 and 3).
 pub const SECRET_OPENERS_MAX: usize = 8;
+
+/// The most names of the native lock that a device has places for in
+/// [`SECRETS_CHANNEL_NAME`]: the values, removed ones among them, and the
+/// openers. They are counted apart, at the door and at a change of devices, so
+/// that nothing else there pushes one out, and none of them pushes out a name.
+pub const SECRETS_LOCKED_MAX: usize = SECRETS_MAX + SECRET_OPENERS_MAX;
 
 /// How far ahead of the time that another node agreed to a date may be, in
 /// seconds (rule 4). What is dated further ahead does not count yet.
@@ -5700,14 +5708,15 @@ mod tests {
         assert_eq!(SECRETS_MAX, 128);
         assert_eq!(SECRETS_CHANNEL_NAME, ":secrets");
         assert_eq!(SECRETS_ASK_AGAIN_SECS, 600);
-        assert_eq!(SECRETS_HELD_MAX, 1024);
+        assert_eq!(SECRETS_HELD_MAX, 1160);
+        assert_eq!(SECRETS_LOCKED_MAX, 136);
         assert_eq!(SECRETS_OTHERS_CARRIED_MAX, 512);
         assert_eq!(SECRET_VAULT_NAME_MAX_BYTES, 32);
         assert_eq!(SECRET_SEGMENT_MAX_BYTES, 64);
         assert_eq!(SECRET_REFERENCE_MAX_BYTES, 512);
         assert_eq!(SECRET_ACCESSOR_MAX_BYTES, 64);
         assert_eq!(SECRET_LOGINS_SEEN_MAX, 64);
-        assert_eq!(SECRET_PLACES_SEEN_MAX, 1024);
+        assert_eq!(SECRET_PLACES_SEEN_MAX, 1160);
         assert_eq!(SECRET_VAULTS_SHOWN_MAX, 16);
         assert_eq!(SECRET_FORM_DEVICE, 1);
         assert_eq!(SECRET_DEVICE_ACCESSORS_MAX, 16);
@@ -5740,9 +5749,8 @@ mod tests {
             assert!(word == 20_793 && 2 * word < MAX_ENTRY_NAME_AND_VALUE_BYTES);
             // After a change there is room again, whatever a device that was
             // taken over wrote before it: for as many names as there can be.
-            assert!(2 * SECRETS_MAX + SECRETS_OTHERS_CARRIED_MAX + SECRETS_MAX < SECRETS_HELD_MAX);
-            // As many names as a device can have written in the channel.
-            assert!(SECRET_PLACES_SEEN_MAX == SECRETS_HELD_MAX);
+            let carried = 2 * SECRETS_MAX + SECRETS_OTHERS_CARRIED_MAX + SECRETS_LOCKED_MAX;
+            assert!(carried + SECRETS_MAX < SECRETS_HELD_MAX);
             // The names of a session are among those a device reads.
             assert!(SECRET_SESSION_NAMES_MAX <= SECRETS_MAX);
         }

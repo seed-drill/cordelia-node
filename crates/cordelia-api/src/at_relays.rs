@@ -100,6 +100,7 @@ use cordelia_storage::meta;
 use cordelia_storage::person::{self as held_rows, State};
 use cordelia_storage::relay::{Mark, NO_MARK};
 
+use crate::native_lock::When;
 use crate::person::{
     PersonError, Shown, applied_name, applied_word, followed_entry, in_one, reached_name,
 };
@@ -722,7 +723,11 @@ pub fn take_page(
     }
     if places == Places::Own {
         return in_one(conn, || {
-            let (each, read_again) = through_the_door(conn, identity, page, now)?;
+            let when = When {
+                now,
+                agreed: by_age,
+            };
+            let (each, read_again) = through_the_door(conn, identity, page, when)?;
             if read_again {
                 kept_rows::forget_places(conn)?;
             }
@@ -744,14 +749,25 @@ pub fn take_page(
         let kept = kept_rows::kept(conn, page.relay, channel)?;
         // Whether anything waits to be sent to this relay, before the
         // page: where nothing does, nothing does after it.
-        let waiting = kept_rows::last_taken(conn, channel)? > sent_from(conn, page.channel, &kept)?;
+        let before = kept_rows::last_taken(conn, channel)?;
+        let mut waiting = before > sent_from(conn, page.channel, &kept)?;
 
         // What the door has sent to each relay goes to this one too, also
         // where this is the first page that it hands of the channel.
         if !page.entries.is_empty() {
             kept_rows::sending(conn, page.relay, channel)?;
         }
-        let (each, read_again) = through_the_door(conn, identity, page, now)?;
+        let when = When {
+            now,
+            agreed: by_age,
+        };
+        let (each, read_again) = through_the_door(conn, identity, page, when)?;
+        // A value that the door had this device write again is for this relay too
+        // (decision 2026-12-22 (native lock), rule 4).
+        if page.channel.kind == Kind::Secrets {
+            let own = identity.public_key();
+            waiting |= entries::author_wrote_after(conn, channel, &own, before)?;
+        }
 
         if page.mark != NO_MARK {
             kept_rows::keep_place(conn, page.relay, channel, &page.mark, page.next)?;
@@ -779,12 +795,12 @@ fn through_the_door(
     conn: &Connection,
     identity: &NodeIdentity,
     page: &Page,
-    now: i64,
+    when: When,
 ) -> Result<(Vec<Taken>, bool), PersonError> {
     let mut each = Vec::with_capacity(page.entries.len());
     let mut read_again = false;
     for entry in page.entries {
-        let taken = take(conn, identity, entry, now)?;
+        let taken = take(conn, identity, entry, when)?;
         if let Taken::Own {
             came_to_count,
             came_to_add,

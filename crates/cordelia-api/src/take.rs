@@ -67,6 +67,7 @@ use cordelia_crypto::identity::NodeIdentity;
 use cordelia_storage::entries::{self, Outcome};
 use cordelia_storage::person::{self as held_rows, State};
 
+use crate::native_lock::{AtTheDoor, Lock, When};
 use crate::person::{
     AdditionSeen, PersonError, Shown, added_name, applied_secret, held, in_one, see_addition,
     shown, who_counts,
@@ -165,6 +166,9 @@ pub enum NotTaken {
     /// device holds nothing under, and it holds as many as it takes (decision
     /// 2026-12-22 (secrets), rule 8).
     SecretsFull,
+    /// It is of that channel, under the name of a value or of an opener, and does
+    /// not count there (decision 2026-12-22 (native lock), rule 4).
+    OfTheLock(cordelia_crypto::native_lock::Judged),
 }
 
 /// What an entry in the personal channel, under a record's name, was as a
@@ -203,13 +207,16 @@ pub enum NotRead {
 /// that key counted was refused here and not kept, whichever arrived
 /// first: the entries of a device that is being added, and a record that
 /// such a device signed.
+///
+/// Whoever hands it what a relay handed gives the time that another node agreed
+/// to as well ([`When`]): without it no value of a secret comes in.
 pub fn take(
     conn: &Connection,
     identity: &NodeIdentity,
     entry: &CheckedEntry,
-    now: i64,
+    when: impl Into<When>,
 ) -> Result<Taken, PersonError> {
-    taken_by(conn, identity, entry, now, Taker::Device)
+    taken_by(conn, identity, entry, when.into(), Taker::Device)
 }
 
 /// [`take`], for a reader that seals nothing: a recovery's look, which
@@ -226,7 +233,7 @@ pub fn take_to_read(
     entry: &CheckedEntry,
     now: i64,
 ) -> Result<Taken, PersonError> {
-    taken_by(conn, identity, entry, now, Taker::Reader)
+    taken_by(conn, identity, entry, now.into(), Taker::Reader)
 }
 
 /// Who takes an entry through the door.
@@ -242,11 +249,12 @@ fn taken_by(
     conn: &Connection,
     identity: &NodeIdentity,
     entry: &CheckedEntry,
-    now: i64,
+    when: When,
     taker: Taker,
 ) -> Result<Taken, PersonError> {
+    let now = when.now;
     let taken = in_one(conn, || {
-        let taken = match taken_as_its_own(conn, identity, entry, now, taker)? {
+        let taken = match taken_as_its_own(conn, identity, entry, when, taker)? {
             Some(taken) => Some(taken),
             // Of no channel of the person's own: perhaps of a shared
             // channel, in the same transaction (decision 2026-10-10 §2.3).
@@ -307,9 +315,10 @@ fn taken_as_its_own(
     conn: &Connection,
     identity: &NodeIdentity,
     entry: &CheckedEntry,
-    now: i64,
+    when: When,
     taker: Taker,
 ) -> Result<Option<Taken>, PersonError> {
+    let now = when.now;
     let Some(held) = held(conn)? else {
         return Ok(Some(Taken::Refused(NotTaken::FollowsNoPhrase)));
     };
@@ -384,23 +393,49 @@ fn taken_as_its_own(
             tracing::warn!(error = %e, "secrets: could not note what a device used");
         }
     }
+    // A value of a secret, or an opener, goes by the native lock's one judge
+    // (decision 2026-12-22 (native lock), rule 4).
+    let lock = match &of_a_name {
+        Some((name, channel)) if name == SECRETS_CHANNEL_NAME => Some(Lock {
+            phrase_key: held.following.phrase_key,
+            secret: channel,
+            number: statement.number,
+            counting: &counting,
+        }),
+        _ => None,
+    };
     if band(entry.rev) > statement.number {
         if let Some(of) = &of_a_name {
             refused_above_the_band(conn, &own, entry, of)?;
         }
+        if let Some(lock) = &lock {
+            lock.refused(conn, identity, entry, now)?;
+        }
         return Ok(Some(Taken::Refused(NotTaken::BandAboveTheStatements)));
     }
-    if taker == Taker::Device
-        && its_name.as_deref() == Some(SECRETS_CHANNEL_NAME)
-        && !crate::secret_names::has_room(conn, &entry.channel, &entry.slot)?
-    {
-        return Ok(Some(Taken::Refused(NotTaken::SecretsFull)));
-    }
+    let lock = match (lock, &of_a_name) {
+        (Some(lock), Some(of)) => match lock.at_the_door(conn, identity, entry, when)? {
+            AtTheDoor::Takes => Some(lock),
+            AtTheDoor::Refused(why) => {
+                if is_written_by_none(entry, &of.1, statement.number) {
+                    told_once(conn, entry, of)?;
+                }
+                return Ok(Some(Taken::Refused(why)));
+            }
+            AtTheDoor::NotOurs => {
+                if !crate::secret_names::has_room(conn, &entry.channel, &entry.slot)? {
+                    return Ok(Some(Taken::Refused(NotTaken::SecretsFull)));
+                }
+                None
+            }
+        },
+        _ => None,
+    };
 
     // An entry that another key signed in the channel of a name makes
     // arrivals in its file (decision 2026-10-24 (removal), rule 7): what
     // the file held before it is read first.
-    let file = match of_a_name {
+    let file = match &of_a_name {
         Some(of) => {
             let before =
                 crate::arrivals::before(conn, &own, entry, &of.1, statement.number, &counting)?;
@@ -408,22 +443,34 @@ fn taken_as_its_own(
         }
         None => None,
     };
-    let stored = entries::store(conn, entry, now)?;
+    let stored = match &lock {
+        Some(lock) => lock.stores(conn, identity, entry, now)?,
+        None => entries::store(conn, entry, now)?,
+    };
     if stored == Outcome::Stored
         && let Some((of, before)) = file
     {
         let link = statement.link()?;
-        crate::arrivals::noted_at_the_door(
-            conn,
-            &own,
-            entry,
-            &of.1,
-            &(link.number, link.hash),
-            &before,
-            now,
-        )?;
+        let generation = (link.number, link.hash);
+        match &lock {
+            Some(lock) => lock.arrives(conn, entry, &generation, &before, now)?,
+            None => crate::arrivals::noted_at_the_door(
+                conn,
+                &own,
+                entry,
+                &of.1,
+                &generation,
+                &before,
+                now,
+            )?,
+        }
         let took_its_place = before.by_its_author;
-        cannot_be_read(conn, &own, entry, &of, statement.number, took_its_place)?;
+        cannot_be_read(conn, &own, entry, of, statement.number, took_its_place)?;
+    }
+    if stored == Outcome::Stored
+        && let Some(lock) = lock
+    {
+        lock.settles(conn, identity, &entry.slot, now)?;
     }
     // A secret's name that came to stand for something else is noted with
     // this signer (decision 2026-12-22 (secrets), rule 8): a carry signs it
@@ -516,20 +563,25 @@ fn cannot_be_read(
     took_the_place: bool,
 ) -> Result<(), PersonError> {
     let (name, secret) = of;
-    let has_a_place = may_be_under(entry.rev, statement);
-    let opened = entry.open(secret);
-    if has_a_place && opened.is_ok() {
+    if may_be_under(entry.rev, statement) && entry.open(secret).is_ok() {
         return Ok(());
     }
     if took_the_place {
         crate::at_relays::sent_after_all(conn, &entry.channel, secret, &entry.slot, own, false)?;
     }
-    if !has_a_place || opened == Err(EntryError::DidNotOpen) {
+    if is_written_by_none(entry, secret, statement) {
         let file = known_here(conn, entry, name, secret)?;
         crate::planted::note(conn, &entry.author, &entry.slot, file)?;
         say_in_the_log(entry);
     }
     Ok(())
+}
+
+/// Whether no version of Cordelia writes `entry`, of the channel whose secret is
+/// `secret`, under the statement numbered `statement` (decision 2026-10-04 §2.3):
+/// it does not open, or stands at a revision that no entry may have.
+fn is_written_by_none(entry: &CheckedEntry, secret: &[u8; 32], statement: u64) -> bool {
+    !may_be_under(entry.rev, statement) || entry.open(secret) == Err(EntryError::DidNotOpen)
 }
 
 /// `entry`, of a key that counts, in the channel of the name `of` (with its
@@ -552,10 +604,20 @@ fn refused_above_the_band(
     entry: &CheckedEntry,
     of: &(String, [u8; 32]),
 ) -> Result<(), PersonError> {
-    let (name, secret) = of;
     if entry.author != *own {
-        crate::at_relays::sent_after_all(conn, &entry.channel, secret, &entry.slot, own, true)?;
+        crate::at_relays::sent_after_all(conn, &entry.channel, &of.1, &entry.slot, own, true)?;
     }
+    told_once(conn, entry, of)
+}
+
+/// The person is told which device signed `entry`, which no version of Cordelia
+/// writes and this device refused, in the channel of the name `of` (with its
+/// secret). Once: each relay hands it, and again each week.
+fn told_once(
+    conn: &Connection,
+    entry: &CheckedEntry,
+    (name, secret): &(String, [u8; 32]),
+) -> Result<(), PersonError> {
     if crate::planted::is_new(conn, &entry.author, &entry.slot, entry.rev)? {
         let file = known_here(conn, entry, name, secret)?;
         crate::planted::note_refused(conn, &entry.author, &entry.slot, entry.rev, file)?;

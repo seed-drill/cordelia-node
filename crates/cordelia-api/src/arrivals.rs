@@ -207,6 +207,48 @@ pub(crate) fn noted_at_the_door(
     Ok(())
 }
 
+/// [`noted_at_the_door`], of the value of a secret or of an opener, which the
+/// native lock judged (decision 2026-12-22 (native lock), rule 4). **It came from
+/// `from`, the device whose opener wrote it,** by its own word: not from the key
+/// that signed the entry, nor from one that its chain names. A thief can sign an
+/// honest value again, and leave the chain out. What says only what the file held
+/// is no arrival.
+pub(crate) fn noted_by_its_word(
+    conn: &Connection,
+    from: &[u8; 32],
+    entry: &CheckedEntry,
+    secret: &[u8; 32],
+    generation: &Change,
+    before: &Before,
+    now: i64,
+) -> Result<(), PersonError> {
+    let said = match &before.current {
+        Some(current) => version_of(current, secret)?.map(|version| version.value),
+        None => None,
+    };
+    if said == Some(entry.open(secret)?.value) {
+        return Ok(());
+    }
+    let its = Arrival {
+        signer: Link::signer_of(from),
+        link: None,
+        times: 1,
+    };
+    kept::note(
+        conn,
+        &entry.channel,
+        &entry.slot,
+        generation.0,
+        &generation.1,
+        now,
+        &[],
+        before.current.as_ref(),
+        Some(&entry.id()),
+        &[its],
+    )?;
+    Ok(())
+}
+
 /// The first event of a file that the cut leaves out, or what went past
 /// its bound.
 struct First<'a> {
@@ -258,6 +300,11 @@ pub(crate) fn cut_of_channel(
     slots.dedup();
     for slot in slots {
         let (events, dropped) = kept::of_file(conn, &channel, &slot)?;
+        if let Some(its) = crate::native_lock::cut_of(conn, cuts, from, &slot, (&events, &dropped))?
+        {
+            cut.extend(its.map(|its| (slot, its)));
+            continue;
+        }
         let any_key = |generation: &Change, at: i64| {
             cuts.keys().iter().any(|key| cuts.cuts(key, generation, at))
         };

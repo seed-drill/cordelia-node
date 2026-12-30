@@ -67,6 +67,7 @@ use cordelia_crypto::{derive, sha256};
 use cordelia_storage::entries::{self, Outcome};
 use cordelia_storage::meta;
 
+use crate::native_lock::{self, When};
 use crate::person::{PersonError, carried_entry, in_one};
 use crate::publish::Standing;
 
@@ -125,9 +126,9 @@ pub fn read(
     }
     let mut versions = Vec::new();
     for held in slots.values() {
-        if let Some(version) = version::current(held, secret, number, &reads)?.current {
-            versions.push(version);
-        }
+        let current = version::current(held, secret, number, &reads)?.current;
+        let also = native_lock::also_there(held, secret, number, &reads, current.as_ref());
+        versions.extend(current.into_iter().chain(also));
     }
     Ok(WasRead {
         versions,
@@ -149,12 +150,15 @@ pub fn newest(versions: Vec<Version>) -> Vec<Version> {
         let text = matches!(version.value, Value::Text(_));
         (lifted(version.rev), version.value.hash(), text)
     };
-    let mut by_name: BTreeMap<String, Version> = BTreeMap::new();
+    // Under a name of the native lock's each value: which is the newest does not
+    // go by the revision there.
+    let mut by_name: BTreeMap<(String, Option<[u8; 32]>), Version> = BTreeMap::new();
     for version in versions {
-        match by_name.get(&version.name) {
+        let name = (version.name.clone(), native_lock::apart(&version));
+        match by_name.get(&name) {
             Some(held) if rank(held) >= rank(&version) => {}
             _ => {
-                by_name.insert(version.name.clone(), version);
+                by_name.insert(name, version);
             }
         }
     }
@@ -235,9 +239,9 @@ pub fn bring(
     name: &str,
     version: &Version,
     rule: Rule,
-    now: i64,
+    when: impl Into<When>,
 ) -> Result<Brought, PersonError> {
-    bring_named(conn, identity, name, version, rule, &[], now)
+    bring_named(conn, identity, name, version, rule, &[], when.into())
 }
 
 /// [`bring`], where the person named `named`, with the phrase, as keys
@@ -251,15 +255,29 @@ fn bring_named(
     version: &Version,
     rule: Rule,
     named: &[[u8; 32]],
-    now: i64,
+    when: When,
 ) -> Result<Brought, PersonError> {
+    let now = when.now;
     in_one(conn, || {
         let standing = Standing::to_write(conn)?;
         let secret = standing.name_secret(conn, name)?;
+        let of_it = (name, version, rule);
+        if native_lock::is_of(name, version) && is_cut(conn, of_it, named, now)? {
+            return Ok(Brought::Cut);
+        }
+        let to = (&standing, &secret);
+        if let Some(brought) = native_lock::brought(conn, Some(identity), of_it, to, when)? {
+            return Ok(brought);
+        }
         if let Some(left) = left_of_the_secrets(conn, name, &standing, &secret, version)? {
             return Ok(left);
         }
-        let judging = Judging { rule, named, now };
+        let judging = Judging {
+            name,
+            rule,
+            named,
+            now,
+        };
         if let Some(left) = judged(conn, identity, &standing, &secret, version, &judging)? {
             return Ok(left);
         }
@@ -289,9 +307,9 @@ pub fn bring_by_command(
     name: &str,
     version: &Version,
     rule: Rule,
-    now: i64,
+    when: impl Into<When>,
 ) -> Result<Brought, PersonError> {
-    bring_by_word(conn, identity, name, version, rule, &[], now)
+    bring_by_word(conn, identity, name, version, rule, &[], when)
 }
 
 /// [`bring_by_command`], for the look of a recovery: the keys of `named`
@@ -306,10 +324,11 @@ pub fn bring_by_word(
     version: &Version,
     rule: Rule,
     named: &[[u8; 32]],
-    now: i64,
+    when: impl Into<When>,
 ) -> Result<Brought, PersonError> {
+    let when = when.into();
     in_one(conn, || {
-        let brought = bring_named(conn, identity, name, version, rule, named, now)?;
+        let brought = bring_named(conn, identity, name, version, rule, named, when)?;
         if brought == Brought::Carried {
             crate::names::note_brought_in(conn, name)?;
         }
@@ -362,15 +381,27 @@ pub fn would_bring(
     name: &str,
     version: &Version,
     rule: Rule,
+    agreed: Option<i64>,
 ) -> Result<Brought, PersonError> {
     let standing = Standing::to_write(conn)?;
     let secret = standing.name_secret(conn, name)?;
+    // Judged as late as any time, as below.
+    let of_it = (name, version, rule);
+    if native_lock::is_of(name, version) && is_cut(conn, of_it, &[], i64::MAX)? {
+        return Ok(Brought::Cut);
+    }
+    let to = (&standing, &secret);
+    let when = When { now: 0, agreed };
+    if let Some(would) = native_lock::brought(conn, None, of_it, to, when)? {
+        return Ok(would);
+    }
     if let Some(left) = left_of_the_secrets(conn, name, &standing, &secret, version)? {
         return Ok(left);
     }
     // Judged as late as any time: what the cut leaves out then, it leaves
     // out at any later carry.
     let judging = Judging {
+        name,
         rule,
         named: &[],
         now: i64::MAX,
@@ -421,12 +452,29 @@ pub fn later_by_its_author(
     Ok(slot.current.iter().chain(&slot.lost).any(by_them))
 }
 
-/// How a version is judged for a carry: by `rule`, with the keys of
-/// `named` not judged by the cut, at the command's own time `now`.
+/// How a version of the channel of `name` is judged for a carry: by `rule`, with
+/// the keys of `named` not judged by the cut, at the command's own time `now`.
 struct Judging<'a> {
+    name: &'a str,
     rule: Rule,
     named: &'a [[u8; 32]],
     now: i64,
+}
+
+/// Whether the cut leaves `version`, of the channel of `name`, out by `rule` at
+/// `now` ([`Rule::Counts`]), with the keys of `named` not judged by it.
+fn is_cut(
+    conn: &Connection,
+    (name, version, rule): (&str, &Version, Rule),
+    named: &[[u8; 32]],
+    now: i64,
+) -> Result<bool, PersonError> {
+    let Rule::Counts(read_in) = rule else {
+        return Ok(false);
+    };
+    let (signers, chains) = native_lock::brought_by(conn, name, version)?;
+    let (cuts, read_in) = (crate::cut::Cuts::read(conn)?, read_in.as_ref());
+    Ok(cuts.leaves_out(&signers, &version.name, &chains, read_in, now, named))
 }
 
 /// The one judgement of a version for a carry: why it is left, or `None`
@@ -440,30 +488,19 @@ fn judged(
     version: &Version,
     judging: &Judging,
 ) -> Result<Option<Brought>, PersonError> {
-    let Judging { rule, named, now } = *judging;
+    let Judging {
+        name,
+        rule,
+        named,
+        now,
+    } = *judging;
     let rev = lifted(version.rev);
     let of_a_key_that_counts = matches!(rule, Rule::Counts(_));
     if !of_a_key_that_counts && version.value == Value::Delete {
         return Ok(Some(Brought::Delete));
     }
-    if let Rule::Counts(read_in) = rule {
-        let signers: Vec<[u8; 32]> = version.entries.iter().map(|one| one.author).collect();
-        let chains: Vec<Option<&[Link]>> = version
-            .entries
-            .iter()
-            .map(|one| one.chain.as_deref())
-            .collect();
-        let cuts = crate::cut::Cuts::read(conn)?;
-        if cuts.leaves_out(
-            &signers,
-            &version.name,
-            &chains,
-            read_in.as_ref(),
-            now,
-            named,
-        ) {
-            return Ok(Some(Brought::Cut));
-        }
+    if is_cut(conn, (name, version, rule), named, now)? {
+        return Ok(Some(Brought::Cut));
     }
     let slot = standing.slot(conn, secret, &version.name)?;
     let is_it = |held: &Version| held.rev == rev && held.value == version.value;
@@ -1142,7 +1179,14 @@ mod tests {
             crate::take::take(&s[0].conn, &s[0].identity, &planted, now).unwrap();
             assert_eq!(s[0].slot(LAB, FILE).highest, Some(90));
             let rule = Rule::Counts(None);
-            let would = would_bring(&s[0].conn, &s[0].identity, LAB, &was.versions[0], rule);
+            let would = would_bring(
+                &s[0].conn,
+                &s[0].identity,
+                LAB,
+                &was.versions[0],
+                rule,
+                None,
+            );
             assert_eq!(would.unwrap(), Brought::Carried, "{how:?}");
             let brought = bring_on(&mut s, 0, &was.versions[0], rule);
             assert_eq!(brought, Brought::Carried, "{how:?}");
@@ -1156,7 +1200,7 @@ mod tests {
                 name: "own.md".into(),
                 ..was.versions[0].clone()
             };
-            let would = would_bring(&s[0].conn, &s[0].identity, LAB, &version, rule);
+            let would = would_bring(&s[0].conn, &s[0].identity, LAB, &version, rule, None);
             assert_eq!(would.unwrap(), Brought::Higher, "{how:?}");
             assert_eq!(bring_on(&mut s, 0, &version, rule), Brought::Higher);
         }

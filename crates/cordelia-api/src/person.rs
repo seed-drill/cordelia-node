@@ -3147,7 +3147,8 @@ fn come_to(
         // The names of the person's secrets, by themselves.
         let goes_now = |key: &&[u8; 32]| !leaving.removes(key);
         let removes: Vec<[u8; 32]> = statement.removed.iter().filter(goes_now).copied().collect();
-        secrets_come_along(conn, &carry, (&from, &to), &counting, &removes, &cuts)?;
+        let to_come = (&to, statement);
+        secrets_come_along(conn, &carry, (&from, to_come), &counting, &removes, &cuts)?;
         // Nothing of messages is carried (decision 2026-10-09 §9.1): what
         // the store holds of the messages channel that is left goes, as
         // every old channel's does, and what was kept of each relay for it.
@@ -3772,7 +3773,7 @@ pub(crate) fn by_itself<T>(
 fn secrets_come_along(
     conn: &Connection,
     carry: &Carry,
-    (from, to): (&Generation, &Generation),
+    (from, (to, statement)): (&Generation, (&Generation, &Statement)),
     counting: &Counting,
     removes: &[[u8; 32]],
     cuts: &crate::cut::Cuts,
@@ -3784,6 +3785,8 @@ fn secrets_come_along(
         let own = carry.identity.public_key();
         let cut = crate::arrivals::cut_of_channel(conn, &own, &old, cuts)?;
         let goes = crate::secret_names::goes_along(removes);
+        let of_the_lock = crate::native_lock::goes_along(statement);
+        let goes = |version: &Version| of_the_lock(version).unwrap_or_else(|| goes(version));
         carry.channel(conn, &old, &new, counts, goes, Some(&cut))
     })?;
     let Err(why) = carried else {
@@ -3849,7 +3852,7 @@ pub(crate) fn carried_rev(rev: u64, from: u64, to: u64) -> Option<u64> {
 }
 
 /// [`carried_entry`], at the revision `rev`.
-fn carried_entry_at(
+pub(crate) fn carried_entry_at(
     identity: &NodeIdentity,
     to: &[u8; 32],
     version: &Version,

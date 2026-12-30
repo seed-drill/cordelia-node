@@ -83,6 +83,7 @@ pub mod members_read;
 pub mod messages;
 pub mod metrics_listener;
 pub mod names;
+pub mod native_lock;
 pub mod own_read;
 pub mod person;
 pub(crate) mod planted;

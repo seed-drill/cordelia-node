@@ -3207,3 +3207,133 @@ fn a_device_of_beta_1_says_nothing_of_the_names_of_secrets() {
     }
     assert_eq!(person_of(&older)["names_not_shown"], 0);
 }
+
+/// What `device` holds as the value `github-token` of the native lock, as the
+/// phrase opens it. Its node may be running.
+fn native_value(device: &Node, phrase: &cordelia_crypto::phrase::Phrase) -> Option<String> {
+    use cordelia_crypto::native_lock::Native;
+    let db = cordelia_storage::db::open(&device.data_dir().join("cordelia.db")).unwrap();
+    let record = cordelia_api::native_lock::record(&db, NATIVE).unwrap()?;
+    let value = Native::read(&phrase.public_key().unwrap(), NATIVE, &record).unwrap();
+    let said = value.open(&phrase.opener().unwrap()).unwrap();
+    Some(String::from_utf8(said.to_vec()).unwrap())
+}
+
+const NATIVE: &str = "value/github-token";
+
+/// **A value that Cordelia keeps itself reaches every device through a relay, and
+/// what a thief puts in its place takes it from none** (decision 2026-12-22
+/// (native lock), rule 4; T35), with real nodes: each judges it by the time that
+/// the relay agreed to in the handshake. The thief has a device
+/// of the person's, and a copy of the key of the one that set the value. So the
+/// relay loses the entry that had it. The others send it again, and the thief's
+/// own device takes it back too, once it runs Cordelia as it is. The value goes
+/// along when that device is removed. No command sets one yet: the test writes in
+/// the store of a node that is stopped, as `cordelia secret set` will by its node.
+#[test]
+fn a_native_value_stays_on_every_device_whatever_a_thief_sends() {
+    use cordelia_api::native_lock::{Kept, When, keep};
+    use cordelia_crypto::entry::{Entry, Inside, Value};
+    use cordelia_crypto::identity::NodeIdentity;
+    use cordelia_crypto::native_lock::{Native, Opener, Whose, Word};
+    use cordelia_storage::entries;
+
+    let relay = relay_started();
+    let with_secrets_on = |name: &'static str| {
+        let mut device = node(name, "personal", Some(relay.p2p));
+        configured(&device, "[secrets]\nenabled = true\n");
+        device.start();
+        wait_for("healthy", &[&device], 30, || healthy(&device));
+        device
+    };
+    let mut laptop = with_secrets_on("laptop");
+    let words = makes_a_phrase(&laptop, "laptop");
+    let desktop = with_secrets_on("desktop");
+    common::adds(&laptop, &desktop, "desktop");
+    let mut tablet = with_secrets_on("tablet");
+    common::adds(&laptop, &tablet, "tablet");
+    let phrase = cordelia_crypto::phrase::Phrase::parse(&words).unwrap();
+    let of = |device: &Node| {
+        let data = device.data_dir();
+        (
+            cordelia_storage::db::open(&data.join("cordelia.db")).unwrap(),
+            NodeIdentity::from_file(&data.join("identity.key")).unwrap(),
+        )
+    };
+
+    laptop.stop();
+    let (db, own) = of(&laptop);
+    let now = chrono::Utc::now().timestamp();
+    let when = When {
+        now,
+        agreed: Some(now),
+    };
+    let (signing, by_phrase) = (phrase.signing_key().unwrap(), phrase.opener().unwrap());
+    let date = now as u64;
+    let its_word = Word::by(&signing, date, Whose::ThePhrase, &by_phrase.public_key());
+    let of_the_phrase = Opener::record(&its_word, &by_phrase).unwrap();
+    let to = [Opener::read(&signing.public_key(), "opener/phrase", &of_the_phrase).unwrap()];
+    let (opener, keeper) = (NodeIdentity::generate().unwrap(), 1);
+    let key = own.public_key();
+    let word = Word::by(
+        &signing,
+        date,
+        Whose::Device { key, keeper },
+        &opener.public_key(),
+    );
+    let value = Native::set(&opener, &word, NATIVE, date, VALUE.as_bytes(), &to).unwrap();
+    for (name, record) in [("opener/phrase", of_the_phrase), (NATIVE, value)] {
+        let kept = keep(&db, &own, name, record, when).unwrap();
+        assert_eq!(kept, Kept::Yes, "{name}");
+    }
+    let secret = cordelia_api::native_lock::channel_secret(&db).unwrap();
+    drop(db);
+    laptop.start();
+    let all = [&relay, &laptop, &desktop, &tablet];
+    for device in [&desktop, &tablet] {
+        wait_for("the value is there", &all, 90, || {
+            native_value(device, &phrase).filter(|said| said == VALUE)
+        });
+    }
+
+    // The tablet's store is given junk that the laptop's key signed, and so sends
+    // it. The relay keeps that in the place of the laptop's own.
+    tablet.stop();
+    let (db, _) = of(&tablet);
+    let inside = Inside {
+        name: NATIVE.into(),
+        value: Value::Other(b"junk".to_vec()),
+        chain: Some(Vec::new()),
+    };
+    let junk = Entry::seal(&secret, &own, 2, &inside).unwrap();
+    let junk = junk.check().unwrap();
+    let stored = entries::store(&db, &junk, now).unwrap();
+    assert_eq!(stored, entries::Outcome::Stored);
+    assert_eq!(native_value(&tablet, &phrase), None);
+    drop(db);
+    tablet.start();
+    let all = [&relay, &laptop, &desktop, &tablet];
+    wait_for("the tablet has the value again", &all, 120, || {
+        native_value(&tablet, &phrase).filter(|said| said == VALUE)
+    });
+    // The laptop wrote above what its key had signed.
+    let (db, _) = of(&laptop);
+    let mine = entries::author_entry(&db, &junk.channel, &junk.slot, &key);
+    let mine = mine.unwrap().unwrap().entry.rev;
+    assert_eq!(mine, 3);
+    drop(db);
+    for device in [&laptop, &desktop] {
+        assert_eq!(native_value(device, &phrase).as_deref(), Some(VALUE));
+        let status = device.cli(&["status"]);
+        assert!(!is_about_secrets(&status), "{status}");
+    }
+
+    let mut at = common::removes(&laptop, &key_of(&tablet), &["stays"], &words);
+    at.says("The change is made");
+    drop(at);
+    let left = [&relay, &laptop, &desktop];
+    for device in [&laptop, &desktop] {
+        has_applied(device, 2, &left);
+        assert_eq!(native_value(device, &phrase).as_deref(), Some(VALUE));
+    }
+}
