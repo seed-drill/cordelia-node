@@ -12,7 +12,7 @@
 //! 1. **the lists read** ([`lists_read`]): the list of each device of the
 //!    person's that counts, its own entry under its own name, whatever its
 //!    age; and the device's own, the list it last wrote, and its own entry
-//!    too where that is at a higher revision;
+//!    too where that is at a higher revision and says another thing;
 //! 2. **the valid acts:** an act whose signature holds and whose maker
 //!    counts, or is a removed key whose act this device took before that
 //!    key's cut time ([`Removals`]); an act of a maker that counts only
@@ -905,7 +905,7 @@ impl Computed {
 /// the personal channel of the generation applied, that device's own entry
 /// under its own list's name and no other's, whatever its age; and the
 /// device's own: the list it last wrote, and its own entry there too where
-/// that is at a higher revision. One that is a delete, in a band above the
+/// that is at a higher revision and says another thing. One that is a delete, in a band above the
 /// statement's, does not open or is no list is passed over whole.
 fn lists_read(
     conn: &Connection,
@@ -943,8 +943,12 @@ fn lists_read(
     });
     let own_entry = entry_of(own)?;
     // A higher one is of this device's life since the copy that it was put back from. The acts
-    // of both are its own, and the newest on an item decides.
-    let higher = own_entry.filter(|(rev, _)| kept.as_ref().is_none_or(|(kept, _)| rev > kept));
+    // of both are its own, and the newest on an item decides. One that says the very same is no
+    // other list: else two machines with one key would write above each other for ever.
+    let higher = own_entry.filter(|(rev, list)| {
+        let differs = |(kept, wrote): &(u64, SharedList)| rev > kept && list != wrote;
+        kept.as_ref().is_none_or(differs)
+    });
     let of_its_own = higher.into_iter().chain(kept);
     read.extend(of_its_own.map(|(_, list)| (*own, list)));
     for writer in standing.counting.keys() {

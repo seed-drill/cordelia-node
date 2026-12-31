@@ -109,18 +109,19 @@ In clear, so that every hop can check it:
 
 **An entry is named by the hash of what is signed.** There is no random ID on the wire. Where a device asks a relay for an entry, that hash is the name. An author can sign two entries at one revision, and they have two names. **Where the adapter publishes only over the entry it planned against** (the record of 2026-09-30, 4.5), **it is the version that is compared:** the text or delete, and the revision. Two entries that are one version (below) are one for that check, whichever of them a device holds.
 
-**Nothing is published before the channel was read** (added 31 December 2026). A folder publishes no edit, no delete and no merged index until its channel was fetched since the node started. The fetch is the one that a folder's first cycle waits for (section 6). The rest of the folder's cycle goes on meanwhile: it takes what the store holds, and says which files are in conflict and which hold a secret. The status says that the folder waits only where it has something to publish. The end of the fetch starts the next cycle at once.
+**Nothing is published before the channel was read** (added 31 December 2026). A folder publishes no edit, no delete and no merged index until its channel was fetched since the node started. The fetch is the one that a folder's first cycle waits for (section 6). The rest of the folder's cycle goes on meanwhile: it takes what the store holds, and says which files are in conflict and which hold a secret. The status says that the folder waits only where it has something to publish. The end of the fetch starts the next cycle at once. Where the 30 seconds for another relay end the wait, the next cycle comes within five seconds.
 
 - **Why.** A person can put `~/.cordelia` back from a copy of their own, as after an upgrade that they take back. The device then holds less than it has signed. An edit made there before it reads a relay would take a revision at which it signed another text before. A store keeps one entry of one author at a revision, the first that it was given. So the devices would stay apart, with no word, until the next edit of that file.
 - **What comes of it.** The device first reads what it signed since the copy. An edit made meanwhile then meets that text as it meets another device's. The text at the relay is the file, and the edit is kept beside it as a conflict file. An index is merged.
 - **Its cost.** It is paid at each start of a node, and once in the new channels after a change of devices.
-  - With every relay in reach, an edit made while the node was stopped goes out some two seconds after the start.
+  - With every relay in reach, an edit made while the node was stopped goes out some seconds after the start, and is on another device no later than before.
+  - **Where much came while the device was off, the edit waits until that is read, which can take minutes.** After 2,500 files it took seven, and not 13 seconds. The status says meanwhile that the folder waits for its channel.
   - With one of two relays out of reach it goes out after some 60 seconds, and not after 30. The first 30 are the wait of 4.6, and the others are for that relay.
   - With no relay in reach the folder keeps its edits, and sends the last text of each file once there is one. **Local history has none of the texts between.** It keeps what a publish replaces, and nothing was published.
-  - Where a device has one relay, and no read of the channel there ever ends, the folder publishes nothing. The status says so of the relay once it has brought nothing new for 15 minutes (`RELAY_READS_SHORT_SECS`).
+  - Where no read of the channel ever ends at any relay, the folder publishes nothing. The status says so of the relay once it has brought nothing new for 15 minutes (`RELAY_READS_SHORT_SECS`).
 - **What waits for nothing.** A node that is set up with no relay. And a carry into the channel holds back no folder that has a record there.
 - **What it does not cover.** The next edit of the file, or the next change of the name, label or entry, ends each of these. What a relay alone had is gone then: a text of the file, or a label.
-  - A relay that alone holds what the device signed since the copy, and that does not answer in time.
+  - What the device signed since the copy is at one relay alone, and that one is not read to its end in time. Or it is at no relay any more, and only another device has it.
   - What is written with no folder before the first read: the name of a secret, the label of a device, an entry through the local API.
   - Two machines that run with one key. There it can come again, for as long as both run.
   - Devices that were apart before this rule.

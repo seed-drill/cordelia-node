@@ -4692,3 +4692,41 @@ fn an_act_is_taken_and_checked_by_its_kind_and_its_bytes() {
         assert_eq!(act.kind_and_written(), keyed);
     }
 }
+
+/// **Two machines that run with one key come to rest** (decision 2026-10-10 §3.4). The guide
+/// forbids them, and a copy on a new computer makes them all the same. Each has the other's
+/// list as its own at a higher revision, over and over. Where that says what it wrote last, it
+/// writes nothing.
+#[test]
+fn two_machines_with_one_key_do_not_write_their_list_in_turn_for_ever() {
+    let mut s = person(2, 2);
+    let now = s.now + 10;
+    on(&s, 0, Do::Label(label(1, Some("a"))), now);
+    all_fetch(&s, &[0, 1], now + 1, 2);
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("copy.db");
+    let to = [copy.to_str().unwrap()];
+    s[0].conn.execute("VACUUM INTO ?1", to).unwrap();
+    let twin = crate::several::Machine {
+        conn: cordelia_storage::db::open(&copy).unwrap(),
+        identity: NodeIdentity::from_seed(*s[0].identity.seed()).unwrap(),
+        label: s[0].label.clone(),
+    };
+    for key in [2, 3, 4] {
+        on(&s, 0, Do::Label(label(key, Some("the first"))), now + 10);
+    }
+    s.machines.push(twin);
+    on(&s, 2, Do::Label(label(5, Some("the twin"))), now + 20);
+    all_fetch(&s, &[0, 1, 2], now + 30, 4);
+    for round in 0..10 {
+        for n in 0..3 {
+            let wrote = fetch_from(&s, &[0, 1, 2], n, now + 40 + round);
+            assert!(!wrote, "machine {n} wrote in round {round}");
+        }
+    }
+    for n in 0..3 {
+        for key in 1..=5 {
+            assert!(labelled(&s, n, key).is_some(), "machine {n}, key {key}");
+        }
+    }
+}
